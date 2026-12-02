@@ -42,13 +42,15 @@ since: 0.24.0
 action: nav:projects
 -->
 
-A plain new session, or **Work on It** on a card, starts in the folder, or in a new worktree if a live agent already works there. A worktree is a branch named `wt/<name>` under `.claude/worktrees/`, made from the folder's current commit without its uncommitted changes. The session shows at once and reads **Starting…** while its worktree is made.
+A plain new session, or **Work on It** on a card, starts in the folder, or in a new worktree if a live agent already works there. A worktree is a branch `wt/<name>` under `.claude/worktrees/` at the folder's current commit, without uncommitted changes; the session reads **Starting…** until it is ready.
 
-The new-session and **Work on It** menus offer **In This Folder** and **In Its Own Worktree**. If git cannot make a worktree, the session starts in the folder and says why.
+A spare worktree made in the background lets the next one start in about a second; with Git LFS set up only in the repository's settings, run `git lfs pull` in it.
 
-`.worktreeinclude` at the repository root lists ignored files, such as `.env`, to copy into new worktrees.
+The new-session and **Work on It** menus offer **In This Folder** and **In Its Own Worktree**. If git can't make a worktree, the session starts in the folder and says why.
 
-**Worktree Setup Command…** in the title row's **…** menu sets one shell command, such as a dependency install, run in each new worktree before the agent starts. A failure prints a line; the agent starts anyway. It does not run on resume.
+`.worktreeinclude` at the repository root lists ignored files, such as `.env`, copied into worktrees.
+
+**Worktree Setup Command…** in the **…** menu sets one shell command run in each new worktree before the agent starts. On a failure the agent starts anyway. Not on resume.
 
 **Show Worktree in Finder** opens a session's worktree. Resuming a session whose worktree was deleted re-creates it from its branch; with the branch gone, or on a branch its agent never used there, the row says to start a new session.
 
@@ -72,7 +74,7 @@ A helper the agent starts in its own worktree is a lane, counted at the end: **�
 
 ### What cleanup removes
 
-Cleanup is Watchtower's own command, since auto mode blocks an agent's `git worktree remove`. A session's own cleanup removes only what that session created, never work:
+A session's own cleanup (Watchtower's: auto mode blocks an agent's `git worktree remove`) removes only what it created, never work:
 
 - A worktree is kept when it has uncommitted or untracked changes, holds ignored files that are not build caches, is locked (unless merged and idle 3 days), is in use by a process or another session, or its HEAD is in neither the default branch nor any remote ref.
 - A branch is kept when it is the default branch, is checked out anywhere, or has commits not pushed.
@@ -146,7 +148,7 @@ action: nav:projects
 
 - **Something is "kept".** Its reason is next to it, often uncommitted changes, unpushed commits or a running process. Fix that and run cleanup again.
 - **A deleted session reads "Not fully cleaned: …".** Fix what it names, then **Clean Up Again**, or **Delete Anyway** to keep the files ([What a delete cleans up](#what-a-delete-cleans-up)).
-- **A deleted workbench says "Kept n worktree(s) with work in them".** They had work and stay on disk.
+- **A deleted workbench says "Kept n worktree(s) with work in them".** Work or a session keeps them.
 
 ## Related
 

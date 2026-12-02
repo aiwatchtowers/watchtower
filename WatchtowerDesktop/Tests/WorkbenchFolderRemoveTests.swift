@@ -130,6 +130,23 @@ final class WorkbenchFolderRemoveTests: XCTestCase {
         XCTAssertNil(vm.putOnBenchErrors[bench])
     }
 
+    /// A remove of the home folder whose spare worktree stayed: Go's notes
+    /// show under the FILES header, where the remove's warnings go.
+    func testRemoveShowsTheSpareNotes() async throws {
+        let hub = try addFolder("/tmp/acme-hub", name: "hub", position: 1)
+        let runner = runner()
+        let note = "The workbench's spare worktree /tmp/acme-app/.claude/worktrees/spare-1 stays: it has changes."
+        let removed = Self.folderJSON(id: hub, path: "/tmp/acme-hub", name: "hub")
+        runner.answer("folder remove", .success(Data(
+            #"{"ok":true,"folder":\#(removed),"install":{"ok":true,"error":""},"notes":["\#(note)"]}"#.utf8)))
+        let vm = await makeVM(runner)
+
+        let refused = await vm.removeFromBench(try folder(vm, hub))
+
+        XCTAssertNil(refused)
+        XCTAssertEqual(vm.putOnBenchErrors[bench], note)
+    }
+
     /// Spec §7 row 4: a session started between the dialog and the remove —
     /// Go refuses inside its transaction; the owner sees the refusal.
     func testRemoveRefusedByGoAfterTheConfirmation() async throws {

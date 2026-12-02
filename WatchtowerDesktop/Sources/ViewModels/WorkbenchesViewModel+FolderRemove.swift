@@ -61,6 +61,10 @@ extension WorkbenchesViewModel {
             // The folder is off the bench; its install stayed (logged, said).
             print("[WorkbenchFolders] uninstalling from \(folder.folderPath) failed: \(install.error)")
             putOnBenchErrors[projectID] = WorkbenchFolderPresentation.removeFailed(name: folder.name, reason: install.error)
+        } else if !result.notes.isEmpty {
+            // Removed; the old home's spare worktree stayed (work in it, or a
+            // session holds it) — said where the remove's warnings go.
+            putOnBenchErrors[projectID] = WorkbenchFolderPresentation.removedWithNotes(result.notes)
         }
         if highlightedFolderRoot[projectID] == folder.id { highlightedFolderRoot[projectID] = nil }
         return nil

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -20,8 +21,10 @@ import (
 
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/gitbin"
 	"watchtower/internal/sessioncleanup"
+	"watchtower/internal/workbenchgit"
 )
 
 // cleanupFixture is a workbench bound to a repository on main, pushed to a
@@ -899,4 +902,317 @@ func TestCleanupCmd_StreamFailureHasNoDone(t *testing.T) {
 	// The engine fails before it reports anything: no line, above all no done.
 	assert.NotContains(t, out, `"done"`)
 	assert.DirExists(t, root)
+}
+
+// spare adds the workbench's ready spare the way the prep makes it.
+func (f *cleanupFixture) spare(wb int64) string {
+	f.t.Helper()
+	name := workbenchgit.SpareName(wb)
+	root := filepath.Join(f.repo, ".claude", "worktrees", name)
+	f.gitIn(f.repo, "worktree", "add", "-q", "-b", "wt/"+name, root, "main")
+	writeSpareMarker(f.t, root, strconv.FormatInt(wb, 10))
+	f.gitIn(f.repo, "worktree", "lock", "--reason", workbenchgit.SpareReadyReason(wb), root)
+	return root
+}
+
+// writeSpareMarker writes the ownership marker the prep leaves in the
+// spare's admin dir ("<id>" built, "<id> claim <branch>" mid-claim).
+func writeSpareMarker(t *testing.T, spare, content string) {
+	t.Helper()
+	admin := strings.TrimSpace(gitOut(t, spare, "rev-parse", "--absolute-git-dir"))
+	require.NoError(t, os.WriteFile(filepath.Join(admin, "watchtower-spare"), []byte(content+"\n"), 0o600))
+}
+
+// TestSPARE06_WorkbenchDeleteRemovesItsSpare (PROJ-02, ask #2028): a delete
+// removes the workbench's own ready spare and its branch, touching no other
+// worktree; a spare with work in it stays, unlocked, and is named in
+// kept_worktrees.
+func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
+	type deleted struct {
+		KeptWorktrees []string `json:"kept_worktrees"`
+	}
+	t.Run("ready spare goes", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		other := f.spare(f.wb + 100) // another workbench's spare is not this delete's
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		var res deleted
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		assert.NoDirExists(t, spare)
+		assert.Empty(t, res.KeptWorktrees)
+		branches, err := exec.Command(f.git, "-C", f.repo, "branch", "--list", "wt/"+workbenchgit.SpareName(f.wb)).Output()
+		require.NoError(t, err)
+		assert.Empty(t, strings.TrimSpace(string(branches)))
+		assert.DirExists(t, other)
+	})
+	t.Run("dirty spare stays", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		require.NoError(t, os.WriteFile(filepath.Join(spare, "notes.txt"), []byte("mine\n"), 0o644))
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		var res deleted
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		assert.DirExists(t, spare)
+		assert.Equal(t, []string{spare}, res.KeptWorktrees)
+		f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/wt/"+workbenchgit.SpareName(f.wb))
+		assert.Contains(t, out, "cleanup_notes", "the Desktop's warning carries it")
+		_, err = f.database.GetWorkbench(f.wb)
+		assert.ErrorIs(t, err, db.ErrWorkbenchNotFound)
+	})
+	t.Run("spare held by a session row stays", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		_, err := f.database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, created_at, worktree_branch, worktree_base)
+			VALUES (?, 'claude', 'claiming', ?, 'h-1', ?, ?, 'abc')`, f.wb, spare, time.Now().UTC().Format(time.RFC3339), "wt/"+workbenchgit.SpareName(f.wb))
+		require.NoError(t, err)
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		var res deleted
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		assert.DirExists(t, spare)
+		assert.Equal(t, []string{spare}, res.KeptWorktrees, "listed once, not twice")
+		f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/wt/"+workbenchgit.SpareName(f.wb))
+	})
+	del := func(t *testing.T, f *cleanupFixture) (deleted2, string) {
+		t.Helper()
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		var res deleted2
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		return res, out
+	}
+	t.Run("a tree on another branch at the spare's path is left alone and reported", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		root := filepath.Join(f.repo, ".claude", "worktrees", workbenchgit.SpareName(f.wb))
+		f.gitIn(f.repo, "worktree", "add", "-q", "-b", "feat/mine", root, "main")
+		res, _ := del(t, f)
+		assert.DirExists(t, root)
+		assert.Empty(t, res.KeptWorktrees)
+		require.Len(t, res.CleanupNotes, 1)
+		assert.Contains(t, res.CleanupNotes[0], "feat/mine")
+		f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/feat/mine")
+	})
+	t.Run("a registration with a missing directory is dropped alone", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		stale := filepath.Join(f.base, "stale-tree")
+		f.gitIn(f.repo, "worktree", "add", "-q", "-b", "feat/stale", stale, "main")
+		require.NoError(t, os.RemoveAll(stale))
+		require.NoError(t, os.RemoveAll(spare))
+		res, _ := del(t, f)
+		assert.Empty(t, res.KeptWorktrees)
+		assert.Empty(t, res.CleanupNotes)
+		list, err := exec.Command(f.git, "-C", f.repo, "worktree", "list", "--porcelain").Output()
+		require.NoError(t, err)
+		assert.Contains(t, string(list), stale, "another worktree's stale registration is not pruned")
+		assert.NotContains(t, string(list), workbenchgit.SpareName(f.wb))
+		assert.Empty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
+	})
+	t.Run("a spare holding a commit found nowhere else stays, named", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		f.commit(spare, "own.txt")
+		res, _ := del(t, f)
+		assert.DirExists(t, spare)
+		assert.Equal(t, []string{spare}, res.KeptWorktrees)
+		require.Len(t, res.CleanupNotes, 1)
+		assert.NotEmpty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
+	})
+	t.Run("the spare goes under the placement lock, before the folder installs and the row", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		placed := f.placedSession("held-by-lock")
+		prev := lockSparePlacement
+		var order []string
+		lockSparePlacement = func(_ context.Context, path string) (func(), error) {
+			assert.True(t, strings.HasSuffix(path, "workbench-"+strconv.FormatInt(f.wb, 10)+".place.lock"), path)
+			_, err := f.database.GetWorkbench(f.wb)
+			assert.NoError(t, err, "PROJ-02's order: the spare goes before the row")
+			assert.DirExists(t, spare, "the spare is still there when the lock is taken")
+			assert.DirExists(t, placed, "the lock is taken before the placed sessions are snapshotted and cleaned")
+			order = append(order, "lock")
+			return func() {
+				assert.NoDirExists(t, spare, "the spare is removed before the lock is released")
+				_, err := f.database.GetWorkbench(f.wb)
+				assert.ErrorIs(t, err, db.ErrWorkbenchNotFound, "the row is gone before the lock is released")
+				order = append(order, "unlock")
+			}, nil
+		}
+		t.Cleanup(func() { lockSparePlacement = prev })
+		del(t, f)
+		assert.Equal(t, []string{"lock", "unlock"}, order)
+	})
+	t.Run("a placement lock that cannot be taken is a note, the spare still goes", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		prev := lockSparePlacement
+		lockSparePlacement = func(context.Context, string) (func(), error) { return nil, context.DeadlineExceeded }
+		t.Cleanup(func() { lockSparePlacement = prev })
+		res, _ := del(t, f)
+		assert.NoDirExists(t, spare)
+		require.Len(t, res.CleanupNotes, 1)
+		assert.Contains(t, res.CleanupNotes[0], "placement lock")
+	})
+	t.Run("a leftover reachable branch with no tree goes, twice over", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		f.gitIn(f.repo, "branch", "wt/"+workbenchgit.SpareName(f.wb), "main")
+		res, _ := del(t, f)
+		assert.Empty(t, res.CleanupNotes)
+		assert.Empty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
+		// A second delete of a workbench with the same id finds nothing.
+		assert.Empty(t, workbenchgit.DeleteSpare(context.Background(), workbenchgit.Options{Folder: f.repo}, f.wb, nil).Notes)
+	})
+	t.Run("a spare a killed prep left locked initializing goes", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		f.gitIn(f.repo, "worktree", "unlock", spare)
+		f.gitIn(f.repo, "worktree", "lock", "--reason", "initializing", spare)
+		res, _ := del(t, f)
+		assert.NoDirExists(t, spare)
+		assert.Empty(t, res.CleanupNotes)
+	})
+	t.Run("a folder that is no repository has no spare and no note", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		plain := t.TempDir()
+		wb, err := f.database.CreateWorkbench("plain", plain)
+		require.NoError(t, err)
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(wb, 10), "--json")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "cleanup_notes")
+	})
+}
+
+// A workbench delete while the workbench's prep holds its builder lock
+// leaves a spare still being built to that prep (whose own re-check of the
+// workbench removes it), named in a note.
+func TestSpareDeleteLeavesABuildInProgressToItsPrep(t *testing.T) {
+	f := newCleanupFixture(t)
+	stubWorkbenchInstall(t)
+	_, _, err := workbenchgit.RegisterSpare(context.Background(), workbenchgit.Options{Folder: f.repo}, f.wb, nil)
+	require.NoError(t, err)
+	spare := filepath.Join(f.repo, ".claude", "worktrees", workbenchgit.SpareName(f.wb))
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	unlock, ok, err := fsutil.TryLockFile(spareLockPath(cfg.DBPath(), f.wb))
+	require.NoError(t, err)
+	require.True(t, ok)
+	defer unlock()
+	out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+	require.NoError(t, err, out)
+	var res deleted2
+	require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+	assert.DirExists(t, spare)
+	require.NotEmpty(t, res.CleanupNotes)
+	assert.Contains(t, strings.Join(res.CleanupNotes, "\n"), "a prep is building the spare")
+}
+
+type deleted2 struct {
+	KeptWorktrees []string `json:"kept_worktrees"`
+	CleanupNotes  []string `json:"cleanup_notes"`
+}
+
+func (f *cleanupFixture) branchList(name string) string {
+	f.t.Helper()
+	out, err := exec.Command(f.git, "-C", f.repo, "branch", "--list", name).Output()
+	require.NoError(f.t, err)
+	return strings.TrimSpace(string(out))
+}
+
+// held branches unreadable: the spare is only named, never removed.
+func TestSPARE06_UnreadableHeldBranchesLeaveTheSpareNamed(t *testing.T) {
+	f := newCleanupFixture(t)
+	spare := f.spare(f.wb)
+	p, err := f.database.GetWorkbench(f.wb)
+	require.NoError(t, err)
+	prev := lockSparePlacement
+	lockSparePlacement = func(context.Context, string) (func(), error) { return func() {}, nil }
+	t.Cleanup(func() { lockSparePlacement = prev })
+	got := removeWorkbenchSpare(context.Background(), filepath.Join(t.TempDir(), "watchtower.db"), p, nil, errors.New("db busy"), false)
+	assert.DirExists(t, spare)
+	assert.Equal(t, spare, got.Kept)
+	require.Len(t, got.Notes, 1)
+	assert.Contains(t, got.Notes[0], "db busy")
+
+	// With no spare on disk the note is still there and nothing is kept.
+	require.NoError(t, os.RemoveAll(spare))
+	got = removeWorkbenchSpare(context.Background(), filepath.Join(t.TempDir(), "watchtower.db"), p, nil, errors.New("db busy"), false)
+	assert.Empty(t, got.Kept)
+	require.Len(t, got.Notes, 1)
+}
+
+// A spare carrying the workbench's own install (the files-only install the
+// prep makes) is clean while the shared exclude lines are there: delete
+// removes the spare before it takes them out, with the real uninstall.
+func TestSPARE06_DeleteRemovesAnInstalledSpareBeforeTheExcludesGo(t *testing.T) {
+	useFakeWorkbenchClaude(t)
+	f := newCleanupFixture(t)
+	prevExe := workbenchExecutable
+	workbenchExecutable = func() (string, error) { return "/usr/local/bin/watchtower", nil }
+	t.Cleanup(func() { workbenchExecutable = prevExe })
+	p, err := f.database.GetWorkbench(f.wb)
+	require.NoError(t, err)
+	spare := f.spare(f.wb)
+	var out bytes.Buffer
+	require.NoError(t, runWorkbenchInstall(context.Background(), &out, p), out.String())
+	inSpare := *p
+	inSpare.FolderPath = spare
+	require.NoError(t, runWorkbenchInstall(context.Background(), &out, &inSpare), out.String())
+	require.FileExists(t, filepath.Join(spare, ".claude", "settings.local.json"))
+
+	res, raw := func() (deleted2, string) {
+		o, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, o)
+		var r deleted2
+		require.NoError(t, json.Unmarshal([]byte(o), &r), o)
+		return r, o
+	}()
+	assert.NoDirExists(t, spare, raw)
+	assert.Empty(t, res.KeptWorktrees)
+	assert.Empty(t, res.CleanupNotes)
+}
+
+// PROJ-02's order is spare, folder installs, row. A row delete that fails
+// leaves the installs already removed (as before the spare existed): the
+// workbench stays, without a spare the next prep rebuilds.
+func TestSPARE06_FailedRowDeleteKeepsPROJ02Order(t *testing.T) {
+	f := newCleanupFixture(t)
+	spare := f.spare(f.wb)
+	prevRun, prevExe, prevRemove, prevLock := workbenchCommandRunner, workbenchExecutable, workbenchRemoveInstall, lockSparePlacement
+	var order []string
+	workbenchCommandRunner = func(context.Context, string, string, ...string) ([]byte, error) { return nil, nil }
+	workbenchExecutable = func() (string, error) { return "/usr/local/bin/watchtower", nil }
+	workbenchRemoveInstall = func(context.Context, *config.Config, *db.Workbench) error {
+		assert.NoDirExists(t, spare, "the spare is gone before the installs")
+		order = append(order, "install")
+		return nil
+	}
+	lockSparePlacement = func(context.Context, string) (func(), error) {
+		order = append(order, "spare")
+		return func() {}, nil
+	}
+	t.Cleanup(func() {
+		workbenchCommandRunner, workbenchExecutable, workbenchRemoveInstall, lockSparePlacement = prevRun, prevExe, prevRemove, prevLock
+	})
+	_, err := f.database.Exec(`CREATE TRIGGER no_delete BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	require.NoError(t, err)
+
+	_, _, err = runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+	require.Error(t, err)
+	assert.Equal(t, []string{"spare", "install"}, order)
+	_, err = f.database.GetWorkbench(f.wb)
+	assert.NoError(t, err, "the workbench stays")
 }
