@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"watchtower/internal/askanswer"
@@ -509,11 +510,28 @@ func (t *Twin) mainLog(ctx context.Context, p mainPlace, since string, paths []s
 	return strings.Join(lines, "\n"), hashes, nil
 }
 
-// readPlan reads the plan file path inside dir: opened through os.OpenInRoot
+// errNotRegularPlan refuses a plan path that is not a regular file.
+var errNotRegularPlan = errors.New("the plan is not a regular file")
+
+// readPlan reads the plan file path inside dir: opened through an os.Root
 // (no "..", absolute path or symlink leaves the checkout), a regular file
-// only, at most relevancePlanSize bytes.
+// only — checked before a non-blocking open and again on the open file —,
+// at most relevancePlanSize bytes.
 func readPlan(dir, path string) (string, error) {
-	f, err := os.OpenInRoot(dir, filepath.FromSlash(path))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.FromSlash(path)
+	// The type is checked before the open, and the open never blocks: a FIFO
+	// (or a device) named as the plan would hold the relevance pass on open.
+	if st, err := root.Stat(name); err != nil {
+		return "", err
+	} else if !st.Mode().IsRegular() {
+		return "", errNotRegularPlan
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", err
 	}
@@ -523,7 +541,7 @@ func readPlan(dir, path string) (string, error) {
 		return "", err
 	}
 	if !st.Mode().IsRegular() {
-		return "", errors.New("the plan is not a regular file")
+		return "", errNotRegularPlan // swapped after the check
 	}
 	b, err := io.ReadAll(io.LimitReader(f, relevancePlanSize))
 	return string(b), err

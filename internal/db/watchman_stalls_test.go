@@ -514,6 +514,29 @@ func TestCompleteWatchmanRestart_LedgerRootThroughASymlink(t *testing.T) {
 	assert.Empty(t, ledgerRoots(t, d, old))
 }
 
+// A work tree lookup that fails (a broken .git entry) is not "no work tree":
+// the restart is not completed, nothing is written, and the ledger row stays
+// with the old session until a later try succeeds (T8).
+func TestCompleteWatchmanRestart_WorkTreeLookupErrorRollsBack(t *testing.T) {
+	d := openTestDB(t)
+	repo := tempRoot(t)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git"), []byte("not a gitdir pointer\n"), 0o644)) // #nosec G306 -- test fixture
+	old := newTestSession(t, d, newTestWorkbench(t, d))
+	newID := restartLedger(t, d, old, repo, repo)
+	err := d.CompleteWatchmanRestart(old, newID, "ended", time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC))
+	require.Error(t, err)
+	assert.Equal(t, []string{repo}, ledgerRoots(t, d, old), "the ledger row stays with the old session")
+	assert.Empty(t, ledgerRoots(t, d, newID))
+	var ok int
+	require.NoError(t, d.QueryRow(`SELECT ok FROM watchman_starts WHERE cause = 'restart' AND replaces_session_id = ?`, old).Scan(&ok))
+	assert.Zero(t, ok, "the start is not marked made")
+
+	require.NoError(t, os.Remove(filepath.Join(repo, ".git")))
+	require.NoError(t, os.MkdirAll(filepath.Join(repo, ".git"), 0o755))
+	require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Date(2026, 12, 1, 12, 1, 0, 0, time.UTC)))
+	assert.Equal(t, []string{repo}, ledgerRoots(t, d, newID), "a later try hands it over")
+}
+
 // The replacement already recorded the same (root, branch): the old row is
 // dropped, so one session owns the worktree.
 func TestCompleteWatchmanRestart_LedgerRowTheReplacementHasAlready(t *testing.T) {

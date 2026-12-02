@@ -95,7 +95,7 @@ var screenCommands = []string{
 var notFeedTables = map[string]bool{
 	"digests": true, "decision_reads": true, "stream_digests": true, "feedback": true,
 	"idea_mentions": true, "chat_messages": true, "chat_conversations": true,
-	"target_status_history": true, "catchup_recaps": true, "watchman_relevance": true, "watchman_items": true,
+	"target_status_history": true, "catchup_recaps": true, "watchman_relevance": true,
 }
 
 func TestScreenCommands_EveryCommandIsRegisteredGuarded(t *testing.T) {

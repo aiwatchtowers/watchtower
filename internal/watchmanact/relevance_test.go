@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1037,6 +1038,19 @@ func TestReadPlan_StaysInTheCheckout(t *testing.T) {
 		_, err := readPlan(dir, p)
 		assert.Error(t, err, p)
 	}
+}
+
+// A FIFO named as the plan is refused without being opened: an open of its
+// read end would block the relevance pass until a writer came (P2-14). (On
+// the old open-then-stat code this test never returns.)
+func TestReadPlan_FIFOIsRefusedWithoutBlocking(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, syscall.Mkfifo(filepath.Join(dir, "plan.md"), 0o600))
+	_, err := readPlan(dir, "plan.md")
+	require.ErrorIs(t, err, errNotRegularPlan)
+	require.NoError(t, os.Symlink("plan.md", filepath.Join(dir, "link.md")))
+	_, err = readPlan(dir, "link.md")
+	require.ErrorIs(t, err, errNotRegularPlan, "through a symlink in the checkout too")
 }
 
 // TestRelevance_SweepRequestedMidSweepStaysOwed: a request that arrives

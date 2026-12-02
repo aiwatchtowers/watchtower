@@ -267,6 +267,10 @@ func TestWatchmanCoveredLeafStarts(t *testing.T) {
 	lc := SeedTestWorkbenchTarget(t, d, wb, nullID(c), "lc")
 	setTargetStatusRaw(t, d, deep, "in_progress")
 	setTargetStatusRaw(t, d, lc, "in_progress")
+	setTargetStatusRaw(t, d, mid, "in_progress")
+	// Moved after a's arming (10:00), at a fixed time, never the wall clock.
+	_, err = d.Exec(`UPDATE target_status_history SET changed_at = '2026-12-01T11:00:00Z' WHERE target_id IN (?, ?, ?)`, deep, lc, mid)
+	require.NoError(t, err)
 	covered, err = d.WatchmanLeafStartCovered(lastHistoryID(t, d, deep))
 	require.NoError(t, err)
 	assert.True(t, covered, "armed two levels up")

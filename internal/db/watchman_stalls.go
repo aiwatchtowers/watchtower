@@ -183,7 +183,12 @@ func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at tim
 	}
 	root := ""
 	if exists {
-		root = worktreeRootOf(dir)
+		// A walk that fails is not "outside any work tree": the hand-over
+		// would leave the worktree's ledger row behind. Nothing is written;
+		// the restart is completed on a later try.
+		if root, err = worktreeRootOf(dir); err != nil {
+			return fmt.Errorf("completing the watchman restart of session %d: %w", oldID, err)
+		}
 	}
 	watchmanRestartAfterResolve()
 	err = db.WithTx(func(tx *sql.Tx) error {
@@ -245,17 +250,20 @@ func (db *DB) watchmanSessionFolder(id int64) (dir string, exists bool, err erro
 
 // worktreeRootOf is the git work tree root holding dir, found as the ledger
 // writer finds it (symlinks resolved, then gitdir.FindWorkTree); "" outside
-// any work tree or when the walk fails.
-func worktreeRootOf(dir string) string {
+// any work tree. A walk that fails is an error, never "outside".
+func worktreeRootOf(dir string) (string, error) {
 	resolved := dir
 	if r, err := filepath.EvalSymlinks(dir); err == nil {
 		resolved = r
 	}
 	root, _, found, err := gitdir.FindWorkTree(resolved)
-	if err != nil || !found {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("finding the work tree of %s: %w", dir, err)
 	}
-	return root
+	if !found {
+		return "", nil
+	}
+	return root, nil
 }
 
 // handOverToReplacementTx is CompleteWatchmanRestart's part for a replacement

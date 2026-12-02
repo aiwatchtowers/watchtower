@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -462,8 +463,10 @@ func (db *DB) WatchmanOpenLeaves(targetID int64) ([]Target, error) {
 
 // WatchmanDoneLeavesInColumn are the done leaves of targetID's subtree that
 // sit in the board column titled column (an umbrella's leaves merged into it,
-// moved on when the umbrella lands in main). None when the board defines no
-// done column of that title.
+// moved on when the umbrella lands in main) as the board shows them: when it
+// is the done status's first column, a done leaf with no column shows there
+// too (BoardColumnLayout's effectiveColumn) and is listed. None when the board defines no done column
+// of that title.
 func (db *DB) WatchmanDoneLeavesInColumn(targetID int64, column string) ([]Target, error) {
 	var project sql.NullInt64
 	if err := db.QueryRow(`SELECT project_id FROM targets WHERE id = ?`, targetID).Scan(&project); err != nil {
@@ -483,8 +486,14 @@ func (db *DB) WatchmanDoneLeavesInColumn(targetID int64, column string) ([]Targe
 	if err != nil {
 		return nil, fmt.Errorf("reading the home folder of workbench %d: %w", project.Int64, err)
 	}
+	inColumn := `board_column_id = ?3`
+	if first := slices.IndexFunc(cols.Columns, func(c BoardColumn) bool { return c.Status == "done" }); first >= 0 && cols.Columns[first].ID == *colID {
+		// The first done column also shows the done leaves with no column (a
+		// trigger keeps a stored column one of the status's own).
+		inColumn = `(board_column_id = ?3 OR board_column_id IS NULL)`
+	}
 	rows, err := db.Query(ticketSubtreeCTE+` SELECT `+targetSelectCols+` FROM targets WHERE id IN (SELECT id FROM down)
-		AND status = 'done' AND board_column_id = ?3 AND `+watchmanLeafSQL+`
+		AND status = 'done' AND `+inColumn+` AND `+watchmanLeafSQL+`
 		AND COALESCE(workbench_folder_id, ?4) = COALESCE((SELECT workbench_folder_id FROM targets WHERE id = ?1), ?4)
 		ORDER BY id`, targetID, project.Int64, *colID, home)
 	if err != nil {

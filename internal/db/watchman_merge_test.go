@@ -160,6 +160,43 @@ func TestWatchmanDoneLeavesInColumn(t *testing.T) {
 	assert.Equal(t, int(a), got[0].ID)
 }
 
+// A done leaf with no column shows in the first done column (BoardColumnLayout.effectiveColumn): when
+// that column is Complete, it lands with the umbrella too (P2-12); when
+// Complete is not the first done column, only its own leaves do.
+func TestWatchmanDoneLeavesInColumn_EffectiveColumn(t *testing.T) {
+	for _, first := range []string{"Complete", "Done"} {
+		t.Run(first+" first", func(t *testing.T) {
+			d := openTestDB(t)
+			wb := newTestWorkbench(t, d)
+			root := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "root")
+			stored := SeedTestWorkbenchTarget(t, d, wb, nullInt(root), "stored")
+			none := SeedTestWorkbenchTarget(t, d, wb, nullInt(root), "none")
+			inDone := SeedTestWorkbenchTarget(t, d, wb, nullInt(root), "in done")
+			second := map[string]string{"Complete": "Done", "Done": "Complete"}[first]
+			cols := replaceColumns(t, d, wb,
+				BoardColumn{Status: "todo", Title: "Backlog"},
+				BoardColumn{Status: "done", Title: first},
+				BoardColumn{Status: "done", Title: second})
+			complete, done := columnID(t, cols, "Complete"), columnID(t, cols, "Done")
+			for id, col := range map[int64]any{stored: complete, none: nil, inDone: done} {
+				_, err := d.Exec(`UPDATE targets SET status = 'done', board_column_id = ? WHERE id = ?`, col, id)
+				require.NoError(t, err)
+			}
+			got, err := d.WatchmanDoneLeavesInColumn(root, "Complete")
+			require.NoError(t, err)
+			var ids []int64
+			for _, l := range got {
+				ids = append(ids, int64(l.ID))
+			}
+			want := []int64{stored}
+			if first == "Complete" {
+				want = []int64{stored, none}
+			}
+			assert.ElementsMatch(t, want, ids)
+		})
+	}
+}
+
 func TestWatchmanUnfinishedLeaves(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
