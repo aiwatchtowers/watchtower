@@ -17,9 +17,9 @@ import (
 
 // fakeTwin counts the worker's passes.
 type fakeTwin struct {
-	runs, held, stalls, starts atomic.Int32
-	waited                     atomic.Bool
-	gen                        atomic.Value // the routing generation the last pass saw
+	runs, held, stalls, starts, drives atomic.Int32
+	waited                             atomic.Bool
+	gen                                atomic.Value // the routing generation the last pass saw
 }
 
 type routingGenKey struct{}
@@ -37,6 +37,7 @@ func (f *fakeTwin) CheckStalls(context.Context) { f.stalls.Add(1) }
 func (f *fakeTwin) RelevancePass(context.Context) {
 	f.starts.Add(1)
 }
+func (f *fakeTwin) Drive(context.Context) { f.drives.Add(1) }
 
 // A wait point's wake runs a pass at once — the scan queues what no writer
 // queued, then the lease — with no sync cycle; stopping waits for the items.
@@ -124,12 +125,14 @@ func TestWatchmanTwinPhase_PausedLeavesItemsQueued(t *testing.T) {
 
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(0), twin.runs.Load(), "nothing leased while paused")
+	require.Equal(t, int32(0), twin.drives.Load(), "no session started while paused")
 	require.Equal(t, int32(1), twin.held.Load(), "held lines are still retried")
 
 	fc.set(consentAllowed)
 	d.phaseWatchmanTwin(context.Background())
 	require.Equal(t, int32(1), twin.runs.Load())
 	require.Equal(t, int32(0), twin.starts.Load(), "the relevance pass is not part of the twin's pass")
+	require.Equal(t, int32(1), twin.drives.Load(), "the drive step runs after the lease")
 }
 
 // The twin's own wake (a decision ended, an item came due) runs a pass on
@@ -178,48 +181,60 @@ func TestWatchmanTwinPhase_StallTickEveryMinute(t *testing.T) {
 	})
 }
 
-// liveArmedOnTarget names a live armed session of the target other than the
-// one a restart replaces, and never one whose run exited.
-func TestLiveArmedOnTarget(t *testing.T) {
+// liveOnTarget names a live session of the target or its subtree, armed or
+// not, other than the one a restart replaces, and never one whose run exited
+// or that finished, nor one of another target.
+func TestLiveOnTarget(t *testing.T) {
 	database := db.OpenTestDB(t)
 	wb, err := database.CreateWorkbench("acme", t.TempDir())
 	require.NoError(t, err)
-	res, err := database.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
-		VALUES ('Ship', 'custom', 'project', '2026-11-18', '2026-11-18', 'chat', ?)`, wb)
-	require.NoError(t, err)
-	target, _ := res.LastInsertId()
-	var sessions []int64
-	for i := 0; i < 2; i++ {
+	target := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "group")
+	leaf := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{Int64: target, Valid: true}, "task")
+	other := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "other")
+	session := func(on int64) int64 {
 		res, err := database.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
-			VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, wb, target)
+			VALUES (?, 'claude', 'New session', '/tmp/acme', 'uuid', ?)`, wb, on)
 		require.NoError(t, err)
 		id, _ := res.LastInsertId()
-		sessions = append(sessions, id)
-		require.NoError(t, database.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: id, ArmedAt: time.Now(), ArmedBy: "cli"}))
+		return id
 	}
-	runs := map[int64]askanswer.LiveRun{sessions[0]: {SessionID: sessions[0]}, sessions[1]: {SessionID: sessions[1]}}
+	runs := map[int64]askanswer.LiveRun{}
 	live := func(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
 		r, ok := runs[id]
 		return r, ok, nil
 	}
 	ctx := context.Background()
+	isLive := func(except int64) (int64, bool) {
+		t.Helper()
+		id, ok, err := liveOnTarget(ctx, database, live, target, except)
+		require.NoError(t, err)
+		return id, ok
+	}
 
-	id, ok, err := liveArmedOnTarget(ctx, database, live, target, sessions[0])
-	require.NoError(t, err)
-	require.True(t, ok, "two live sessions, one replaced: the other still blocks")
-	require.Equal(t, sessions[1], id)
+	elsewhere := session(other)
+	runs[elsewhere] = askanswer.LiveRun{SessionID: elsewhere}
+	_, ok := isLive(0)
+	require.False(t, ok, "another target's session does not count")
 
-	_, ok, err = liveArmedOnTarget(ctx, database, nil, target, 0)
+	onRoot := session(target) // not armed: counts all the same
+	runs[onRoot] = askanswer.LiveRun{SessionID: onRoot}
+	onLeaf := session(leaf) // the owner's session on a leaf of the subtree
+	runs[onLeaf] = askanswer.LiveRun{SessionID: onLeaf}
+	id, ok := isLive(onRoot)
+	require.True(t, ok, "one replaced: the session on the leaf still blocks")
+	require.Equal(t, onLeaf, id)
+
+	_, ok, err = liveOnTarget(ctx, database, nil, target, 0)
 	require.NoError(t, err)
 	require.False(t, ok, "no session host: nothing is live")
 
-	for id, r := range runs {
-		r.Exited = true
-		runs[id] = r
-	}
-	_, ok, err = liveArmedOnTarget(ctx, database, live, target, 0)
+	_, err = database.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), onLeaf)
 	require.NoError(t, err)
-	require.False(t, ok, "an exited run is not live")
+	r := runs[onRoot]
+	r.Exited = true
+	runs[onRoot] = r
+	_, ok = isLive(0)
+	require.False(t, ok, "an exited run and a finished session are not live")
 }
 
 // The relevance pass runs on its own goroutine, off the twin's dispatch

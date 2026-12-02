@@ -856,8 +856,18 @@ func (db *DB) WatchmanStartArmed(sessionID, targetID int64) (bool, error) {
 // session's target or one of their ancestors armed (the session itself may
 // have ended).
 func (db *DB) WatchmanItemArmed(sessionID, targetID int64) (bool, error) {
+	return watchmanItemArmed(db.QueryRow, sessionID, targetID)
+}
+
+// WatchmanItemArmedTx is WatchmanItemArmed read inside tx (a write that must
+// not land after a Take back re-reads it in its own transaction).
+func WatchmanItemArmedTx(tx *sql.Tx, sessionID, targetID int64) (bool, error) {
+	return watchmanItemArmed(tx.QueryRow, sessionID, targetID)
+}
+
+func watchmanItemArmed(queryRow func(query string, args ...any) *sql.Row, sessionID, targetID int64) (bool, error) {
 	var n int
-	err := db.QueryRow(`WITH RECURSIVE up(id) AS (
+	err := queryRow(`WITH RECURSIVE up(id) AS (
 			SELECT ? WHERE ? > 0
 			UNION
 			SELECT target_id FROM terminal_sessions WHERE id = ? AND target_id IS NOT NULL AND `+NotDeletingSQL+`

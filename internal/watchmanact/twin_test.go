@@ -311,9 +311,12 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 		name        string
 		unarm       func(e *twinEnv)
 		unarmTarget func(e *relEnv)
+		// unarmDrive takes the drive env's target arming the same way.
+		unarmDrive func(e *driveEnv)
 	}{
-		{"never armed", func(e *twinEnv) { e.disarm() }, func(e *relEnv) { e.disarmTarget() }},
-		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }, func(e *relEnv) { e.disarmTarget(); e.armTarget(); e.disarmTarget() }},
+		{"never armed", func(e *twinEnv) { e.disarm() }, func(e *relEnv) { e.disarmTarget() }, func(e *driveEnv) { e.disarmTarget() }},
+		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }, func(e *relEnv) { e.disarmTarget(); e.armTarget(); e.disarmTarget() },
+			func(e *driveEnv) { e.disarmTarget(); e.armTarget(e.target); e.disarmTarget() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newTwinEnv(t)
@@ -369,6 +372,10 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				t.Fatalf("acted on an unarmed target: %q, leaves %s/%s, %d lines", e.seq, e.status(leaf), e.status(started), e.port.delivered())
 			}
 		})
+		// The drive step (spec 2026-12-01-watchman-autofinish §4) starts no
+		// session, queues no final merge and journals nothing on a target
+		// that is not armed.
+		t.Run(c.name+"/no drive", func(t *testing.T) { driveUnarmed(t, c.unarmDrive) })
 	}
 	// The merge gate's owed check (spec 2026-12-01-watchman-autofinish §3):
 	// the relevance pass neither fetches nor calls the model for a request

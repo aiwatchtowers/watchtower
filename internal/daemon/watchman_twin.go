@@ -26,6 +26,10 @@ type WatchmanTwin interface {
 	// the leaf starts, the owed sweeps (spec 2026-12-01-watchman-autofinish
 	// §3), bounded per pass; one pass at a time.
 	RelevancePass(ctx context.Context)
+	// Drive is the drive step (spec 2026-12-01-watchman-autofinish §4):
+	// the next session of an armed target, its umbrella's final merge and
+	// "Target #N finished".
+	Drive(ctx context.Context)
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
@@ -72,7 +76,7 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 		},
 		Feed: feed,
 		LiveForTarget: func(ctx context.Context, targetID, except int64) (int64, bool, error) {
-			return liveArmedOnTarget(ctx, d.db, live, targetID, except)
+			return liveOnTarget(ctx, d.db, live, targetID, except)
 		},
 		ReviewPlace: watchmanact.LiveReviewPlace(d.db),
 		PRBase:      watchmanact.GHPRBase(watchmanact.ExecRun),
@@ -85,28 +89,14 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 	})
 }
 
-// liveArmedOnTarget is the live armed session bound to targetID: an armed
-// session of the target, other than except, whose run the session host still
-// holds and has not seen exit (nil live = none is live).
-func liveArmedOnTarget(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error), targetID, except int64) (int64, bool, error) {
-	if live == nil {
-		return 0, false, nil
-	}
-	sessions, err := database.WatchmanArmedSessions()
-	if err != nil {
-		return 0, false, err
-	}
-	for _, s := range sessions {
-		if s.TargetID != targetID || s.SessionID == except {
-			continue
-		}
-		if run, ok, err := live(ctx, s.SessionID); err != nil {
-			return 0, false, err
-		} else if ok && !run.Exited {
-			return s.SessionID, true, nil
-		}
-	}
-	return 0, false, nil
+// liveOnTarget is the start path's one-live-session-per-target check
+// (TwinDeps.LiveForTarget): a session bound to targetID or anywhere in its
+// subtree, armed or not, other than except, whose run the session host still
+// holds and has not seen exit (watchmanact.TargetLive; nil live = none is
+// live).
+func liveOnTarget(ctx context.Context, database *db.DB, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
+	targetID, except int64) (int64, bool, error) {
+	return watchmanact.TargetLive(ctx, database, live, targetID, except)
 }
 
 // wakeWatchmanTwin asks the twin worker's loop for another pass, as a wait
@@ -250,7 +240,7 @@ func (d *Daemon) nudgeWatchmanTwin() {
 
 // phaseWatchmanTwin is one pass of the twin worker: queue the wait points of
 // armed sessions no writer queued (spec §7), retry the twin's held lines,
-// then lease what may decide now. Each pass binds the current routing (as a
+// lease what may decide now, then drive the armed targets. Each pass binds the current routing (as a
 // cycle does), so a routing reload reaches the next decisions. Logs carry
 // counts, never text.
 func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
@@ -277,7 +267,10 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	if !read().Allowed() {
 		return
 	}
-	if n := d.watchmanTwin.RunOnce(aiconsent.WithAdmitted(ctx, "phase:watchman-twin")); n > 0 {
+	admitted := aiconsent.WithAdmitted(ctx, "phase:watchman-twin")
+	if n := d.watchmanTwin.RunOnce(admitted); n > 0 {
 		d.logger.Printf("watchman twin: deciding %d items", n)
 	}
+	// Starting a session is background AI too: only on an allowed pass.
+	d.watchmanTwin.Drive(admitted)
 }

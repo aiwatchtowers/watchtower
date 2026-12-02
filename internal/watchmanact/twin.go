@@ -86,9 +86,10 @@ type TwinDeps struct {
 	// Feed reads the last n lines of a session's chat feed for a restart's
 	// brief; nil or an error leaves the brief without them.
 	Feed func(ctx context.Context, sessionID int64, n int) ([]string, error)
-	// LiveForTarget is a live armed session bound to a target other than
-	// except (the session a restart replaces), if any — the start path keeps
-	// one per target; nil = none is live.
+	// LiveForTarget is a live session, armed or not, bound to the target or
+	// anywhere in its subtree, other than except (the session a restart
+	// replaces) — the start path keeps one per target (TargetLive); nil =
+	// none is live.
 	LiveForTarget func(ctx context.Context, targetID, except int64) (sessionID int64, ok bool, err error)
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item
@@ -129,6 +130,9 @@ type Twin struct {
 	// in this process, so a pass never starts one twice.
 	mu       sync.Mutex
 	starting map[int64]bool
+	// drives is the drive step's memory of each target between passes
+	// (guarded by mu; drive.go).
+	drives map[int64]*driveMemo
 	// stalls is the stall watch's memory between ticks (stallMemo).
 	stalls map[int64]*stallMemo
 	// targetStarts holds the targets a startForTarget is running for.
@@ -333,7 +337,13 @@ func (j *job) now() time.Time { return j.t.d.Clock() }
 
 // outcome is the item's finish: the decision's columns when there is one.
 func (j *job) outcome(outcome string) db.WatchmanOutcome {
-	return outcomeOf(j.dec, outcome, j.now())
+	o := outcomeOf(j.dec, outcome, j.now())
+	if j.it.Kind == "merge" {
+		// A merge item keeps the round it rests on (an umbrella's final item
+		// carries its approving round; the merge gate re-checks it).
+		o.RoundID = j.it.RoundID
+	}
+	return o
 }
 
 // outcomeOf is a finish with outcome at at, with dec's columns when there is

@@ -47,10 +47,10 @@ type StartReq struct {
 }
 
 // canStart reports whether a start for r may be made now, without making it:
-// the target is still armed, no other live armed session is on it, the daily
-// cap is not reached and the retry rule allows another try. A target at the
-// cap gets its cap card here (once a day), so a caller that stops short on a
-// false answer leaves the owner one card.
+// the target is still armed, no other live session is on it or its subtree
+// (LiveForTarget), the daily cap is not reached and the retry rule allows
+// another try. A target at the cap gets its cap card here (once a day), so a
+// caller that stops short on a false answer leaves the owner one card.
 func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
 	ok, _, err = t.canStartCarded(ctx, r)
 	return ok, err

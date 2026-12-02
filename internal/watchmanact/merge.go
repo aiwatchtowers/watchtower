@@ -57,7 +57,7 @@ const (
 
 // Park copy (spec, exact).
 const (
-	reasonPRClosed     = "the PR was closed"
+	reasonPRClosed     = db.WatchmanParkPRClosed
 	reasonNoCI         = "CI never reported on the PR"
 	reasonPROpenFailed = "the PR could not be opened"
 	reasonGitHubDown   = "GitHub could not be reached"
@@ -241,6 +241,17 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 			j.finishMerge(ctx, p, j.outcome(OutcomeDeferredToEnd), intoUmbrella)
 			return
 		}
+		// A merge already called on the umbrella's PR by another of its items
+		// and not settled: never a second call; that PR is reconciled first.
+		calls, err := t.d.DB.WatchmanUnsettledMergeCalls(ctx, j.it.ID)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if len(calls) > 0 {
+			j.reconcileOtherCall(ctx, p, calls[0])
+			return
+		}
 	case caseNoUmbrella:
 	}
 	j.mergePR(ctx, p)
@@ -278,22 +289,39 @@ func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, err
 }
 
 // mergeOwed reports whether the item is still Watchman's to merge: its
-// session or target is armed and, for a round's item, that round is still
-// the session's newest round in any state, sent and approved (a newer
-// round, even one the owner opened and has not sent, supersedes it).
+// session or target is armed and the round it rests on — a round's item its
+// own, an umbrella's final item the approving round it carries (none: not
+// owed) — is still that session's newest round in any state, sent and
+// approved (a newer round, even one the owner opened and has not sent,
+// supersedes it).
 func (j *job) mergeOwed() (bool, error) {
 	armed, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
 	if err != nil || !armed {
 		return false, err
 	}
-	if j.it.RefKind != "round" {
-		return true, nil
+	switch {
+	case j.it.RefKind == "round":
+		return j.t.roundStillApproved(j.it.WorkbenchID, j.it.SessionID, j.it.RefID)
+	case j.it.RoundID == 0:
+		// An umbrella's final item with no approving round: fail closed
+		// (superseded); the drive step queues it again on a fresh Approve.
+		return false, nil
 	}
-	last, err := j.t.d.DB.WatchmanLatestRound(j.it.WorkbenchID, j.it.SessionID)
+	r, err := j.t.d.DB.ReviewRoundByID(j.it.RoundID)
+	if err != nil || r == nil || !r.SessionID.Valid {
+		return false, err
+	}
+	return j.t.roundStillApproved(j.it.WorkbenchID, r.SessionID.Int64, r.ID)
+}
+
+// roundStillApproved reports whether round is still session's newest round
+// in any state, sent and approved.
+func (t *Twin) roundStillApproved(workbenchID, sessionID, round int64) (bool, error) {
+	last, err := t.d.DB.WatchmanLatestRound(workbenchID, sessionID)
 	if err != nil {
 		return false, err
 	}
-	return last != nil && last.ID == j.it.RefID && (last.Status == "sent" || last.Status == "delivered") &&
+	return last != nil && last.ID == round && (last.Status == "sent" || last.Status == "delivered") &&
 		last.Outcome == db.ReviewOutcomeApproved, nil
 }
 
@@ -505,8 +533,10 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	age := j.now().Sub(j.it.CreatedAt)
 	if pr == nil {
-		if age < mergeGrace {
-			j.deferFor(mergeDefer) // the agent's time to open it
+		if age < mergeGrace && j.it.RefKind != "target" {
+			// The agent's time to open it; nobody else opens the umbrella's
+			// final PR, so the drive step's final item opens it at once.
+			j.deferFor(mergeDefer)
 			return
 		}
 		// Open only the approved head: never a tip the review did not see,
@@ -626,6 +656,16 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	} else if park != "" {
 		j.park(ctx, park)
+		return
+	}
+	// A PR whose earlier merge call was settled on its close is never merged
+	// (reopened, it keeps its number): only another PR of the branch may be.
+	if closed, err := j.closedCallOn(ctx, pr.Number); err != nil || closed {
+		if err != nil {
+			j.fail(ctx, err)
+		} else {
+			j.park(ctx, reasonPRClosed)
+		}
 		return
 	}
 	// Marked first, so a pass after a restart knows this merge was Watchman's.
@@ -765,6 +805,130 @@ func (j *job) reconcileCalled(ctx context.Context, p mergePlace, n int) {
 		}
 		j.deferFor(ciDefer)
 	}
+}
+
+// reconcileOtherCall settles the umbrella's merge call made by another item
+// (other, its mark naming the PR) before this item may call one. other
+// still open and armed → it reconciles itself, this one waits; other taken
+// back (never leased again) or done → its PR is read by number, never merged
+// here: MERGED → other settled merged with its own board moves (Watchman's
+// merge when it landed other's approved head) and this item goes on next
+// pass; CLOSED → other settled parked on the close (that PR is never merged;
+// a new PR of the branch may be) and this item goes on next pass, where a PR
+// closed on its own head parks it; still OPEN → waits up to mergeWaitMax
+// after that call, then parks (one card).
+func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.WatchmanItem) {
+	if other.State != "done" {
+		armed, err := j.t.d.DB.WatchmanItemArmed(other.SessionID, other.TargetID)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if armed {
+			j.deferFor(ciDefer)
+			return
+		}
+	}
+	n, ok := mergeMarkPR(other.Error)
+	if !ok {
+		j.park(ctx, reasonMergeStuck)
+		return
+	}
+	pr, err := ReadPRNumber(ctx, j.t.d.Run, p.dir, n)
+	if err != nil {
+		j.fail(ctx, ghErr(err))
+		return
+	}
+	switch pr.State {
+	case "MERGED":
+		if err := j.t.settleOtherMerged(ctx, p, other, pr, j.now()); err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		j.deferFor(ciDefer)
+	case "CLOSED":
+		if err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+			_, err := db.SettleWatchmanMergeClosedTx(ctx, tx, other.ID, j.now())
+			return err
+		}); err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		j.deferFor(ciDefer)
+	default:
+		called, ok := mergeMarkTime(other.Error)
+		if !ok || j.now().Sub(called) >= mergeWaitMax {
+			j.park(ctx, reasonMergeStuck)
+			return
+		}
+		j.deferFor(ciDefer)
+	}
+}
+
+// closedCallOn reports whether a merge call on PR n of this item's branch
+// was settled on that PR's close (db.WatchmanClosedMergeCalls).
+func (j *job) closedCallOn(ctx context.Context, n int) (bool, error) {
+	closed, err := j.t.d.DB.WatchmanClosedMergeCalls(ctx, j.it.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, c := range closed {
+		if m, ok := mergeMarkPR(c.Error); ok && m == n {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// settleOtherMerged records merge item other merged by PR pr (read MERGED by
+// the number its merge call named) together with the board moves of the
+// leaves that PR covers — other's session's own leaves on the branch, to the
+// column of the base it landed in (p is this item's place: the same branch
+// and folder, read from the checkout that read the PR) — in one
+// transaction. The umbrella's Complete leaves are not swept here: whether
+// that PR covered them is not known; the umbrella's own landing moves them.
+// The moves are written only while other's session or target is still armed
+// (re-read in the transaction); a Take back leaves the board alone and
+// records the merge only. A settle that matches no row (it reads merged
+// already, or a live pass holds it) writes nothing.
+func (t *Twin) settleOtherMerged(ctx context.Context, p mergePlace, other db.WatchmanItem, pr *PRInfo, now time.Time) error {
+	rationale := mergedBySomeoneElse
+	if pr.HeadOID == other.ApprovedHead {
+		rationale = mergeCommit(ctx, t.d.Run, p.dir, pr.Number)
+	}
+	armed, err := t.d.DB.WatchmanItemArmed(other.SessionID, other.TargetID)
+	if err != nil {
+		return err
+	}
+	var moves []leafMove
+	if armed {
+		into := intoMain
+		if pr.BaseRef != p.def {
+			into = intoUmbrella
+		}
+		if moves, err = t.sessionLeafMoves(ctx, other, p.branch, into); err != nil {
+			return fmt.Errorf("reading the leaves merge item %d closes: %w", other.ID, err)
+		}
+	}
+	err = t.d.DB.WithTx(func(tx *sql.Tx) error {
+		ok, err := db.SettleWatchmanMergedTx(ctx, tx, other.ID, fmt.Sprintf("PR #%d into %s", pr.Number, pr.BaseRef), rationale, now)
+		if err != nil || !ok || len(moves) == 0 {
+			return err
+		}
+		if armed, err := db.WatchmanItemArmedTx(tx, other.SessionID, other.TargetID); err != nil || !armed {
+			return err
+		}
+		for _, m := range moves {
+			if _, err := db.CloseTargetIfTx(tx, m.id, m.from, 0, "done", m.column); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		t.wake()
+	}
+	return err
 }
 
 // prFate sorts the PR read for an item approved at head and created at
@@ -1124,25 +1288,13 @@ func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcom
 
 // mergeLeafMoves reads the leaves a merge closes (finishMerge); into is where it landed.
 func (t *Twin) mergeLeafMoves(ctx context.Context, it db.WatchmanItem, p mergePlace, into string) ([]leafMove, error) {
-	cols, err := t.d.DB.GetBoardColumns(it.WorkbenchID)
+	moves, err := t.sessionLeafMoves(ctx, it, p.branch, into)
 	if err != nil {
 		return nil, err
 	}
-	column := doneColumn(cols, columnComplete)
-	if into == intoMain {
-		column = doneColumn(cols, columnDone)
-	}
-	var moves []leafMove
-	if it.SessionID != 0 {
-		leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, p.branch)
-		if err != nil {
-			return nil, err
-		}
-		for _, l := range leaves {
-			if l.Status == "in_progress" || l.Status == "in_review" {
-				moves = append(moves, leafMove{id: int64(l.ID), from: l.Status, column: column})
-			}
-		}
+	column, err := t.landingColumn(it.WorkbenchID, into)
+	if err != nil {
+		return nil, err
 	}
 	if into == intoMain && p.mergeCase() == caseUmbrella && column != "" {
 		done, err := t.d.DB.WatchmanDoneLeavesInColumn(p.umbrellaTarget, columnComplete)
@@ -1151,6 +1303,42 @@ func (t *Twin) mergeLeafMoves(ctx context.Context, it db.WatchmanItem, p mergePl
 		}
 		for _, l := range done {
 			moves = append(moves, leafMove{id: int64(l.ID), from: "done", column: column})
+		}
+	}
+	return moves, nil
+}
+
+// landingColumn is the board column a merge lands its leaves in, into being
+// where it landed ("" = the done status's first column).
+func (t *Twin) landingColumn(workbenchID int64, into string) (string, error) {
+	cols, err := t.d.DB.GetBoardColumns(workbenchID)
+	if err != nil {
+		return "", err
+	}
+	if into == intoMain {
+		return doneColumn(cols, columnDone), nil
+	}
+	return doneColumn(cols, columnComplete), nil
+}
+
+// sessionLeafMoves are the moves of the leaves the session of item it worked on
+// branch that are still in progress or in review (none without a session).
+func (t *Twin) sessionLeafMoves(ctx context.Context, it db.WatchmanItem, branch, into string) ([]leafMove, error) {
+	if it.SessionID == 0 {
+		return nil, nil
+	}
+	column, err := t.landingColumn(it.WorkbenchID, into)
+	if err != nil {
+		return nil, err
+	}
+	leaves, err := t.d.DB.WatchmanSessionLeaves(ctx, it.SessionID, branch)
+	if err != nil {
+		return nil, err
+	}
+	var moves []leafMove
+	for _, l := range leaves {
+		if l.Status == "in_progress" || l.Status == "in_review" {
+			moves = append(moves, leafMove{id: int64(l.ID), from: l.Status, column: column})
 		}
 	}
 	return moves, nil
