@@ -420,7 +420,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		return classifySignInError(cmd.Context(), err), nil
 	}
 	// A Calendar-only row of the same login is moved, not doubled (#2522).
-	accountID, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
+	accountID, since, err := googleGrantCalendarRow(cmd.Context(), cfg.WorkspaceDir(), database, grant, 0, cmd.ErrOrStderr())
 	if err != nil {
 		// A stopped command (SIGTERM) is the cancelled result; a database
 		// error stays the command's.
@@ -430,7 +430,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		return companyCheckResult{}, err
 	}
 	// Refusals of the grant come before anything is stored.
-	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, "")
+	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, since)
 	if err != nil {
 		return refusedGrant(err)
 	}

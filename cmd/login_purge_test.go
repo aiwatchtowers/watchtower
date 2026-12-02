@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/company"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/gmail"
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
 	"watchtower/internal/policy/policytest"
@@ -86,7 +87,7 @@ func TestGoogleLoginDuringPurge_Refused(t *testing.T) {
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	cmd.SetContext(context.Background())
-	_, _, err = loginAndSaveGoogleToken(cmd, cfg, database, id, calendar.GoogleOAuthConfig{}, false, nil, true, false, false)
+	_, _, err = googleLoginConsent(cmd, cfg, database, id, calendar.GoogleOAuthConfig{}, nil, true, false, false)
 	require.ErrorIs(t, err, errLoginDuringPurge)
 	assert.False(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Exists())
 }
@@ -256,7 +257,7 @@ func TestSlackLoginPurgeDeletesBeforeLogin_NoTokenLeft(t *testing.T) {
 	cfg, database, id := slackLoginEnv(t)
 	onLoginPurgeCheck(t, "slack", id, 1, func() {
 		startRunningPurge(t, database, "slack", id)
-		require.NoError(t, purge.DeleteSignInFiles(context.Background(), cfg.WorkspaceDir(), "slack", id, nil))
+		require.NoError(t, purge.DeleteSignInFiles(context.Background(), cfg.WorkspaceDir(), "slack", id))
 	})
 
 	_, err := connectSlackAccount(context.Background(), cfg, database, id,
@@ -690,8 +691,10 @@ func TestWriteConnectedAccount_PurgeDoneSinceSignInOpenedRefused(t *testing.T) {
 	assert.Equal(t, "ok", env.account(t, id).Status)
 }
 
-// Google has no token lock: a refused login deletes the token file only
-// while it still holds this login's token; another login's file stays.
+// A refused Google login drops only what it saved (#2559; before the
+// Google token lock, a compare of the token file): one refused under the
+// lock before its save leaves another login's token; one refused after its
+// save — a purge that starts right after the locked check — drops its own.
 func TestRecordGoogleConnection_RefusedKeepsAnotherLoginsToken(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "test"}
@@ -704,7 +707,8 @@ func TestRecordGoogleConnection_RefusedKeepsAnotherLoginsToken(t *testing.T) {
 	startRunningPurge(t, database, "google", id)
 	r := googleConnectResult{wantGmail: true, gmEnabled: true, email: "owner@example.com"}
 
-	err = recordGoogleConnection(io.Discard, io.Discard, "", cfg, database, id, &calendar.OAuthToken{AccessToken: "mine"}, "", r)
+	err = recordGoogleConnection(context.Background(), io.Discard, io.Discard, "", cfg, database, id, "",
+		googleLogin{token: &calendar.OAuthToken{AccessToken: "mine"}}, r)
 	require.ErrorIs(t, err, errLoginDuringPurge)
 	assert.True(t, store.Exists(), "another login's token stays")
 	acct, err := database.GetGoogleAccount(id)
@@ -712,9 +716,132 @@ func TestRecordGoogleConnection_RefusedKeepsAnotherLoginsToken(t *testing.T) {
 	assert.Empty(t, acct.Email, "a refused login writes no connection")
 	assert.False(t, acct.GmailEnabled)
 
-	err = recordGoogleConnection(io.Discard, io.Discard, "", cfg, database, id, &calendar.OAuthToken{AccessToken: "theirs"}, "", r)
+	own, err := database.CreateGoogleAccount(db.GoogleAccount{})
+	require.NoError(t, err)
+	ownStore := calendar.NewAccountTokenStore(cfg.WorkspaceDir(), own)
+	onLoginPurgeCheck(t, "google", own, 1, func() { startRunningPurge(t, database, "google", own) })
+	err = recordGoogleConnection(context.Background(), io.Discard, io.Discard, "", cfg, database, own, "",
+		googleLogin{token: &calendar.OAuthToken{AccessToken: "mine"}}, r)
 	require.ErrorIs(t, err, errLoginDuringPurge)
-	assert.False(t, store.Exists(), "this login's own token goes")
+	assert.False(t, ownStore.Exists(), "this login's own token goes")
+}
+
+// googleReloginEnv is an existing Google row (Calendar and Gmail, address on
+// record) and a consent whose access token is *next, for connectGoogleAccount.
+func googleReloginEnv(t *testing.T, row db.GoogleAccount) (*googleAddHarness, int64, *string) {
+	t.Helper()
+	h := newGoogleAddHarness(t, "a@example.com")
+	id, err := h.database.CreateGoogleAccount(row)
+	require.NoError(t, err)
+	next := "a"
+	googleOAuthLogin = func(context.Context, calendar.GoogleOAuthConfig, io.Writer, ...calendar.LoginOptions) (*calendar.OAuthToken, error) {
+		return &calendar.OAuthToken{AccessToken: next, RefreshToken: next + "-refresh",
+			Scope: calendar.ScopeCalendarReadonly + " " + gmail.ScopeGmailReadonly}, nil
+	}
+	return h, id, &next
+}
+
+// A stale Google login (checked before its consent, then paused) while a
+// purge ran to its end and a newer login revived the account: the stale one
+// is refused under the token lock before it saves, so the newer login's
+// token and the ok row stay (#2559).
+func TestGoogleLoginStaleAfterNewerRevival_RefusedNewerTokenKept(t *testing.T) {
+	h, id, next := googleReloginEnv(t, db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	onLoginPurgeCheckAt(t, "google", id, 1, func(string) string {
+		startAndFinishPurge(t, h.database, h.cfg.WorkspaceDir(), "google", id)
+		backdatePurge(t, h.database, "google", id)
+		*next = "newer"
+		cmd, _ := cmdWithFlags(t, googleLoginCmd, nil)
+		require.NoError(t, connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false))
+		*next = "stale"
+		return earlierCheck
+	})
+	cmd, _ := cmdWithFlags(t, googleLoginCmd, nil)
+
+	err := connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false)
+	require.ErrorIs(t, err, errLoginDuringPurge)
+	tok, err := calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Load()
+	require.NoError(t, err, "the newer login's token stays")
+	assert.Equal(t, "newer", tok.AccessToken)
+	assert.Equal(t, "ok", rowStatus(t, h.database, "google_accounts", id))
+}
+
+// A Google login holds its token lock from its locked check to its ok: a
+// purge's delete of the account's files (purge.DeleteSignInFiles, as
+// deleteTokens) cannot run in between — it waits, here with a context
+// already done so the wait fails at once — and the login lands whole.
+func TestGoogleLoginHoldsTokenLock_PurgeDeleteWaits(t *testing.T) {
+	h, id, _ := googleReloginEnv(t, db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	store := calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id)
+	require.NoError(t, store.Save(&calendar.OAuthToken{AccessToken: "old", RefreshToken: "r"}))
+	var deleteErr error
+	onLoginPurgeCheck(t, "google", id, 2, func() {
+		done, cancel := context.WithCancel(context.Background())
+		cancel()
+		deleteErr = purge.DeleteSignInFiles(done, h.cfg.WorkspaceDir(), "google", id)
+	})
+	cmd, _ := cmdWithFlags(t, googleLoginCmd, nil)
+
+	require.NoError(t, connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false))
+	require.Error(t, deleteErr, "the purge's delete waits for the login's lock")
+	assert.Contains(t, deleteErr.Error(), "lock")
+	tok, err := store.Load()
+	require.NoError(t, err, "the login's token is in place")
+	assert.Equal(t, "a", tok.AccessToken)
+	assert.Equal(t, "ok", rowStatus(t, h.database, "google_accounts", id))
+
+	require.NoError(t, purge.DeleteSignInFiles(context.Background(), h.cfg.WorkspaceDir(), "google", id))
+	assert.False(t, store.Exists(), "once the lock is free the delete runs")
+}
+
+// A refused Re-login of a legacy row not tied to a company drops the token
+// it saved but keeps google_credentials_<id>.json: that login never wrote it
+// (#2560).
+func TestGoogleLegacyUntiedReloginRefused_KeepsCredentialsFile(t *testing.T) {
+	h, id, _ := googleReloginEnv(t, db.GoogleAccount{Email: "a@example.com", CalendarEnabled: true, GmailEnabled: true})
+	creds := calendar.NewCredentialStore(h.cfg.WorkspaceDir(), id)
+	own := &calendar.Credentials{ClientID: "own-client.apps.googleusercontent.com", ClientSecret: "own-secret"}
+	require.NoError(t, creds.Save(own))
+	onLoginPurgeCheck(t, "google", id, 2, func() { startRunningPurge(t, h.database, "google", id) })
+	cmd, _ := cmdWithFlags(t, googleLoginCmd, nil)
+
+	err := connectGoogleAccount(cmd, h.cfg, h.database, id, true, true, false)
+	require.ErrorIs(t, err, errLoginDuringPurge)
+	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), id).Exists(), "the login dropped its token")
+	got, err := creds.Load()
+	require.NoError(t, err, "the credentials file this login did not write stays")
+	assert.Equal(t, own, got)
+}
+
+// The Calendar-only row a company grant moves (#2522) takes its first purge
+// check before Google is asked which login it is: a purge that starts and
+// runs to its end during that lookup refuses the grant before anything is
+// written (#2559).
+func TestGoogleGrantCalendarRowPurgedDuringLookup_Refused(t *testing.T) {
+	h := newGoogleAddHarness(t, "a@example.com")
+	policytest.Set(t, nil)
+	row, err := h.database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), row).Save(&calendar.OAuthToken{AccessToken: "a", RefreshToken: "r"}))
+	orig := googleAccountLogin
+	t.Cleanup(func() { googleAccountLogin = orig })
+	googleAccountLogin = func(context.Context, calendar.GoogleOAuthConfig, string) (string, error) {
+		startAndFinishPurge(t, h.database, h.cfg.WorkspaceDir(), "google", row)
+		return "a@example.com", nil
+	}
+
+	res, err := ownGoogleJSONResult(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, checkRejected, res.Result)
+	assert.Equal(t, "purge_running", res.Code)
+	assert.False(t, calendar.NewAccountTokenStore(h.cfg.WorkspaceDir(), row).Exists(), "no token written")
+	acct, err := h.database.GetGoogleAccount(row)
+	require.NoError(t, err)
+	assert.Equal(t, "purged", acct.Status)
+	accounts, err := h.database.ListGoogleAccounts()
+	require.NoError(t, err)
+	assert.Len(t, accounts, 1, "no second row")
 }
 
 // A SIGTERM while the grant's Calendar-only row is looked up is the
