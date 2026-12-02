@@ -379,7 +379,12 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         /// The folders `--folder` reads asked for, in order.
         var folderReads: [String] { lock.withLock { folders } }
 
+        /// Runs when `integrate status` is read (a group's Work on it reads
+        /// it before its start begins).
+        var onStatus: (@Sendable () async -> Void)?
+
         func run(args: [String]) async throws -> Data {
+            if args.starts(with: ["integrate", "status"]) { await onStatus?() }
             guard let folder = args.firstIndex(of: "--folder").map({ args[$0 + 1] }) else { return Data() }
             lock.withLock { folders.append(folder) }
             let worktree = folder.contains("/.claude/worktrees/")
@@ -846,6 +851,45 @@ final class WorkbenchesViewModelShellTests: XCTestCase {
         await slow.value
 
         XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+    }
+
+    /// Holds whoever waits on it until opened.
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<Void, Never>?
+        var reached: Bool { lock.withLock { waiting != nil } }
+        func wait() async { await withCheckedContinuation { gate in lock.withLock { waiting = gate } } }
+        func open() { lock.withLock { waiting }?.resume() }
+    }
+
+    /// A later start suspended between its ticket and its begin (a group's
+    /// Work on it reads the workbench status first): a line an earlier start
+    /// shows in that gap was not shown when the later start was asked for,
+    /// so its quiet finish keeps it.
+    func testALineShownBetweenALaterStartsTicketAndItsBeginStays() async throws {
+        try goListsEveryStart(notices: ["Started in the folder: the first start", nil])
+        let group = try await pool.write { [projectID] db -> Int64 in
+            let group = try TestDatabase.insertWorkbenchTarget(db, projectID: projectID, text: "Group")
+            _ = try TestDatabase.insertWorkbenchTarget(db, projectID: projectID, text: "Leaf", parentID: group)
+            return group
+        }
+        let held = try holdSessionReads(1)
+        let earlier = Task { await self.vm.newSession(projectID: self.projectID, agent: .claude) }
+        try await yieldUntil { held.gates.count == 1 }
+        let gate = Gate()
+        folderStatus.onStatus = { await gate.wait() }
+        let later = Task { await self.vm.workOn(targetID: group, targetText: "Group", projectID: self.projectID) }
+        try await yieldUntil { gate.reached }
+
+        held.gates[0].resume()
+        await earlier.value
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start")
+        gate.open()
+        await later.value
+
+        XCTAssertEqual(runner.startedIDs.count, 2)
+        XCTAssertEqual(vm.startNotice[projectID], "Started in the folder: the first start",
+                       "the later start was asked for before the line showed: its quiet finish keeps it")
     }
 
     func testTwoIdenticalSetupLinesShowOnce() {
