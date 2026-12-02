@@ -4,9 +4,9 @@ import Observation
 import WatchtowerCore
 import WatchtowerInterface
 
-/// One open Inbox Tune panel (Inbox redesign spec §4, the shape of the
-/// retired Analytics tuning chat): the engine of the shown conversation (from the app-wide
-/// `EmbeddedChatCenter`, so a turn keeps streaming after the panel goes),
+/// One open Inbox Tune panel (Inbox redesign spec §4): the engine of the
+/// shown conversation (from the app-wide `EmbeddedChatCenter`, so a turn
+/// keeps streaming after the panel goes),
 /// the recent Tune conversations, the empty state's figures and the shown
 /// conversation's proposals — its `agent_actions` rows. Made when the panel
 /// opens, `close()`d when it goes.

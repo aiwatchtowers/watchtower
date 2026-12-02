@@ -408,8 +408,8 @@ func visibleOn(t *Tool, surface string) bool {
 func namedOnlySurface(surface string) bool { return surface == SurfaceInboxTuning }
 
 // VisibleOn reports whether surface may see t (a surface-less tool is
-// visible everywhere but on a named-only surface) — the check Propose makes, for a caller that wants it
-// before paying for the call's arguments.
+// visible everywhere but on a named-only surface) — the check Propose makes,
+// for a caller that wants it before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
 
 // All returns every registered tool in registration order.
