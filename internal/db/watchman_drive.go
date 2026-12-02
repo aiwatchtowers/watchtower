@@ -24,12 +24,13 @@ const (
 // WatchmanArmedTarget is one target the owner handed to Watchman.
 type WatchmanArmedTarget struct {
 	TargetID, WorkbenchID int64
+	ArmedAt               time.Time
 }
 
 // WatchmanArmedTargets lists the outermost armed targets that live on a
-// workbench, oldest arming first: a target under another armed target is
-// covered by that one's drive (one drive per subtree, whichever was armed
-// first).
+// workbench, oldest arming first, with when each was armed: a target under
+// another armed target is covered by the outermost one's drive (one drive
+// per subtree, whatever the arming order).
 func (db *DB) WatchmanArmedTargets() ([]WatchmanArmedTarget, error) {
 	rows, err := db.Query(`WITH RECURSIVE up(start, id) AS (
 			SELECT a.ref_id, t.parent_id FROM watchman_arming a JOIN targets t ON t.id = a.ref_id
@@ -37,7 +38,7 @@ func (db *DB) WatchmanArmedTargets() ([]WatchmanArmedTarget, error) {
 			UNION
 			SELECT up.start, t.parent_id FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL
 		)
-		SELECT a.ref_id, t.project_id FROM watchman_arming a
+		SELECT a.ref_id, t.project_id, a.armed_at FROM watchman_arming a
 		JOIN targets t ON t.id = a.ref_id
 		WHERE a.scope = 'target' AND t.project_id IS NOT NULL
 		  AND NOT EXISTS (SELECT 1 FROM up JOIN watchman_arming b ON b.scope = 'target' AND b.ref_id = up.id
@@ -50,8 +51,12 @@ func (db *DB) WatchmanArmedTargets() ([]WatchmanArmedTarget, error) {
 	var out []WatchmanArmedTarget
 	for rows.Next() {
 		var a WatchmanArmedTarget
-		if err := rows.Scan(&a.TargetID, &a.WorkbenchID); err != nil {
+		var at string
+		if err := rows.Scan(&a.TargetID, &a.WorkbenchID, &at); err != nil {
 			return nil, err
+		}
+		if a.ArmedAt, err = time.Parse(time.RFC3339Nano, at); err != nil {
+			return nil, fmt.Errorf("parsing watchman armed_at %q: %w", at, err)
 		}
 		out = append(out, a)
 	}
@@ -79,9 +84,11 @@ func (db *DB) targetWorkbench(id int64) (int64, error) {
 // flight, or stopped for the owner, so the drive step waits: a merge item
 // queued, deciding or waiting for a fix; a handover not yet decided, or
 // whose next session is still owed (its own start path starts it); a
-// handover parked while its ask is still open (the owner's call); a
-// handover whose next session failed to start or may have started, until a
-// session is started in the subtree after it (the owner picked it up).
+// handover parked for the owner (whoever answered its ask since: the journal
+// item is the owner's until he marks it done); a handover whose next session
+// failed to start or may have started, until the owner marks it done or a
+// real agent session (one that reported, or a confirmed start) was started
+// in the subtree after it — a failed launch's leftover row is no evidence.
 func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 	project, err := db.targetWorkbench(targetID)
 	if err != nil {
@@ -92,11 +99,12 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 		AND ((wi.kind = 'merge' AND wi.state IN ('queued', 'deciding', 'waiting_fix'))
 		  OR (wi.kind = 'handover' AND (wi.state IN ('queued', 'deciding')
 		      OR (wi.state = 'done' AND wi.error IN (?3, ?4))
-		      OR (wi.state = 'done' AND wi.outcome = 'parked' AND wi.ref_kind = 'ask'
-		          AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = wi.ref_id AND a.status = 'open'))
-		      OR (wi.state = 'done' AND (substr(wi.error, 1, length(?5)) = ?5 OR wi.error = ?6)
+		      OR (wi.state = 'done' AND wi.outcome = 'parked' AND wi.owner_done_at IS NULL)
+		      OR (wi.state = 'done' AND (substr(wi.error, 1, length(?5)) = ?5 OR wi.error = ?6) AND wi.owner_done_at IS NULL
 		          AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM down)
-		              AND ts.created_at > COALESCE(wi.decided_at, wi.created_at))))))`,
+		              AND ts.created_at > COALESCE(wi.decided_at, wi.created_at)
+		              AND (ts.agent_state_at IS NOT NULL
+		                   OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.ok = 1 AND st.session_id = ts.id)))))))`,
 		targetID, project, WatchmanStartPending, WatchmanStartClaimed,
 		WatchmanHandoverStartFailedPrefix, WatchmanHandoverMayHaveStarted).Scan(&n)
 	if err != nil {
@@ -180,17 +188,16 @@ const (
 
 // QueueWatchmanFinalMerge queues the umbrella's final merge item of target
 // it.TargetID — kind merge, ref ('target', it.TargetID), the umbrella branch
-// in it.Question, the approved head in it.ApprovedHead — in one write
-// transaction that re-reads the target's arming (a target taken back gets
-// nothing). Only one such item can exist per target, so an existing one is
-// reused: one that finished deferred_to_end is put back in the queue; one
-// superseded only on a new approved head (the same head would supersede
-// again); one parked only on a new approved head and when requeueParked
-// accepts its park reason (a cause a push remedies — never the owner's
-// closing the PR). An open or merged item, and one whose merge call was made
-// (its mark must stay: WATCHMAN-03), are kept. The fix-request count stays
-// with the item, so the branch's fix budget holds across a requeue.
-func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now time.Time, requeueParked func(reason string) bool) (int64, WatchmanFinalMergeResult, error) {
+// in it.Question, the approved head in it.ApprovedHead and the approving
+// round in it.RoundID (the merge step checks it is still the session's
+// newest approved round) — in one write transaction that re-reads the
+// target's arming (a target taken back gets nothing). Only one such item can
+// exist per target, so an existing one is reused: put back in the queue when
+// it is done, carries no merge-call mark (WATCHMAN-03; never merged twice)
+// and requeue accepts it as read in this transaction; else kept. The
+// fix-request count stays with the item, so the branch's fix budget holds
+// across a requeue.
+func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now time.Time, requeue func(WatchmanItem) bool) (int64, WatchmanFinalMergeResult, error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, WatchmanFinalKept, fmt.Errorf("queueing the final merge of target %d: %w", it.TargetID, err)
@@ -209,16 +216,11 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		return 0, WatchmanFinalKept, err
 	}
 	if !inserted {
-		var state, outcome, head, errText, park string
-		if err := tx.QueryRowContext(ctx, `SELECT state, outcome, approved_head, error, park_reason FROM watchman_items WHERE id = ?`, id).
-			Scan(&state, &outcome, &head, &errText, &park); err != nil {
+		cur, err := scanWatchmanItem(tx.QueryRowContext(ctx, `SELECT `+watchmanItemCols+` FROM watchman_items WHERE id = ?`, id))
+		if err != nil {
 			return 0, WatchmanFinalKept, fmt.Errorf("reading the final merge item %d: %w", id, err)
 		}
-		moved := head != it.ApprovedHead
-		requeue := state == "done" && !strings.HasPrefix(errText, WatchmanMergeCallPrefix) &&
-			(outcome == "deferred_to_end" || (outcome == "superseded" && moved) ||
-				(outcome == "parked" && moved && requeueParked != nil && requeueParked(park)))
-		if !requeue {
+		if cur.State != "done" || strings.HasPrefix(cur.Error, WatchmanMergeCallPrefix) || requeue == nil || !requeue(*cur) {
 			return id, WatchmanFinalKept, nil
 		}
 		q := []rune(it.Question)
@@ -233,10 +235,33 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 			return 0, WatchmanFinalKept, fmt.Errorf("requeueing the final merge item %d: %w", id, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
+		return 0, WatchmanFinalKept, fmt.Errorf("recording the approving round of final merge item %d: %w", id, err)
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, WatchmanFinalKept, fmt.Errorf("queueing the final merge of target %d: %w", it.TargetID, err)
 	}
 	return id, WatchmanFinalQueued, nil
+}
+
+// WatchmanTargetArmedTx reports, inside tx, whether targetID or one of its
+// ancestors is armed (a write that must not land after a Take back re-reads
+// it in its own transaction).
+func WatchmanTargetArmedTx(ctx context.Context, tx *sql.Tx, targetID int64) (bool, error) {
+	return watchmanTargetArmedTx(ctx, tx, targetID)
+}
+
+// SettleWatchmanMergedTx finishes a done merge item merged — a PR the owner
+// merged by hand after the item ended (parked or superseded) — with choice
+// and rationale; false when it already reads merged.
+func SettleWatchmanMergedTx(ctx context.Context, tx *sql.Tx, id int64, choice, rationale string, now time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET outcome = 'merged', choice = ?, rationale = ?, decided_at = ?
+		WHERE id = ? AND kind = 'merge' AND state = 'done' AND outcome != 'merged'`, choice, rationale, wmTime(now), id)
+	if err != nil {
+		return false, fmt.Errorf("settling merge item %d merged: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // InsertWatchmanTargetFinished journals "the target is done" once: a drive

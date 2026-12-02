@@ -37,7 +37,10 @@ func TestWatchmanArmedTargets_OnlyTargets(t *testing.T) {
 	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: time.Now(), ArmedBy: "cli"}))
 	got, err := d.WatchmanArmedTargets()
 	require.NoError(t, err)
-	assert.Equal(t, []WatchmanArmedTarget{{TargetID: root, WorkbenchID: wb}}, got)
+	require.Len(t, got, 1)
+	assert.Equal(t, root, got[0].TargetID)
+	assert.Equal(t, wb, got[0].WorkbenchID)
+	assert.False(t, got[0].ArmedAt.IsZero())
 }
 
 func TestWatchmanTargetBusy(t *testing.T) {
@@ -200,6 +203,7 @@ func TestWatchmanArmedTargets_OutermostOnly(t *testing.T) {
 		require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: second, ArmedAt: at.Add(time.Second), ArmedBy: "cli"}))
 		got, err := d.WatchmanArmedTargets()
 		require.NoError(t, err)
-		assert.Equal(t, []WatchmanArmedTarget{{TargetID: root, WorkbenchID: wb}}, got, "inner armed first = %v", innerFirst)
+		require.Len(t, got, 1, "inner armed first = %v", innerFirst)
+		assert.Equal(t, root, got[0].TargetID)
 	}
 }

@@ -74,9 +74,10 @@ type TwinDeps struct {
 	Clock func() time.Time
 	// StopSession stops a session's run (the stall restart); nil = none.
 	StopSession func(ctx context.Context, sessionID int64) error
-	// LiveForTarget is a live armed session bound to a target other than
-	// except (the session a restart replaces), if any — the start path keeps
-	// one per target; nil = none is live.
+	// LiveForTarget is a live session, armed or not, bound to the target or
+	// anywhere in its subtree, other than except (the session a restart
+	// replaces) — the start path keeps one per target (TargetLive); nil =
+	// none is live.
 	LiveForTarget func(ctx context.Context, targetID, except int64) (sessionID int64, ok bool, err error)
 	// Wake asks the caller for another pass (non-blocking; nil = none): a
 	// decision ended, so a slot is free for an item left queued, or an item

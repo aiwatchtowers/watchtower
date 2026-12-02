@@ -278,22 +278,36 @@ func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, err
 }
 
 // mergeOwed reports whether the item is still Watchman's to merge: its
-// session or target is armed and, for a round's item, that round is still
-// the session's newest round in any state, sent and approved (a newer
+// session or target is armed and the round it rests on — a round's item its
+// own, an umbrella's final item the approving round it carries — is still
+// that session's newest round in any state, sent and approved (a newer
 // round, even one the owner opened and has not sent, supersedes it).
 func (j *job) mergeOwed() (bool, error) {
 	armed, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
 	if err != nil || !armed {
 		return false, err
 	}
-	if j.it.RefKind != "round" {
-		return true, nil
+	switch {
+	case j.it.RefKind == "round":
+		return j.t.roundStillApproved(j.it.WorkbenchID, j.it.SessionID, j.it.RefID)
+	case j.it.RoundID != 0:
+		r, err := j.t.d.DB.ReviewRoundByID(j.it.RoundID)
+		if err != nil || r == nil || !r.SessionID.Valid {
+			return false, err
+		}
+		return j.t.roundStillApproved(j.it.WorkbenchID, r.SessionID.Int64, r.ID)
 	}
-	last, err := j.t.d.DB.WatchmanLatestRound(j.it.WorkbenchID, j.it.SessionID)
+	return true, nil
+}
+
+// roundStillApproved reports whether round is still session's newest round
+// in any state, sent and approved.
+func (t *Twin) roundStillApproved(workbenchID, sessionID, round int64) (bool, error) {
+	last, err := t.d.DB.WatchmanLatestRound(workbenchID, sessionID)
 	if err != nil {
 		return false, err
 	}
-	return last != nil && last.ID == j.it.RefID && (last.Status == "sent" || last.Status == "delivered") &&
+	return last != nil && last.ID == round && (last.Status == "sent" || last.Status == "delivered") &&
 		last.Outcome == db.ReviewOutcomeApproved, nil
 }
 

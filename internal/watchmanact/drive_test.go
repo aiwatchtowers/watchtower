@@ -132,8 +132,15 @@ func (e *driveEnv) leaf(title, status string) int64 { return e.leafUnder(e.targe
 func (e *driveEnv) mergeOf(session, leaf int64, outcome, choice, branch string) int64 {
 	e.t.Helper()
 	e.rounds++
+	return e.mergeRef(session, leaf, 1000+e.rounds, outcome, choice, branch)
+}
+
+// mergeRef records a finished merge item of session on leaf for round ref.
+func (e *driveEnv) mergeRef(session, leaf, ref int64, outcome, choice, branch string) int64 {
+	e.t.Helper()
+	e.rounds++
 	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
-		RefID: e.rounds, Question: branch})
+		RefID: ref, Question: branch})
 	e.must(err)
 	require.True(e.t, ok)
 	// Finished in order, one second apart.
@@ -155,12 +162,47 @@ func (e *driveEnv) umbrella() {
 }
 
 // approveUmbrella records the twin's Approve of the umbrella branch itself
-// at head (its round's merge item, deferred to the end while leaves were open).
-func (e *driveEnv) approveUmbrella(head string) {
+// at head: an approved round of the session and its merge item (deferred to
+// the end while leaves were open). It returns the item.
+func (e *driveEnv) approveUmbrella(head string) int64 {
 	e.t.Helper()
-	id := e.mergeOf(e.session, e.target, OutcomeDeferredToEnd, "", "feature/x")
-	_, err := e.db.Exec(`UPDATE watchman_items SET approved_head = ? WHERE id = ?`, head, id)
+	round, err := e.db.CreateReviewRound(db.ReviewRound{ProjectID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
+		Source: db.ReviewSourceFolder, FolderRoot: "/tmp/acme", BaseSHA: "b1", BaseLabel: "main", TreeSHA: "t1", HeadSHA: head})
 	e.must(err)
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		ok, err := e.db.ApproveReviewRoundTx(tx, e.wb, round, false)
+		if err == nil && !ok {
+			err = errors.New("round not approved")
+		}
+		return err
+	}))
+	id := e.mergeRef(e.session, e.target, round, OutcomeDeferredToEnd, "", "feature/x")
+	_, err = e.db.Exec(`UPDATE watchman_items SET approved_head = ? WHERE id = ?`, head, id)
+	e.must(err)
+	return id
+}
+
+// newRound opens a new review round of the session on head (the owner's).
+func (e *driveEnv) newRound(head string) {
+	e.t.Helper()
+	_, err := e.db.CreateReviewRound(db.ReviewRound{ProjectID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
+		Source: db.ReviewSourceFolder, FolderRoot: "/tmp/acme", BaseSHA: "b1", BaseLabel: "main", TreeSHA: "t1", HeadSHA: head})
+	e.must(err)
+}
+
+// finalDone records the umbrella's final merge item finished with outcome
+// at head, park reason park, merge-call mark errText, decided at decided.
+func (e *driveEnv) finalDone(outcome, head, park, errText string, decided time.Time) int64 {
+	e.t.Helper()
+	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target,
+		Question: "feature/x"})
+	e.must(err)
+	require.True(e.t, ok)
+	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, approved_head = ?, error = ?, fix_requests = 2,
+		park_reason = ?, attempts = 3, owner_done_at = ?, decided_at = ? WHERE id = ?`,
+		outcome, head, errText, park, e.now().Format(time.RFC3339), decided.UTC().Format(time.RFC3339), id)
+	e.must(err)
+	return id
 }
 
 // setRemote sets the umbrella's head on GitHub.
@@ -292,27 +334,30 @@ func TestDrive_NoStartWhileMergePending(t *testing.T) {
 	}
 }
 
-// A handover the owner was handed (parked, its ask open), or whose next
-// session failed to start, is the owner's: the drive never starts over it.
+// A handover parked for the owner — whoever answered its ask since — or
+// whose next session failed to start, is the owner's: the drive starts
+// nothing over it until he marks it done (or, for a failed start, a real
+// agent session was started since).
 func TestDrive_ParkedHandoverBlocks(t *testing.T) {
-	t.Run("parked, ask open", func(t *testing.T) {
+	handover := func(e *driveEnv, outcome, errText string) int64 {
+		id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99})
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, error = ?, decided_at = ? WHERE id = ?`, outcome, errText,
+			time.Now().UTC().Add(time.Minute).Format(time.RFC3339), id)
+		e.must(err)
+		return id
+	}
+	markDone := func(e *driveEnv, id int64) {
+		_, err := e.db.Exec(`UPDATE watchman_items SET owner_done_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), id)
+		e.must(err)
+	}
+	t.Run("parked (its ask answered by the twin)", func(t *testing.T) {
 		e := newDriveEnv(t)
 		e.leaf("next", "todo")
-		var askID int64
-		e.must(e.db.WithTx(func(tx *sql.Tx) error {
-			var err error
-			askID, _, err = e.db.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
-				Kind: "question", Title: "Continue?", Payload: oneQuestion})
-			return err
-		}))
-		id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: askID})
-		e.must(err)
-		_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = 'x' WHERE id = ?`, id)
-		e.must(err)
+		id := handover(e, OutcomeParked, "")
 		e.drive()
 		e.wantStarts()
-		_, err = e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = 'Continue' WHERE id = ?`, askID)
-		e.must(err)
+		markDone(e, id)
 		e.drive()
 		e.wantStarts(e.group())
 	})
@@ -323,23 +368,35 @@ func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
 			e.leaf("next", "todo")
-			id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99})
-			e.must(err)
-			_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered', error = ?, decided_at = ? WHERE id = ?`, errText,
-				time.Now().UTC().Add(time.Minute).Format(time.RFC3339), id)
-			e.must(err)
+			handover(e, OutcomeAnswered, errText)
 			e.drive()
 			e.wantStarts()
-			// The owner started a session since (it has finished): the drive goes on.
-			later := e.newSession(e.target)
-			_, err = e.db.Exec(`UPDATE terminal_sessions SET created_at = ? WHERE id = ?`,
-				time.Now().UTC().Add(time.Hour).Format(time.RFC3339), later)
+			later := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+			// A failed launch's leftover row (the agent never reported) is no
+			// replacement.
+			res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, created_at, finished_at)
+				VALUES (?, 'claude', 'Failed', '/tmp/acme', 'uuid', ?, ?, ?)`, e.wb, e.target, later, later)
 			e.must(err)
-			e.finishSession(later)
+			leftover, _ := res.LastInsertId()
+			e.drive()
+			e.wantStarts()
+			// The owner's real session since (it reported, then finished).
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state_at = ? WHERE id = ?`, db.AgentStateStamp(time.Now()), leftover)
+			e.must(err)
 			e.drive()
 			e.wantStarts(e.group())
 		})
 	}
+	t.Run("start failed, marked done", func(t *testing.T) {
+		e := newDriveEnv(t)
+		e.leaf("next", "todo")
+		id := handover(e, OutcomeAnswered, startFailedPrefix+"x")
+		e.drive()
+		e.wantStarts()
+		markDone(e, id)
+		e.drive()
+		e.wantStarts(e.group())
+	})
 }
 
 // The db copies of the twin's handover start errors stay the twin's.
@@ -439,28 +496,54 @@ func TestDrive_UmbrellaFinalMergeQueuedOnApprovedHead(t *testing.T) {
 	e.wantStarts()
 }
 
-// Never a tip the twin did not approve: with no Approve of the umbrella, or
-// one GitHub has moved past, a session brings the umbrella to an approved head.
+// Never a tip the twin did not approve: with no Approve of the umbrella, one
+// GitHub has moved past, or one a newer round voided (the owner opened a
+// new round on the same head), a session brings the umbrella to an approved
+// head. The brief names the repository's default branch.
 func TestDrive_UnapprovedUmbrellaStartsUmbrellaSession(t *testing.T) {
-	for name, approve := range map[string]string{"no Approve": "", "moved past the Approve": "h0"} {
+	for name, approve := range map[string]func(e *driveEnv){
+		"no Approve":             func(*driveEnv) {},
+		"moved past the Approve": func(e *driveEnv) { e.approveUmbrella("h0") },
+		"a newer round voids the Approve": func(e *driveEnv) {
+			e.approveUmbrella("h1")
+			e.newRound("h1")
+		},
+	} {
 		t.Run(name, func(t *testing.T) {
 			e := newDriveEnv(t)
+			e.gh.def = "trunk"
 			e.umbrella()
 			e.leaf("only", "done")
-			if approve != "" {
-				e.approveUmbrella(approve)
-			}
+			approve(e)
 			e.drive()
 			assert.Nil(t, e.finalItem(), "no final merge on an unapproved tip")
-			e.wantStarts(umbrellaBrief(e.target))
-			assert.Equal(t, fmt.Sprintf("Bring the umbrella of #%d to main: merge main in if needed, run the gate, finish the session.", e.target),
-				umbrellaBrief(e.target))
+			brief := fmt.Sprintf("Bring the umbrella of #%d to trunk: merge trunk in if needed, run the gate, finish the session.", e.target)
+			assert.Equal(t, brief, umbrellaBrief(e.target, "trunk"))
+			e.wantStarts(brief)
 			// The session lives: nothing more.
 			e.advance(driveLookEvery)
 			e.drive()
-			e.wantStarts(umbrellaBrief(e.target))
+			e.wantStarts(brief)
 		})
 	}
+}
+
+// The final item carries its approving round; a newer round on that
+// session before the merge supersedes it (the merge gate re-checks it).
+func TestMerge_FinalItemRevalidatesItsRound(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	it := e.finalItem()
+	require.NotNil(t, it)
+	require.NotZero(t, it.RoundID)
+	e.newRound("h1")
+	e.run()
+	wantOutcome(t, *e.finalItem(), OutcomeSuperseded)
+	assert.Empty(t, e.gh.mergeCalls())
 }
 
 func TestDrive_UmbrellaReadFailuresParkOnce(t *testing.T) {
@@ -492,32 +575,32 @@ func TestDrive_UmbrellaReadFailuresParkOnce(t *testing.T) {
 }
 
 // Only one ('target', T) merge item can exist: a finished one is put back
-// in the queue when a push can have remedied its end.
+// in the queue when it may resume — a push can have remedied its end, or a
+// Take back (not new commits) superseded it.
 func TestDrive_FinalMergeRequeued(t *testing.T) {
+	later := time.Now().Add(time.Hour)
+	earlier := time.Now().Add(-time.Hour) // before the target was armed
 	for _, c := range []struct {
 		name, outcome, head, park, errText string
+		decided                            time.Time
 		requeued                           bool
 	}{
-		{"deferred to the end", OutcomeDeferredToEnd, "h1", "", "", true},
-		{"superseded, new approved head", OutcomeSuperseded, "h0", "", "", true},
-		{"superseded, same head (no loop)", OutcomeSuperseded, "h1", "", "", false},
-		{"could not be fixed, new head", OutcomeParked, "h0", fixParkPrefix + "CI failed", "", true},
-		{"CI never reported, new head", OutcomeParked, "h0", reasonNoCI, "", true},
-		{"could not be fixed, same head", OutcomeParked, "h1", fixParkPrefix + "CI failed", "", false},
-		{"the owner closed the PR", OutcomeParked, "h0", reasonPRClosed, "", false},
-		{"merge already called", OutcomeSuperseded, "h0", "", db.WatchmanMergeCallPrefix + "#7 at 2026-12-01T10:00:00Z", false},
+		{"deferred to the end", OutcomeDeferredToEnd, "h1", "", "", later, true},
+		{"superseded, new approved head", OutcomeSuperseded, "h0", "", "", later, true},
+		{"superseded, same head (no loop)", OutcomeSuperseded, "h1", "", "", later, false},
+		{"superseded by a Take back, armed again", OutcomeSuperseded, "h1", "", "", earlier, true},
+		{"could not be fixed, new head", OutcomeParked, "h0", fixParkPrefix + "CI failed", "", later, true},
+		{"CI never reported, new head", OutcomeParked, "h0", reasonNoCI, "", later, true},
+		{"could not be fixed, same head", OutcomeParked, "h1", fixParkPrefix + "CI failed", "", later, false},
+		{"the owner closed the PR", OutcomeParked, "h0", reasonPRClosed, "", later, false},
+		{"merge already called", OutcomeSuperseded, "h0", "", db.WatchmanMergeCallPrefix + "#7 at 2026-12-01T10:00:00Z", later, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newDriveEnv(t)
 			e.umbrella()
 			e.leaf("only", "done")
 			e.approveUmbrella("h1")
-			id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target})
-			require.NoError(t, err)
-			require.True(t, ok)
-			_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, approved_head = ?, error = ?, fix_requests = 2,
-				park_reason = ?, attempts = 3, owner_done_at = ? WHERE id = ?`, c.outcome, c.head, c.errText, c.park, e.now().Format(time.RFC3339), id)
-			e.must(err)
+			id := e.finalDone(c.outcome, c.head, c.park, c.errText, c.decided)
 			e.drive()
 			it := e.finalItem()
 			require.Equal(t, id, it.ID)
@@ -530,12 +613,47 @@ func TestDrive_FinalMergeRequeued(t *testing.T) {
 			assert.Equal(t, "queued", it.State)
 			assert.Equal(t, "h1", it.ApprovedHead)
 			assert.Equal(t, "feature/x", it.Question)
+			assert.NotZero(t, it.RoundID, "the approving round rides along")
 			assert.Zero(t, it.Attempts)
 			assert.Empty(t, it.ParkReason)
 			assert.Equal(t, 2, it.FixRequests, "the branch's fix budget stays")
 			var ownerDone sql.NullString
 			e.must(e.db.QueryRow(`SELECT owner_done_at FROM watchman_items WHERE id = ?`, id).Scan(&ownerDone))
 			assert.False(t, ownerDone.Valid, "owner_done_at reset")
+		})
+	}
+}
+
+// The owner's parks on the umbrella's own round item (no final item yet)
+// hold too: nothing is queued or started over them, and a merge already
+// called on it is never called again.
+func TestDrive_UmbrellaRoundParksAreTheOwners(t *testing.T) {
+	for _, c := range []struct {
+		name, park, errText, remote string
+		start                       bool
+	}{
+		{"the PR was closed", reasonPRClosed, "", "h2", false},
+		{"merge refused", mergeRefusedPrefix + "protected branch", "", "h2", false},
+		{"could not be fixed, nobody pushed", fixParkPrefix + "CI failed", "", "h1", false},
+		{"merge stuck after the call", reasonMergeStuck, db.WatchmanMergeCallPrefix + "#7 at 2026-12-01T10:00:00Z", "h1", false},
+		{"could not be fixed, pushed since", fixParkPrefix + "CI failed", "", "h2", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newDriveEnv(t)
+			e.umbrella()
+			e.leaf("only", "done")
+			id := e.approveUmbrella("h1")
+			_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = ?, error = ? WHERE id = ?`, c.park, c.errText, id)
+			e.must(err)
+			e.setRemote(c.remote)
+			e.drive()
+			assert.Nil(t, e.finalItem(), "no final merge over the owner's park")
+			assert.Empty(t, e.gh.mergeCalls())
+			if c.start {
+				e.wantStarts(umbrellaBrief(e.target, "main")) // the pushed head needs its Approve
+			} else {
+				e.wantStarts()
+			}
 		})
 	}
 }
@@ -547,11 +665,7 @@ func TestDrive_KeptFinalLookedAtSparingly(t *testing.T) {
 	e.umbrella()
 	e.leaf("only", "done")
 	e.approveUmbrella("h1")
-	id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target})
-	require.NoError(t, err)
-	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, approved_head = 'h1' WHERE id = ?`,
-		fixParkPrefix+"CI failed", id)
-	e.must(err)
+	e.finalDone(OutcomeParked, "h1", fixParkPrefix+"CI failed", "", time.Now().Add(-time.Minute))
 	e.drive()
 	e.drive()
 	assert.Equal(t, 1, e.gh.called("gh api repos/{owner}/{repo}/git/ref/heads/"))
@@ -566,24 +680,48 @@ func TestDrive_KeptFinalLookedAtSparingly(t *testing.T) {
 }
 
 // The owner merged the parked final PR by hand, with no new commit (and
-// deleted the branch): the PR is read by branch and the target finishes.
+// deleted the branch): the PR is read by branch, the final item is settled
+// merged with the board moves of a landed umbrella, and the target finishes.
+// After "the PR was closed" the read goes on (spaced), so a PR the owner
+// reopened and merged finishes the target too.
 func TestDrive_OwnerMergedParkedFinalFinishes(t *testing.T) {
-	e := newDriveEnv(t)
-	e.umbrella()
-	e.leaf("only", "done")
-	e.approveUmbrella("h1")
-	id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target})
-	require.NoError(t, err)
-	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, approved_head = 'h1' WHERE id = ?`,
-		reasonNoCI, id)
-	e.must(err)
-	pr := openPR("h1")
-	pr.Number, pr.State, pr.MergedAt = 12, "MERGED", time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
-	e.gh.pr = pr
-	e.gh.noRemote = true
-	e.drive()
-	e.wantFinished("PR #12")
-	e.wantStarts()
+	for _, park := range []string{reasonNoCI, reasonPRClosed} {
+		t.Run(park, func(t *testing.T) {
+			e := newDriveEnv(t)
+			_, err := e.db.ReplaceBoardColumns(e.wb, db.BoardColumns{Columns: []db.BoardColumn{
+				{Status: "todo", Title: "Backlog"}, {Status: "in_progress", Title: "Code"}, {Status: "in_review", Title: "Review"},
+				{Status: "done", Title: columnComplete}, {Status: "done", Title: columnDone},
+			}})
+			e.must(err)
+			e.umbrella()
+			leaf := e.leaf("only", "done")
+			_, err = e.db.Exec(`UPDATE targets SET board_column_id = (SELECT id FROM workbench_board_columns WHERE title = ?) WHERE id = ?`, columnComplete, leaf)
+			e.must(err)
+			e.approveUmbrella("h1")
+			id := e.finalDone(OutcomeParked, "h1", park, "", time.Now().Add(time.Hour))
+			e.drive()
+			assert.Empty(t, e.finishedEntries(), "still open")
+			pr := openPR("h1")
+			pr.Number, pr.State, pr.MergedAt = 12, "MERGED", time.Now().UTC().Add(2*time.Hour).Format(time.RFC3339)
+			e.gh.mu.Lock()
+			e.gh.pr = pr
+			e.gh.noRemote = true
+			e.gh.mu.Unlock()
+			e.drive()
+			assert.Empty(t, e.finishedEntries(), "reads are spaced")
+			e.advance(driveLookEvery)
+			e.drive()
+			e.wantFinished("PR #12")
+			e.wantStarts()
+			it := e.finalItem()
+			require.Equal(t, id, it.ID)
+			wantOutcome(t, *it, OutcomeMerged)
+			assert.Equal(t, "PR #12 into main", it.Choice)
+			var col string
+			e.must(e.db.QueryRow(`SELECT c.title FROM targets t JOIN workbench_board_columns c ON c.id = t.board_column_id WHERE t.id = ?`, leaf).Scan(&col))
+			assert.Equal(t, columnDone, col)
+		})
+	}
 }
 
 // The final item the drive step queues opens the umbrella's PR into the
