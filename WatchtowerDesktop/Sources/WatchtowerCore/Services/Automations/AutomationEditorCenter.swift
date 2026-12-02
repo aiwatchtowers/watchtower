@@ -62,10 +62,6 @@ package final class AutomationEditorCenter {
         "Confirmed, but not enabled: \(message)"
     }
 
-    nonisolated package static func confirmedNotDisabled(_ message: String) -> String {
-        "Confirmed, but not turned off: \(message)"
-    }
-
     nonisolated package static let changedOnDisk =
         "The recipe changed on disk since you opened it — reload it and review again."
     nonisolated package static func nameTaken(_ slug: String) -> String {
@@ -685,8 +681,7 @@ package final class AutomationEditorCenter {
             }
         }
         guard let link else {
-            await confirmForeign(id, shownHash: plan.validated.approvalHash, enable: switching == .enable,
-                                 disable: switching == .disable)
+            await confirmForeign(id, shownHash: plan.validated.approvalHash, enable: switching == .enable)
             return
         }
         confirmations[id] = .confirming
@@ -711,8 +706,7 @@ package final class AutomationEditorCenter {
         }
         let contentHash = draft.buffer.baseContentHash
         guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: plan.validated.approvalHash,
-                                                                  enable: switching == .enable,
-                                                                  disable: switching == .disable) else { return }
+                                                                  enable: switching == .enable) else { return }
         // Busy (`.confirming`) until the settle is done: only then is the
         // outcome published.
         let notSettled = await settleProposal(id, link: link, savedID: id, contentHash: contentHash)
@@ -817,22 +811,16 @@ package final class AutomationEditorCenter {
     /// asks the owner to review again.
     /// Returns whether the confirm landed (its turn-on may still have failed).
     @discardableResult
-    package func confirmForeign(
-        _ id: Int64,
-        shownHash: String,
-        enable: Bool = false,
-        disable: Bool = false
-    ) async -> Bool {
+    package func confirmForeign(_ id: Int64, shownHash: String, enable: Bool = false) async -> Bool {
         guard confirmations[id] != .confirming else { return false }
         confirmations[id] = .confirming
-        return await performConfirm(id, shownHash: shownHash, enable: enable, disable: disable)
+        return await performConfirm(id, shownHash: shownHash, enable: enable)
     }
 
     /// `confirmForeign` once `confirmations[id]` is `.confirming`: lands the
     /// confirm and publishes its outcome.
-    private func performConfirm(_ id: Int64, shownHash: String, enable: Bool, disable: Bool) async -> Bool {
-        guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: shownHash, enable: enable,
-                                                                  disable: disable) else {
+    private func performConfirm(_ id: Int64, shownHash: String, enable: Bool) async -> Bool {
+        guard case let .landed(turnOnFailure) = await landConfirm(id, shownHash: shownHash, enable: enable) else {
             return false
         }
         confirmations[id] = turnOnFailure.map { .failed($0) } ?? .done
@@ -849,7 +837,7 @@ package final class AutomationEditorCenter {
     /// The confirm (and its turn-on) while `confirmations[id]` is
     /// `.confirming`; a landed confirm leaves it `.confirming` for the caller
     /// to publish.
-    private func landConfirm(_ id: Int64, shownHash: String, enable: Bool, disable: Bool) async -> ConfirmLanding {
+    private func landConfirm(_ id: Int64, shownHash: String, enable: Bool) async -> ConfirmLanding {
         do {
             try await cli.confirm(id, hash: shownHash)
         } catch {
@@ -860,16 +848,6 @@ package final class AutomationEditorCenter {
             return .refused
         }
         var turnOnFailure: String?
-        // **Confirm Turned Off**: switched off once the confirm (hash-checked)
-        // landed — a refused confirm leaves the switch as it was. The card
-        // may have turned it on since the draft loaded.
-        if disable {
-            do {
-                try await cli.setEnabled(id, false)
-            } catch {
-                turnOnFailure = Self.confirmedNotDisabled(Self.message(for: error))
-            }
-        }
         if enable {
             do {
                 try await cli.setEnabled(id, true)

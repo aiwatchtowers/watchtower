@@ -455,9 +455,10 @@ final class InboxListPanelActionTests: XCTestCase {
     /// A snooze whose answer never came may have landed: its Retry re-sends
     /// the very request (the same `until`, so the same request_id, which Go
     /// answers from its ledger) — never a second snooze — while that snooze
-    /// has not ended yet.
+    /// has not ended yet. A week's snooze: an hour later it is ahead in any
+    /// time zone (a day's could end at the local midnight the hour crosses).
     func testUnansweredSnoozeReplaysTheSameRequest() async throws {
-        let rig = try await unansweredSnooze()
+        let rig = try await unansweredSnooze("1w")
         let tower = rig.tower
         defer { rig.open.finish() }
         rig.clock.now = InboxListFeeds.now.addingTimeInterval(3600)
@@ -470,7 +471,7 @@ final class InboxListPanelActionTests: XCTestCase {
     /// The same, retried once that snooze's day has come: a fresh end from now,
     /// never a snooze into the past.
     func testUnansweredSnoozeRetriedAfterItsEndIsToldAgain() async throws {
-        let rig = try await unansweredSnooze()
+        let rig = try await unansweredSnooze("1d")
         let (tower, clock) = (rig.tower, rig.clock)
         defer { rig.open.finish() }
         clock.now = InboxListFeeds.now.addingTimeInterval(3 * 86_400)
@@ -478,6 +479,8 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertEqual(tower.acts.count, 2)
         let first = try XCTUnwrap(tower.acts[0].params.until)
         let again = try XCTUnwrap(tower.acts[1].params.until)
+        // Both day strings are the local calendar's (`snoozeDate` and
+        // `dayString` default to `.current`), so they compare in any zone.
         XCTAssertGreaterThan(again, HomeFeedBuilder.dayString(clock.now, calendar: .current))
         XCTAssertGreaterThan(again, first)
     }
@@ -524,7 +527,7 @@ final class InboxListPanelActionTests: XCTestCase {
         let open: AsyncStream<Void>.Continuation
     }
 
-    private func unansweredSnooze() async throws -> UnansweredSnooze {
+    private func unansweredSnooze(_ duration: String) async throws -> UnansweredSnooze {
         let clock = TestClock(InboxListFeeds.now)
         let (vm, tower) = try await following("desktop_folder_pane_reply_row") { clock.now }
         let towerClock = TowerTestClock()
@@ -532,7 +535,7 @@ final class InboxListPanelActionTests: XCTestCase {
             transport: tower, clock: towerClock, restartDaemon: nil, startDaemon: nil)))
         let (gate, open) = AsyncStream<Void>.makeStream()
         tower.actGate = { for await _ in gate { break } }
-        let press = Task { await vm.snoozeMessage(1, duration: "1d") }
+        let press = Task { await vm.snoozeMessage(1, duration: duration) }
         await waitForActs(tower, 1)
         await towerClock.waitForSleeper(at: TowerTiming.writeAnswerLimit)
         towerClock.advance(by: TowerTiming.writeAnswerLimit)

@@ -12,10 +12,12 @@ package struct InboxTowerWrites: Sendable {
         case done(already: Bool)
         /// It did not land, or its tool failed: Go's sentence (or the
         /// client's for no answer), shown on the row with Retry.
-        /// `mayHaveLanded` when no final answer came after it was sent (no
-        /// answer in time, Go's `unknown`, an unreadable answer); false when
-        /// Go refused it or its tool failed, and when it was never sent (no
-        /// daemon, another interface version, unencodable).
+        /// `mayHaveLanded` when it may have been sent with no final answer:
+        /// every `down` failure (no answer in time, but also a daemon that
+        /// never answered before the send — the client cannot tell them
+        /// apart), Go's `unknown`, an unreadable answer. False when Go refused
+        /// it or its tool failed, and for another interface version or an
+        /// unencodable request (never sent).
         case failed(String, mayHaveLanded: Bool = false)
     }
 
@@ -34,9 +36,9 @@ package struct InboxTowerWrites: Sendable {
         return Self.outcome(outcome)
     }
 
-    /// The client's answer as a row's outcome. A `down` failure may come after
-    /// the request went out (no answer in time), so it may have landed;
-    /// another version or an unencodable request never left the Mac.
+    /// The client's answer as a row's outcome. Every `down` failure counts as
+    /// may-have-landed (it may come after the request went out); a version
+    /// failure or an unencodable request counts as never sent.
     package static func outcome(_ outcome: TowerActOutcome<ActResult>) -> Outcome {
         switch outcome {
         case .ok(let result):

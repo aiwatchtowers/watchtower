@@ -1026,37 +1026,6 @@ final class AutomationEditorCenterTests: XCTestCase {
         XCTAssertEqual(center.confirmations[7], .done)
     }
 
-    /// **Confirm Turned Off** on unchanged bytes switches it off once the
-    /// confirm landed, as a save of the text does: the card may have turned
-    /// it on since the draft loaded.
-    func testConfirmTurnedOffDisablesAfterTheConfirm() async throws {
-        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
-        let center = makeCenter()
-        await center.beginEdit(7, chatNewestText: nil)
-        let plan = try await checkedPlan(center, 7)
-        await center.confirmShown(7, plan: plan, switching: .disable)
-        XCTAssertEqual(runner.invocations.suffix(2),
-                       [["automations", "confirm", "7", "--hash", "h1"], ["automations", "disable", "7"]])
-        XCTAssertEqual(center.confirmations[7], .done)
-    }
-
-    /// The recipe changed (and was turned on) after the draft loaded: the
-    /// confirm is refused stale and the switch is left alone.
-    func testConfirmTurnedOffRefusedStaleLeavesTheSwitch() async throws {
-        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
-        let center = makeCenter()
-        await center.beginEdit(7, chatNewestText: nil)
-        let plan = try await checkedPlan(center, 7)
-        runner.on("confirm") { _ in
-            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "Error: approval hash does not match\n")
-        }
-        await center.confirmShown(7, plan: plan, switching: .disable)
-        XCTAssertFalse(runner.invocations.contains { $0[1] == "disable" }, "a refused confirm never switches it off")
-        guard case .stale = center.confirmations[7] else {
-            return XCTFail("refused stale: \(String(describing: center.confirmations[7]))")
-        }
-    }
-
     /// A check whose flush is still under way when a save starts leaves the
     /// save's state alone: `.saving` is never turned back into `.validating`.
     func testACheckOvertakenByASaveDuringItsFlushLeavesTheSave() async throws {
