@@ -166,22 +166,23 @@ var (
 
 func prepareSpare(ctx context.Context, cfg *config.Config, id int64) error {
 	dbPath := cfg.DBPath()
-	var warnings []error
-	for round := 1; round <= spareRounds; round++ {
+	for round := 1; ; round++ {
+		// The run reports its last round's outcome: an earlier round's
+		// warning is no longer the state of the spare.
 		again, err := prepareRound(ctx, cfg, dbPath, id)
-		if errors.Is(err, errSpareReadyInstallFailed) {
-			warnings = append(warnings, err) // ready: reported, and the run goes on
-			err = nil
+		if !again {
+			return err
 		}
-		if err != nil || !again {
-			return errors.Join(append(warnings, err)...)
+		if round == spareRounds {
+			// Still asked for at the cap: a fresh prep takes the request.
+			workbenchSpareSpawn(id, cfg.ActiveWorkspace)
+			return err
 		}
 	}
-	return errors.Join(warnings...)
 }
 
-// spareRounds bounds the rounds of one prep process; a start after that
-// spawns a new one.
+// spareRounds bounds the rounds of one prep process; a request still
+// pending past it is handed to a freshly spawned prep.
 const spareRounds = 3
 
 // prepareRound is one round of the one-builder pattern with a pending
@@ -220,11 +221,16 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 		}
 		return err
 	}()
-	if err != nil && !errors.Is(err, errSpareReadyInstallFailed) {
+	// A failed round still looks for a request: a start that asked meanwhile
+	// gets another round.
+	switch _, statErr := os.Stat(sparePendingPath(dbPath, id)); {
+	case statErr == nil:
+		return true, err
+	case errors.Is(statErr, os.ErrNotExist):
 		return false, err
+	default:
+		return false, errors.Join(err, fmt.Errorf("reading the spare request: %w", statErr))
 	}
-	_, statErr := os.Stat(sparePendingPath(dbPath, id))
-	return statErr == nil, err
 }
 
 // sparePendingPath is the workbench's pending spare request beside its

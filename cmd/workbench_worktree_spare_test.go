@@ -399,7 +399,10 @@ func TestSparePrepGetsTheStartsWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	var got string
 	prev := workbenchSpareSpawn
-	workbenchSpareSpawn = func(_ int64, workspace string) { got = workspace }
+	workbenchSpareSpawn = func(_ int64, workspace string) {
+		got = workspace
+		assert.FileExists(t, sparePendingPath(cfg.DBPath(), 3), "the request is recorded before the spawn")
+	}
 	t.Cleanup(func() { workbenchSpareSpawn = prev })
 	sessionStartDeps(cfg, database).PrepareSpare(3)
 	require.NoError(t, database.Close())
@@ -642,4 +645,118 @@ func TestSparePrepRunsOnceWithoutARequest(t *testing.T) {
 	assert.Equal(t, 1, rounds)
 	_, state := spareState(t, f.folder, f.id)
 	assert.Equal(t, workbenchgit.SpareNone, state, "not rebuilt without a start asking")
+}
+
+// A round that fails still looks for a request: a start that asked during
+// it gets another round, and the run reports that last round.
+func TestSpareFailedRoundStillTakesAPendingRequest(t *testing.T) {
+	f := newWorktreeFixture(t)
+	dbPath := f.dbPath(t)
+	useFakeCmdCodex(t)
+	fakeStart := codexAppServerStart
+	codexAppServerStart = func(context.Context, string, []string, []string) (codex.AppServer, error) {
+		return nil, errors.New("app-server down")
+	}
+	rounds := 0
+	spareRoundDone = func() {
+		rounds++
+		if rounds == 1 {
+			codexAppServerStart = fakeStart // the next round's install succeeds
+			requestSpare(dbPath, f.id, "test")
+		}
+	}
+	t.Cleanup(func() { spareRoundDone = nil })
+	assert.Empty(t, runSpare(t, f.idArg), "the last round succeeded")
+	assert.Equal(t, 2, rounds)
+	_, state := spareState(t, f.folder, f.id)
+	assert.Equal(t, workbenchgit.SpareReady, state)
+}
+
+// A request still pending at the round cap is handed to a fresh prep.
+func TestSpareRequestPendingAtTheCapIsHandedOn(t *testing.T) {
+	f := newWorktreeFixture(t)
+	dbPath := f.dbPath(t)
+	rounds := 0
+	spareRoundDone = func() {
+		rounds++
+		touchPending(t, dbPath, f.id)
+	}
+	t.Cleanup(func() { spareRoundDone = nil })
+	var handedOn []string
+	prev := workbenchSpareSpawn
+	workbenchSpareSpawn = func(id int64, workspace string) {
+		assert.Equal(t, f.id, id)
+		assert.FileExists(t, sparePendingPath(dbPath, f.id), "the request is still there for it")
+		_, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, f.id))
+		require.NoError(t, err)
+		assert.True(t, ok, "the flock is free for it")
+		handedOn = append(handedOn, workspace)
+	}
+	t.Cleanup(func() { workbenchSpareSpawn = prev })
+	runSpare(t, f.idArg)
+	assert.Equal(t, spareRounds, rounds)
+	assert.Equal(t, []string{"test"}, handedOn)
+}
+
+func touchPending(t *testing.T, dbPath string, id int64) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(sparePendingPath(dbPath, id), nil, 0o600))
+}
+
+// The run logs its last round: a ready spare with a failed install in an
+// earlier round is not what the log says when the last round failed.
+func TestSpareLogReportsTheLastRound(t *testing.T) {
+	f := newWorktreeFixture(t)
+	dbPath := f.dbPath(t)
+	prevRunner := workbenchCommandRunner
+	workbenchCommandRunner = func(_ context.Context, _, name string, _ ...string) ([]byte, error) {
+		return []byte("boom"), fmt.Errorf("%s: %w", name, devpack.ErrCommandExit)
+	}
+	t.Cleanup(func() { workbenchCommandRunner = prevRunner })
+	useFakeCmdCodex(t)
+	rounds := 0
+	spareRoundDone = func() {
+		rounds++
+		if rounds > 1 {
+			return
+		}
+		// Round 1: ready, its Claude install failed. A start claims it and
+		// asks again; round 2's codex install fails.
+		_, ok := workbenchgit.ClaimSpare(context.Background(), workbenchgit.Options{Folder: f.folder}, f.id, "s1", nil)
+		require.True(t, ok)
+		workbenchCommandRunner = prevRunner
+		codexAppServerStart = func(context.Context, string, []string, []string) (codex.AppServer, error) {
+			return nil, errors.New("app-server down")
+		}
+		touchPending(t, dbPath, f.id)
+	}
+	t.Cleanup(func() { spareRoundDone = nil })
+	stderr := runSpare(t, f.idArg)
+	assert.Equal(t, 2, rounds)
+	assert.Contains(t, stderr, "not marked ready")
+	assert.NotContains(t, stderr, "ready, but its install failed")
+	cfg, database, err := openJiraCmdDB()
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	b, err := os.ReadFile(syncLogFilePath(cfg))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "the spare worktree was not prepared")
+	assert.NotContains(t, string(b), "is ready, but its install failed")
+}
+
+// A pending file that cannot be read is reported, not taken as "no
+// request".
+func TestSpareUnreadableRequestIsReported(t *testing.T) {
+	f := newWorktreeFixture(t)
+	dir := filepath.Dir(f.dbPath(t))
+	spareRoundDone = func() {
+		require.NoError(t, os.Chmod(dir, 0o600)) // stat inside it: permission denied, not "does not exist"
+	}
+	t.Cleanup(func() {
+		spareRoundDone = nil
+		_ = os.Chmod(dir, 0o700)
+	})
+	stderr := runSpare(t, f.idArg)
+	require.NoError(t, os.Chmod(dir, 0o700))
+	assert.Contains(t, stderr, "reading the spare request")
 }
