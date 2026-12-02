@@ -27,7 +27,7 @@ since: 0.28.3
 
 **Now** starts with your tower: **MacBook Pro · online**, or **asleep · last seen 40 min ago** once its heartbeat is over 35 minutes old. Then:
 
-- **Waiting for you**, newest first across workbenches: asks, permission prompts, failed runs you can **Continue**. A question's suggested answers are chips, one tap each; with many or long answers, **Answer…** opens the ask. Once answered, the row shows **Sending answer…**, **Answer waiting to send**, or **Answer not delivered** with **Retry**. The first 20 show; the rest are **N more on your tower**.
+- **Waiting for you**, newest first across workbenches: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; with many or long ones, **Answer…** opens the ask. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why your tower refused it. The first 20 show; the rest are **N more on your tower**.
 - **Working**: sessions whose agent is working, each with its timer (**as of 40 min ago** while the Mac is asleep).
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. A session with an open ask shows only as that ask. **Clear** hides them all on this phone; touch and hold a row for **Seen** to hide one.
 - **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after.

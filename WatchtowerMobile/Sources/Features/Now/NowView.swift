@@ -224,14 +224,14 @@ struct NowView: View {
     // MARK: - Quick answers
 
     private func isRetrying(_ answer: NowAnswer) -> Bool {
-        guard case let .notDelivered(rowID) = answer else { return false }
+        guard let rowID = answer.retryRowID else { return false }
         return retrying.contains(rowID)
     }
 
-    /// **Retry** on an undelivered answer: the outbox writes it again at the end of the queue (the Not delivered
+    /// **Retry** on an undelivered answer, or on a refusal a resend can get past: the outbox writes it again at the end of the queue (the Not delivered
     /// list's path); a second press while it runs does nothing, a failure says why in the alert.
     private func retry(_ answer: NowAnswer) {
-        guard case let .notDelivered(rowID) = answer, retrying.insert(rowID).inserted else { return }
+        guard let rowID = answer.retryRowID, retrying.insert(rowID).inserted else { return }
         let session = env.activeSession
         Task {
             do {
@@ -567,18 +567,21 @@ private struct NowWaitingCard: View {
                 Text(row.answer.statusText ?? "").font(TypeScale.meta).foregroundStyle(row.answer.statusTone.color)
             }
             .frame(minHeight: PhoneMetrics.minTouch)
-        case .notDelivered:
+        case .notDelivered, .refused:
             HStack(spacing: Spacing.regular) {
                 Text(row.answer.statusText ?? "").font(TypeScale.meta).foregroundStyle(row.answer.statusTone.color)
-                Text("·").font(TypeScale.meta).foregroundStyle(.tertiary).accessibilityHidden(true)
-                Button(NowAnswer.retryTitle, action: onRetry)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isRetrying ? PhoneTone.secondary.color : PhoneTone.accent.color)
-                    .frame(minHeight: PhoneMetrics.minTouch)
-                    .contentShape(Rectangle())
-                    .buttonStyle(.plain)
-                    .disabled(isRetrying)
+                if row.answer.retryRowID != nil {
+                    Text("·").font(TypeScale.meta).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    Button(NowAnswer.retryTitle, action: onRetry)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(isRetrying ? PhoneTone.secondary.color : PhoneTone.accent.color)
+                        .frame(minHeight: PhoneMetrics.minTouch)
+                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .disabled(isRetrying)
+                }
             }
+            .frame(minHeight: PhoneMetrics.minTouch)
         }
     }
 }

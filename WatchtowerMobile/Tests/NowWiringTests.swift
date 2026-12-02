@@ -96,13 +96,19 @@ final class NowWiringTests: XCTestCase {
     // MARK: - An answer on its way (#1785)
 
     private func answerRow(
-        _ id: String, ask: Int64, state: PendingAction.State, delivery: Delivery?, reason: UndeliveredReason? = nil
+        _ id: String,
+        ask: Int64,
+        state: PendingAction.State,
+        delivery: Delivery?,
+        reason: UndeliveredReason? = nil,
+        refusal: ActionReason? = nil,
+        message: String? = nil
     ) -> PendingAction {
         PendingAction(
             id: id,
             action: ActionRequestPayload(
                 id: id, kind: .askAnswer, entityID: String(ask), params: [:], createdAt: now, deviceID: "phone", hubID: "hub"),
-            entityRecordName: AskAnswerer.recordName(ask), createdAt: now, state: state, errorMessage: nil, reason: nil,
+            entityRecordName: AskAnswerer.recordName(ask), createdAt: now, state: state, errorMessage: message, reason: refusal,
             result: nil, echoStatus: nil, actionSeq: delivery == nil ? nil : 1, epoch: nil, delivery: delivery,
             undeliveredReason: reason)
     }
@@ -127,6 +133,40 @@ final class NowWiringTests: XCTestCase {
             InlineAskOption(id: "Archive Closed Targets Now", label: "Archive Closed Targets Now", isRecommended: true),
             InlineAskOption(id: "Archive Now", label: "Archive Now")
         ]), "another ask's answer is not this one's")
+    }
+
+    func testARefusedAnswerSaysWhyInsteadOfNotDelivered() throws {
+        let invalid = try answer([answerRow("r1", ask: 109, state: .failed, delivery: .settled, refusal: .invalidAnswer, message: "X")])
+        XCTAssertEqual(invalid, .refused("X", retryRowID: nil), "the hub's message, and a resend would be refused again")
+        XCTAssertEqual(invalid.statusText, "X")
+        XCTAssertEqual(invalid.statusTone, .red)
+        XCTAssertNil(invalid.retryRowID)
+        XCTAssertEqual(try answer([answerRow("r2", ask: 109, state: .failed, delivery: .settled, refusal: .deviceNotAllowed,
+                                             message: ActionOutbox.noMessageFallback)]),
+                       .refused(AskText.genericFailure, retryRowID: nil), "no message: the ask form's generic text")
+        XCTAssertEqual(try answer([answerRow("r3", ask: 109, state: .failed, delivery: nil, refusal: .wrongHub, message: "Y")]),
+                       .refused("Y", retryRowID: nil), "a legacy row with the hub's reason is a refusal too")
+    }
+
+    func testAnAnswerToAClosedAskReadsLikeTheFormWithoutRetry() throws {
+        let ask = try XCTUnwrap(try demoSnapshot(now: now).asks.first { $0.id == 109 })
+        let notOpen = try answer([answerRow("n", ask: 109, state: .failed, delivery: .settled, refusal: .askNotOpen, message: "gone")])
+        XCTAssertEqual(notOpen, .refused(AskText.notOpen(ask), retryRowID: nil))
+        XCTAssertNil(notOpen.retryRowID)
+    }
+
+    func testAnExpiredOrUnknownOutcomeShowsTheReasonAndRetry() throws {
+        let expired = try answer([answerRow("e", ask: 109, state: .failed, delivery: .settled, refusal: .expired, message: "Expired")])
+        XCTAssertEqual(expired, .refused("Expired", retryRowID: "e"))
+        XCTAssertEqual(expired.retryRowID, "e")
+        XCTAssertEqual(try answer([answerRow("u", ask: 109, state: .failed, delivery: .settled, refusal: .outcomeUnknown)]),
+                       .refused(AskText.genericFailure, retryRowID: "u"))
+        XCTAssertEqual(try answer([answerRow("w", ask: 109, state: .failed, delivery: .settled, refusal: .writeFailed, message: "W")]),
+                       .refused("W", retryRowID: "w"))
+        XCTAssertEqual(try answer([answerRow("s", ask: 109, state: .failed, delivery: .settled, message: "Z")]),
+                       .refused("Z", retryRowID: "s"), "a failure without a known reason may be worth one more try")
+        XCTAssertEqual(try answer([answerRow("d", ask: 109, state: .failed, delivery: .undelivered, reason: .noAnswer)]).retryRowID, "d",
+                       "a truly undelivered answer keeps Not delivered and Retry")
     }
 
     func testAQueuedAnswerSaysWhereItStands() throws {
