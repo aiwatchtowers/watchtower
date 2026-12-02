@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"watchtower/internal/gitbin"
 )
 
 // A spare is a worktree made ahead of time for a workbench, at
@@ -322,6 +324,17 @@ func MarkSpareReady(ctx context.Context, o Options, workbenchID int64) error {
 // whose .git file is gone, is left with an error. Then wt/spare-<id> and the
 // wt/ branch the spare was on are deleted when deleteIfReachable allows.
 func RepairSpare(ctx context.Context, o Options, workbenchID int64, held []string) error {
+	return repairSpare(ctx, o, workbenchID, held, false)
+}
+
+// ErrSpareForeign means the worktree at spare-<id> is on another branch and
+// not locked by us: it is not the workbench's spare and is left alone.
+var ErrSpareForeign = errors.New("the worktree at the spare's path is not Watchtower's spare, left in place")
+
+// repairSpare is RepairSpare; ownedOnly refuses (ErrSpareForeign), under the
+// worktree lock, a tree that is not on wt/spare-<id> and not locked with our
+// ready or initializing reason.
+func repairSpare(ctx context.Context, o Options, workbenchID int64, held []string, ownedOnly bool) error {
 	ctx = withSpareWork(ctx)
 	r, p, err := openPaths(ctx, o)
 	if err != nil {
@@ -340,6 +353,10 @@ func RepairSpare(ctx context.Context, o Options, workbenchID int64, held []strin
 	e, err := r.spareEntry(ctx, p.topLevel, workbenchID)
 	if err != nil {
 		return err
+	}
+	if ownedOnly && e.found && e.branch != spareBranch(workbenchID) &&
+		!(e.locked && (e.reason == SpareReadyReason(workbenchID) || e.reason == gitInitializingLock)) {
+		return fmt.Errorf("%w: %s is on %q", ErrSpareForeign, e.path, e.branch)
 	}
 	branches := []string{spareBranch(workbenchID)}
 	if e.found && strings.HasPrefix(e.branch, worktreeBranchRoot) && e.branch != branches[0] {
@@ -375,9 +392,9 @@ func (r *repo) removeSpare(ctx context.Context, p paths, e spareEntry, workbench
 		}
 	}
 	if _, err := os.Lstat(e.path); errors.Is(err, os.ErrNotExist) {
-		// Only entries whose directory is already gone are pruned.
-		_, err := r.git(ctx, "worktree", "prune")
-		return err
+		// Only this spare's own registration goes, never `worktree prune`:
+		// other worktrees' stale registrations are not ours to drop.
+		return dropAdminEntry(p, e.path)
 	}
 	if !r.ownCheckout(ctx, p, e.path) {
 		return fmt.Errorf("the spare %s is not a checkout of its own (its .git is gone), left in place", e.path)
@@ -493,4 +510,67 @@ func (r *repo) claim(ctx context.Context, p paths, workbenchID int64, slug strin
 		res.Warning = joinWarning(res.Warning, "the spare's branch "+spareBranch(workbenchID)+" is left: "+gitError(err))
 	}
 	return true
+}
+
+// dropAdminEntry removes the registration of the missing worktree at path:
+// the <common dir>/worktrees/<name> whose gitdir record names path/.git.
+func dropAdminEntry(p paths, path string) error {
+	root := filepath.Join(p.commonDir, "worktrees")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	want := filepath.Join(path, ".git")
+	for _, ent := range entries {
+		admin := filepath.Join(root, ent.Name())
+		rec, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		if err != nil {
+			continue
+		}
+		got := strings.TrimSpace(string(rec))
+		if !filepath.IsAbs(got) {
+			got = filepath.Join(admin, got)
+		}
+		if got == want {
+			return os.RemoveAll(admin)
+		}
+	}
+	return fmt.Errorf("no registration of the missing spare %s found", path)
+}
+
+// SpareRemoval is what DeleteSpare left behind.
+type SpareRemoval struct {
+	// Kept is the spare's path when its tree is still on disk, else "".
+	Kept string
+	// Notes are plain sentences for the owner about what stayed and why.
+	Notes []string
+}
+
+// DeleteSpare removes the workbench's own spare for a workbench delete
+// (PROJ-02): RepairSpare's rules, but only a tree that is really the spare
+// (ErrSpareForeign otherwise), and only its own registration. A folder that
+// is no repository has no spare: nothing is reported. The outcome is read
+// back from git, so a tree is Kept only if it is still there, and a branch
+// that stayed is a note.
+func DeleteSpare(ctx context.Context, o Options, workbenchID int64, held []string) SpareRemoval {
+	var out SpareRemoval
+	err := repairSpare(ctx, o, workbenchID, held, true)
+	if err == nil || errors.Is(err, errNotRepository) || errors.Is(err, gitbin.ErrUnavailable) {
+		return out
+	}
+	if r, p, oerr := openPaths(ctx, o); oerr == nil {
+		if e, eerr := r.spareEntry(ctx, p.topLevel, workbenchID); eerr == nil && e.found {
+			out.Kept = e.path
+		}
+	}
+	switch {
+	case errors.Is(err, ErrSpareForeign):
+		out.Kept = ""
+		out.Notes = append(out.Notes, "The workbench's spare worktree was not removed: "+err.Error()+".")
+	case out.Kept != "":
+		out.Notes = append(out.Notes, "The workbench's spare worktree "+out.Kept+" stays: "+gitError(err)+".")
+	default:
+		out.Notes = append(out.Notes, "The workbench's spare worktree is gone, but: "+gitError(err)+".")
+	}
+	return out
 }

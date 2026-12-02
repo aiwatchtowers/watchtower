@@ -948,6 +948,7 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 		assert.DirExists(t, spare)
 		assert.Equal(t, []string{spare}, res.KeptWorktrees)
 		f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/wt/"+workbenchgit.SpareName(f.wb))
+		assert.Contains(t, out, "cleanup_notes", "the Desktop's warning carries it")
 		_, err = f.database.GetWorkbench(f.wb)
 		assert.ErrorIs(t, err, db.ErrWorkbenchNotFound)
 	})
@@ -960,6 +961,100 @@ func TestSPARE06_WorkbenchDeleteRemovesItsSpare(t *testing.T) {
 		require.NoError(t, err)
 		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
 		require.NoError(t, err, out)
+		var res deleted
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
 		assert.DirExists(t, spare)
+		assert.Equal(t, []string{spare}, res.KeptWorktrees, "listed once, not twice")
+		f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/wt/"+workbenchgit.SpareName(f.wb))
 	})
+	del := func(t *testing.T, f *cleanupFixture) (deleted2, string) {
+		t.Helper()
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(f.wb, 10), "--json")
+		require.NoError(t, err, out)
+		var res deleted2
+		require.NoError(t, json.Unmarshal([]byte(out), &res), out)
+		return res, out
+	}
+	t.Run("a tree on another branch at the spare's path is left alone and reported", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		root := filepath.Join(f.repo, ".claude", "worktrees", workbenchgit.SpareName(f.wb))
+		f.gitIn(f.repo, "worktree", "add", "-q", "-b", "feat/mine", root, "main")
+		res, _ := del(t, f)
+		assert.DirExists(t, root)
+		assert.Empty(t, res.KeptWorktrees)
+		require.Len(t, res.CleanupNotes, 1)
+		assert.Contains(t, res.CleanupNotes[0], "feat/mine")
+		f.gitIn(f.repo, "rev-parse", "--verify", "-q", "refs/heads/feat/mine")
+	})
+	t.Run("a registration with a missing directory is dropped alone", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		stale := filepath.Join(f.base, "stale-tree")
+		f.gitIn(f.repo, "worktree", "add", "-q", "-b", "feat/stale", stale, "main")
+		require.NoError(t, os.RemoveAll(stale))
+		require.NoError(t, os.RemoveAll(spare))
+		res, _ := del(t, f)
+		assert.Empty(t, res.KeptWorktrees)
+		assert.Empty(t, res.CleanupNotes)
+		list, err := exec.Command(f.git, "-C", f.repo, "worktree", "list", "--porcelain").Output()
+		require.NoError(t, err)
+		assert.Contains(t, string(list), stale, "another worktree's stale registration is not pruned")
+		assert.NotContains(t, string(list), workbenchgit.SpareName(f.wb))
+		assert.Empty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
+	})
+	t.Run("a spare whose branch holds a commit found nowhere else goes, the branch is reported", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		f.commit(spare, "own.txt")
+		res, _ := del(t, f)
+		assert.NoDirExists(t, spare)
+		assert.Empty(t, res.KeptWorktrees, "the tree is gone, so it is not listed as kept")
+		require.Len(t, res.CleanupNotes, 1)
+		assert.NotEmpty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
+	})
+	t.Run("a leftover reachable branch with no tree goes, twice over", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		f.gitIn(f.repo, "branch", "wt/"+workbenchgit.SpareName(f.wb), "main")
+		res, _ := del(t, f)
+		assert.Empty(t, res.CleanupNotes)
+		assert.Empty(t, f.branchList("wt/"+workbenchgit.SpareName(f.wb)))
+		// A second delete of a workbench with the same id finds nothing.
+		assert.Empty(t, workbenchgit.DeleteSpare(context.Background(), workbenchgit.Options{Folder: f.repo}, f.wb, nil).Notes)
+	})
+	t.Run("a spare a killed prep left locked initializing goes", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		spare := f.spare(f.wb)
+		f.gitIn(f.repo, "worktree", "unlock", spare)
+		f.gitIn(f.repo, "worktree", "lock", "--reason", "initializing", spare)
+		res, _ := del(t, f)
+		assert.NoDirExists(t, spare)
+		assert.Empty(t, res.CleanupNotes)
+	})
+	t.Run("a folder that is no repository has no spare and no note", func(t *testing.T) {
+		f := newCleanupFixture(t)
+		stubWorkbenchInstall(t)
+		plain := t.TempDir()
+		wb, err := f.database.CreateWorkbench("plain", plain)
+		require.NoError(t, err)
+		out, _, err := runWorkbench(t, "delete", strconv.FormatInt(wb, 10), "--json")
+		require.NoError(t, err, out)
+		assert.NotContains(t, out, "cleanup_notes")
+	})
+}
+
+type deleted2 struct {
+	KeptWorktrees []string `json:"kept_worktrees"`
+	CleanupNotes  []string `json:"cleanup_notes"`
+}
+
+func (f *cleanupFixture) branchList(name string) string {
+	f.t.Helper()
+	out, err := exec.Command(f.git, "-C", f.repo, "branch", "--list", name).Output()
+	require.NoError(f.t, err)
+	return strings.TrimSpace(string(out))
 }

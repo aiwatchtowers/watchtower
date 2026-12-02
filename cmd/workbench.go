@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -496,7 +497,13 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	kept := cleanPlacedWorktrees(cmd.Context(), cmd.ErrOrStderr(), database, id)
-	kept = append(kept, removeWorkbenchSpare(cmd.Context(), cmd.ErrOrStderr(), database, p)...)
+	spare := removeWorkbenchSpare(cmd.Context(), database, p)
+	if spare.Kept != "" && !slices.Contains(kept, spare.Kept) {
+		kept = append(kept, spare.Kept)
+	}
+	for _, n := range spare.Notes {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s (the workbench is deleted anyway)\n", n)
+	}
 	rerr := removeEveryFolderInstall(cmd.Context(), cmd.ErrOrStderr(), cfg, database, p)
 	// A file or directory linked outside the folder is never written through
 	// (PROJ-04), so what Watchtower put there stays: name it and what to
@@ -516,7 +523,7 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: removing the workbench's stored images failed: %v (the workbench is deleted anyway)\n", ferr)
 	}
 	if workbenchFlagJSON {
-		out := workbenchDeleteJSON{ID: id, Deleted: true, RemovalOK: rerr == nil, RemovalHints: hints, FilesOK: ferr == nil, KeptWorktrees: kept}
+		out := workbenchDeleteJSON{ID: id, Deleted: true, RemovalOK: rerr == nil, RemovalHints: hints, FilesOK: ferr == nil, KeptWorktrees: kept, CleanupNotes: spare.Notes}
 		// The hints already say what the link refusals left; the error
 		// carries every other failure, so none is hidden behind them.
 		if rest := devpack.WithoutHinted(rerr); rest != nil {
@@ -590,6 +597,9 @@ type workbenchDeleteJSON struct {
 	// kept (uncommitted or unpushed work, in use, or a cleanup error): they
 	// stay on disk. Never null.
 	KeptWorktrees []string `json:"kept_worktrees"`
+	// CleanupNotes are sentences the Desktop shows beside the delete's other
+	// warnings: what of the workbench's spare worktree stayed, and why.
+	CleanupNotes []string `json:"cleanup_notes,omitempty"`
 }
 
 // cleanPlacedWorktrees runs the session cleanup (PROJ-18) for every placed
@@ -630,36 +640,17 @@ func cleanPlacedWorktrees(ctx context.Context, stderr io.Writer, database *db.DB
 
 // removeWorkbenchSpare removes the workbench's own spare worktree
 // (spare-<id> on wt/spare-<id>, made ahead of its next session; PROJ-02,
-// ask #2028) and returns its path when it is kept. It looks at nothing else
-// in the repository. A ready spare is unlocked and removed; one with
-// modified, untracked or ignored work, or one a session row holds, stays
-// (its branch too) and is listed with the kept worktrees. Nothing here
-// stops the delete: a failure is a warning and the path is kept. The
-// repository's worktree lock RepairSpare takes orders it against a claim
-// of the same spare.
-func removeWorkbenchSpare(ctx context.Context, stderr io.Writer, database *db.DB, p *db.Workbench) []string {
-	o := workbenchgit.Options{Folder: p.FolderPath}
-	path, state, err := workbenchgit.FindSpare(ctx, o, p.ID)
-	if err != nil {
-		fmt.Fprintf(stderr, "warning: looking for the workbench's spare worktree failed: %v (the workbench is deleted anyway)\n", err)
-		return nil
-	}
-	if state == workbenchgit.SpareNone {
-		path = "" // git lists none; a leftover branch alone is still repaired below
-	}
+// ask #2028), looking at nothing else in the repository: only a tree that is
+// really the spare, and only its own registration (workbenchgit.DeleteSpare).
+// A ready spare is unlocked and removed; one with work in it, or one a
+// session row holds, stays and is reported in Kept and Notes. The
+// repository's worktree lock orders it against a claim of the same spare.
+func removeWorkbenchSpare(ctx context.Context, database *db.DB, p *db.Workbench) workbenchgit.SpareRemoval {
 	held, err := database.HeldWorktreeBranches(ctx)
-	if err == nil {
-		err = workbenchgit.RepairSpare(ctx, o, p.ID, held)
+	if err != nil {
+		return workbenchgit.SpareRemoval{Notes: []string{fmt.Sprintf("The workbench's spare worktree was not looked at: listing the held branches failed: %v.", err)}}
 	}
-	switch {
-	case err == nil:
-		return nil
-	case path == "":
-		fmt.Fprintf(stderr, "warning: removing the workbench's spare branch failed: %v (the workbench is deleted anyway)\n", err)
-		return nil
-	}
-	fmt.Fprintf(stderr, "warning: the workbench's spare worktree %s stays: %v (the workbench is deleted anyway)\n", path, err)
-	return []string{path}
+	return workbenchgit.DeleteSpare(ctx, workbenchgit.Options{Folder: p.FolderPath}, p.ID, held)
 }
 
 // cleanPlacedSession plans the session's cleanup, finds its worktree (the
