@@ -12,7 +12,7 @@
 -- watchman_relevance: the last relevance verdict per leaf (owner_kept = the
 -- owner reopened it, Watchman never closes it again). watchman_starts: the
 -- automatic starts per target (drive / fix / restart), counted per day.
--- (watchman_stalls.restarted_from is its own migration, 00215: this one runs
+-- (watchman_stalls.restarted_from is its own migration, 00216: this one runs
 -- outside a goose transaction, so a replay after a crash must not repeat an
 -- ALTER.)
 PRAGMA foreign_keys = OFF;
@@ -100,7 +100,7 @@ PRAGMA foreign_keys = ON;
 
 -- +goose Down
 -- The new kinds, states and outcomes cannot live in the old table: they go
--- with the new tables (restarted_from goes with 00215's Down).
+-- with the new tables (restarted_from goes with 00216's Down).
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;

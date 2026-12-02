@@ -513,7 +513,7 @@ func TestWatchmanLeaves_DismissedChildrenDoNotCount(t *testing.T) {
 	assert.Equal(t, []int64{parent, live}, ids, "the parent of only dismissed children is a leaf")
 }
 
-func TestMigration00214_00215_KeepRows(t *testing.T) {
+func TestMigration00215_00216_KeepRows(t *testing.T) {
 	t.Parallel()
 	raw, err := sql.Open("sqlite3", ":memory:")
 	require.NoError(t, err)
@@ -521,7 +521,7 @@ func TestMigration00214_00215_KeepRows(t *testing.T) {
 	raw.SetMaxOpenConns(1)
 	_, err = raw.Exec(`PRAGMA foreign_keys = ON`)
 	require.NoError(t, err)
-	require.NoError(t, gooseUpTo(raw, "migrations", 213))
+	require.NoError(t, gooseUpTo(raw, "migrations", 214))
 	_, err = raw.Exec(`INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')`)
 	require.NoError(t, err)
 	_, err = raw.Exec(`INSERT INTO watchman_items (id, workbench_id, kind, ref_kind, ref_id, state, outcome, question, created_at, moves)
@@ -532,7 +532,7 @@ func TestMigration00214_00215_KeepRows(t *testing.T) {
 	_, err = raw.Exec(`INSERT INTO watchman_items (id, workbench_id, kind, ref_kind, ref_id, state, outcome, question, created_at, moves)
 		VALUES (7, 1, 'ask', 'ask', 2, 'done', 'answered', 'keep me', '2026-11-20T09:00:00Z', 3)`)
 	require.NoError(t, err)
-	require.NoError(t, gooseUpTo(raw, "migrations", 215))
+	require.NoError(t, gooseUpTo(raw, "migrations", 216))
 
 	var q string
 	var moves int
@@ -556,7 +556,7 @@ func TestMigration00214_00215_KeepRows(t *testing.T) {
 	_, err = raw.Exec(`INSERT INTO watchman_items (id, workbench_id, kind, ref_kind, ref_id, state, outcome, question, created_at)
 		VALUES (9, 1, 'ask', 'ask', 3, 'done', 'merged', 'odd outcome', '2026-11-20T09:00:00Z')`)
 	require.NoError(t, err)
-	require.NoError(t, gooseDownTo(raw, "migrations", 213))
+	require.NoError(t, gooseDownTo(raw, "migrations", 214))
 	var n int
 	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM watchman_items`).Scan(&n))
 	assert.Equal(t, 1, n, "the merge and merged-outcome rows are gone")

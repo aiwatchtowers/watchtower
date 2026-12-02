@@ -19,7 +19,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     /// read without the join counts it as there.
     package var sessionExists: Bool
     package var targetID: Int64
-    /// `ask`, `review_doc`, `check`, `handover`, `permission`, `review_code`, `guard`, `stall`, `merge`, `relevance`, `drive` (00214).
+    /// `ask`, `review_doc`, `check`, `handover`, `permission`, `review_code`, `guard`, `stall`, `merge`, `relevance`, `drive` (00215).
     package var kind: String
     /// `queued`, `deciding`, `waiting_fix`, `done`.
     package var state: String
@@ -50,7 +50,7 @@ package struct WatchmanItem: Identifiable, Equatable, Sendable, FetchableRecord 
     package var ownerDoneAt: Date?
     /// The owner's correction reached a session (typed, or a new session).
     package var correctionSentAt: Date?
-    /// Merge items (00214): the PR head the review approved.
+    /// Merge items (00215): the PR head the review approved.
     package var approvedHead: String
     /// Merge items: why the PR was sent back for a fix, and the head it was
     /// asked at.

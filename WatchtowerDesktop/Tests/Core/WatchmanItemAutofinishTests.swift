@@ -3,7 +3,7 @@ import GRDB
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The autofinish columns of `watchman_items` (00214) decode into `WatchmanItem`.
+/// The autofinish columns of `watchman_items` (00215) decode into `WatchmanItem`.
 final class WatchmanItemAutofinishTests: XCTestCase {
     func testMergeItemColumnsDecode() throws {
         let queue = try TestDatabase.create()

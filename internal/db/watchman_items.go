@@ -43,7 +43,7 @@ type WatchmanItem struct {
 	FeedbackText        string
 	FeedbackAt          *time.Time
 	CheckDoneAt         *time.Time
-	// Merge items (00214): the PR head the review approved, why and at which
+	// Merge items (00215): the PR head the review approved, why and at which
 	// head a fix was requested, and how many fixes were requested so far.
 	ApprovedHead, FixReason, FixHead string
 	FixRequests                      int

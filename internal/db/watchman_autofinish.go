@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// Watchman autofinish (00214, spec 2026-12-01-watchman-autofinish-design.md,
+// Watchman autofinish (00215, spec 2026-12-01-watchman-autofinish-design.md,
 // Data): the merge items, the relevance verdicts, the automatic starts and
 // the helpers the twin worker's merge, drive and relevance passes read the
 // board through.

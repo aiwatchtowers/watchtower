@@ -49,7 +49,7 @@ const (
 	ReviewChanges   = "changes"
 	OutcomeApproved = "approved"
 	OutcomeChanges  = "changes"
-	// The autofinish outcomes (00214): the PR was merged, the merge waits for
+	// The autofinish outcomes (00215): the PR was merged, the merge waits for
 	// the umbrella's end, the owner decided the item first.
 	OutcomeMerged        = "merged"
 	OutcomeDeferredToEnd = "deferred_to_end"

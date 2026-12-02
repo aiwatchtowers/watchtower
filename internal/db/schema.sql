@@ -4104,9 +4104,9 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     session_id    INTEGER,
     target_id     INTEGER,
     kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),  -- 'stall': a handed agent that stopped and did not go on after 3 pings (00212); 'merge': merge an approved PR, 'relevance': close a leaf main already did, 'drive': start the next open leaf (00214)
-    ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard','target','start')),  -- 'guard': a guard hook denial, ref_id its own number (00205); 'target' / 'start': autofinish items (00214)
+    ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard','target','start')),  -- 'guard': a guard hook denial, ref_id its own number (00205); 'target' / 'start': autofinish items (00215)
     ref_id        INTEGER NOT NULL,
-    state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','waiting_fix','done')),  -- 'waiting_fix': a merge item waits for the agent's fix (00214)
+    state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','waiting_fix','done')),  -- 'waiting_fix': a merge item waits for the agent's fix (00215)
     outcome       TEXT NOT NULL DEFAULT '' CHECK (outcome IN ('','answered','handed','parked','owner_first','approved','changes','superseded','merged','deferred_to_end','overridden')),
     attempts      INTEGER NOT NULL DEFAULT 0,
     lease_until   TEXT,
@@ -4133,7 +4133,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_done_at TEXT,       -- the owner marked a waiting item done (Desktop only)
     correction_sent_at TEXT,  -- the owner's correction reached a session (Desktop only)
     moves         INTEGER,    -- review_code: times its diff moved after the decision (00207)
-    approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00214)
+    approved_head TEXT NOT NULL DEFAULT '',  -- merge: the PR head the review approved (00215)
     fix_reason    TEXT NOT NULL DEFAULT '',  -- merge: why the PR was sent back for a fix
     fix_head      TEXT NOT NULL DEFAULT '',  -- merge: the PR head when the fix was requested
     fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
@@ -4157,10 +4157,10 @@ CREATE TABLE IF NOT EXISTS watchman_stalls (
     asks_seen    INTEGER NOT NULL DEFAULT 0,   -- the session's ask count at the last ping
     parked_at    TEXT,                         -- the stall was journalled (kind 'stall')
     last_delivery TEXT NOT NULL DEFAULT '',    -- the last counted ping: 'submitted' or 'typed'
-    restarted_from INTEGER NOT NULL DEFAULT 0  -- the session a stall restart replaced (00215)
+    restarted_from INTEGER NOT NULL DEFAULT 0  -- the session a stall restart replaced (00216)
 );
 
--- Watchman autofinish (00214): the last relevance verdict per leaf; owner_kept
+-- Watchman autofinish (00215): the last relevance verdict per leaf; owner_kept
 -- = 1 (the owner reopened it) means Watchman never closes the leaf again.
 CREATE TABLE IF NOT EXISTS watchman_relevance (
     target_id     INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
@@ -4174,7 +4174,7 @@ CREATE TABLE IF NOT EXISTS watchman_relevance (
     checked_at    TEXT NOT NULL
 );
 
--- Watchman autofinish (00214): the automatic starts per target, counted per day.
+-- Watchman autofinish (00215): the automatic starts per target, counted per day.
 CREATE TABLE IF NOT EXISTS watchman_starts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     target_id  INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,

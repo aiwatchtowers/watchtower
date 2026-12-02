@@ -33,7 +33,7 @@ type WatchmanStallRow struct {
 	// LastDelivery is how the last counted ping went: "submitted" or
 	// "typed" ("" = none since the last reset).
 	LastDelivery string
-	// RestartedFrom is the session a stall restart replaced (00214); 0 = none.
+	// RestartedFrom is the session a stall restart replaced (00216); 0 = none.
 	RestartedFrom int64
 }
 
