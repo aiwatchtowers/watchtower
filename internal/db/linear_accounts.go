@@ -141,7 +141,7 @@ func (db *DB) SetLinearAccountEnabled(id int64, enabled bool) error {
 // writes over a purged row except with "ok", which re-enables it
 // (account_access.go).
 func (db *DB) SetLinearAccountAuthState(id int64, status, errMsg string) error {
-	return db.setAccountAuthState("linear_accounts", reenableOnLoginSQL, id, status, errMsg)
+	return db.setAccountAuthState("linear_accounts", authStateExtraSet["linear"], id, status, errMsg)
 }
 
 // SetLinearAccountRemoved soft-deletes the account: the row and its data stay.

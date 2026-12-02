@@ -22,6 +22,10 @@ struct WorkbenchReplicaSnapshot: Equatable {
     /// The hub's `device_grant` records (spec §4.13); `grant(for:)` picks
     /// this phone's. An undecodable one is left out.
     var grants: [DeviceGrant] = []
+    /// Why a stored `device_grant` record did not read (#2574); nil when none failed, while none has arrived, and
+    /// while the keys are locked. The replica keeps only this phone's keybox, so a screen whose `grant(for:)` is
+    /// nil shows `GrantProblem.text` instead of "not allowed".
+    var grantProblem: GrantProblem?
     /// The outbox overlay: the phone's actions the Mac has not yet applied
     /// (pending) or refused (failed), oldest first.
     var pending: [PendingAction] = []
@@ -57,12 +61,43 @@ struct WorkbenchReplicaSnapshot: Equatable {
         snapshot.heartbeat = try cache.value(HeartbeatPayload.recordName, version: versions[.heartbeat] ?? 0) {
             try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
         }
-        snapshot.grants = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
-            let decoder = RelayCoder.makeDecoder()
-            return try store.payloads(of: .deviceGrant, from: db).compactMap { try? decoder.decode(DeviceGrant.self, from: $0) }
+        (snapshot.grants, snapshot.grantProblem) = try cache.value(SliceKind.deviceGrant.rawValue, version: versions[.deviceGrant] ?? 0) {
+            try readGrants(store: store, from: db)
         }
         snapshot.pending = try store.pendingActions(from: db)
         return snapshot
+    }
+
+    private static let logger = Logger(subsystem: "WatchtowerMobile", category: "WorkbenchReplicaSnapshot")
+
+    /// The decoded `device_grant` records, and why a stored one did not read: an envelope that does not open
+    /// (`EnvelopeError`, a newer format apart) or a grant that does not decode. Keys that are locked or not here
+    /// yet are no problem of the record's (the store notes them) and leave it nil. Each problem is logged.
+    private static func readGrants(store: ReplicaStore, from db: Database) throws -> (grants: [DeviceGrant], problem: GrantProblem?) {
+        let decoder = RelayCoder.makeDecoder()
+        var grants: [DeviceGrant] = []
+        var problem: GrantProblem?
+        for name in try store.recordSeqs(of: .deviceGrant, from: db).keys.sorted() {
+            do {
+                guard let payload = try store.payload(forRecordName: name, from: db) else { continue }
+                grants.append(try decoder.decode(DeviceGrant.self, from: payload))
+            } catch let error as EnvelopeError {
+                logger.error("device_grant did not open: \(String(describing: error), privacy: .public)")
+                problem = error.isNewerFormat ? .newerFormat : (problem ?? .unreadable)
+            } catch is DecodingError {
+                logger.error("device_grant did not decode")
+                problem = problem ?? .unreadable
+            } catch KeyStoreError.locked, SecureTransportError.keysUnavailable {
+                // The record is fine, its answer just cannot be read now; the store counted the refusal, so the
+                // decode cache keeps nothing from this read and the next one (unlocked) reads the grant.
+            } catch let error as KeyStoreError {
+                // A keychain item that cannot be read (corrupt, unexpected, no entitlement): this record's answer is
+                // unknown, and the rest of the snapshot still reads.
+                logger.error("device_grant keys unreadable: \(String(describing: error), privacy: .public)")
+                problem = problem ?? .unreadable
+            }
+        }
+        return (grants, problem)
     }
 
     /// One kind's decoded records and how many did not decode.

@@ -49,7 +49,7 @@ struct ChatConversationView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            screen(inputs: ChatsGateInputs.current(env, shot: shot, snapshot: center.snapshot, now: context.date))
+            screen(inputs: ChatsGateInputs.current(env, shot: shot, center: center, now: context.date))
         }
         .pushedTitle(title)
         .sheet(item: $artifact) { artifact in

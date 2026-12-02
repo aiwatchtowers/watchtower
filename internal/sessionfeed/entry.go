@@ -56,6 +56,8 @@ const (
 const (
 	ViaReview  = "review"
 	ViaHandoff = "handoff"
+	// ViaWatchman: a line Watchman typed into the session.
+	ViaWatchman = "watchman"
 )
 
 // SubagentRef is the subagent marker payload (filled by the subagent reader).

@@ -58,7 +58,7 @@ struct ChatsTabView: View {
     }
 
     private func inputs(now: Date) -> ChatsGateInputs {
-        ChatsGateInputs.current(env, shot: shot, snapshot: center.snapshot, now: now)
+        ChatsGateInputs.current(env, shot: shot, center: center, now: now)
     }
 
     @ViewBuilder
@@ -122,7 +122,7 @@ struct ChatsTabView: View {
                 }
             }
             if searching {
-                messageRows(model, query: query, gate: gate, host: ChatsGateInputs.current(env, shot: shot, snapshot: center.snapshot, now: now).host)
+                messageRows(model, query: query, gate: gate, host: ChatsGateInputs.current(env, shot: shot, center: center, now: now).host)
             } else {
                 olderRows(sections, now: now, editable: gate.allowsRowActions)
             }
@@ -326,19 +326,35 @@ struct ChatUndoBar: View {
 extension ChatsGateInputs {
     /// The gate's inputs now: the hub on screen's heartbeat, grant, route and reachability, or the shot's.
     @MainActor
-    static func current(_ env: AppEnvironment, shot: ChatsShot?, snapshot: ChatsSnapshot, now: Date) -> Self {
+    static func current(_ env: AppEnvironment, shot: ChatsShot?, center: ChatsCenter, now: Date) -> Self {
+        let snapshot = center.snapshot
         if let shot {
             return Self(
-                heartbeat: shot.heartbeat, route: shot.route, grant: shot.grant, refusal: snapshot.refusal, list: snapshot.list,
+                heartbeat: shot.heartbeat, route: shot.route, grant: shot.grant, refusal: center.refusal, list: snapshot.list,
                 mac: shot.mac, relayUnreachable: shot.relayUnreachable
             )
         }
         let session = env.activeSession
-        let replica = env.workbenchReplica.snapshot
         return Self(
-            heartbeat: replica.heartbeat, route: session.route, grant: replica.grant(for: env.linkedDevice?.deviceID),
-            refusal: snapshot.refusal, list: snapshot.list, mac: env.macReachability(now: now),
+            replica: env.workbenchReplica.snapshot, deviceID: env.linkedDevice?.deviceID, route: session.route,
+            refusal: center.refusal, list: snapshot.list, mac: env.macReachability(now: now),
             relayUnreachable: session.relayUnansweredSince != nil
+        )
+    }
+
+    /// The live hub's inputs from the Workbench replica: its heartbeat, this phone's grant, or why it did not read.
+    init(
+        replica: WorkbenchReplicaSnapshot,
+        deviceID: String?,
+        route: HubRoute?,
+        refusal: String?,
+        list: ChatList?,
+        mac: MacReachability,
+        relayUnreachable: Bool
+    ) {
+        self.init(
+            heartbeat: replica.heartbeat, route: route, grant: replica.grant(for: deviceID), refusal: refusal, list: list, mac: mac,
+            relayUnreachable: relayUnreachable, grantProblem: replica.grantProblem
         )
     }
 }

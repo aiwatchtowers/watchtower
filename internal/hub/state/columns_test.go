@@ -67,6 +67,9 @@ var sidecarColumns = map[string]string{
 	"held_session_lines.launch":      classTimestamp,
 	"held_session_lines.reason":      classEnum,
 
+	"late_echoes.record_name": classID,
+	"late_echoes.echo":        classSealed, // SealLocal of the action's identity and outcome
+
 	"link_codes.nonce":          classLinkSecret,
 	"link_codes.used_by_device": classID,
 
@@ -148,6 +151,14 @@ var sidecarColumns = map[string]string{
 	// Mac's calendar_events.id), not content; its title is never stored.
 	// started_at is REAL (not listed).
 	"recording_jobs.event_id": classID,
+
+	// Actions running past their deadline (00020): identity only, never
+	// params. linked_at and action_seq are INTEGER, created_at REAL.
+	"running_actions.record_name": classID,
+	"running_actions.device_id":   classID,
+	"running_actions.action_id":   classID,
+	"running_actions.kind":        classEnum,
+	"running_actions.entity_id":   classID,
 
 	// held_at and settled_at are REAL (no text, so not listed).
 	"held_uploads.upload_id": classID,

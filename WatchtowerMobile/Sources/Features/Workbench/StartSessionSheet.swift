@@ -267,6 +267,12 @@ struct StartSessionSheet: View {
                             .foregroundStyle(PhoneTone.red.color)
                             .padding(.vertical, Spacing.regular)
                     }
+                    if let notice = progress.notice {
+                        Text(notice)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, Spacing.regular)
+                    }
                     if progress.isEnded {
                         Text(SessionStartText.ended)
                             .font(.subheadline)
@@ -275,7 +281,7 @@ struct StartSessionSheet: View {
                     }
                 }
                 .card()
-                if progress.failure == nil && !progress.isEnded {
+                if progress.failure == nil && !progress.isEnded && progress.notice == nil {
                     Text(SessionStartText.leaveHint)
                         .font(TypeScale.meta)
                         .foregroundStyle(.secondary)
@@ -292,6 +298,7 @@ struct StartSessionSheet: View {
         switch state {
         case .done: "Done"
         case .current: "In progress"
+        case .waiting: "Not confirmed"
         case .todo: "Not yet"
         }
     }
@@ -300,6 +307,7 @@ struct StartSessionSheet: View {
         switch state {
         case .done: .done
         case .current: .current
+        case .waiting: .waiting
         case .todo: .todo
         }
     }
@@ -310,15 +318,16 @@ struct StartSessionSheet: View {
                 if let row = progress.failedRow {
                     Button("Try again") { retry(row) }
                         .buttonStyle(ProminentActionStyle())
-                        .disabled(!model.canStart)
+                        .disabled(!model.canRetry)
                     secondaryButton("Dismiss") { clear(model) }
                 } else if progress.isEnded {
                     Button("Start a new one") {
                         clear(model)
-                        start(.new, model)
+                        // An untargeted start whose task is empty goes back to the form instead.
+                        if model.canStart { start(.new, model) }
                     }
                     .buttonStyle(ProminentActionStyle())
-                    .disabled(!model.canStart)
+                    .disabled(!model.canStartAnother)
                     secondaryButton("Dismiss") { clear(model) }
                 } else {
                     Button(SessionStartText.openSession) {

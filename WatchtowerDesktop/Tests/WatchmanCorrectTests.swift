@@ -57,6 +57,10 @@ final class WatchmanCorrectTests: XCTestCase {
                 recorder.writes.append(change)
                 return writes
             },
+            undo: { _ in
+                recorder.calls.append("undo")
+                return writes
+            },
             isLive: { _ in live },
             deliver: { line, itemID, sessionID, onHeld in
                 recorder.calls.append("deliver")
@@ -391,6 +395,47 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(vm.page?.waiting.first?.reason, "starting the next session: host busy")
         await vm.markDone(1832)
         XCTAssertEqual(recorder.writes, [.ownerDone(1832)])
+    }
+
+    /// Undo on a relevance close goes to Go's command with the item's id,
+    /// then the journal rereads, so the card loses its Undo.
+    func testUndoSendsTheCommandAndRereads() async {
+        let recorder = Recorder()
+        var closed = item(1840)
+        closed.kind = "relevance"
+        closed.undoable = true
+        let undone = { var copy = closed; copy.undoable = false; return copy }()
+        let reads = Recorder()
+        let nightDate = date("2026-11-16T12:00:00Z")
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { recorder.calls.append("undo \($0)"); return true }
+        let vm = WatchmanJournalViewModel(read: {
+            reads.calls.append("read")
+            let night = WatchmanNight(date: nightDate, decided: [reads.calls.count > 1 ? undone : closed])
+            return .init(nights: [night], deciding: [])
+        }, actions: actions)
+        await vm.load()
+        XCTAssertEqual(vm.page?.decided.first?.canUndo, true)
+        await vm.undo(1840)
+        XCTAssertEqual(recorder.calls, ["undo 1840"])
+        XCTAssertEqual(reads.calls.count, 2)
+        XCTAssertEqual(vm.page?.decided.first?.canUndo, false)
+        XCTAssertNil(vm.actionError)
+    }
+
+    /// Undo that did not land (the daemon down, a refusal) says so on the
+    /// action line and does not reread.
+    func testUndoFailureShowsTheActionLine() async {
+        let reads = Recorder()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in throw TowerWriteError("Watchtower isn't running.") }
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item(1840)])
+        let vm = WatchmanJournalViewModel(read: { reads.calls.append("read"); return .init(nights: [night], deciding: []) },
+                                          actions: actions)
+        await vm.load()
+        await vm.undo(1840)
+        XCTAssertEqual(reads.calls.count, 1)
+        XCTAssertEqual(vm.actionError?.contains("Watchtower isn't running."), true)
     }
 
     /// Fix 2: a correction stored but never delivered (the app quit) is Not

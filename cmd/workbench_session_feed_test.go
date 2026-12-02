@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -433,4 +434,24 @@ func TestSessionFeed_TailFlagRules(t *testing.T) {
 	_, err = fx.run(t, "--tail", "2", "--subagent", "toolu_x")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "none of the others can be")
+}
+
+// A stall restart's brief carries the last dialogue lines: the tail is taken
+// after the non-dialogue entries (events, markers) are dropped, so a run of
+// notifications at the end does not push the dialogue out.
+func TestWatchmanSessionFeed_LastDialogueLines(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	lines := []string{feedUser("u1", "first line\nsecond line"), feedAgent("a1", "m1", "on it")}
+	for i := 0; i < 5; i++ {
+		lines = append(lines, feedUser("n"+strconv.Itoa(i), "<task-notification>\n<task-id>t</task-id>\n<status>completed</status>\n<summary>job</summary>\n</task-notification>"))
+	}
+	fx.transcript(t, "conv-1", lines...)
+	got, err := watchmanSessionFeed(fx.database)(context.Background(), fx.session, 2)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"owner: first line", "agent: on it"}, got)
+	got, err = watchmanSessionFeed(fx.database)(context.Background(), fx.session, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"agent: on it"}, got)
+	_, err = watchmanSessionFeed(fx.database)(context.Background(), fx.session+99, 2)
+	require.Error(t, err)
 }

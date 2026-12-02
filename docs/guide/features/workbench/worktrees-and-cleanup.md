@@ -1,10 +1,10 @@
 # Worktrees and cleanup
 
-Watchtower can give each agent session its own git worktree, so parallel agents never overwrite each other, and tidy up the worktrees and branches a finished session leaves. This page is for anyone running several agents in one repository.
+Watchtower gives each agent session its own git worktree, so parallel agents never overwrite each other, and tidies up what a finished session leaves. This page is for anyone running several agents in one repository.
 
 ## Why use it
 
-Two agents in one folder edit the same files; a worktree gives each session its own checkout on its own branch.
+Two agents in one folder edit the same files; a worktree gives each its own checkout and branch.
 
 The price is disk: a worktree with a warm build can take several GB. Cleanup frees that space safely.
 
@@ -42,13 +42,15 @@ since: 0.24.0
 action: nav:projects
 -->
 
-A plain new session, or **Work on It** on a card, starts in the folder, or in a new worktree if a live agent already works there. A worktree is a branch named `wt/<name>` under `.claude/worktrees/`, made from the folder's current commit without its uncommitted changes. The session shows at once and reads **Starting…** while its worktree is made.
+A plain new session, or **Work on It** on a card, starts in the folder, or in a new worktree if a live agent already works there. A worktree is a branch `wt/<name>` under `.claude/worktrees/` at the folder's current commit, without uncommitted changes; the session reads **Starting…** until it is ready.
 
-The new-session and **Work on It** menus offer **In This Folder** and **In Its Own Worktree**. If git cannot make a worktree, the session starts in the folder and says why.
+In the home folder a spare worktree, made ahead, starts the next one in about a second. With Git LFS set up only in the repository's settings, run `git lfs pull` in it.
 
-`.worktreeinclude` at the repository root lists ignored files, such as `.env`, to copy into new worktrees.
+The new-session and **Work on It** menus offer **In This Folder** and **In Its Own Worktree**. If git can't make a worktree, the session starts in the folder and says why.
 
-**Worktree Setup Command…** in the title row's **…** menu sets one shell command, such as a dependency install, run in each new worktree before the agent starts. A failure prints a line; the agent starts anyway. It does not run on resume.
+`.worktreeinclude` at the repository root lists ignored files, such as `.env`, copied into worktrees.
+
+**Worktree Setup Command…** in the **…** menu sets a shell command each new worktree runs before the agent starts; a failure doesn't stop the agent. Not on resume.
 
 **Show Worktree in Finder** opens a session's worktree. Resuming a session whose worktree was deleted re-creates it from its branch; with the branch gone, or on a branch its agent never used there, the row says to start a new session.
 
@@ -72,7 +74,7 @@ A helper the agent starts in its own worktree is a lane, counted at the end: **�
 
 ### What cleanup removes
 
-Cleanup is Watchtower's own command, since auto mode blocks an agent's `git worktree remove`. A session's own cleanup removes only what that session created, never work:
+A session's own cleanup (Watchtower's: auto mode blocks an agent's `git worktree remove`) removes only what it created, never work:
 
 - A worktree is kept when it has uncommitted or untracked changes, holds ignored files that are not build caches, is locked (unless merged and idle 3 days), is in use by a process or another session, or its HEAD is in neither the default branch nor any remote ref.
 - A branch is kept when it is the default branch, is checked out anywhere, or has commits not pushed.
@@ -135,7 +137,7 @@ since: 0.29.8
 action: nav:projects
 -->
 - Deleting a session (**Delete…**, the ✕ or ⌘⌫) cleans it up once its **Undo** bar goes away ([What a delete cleans up](#what-a-delete-cleans-up)).
-- **Clean Up…** in the row menu, or **Clean Up Old Worktrees…** in the title row's **…** menu, opens the **Clean Up** screen; you can leave it while a cleanup runs. From a row it shows that session's worktrees and branches under a "Session: …" chip; its ✕ widens it to the whole repository. From the menu it lists every worktree and branch, with an owner hint.
+- **Clean Up…** in the row menu, or **Clean Up Old Worktrees…** in the title row's **…** menu, opens the **Clean Up** screen; you can leave it while a cleanup runs. From a row it shows that session's worktrees and branches under a "Session: …" chip; its ✕ widens it to the whole repository. From the menu it lists every worktree and branch, with an owner hint. The spare is **Spare worktree for new sessions**, always kept.
 - Nothing is ticked at first. Tick rows, **⇧-click** for a range, or choose **Select All That Can Go** (⌘A, except in the search box); Esc clears the ticks. Narrow the list with search, **All / Worktrees / Branches / Leftovers**, an age, an owner and **Merged only**. A worktree's row includes its branch when that can go too.
 - **Clean Up Old Worktrees…** also lists, under **Not worktrees**, folders and files in `.claude/worktrees/` that git does not know, with their size; a session's Clean Up does not. Only you remove them, a tick each: **Select All That Can Go** skips them. A **former worktree** lost its git record, so its uncommitted changes can't be checked; an **interrupted removal** is one a cleanup began. A link, a folder with its own git data, one in use or one changed in the last hour is kept.
 - **Clean Up…** waits until every row is checked, asks once, then removes in the background: rows leave as they go, a bar reports "Freed ~X · removed …", and kept rows fold away with their reason.
@@ -144,9 +146,9 @@ action: nav:projects
 
 ## When it's empty or wrong
 
-- **Something is "kept".** Its reason is next to it, often uncommitted changes, unpushed commits or a running process. Fix that and run cleanup again.
+- **Something is "kept".** Its reason is next to it, often uncommitted changes or unpushed commits. Fix that and run cleanup again.
 - **A deleted session reads "Not fully cleaned: …".** Fix what it names, then **Clean Up Again**, or **Delete Anyway** to keep the files ([What a delete cleans up](#what-a-delete-cleans-up)).
-- **A deleted workbench says "Kept n worktree(s) with work in them".** They had work and stay on disk.
+- **A deleted workbench says "Kept n worktree(s) with work in them".** Work or a session keeps them.
 
 ## Related
 

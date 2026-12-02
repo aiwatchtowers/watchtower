@@ -120,7 +120,8 @@ package enum LLMPurposeNames {
             ("watchman.label", "Watchman — learning labels"),
             ("watchman.profile", "Watchman — profiles"),
             ("watchman.decide", "Watchman — decisions"),
-            ("watchman.judge", "Watchman — backtest judge")
+            ("watchman.judge", "Watchman — backtest judge"),
+            ("watchman.relevance", "Watchman — task relevance")
         ]),
         ("Assistant", [
             ("chat.title", "Chat titles"),

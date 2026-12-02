@@ -432,6 +432,8 @@ func sessionStartDeps(cfg *config.Config, database *db.DB) sessionstart.Deps {
 		return devpack.CodexLaunchArgs(cfg, bin, workbenchID, codexFindBinary) //nolint:wrapcheck // devpack's own errors (ErrCodexNotFound) are matched
 	}
 	d.Integrate = installWorktreeIntegration
+	d.InstallFiles = installWorktreeFiles
+	d.PrepareSpare = func(workbenchID int64) { requestSpare(cfg.DBPath(), workbenchID, cfg.ActiveWorkspace) }
 	d.Reinstall = sessionReinstall(cfg)
 	return d
 }

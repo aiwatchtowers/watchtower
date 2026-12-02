@@ -177,9 +177,9 @@ func newJiraAddHarness(t *testing.T, siteValid error) *jiraAddHarness {
 	h.cfg, err = config.Load(flagConfig)
 	require.NoError(t, err)
 
-	origLogin, origRes, origValidate, origOwner := jiraLogin, jiraFetchResources, jiraValidateSite, jiraConnectOwner
+	origLogin, origRes, origValidate, origOwner := jiraLogin, jiraFetchResources, jiraValidateSite, jiraConnectIdentity
 	t.Cleanup(func() {
-		jiraLogin, jiraFetchResources, jiraValidateSite, jiraConnectOwner = origLogin, origRes, origValidate, origOwner
+		jiraLogin, jiraFetchResources, jiraValidateSite, jiraConnectIdentity = origLogin, origRes, origValidate, origOwner
 	})
 	jiraLogin = func(_ context.Context, c jira.JiraOAuthConfig, _ io.Writer, opts ...jira.LoginOptions) (*jira.OAuthToken, error) {
 		h.loginCalls++
@@ -196,7 +196,7 @@ func newJiraAddHarness(t *testing.T, siteValid error) *jiraAddHarness {
 		h.validated = append(h.validated, site)
 		return siteValid
 	}
-	jiraConnectOwner = func(context.Context, io.Writer, *db.DB, int64, myselfGetter) {}
+	jiraConnectIdentity = func(context.Context, io.Writer, string, string) (jira.Myself, bool) { return jira.Myself{}, false }
 	return h
 }
 

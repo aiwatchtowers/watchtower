@@ -1,6 +1,6 @@
 # Jira and Linear
 
-Watchtower copies the Jira boards you pick onto your Mac and turns them into four overview tabs: **Project Map**, **Releases**, **Blockers** and **Workload**. It is for anyone who wants to see what is stuck, late or overloaded without opening Jira. Linear workspaces connect in **Connections** too, and their issues show in **Blockers** and the weekly digest's progress next to Jira's.
+Watchtower copies the Jira boards you pick onto your Mac and turns them into four overview tabs: **Project Map**, **Releases**, **Blockers** and **Workload**. It is for anyone who wants to see what is stuck, late or overloaded without opening Jira. Linear issues show in **Blockers** and the weekly digest too.
 
 ## Why use it
 
@@ -52,7 +52,7 @@ action: nav:projectMap
 requires: source:jira
 -->
 
-The background sync pulls issues from the boards you selected every 15 minutes (`jira.sync_interval_mins`), one pass per connected Jira site. Nothing is written back to Jira from the tabs. The four tabs read the local copy, so they show what the last sync saw.
+The background sync pulls issues from the boards you selected every 15 minutes (`jira.sync_interval_mins`), one pass per connected Jira site. Nothing is written back to Jira from the tabs. The four tabs read the local copy, so they show what the last sync saw. Each issue keeps every filled custom field under its Jira name, so the assistant can read them.
 
 - **Blockers** lists Jira and Linear issues of two kinds. *Blocked* means a Jira status name contains "block", or a Linear issue is blocked by another one that is not done; done issues never count. *Stale* means it is in progress and its status category has not changed for more than 7 days.
 - A **weekly digest** of a Jira or Linear install shows **Epic & Project Progress** (Jira epics and Linear projects with 3 or more issues) and **Active Sprints & Cycles**.
@@ -65,7 +65,7 @@ The **Jira Features** switches (role preset plus one switch per signal) decide w
 
 ### Linear
 
-Linear workspaces connect in **Connections** → **Linear**; their issues show in **Blockers** and the weekly digest next to Jira's, and the assistant can read and change them. See [Linear](linear.md).
+Linear workspaces connect in **Connections** → **Linear**; the assistant can read and change their issues. See [Linear](linear.md).
 
 ## Using it
 <!-- learn
@@ -82,7 +82,7 @@ done_when: jira.connected
 <!-- learn
 id: jira-boards
 title: Change which boards sync
-text: In **Connections → Jira**, press **Refresh Boards** and flip a board's switch to start or stop syncing it.
+text: In **Connections → Jira → Boards**, press **Refresh Boards** and flip a board's switch to start or stop syncing it.
 area: tasks
 level: next
 kind: tip
@@ -93,7 +93,7 @@ requires: source:jira
 <!-- learn
 id: jira-user-mapping
 title: Match Jira people to Slack
-text: People missing from **Workload**? Expand **User Mapping** in **Connections → Jira** and press **Resolve**.
+text: People missing from **Workload**? Expand **User Mapping** in **Connections → Jira → People** and press **Resolve**.
 area: tasks
 level: power
 kind: tip
@@ -104,7 +104,7 @@ requires: source:jira
 <!-- learn
 id: jira-features
 title: Pick Jira signals for your role
-text: In **Connections → Jira → Jira Features**, pick a role to choose which Jira signals the briefing and people cards show.
+text: In **Connections → Jira → Sync**, pick a role under **Jira Features** to choose the signals briefings show.
 area: tasks
 level: power
 kind: tip
@@ -114,11 +114,11 @@ requires: source:jira
 -->
 
 1. Open **Connections** → **Jira**, press **Connect with <company>'s Atlassian app** and approve in the browser. The button appears once your [company's link or code](../start/company-setup.md) is connected; without one, press **Paste a company code** or connect with an API token (below). Watchtower's own Atlassian app is retired; **Set up for my company** makes yours. In Setup's Jira sheet you type nothing: if your account reaches several sites, pick one under **Choose a Site** and press **Continue**. Until you press **Continue**, **Cancel** stops the connect and nothing is added; after it, the site is added even if the sheet closes. Add a second site the same way. **Also connect Confluence** (ticked by default) makes the same sign-in cover Confluence for [knowledge search](search-and-knowledge.md); untick it for Jira only. If Atlassian refuses Confluence, a second sign-in tab connects Jira alone and the next step says so. If Atlassian shows an error page instead, press **Cancel**: the box unticks itself, so **Connect** again signs in to Jira only.
-2. After the approval the sheet turns into **Choose Boards**: tick the boards you want synced and press **Done**. Only ticked boards sync. With Confluence connected, a line under the list names the spaces it selected for you. To change them later, open **Connections** → **Jira**, press **Refresh Boards** in its **Boards** section (**Fetch Boards** when the list is empty) and flip a board's switch.
-3. Wait for the first sync. **Last sync** and **Issues synced** at the bottom of **Connections** → **Jira** show progress.
-4. Open **Workload**. If people are missing, expand **User Mapping** in **Connections** → **Jira** and press **Resolve**, or use **Assign Slack user** on an unmatched row.
-5. A board's row opens its profile in place; **Jira** at the top goes back. **Re-analyze** rebuilds the profile (workflow stages, estimation field) after the board's setup changed.
-6. To change which Jira signals the briefing and people cards include, open **Jira Features** and pick a role, or flip single switches. **Reset to Role Defaults** undoes your changes.
+2. After the approval the sheet turns into **Choose Boards**: tick the boards to sync and press **Done**. Only ticked boards sync. With Confluence, a line names the spaces it picked. To change them later, open **Connections** → **Jira** → **Boards**, press **Refresh Boards** (**Fetch Boards** when the list is empty) and flip a board's switch. Search matches name or key; **Selected** keeps what was ticked when the list opened or a filter changed.
+3. Wait for the first sync. **Last sync** and **Issues synced** in **Connections** → **Jira** → **Sync** show progress.
+4. Open **Workload**. If people are missing, expand **User Mapping** in **Connections** → **Jira** → **People** and press **Resolve**, or use **Assign Slack user** on an unmatched row.
+5. A board's row opens its profile in place; **Boards** at the top goes back. **Re-analyze** rebuilds the profile (workflow stages, estimation field) after the board's setup changed.
+6. To change which Jira signals the briefing and people cards include, open **Jira Features** on **Sync** and pick a role, or flip single switches. **Reset to Role Defaults** undoes your changes.
 
 An issue or epic key on any tab opens in Jira.
 
@@ -141,11 +141,10 @@ When a token expires or is revoked, its row says "The API token stopped working 
 ## When it's empty or wrong
 
 - **A tab says Jira isn't connected.** The tab says "Connect Jira to get this". Press **Connect Jira**; it opens **Connections** → **Jira**.
-- **A tab says "Choose Jira boards to get this".** Jira is connected but no board is picked, so nothing syncs. Press **Choose Jira boards**; it opens **Connections** → **Jira**, where you switch boards on.
-- **The Boards section is empty.** Press **Fetch Boards**.
-- **A tab says "No blockers yet", "No workload yet" or similar.** Jira is connected but no data has arrived. Check that a board is switched on in **Connections** → **Jira** and wait for a sync.
+- **A tab says "Choose Jira boards to get this".** Jira is connected but no board is picked, so nothing syncs. Press **Choose Jira boards**; it opens **Connections** → **Jira** → **Boards**.
+- **A tab says "No blockers yet", "No workload yet" or similar.** Jira is connected but no data has arrived. Check that a board is on in **Connections** → **Jira** → **Boards** and wait for a sync.
 - **Workload is empty though Jira has issues.** No Jira user is matched to a Slack user. Connect Slack, then press **Resolve** in **User Mapping**.
-- **A comment or issue deleted in Jira is still shown.** A comment disappears the next time that issue is synced; an issue within about a day.
+- **A comment or issue deleted in Jira is still shown.** A comment goes when that issue next syncs; an issue within about a day.
 - **A Jira site row shows a Re-login button.** Atlassian revoked the grant, so that site stops syncing until you press **Re-login** in **Connections** → **Jira**.
 - **"Watchtower's shared Atlassian app is retired".** Sign the site in again through your company's app (**Set up for my company** if nobody has) or with an API token.
 - **"Re-login needed — your company changed its app; open the new link".** Your company replaced or rotated its Atlassian app. Paste the new code or open the new link.

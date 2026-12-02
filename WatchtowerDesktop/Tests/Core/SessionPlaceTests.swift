@@ -60,6 +60,18 @@ final class SessionPlaceTests: XCTestCase {
         }
     }
 
+    /// A workbench shell's cwd is its start folder (board #1189): no hook
+    /// reports it and no run mark judges it, so it is trusted live or not;
+    /// an empty one is still no cwd.
+    func testAShellsStartFolderIsTrustedWithoutStamps() {
+        let path = worktreeRoot
+        let shell = SessionAgentCwd(sessionID: 1, path: path, at: nil, isShell: true)
+        XCTAssertEqual(SessionPlace.trustedCwd(row: shell, live: true), path, "live, no stamps")
+        XCTAssertEqual(SessionPlace.trustedCwd(row: shell, live: false), path, "not live")
+        let empty = SessionAgentCwd(sessionID: 1, path: "", at: nil, isShell: true)
+        XCTAssertNil(SessionPlace.trustedCwd(row: empty, live: true), "an empty folder")
+    }
+
     func testResolveTable() {
         let deep = worktreeRoot + "/src"
         let worktree = folderStatus(.worktree, for: deep, root: worktreeRoot, name: "mobile-a")

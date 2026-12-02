@@ -105,7 +105,7 @@ func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
 		return false, err
 	}
 	if !back {
-		if err := deleteTokens(ctx, workspaceDir, p.Source, p.AccountID); err != nil {
+		if err := deleteTokens(ctx, workspaceDir, p.Source, p.AccountID, nil); err != nil {
 			return false, fail(d, p.ID, err)
 		}
 	}
@@ -214,26 +214,47 @@ func fail(d *db.DB, id int64, err error) error {
 	return err
 }
 
+// DeleteSignInFiles removes the account's sign-in files as a purge does
+// (deleteTokens), under the same token lock (Slack, Jira, Linear; Google has
+// none), unless keep — asked under that lock — says to keep them. A Google,
+// Jira or Linear login whose ok write a purge refused (#2521) calls it, with
+// keep true unless the files still hold what it wrote: they may have landed
+// after the purge's own delete.
+func DeleteSignInFiles(ctx context.Context, dir, source string, id int64, keep func() bool) error {
+	return deleteTokens(ctx, dir, source, id, keep)
+}
+
 // deleteTokens removes the account's credential files, as the per-source
 // remove commands do; a missing file is fine. Slack, Jira and Linear tokens
 // are deleted under their cross-process token lock, so a refresh in another
-// process cannot write the file back.
-func deleteTokens(ctx context.Context, dir, source string, id int64) error {
+// process cannot write the file back. A non-nil keep is asked first, under
+// that lock: true keeps the files.
+func deleteTokens(ctx context.Context, dir, source string, id int64, keep func() bool) error {
+	unless := func(del func() error) func() error {
+		return func() error {
+			if keep != nil && keep() {
+				return nil
+			}
+			return del()
+		}
+	}
 	switch source {
 	case "slack":
 		store := slack.NewTokenStore(dir, id)
-		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, store.Delete))
+		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, unless(store.Delete)))
 	case "google":
-		return wrapTokenErr(source, errors.Join(
-			calendar.NewAccountTokenStore(dir, id).Delete(),
-			calendar.NewCredentialStore(dir, id).Delete(),
-		))
+		return wrapTokenErr(source, unless(func() error {
+			return errors.Join(
+				calendar.NewAccountTokenStore(dir, id).Delete(),
+				calendar.NewCredentialStore(dir, id).Delete(),
+			)
+		})())
 	case "jira":
 		store := jira.NewTokenStore(dir, id)
-		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, withClientFile(store.Delete, dir, "jira", id)))
+		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, unless(withClientFile(store.Delete, dir, "jira", id))))
 	case "linear":
 		store := linear.NewTokenStore(dir, id)
-		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, withClientFile(store.Delete, dir, "linear", id)))
+		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, unless(withClientFile(store.Delete, dir, "linear", id))))
 	default:
 		return fmt.Errorf("purge: unknown source %q", source)
 	}

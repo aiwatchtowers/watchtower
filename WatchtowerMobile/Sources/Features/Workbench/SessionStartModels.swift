@@ -32,6 +32,8 @@ enum SessionStartText {
     static let outcomeUnknown = "Your tower restarted while applying this — check it on the tower"
     static let startFailed = "Your tower could not start the session"
     static let stopFailed = "Your tower could not stop the session"
+    /// Applied, but the session's record has not reached the phone within `StartStage.recordWait`.
+    static let checkOnTower = "Your tower started it, but it has not shown up here yet — check it on the tower"
 
     /// "Starting Codex": the progress step naming the agent that starts.
     static func starting(_ agentName: String) -> String {
@@ -46,10 +48,26 @@ enum SessionStartText {
 
     /// The hub's message, else a fallback for the reason.
     static func failure(_ row: PendingAction, fallback: String) -> String {
-        if let message = row.errorMessage, !message.isEmpty, message != ActionOutbox.noMessageFallback {
-            return message
-        }
+        if let message = row.hubMessage { return message }
         return row.reason == .outcomeUnknown ? outcomeUnknown : fallback
+    }
+
+    static let startExpired = "Your tower did not pick this start up in time — send it again"
+    static let startUnsupported = "Your tower's Watchtower cannot do this yet — update it"
+    static let startWrongHub = "This start was sent to a different tower"
+    static let startNotLinked = "This phone is no longer linked to that tower"
+
+    /// A start's refusal: the hub's message, else the reason it ended on, else `startFailed`. Only the
+    /// start sheet names reasons: stop, interrupt and permission answers have other windows and rules.
+    static func startFailure(_ row: PendingAction) -> String {
+        let named: String? = switch row.reason {
+        case .expired: startExpired
+        case .unsupportedInPOC: startUnsupported
+        case .wrongHub: startWrongHub
+        case .deviceNotLinked: startNotLinked
+        default: nil
+        }
+        return failure(row, fallback: named ?? startFailed)
     }
 }
 
@@ -75,6 +93,9 @@ enum StartStage: Equatable {
     case pickedUp
     /// `applied`; the session record is not live yet.
     case starting(sessionID: Int64?)
+    /// `applied`, but no session record came within `recordWait` (#2576): not a failure, the owner looks on the
+    /// tower. A record arriving later still opens it.
+    case unconfirmed(sessionID: Int64?)
     /// The session record is live and has reported a state.
     case open(sessionID: Int64)
     /// The session the start ran is no longer live (stopped, or it exited
@@ -83,14 +104,22 @@ enum StartStage: Equatable {
     /// The Mac refused, or it expired; the row offers Try again.
     case failed(message: String, row: PendingAction)
 
+    /// How long after the applied echo the start waits for its session record before it says to check the tower.
+    /// The hub publishes the record in the same cycle as the echo and a session shows a state within seconds, so a
+    /// record missing after 3 min means a lost slice or a tower that slept mid-start, not a slow start.
+    static let recordWait: TimeInterval = 180
+
     /// The stage of a start: this run's attempt, else (after a relaunch)
     /// its newest overlay row; nil when nothing was sent.
-    static func of(_ subject: StartSubject, attempt: StartAttempt?, snapshot: WorkbenchReplicaSnapshot) -> Self? {
+    static func of(_ subject: StartSubject, attempt: StartAttempt?, snapshot: WorkbenchReplicaSnapshot, now: Date) -> Self? {
         let rows = snapshot.pending.filter { subject.matches($0.action, entityRecordName: $0.entityRecordName) }
         guard let attempt else { return rows.last.map(Self.init) }
         if attempt.applied {
-            guard let sessionID = attempt.sessionID else { return .starting(sessionID: nil) }
-            guard let session = snapshot.session(sessionID) else { return .starting(sessionID: sessionID) }
+            let waited = attempt.appliedAt.map { now.timeIntervalSince($0) >= recordWait } ?? false
+            guard let sessionID = attempt.sessionID else { return waited ? .unconfirmed(sessionID: nil) : .starting(sessionID: nil) }
+            guard let session = snapshot.session(sessionID) else {
+                return waited ? .unconfirmed(sessionID: sessionID) : .starting(sessionID: sessionID)
+            }
             if session.live {
                 return session.stateKind == .notStarted ? .starting(sessionID: sessionID) : .open(sessionID: sessionID)
             }
@@ -99,16 +128,23 @@ enum StartStage: Equatable {
             // sent over ends it (the Mac's clock is never compared with the
             // phone's).
             let newerState = attempt.baseline[sessionID].map { session.hasNewerState(than: $0) } ?? true
-            return attempt.params.mode == .new || newerState ? .ended(sessionID: sessionID) : .starting(sessionID: sessionID)
+            if attempt.params.mode == .new || newerState { return .ended(sessionID: sessionID) }
+            // Only the record from before a resume: no newer state within the wait says to check the tower.
+            return waited ? .unconfirmed(sessionID: sessionID) : .starting(sessionID: sessionID)
         }
         // No row yet: the replica read has not caught up with the save.
         return rows.first { $0.id == attempt.actionID }.map(Self.init) ?? .sent
     }
 
+    var isUnconfirmed: Bool {
+        if case .unconfirmed = self { return true }
+        return false
+    }
+
     private init(_ row: PendingAction) {
         switch row.state {
         case .failed:
-            self = .failed(message: SessionStartText.failure(row, fallback: SessionStartText.startFailed), row: row)
+            self = .failed(message: SessionStartText.startFailure(row), row: row)
         case .pending:
             self = row.echoStatus == nil ? .sent : .pickedUp
         }
@@ -118,7 +154,8 @@ enum StartStage: Equatable {
 /// The progress the start sheet draws: three steps, then Open session.
 struct StartProgressModel: Equatable {
     struct Step: Equatable, Identifiable {
-        enum State: Equatable { case done, current, todo }
+        /// `waiting`: the step is not confirmed and nothing is in progress on the phone (check the tower).
+        enum State: Equatable { case done, current, waiting, todo }
 
         var id: String { title }
         let title: String
@@ -136,6 +173,8 @@ struct StartProgressModel: Equatable {
     let failure: String?
     /// The session ended: the sheet offers Start a new one.
     let isEnded: Bool
+    /// A line that is neither progress nor a failure: applied, but the session has not shown up (check the tower).
+    let notice: String?
 
     init(stage: StartStage, macOnline: Bool, agentName: String = SessionStartText.agent) {
         self.stage = stage
@@ -143,17 +182,22 @@ struct StartProgressModel: Equatable {
         switch stage {
         case .sent: reached = 0
         case .pickedUp: reached = 1
-        case .starting: reached = 2
+        case .starting, .unconfirmed: reached = 2
         case .open, .ended: reached = 3
         case .failed: reached = -1
         }
         let titles = [SessionStartText.sent, SessionStartText.pickedUp, SessionStartText.starting(agentName)]
         steps = titles.enumerated().map { index, title in
-            Step(title: title, state: index < reached ? .done : (index == reached ? .current : .todo))
+            let reachedState: Step.State = stage.isUnconfirmed ? .waiting : .current
+            return Step(title: title, state: index < reached ? .done : (index == reached ? reachedState : .todo))
         }
+        notice = stage.isUnconfirmed ? SessionStartText.checkOnTower : nil
         if case .ended = stage {
             isEnded = true
             current = SessionStartText.ended
+        } else if let notice {
+            isEnded = false
+            current = notice
         } else {
             isEnded = false
             current = reached >= 0 && reached < titles.count ? titles[reached] : (reached == 3 ? SessionStartText.openSession : "")
@@ -182,7 +226,7 @@ struct StartProgressModel: Equatable {
         case let .untargeted(workbenchID): Optional(workbenchID)
         }
         let agentName = SessionStartText.agentName(workbenchID.flatMap(snapshot.workbench))
-        return StartStage.of(subject, attempt: attempt, snapshot: snapshot).map {
+        return StartStage.of(subject, attempt: attempt, snapshot: snapshot, now: now).map {
             Self(stage: $0, macOnline: MacStatus(heartbeat: snapshot.heartbeat, now: now).isOnline, agentName: agentName)
         }
     }
@@ -199,7 +243,7 @@ struct StartProgressModel: Equatable {
     }
 
     var toneUses: [ToneUse] {
-        steps.filter { $0.state != .todo }.map { ToneUse(element: "start step \($0.title)", tone: .green, role: .progress) }
+        steps.filter { $0.state == .done || $0.state == .current }.map { ToneUse(element: "start step \($0.title)", tone: .green, role: .progress) }
             + (failure == nil ? [] : [ToneUse(element: "start failure", tone: .red, role: .status)])
     }
 }

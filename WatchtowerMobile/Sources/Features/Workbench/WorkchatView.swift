@@ -154,7 +154,8 @@ struct WorkchatView: View {
 
     private var permissions: PermissionAccess {
         PermissionAccess(
-            grant: grant,
+            replica: replica.snapshot,
+            deviceID: env.linkedDevice?.deviceID,
             requested: env.deviceSettings.permissionsRequested,
             inFlight: env.sessionInputs.inFlight,
             sentRequestID: env.sessionInputs.answered[sessionID]

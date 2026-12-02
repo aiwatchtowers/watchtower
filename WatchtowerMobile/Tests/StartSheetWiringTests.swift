@@ -188,7 +188,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(ended.current, "The session ended")
         XCTAssertEqual(ended.caption, "The session ended", "the target's line no longer says Starting")
         XCTAssertNil(ended.openSessionID)
-        XCTAssertTrue(try form(400, replica, fixture.starter).canStart, "Start a new one can send")
+        XCTAssertTrue(try form(400, replica, fixture.starter).canStartAnother, "Start a new one can send")
 
         // Dismiss (or Start a new one) clears it: the form is back, with the
         // ended session as the target's existing one.
@@ -499,6 +499,24 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(model.startCaption, SessionStartText.notAllowed(.mac))
     }
 
+    /// #2574: a grant record that did not read leaves Start off, but says the permissions could not be read instead
+    /// of sending the owner to allow what may already be allowed.
+    func testAnUnreadableGrantSaysSoInsteadOfNotAllowed() throws {
+        var unreadable = try snapshot(try TestPhone.replica(), grant: nil)
+        unreadable.grantProblem = .unreadable
+        let model = try form(400, unreadable)
+        XCTAssertFalse(model.canStart)
+        XCTAssertEqual(model.startCaption, "Couldn't read this phone's permissions from Acme Mac.", "names the hub")
+        XCTAssertEqual(
+            WorkbenchAutomationsModel(workbenchID: DemoSeed.acmeID, snapshot: unreadable, grant: nil, inFlight: [], now: now).notAllowed,
+            "Couldn't read this phone's permissions from Acme Mac."
+        )
+        unreadable.grantProblem = .newerFormat
+        XCTAssertEqual(try form(400, unreadable).startCaption, SettingsViewModel.newerFormatNotice)
+        unreadable.grantProblem = nil
+        XCTAssertEqual(try form(400, unreadable).startCaption, SessionStartText.notAllowed(.mac), "no record yet: not allowed")
+    }
+
     /// Bug 5 (design pass spec §3): with no target and a refused grant, the
     /// grant caption wins; a picked target on an allowed phone has none.
     func testTheGrantCaptionWinsOverTheMissingTarget() throws {
@@ -720,6 +738,140 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertNil(fixture.starter.attempt(.untargeted(workbenchID: DemoSeed.acmeID)))
     }
 
+    /// #2550: Try again of a refused start gates on the grants, not on the draft's task
+    /// (the task editor is hidden on that screen and the row resends its own params).
+    func testTryAgainOfARefusedUntargetedStartNeedsNoDraftTask() async throws {
+        let fixture = try await makeFixture()
+        let sentParams = SessionStartParams(
+            workbenchID: DemoSeed.acmeID, mode: .new, planFirst: true, bringForward: false, brief: "Add a dark mode toggle"
+        )
+        let started = try await fixture.starter.startUntargeted(params: sentParams)
+        XCTAssertTrue(started)
+        try await echo(fixture, .failed, reason: .expired)
+
+        func model(typing: Bool) throws -> StartSessionFormModel {
+            let replica = try snapshot(fixture.store, grant: grant(typing: typing, start: true))
+            return try XCTUnwrap(StartSessionFormModel(
+                workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "", snapshot: replica,
+                grant: replica.grant(for: DemoSeed.device.deviceID),
+                attempt: fixture.starter.attempt(.untargeted(workbenchID: DemoSeed.acmeID)),
+                inFlight: fixture.starter.inFlight, now: now
+            ))
+        }
+        let typing = try model(typing: true)
+        XCTAssertNotNil(typing.progress?.failedRow)
+        XCTAssertFalse(typing.canStart, "the empty draft cannot start a new one")
+        XCTAssertTrue(typing.canRetry)
+        XCTAssertFalse(try model(typing: false).canRetry, "the hub refuses an untargeted start without typing")
+        let retried = try await fixture.starter.retry(try XCTUnwrap(typing.progress?.failedRow))
+        XCTAssertTrue(retried, "the refused row's own params go again")
+    }
+
+    /// #2550: a refused target start retries with no typing grant while starts are on, and not on
+    /// an archived target (the hub refuses it).
+    func testTryAgainOfARefusedTargetStartNeedsALiveTarget() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        try await echo(fixture, .failed, reason: .claudeNotFound)
+        let replica = try snapshot(fixture.store, grant: grant(typing: false, start: true))
+        XCTAssertTrue(try form(400, replica, fixture.starter).canRetry)
+        let off = try snapshot(fixture.store, grant: grant(typing: true, start: false))
+        XCTAssertFalse(try form(400, off, fixture.starter).canRetry, "starts are off on the Mac")
+
+        let other = try await makeFixture()
+        try await other.starter.start(targetID: 417, params: try startParams(417))
+        try await echo(other, .failed, reason: .claudeNotFound)
+        let archivedReplica = try snapshot(other.store, grant: grant(typing: true, start: true))
+        let archived = try form(417, archivedReplica, other.starter)
+        XCTAssertTrue(try XCTUnwrap(archived.target).archived)
+        XCTAssertNotNil(archived.progress?.failedRow)
+        XCTAssertFalse(archived.canRetry, "an archived target cannot be started")
+        XCTAssertFalse(archived.canStartAnother)
+    }
+
+    /// #2550: an ended untargeted start with an empty draft offers Start a new one, which only
+    /// returns to the form (sends nothing); with no typing grant it is off.
+    func testStartANewOneOfAnEndedUntargetedStartReturnsToTheForm() async throws {
+        let fixture = try await makeFixture()
+        let params = SessionStartParams(
+            workbenchID: DemoSeed.acmeID, mode: .new, planFirst: true, bringForward: false, brief: "Add a dark mode toggle"
+        )
+        let started = try await fixture.starter.startUntargeted(params: params)
+        XCTAssertTrue(started)
+        try await echo(fixture, .applied, result: ["session_id": .integer(95), "stage": .string("starting")])
+        let subject = StartSubject.untargeted(workbenchID: DemoSeed.acmeID)
+        try await poll({ fixture.starter.attempt(subject)?.applied == true }, "the applied observer reached the starter")
+
+        var replica = try snapshot(fixture.store, grant: grant(typing: true, start: true))
+        replica.sessions.append(try session(95, target: 400, [
+            "state_kind": "stopped", "state_caption": "Stopped", "state_tone": "secondary", "live": false, "is_ring": true
+        ]))
+        func model(_ replica: WorkbenchReplicaSnapshot) throws -> StartSessionFormModel {
+            try XCTUnwrap(StartSessionFormModel(
+                workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "", snapshot: replica,
+                grant: replica.grant(for: DemoSeed.device.deviceID),
+                attempt: fixture.starter.attempt(subject), inFlight: fixture.starter.inFlight, now: now
+            ))
+        }
+        let ended = try model(replica)
+        XCTAssertTrue(try XCTUnwrap(ended.progress).isEnded)
+        XCTAssertFalse(ended.canStart, "the empty draft cannot start a new one")
+        XCTAssertTrue(ended.canStartAnother, "the button returns to the form")
+        let rows = try fixture.store.pendingActions().count
+        try fixture.starter.clear(subject)
+        XCTAssertNil(try model(replica).progress)
+        XCTAssertEqual(try fixture.store.pendingActions().count, rows, "clearing sends nothing")
+
+        var noTyping = replica
+        noTyping.grants = [grant(typing: false, start: true)]
+        XCTAssertFalse(try model(noTyping).canStartAnother)
+        let typedNoTyping = try XCTUnwrap(StartSessionFormModel(
+            workbenchID: DemoSeed.acmeID, targetID: nil, untargetedTask: "Add a dark mode toggle", snapshot: noTyping,
+            grant: noTyping.grant(for: DemoSeed.device.deviceID),
+            attempt: fixture.starter.attempt(subject), inFlight: fixture.starter.inFlight, now: now
+        ))
+        XCTAssertFalse(typedNoTyping.canStart, "a typed task without the typing grant is refused by the hub")
+        XCTAssertFalse(typedNoTyping.canStartAnother)
+    }
+
+    /// #2550: only the start sheet names a refusal's reason; stop keeps its own wording.
+    func testStopKeepsItsFallbackForAnExpiredRow() async throws {
+        let fixture = try await makeFixture()
+        let stopped = try await fixture.starter.stop(sessionID: 11)
+        XCTAssertTrue(stopped)
+        try await echo(fixture, .failed, reason: .expired)
+        let replica = try snapshot(fixture.store)
+        let live = try XCTUnwrap(replica.session(11))
+        let model = SessionActionsModel(session: live, snapshot: replica, inFlight: [], now: now)
+        XCTAssertEqual(model.stopRows.map(\.state), [.failed(SessionStartText.stopFailed)])
+    }
+
+    /// #2550: a start's refusal without a message names its reason; the hub's message wins.
+    func testAStartRefusalWithoutAMessageNamesItsReason() async throws {
+        let fixture = try await makeFixture()
+        try await fixture.starter.start(targetID: 400, params: try startParams(400))
+        func failure() throws -> String? {
+            try form(400, try snapshot(fixture.store), fixture.starter).progress?.failure
+        }
+        try await echo(fixture, .failed, reason: .expired)
+        XCTAssertEqual(try failure(), SessionStartText.startExpired)
+        XCTAssertFalse(SessionStartText.startExpired.contains("24"), "the window is not the start's to name")
+        for (reason, text) in [
+            (ActionReason.unsupportedInPOC, SessionStartText.startUnsupported),
+            (.wrongHub, SessionStartText.startWrongHub),
+            (.deviceNotLinked, SessionStartText.startNotLinked),
+            (.outcomeUnknown, SessionStartText.outcomeUnknown),
+            (.writeFailed, SessionStartText.startFailed)
+        ] {
+            try await echo(fixture, .failed, reason: reason)
+            XCTAssertEqual(try failure(), text, "\(reason)")
+        }
+        try await echo(fixture, .failed, reason: .unsupportedInPOC, message: "Update Watchtower on the tower")
+        XCTAssertEqual(try failure(), "Update Watchtower on the tower")
+        try await echo(fixture, .failed, reason: nil)
+        XCTAssertEqual(try failure(), SessionStartText.startFailed)
+    }
+
     /// Picking a target after "No target" fills the brief from its work-on
     /// prompt; "No target" again starts an empty task.
     func testPickingBetweenATargetAndNoTarget() throws {
@@ -785,6 +937,90 @@ final class StartSheetWiringTests: XCTestCase {
         uses += try form(400, try snapshot(fixture.store), fixture.starter).toneUses
         XCTAssertFalse(uses.isEmpty)
         XCTAssertFalse(uses.contains { $0.tone == .orange }, "progress stages are not orange")
+    }
+
+    // MARK: - No session record after applied (#2576)
+
+    /// The starter stamps the applied echo with its clock: the record wait counts from there.
+    func testTheAppliedEchoStampsTheAttemptWithTheStartersClock() throws {
+        let appliedAt = now.addingTimeInterval(42)
+        let starter = SessionStarter(enqueue: { _, _, _ in "s1" }, remove: { _ in }, now: { appliedAt })
+        var action = ActionRequestPayload(
+            id: "s1", kind: .sessionStart, entityID: "400", params: try startParams(400).wireParams(),
+            createdAt: now, deviceID: DemoSeed.device.deviceID)
+        action.status = .applied
+        action.result = ["session_id": .integer(7)]
+        starter.receiveApplied(action)
+        XCTAssertEqual(starter.attempts[400]?.appliedAt, appliedAt)
+        XCTAssertEqual(starter.attempts[400]?.sessionID, 7)
+    }
+
+    /// An applied start whose session record never reaches the phone stops claiming "Starting" once
+    /// `StartStage.recordWait` passed: the sheet sends the owner to the tower (not a failure), and a late record
+    /// still opens the session.
+    func testAnAppliedStartWithNoRecordTurnsToCheckOnTheTower() throws {
+        let replica = try snapshot(try TestPhone.replica())
+        XCTAssertNil(replica.session(7))
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = 7
+
+        let before = now.addingTimeInterval(StartStage.recordWait - 1)
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: before), .starting(sessionID: 7))
+        let due = now.addingTimeInterval(StartStage.recordWait)
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: due), .unconfirmed(sessionID: 7))
+
+        let progress = try XCTUnwrap(StartProgressModel.of(targetID: 400, attempt: attempt, snapshot: replica, now: due))
+        XCTAssertNil(progress.failure, "not an error: the tower applied the start")
+        XCTAssertNil(progress.failedRow)
+        XCTAssertFalse(progress.isEnded)
+        XCTAssertNil(progress.openSessionID, "no record to open yet")
+        XCTAssertEqual(progress.notice, SessionStartText.checkOnTower)
+        XCTAssertEqual(progress.caption, SessionStartText.checkOnTower)
+        XCTAssertEqual(progress.steps.map(\.state), [.done, .done, .waiting], "nothing shows as in progress")
+        XCTAssertFalse(progress.toneUses.contains { $0.element.hasPrefix("start step Starting") })
+
+        var late = replica
+        late.sessions.append(try session(7, target: 400, ["live": true, "state_kind": "working"]))
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: late, now: due), .open(sessionID: 7))
+    }
+
+    /// Review #2576: a resume whose only record is the stopped one from before the start (no newer Mac state) also
+    /// turns to check-on-the-tower after the wait; a newer state still ends it.
+    func testAResumeWithOnlyItsOldRecordTurnsToCheckOnTheTower() throws {
+        let old = try mirror(TerminalSessionState.self, stoppedSessionJSON(16, at: now.addingTimeInterval(-1_200)))
+        var replica = try snapshot(try TestPhone.replica())
+        replica.sessions.removeAll { $0.id == 16 }
+        replica.sessions.append(old)
+        var attempt = StartAttempt(actionID: "s1", targetID: 416, params: try startParams(416, mode: .openExisting))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = 16
+        attempt.baseline = [16: old]
+
+        XCTAssertEqual(
+            StartStage.of(.target(416), attempt: attempt, snapshot: replica, now: now.addingTimeInterval(StartStage.recordWait - 1)),
+            .starting(sessionID: 16))
+        let due = now.addingTimeInterval(StartStage.recordWait)
+        XCTAssertEqual(StartStage.of(.target(416), attempt: attempt, snapshot: replica, now: due), .unconfirmed(sessionID: 16))
+
+        var exited = replica
+        exited.sessions.removeAll { $0.id == 16 }
+        exited.sessions.append(try mirror(TerminalSessionState.self, stoppedSessionJSON(16, at: now.addingTimeInterval(30), caption: "Exited")))
+        XCTAssertEqual(StartStage.of(.target(416), attempt: attempt, snapshot: exited, now: due), .ended(sessionID: 16))
+    }
+
+    /// An applied echo without a session id waits as long, then says the same.
+    func testAnAppliedStartWithoutASessionIDTurnsToCheckOnTheTower() throws {
+        let replica = try snapshot(try TestPhone.replica())
+        var attempt = StartAttempt(actionID: "s1", targetID: 400, params: try startParams(400))
+        attempt.applied = true
+        attempt.appliedAt = now
+        XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: now), .starting(sessionID: nil))
+        XCTAssertEqual(
+            StartStage.of(.target(400), attempt: attempt, snapshot: replica, now: now.addingTimeInterval(StartStage.recordWait)),
+            .unconfirmed(sessionID: nil))
     }
 }
 

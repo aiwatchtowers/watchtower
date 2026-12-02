@@ -42,6 +42,8 @@ struct StartAttempt: Equatable {
     var applied = false
     /// `result.session_id` of the applied echo.
     var sessionID: Int64?
+    /// When the applied echo arrived (the phone's clock): the session record's wait counts from it.
+    var appliedAt: Date?
     /// The target's session records as the phone held them when the start
     /// was sent (for an attempt rebuilt after a relaunch: when its applied
     /// echo came), by session id. A resume's record from before the start
@@ -79,6 +81,8 @@ final class SessionStarter {
     @ObservationIgnored private let failedUntargeted: (Int64) throws -> [String]
     /// The replica's session records of a target: a start's baseline.
     @ObservationIgnored private let targetSessions: (Int64) -> [TerminalSessionState]
+    /// Stamps an applied echo (`StartAttempt.appliedAt`).
+    @ObservationIgnored private let now: () -> Date
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionStarter")
 
     init(
@@ -86,13 +90,15 @@ final class SessionStarter {
         remove: @escaping (String) throws -> Void,
         failedRows: @escaping (ActionKind, String) throws -> [String] = { _, _ in [] },
         failedUntargeted: @escaping (Int64) throws -> [String] = { _ in [] },
-        targetSessions: @escaping (Int64) -> [TerminalSessionState] = { _ in [] }
+        targetSessions: @escaping (Int64) -> [TerminalSessionState] = { _ in [] },
+        now: @escaping () -> Date = { Date() }
     ) {
         self.enqueue = enqueue
         self.remove = remove
         self.failedRows = failedRows
         self.failedUntargeted = failedUntargeted
         self.targetSessions = targetSessions
+        self.now = now
     }
 
     /// The app's starter: actions through the outbox, Dismiss on the overlay.
@@ -235,6 +241,7 @@ final class SessionStarter {
             )
         }
         guard var attempt else { return }
+        if !attempt.applied { attempt.appliedAt = now() }
         attempt.applied = true
         if case let .integer(sessionID)? = action.result?["session_id"] {
             attempt.sessionID = sessionID
@@ -249,6 +256,7 @@ final class SessionStarter {
             attempt = StartAttempt(actionID: action.id, targetID: nil, params: params)
         }
         guard var attempt else { return }
+        if !attempt.applied { attempt.appliedAt = now() }
         attempt.applied = true
         if case let .integer(sessionID)? = action.result?["session_id"] {
             attempt.sessionID = sessionID

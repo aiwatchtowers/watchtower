@@ -353,8 +353,10 @@ func TestAFailedCreateIsWriteFailed(t *testing.T) {
 	}
 }
 
-// The write waits on the database lock: the handler's own timeout answers
-// outcome_unknown; the write is never cut and lands once the lock goes.
+// The write waits on the database lock: with no late-echo writer the
+// handler's own timeout answers outcome_unknown; the write is never cut and
+// lands once the lock goes. (With one, it is held and echoed late:
+// TestASlowBoardCreateIsHeldAndEchoedLate.)
 func TestAHungCreateIsCutByTheHandlersTimeout(t *testing.T) {
 	// The handler's 50 ms deadline runs out on a synctest bubble's clock.
 	synctest.Test(t, func(t *testing.T) {

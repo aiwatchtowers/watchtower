@@ -118,12 +118,13 @@ func TestSyncer_Sync_StoresHistoryOfBoardAndLinkedIssues(t *testing.T) {
 	var linked []db.JiraLinkedIssue
 	rows, err := database.Query(`SELECT key, status, status_category, assignee_display_name, fetch_error FROM jira_linked_issues ORDER BY key`)
 	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var l db.JiraLinkedIssue
 		require.NoError(t, rows.Scan(&l.Key, &l.Status, &l.StatusCategory, &l.AssigneeDisplayName, &l.FetchError))
 		linked = append(linked, l)
 	}
-	require.NoError(t, rows.Close())
+	require.NoError(t, rows.Err())
 	require.Len(t, linked, 2)
 	assert.Equal(t, db.JiraLinkedIssue{Key: "OTH-1", Status: "Review", StatusCategory: "in_progress", AssigneeDisplayName: "B"}, linked[0])
 	assert.Equal(t, "OTH-9", linked[1].Key)

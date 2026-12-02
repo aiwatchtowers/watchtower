@@ -1,0 +1,251 @@
+import ChatWire
+import SwiftUI
+import XCTest
+@testable import ChatUI
+
+/// #2543: the probe that logs a chat feed showing none of its content.
+final class ChatFeedBlankProbeTests: XCTestCase {
+    private let viewport = CGRect(x: 0, y: 100, width: 400, height: 300)
+
+    func testNothingLaidOutIsBlank() {
+        XCTAssertTrue(ChatFeedBlankProbe.isBlank(viewport: viewport, items: []))
+    }
+
+    func testItemsAboveOrBelowTheViewportAreBlank() {
+        let above = CGRect(x: 0, y: -900, width: 400, height: 500)
+        let below = CGRect(x: 0, y: 500, width: 400, height: 200)
+        XCTAssertTrue(ChatFeedBlankProbe.isBlank(viewport: viewport, items: [above, below]))
+    }
+
+    func testASliverOfAnItemIsStillBlank() {
+        let sliver = CGRect(x: 0, y: 398, width: 400, height: 200)
+        XCTAssertTrue(ChatFeedBlankProbe.isBlank(viewport: viewport, items: [sliver]))
+    }
+
+    func testAnItemThatOnlyTouchesASideIsStillBlank() {
+        let beside = CGRect(x: 400, y: 100, width: 200, height: 300)
+        XCTAssertTrue(ChatFeedBlankProbe.isBlank(viewport: viewport, items: [beside]))
+    }
+
+    func testAnItemOnScreenIsNotBlank() {
+        let onScreen = CGRect(x: 0, y: 350, width: 400, height: 200)
+        XCTAssertFalse(ChatFeedBlankProbe.isBlank(viewport: viewport, items: [onScreen]))
+    }
+
+    func testTheEventFollowsWhatChanged() {
+        typealias Trigger = ChatFeedBlankProbe.Trigger
+        let open = Trigger(conversation: 7, hasMessages: true, activations: 0)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: nil, to: open), .appear)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: 7, hasMessages: false, activations: 0),
+                                                to: open), .loaded)
+        // A plain feed's key appears with its first messages: still `loaded`, not a switch.
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: nil, hasMessages: false, activations: 0),
+                                                to: open), .loaded)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: Trigger(conversation: 8, hasMessages: true,
+                                                                        activations: 0)), .switched)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: Trigger(conversation: 7, hasMessages: true,
+                                                                        activations: 1)), .active)
+        // A new chat adopting its id while still empty is not a switch.
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: nil, hasMessages: false, activations: 0),
+                                                to: Trigger(conversation: 9, hasMessages: false, activations: 0)),
+                       .loaded)
+        // From an empty conversation straight to a populated one.
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: Trigger(conversation: 7, hasMessages: false, activations: 0),
+                                                to: Trigger(conversation: 8, hasMessages: true, activations: 0)),
+                       .switched)
+        // A switch to a conversation still loading: its messages arriving are still the switch.
+        let emptyB = Trigger(conversation: 8, hasMessages: false, activations: 0)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: open, to: emptyB), .switched)
+        XCTAssertEqual(ChatFeedBlankProbe.event(from: emptyB, lastEvent: .switched,
+                                                to: Trigger(conversation: 8, hasMessages: true, activations: 0)),
+                       .switched)
+    }
+
+    func testTheLineNamesWhereTheItemsSit() {
+        let report = ChatFeedBlankProbe.Report(
+            event: .switched, messageCount: 80, follows: true, anchorsBottom: true, compact: false, viewport: viewport,
+            items: [CGRect(x: 0, y: -900, width: 400, height: 500), CGRect(x: 0, y: -400, width: 400, height: 300)]
+        )
+        XCTAssertEqual(report.line, "event=switched blank=true follows=true anchors=true compact=false messages=80 "
+            + "items=2 viewport=100…400x400 laidOut=-900…-100")
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+/// The probe wired into a real feed (laid out in a window that is never shown): it checks on open, on a switch, when
+/// messages arrive and when the app comes back, and finds what the feed shows.
+@MainActor
+final class ChatFeedBlankProbeWiringTests: XCTestCase {
+    final class Feed: ObservableObject {
+        @Published var messages: [ChatFeed.Message] = []
+        @Published var conversationID: Int64 = 7
+        @Published var footer: String?
+        /// Draws every message as a zero-height system row: a populated feed with nothing to see.
+        @Published var invisibleRows = false
+    }
+
+    struct Harness: View {
+        @ObservedObject var feed: Feed
+        let follows: Bool
+        let sink: (ChatFeedBlankProbe.Report) -> Void
+
+        var body: some View {
+            var context = ChatFeedContext()
+            if follows {
+                var follow = ChatFeedFollow(conversationID: feed.conversationID)
+                follow.anchorsBottom = true
+                context.follow = follow
+            } else {
+                context.conversationID = feed.conversationID
+            }
+            if feed.invisibleRows {
+                context.systemRow = { _ in AnyView(Color.clear.frame(height: 0)) }
+            }
+            if let footer = feed.footer {
+                context.footer = AnyView(Text(footer).frame(height: 900))
+            }
+            return ChatFeedView(messages: feed.messages, context: context)
+                .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero, sink: sink))
+                .frame(width: 520, height: 420)
+        }
+    }
+
+    private var windows: [NSWindow] = []
+
+    override func tearDown() {
+        windows.forEach { $0.close() }
+        windows = []
+        super.tearDown()
+    }
+
+    private static func messages(_ count: Int, from first: Int64 = 1) -> [ChatFeed.Message] {
+        (0..<Int64(count)).map { offset in
+            let id = first + offset
+            let text = "## Answer \(id)\n\n" + String(repeating: "A paragraph with **bold** text and more words.\n\n",
+                                                      count: Int(id % 5) + 2)
+            return ChatUIFixtures.message(id, role: id.isMultiple(of: 2) ? "user" : "assistant", text: text)
+        }
+    }
+
+    private func host(_ view: some View) -> NSView {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 420), styleMask: [.titled],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let hosting = NSHostingView(rootView: view)
+        hosting.frame = window.contentLayoutRect
+        window.contentView = hosting
+        windows.append(window)
+        return hosting
+    }
+
+    /// Lays the view out and runs pending main-actor work, pass by pass, until `done` holds (no clock involved).
+    private func drain(_ view: NSView, passes: Int = 400, until done: () -> Bool = { false }) {
+        for _ in 0..<passes where !done() {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date())
+        }
+    }
+
+    func testTheProbeFindsTheItemsOfAFeedOnOpenAndOnASwitch() {
+        for follows in [true, false] {
+            var reports: [ChatFeedBlankProbe.Report] = []
+            let feed = Feed()
+            feed.messages = Self.messages(60)
+            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
+            drain(view) { reports.count == 1 }
+            feed.conversationID = 8
+            feed.messages = Self.messages(40, from: 1000)
+            drain(view) { reports.count == 2 }
+
+            XCTAssertEqual(reports.map(\.event), [.appear, .switched], "follows=\(follows)")
+            for report in reports {
+                XCTAssertGreaterThan(report.items.count, 0, report.line)
+                XCTAssertFalse(report.isBlank, report.line)
+            }
+        }
+    }
+
+    func testASwitchToAConversationStillLoadingIsASwitch() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(20)
+        let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
+        drain(view) { reports.count == 1 }
+        feed.conversationID = 8
+        feed.messages = []
+        drain(view, passes: 20)
+        feed.messages = Self.messages(20, from: 500)
+        drain(view) { reports.count == 2 }
+        XCTAssertEqual(reports.map(\.event), [.appear, .switched])
+    }
+
+    func testMessagesThatArriveAfterOpeningAreChecked() {
+        for follows in [true, false] {
+            var reports: [ChatFeedBlankProbe.Report] = []
+            let feed = Feed()
+            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
+            drain(view, passes: 20)
+            XCTAssertEqual(reports, [], "an empty feed is not checked, follows=\(follows)")
+            feed.messages = Self.messages(30)
+            drain(view) { !reports.isEmpty }
+            XCTAssertEqual(reports.map(\.event), [.loaded], "follows=\(follows)")
+            XCTAssertEqual(reports.first?.messageCount, 30)
+        }
+    }
+
+    func testAWindowThatSlidesIsNotASwitch() {
+        for follows in [true, false] {
+            var reports: [ChatFeedBlankProbe.Report] = []
+            let feed = Feed()
+            feed.messages = Self.messages(40)
+            let view = host(Harness(feed: feed, follows: follows) { reports.append($0) })
+            drain(view) { reports.count == 1 }
+            // Workchat's window and the phone's snapshot drop their first entry as a new one arrives.
+            feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
+            drain(view, passes: 40)
+            XCTAssertEqual(reports.map(\.event), [.appear], "follows=\(follows)")
+        }
+    }
+
+    func testComingBackToTheAppIsChecked() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(20)
+        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        drain(view) { reports.count == 1 }
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        drain(view) { reports.count == 2 }
+        XCTAssertEqual(reports.map(\.event), [.appear, .active])
+    }
+
+    func testAPopulatedFeedWithNothingOnScreenIsReportedBlank() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(20)
+        let view = host(Harness(feed: feed, follows: false) { reports.append($0) })
+        drain(view) { reports.count == 1 }
+        feed.invisibleRows = true
+        feed.conversationID = 8
+        feed.messages = Self.messages(20, from: 300).map {
+            ChatUIFixtures.message($0.id, role: ChatMessageRow.systemRole, text: $0.text)
+        }
+        drain(view) { reports.count == 2 }
+        XCTAssertFalse(reports.first?.isBlank ?? true)
+        XCTAssertEqual(reports.last?.event, .switched)
+        XCTAssertTrue(reports.last?.isBlank ?? false, reports.last?.line ?? "no report")
+    }
+
+    func testAFooterOnScreenIsContent() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(3)
+        feed.footer = "A streaming reply taller than the viewport"
+        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        drain(view) { !reports.isEmpty }
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertFalse(reports.first?.isBlank ?? true, reports.first?.line ?? "no report")
+    }
+}
+#endif

@@ -12,16 +12,128 @@ extension WorkbenchesViewModel {
     /// — else an earlier, slower click lands after a later one and puts its
     /// session back on screen (board #187). nil = standalone: its selection
     /// is set at once (`showStandalone`), nothing to order.
+    /// The ticket also snapshots the start notice (`noticeSerialAtTicket`)
+    /// for a start that takes it.
     @discardableResult
     func beginSwitch(projectID: Int64?) -> Int {
+        let ticket = takeTicket()
+        if let projectID { latestSwitch[projectID] = ticket }
+        return ticket
+    }
+
+    /// A background start's ticket (automation, Ask Claude in the
+    /// background, a background Work on it), taken at its entry point as a
+    /// switch's is: it orders the start and snapshots the start notice. It
+    /// is not a switch, so it never moves the layout or reports an error.
+    func beginBackgroundStart() -> Int {
+        takeTicket()
+    }
+
+    /// A start whose ticket was replaced after its first await (`startTarget`
+    /// re-tickets for the target's own workbench) keeps the notice snapshot
+    /// of the ticket it took first.
+    func carryNoticeSnapshot(from old: Int?, to new: Int) {
+        guard let old, let serial = noticeSerialAtTicket[old] else { return }
+        noticeSerialAtTicket[new] = serial
+    }
+
+    private func takeTicket() -> Int {
         switchSerial += 1
-        if let projectID { latestSwitch[projectID] = switchSerial }
+        noticeSerialAtTicket[switchSerial] = startNoticeSerial
+        // Tickets that never started a session (switches, layout changes)
+        // are forgotten once far behind.
+        if noticeSerialAtTicket.count > 2 * Self.ticketSnapshotsKept {
+            noticeSerialAtTicket = noticeSerialAtTicket.filter { $0.key > switchSerial - Self.ticketSnapshotsKept }
+        }
         return switchSerial
     }
+
+    /// How many recent tickets keep their notice snapshot.
+    static let ticketSnapshotsKept = 256
 
     /// Whether no later switch was asked for in `projectID` since `ticket`.
     func isLatestSwitch(_ ticket: Int, projectID: Int64?) -> Bool {
         projectID.map { latestSwitch[$0] == ticket } ?? true
+    }
+
+    /// Records a new session start of `projectID` and returns its ticket:
+    /// its switch ticket (`beginSwitch`, taken at the start's entry point),
+    /// or a fresh one for a background start, which has none. Starts finish
+    /// out of order like switches do, so of a workbench's starts the one that
+    /// began last (the highest ticket) is the latest, whichever records first.
+    /// A layout change or a session switch does not count: it is not a start.
+    /// The start also remembers what `startNotice` showed when its ticket
+    /// was taken (`noticeSerialAtTicket`, now for a start without one): as
+    /// the latest it replaces or clears only those lines (`setStartNotice`).
+    func beginStart(projectID: Int64?, ticket: Int?) -> Int {
+        let start = ticket ?? takeTicket()
+        let shownAtTicket = noticeSerialAtTicket.removeValue(forKey: start) ?? startNoticeSerial
+        guard let projectID else { return start }
+        var begun = startsBegun[projectID] ?? [:]
+        begun[start] = shownAtTicket
+        // Only the highest tickets can still be the latest: an older one
+        // matters only if every later start is withdrawn.
+        if begun.count > Self.startsKept {
+            for old in begun.keys.sorted().dropLast(Self.startsKept) { begun[old] = nil }
+        }
+        startsBegun[projectID] = begun
+        return start
+    }
+
+    /// How many of a workbench's starts `beginStart` remembers.
+    static let startsKept = 16
+
+    /// A start refused before it did anything (no CLI, Go's refusal): it no
+    /// longer counts, so the start that was latest before it is the latest
+    /// again (v1: within `startsKept`; a finish that start already made as
+    /// a superseded one is not replayed).
+    func withdrawStart(_ start: Int, projectID: Int64?) {
+        guard let projectID else { return }
+        startsBegun[projectID]?[start] = nil
+    }
+
+    /// Whether `start` is the latest start of `projectID` still counted.
+    func isLatestStart(_ start: Int, projectID: Int64) -> Bool {
+        startsBegun[projectID]?.keys.max() == start
+    }
+
+    /// A start's lines on `startNotice` (#1190), joined as `StartFolder.joined`
+    /// joins them. The latest start of the workbench replaces or clears only
+    /// the lines that were shown when it began: lines added after that (by
+    /// starts it superseded) stay, its own new lines follow them, and with
+    /// nothing to say it removes only the lines shown at its begin.
+    /// `appending` adds its lines to what is shown instead. A start that a
+    /// later one superseded never erases or replaces what is shown: each of
+    /// its lines not already shown (an exact line, not a part of one) is
+    /// added after it; with nothing to say it changes nothing. Background
+    /// starts follow the same rule.
+    func setStartNotice(_ lines: String?..., projectID: Int64, start: Int, appending: Bool = false) {
+        let new = lines.compactMap { $0 }.filter { !$0.isEmpty }
+        var shown = shownStartLines(projectID: projectID)
+        if !appending, isLatestStart(start, projectID: projectID) {
+            let began = startsBegun[projectID]?[start] ?? 0
+            shown = shown.filter { $0.serial > began && $0.start != start }
+        } else if new.allSatisfy({ line in shown.contains { $0.text == line } }) {
+            return
+        }
+        for line in new where !shown.contains(where: { $0.text == line }) {
+            startNoticeSerial += 1
+            shown.append(StartNoticeLine(text: line, serial: startNoticeSerial, start: start))
+        }
+        startNoticeLines[projectID] = shown
+        startNotice[projectID] = shown.isEmpty ? nil : shown.map(\.text).joined(separator: " ")
+    }
+
+    /// The lines of the shown start notice: as last written by
+    /// `setStartNotice`, or the whole notice as one line, older than any
+    /// start, once something else changed it (the panel's dismiss clears it).
+    private func shownStartLines(projectID: Int64) -> [StartNoticeLine] {
+        let shown = startNotice[projectID]
+        if let lines = startNoticeLines[projectID],
+           (lines.isEmpty ? nil : lines.map(\.text).joined(separator: " ")) == shown {
+            return lines
+        }
+        return shown.map { [StartNoticeLine(text: $0, serial: 0, start: 0)] } ?? []
     }
 
     /// A new switch starts clean: the page's last error goes — unless a later
@@ -40,4 +152,13 @@ extension WorkbenchesViewModel {
         }
         sessionActionErrors[projectID] = message
     }
+}
+
+/// One line of a workbench's start notice: the start that showed it and
+/// when (`startNoticeSerial`), so a later latest start knows whether the
+/// line was there when it began (`setStartNotice`).
+struct StartNoticeLine: Equatable {
+    let text: String
+    let serial: Int
+    let start: Int
 }
