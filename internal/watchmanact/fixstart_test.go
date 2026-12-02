@@ -21,6 +21,7 @@ import (
 type fixStartEnv struct {
 	*mergeEnv
 	briefs   []string
+	places   []StartPlace // the placed starts (StartSessionIn), in order
 	startErr error
 	live     map[int64]bool
 	nextSID  int64
@@ -40,7 +41,7 @@ func newFixStartEnv(t *testing.T) *fixStartEnv {
 
 // wire (re)installs the start fakes on e.twin.
 func (e *fixStartEnv) wire() {
-	e.twin.d.StartSession = func(_ context.Context, _, _ int64, brief string) (int64, error) {
+	start := func(_ context.Context, _, _ int64, brief string) (int64, error) {
 		e.briefs = append(e.briefs, brief)
 		if e.startErr != nil {
 			return 0, e.startErr
@@ -48,6 +49,11 @@ func (e *fixStartEnv) wire() {
 		e.nextSID++
 		e.live[600+e.nextSID] = true
 		return 600 + e.nextSID, nil
+	}
+	e.twin.d.StartSession = start
+	e.twin.d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
+		e.places = append(e.places, p)
+		return start(ctx, p.WorkbenchID, p.TargetID, p.Brief)
 	}
 	e.twin.d.LiveForTarget = func(_ context.Context, _, except int64) (int64, bool, error) {
 		// Production counts the item's own session when it is live too.

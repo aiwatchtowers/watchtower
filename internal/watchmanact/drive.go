@@ -97,8 +97,12 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 	}
 	if len(open) > 0 {
 		// The start path refuses while any session of the subtree is live.
+		folderID, err := t.targetFolderID(a.TargetID)
+		if err != nil {
+			return err
+		}
 		_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
-			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID)})
+			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID})
 		return err
 	}
 	// A leaf in progress, in review, blocked, snoozed or waiting on an ask is
@@ -264,13 +268,13 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 		return err
 	}
 	if ap.voidedBy != nil {
-		return t.waitVoidedApproval(ctx, a, def, ap.voidedBy)
+		return t.waitVoidedApproval(ctx, a, dir, umbrella, def, ap.voidedBy)
 	}
 	if newest != nil && !mayResume(*newest, head, a.ArmedAt) {
 		return nil
 	}
 	if ap.head == "" || head != ap.head {
-		return t.startUmbrellaSession(ctx, a, def)
+		return t.startUmbrellaSession(ctx, a, dir, umbrella, def)
 	}
 	id, res, err := t.d.DB.QueueWatchmanFinalMerge(ctx, db.WatchmanItem{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID,
 		Question: umbrella, ApprovedHead: ap.head, RoundID: ap.round}, t.d.Clock(),
@@ -353,11 +357,28 @@ func (t *Twin) finishLanded(ctx context.Context, a db.WatchmanArmedTarget, it db
 }
 
 // startUmbrellaSession starts a session that brings the umbrella to a head
-// the twin approves (never a tip it did not approve).
-func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarget, def string) error {
-	_, _, err := t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
-		Brief: umbrellaBrief(a.TargetID, def), CapCause: fmt.Sprintf("bring the umbrella of #%d to %s", a.TargetID, def)})
+// the twin approves (never a tip it did not approve): for the target's
+// folder, in the checkout of dir's repository that has the umbrella checked
+// out (none: a worktree of its own).
+func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string) error {
+	folderID, err := t.targetFolderID(a.TargetID)
+	if err != nil {
+		return err
+	}
+	_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
+		Brief: umbrellaBrief(a.TargetID, def), CapCause: fmt.Sprintf("bring the umbrella of #%d to %s", a.TargetID, def),
+		FolderID: folderID, Dir: t.branchCheckout(ctx, dir, umbrella)})
 	return err
+}
+
+// targetFolderID is the workbench folder a drive start on target is made
+// for: the target's (0 = the home folder).
+func (t *Twin) targetFolderID(target int64) (int64, error) {
+	tg, err := t.d.DB.GetTargetByID(int(target))
+	if err != nil {
+		return 0, fmt.Errorf("reading target %d: %w", target, err)
+	}
+	return tg.WorkbenchFolderID.Int64, nil
 }
 
 // ownerLanded reports the umbrella item to settle when the umbrella's PR pr
@@ -448,7 +469,7 @@ func (t *Twin) umbrellaApproval(items []db.WatchmanItem) (umbrellaApproval, erro
 // addresses them. Else the owner reviews r himself, or approved it
 // (Watchman merges only on its own Approve) → one card per round that it
 // waits for his decision, so the target never idles silently.
-func (t *Twin) waitVoidedApproval(ctx context.Context, a db.WatchmanArmedTarget, def string, r *db.ReviewRound) error {
+func (t *Twin) waitVoidedApproval(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string, r *db.ReviewRound) error {
 	if r.SessionID.Valid {
 		gate, err := t.d.DB.LastSentReviewRound(r.ProjectID, r.SessionID.Int64)
 		if err != nil {
@@ -467,7 +488,7 @@ func (t *Twin) waitVoidedApproval(ctx context.Context, a db.WatchmanArmedTarget,
 		}
 	}
 	if (r.Status == "sent" || r.Status == "delivered") && r.Outcome == db.ReviewOutcomeChanges {
-		return t.startUmbrellaSession(ctx, a, def)
+		return t.startUmbrellaSession(ctx, a, dir, umbrella, def)
 	}
 	reason := fmt.Sprintf("the umbrella of #%d waits for the owner's decision on round #%d before it goes into %s", a.TargetID, r.ID, def)
 	_, err := t.d.DB.ParkWatchmanRoundWaitCard(ctx, a.WorkbenchID, a.TargetID, r.ID, reason, t.d.Clock())

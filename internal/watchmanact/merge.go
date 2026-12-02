@@ -450,7 +450,7 @@ func (j *job) mergeIntoUmbrella(ctx context.Context, p mergePlace) {
 		j.deferFor(mergeDefer)
 		return
 	}
-	j.t.requestFix(ctx, j, p.branch, notInUmbrellaLine(p.umbrella), head)
+	j.t.requestFix(ctx, j, p, notInUmbrellaLine(p.umbrella), head)
 }
 
 // umbrellaFailed settles a failed umbrella check: an umbrella gone from
@@ -604,7 +604,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	if pr.Mergeable == "CONFLICTING" {
-		j.t.requestFix(ctx, j, p.branch, conflictLine(pr.BaseRef), pr.HeadOID)
+		j.t.requestFix(ctx, j, p, conflictLine(pr.BaseRef), pr.HeadOID)
 		return
 	}
 	switch state, failed := ClassifyChecks(pr.Checks); state {
@@ -623,7 +623,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.deferFor(ciDefer)
 		return
 	case CIRed:
-		j.t.requestFix(ctx, j, p.branch, ciFailedReason(pr.Number, failed), pr.HeadOID)
+		j.t.requestFix(ctx, j, p, ciFailedReason(pr.Number, failed), pr.HeadOID)
 		return
 	case CIGreen:
 	}
@@ -1060,7 +1060,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			return
 		}
 		if n > 0 {
-			if _, err := j.t.startFixSession(ctx, j, p.branch, j.it.FixReason); err != nil {
+			if _, err := j.t.startFixSession(ctx, j, p, j.it.FixReason); err != nil {
 				log.Printf("watchman twin: item %d: %v", j.it.ID, err)
 			}
 		}
@@ -1088,7 +1088,7 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 // its third try is settled by the start path itself (card, superseded or
 // parked item); a request it leaves open waits as usual, and waitFix retries
 // a failed start.
-func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head string) {
+func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, head string) {
 	asked, err := t.d.DB.WatchmanBranchFixRequests(ctx, j.it.ID)
 	if err != nil {
 		j.fail(ctx, err)
@@ -1127,7 +1127,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head stri
 		return
 	}
 	if !delivered && j.it.SessionID != 0 {
-		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(branch)) {
+		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(p.branch)) {
 		case askanswer.DeliverySubmitted, askanswer.DeliveryTyped, askanswer.DeliveryHeld:
 			delivered = true
 		case askanswer.DeliveryCannotType:
@@ -1137,7 +1137,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head stri
 			return
 		}
 	}
-	if !delivered && !t.fixStartReady(ctx, j, branch, reason) {
+	if !delivered && !t.fixStartReady(ctx, j, p, reason) {
 		return
 	}
 	notBefore := j.now().Add(mergeDefer)
@@ -1160,7 +1160,7 @@ func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head stri
 // here: parked (no target to start on, target not armed at its own scope),
 // settled by the start path (cap card, third failed start), deferred (a start
 // that is refused for now), or failed.
-func (t *Twin) fixStartReady(ctx context.Context, j *job, branch, reason string) bool {
+func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason string) bool {
 	if j.it.TargetID == 0 {
 		j.park(ctx, fixParkPrefix+reason)
 		return false
@@ -1184,7 +1184,7 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, branch, reason string)
 		}
 		return false
 	}
-	started, err := t.startFixSession(ctx, j, branch, reason)
+	started, err := t.startFixSession(ctx, j, p, reason)
 	switch {
 	case started:
 		if err != nil {
@@ -1218,11 +1218,48 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, branch, reason string)
 	return false
 }
 
-// startFixSession starts a fix session on the item's target for reason.
-func (t *Twin) startFixSession(ctx context.Context, j *job, branch, reason string) (bool, error) {
-	started, _, err := t.startForTarget(ctx, StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
-		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(branch), CapCause: reason, FailPark: fixParkPrefix + reason})
+// startFixSession starts a fix session on the item's target for reason, in
+// the item's place (fixPlace).
+func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason string) (bool, error) {
+	r := StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
+		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(p.branch), CapCause: reason, FailPark: fixParkPrefix + reason}
+	if err := t.fixPlace(ctx, j.it, p, &r); err != nil {
+		return false, err
+	}
+	started, _, err := t.startForTarget(ctx, r)
 	return started, err
+}
+
+// fixPlace places a fix session: in the checkout that has the item's branch
+// checked out (none found: a worktree of its own, the brief naming the
+// branch), for the workbench folder and of the agent kind of the item's
+// session; with no session row (none, or deleted), for the target's folder.
+func (t *Twin) fixPlace(ctx context.Context, it db.WatchmanItem, p mergePlace, r *StartReq) error {
+	r.Dir = t.branchCheckout(ctx, p.dir, p.branch)
+	if it.SessionID != 0 {
+		s, err := t.d.DB.GetTerminalSession(it.SessionID)
+		switch {
+		case err == nil:
+			r.Agent = knownAgent(s.Kind)
+			if s.WorkbenchFolderID.Valid {
+				r.FolderID = s.WorkbenchFolderID.Int64
+			}
+			return nil
+		case !errors.Is(err, db.ErrTerminalSessionNotFound):
+			return fmt.Errorf("reading the fixed session %d: %w", it.SessionID, err)
+		}
+	}
+	if it.TargetID == 0 {
+		return nil
+	}
+	tg, err := t.d.DB.GetTargetByID(int(it.TargetID))
+	if err != nil {
+		return fmt.Errorf("reading the fixed target %d: %w", it.TargetID, err)
+	}
+	if tg.WorkbenchFolderID.Valid {
+		r.FolderID = tg.WorkbenchFolderID.Int64
+	}
+	return nil
 }
 
 // stillWanted is the "task still wanted" check before a merge (stillwanted.go).

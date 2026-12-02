@@ -58,6 +58,9 @@ type fakeGH struct {
 	listErrAfterMerge error
 	// onList runs on each PR read (a hook for races).
 	onList func()
+	// worktrees answers git worktree list --porcelain ("" = the command
+	// fails, as an unknown one does).
+	worktrees string
 }
 
 // prMsg is the approved head's commit message; createCall is the PR Watchman
@@ -192,6 +195,8 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 		return nil, nil
 	case strings.HasPrefix(cmd, "git fetch"):
 		return nil, f.fetchErr
+	case cmd == "git worktree list --porcelain" && f.worktrees != "":
+		return []byte(f.worktrees), nil
 	case strings.HasPrefix(cmd, "git merge-base --is-ancestor"):
 		if f.inUmb {
 			return nil, nil

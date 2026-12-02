@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
+	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 )
@@ -37,13 +39,73 @@ type StartReq struct {
 	// Replacing is the session a restart replaces: it does not count as the
 	// target's live session.
 	Replacing int64
-	// Dir, when set, is the existing directory the session starts in (the
-	// replaced session's worktree), Agent the agent kind it runs; both go
-	// through TwinDeps.StartSessionIn.
+	// The placement; any of it set goes through TwinDeps.StartSessionIn.
+	// Dir, when set, is the existing directory the session starts in as it
+	// is (the replaced session's worktree, the checkout holding the branch a
+	// fix or the umbrella is made on); Agent the agent kind it runs ("" =
+	// the default).
 	Dir, Agent string
-	// FolderID is the workbench folder the replaced session was started for
-	// (0 = the home folder).
+	// FolderID is the workbench folder the session is started for (0 = the
+	// home folder): the replaced or fixed session's, the target's.
 	FolderID int64
+}
+
+// placed reports whether r asks for a placed start (StartSessionIn).
+func (r StartReq) placed() bool { return r.Dir != "" || r.Agent != "" || r.FolderID != 0 }
+
+// knownAgent is kind when it names an agent a start can run, else "" (the
+// default agent).
+func knownAgent(kind string) string {
+	if k, ok := agentkind.Parse(kind); ok {
+		return string(k)
+	}
+	return ""
+}
+
+// branchCheckout is the checkout of folder's repository that has branch
+// checked out (git worktree list, from folder), "" when none does or the
+// list cannot be read: the start then makes its own worktree in the
+// workbench folder and the brief names the branch.
+func (t *Twin) branchCheckout(ctx context.Context, folder, branch string) string {
+	if folder == "" || branch == "" || t.d.Run == nil {
+		return ""
+	}
+	out, err := t.d.Run(ctx, folder, "git", "worktree", "list", "--porcelain")
+	if err != nil {
+		log.Printf("watchman start: listing the worktrees of %s: %v", folder, err)
+		return ""
+	}
+	return worktreeOfBranch(string(out), branch)
+}
+
+// worktreeOfBranch reads `git worktree list --porcelain`: the path of the
+// worktree that has branch checked out, skipping a bare or prunable one
+// (its directory is gone); "" = none.
+func worktreeOfBranch(porcelain, branch string) string {
+	var dir string
+	var match, skip bool
+	end := func() string {
+		if match && !skip {
+			return dir
+		}
+		dir, match, skip = "", false, false
+		return ""
+	}
+	for _, l := range strings.Split(porcelain, "\n") {
+		switch {
+		case l == "":
+			if d := end(); d != "" {
+				return d
+			}
+		case strings.HasPrefix(l, "worktree "):
+			dir = strings.TrimPrefix(l, "worktree ")
+		case l == "branch refs/heads/"+branch:
+			match = true
+		case l == "bare" || l == "prunable" || strings.HasPrefix(l, "prunable "):
+			skip = true
+		}
+	}
+	return end()
 }
 
 // canStart reports whether a start for r may be made now, without making it:
@@ -121,7 +183,7 @@ func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded b
 // caller whose own finish of that item then reports a stale lease treats it
 // as already finished.
 func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, sid int64, err error) {
-	if r.Dir != "" && t.d.StartSessionIn == nil {
+	if r.placed() && t.d.StartSessionIn == nil {
 		return false, 0, fmt.Errorf("watchman start on target %d: no placed start is wired", r.TargetID)
 	}
 	if _, busy := t.targetStarts.LoadOrStore(r.TargetID, true); busy {
@@ -151,7 +213,7 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	default: // an outcome this path does not know never launches
 		return false, 0, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
 	}
-	if r.Dir != "" {
+	if r.placed() {
 		sid, err = t.d.StartSessionIn(ctx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent, FolderID: r.FolderID})
 	} else {
 		sid, err = t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)

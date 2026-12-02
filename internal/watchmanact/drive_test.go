@@ -32,6 +32,7 @@ type driveEnv struct {
 	// onStart runs inside StartSession (a second pass racing the first).
 	onStart func()
 	rounds  int64
+	places  []StartPlace // the placed starts (StartSessionIn), in order
 }
 
 func newDriveEnv(t *testing.T) *driveEnv {
@@ -47,6 +48,12 @@ func newDriveEnv(t *testing.T) *driveEnv {
 	e.twin.d.Run, e.twin.d.Fetch = e.gh.run, e.gh.fetch
 	e.twin.d.Live = e.port.Live
 	e.twin.d.StartSession = e.startSession
+	e.twin.d.StartSessionIn = func(ctx context.Context, p StartPlace) (int64, error) {
+		e.mu.Lock()
+		e.places = append(e.places, p)
+		e.mu.Unlock()
+		return e.startSession(ctx, p.WorkbenchID, p.TargetID, p.Brief)
+	}
 	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
 		return TargetLive(ctx, e.db, e.port.Live, target, except)
 	}
