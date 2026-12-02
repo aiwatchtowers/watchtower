@@ -440,6 +440,36 @@ func TestStopLaunchOnlyStopsTheObservedLaunch(t *testing.T) {
 	require.ErrorIs(t, p.StopLaunch(context.Background(), res.SessionID, info.Launch), ErrRunChanged, "a run that is gone is a changed run")
 }
 
+// exitedStopper is a host whose run exits between the list and the stop: its
+// Stop answers alreadyExited.
+type exitedStopper struct {
+	info    sessionhost.SessionInfo
+	forgets int
+}
+
+func (h *exitedStopper) List(context.Context) ([]sessionhost.SessionInfo, error) {
+	return []sessionhost.SessionInfo{h.info}, nil
+}
+
+func (h *exitedStopper) Stop(context.Context, sessionhost.StopReq) (bool, error) {
+	h.info.Exited = true
+	return true, nil
+}
+
+func (h *exitedStopper) Forget(context.Context, int64, string) error { h.forgets++; return nil }
+
+// A run that exited on its own between the list and the stop request was not
+// stopped by this caller: with a launch named that is ErrRunChanged (and
+// nothing forgotten); a plain stop still treats it as done.
+func TestStopLaunchOfARunThatAlreadyExitedIsARunChange(t *testing.T) {
+	h := &exitedStopper{info: sessionhost.SessionInfo{Row: 7, Run: "r", Scope: "s", Launch: 2}}
+	require.ErrorIs(t, stopLaunchOn(context.Background(), h, "s", 7, 2), ErrRunChanged)
+	require.Zero(t, h.forgets)
+	h.info.Exited = false
+	require.NoError(t, stopLaunchOn(context.Background(), h, "s", 7, 0))
+	require.Equal(t, 1, h.forgets)
+}
+
 func TestStaleStopRefusalIsTheHostsLaunchOrRunMismatch(t *testing.T) {
 	assert.True(t, staleStopRefusal(&sessionhost.HostError{Message: `stop: session row 3 run "r" is launch 2, not 1`}))
 	assert.True(t, staleStopRefusal(fmt.Errorf("stop: %w", &sessionhost.HostError{Message: `stop: no session row 3 run "r"`})))

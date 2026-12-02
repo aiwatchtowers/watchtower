@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"database/sql"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -415,4 +417,100 @@ func TestArmWatchmanSet_ClearsStallsOfNewlyArmed(t *testing.T) {
 	assert.True(t, has(kept), "already armed: kept")
 	assert.False(t, has(retaken), "newly armed: afresh")
 	assert.False(t, has(underTarget), "newly armed under the target: afresh")
+}
+
+// restartLedger seeds old's ledger rows and returns the replacement, started
+// in dir.
+func restartLedger(t *testing.T, d *DB, old int64, dir string, roots ...string) int64 {
+	t.Helper()
+	wb := int64(0)
+	require.NoError(t, d.QueryRow(`SELECT project_id FROM terminal_sessions WHERE id = ?`, old).Scan(&wb))
+	newID := newTestSession(t, d, wb)
+	_, err := d.Exec(`UPDATE terminal_sessions SET folder_path = ? WHERE id = ?`, dir, newID)
+	require.NoError(t, err)
+	for _, root := range roots {
+		_, err := d.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, ?, 'b', ?)`,
+			old, root, AgentStateStamp(time.Now()))
+		require.NoError(t, err)
+	}
+	return newID
+}
+
+func ledgerRoots(t *testing.T, d *DB, session int64) []string {
+	t.Helper()
+	rows, err := d.Query(`SELECT root FROM terminal_session_worktrees WHERE session_id = ? ORDER BY root`, session)
+	require.NoError(t, err)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var r string
+		require.NoError(t, rows.Scan(&r))
+		out = append(out, r)
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// The replacement starts in a subdirectory of the worktree (a bench folder
+// that is a repository subdirectory): the ledger row of the deepest recorded
+// root holding it moves — not a sibling sharing its prefix, not a root below
+// the folder.
+func TestCompleteWatchmanRestart_LedgerRootHoldingASubdirectory(t *testing.T) {
+	d := openTestDB(t)
+	old := newTestSession(t, d, newTestWorkbench(t, d))
+	newID := restartLedger(t, d, old, "/tmp/acme/wt/svc/api",
+		"/tmp/acme", "/tmp/acme/wt", "/tmp/acme/wt-other", "/tmp/acme/wt/svc/api/inner")
+	require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+	assert.Equal(t, []string{"/tmp/acme/wt"}, ledgerRoots(t, d, newID))
+	assert.Equal(t, []string{"/tmp/acme", "/tmp/acme/wt-other", "/tmp/acme/wt/svc/api/inner"}, ledgerRoots(t, d, old))
+}
+
+// The folder reached through a symlink resolves to the recorded root.
+func TestCompleteWatchmanRestart_LedgerRootThroughASymlink(t *testing.T) {
+	d := openTestDB(t)
+	target, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "sub"), 0o755))
+	link := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(target, link))
+	old := newTestSession(t, d, newTestWorkbench(t, d))
+	newID := restartLedger(t, d, old, filepath.Join(link, "sub"), target)
+	require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+	assert.Equal(t, []string{target}, ledgerRoots(t, d, newID))
+	assert.Empty(t, ledgerRoots(t, d, old))
+}
+
+// The replacement already recorded the same (root, branch): the old row is
+// dropped, so one session owns the worktree.
+func TestCompleteWatchmanRestart_LedgerRowTheReplacementHasAlready(t *testing.T) {
+	d := openTestDB(t)
+	old := newTestSession(t, d, newTestWorkbench(t, d))
+	newID := restartLedger(t, d, old, "/tmp/acme", "/tmp/acme")
+	_, err := d.Exec(`INSERT INTO terminal_session_worktrees (session_id, root, branch, first_at) VALUES (?, '/tmp/acme', 'b', ?)`,
+		newID, AgentStateStamp(time.Now()))
+	require.NoError(t, err)
+	require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+	assert.Equal(t, []string{"/tmp/acme"}, ledgerRoots(t, d, newID))
+	assert.Empty(t, ledgerRoots(t, d, old))
+}
+
+// The folder is resolved on disk before the transaction; a folder that changes
+// before the transaction reads it again settles nothing (retried later).
+func TestCompleteWatchmanRestart_FolderChangedAfterResolveSettlesNothing(t *testing.T) {
+	d := openTestDB(t)
+	old := newTestSession(t, d, newTestWorkbench(t, d))
+	newID := restartLedger(t, d, old, "/tmp/acme", "/tmp/acme")
+	prev := watchmanRestartAfterResolve
+	watchmanRestartAfterResolve = func() {
+		_, err := d.Exec(`UPDATE terminal_sessions SET folder_path = '/tmp/elsewhere' WHERE id = ?`, newID)
+		require.NoError(t, err)
+	}
+	t.Cleanup(func() { watchmanRestartAfterResolve = prev })
+	require.Error(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+	assert.Equal(t, []string{"/tmp/acme"}, ledgerRoots(t, d, old))
+	var finished sql.NullString
+	require.NoError(t, d.QueryRow(`SELECT finished_at FROM terminal_sessions WHERE id = ?`, old).Scan(&finished))
+	assert.False(t, finished.Valid, "the old session is not ended")
+	watchmanRestartAfterResolve = prev
+	require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()), "the retry reads the new folder")
 }

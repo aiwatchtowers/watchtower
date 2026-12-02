@@ -162,9 +162,9 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 // reconcileRestart finishes or settles a restart the daemon left half done,
 // by the claim made for this very session (never by time, never by what runs
 // on the target — a session the owner started by hand is not adopted): a row
-// marked as owed. A claim whose launched session exists settles it (live or
-// already finished) unless that launch failed, which parks the stall with the
-// failure; a claim with no session recorded is ambiguous and parks. With no
+// marked as owed. A claim recorded as failed parks the stall with the
+// failure; one recorded as made settles it by its session (live or already
+// finished); a claim with no outcome recorded is ambiguous and parks. With no
 // claim and the old run gone, the replacement is started now (once background
 // AI is allowed); with the run still live the normal decision comes again.
 // True when it handled the session this tick.
@@ -185,19 +185,20 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 		log.Printf("watchman stall: %v", err)
 		return true
 	}
-	if claim != nil && claim.SessionID != 0 {
-		if claim.Failed && !claim.OK {
-			st.LastDelivery = ""
-			t.parkStall(s, st, "The agent stalled and the restart failed: the replacement did not launch", now)
-			return true
-		}
+	switch {
+	case claim == nil:
+	case claim.Failed: // whether or not its launch left a session row
+		st.LastDelivery = ""
+		t.parkStall(s, st, "The agent stalled and the restart failed: the replacement did not launch", now)
+		return true
+	case claim.OK && claim.SessionID != 0:
 		t.completeRestart(s, claim.SessionID, now)
 		return true
 	}
 	if hostOK && !live.Exited {
 		return false
 	}
-	if claim != nil { // claimed, no session recorded: did it launch? not knowable
+	if claim != nil { // claimed, no outcome recorded: did it launch? not knowable
 		st.LastDelivery = ""
 		t.parkStall(s, st, "The agent stalled and the restart failed: "+unconfirmedStart, now)
 		return true
@@ -219,7 +220,7 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 // so the stopped agent has its card.
 func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, now time.Time, req StartReq) {
 	req.Brief = t.restartBrief(ctx, s, req.Dir)
-	started, err := t.startForTarget(ctx, req)
+	started, sid, err := t.startForTarget(ctx, req)
 	if !started {
 		why := "it was not started"
 		if err != nil {
@@ -232,12 +233,11 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 	if err != nil { // started, only its record failed: the replacement runs
 		log.Printf("watchman stall: session %d: %v", s.SessionID, err)
 	}
-	claim, err := t.d.DB.WatchmanRestartClaimFor(s.SessionID, st.StoppedAt)
-	if err != nil || claim == nil || claim.SessionID == 0 {
-		log.Printf("watchman stall: session %d: the replacement is not linked yet (%v)", s.SessionID, err)
-		return // the marker stays: the next tick reconciles by the claim
+	if sid == 0 { // the marker stays: the next tick settles by the claim
+		log.Printf("watchman stall: session %d: the replacement's session is not known", s.SessionID)
+		return
 	}
-	t.completeRestart(s, claim.SessionID, now)
+	t.completeRestart(s, sid, now)
 }
 
 // completeRestart settles the restart in one transaction (the marker stays

@@ -569,7 +569,7 @@ func TestStall_DaemonDiesAfterStartSettlesByTheLink(t *testing.T) {
 				StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 			e.must(err)
 			require.True(t, ok)
-			e.must(e.db.SetWatchmanStartSession(id, newID))
+			e.must(e.db.MarkWatchmanStartOK(id, newID))
 			e.setLive(e.session, c.oldLive)
 			e.setLive(newID, c.replacement)
 			if !c.replacement {
@@ -645,8 +645,7 @@ func TestStall_DaemonDiesAfterLinkOfAFailedLaunchParks(t *testing.T) {
 		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.SetWatchmanStartSession(id, failed))
-	e.must(e.db.FailWatchmanStart(id))
+	e.must(e.db.FailWatchmanStart(id, failed))
 	e.setLive(e.session, false)
 	e.twin = e.newTwin()
 	e.wire()
@@ -655,6 +654,69 @@ func TestStall_DaemonDiesAfterLinkOfAFailedLaunchParks(t *testing.T) {
 	require.Equal(t, "The agent stalled and the restart failed: the replacement did not launch", e.parkedReason())
 	require.False(t, e.finished(e.session))
 	require.Nil(t, e.rowOf(failed))
+}
+
+// A start refused before any session row existed is recorded as failed with
+// no session: the recovery parks it as the launch failure, not as a start
+// that may have happened.
+func TestStall_DaemonDiesAfterAFailedStartWithNoRowParksAsFailed(t *testing.T) {
+	e := newRestartEnv(t)
+	at := e.stalledAfterThreePings()
+	e.markOwed()
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	e.must(e.db.FailWatchmanStart(id, 0))
+	e.setLive(e.session, false)
+	e.twin = e.newTwin()
+	e.wire()
+	e.check(at)
+	require.Empty(t, e.placed())
+	require.Equal(t, "The agent stalled and the restart failed: the replacement did not launch", e.parkedReason())
+	require.False(t, e.finished(e.session))
+}
+
+// A claim linked to a session with no outcome recorded (not something the
+// start path writes: the link and the outcome are one statement) is not read
+// as a success: the old session is not ended nor its worktree handed over.
+func TestStall_LinkWithoutAnOutcomeIsNotASuccess(t *testing.T) {
+	e := newRestartEnv(t)
+	at := e.stalledAfterThreePings()
+	e.markOwed()
+	linked := e.addSession()
+	id, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartRestart,
+		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
+	e.must(err)
+	require.True(t, ok)
+	_, err = e.db.Exec(`UPDATE watchman_starts SET session_id = ? WHERE id = ?`, linked, id)
+	e.must(err)
+	e.setLive(e.session, false)
+	e.twin = e.newTwin()
+	e.wire()
+	e.check(at)
+	require.Empty(t, e.placed())
+	require.Equal(t, "The agent stalled and the restart failed: "+unconfirmedStart, e.parkedReason())
+	require.False(t, e.finished(e.session))
+	require.Nil(t, e.rowOf(linked))
+}
+
+// A failed launch whose outcome cannot be written leaves the claim unlinked
+// (never linked with failed = 0): the stall parks with the failure at once and
+// the old session keeps its worktree.
+func TestStall_FailedLaunchIsNeverLinkedWithoutItsFailure(t *testing.T) {
+	e := newRestartEnv(t)
+	_, err := e.db.Exec(`CREATE TRIGGER no_fail BEFORE UPDATE ON watchman_starts BEGIN SELECT RAISE(ABORT, 'no write'); END`)
+	e.must(err)
+	e.startErr = errors.New("launch refused")
+	e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	var sid, failed int64
+	e.must(e.db.QueryRow(`SELECT session_id, failed FROM watchman_starts WHERE cause = 'restart'`).Scan(&sid, &failed))
+	require.Zero(t, sid, "no link without the failure")
+	require.Zero(t, failed)
+	require.Contains(t, e.parkedReason(), "The agent stalled and the restart failed: ")
+	require.False(t, e.finished(e.session))
 }
 
 // The owner relaunches the session in the gap before the stop: the stop is
@@ -693,10 +755,7 @@ func TestStall_RestartKeepsTheWorkbenchFolder(t *testing.T) {
 // directory of another repository, or the main checkout, keeps the session's
 // folder.
 func TestStall_RestartUsesTheWorktreeTheAgentMovedTo(t *testing.T) {
-	e := newRestartEnv(t)
-	var home string
-	e.must(e.db.QueryRow(`SELECT folder_path FROM projects WHERE id = ?`, e.wb).Scan(&home))
-	home = realDir(t, home)
+	home := realDir(t, t.TempDir())
 	gitInit(t, home)
 	wt2 := filepath.Join(filepath.Dir(home), filepath.Base(home)+"-wt2")
 	gitCmd(t, home, "worktree", "add", "-q", "-b", "wt2", wt2)
@@ -723,7 +782,6 @@ func TestStall_RestartUsesTheWorktreeTheAgentMovedTo(t *testing.T) {
 			require.Contains(t, e.placed()[0].Brief, "Worktree: "+c.want)
 		})
 	}
-	_ = e
 }
 
 func realDir(t *testing.T, p string) string {
@@ -830,7 +888,7 @@ func TestStall_ReplacementDeletedBeforeRecovery(t *testing.T) {
 		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.SetWatchmanStartSession(id, gone))
+	e.must(e.db.MarkWatchmanStartOK(id, gone))
 	_, err = e.db.Exec(`DELETE FROM terminal_sessions WHERE id = ?`, gone)
 	e.must(err)
 	e.setLive(e.session, false)
@@ -926,7 +984,7 @@ func TestStall_AgentErrorOnARunningReplacementIsNotAFailedLaunch(t *testing.T) {
 		StartedAt: at, Replaces: e.session}, MaxStartsPerDay, at.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	e.must(e.db.SetWatchmanStartSession(id, running))
+	e.must(e.db.MarkWatchmanStartOK(id, running))
 	e.setLive(e.session, false)
 	e.twin = e.newTwin()
 	e.wire()

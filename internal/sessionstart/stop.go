@@ -45,8 +45,17 @@ func stopOn(ctx context.Context, c *sessionhost.Client, scope string, sessionID 
 // the launch the caller observed (relaunched since): nothing is stopped.
 var ErrRunChanged = errors.New("the session's run changed since it was observed")
 
+// hostStopper is the part of a session host client a stop uses
+// (*sessionhost.Client; a fake in tests for answers a live host only gives in
+// a race).
+type hostStopper interface {
+	List(ctx context.Context) ([]sessionhost.SessionInfo, error)
+	Stop(ctx context.Context, r sessionhost.StopReq) (alreadyExited bool, err error)
+	Forget(ctx context.Context, row int64, run string) error
+}
+
 // stopLaunchOn is stopOn that, with launch != 0, stops only that launch.
-func stopLaunchOn(ctx context.Context, c *sessionhost.Client, scope string, sessionID int64, launch uint64) error {
+func stopLaunchOn(ctx context.Context, c hostStopper, scope string, sessionID int64, launch uint64) error {
 	list, err := c.List(ctx)
 	if err != nil {
 		return fmt.Errorf("listing the session host: %w", err)

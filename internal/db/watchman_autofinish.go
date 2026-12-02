@@ -234,19 +234,12 @@ func (db *DB) MarkWatchmanStartOK(id, sessionID int64) error {
 	return nil
 }
 
-// SetWatchmanStartSession links the claimed start id to the session its
-// launch created, before anything else is written: a launch that failed
-// after its row existed, or a mark that then fails, still leaves the link.
-func (db *DB) SetWatchmanStartSession(id, sessionID int64) error {
-	if _, err := db.Exec(`UPDATE watchman_starts SET session_id = ? WHERE id = ?`, sessionID, id); err != nil {
-		return fmt.Errorf("linking watchman start %d to session %d: %w", id, sessionID, err)
-	}
-	return nil
-}
-
-// FailWatchmanStart records that the claimed start id's launch failed.
-func (db *DB) FailWatchmanStart(id int64) error {
-	if _, err := db.Exec(`UPDATE watchman_starts SET failed = 1 WHERE id = ?`, id); err != nil {
+// FailWatchmanStart records that the claimed start id's launch failed, with
+// the session row it left (0: none) — in one statement, so a claim is never
+// linked to a launch without saying whether it failed.
+func (db *DB) FailWatchmanStart(id, sessionID int64) error {
+	if _, err := db.Exec(`UPDATE watchman_starts SET failed = 1, session_id = CASE WHEN ? != 0 THEN ? ELSE session_id END WHERE id = ?`,
+		sessionID, sessionID, id); err != nil {
 		return fmt.Errorf("marking watchman start %d failed: %w", id, err)
 	}
 	return nil

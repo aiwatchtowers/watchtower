@@ -159,52 +159,43 @@ func (db *DB) WatchmanSessionExists(id int64) (bool, error) {
 // CompleteWatchmanRestart settles a restart in one transaction: when the
 // replacement newID still exists its stall row names oldID (restarted_from);
 // when it starts in oldID's own placed worktree (its folder_path is oldID's)
-// it takes over that worktree's ownership (worktree_branch and base), and in
-// any case the ledger row of the worktree root it starts in (symlinks
-// resolved), so the cleanup of the ended session leaves the worktree in use
-// alone while other worktrees keep their provenance with oldID. oldID is
-// finished with summary at `at` (it leaves the armed list, its handovers
-// settled) and its owed-restart marker cleared. A replacement the owner
-// deleted meanwhile is not recreated: the old session is only ended. A
-// failure rolls everything back, the marker staying so the next tick retries.
+// it takes over that worktree's ownership (worktree_branch and base); and in
+// any case oldID's ledger rows of the worktree the replacement starts in —
+// the deepest recorded root holding its folder (symlinks resolved; the folder
+// can be a subdirectory of the worktree) — become the replacement's, a row the
+// replacement already recorded dropped from oldID, so the cleanup of the ended
+// session leaves the worktree in use alone while other worktrees keep their
+// provenance with oldID. oldID is finished with summary at `at` (it leaves the
+// armed list, its handovers settled) and its owed-restart marker cleared. A
+// replacement the owner deleted meanwhile is not recreated: the old session is
+// only ended. The folder is resolved on disk before the transaction and
+// re-read inside it; one that changed in between, or any failure, rolls
+// everything back, the marker staying so the next tick retries.
 func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at time.Time) error {
-	err := db.WithTx(func(tx *sql.Tx) error {
-		var dir string
-		err := tx.QueryRow(`SELECT folder_path FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, newID).Scan(&dir)
+	dir, exists, err := db.watchmanSessionFolder(newID)
+	if err != nil {
+		return fmt.Errorf("completing the watchman restart of session %d: %w", oldID, err)
+	}
+	resolved := dir
+	if r, err := filepath.EvalSymlinks(dir); err == nil {
+		resolved = r
+	}
+	watchmanRestartAfterResolve()
+	err = db.WithTx(func(tx *sql.Tx) error {
+		var cur string
+		err := tx.QueryRow(`SELECT folder_path FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, newID).Scan(&cur)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
+			if exists {
+				return fmt.Errorf("session %d went away while its folder was resolved", newID)
+			}
 		case err != nil:
 			return err //nolint:wrapcheck // wrapped below
+		case !exists || cur != dir:
+			return fmt.Errorf("session %d's folder changed while it was resolved", newID)
 		default:
-			if _, err := tx.Exec(`INSERT INTO watchman_stalls (session_id, stopped_at, pings, head, asks_seen, last_delivery, restarted_from)
-				VALUES (?, ?, 0, '', 0, '', ?)
-				ON CONFLICT(session_id) DO UPDATE SET restarted_from = excluded.restarted_from`,
-				newID, wmStallTime(at), oldID); err != nil {
-				return err //nolint:wrapcheck // wrapped below
-			}
-			root := dir
-			if r, err := filepath.EvalSymlinks(dir); err == nil {
-				root = r
-			}
-			res, err := tx.Exec(`UPDATE terminal_sessions SET
-					worktree_branch = (SELECT worktree_branch FROM terminal_sessions WHERE id = ?),
-					worktree_base = (SELECT worktree_base FROM terminal_sessions WHERE id = ?)
-				WHERE id = ? AND worktree_branch IS NULL
-				  AND (SELECT worktree_branch FROM terminal_sessions WHERE id = ? AND folder_path = ?) IS NOT NULL`,
-				oldID, oldID, newID, oldID, dir)
-			if err != nil {
-				return err //nolint:wrapcheck // wrapped below
-			}
-			if n, err := res.RowsAffected(); err != nil {
-				return err //nolint:wrapcheck // wrapped below
-			} else if n > 0 {
-				if _, err := tx.Exec(`UPDATE terminal_sessions SET worktree_branch = NULL, worktree_base = NULL WHERE id = ?`, oldID); err != nil {
-					return err //nolint:wrapcheck // wrapped below
-				}
-			}
-			if _, err := tx.Exec(`UPDATE OR IGNORE terminal_session_worktrees SET session_id = ? WHERE session_id = ? AND root = ?`,
-				newID, oldID, root); err != nil {
-				return err //nolint:wrapcheck // wrapped below
+			if err := handOverToReplacementTx(tx, oldID, newID, dir, resolved, at); err != nil {
+				return err
 			}
 		}
 		if _, err := db.finishTerminalSessionTx(tx, oldID, summary, at, 0); err != nil {
@@ -217,6 +208,67 @@ func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at tim
 		return fmt.Errorf("completing the watchman restart of session %d: %w", oldID, err)
 	}
 	return nil
+}
+
+// watchmanRestartAfterResolve runs between CompleteWatchmanRestart's
+// resolution of the folder and its transaction; tests change the world there.
+var watchmanRestartAfterResolve = func() {}
+
+// watchmanSessionFolder is session id's folder_path; exists is false for a
+// session gone or being deleted.
+func (db *DB) watchmanSessionFolder(id int64) (dir string, exists bool, err error) {
+	err = db.QueryRow(`SELECT folder_path FROM terminal_sessions WHERE id = ? AND `+NotDeletingSQL, id).Scan(&dir)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("reading session %d's folder: %w", id, err)
+	}
+	return dir, true, nil
+}
+
+// handOverToReplacementTx is CompleteWatchmanRestart's part for a replacement
+// that exists, in its folder dir (resolved: symlinks resolved).
+func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, resolved string, at time.Time) error {
+	if _, err := tx.Exec(`INSERT INTO watchman_stalls (session_id, stopped_at, pings, head, asks_seen, last_delivery, restarted_from)
+		VALUES (?, ?, 0, '', 0, '', ?)
+		ON CONFLICT(session_id) DO UPDATE SET restarted_from = excluded.restarted_from`,
+		newID, wmStallTime(at), oldID); err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	res, err := tx.Exec(`UPDATE terminal_sessions SET
+			worktree_branch = (SELECT worktree_branch FROM terminal_sessions WHERE id = ?),
+			worktree_base = (SELECT worktree_base FROM terminal_sessions WHERE id = ?)
+		WHERE id = ? AND worktree_branch IS NULL
+		  AND (SELECT worktree_branch FROM terminal_sessions WHERE id = ? AND folder_path = ?) IS NOT NULL`,
+		oldID, oldID, newID, oldID, dir)
+	if err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	} else if n > 0 {
+		if _, err := tx.Exec(`UPDATE terminal_sessions SET worktree_branch = NULL, worktree_base = NULL WHERE id = ?`, oldID); err != nil {
+			return err //nolint:wrapcheck // wrapped by the caller
+		}
+	}
+	var root string
+	err = tx.QueryRow(`SELECT root FROM terminal_session_worktrees
+		WHERE session_id = ? AND (root = ? OR substr(?, 1, length(root) + 1) = root || '/')
+		ORDER BY length(root) DESC LIMIT 1`, oldID, resolved, resolved).Scan(&root)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	if _, err := tx.Exec(`UPDATE OR IGNORE terminal_session_worktrees SET session_id = ? WHERE session_id = ? AND root = ?`,
+		newID, oldID, root); err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	// What is left of oldID under that root the replacement already recorded.
+	_, err = tx.Exec(`DELETE FROM terminal_session_worktrees WHERE session_id = ? AND root = ?`, oldID, root)
+	return err //nolint:wrapcheck // wrapped by the caller
 }
 
 // DeleteWatchmanStall removes sessionID's stall row (none is fine).

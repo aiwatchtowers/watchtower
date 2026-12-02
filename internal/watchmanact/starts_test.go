@@ -64,7 +64,7 @@ func (e *startEnv) req(item int64) StartReq {
 
 func (e *startEnv) start(r StartReq) bool {
 	e.t.Helper()
-	ok, _ := e.twin.startForTarget(context.Background(), r)
+	ok, _, _ := e.twin.startForTarget(context.Background(), r)
 	return ok
 }
 
@@ -269,7 +269,7 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	e.startErr = errors.New("boom")
 	r := e.req(item)
 
-	ok, err := e.twin.startForTarget(context.Background(), r)
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
 	assert.False(t, ok)
 	assert.Error(t, err, "a failure with tries left is reported")
 	assert.Equal(t, 1, e.calls)
@@ -284,7 +284,7 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
 
 	e.now = e.now.Add(StartRetryAfter)
-	ok, err = e.twin.startForTarget(context.Background(), r)
+	ok, _, err = e.twin.startForTarget(context.Background(), r)
 	assert.False(t, ok)
 	assert.NoError(t, err, "the final failure ends in a card")
 	assert.Equal(t, 3, e.calls)
