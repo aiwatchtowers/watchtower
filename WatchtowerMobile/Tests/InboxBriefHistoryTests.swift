@@ -261,6 +261,7 @@ final class InboxBriefHistoryTests: XCTestCase {
         center.apply(feed)
         try await pollBounded({ center.briefDayReads == 2 }, "the one retry")
         XCTAssertEqual(calls.value, 2, "three feed reads, one retry")
+        XCTAssertEqual(center.briefDayReading, 0, "the reads of the retry's own turn asked for no second one")
         XCTAssertTrue(center.briefDays.isEmpty)
     }
 
