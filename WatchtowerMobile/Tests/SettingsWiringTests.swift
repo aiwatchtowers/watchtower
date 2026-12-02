@@ -196,13 +196,15 @@ final class SettingsWiringTests: XCTestCase {
         try await TestPhone.hub(over: transport).save([try TestE2E.keyboxRecord(deviceID: deviceID, modifiedAt: Date())])
         _ = try await ReplicaHydrator(transport: transport, store: store).hydrateOnce()
 
+        // One cache across both reads, as the model keeps it: the locked read must not be kept for the unlocked one.
+        let cache = ReplicaDecodeCache()
         opener.locked = true
-        let locked = try await store.reader.read { db in try WorkbenchReplicaSnapshot.read(from: db, store: store) }
+        let locked = try await store.reader.read { db in try WorkbenchReplicaSnapshot.read(from: db, store: store, cache: cache) }
         XCTAssertTrue(locked.grants.isEmpty)
         XCTAssertNil(locked.grantProblem, "locked is not unreadable")
         opener.locked = false
-        let open = try await store.reader.read { db in try WorkbenchReplicaSnapshot.read(from: db, store: store) }
-        XCTAssertEqual(open.grants.count, 1)
+        let open = try await store.reader.read { db in try WorkbenchReplicaSnapshot.read(from: db, store: store, cache: cache) }
+        XCTAssertEqual(open.grants.count, 1, "the grant reads once unlocked, not the locked read's empty list")
         XCTAssertNil(open.grantProblem)
     }
 
@@ -229,6 +231,12 @@ final class SettingsWiringTests: XCTestCase {
         XCTAssertEqual(workbench.grantProblem, .newerFormat)
         XCTAssertEqual(settings.grantProblem, .newerFormat)
         XCTAssertEqual(GrantProblem.newerFormat.text("Acme Mac"), SettingsViewModel.newerFormatNotice)
+        XCTAssertNil(
+            SettingsView.workbenchFooter(
+                typing: true, start: true, permissions: false, grant: nil, host: .mac, grantProblem: .newerFormat
+            ),
+            "Settings says it once, in its format row"
+        )
     }
 
     /// A keybox whose grant lacks required fields: it does not open as a `Keybox`.

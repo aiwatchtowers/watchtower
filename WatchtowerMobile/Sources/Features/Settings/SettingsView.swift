@@ -210,7 +210,10 @@ struct SettingsView: View {
         grantProblem: GrantProblem? = nil,
         hubName: String = ""
     ) -> String? {
-        if grant == nil, let grantProblem, typing || start || permissions { return grantProblem.text(hubName) }
+        if grant == nil, let grantProblem, typing || start || permissions {
+            // A newer format already has Settings' own update row (`formatNotice`): said once.
+            return grantProblem == .newerFormat ? nil : grantProblem.text(hubName)
+        }
         let lines = [
             typing ? "Typing: \(typingCaption(grant: grant))" : nil,
             start ? "Starting sessions: \(startSessionsCaption(grant: grant, host: host))" : nil,

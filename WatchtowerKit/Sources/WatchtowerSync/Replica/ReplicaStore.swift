@@ -689,6 +689,13 @@ public final class ReplicaStore: Sendable {
                 noteCorrupt([wireName], what: "envelope (\(Self.code(error)))")
             }
             throw error
+        } catch KeyStoreError.locked {
+            // Counted as `openRow` does, so a reader's cache keeps nothing it read while the keys were refused.
+            Self.noteKeyRefusal()
+            throw KeyStoreError.locked
+        } catch SecureTransportError.keysUnavailable {
+            Self.noteKeyRefusal()
+            throw SecureTransportError.keysUnavailable
         }
     }
 

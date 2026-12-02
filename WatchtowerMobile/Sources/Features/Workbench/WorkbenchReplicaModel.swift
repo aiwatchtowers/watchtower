@@ -87,8 +87,9 @@ struct WorkbenchReplicaSnapshot: Equatable {
             } catch is DecodingError {
                 logger.error("device_grant did not decode")
                 problem = problem ?? .unreadable
-            } catch {
-                // Locked or missing keys: the record is fine, its answer just cannot be read now.
+            } catch KeyStoreError.locked, SecureTransportError.keysUnavailable {
+                // The record is fine, its answer just cannot be read now; the store counted the refusal, so the
+                // decode cache keeps nothing from this read and the next one (unlocked) reads the grant.
             }
         }
         return (grants, problem)
