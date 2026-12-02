@@ -1,0 +1,184 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// driveFixture is a workbench with a root target and one leaf under it, the
+// root armed.
+func driveFixture(t *testing.T) (d *DB, wb, root, leaf int64) {
+	t.Helper()
+	d = openTestDB(t)
+	wb = newTestWorkbench(t, d)
+	root = SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "group")
+	leaf = SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{Int64: root, Valid: true}, "task")
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: root, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	return d, wb, root, leaf
+}
+
+func driveSession(t *testing.T, d *DB, wb, target int64) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid', ?)`, wb, target)
+	require.NoError(t, err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+func TestWatchmanArmedTargets_OnlyTargets(t *testing.T) {
+	d, wb, root, _ := driveFixture(t)
+	s := driveSession(t, d, wb, root)
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "session", RefID: s, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	got, err := d.WatchmanArmedTargets()
+	require.NoError(t, err)
+	assert.Equal(t, []WatchmanArmedTarget{{TargetID: root, WorkbenchID: wb}}, got)
+}
+
+func TestWatchmanTargetBusy(t *testing.T) {
+	for name, c := range map[string]struct {
+		item func(d *DB, wb, root, leaf, session int64) WatchmanItem
+		set  string
+		busy bool
+	}{
+		"merge of a session on a leaf, queued": {func(_ *DB, wb, _, _, s int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "merge", RefKind: "round", RefID: 1}
+		}, "queued", true},
+		"merge on a leaf target, waiting fix": {func(_ *DB, wb, _, leaf, _ int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, TargetID: leaf, Kind: "merge", RefKind: "round", RefID: 1}
+		}, "waiting_fix", true},
+		"the final merge, deciding": {func(_ *DB, wb, root, _, _ int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, Kind: "merge", RefKind: "target", RefID: root}
+		}, "deciding", true},
+		"merge done": {func(_ *DB, wb, _, _, s int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "merge", RefKind: "round", RefID: 1}
+		}, "done", false},
+		"handover undecided": {func(_ *DB, wb, _, _, s int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "handover", RefKind: "ask", RefID: 1}
+		}, "queued", true},
+		"an ask is not drive work": {func(_ *DB, wb, _, _, s int64) WatchmanItem {
+			return WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "ask", RefKind: "ask", RefID: 1}
+		}, "queued", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, wb, root, leaf := driveFixture(t)
+			s := driveSession(t, d, wb, leaf)
+			id, _, err := d.queueWatchmanItemOnce(c.item(d, wb, root, leaf, s))
+			require.NoError(t, err)
+			_, err = d.Exec(`UPDATE watchman_items SET state = ? WHERE id = ?`, c.set, id)
+			require.NoError(t, err)
+			busy, err := d.WatchmanTargetBusy(root)
+			require.NoError(t, err)
+			assert.Equal(t, c.busy, busy)
+		})
+	}
+	t.Run("owed handover start", func(t *testing.T) {
+		d, wb, root, leaf := driveFixture(t)
+		s := driveSession(t, d, wb, leaf)
+		id, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "handover", RefKind: "ask", RefID: 1})
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered', error = ? WHERE id = ?`, WatchmanStartClaimed, id)
+		require.NoError(t, err)
+		busy, err := d.WatchmanTargetBusy(root)
+		require.NoError(t, err)
+		assert.True(t, busy)
+	})
+	t.Run("another target's merge", func(t *testing.T) {
+		d, wb, root, _ := driveFixture(t)
+		other := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "other")
+		_, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, TargetID: other, Kind: "merge", RefKind: "round", RefID: 1})
+		require.NoError(t, err)
+		busy, err := d.WatchmanTargetBusy(root)
+		require.NoError(t, err)
+		assert.False(t, busy)
+	})
+}
+
+func TestWatchmanTargetSessions_SubtreeUnfinished(t *testing.T) {
+	d, wb, root, leaf := driveFixture(t)
+	onRoot := driveSession(t, d, wb, root)
+	onLeaf := driveSession(t, d, wb, leaf)
+	ended := driveSession(t, d, wb, leaf)
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, AgentStateStamp(time.Now()), ended)
+	require.NoError(t, err)
+	driveSession(t, d, wb, SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "elsewhere"))
+	got, err := d.WatchmanTargetSessions(root)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{onRoot, onLeaf}, got)
+}
+
+func TestQueueWatchmanFinalMerge(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	d, wb, root, _ := driveFixture(t)
+	it := WatchmanItem{WorkbenchID: wb, TargetID: root, Question: "feature/x", ApprovedHead: "h1"}
+	id, res, err := d.QueueWatchmanFinalMerge(ctx, it, now)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalQueued, res)
+	got, err := d.WatchmanItemByRef("target", root, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, id, got.ID)
+	assert.Equal(t, "queued", got.State)
+	assert.Equal(t, "feature/x", got.Question)
+	assert.Equal(t, "h1", got.ApprovedHead)
+	assert.Equal(t, root, got.TargetID)
+
+	// Open: kept as it is.
+	it.ApprovedHead = "h2"
+	again, res, err := d.QueueWatchmanFinalMerge(ctx, it, now)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalKept, res)
+	assert.Equal(t, id, again)
+	got, err = d.WatchmanItemByRef("target", root, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "h1", got.ApprovedHead)
+
+	// Merged: kept.
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'merged' WHERE id = ?`, id)
+	require.NoError(t, err)
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalKept, res)
+
+	// Taken back: nothing written, even over a requeueable item.
+	_, err = d.Exec(`UPDATE watchman_items SET outcome = 'superseded' WHERE id = ?`, id)
+	require.NoError(t, err)
+	_, err = d.DeleteWatchmanArming("target", root)
+	require.NoError(t, err)
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, it, now)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalDisarmed, res)
+	got, err = d.WatchmanItemByRef("target", root, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "done", got.State)
+}
+
+func TestInsertWatchmanTargetFinished_OnceAndArmedOnly(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	d, wb, root, _ := driveFixture(t)
+	ok, err := d.InsertWatchmanTargetFinished(ctx, wb, root, "Target #1 finished: PR #7", now)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = d.InsertWatchmanTargetFinished(ctx, wb, root, "Target #1 finished: PR #8", now)
+	require.NoError(t, err)
+	assert.False(t, ok, "once")
+	got, err := d.WatchmanItemByRef("target", root, "drive")
+	require.NoError(t, err)
+	assert.Equal(t, "Target #1 finished: PR #7", got.Choice)
+	assert.Equal(t, "done", got.State)
+	assert.Equal(t, "answered", got.Outcome)
+
+	otherRoot := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "unarmed")
+	ok, err = d.InsertWatchmanTargetFinished(ctx, wb, otherRoot, "Target finished", now)
+	require.NoError(t, err)
+	assert.False(t, ok, "a target that is not armed gets nothing")
+	got, err = d.WatchmanItemByRef("target", otherRoot, "drive")
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}

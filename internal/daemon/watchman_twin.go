@@ -22,6 +22,10 @@ type WatchmanTwin interface {
 	// CheckStalls is the stall watch's tick (spec 2026-11-21-watchman-tuning
 	// §4b): a stopped handed agent is pinged, at most 3 times, then parked.
 	CheckStalls(ctx context.Context)
+	// Drive is the drive step (spec 2026-12-01-watchman-autofinish §4): the
+	// next session of an armed target, its umbrella's final merge, and
+	// "Target #N finished".
+	Drive(ctx context.Context)
 }
 
 // watchmanStallTick is how often the twin worker checks the armed sessions
@@ -170,7 +174,7 @@ func (d *Daemon) nudgeWatchmanTwin() {
 
 // phaseWatchmanTwin is one pass of the twin worker: queue the wait points of
 // armed sessions no writer queued (spec §7), retry the twin's held lines,
-// then lease what may decide now. Each pass binds the current routing (as a
+// lease what may decide now, then drive the armed targets. Each pass binds the current routing (as a
 // cycle does), so a routing reload reaches the next decisions. Logs carry
 // counts, never text.
 func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
@@ -197,7 +201,10 @@ func (d *Daemon) phaseWatchmanTwin(ctx context.Context) {
 	if !read().Allowed() {
 		return
 	}
-	if n := d.watchmanTwin.RunOnce(aiconsent.WithAdmitted(ctx, "phase:watchman-twin")); n > 0 {
+	admitted := aiconsent.WithAdmitted(ctx, "phase:watchman-twin")
+	if n := d.watchmanTwin.RunOnce(admitted); n > 0 {
 		d.logger.Printf("watchman twin: deciding %d items", n)
 	}
+	// Starting a session is background AI too: only on an allowed pass.
+	d.watchmanTwin.Drive(admitted)
 }

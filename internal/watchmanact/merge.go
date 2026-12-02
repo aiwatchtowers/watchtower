@@ -505,8 +505,10 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	age := j.now().Sub(j.it.CreatedAt)
 	if pr == nil {
-		if age < mergeGrace {
-			j.deferFor(mergeDefer) // the agent's time to open it
+		if age < mergeGrace && j.it.RefKind != "target" {
+			// The agent's time to open it; nobody else opens the umbrella's
+			// final PR, so the drive step's final item opens it at once.
+			j.deferFor(mergeDefer)
 			return
 		}
 		// Open only the approved head: never a tip the review did not see,

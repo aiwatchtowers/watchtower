@@ -310,9 +310,12 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		unarm func(e *twinEnv)
+		// unarmTarget takes the drive env's target arming the same way.
+		unarmTarget func(e *driveEnv)
 	}{
-		{"never armed", func(e *twinEnv) { e.disarm() }},
-		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() }},
+		{"never armed", func(e *twinEnv) { e.disarm() }, func(e *driveEnv) { e.disarmTarget() }},
+		{"disarmed", func(e *twinEnv) { e.disarm(); e.arm(); e.disarm() },
+			func(e *driveEnv) { e.disarmTarget(); e.armTarget(); e.disarmTarget() }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newTwinEnv(t)
@@ -339,6 +342,10 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				t.Fatalf("pinged an unarmed session (%d lines)", n)
 			}
 		})
+		// The drive step (spec 2026-12-01-watchman-autofinish §4) starts no
+		// session, queues no final merge and journals nothing on a target
+		// that is not armed.
+		t.Run(c.name+"/no drive", func(t *testing.T) { driveUnarmed(t, c.unarmTarget) })
 	}
 	// The control: the same stopped session, armed, is pinged.
 	e := newTwinEnv(t)

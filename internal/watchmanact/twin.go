@@ -98,6 +98,9 @@ type Twin struct {
 	// in this process, so a pass never starts one twice.
 	mu       sync.Mutex
 	starting map[int64]bool
+	// parkedLooks is when the drive step last looked at a target whose
+	// finished final merge it kept (guarded by mu; drive.go).
+	parkedLooks map[int64]time.Time
 	// stalls is the stall watch's memory between ticks (stallMemo).
 	stalls map[int64]*stallMemo
 	// targetStarts holds the targets a startForTarget is running for.
