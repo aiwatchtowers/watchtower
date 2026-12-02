@@ -67,7 +67,6 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertEqual(AgentToolsContract.promptBlock(surface: .target), try Self.goFixture("target"))
         XCTAssertEqual(AgentToolsContract.promptBlock(surface: .automationEditor),
                        try Self.goFixture("automation_editor"))
-        XCTAssertEqual(AgentToolsContract.promptBlock(surface: .tuning), try Self.goFixture("tuning"))
     }
 
     /// The inbox Tune chat's block is byte-identical to Go's (the same fixture

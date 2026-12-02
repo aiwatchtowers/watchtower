@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -16,7 +17,9 @@ const nestedClockEvery = 1024
 // regenerableCaches names the dependency and build caches W9's walk skips
 // at any depth: a `.git` inside them is a package manager's checkout
 // (`.build/checkouts/<pkg>/.git`, `node_modules/**/.git`), rebuilt on
-// demand, not someone's work. A DerivedData folder of another name,
+// demand, not someone's work. A `.build` is one only when SwiftPM made it
+// (swiftPMBuildAt); any other `.build` is walked (#2414 item 5). A
+// DerivedData folder of another name,
 // recognised by its content near the root (derivedDataByContent), is one
 // too. A listed worktree placed inside one is still found by catchNested's
 // listing check, which does not walk.
@@ -47,7 +50,8 @@ func findNestedRepository(ctx context.Context, root string, budget time.Duration
 			found = filepath.Dir(path)
 			return errNestedFound
 		}
-		if d.IsDir() && path != root && (path == own || regenerableCaches[d.Name()]) {
+		if d.IsDir() && path != root && (path == own || regenerableCaches[d.Name()]) &&
+			(d.Name() != ".build" || swiftPMBuildAt(path)) {
 			return filepath.SkipDir
 		}
 		if d.IsDir() && path != root && withinDerivedDataDepth(root, path) && derivedDataAt(path) {
@@ -80,6 +84,28 @@ func findNestedRepository(ctx context.Context, root string, budget time.Duration
 		return "", fmt.Errorf("looking for a repository nested in %s: %w", root, err)
 	}
 	return "", nil
+}
+
+// swiftPMBuildMarkers are what SwiftPM writes into its .build: the
+// workspace-state.json file, or the checkouts and repositories folders of
+// its package clones and mirrors.
+var swiftPMBuildMarkers = []struct {
+	name string
+	dir  bool
+}{{"workspace-state.json", false}, {"checkouts", true}, {"repositories", true}}
+
+// swiftPMBuildAt: the `.build` at dir is SwiftPM's, holding one of
+// swiftPMBuildMarkers as a regular file or a real directory (no symlink).
+// A marker that cannot be read is not one, so the folder is walked and an
+// unreadable entry in it keeps the worktree (fail closed).
+func swiftPMBuildAt(dir string) bool {
+	for _, m := range swiftPMBuildMarkers {
+		fi, err := os.Lstat(filepath.Join(dir, m.name))
+		if err == nil && (m.dir && fi.IsDir() || !m.dir && fi.Mode().IsRegular()) {
+			return true
+		}
+	}
+	return false
 }
 
 func nestedWalkLimit(ctx context.Context, deadline time.Time, budget time.Duration) error {

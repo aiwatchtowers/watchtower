@@ -30,14 +30,15 @@ struct InboxTuningPanel: View {
     @State private var artifact: ChatArtifactContent?
 
     private var engine: EmbeddedChatEngine { chat.engine }
-    private var toolsState: TuningToolsState { .of(toolsAvailable: chat.toolsAvailable, catalog: catalog) }
+    private var toolsState: InboxTuningToolsState { .of(toolsAvailable: chat.toolsAvailable, catalog: catalog) }
     private var isEmpty: Bool { engine.messages.isEmpty && !engine.isQueued }
 
     var body: some View {
         VStack(spacing: 0) {
-            TuningTitleRow(title: InboxTuningTexts.title, newChatTitle: InboxTuningTexts.newChat, recent: chat.recent,
-                           conversationID: chat.conversationID, onSwitch: { chat.switchTo($0) },
-                           onNew: { Task { await chat.startNew() } }, onClose: onClose, leading: listToggle)
+            InboxTuningTitleRow(title: InboxTuningTexts.title, newChatTitle: InboxTuningTexts.newChat,
+                                recent: chat.recent, conversationID: chat.conversationID,
+                                onSwitch: { chat.switchTo($0) }, onNew: { Task { await chat.startNew() } },
+                                onClose: onClose, leading: listToggle)
             Divider()
             ChatUI.ChatFeedView(messages: feed.messages, context: feedContext)
             if !isEmpty, toolsState == .off { noToolsCard.padding(.horizontal, Spacing.medium) }
@@ -65,9 +66,9 @@ struct InboxTuningPanel: View {
             .accessibilityLabel(vm.listPanelHidden ? "Show List Panel" : "Hide List Panel")
     }
 
-    private var noToolsCard: TuningNoToolsCard {
-        TuningNoToolsCard(headline: TuningChatSurface.unavailableHelp(catalog: catalog),
-                          detail: InboxTuningTexts.noToolsDetail, onOpenSettings: onOpenSettings)
+    private var noToolsCard: InboxTuningNoToolsCard {
+        InboxTuningNoToolsCard(headline: InboxTuningChatSurface.unavailableHelp(catalog: catalog),
+                               onOpenSettings: onOpenSettings)
     }
 
     // MARK: - Feed
@@ -102,9 +103,10 @@ struct InboxTuningPanel: View {
     /// Before the rows: the figures and the starters of a new conversation.
     @ViewBuilder private var header: some View {
         if isEmpty {
-            TuningEmptyState(figures: chat.figures.map(InboxTuningTexts.figures),
-                             starters: toolsState == .on ? chat.figures.map(InboxTuningTexts.starters) ?? [] : [],
-                             loading: false) { chat.send(starter: $0) }
+            InboxTuningEmptyState(figures: chat.figures.map(InboxTuningTexts.figures),
+                                  starters: toolsState == .on ? chat.figures.map(InboxTuningTexts.starters) ?? [] : []) {
+                chat.send(starter: $0)
+            }
             if toolsState == .off { noToolsCard }
         }
     }
@@ -219,7 +221,7 @@ struct InboxTuningPanelHost: View {
                         .font(.caption)
                         .foregroundStyle(Tone.warning)
                     HStack(spacing: Spacing.regular) {
-                        Button(TuningChatTexts.retry) { loader.retry() }
+                        Button(InboxTuningTexts.retry) { loader.retry() }
                             .buttonStyle(.kitSecondary)
                         Button("Close", action: onClose)
                             .buttonStyle(.kitQuiet)

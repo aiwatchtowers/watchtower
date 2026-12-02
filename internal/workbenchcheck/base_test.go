@@ -3,6 +3,9 @@ package workbenchcheck
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -181,4 +184,157 @@ func TestRepository_MergeFailedOnlyForFailures(t *testing.T) {
 	if !OpenRepositoryAgainst(ctx, dir, "nope", nil).MergeFailed(ctx, "wt/open") {
 		t.Fatal("an unresolvable base is a failure")
 	}
+}
+
+// A branch name git allows may hold Unicode whitespace anywhere — inside,
+// at its end — which a listing split into fields or trimmed would cut
+// (#2484). Every listing of the merge path reads the full ref name byte for
+// byte, so such a branch is judged as any other: with %(ahead-behind), with
+// the --merged lists of a git before 2.41, and resolved on its own. A
+// branch named as the cut-off part ("ws") is not taken for it.
+func TestBranchMerge_UnicodeWhitespaceInTheName(t *testing.T) {
+	dir := newFeatureRepo(t)
+	const nbsp, emsp, nel = "\u00a0", "\u2003", "\u0085"
+	mergedName, openName, freshName := "ws"+nbsp+"merged", "ws-open"+emsp, "ws"+nel+"fresh"+nbsp
+	gitRun(t, dir, "checkout", "-q", "-b", mergedName, "feature")
+	commitFile(t, dir, "u.txt", "u\n", "u")
+	gitRun(t, dir, "checkout", "-q", "feature")
+	gitRun(t, dir, "merge", "-q", "--no-ff", "-m", "merge u", mergedName)
+	gitRun(t, dir, "checkout", "-q", "-b", openName, "feature")
+	commitFile(t, dir, "v.txt", "v\n", "v")
+	gitRun(t, dir, "branch", freshName, "feature")
+	gitRun(t, dir, "checkout", "-q", "main")
+	want := map[string]BranchMerge{mergedName: BranchMerged, openName: BranchNotMerged, freshName: BranchNotMerged,
+		"ws": BranchMissing, "wt/merge": BranchMerged, "wt/open": BranchNotMerged}
+	modes := map[string]func(args []string) bool{
+		"ahead-behind": func([]string) bool { return false },
+		"merged lists": func(args []string) bool {
+			return args[0] == "for-each-ref" && strings.Contains(strings.Join(args, " "), "ahead-behind")
+		},
+		"per branch": func(args []string) bool { return args[0] == "for-each-ref" },
+	}
+	ctx := context.Background()
+	for mode, refuse := range modes {
+		run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
+			if n == "git" && len(args) > 0 && refuse(args) {
+				return nil, 128, os.ErrPermission
+			}
+			return ExecRunner(ctx, d, in, n, args...)
+		}
+		repo := OpenRepositoryAgainst(ctx, dir, "feature", run)
+		for branch, w := range want {
+			if got := repo.BranchMerge(ctx, branch); got != w {
+				t.Errorf("%s: %q: %v, want %v", mode, branch, got, w)
+			}
+		}
+	}
+}
+
+// The default branch's name is read byte for byte too (#2484 review round
+// 1): origin/HEAD naming release<NBSP> is not the branch "release" beside
+// it, so the merge check never measures against the wrong branch.
+func TestDefaultName_UnicodeWhitespaceIsKept(t *testing.T) {
+	dir := newFeatureRepo(t)
+	const name = "release\u00a0"
+	gitRun(t, dir, "branch", "release", "main")
+	gitRun(t, dir, "update-ref", "refs/remotes/origin/"+name, "feature")
+	gitRun(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+name)
+	repo := OpenRepository(context.Background(), dir, nil)
+	if repo.g.defaultName != name {
+		t.Fatalf("default %q, want %q", repo.g.defaultName, name)
+	}
+	if got := repo.g.baseName(); got != "origin/"+name {
+		t.Fatalf("base %q", got)
+	}
+}
+
+// A remote-tracking ref naming an annotated tag (no commit date) is kept by
+// name in the batch read and resolved on its own, as the per-branch read
+// resolves it: every read mode gives the same verdict, never "missing"
+// (#2484 review round 1).
+func TestBranchMerge_RefToATagObject(t *testing.T) {
+	dir := newFeatureRepo(t)
+	gitRun(t, dir, "tag", "-a", "-m", "t", "tg", "wt/open")
+	tag := strings.TrimSpace(gitOut(t, dir, "rev-parse", "tg"))
+	gitRun(t, dir, "update-ref", "refs/remotes/origin/tagged", tag)
+	ctx := context.Background()
+	var verdicts []BranchMerge
+	for _, refuse := range []func(args []string) bool{
+		func([]string) bool { return false },
+		func(args []string) bool {
+			return args[0] == "for-each-ref" && strings.Contains(strings.Join(args, " "), "ahead-behind")
+		},
+		func(args []string) bool { return args[0] == "for-each-ref" },
+	} {
+		run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
+			if n == "git" && len(args) > 0 && refuse(args) {
+				return nil, 128, os.ErrPermission
+			}
+			return ExecRunner(ctx, d, in, n, args...)
+		}
+		verdicts = append(verdicts, OpenRepositoryAgainst(ctx, dir, "feature", run).BranchMerge(ctx, "tagged"))
+	}
+	for _, v := range verdicts {
+		if v != BranchNotMerged {
+			t.Fatalf("verdicts %v (ahead-behind, merged lists, per branch), want not merged (the tag names wt/open) in every mode", verdicts)
+		}
+	}
+}
+
+// A local branch whose ref names an annotated tag (the ref file written by
+// hand; git refuses such a branch) is there but is no commit: unknown in
+// every read mode, never read as absent — so origin's copy, merged, never
+// stands in for it (#2484 review rounds 2–3).
+func TestBranchMerge_LocalBranchToATagObjectIsUnknown(t *testing.T) {
+	dir := newFeatureRepo(t)
+	gitRun(t, dir, "tag", "-a", "-m", "t", "tg", "wt/open")
+	tag := strings.TrimSpace(gitOut(t, dir, "rev-parse", "tg"))
+	if err := os.WriteFile(filepath.Join(dir, ".git", "refs", "heads", "tagged"), []byte(tag+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	check := func(when string) {
+		t.Helper()
+		for mode, refuse := range readModes() {
+			run := func(ctx context.Context, d string, in []byte, n string, args ...string) ([]byte, int, error) {
+				if n == "git" && len(args) > 0 && refuse(args) {
+					return nil, 128, os.ErrPermission
+				}
+				return ExecRunner(ctx, d, in, n, args...)
+			}
+			if got := OpenRepositoryAgainst(ctx, dir, "feature", run).BranchMerge(ctx, "tagged"); got != BranchUnknown {
+				t.Errorf("%s, %s: %v, want unknown", when, mode, got)
+			}
+		}
+	}
+	check("no origin copy")
+	gitRun(t, dir, "update-ref", "refs/remotes/origin/tagged", "wt/merge")
+	if got := OpenRepositoryAgainst(ctx, dir, "feature", nil).BranchMerge(ctx, "wt/merge"); got != BranchMerged {
+		t.Fatalf("origin's copy's commit: %v, want merged", got)
+	}
+	check("origin's copy merged")
+}
+
+// readModes are the three ways the merge check reads the branches: the
+// batch read with %(ahead-behind), the --merged lists of a git before 2.41,
+// and each branch on its own.
+func readModes() map[string]func(args []string) bool {
+	return map[string]func(args []string) bool{
+		"ahead-behind": func([]string) bool { return false },
+		"merged lists": func(args []string) bool {
+			return args[0] == "for-each-ref" && strings.Contains(strings.Join(args, " "), "ahead-behind")
+		},
+		"per branch": func(args []string) bool { return args[0] == "for-each-ref" },
+	}
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	c := exec.Command("git", args...)
+	c.Dir = dir
+	out, err := c.Output()
+	if err != nil {
+		t.Fatalf("git %s: %v", strings.Join(args, " "), err)
+	}
+	return string(out)
 }

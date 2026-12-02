@@ -12,16 +12,8 @@ extension AppState {
             adoption: self,
             retryRecording: { [weak self] in self?.phoneRecordingQueue?.recordingQueued($0) },
             pairStreamer: runner.map { HubPairCLIStreamer(binaryPath: $0.binaryPath) },
-            showsCorpNotice: Self.isCorpBuild(),
             defaults: mobileSyncDefaults
         )
-    }
-
-    /// A corporate build (`WTBuildFlavor` stamped by build-app.sh, anything
-    /// but absent or `dev`): Settings → Mobile says where work data goes.
-    nonisolated static func isCorpBuild(_ flavor: String? = Bundle.main.object(forInfoDictionaryKey: "WTBuildFlavor") as? String) -> Bool {
-        let flavor = flavor ?? ""
-        return !flavor.isEmpty && flavor != "dev"
     }
 }
 

@@ -138,7 +138,6 @@ private struct MobileOffSection: View {
                 Text(line).font(.caption).foregroundStyle(Tone.warning)
             }
             MobileCloudLines(model: model)
-            MobileCorpNotice(model: model)
         }
     }
 }
@@ -197,16 +196,6 @@ private struct MobileSyncToggle: View {
     }
 }
 
-private struct MobileCorpNotice: View {
-    let model: MobileSettingsModel
-
-    var body: some View {
-        if model.showsCorpNotice {
-            Text(MobileSettingsModel.corpNotice).font(.caption).foregroundStyle(.secondary)
-        }
-    }
-}
-
 /// The running hub: the switch, the Mac name, recordings, the transport.
 private struct MobileHubSection: View {
     typealias Copy = MobileSettingsModel
@@ -221,7 +210,6 @@ private struct MobileHubSection: View {
             if let line = model.hubLine {
                 MobileHubLineText(line: line)
             }
-            MobileCorpNotice(model: model)
             SettingRow(title: Copy.macNameTitle, caption: Copy.macNameCaption) {
                 HStack(spacing: Spacing.regular) {
                     if model.busy.contains(.name) { ProgressView().controlSize(.small) }

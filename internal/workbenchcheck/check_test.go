@@ -1081,3 +1081,28 @@ func TestCheck_GHCallTimeoutCappedByTheSharedBudget(t *testing.T) {
 		t.Errorf("second call's timeout %v, want at most the 3 s left of the budget", timeouts[1])
 	}
 }
+
+// A target's branch loses only ASCII padding (stray spaces, a newline from
+// the board field), never Unicode whitespace a branch name may end with
+// (#2484 review round 1): such a branch is found and judged.
+func TestCheck_TargetBranchKeepsUnicodeWhitespace(t *testing.T) {
+	dir := newRepo(t)
+	const name = "ws-merged\u2003"
+	gitRun(t, dir, "checkout", "-q", "-b", name)
+	commitFile(t, dir, "ws.txt", "ws\n", "ws")
+	gitRun(t, dir, "checkout", "-q", "main")
+	gitRun(t, dir, "merge", "-q", "--no-ff", "-m", "merge ws", name)
+	board := []db.BoardNode{node(1, "in_progress", name, time.Hour), node(2, "in_progress", " merged \n", time.Hour)}
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow})
+	got := kinds(r)
+	for id := range 2 {
+		if k := strings.Join(got[id+1], ","); k != KindMergedOpen {
+			t.Fatalf("target %d: kinds %q, want %s (all %v)", id+1, k, KindMergedOpen, r.Findings)
+		}
+	}
+	for _, f := range r.Findings {
+		if f.TargetID == 1 && f.Branch != name {
+			t.Fatalf("finding branch %q", f.Branch)
+		}
+	}
+}

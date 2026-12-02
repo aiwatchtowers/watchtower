@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-var updateReasonCodes = flag.Bool("update", false, "rewrite testdata/reason_codes.json")
+var updateReasonCodes = flag.Bool("update", false, "rewrite the testdata fixtures (reason_codes.json, leftover_plan.json)")
 
 const reasonCodesFixture = "testdata/reason_codes.json"
 

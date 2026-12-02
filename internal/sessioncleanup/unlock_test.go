@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -287,13 +288,13 @@ func TestProj18_SweepUnlocksOnlyRightBeforeTheRemove(t *testing.T) {
 	}
 	lastList := -1
 	for i, op := range ops {
-		if op == "git worktree list --porcelain" && i < unlock {
+		if op == "git worktree list --porcelain -z" && i < unlock {
 			lastList = i
 		}
 	}
 	// The final re-check (its listing, then every catch) runs after the
 	// evaluation's and the first re-check's listings, before the unlock.
-	if lists := countOps(ops[:unlock], "git worktree list --porcelain"); lists < 3 || lastList < 0 {
+	if lists := countOps(ops[:unlock], "git worktree list --porcelain -z"); lists < 3 || lastList < 0 {
 		t.Fatalf("%d listings before the unlock: %v", lists, ops)
 	}
 	if strings.Count(strings.Join(ops, "\n"), "worktree unlock") != 1 {
@@ -326,7 +327,7 @@ func TestProj18_SessionStartedBeforeTheRemoveKeepsIt(t *testing.T) {
 	// the session starts right before the final one.
 	lists := 0
 	f.git = &loggingGit{log: log, before: func(args []string) *gitAnswer {
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 3 {
 				f.store.activity = append(f.store.activity, SessionActivity{ID: 99, WorkbenchID: testWorkbench,
 					Title: "other", AgentCwd: root, ReportedAt: f.clock()})
@@ -602,7 +603,7 @@ func TestLocked_LockTakenAfterTheListingIsKept(t *testing.T) {
 	f.clock = idleLater()
 	lists := 0
 	f.git = &afterGit{after: func(args []string) {
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 3 { // the final re-check's listing
 				f.lock(root)
 			}
@@ -720,7 +721,7 @@ func TestLocked_LockReplacedBeforeW3IsKept(t *testing.T) {
 	f.clock = idleLater()
 	lists := 0
 	f.git = &afterGit{after: func(args []string) {
-		if slices.Equal(args, []string{"worktree", "list", "--porcelain"}) {
+		if slices.Equal(args, worktreeListArgs) {
 			if lists++; lists == 3 { // the final re-check's listing
 				gitIn(t, f.repo, "worktree", "unlock", root)
 				gitIn(t, f.repo, "worktree", "lock", "--reason", "agent B", root)
@@ -781,14 +782,15 @@ func fifoAdmin(t *testing.T) string {
 
 // TestLocked_FIFOLockFileNeverBlocks (fix round 4, R4-1): a FIFO in place
 // of a lock file or a marker is never opened for a blocking read: the
-// pre-listing snapshot leaves it out, W3 keeps the worktree (check_failed),
-// the restore fails with a note, and no git runs for it.
+// pre-listing snapshot refuses the repository (#2414 item 8: before, it left
+// the lock out), W3 keeps the worktree (check_failed), the restore fails
+// with a note, and no git runs for it.
 func TestLocked_FIFOLockFileNeverBlocks(t *testing.T) {
 	t.Parallel()
 	admin := fifoAdmin(t)
 	common := filepath.Dir(filepath.Dir(admin))
-	if got := readLocksBefore(common); len(got) != 0 {
-		t.Fatalf("snapshot %v", got)
+	if got, err := readLocksBefore(common); err == nil || len(got) != 0 {
+		t.Fatalf("snapshot %v, err %v", got, err)
 	}
 	b := &builder{repo: &repoState{adminDirs: map[string]string{"/wt": admin}}}
 	if reason, _, err := catchLocked(context.Background(), b, worktree{Root: "/wt", Branch: "feat/x", Locked: true}); err == nil {
@@ -888,7 +890,16 @@ func TestLocked_OwnCommitCheckFailureKeepsTheLock(t *testing.T) {
 	f.record(root, "feat/x")
 	f.lock(root)
 	f.clock = idleLater()
-	f.git = failGitOn("rev-list", "-1", "refs/heads/feat/x")
+	// Both readings fail: the reflog's (#2414 item 9, read first: its
+	// ancestry check of the commit entry) and the reachability it falls
+	// back to.
+	f.git = &loggingGit{log: &opLog{}, before: func(args []string) *gitAnswer {
+		if len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor" && args[3] == "refs/heads/feat/x" ||
+			len(args) >= 3 && slices.Equal(args[:3], []string{"rev-list", "-1", "refs/heads/feat/x"}) {
+			return &gitAnswer{code: 128, err: &GitError{Args: args, Code: 128, Stderr: "fatal: injected failure"}}
+		}
+		return nil
+	}}
 
 	res := f.apply(Request{}, nil, nil)
 	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonLocked, false)
@@ -982,5 +993,617 @@ func TestLocked_PrunableTreeWithAPendingMarkerIsKept(t *testing.T) {
 	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonCheckFailed, false)
 	if !exists(filepath.Join(admin, unlockMarker)) {
 		t.Fatal("the pending marker went with the worktree")
+	}
+}
+
+// TestProj18_ChildOfASquashedParentHasNoOwnCommit (#2414 item 9): a locked
+// branch cut from a feature tip, with no commit of its own, reads as merged
+// once the feature is squash-merged; with the feature's branch then deleted
+// here and on origin, nothing else reaches its commits — but the child's
+// reflog holds only its creation, so it has no commit of its own and the
+// idle locked worktree stays locked.
+func TestProj18_ChildOfASquashedParentHasNoOwnCommit(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.squashedParentChild()
+	f.record(root, "feat/child")
+	f.lock(root)
+	f.clock = idleLater()
+
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonLocked, false)
+	wantLocked(t, root)
+}
+
+// squashedParentChild is the worktree of feat/child, cut from the pushed
+// tip of feat/parent with no commit of its own and pushed; feat/parent is
+// then squash-merged into main and its worktree and branch are gone, here
+// and on origin.
+func (f *fixture) squashedParentChild() string {
+	f.t.Helper()
+	parent := f.worktree("wt-parent", "feat/parent")
+	f.commit(parent, "a.txt", "a\n")
+	gitIn(f.t, parent, "push", "-q", "origin", "feat/parent")
+	root := filepath.Join(f.base, "wt-child")
+	gitIn(f.t, f.repo, "worktree", "add", "-q", "-b", "feat/child", root, "feat/parent")
+	gitIn(f.t, root, "push", "-q", "origin", "feat/child")
+	gitIn(f.t, f.repo, "merge", "-q", "--squash", "feat/parent")
+	gitIn(f.t, f.repo, "commit", "-q", "-m", "feat/parent squashed")
+	gitIn(f.t, f.repo, "push", "-q", "origin", "main")
+	gitIn(f.t, f.repo, "worktree", "remove", parent)
+	gitIn(f.t, f.repo, "branch", "-q", "-D", "feat/parent")
+	gitIn(f.t, f.repo, "push", "-q", "origin", "--delete", "feat/parent")
+	return root
+}
+
+// TestProj18_CommitOnTheBranchIsOwnWork (#2414 item 9): a commit made on
+// the branch is its own work even when another branch reaches it — here a
+// follow-up branch cut from its tip — so once the branch is squash-merged
+// its idle locked worktree goes. Reachability alone read it as having no
+// commit of its own.
+func TestProj18_CommitOnTheBranchIsOwnWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, root, "push", "-q", "origin", "feat/x")
+	gitIn(t, f.repo, "branch", "feat/x-next", "feat/x")
+	gitIn(t, f.repo, "merge", "-q", "--squash", "feat/x")
+	gitIn(t, f.repo, "commit", "-q", "-m", "feat/x squashed")
+	gitIn(t, f.repo, "push", "-q", "origin", "main")
+	f.record(root, "feat/x")
+	f.lock(root)
+	f.clock = idleLater()
+
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionRemove, "", true)
+	if exists(root) || f.listsWorktree(root) {
+		t.Fatal("the worktree stayed")
+	}
+}
+
+// TestProj18_NoReflogFallsBackToReachability (#2414 item 9, failure
+// modes): a branch with no reflog, or one git cannot read, is judged by
+// reachability as before — a merged branch whose commit nothing else
+// reaches goes; and a child of a squashed, deleted parent without a reflog
+// is judged the same way (the reflog is what tells it apart).
+func TestProj18_NoReflogFallsBackToReachability(t *testing.T) {
+	t.Parallel()
+	t.Run("no reflog", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		f.commit(root, "a.txt", "a\n")
+		gitIn(t, root, "push", "-q", "origin", "feat/x")
+		gitIn(t, f.repo, "merge", "-q", "--squash", "feat/x")
+		gitIn(t, f.repo, "commit", "-q", "-m", "feat/x squashed")
+		gitIn(t, f.repo, "push", "-q", "origin", "main")
+		dropReflog(t, f, "feat/x")
+		f.record(root, "feat/x")
+		f.lock(root)
+		f.clock = idleLater()
+
+		res := f.apply(Request{}, nil, nil)
+		wantResultItem(t, res, "worktree:"+root, ActionRemove, "", true)
+	})
+	t.Run("reflog unreadable", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.mergedWork("wt", "feat/x")
+		b := ownCommitJudge(t, f, failGitOn(ownReflogArgs("feat/x")...))
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); known || own {
+			t.Fatalf("an unreadable reflog said own=%v known=%v", own, known)
+		}
+		if !b.hasOwnCommit(context.Background(), "feat/x") {
+			t.Fatal("an unreadable reflog did not fall back to reachability")
+		}
+	})
+	t.Run("child without a reflog", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.squashedParentChild()
+		b := ownCommitJudge(t, f, SystemGit{})
+		if b.hasOwnCommit(context.Background(), "feat/child") {
+			t.Fatal("the child's reflog read as own work")
+		}
+		dropReflog(t, f, "feat/child")
+		if !b.hasOwnCommit(context.Background(), "feat/child") {
+			t.Fatal("without a reflog the child was not judged by reachability")
+		}
+	})
+}
+
+// dropReflog deletes branch's reflog file, as logging off or an expired
+// log leaves it.
+func dropReflog(t *testing.T, f *fixture, branch string) {
+	t.Helper()
+	if err := os.Remove(filepath.Join(f.repo, ".git", "logs", "refs", "heads", filepath.FromSlash(branch))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// ownCommitJudge is a builder over f's repository whose git runs through
+// run, enough for hasOwnCommit.
+func ownCommitJudge(t *testing.T, f *fixture, run GitRunner) *builder {
+	t.Helper()
+	return &builder{repo: &repoState{git: gitCmd{run: run, bin: gitBinOrSkip(t)}, folder: f.repo,
+		commonDir: filepath.Join(f.repo, ".git"), defaultBranch: "main"}}
+}
+
+// TestOwnReflogRead_IsARepositoryWideRead (#2414 item 9): the reflog read
+// is one of the reads the repository pass pins to the locked common dir
+// (gitArgv), under the hooks-off read guard.
+func TestOwnReflogRead_IsARepositoryWideRead(t *testing.T) {
+	t.Parallel()
+	if args := ownReflogArgs("feat/x"); !repositoryWideRead(args) || ownerWrite(args) {
+		t.Fatalf("%q is not a pinned read", args)
+	}
+	argv, err := gitArgv(withBackgroundWrites(context.Background(), "/locked/.git"), t.TempDir(), "git", ownReflogArgs("feat/x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "-c core.hooksPath=/dev/null") ||
+		!strings.HasSuffix(joined, " --git-dir=/locked/.git "+strings.Join(ownReflogArgs("feat/x"), " ")) {
+		t.Fatalf("argv %q", joined)
+	}
+}
+
+// TestOwnCommitInReflog_CopiedBranchIsNotItsSourcesWork (#2414 item 9, fix
+// round 1): `git branch -c` copies the source's reflog, its commit entries
+// included. Those are the source's: the reading stops at the copy and,
+// with the squash-merged source still there to reach the commits, the copy
+// has no commit of its own.
+func TestOwnCommitInReflog_CopiedBranchIsNotItsSourcesWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, root, "push", "-q", "origin", "feat/x")
+	gitIn(t, f.repo, "merge", "-q", "--squash", "feat/x")
+	gitIn(t, f.repo, "commit", "-q", "-m", "feat/x squashed")
+	gitIn(t, f.repo, "branch", "-c", "feat/x", "feat/copy")
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/copy"); own || known {
+		t.Fatalf("the copy's inherited entries: own=%v known=%v, want neither", own, known)
+	}
+	if b.hasOwnCommit(context.Background(), "feat/copy") {
+		t.Fatal("the copy of a squash-merged branch has a commit of its own")
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/x") {
+		t.Fatal("the source lost its own commit")
+	}
+}
+
+// TestOwnCommitInReflog_CommitResetAwayIsNotOwnWork (#2414 item 9, fix
+// round 1): a commit entry counts only while its commit is in the branch.
+// One reset away is not own work; one rewritten by a rebase leaves the
+// reflog unable to tell (reachability decides).
+func TestOwnCommitInReflog_CommitResetAwayIsNotOwnWork(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, root, "reset", "-q", "--hard", "main")
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("reset away: own=%v known=%v, want known and not own", own, known)
+	}
+
+	f.commit(root, "b.txt", "b\n")
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); !own || !known {
+		t.Fatalf("a commit in the branch: own=%v known=%v", own, known)
+	}
+	f.commit(f.repo, "m.txt", "m\n")
+	gitIn(t, root, "rebase", "-q", "main")
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || known {
+		t.Fatalf("rebased: own=%v known=%v, want unknown", own, known)
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/x") {
+		t.Fatal("a rebased branch's own commit was not found by reachability")
+	}
+}
+
+// TestOwnCommitInReflog_PathNamedLikeTheRefIsNotAPath (#2414 item 9, fix
+// round 1): the read ends with `--`, so a file named refs/heads/<branch> in
+// the folder never makes the ref ambiguous.
+func TestOwnCommitInReflog_PathNamedLikeTheRefIsNotAPath(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	writeFile(t, filepath.Join(f.repo, "refs", "heads", "feat", "x"), "not a ref\n")
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); !own || !known {
+		t.Fatalf("own=%v known=%v with a path named like the ref", own, known)
+	}
+}
+
+// TestOwnCommitInReflog_RenameKeepsTheBranchsOwnHistory (#2414 item 9, fix
+// round 2): `git branch -m` moves the branch's own reflog, so the reading
+// goes on past the rename. A renamed commit-less child of a squash-merged,
+// deleted parent still has no commit of its own; a renamed branch with a
+// real commit still has one.
+func TestOwnCommitInReflog_RenameKeepsTheBranchsOwnHistory(t *testing.T) {
+	t.Parallel()
+	t.Run("commit-less child", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		f.squashedParentChild()
+		gitIn(t, f.repo, "branch", "-m", "feat/child", "feat/renamed")
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/renamed"); own || !known {
+			t.Fatalf("own=%v known=%v, want known and not own", own, known)
+		}
+		if b.hasOwnCommit(context.Background(), "feat/renamed") {
+			t.Fatal("the renamed child has a commit of its own")
+		}
+	})
+	t.Run("real commit", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		f.commit(root, "a.txt", "a\n")
+		gitIn(t, f.repo, "branch", "-m", "feat/x", "feat/y")
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/y"); !own || !known {
+			t.Fatalf("own=%v known=%v, want own", own, known)
+		}
+	})
+}
+
+// TestOwnCommitInReflog_PullRebaseIsARewrite (#2414 item 9, fix round 2):
+// `git pull --rebase` writes `pull … --rebase (finish): …` into the
+// branch's reflog (checked here against git itself); a commit entry it left
+// behind is rewritten, not reset away — the reflog cannot tell, and
+// reachability decides.
+func TestOwnCommitInReflog_PullRebaseIsARewrite(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	remote := gitIn(t, f.repo, "-c", "user.name=a", "-c", "user.email=a@example.com",
+		"commit-tree", "main^{tree}", "-p", "main", "-m", "pushed elsewhere")
+	gitIn(t, f.repo, "push", "-q", "origin", remote+":refs/heads/feat/x")
+	f.commit(root, "b.txt", "b\n")
+	gitIn(t, root, "pull", "-q", "--rebase", "origin", "feat/x")
+
+	newest, _, _ := strings.Cut(gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/feat/x", "--"), "\n")
+	if !strings.HasPrefix(newest, "pull") || !rewritingSubject(newest) {
+		t.Fatalf("newest entry %q is not taken for a pull's rebase", newest)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || known {
+		t.Fatalf("own=%v known=%v, want unknown", own, known)
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/x") {
+		t.Fatal("the rebased commit was not found by reachability")
+	}
+}
+
+func TestRewritingSubject(t *testing.T) {
+	t.Parallel()
+	for subject, want := range map[string]bool{
+		"rebase (finish): refs/heads/x onto 0123":            true,
+		"rebase -i (finish): refs/heads/x onto 0123":         true,
+		"rebase finished: refs/heads/x onto 0123":            true,
+		"pull --rebase (finish): refs/heads/x onto 0123":     true,
+		"pull -q --rebase (pick): change":                    true,
+		"pull -r origin x (finish): refs/heads/x onto 0123":  true,
+		"pull --rebase=merges (start): checkout 0123":        true,
+		"pull (finish): refs/heads/x onto 0123":              true,
+		"pull -q --rebase: Fast-forward":                     false,
+		"pull origin (release): Fast-forward":                false,
+		"pull -q --rebase (finish): Fast-forward":            false,
+		"pull origin (wip) (finish): refs/heads/x onto 0123": true,
+		"reset: moving to t(rebase)":                         false,
+		"commit: rebase the thing":                           false,
+		"checkout (rebase-step): something":                  false,
+		"pull: Fast-forward":                                 false,
+		"pull origin x: Merge made by the 'ort' strategy.":   false,
+		"reset: moving to main":                              false,
+		"Branch: renamed refs/heads/a to refs/heads/b":       false,
+		"merge main: Fast-forward":                           false,
+	} {
+		if got := rewritingSubject(subject); got != want {
+			t.Errorf("rewritingSubject(%q) = %v, want %v", subject, got, want)
+		}
+	}
+}
+
+// TestOwnCommitInReflog_PullActions (#2414 item 9, fix round 3): entries
+// are judged by their action, as real git writes them. A pull under
+// pull.rebase=true that rebases (`pull (finish)`) is a rewrite (unknown); a
+// `pull --rebase` that fast-forwards is neither a rewrite nor own work.
+func TestOwnCommitInReflog_PullActions(t *testing.T) {
+	t.Parallel()
+	t.Run("pull.rebase=true rebases", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		pushElsewhere(t, f, "feat/x")
+		f.commit(root, "b.txt", "b\n")
+		gitIn(t, root, "-c", "pull.rebase=true", "pull", "-q", "origin", "feat/x")
+		newest := newestSubject(t, f, "feat/x")
+		if !strings.HasPrefix(newest, "pull") || strings.Contains(newest, "--rebase") || !rewritingSubject(newest) {
+			t.Fatalf("newest entry %q is not taken for pull.rebase's rewrite", newest)
+		}
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || known {
+			t.Fatalf("own=%v known=%v, want unknown", own, known)
+		}
+	})
+	t.Run("--rebase fast-forward", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		root := f.worktree("wt", "feat/x")
+		pushElsewhere(t, f, "feat/x")
+		gitIn(t, root, "pull", "-q", "--rebase", "origin", "feat/x")
+		newest := newestSubject(t, f, "feat/x")
+		if !strings.HasSuffix(newest, ": Fast-forward") || rewritingSubject(newest) {
+			t.Fatalf("newest entry %q", newest)
+		}
+		b := ownCommitJudge(t, f, SystemGit{})
+		if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+			t.Fatalf("own=%v known=%v, want known and not own", own, known)
+		}
+	})
+}
+
+// TestOwnCommitInReflog_ActionNotText (#2414 item 9, fix round 3): a reset
+// whose target names a rebase is a reset — the commit it dropped is not
+// own work — and a commit whose message says "rebase" is a commit.
+func TestOwnCommitInReflog_ActionNotText(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, f.repo, "tag", "t(rebase)", "main")
+	gitIn(t, root, "reset", "-q", "--hard", "t(rebase)")
+	if newest := newestSubject(t, f, "feat/x"); !strings.HasPrefix(newest, "reset: ") || !strings.Contains(newest, "(rebase") {
+		t.Fatalf("newest entry %q", newest)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("reset: own=%v known=%v, want known and not own", own, known)
+	}
+	writeFile(t, filepath.Join(root, "b.txt"), "b\n")
+	gitIn(t, root, "add", "b.txt")
+	gitIn(t, root, "commit", "-q", "-m", "rebase the thing")
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); !own || !known {
+		t.Fatalf("commit: own=%v known=%v, want own", own, known)
+	}
+}
+
+// TestOwnCommitInReflog_ExpiredHistoryIsUnknown (#2414 item 9, fix round
+// 3): a reflog that does not reach the branch's creation — expired down to
+// the one entry a later rename wrote — cannot say the branch has no commit
+// of its own: unknown, reachability decides.
+func TestOwnCommitInReflog_ExpiredHistoryIsUnknown(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	f.commit(root, "a.txt", "a\n")
+	gitIn(t, f.repo, "reflog", "expire", "--expire=now", "refs/heads/feat/x")
+	gitIn(t, f.repo, "branch", "-m", "feat/x", "feat/y")
+	if out := gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/feat/y", "--"); !strings.HasPrefix(out, "Branch: renamed ") ||
+		strings.Contains(out, "\n") {
+		t.Fatalf("reflog %q, want the rename alone", out)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/y"); own || known {
+		t.Fatalf("own=%v known=%v, want unknown", own, known)
+	}
+	if !b.hasOwnCommit(context.Background(), "feat/y") {
+		t.Fatal("reachability did not decide")
+	}
+}
+
+// pushElsewhere moves origin's branch to a new commit on main made
+// elsewhere.
+func pushElsewhere(t *testing.T, f *fixture, branch string) {
+	t.Helper()
+	remote := gitIn(t, f.repo, "-c", "user.name=a", "-c", "user.email=a@example.com",
+		"commit-tree", "main^{tree}", "-p", "main", "-m", "pushed elsewhere")
+	gitIn(t, f.repo, "push", "-q", "origin", remote+":refs/heads/"+branch)
+}
+
+// newestSubject is the newest reflog subject of branch.
+func newestSubject(t *testing.T, f *fixture, branch string) string {
+	t.Helper()
+	newest, _, _ := strings.Cut(gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/"+branch, "--"), "\n")
+	return newest
+}
+
+// TestProj18_FetchCreatedChildOfASquashedParentIsKept (#2414 item 9, fix
+// round 4): a branch made by `git fetch origin <parent>:<child>` starts its
+// reflog with `fetch …: storing head`, not `branch: Created from`. Its
+// creation is still read — the entry's all-zero old object id, as
+// branchBirth reads it — so a commit-less child of a squash-merged, deleted
+// parent is known to have no commit of its own, and its idle locked
+// worktree stays.
+func TestProj18_FetchCreatedChildOfASquashedParentIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	parent := f.worktree("wt-parent", "feat/parent")
+	f.commit(parent, "a.txt", "a\n")
+	gitIn(t, parent, "push", "-q", "origin", "feat/parent")
+	gitIn(t, f.repo, "fetch", "-q", "origin", "feat/parent:feat/child")
+	root := filepath.Join(f.base, "wt-child")
+	gitIn(t, f.repo, "worktree", "add", "-q", root, "feat/child")
+	gitIn(t, root, "push", "-q", "origin", "feat/child")
+	gitIn(t, f.repo, "merge", "-q", "--squash", "feat/parent")
+	gitIn(t, f.repo, "commit", "-q", "-m", "feat/parent squashed")
+	gitIn(t, f.repo, "push", "-q", "origin", "main")
+	gitIn(t, f.repo, "worktree", "remove", parent)
+	gitIn(t, f.repo, "branch", "-q", "-D", "feat/parent")
+	gitIn(t, f.repo, "push", "-q", "origin", "--delete", "feat/parent")
+	if out := gitIn(t, f.repo, "reflog", "show", "--format=%gs", "refs/heads/feat/child", "--"); !strings.HasPrefix(out, "fetch ") {
+		t.Fatalf("reflog %q, want the fetch's entry", out)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/child"); own || !known {
+		t.Fatalf("own=%v known=%v, want known and not own", own, known)
+	}
+	f.record(root, "feat/child")
+	f.lock(root)
+	f.clock = idleLater()
+
+	res := f.apply(Request{}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonLocked, false)
+	wantLocked(t, root)
+}
+
+// TestOwnCommitInReflog_PullOfAParenthesisedBranchIsNoRewrite (#2414 item
+// 9, fix round 4): a fast-forward pull of a branch named "(release)" writes
+// `pull -q origin (release): Fast-forward` — parentheses that are no rebase
+// step: not a rewrite, not own work.
+func TestOwnCommitInReflog_PullOfAParenthesisedBranchIsNoRewrite(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.worktree("wt", "feat/x")
+	pushElsewhere(t, f, "(release)")
+	gitIn(t, root, "pull", "-q", "origin", "(release)")
+	if newest := newestSubject(t, f, "feat/x"); newest != "pull -q origin (release): Fast-forward" || rewritingSubject(newest) {
+		t.Fatalf("newest entry %q", newest)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("own=%v known=%v, want known and not own", own, known)
+	}
+}
+
+// TestOwnCommitInReflog_RewrittenExpiryIsUnknown (#2414 item 9, fix round
+// 5): `reflog expire --rewrite` gives the entry left first an all-zero old
+// id — here a rename. A zero old id alone is no creation: the reflog does
+// not reach the branch's creation, so it is unknown.
+func TestOwnCommitInReflog_RewrittenExpiryIsUnknown(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	gitAt(t, f.repo, time.Unix(1577836800, 0), "branch", "feat/x", "main")
+	gitAt(t, f.repo, time.Unix(1577923200, 0), "branch", "-m", "feat/x", "feat/y")
+	gitIn(t, f.repo, "reflog", "expire", "--rewrite", "--expire=2020-01-01T12:00:00Z", "refs/heads/feat/y")
+	line, ok := reflogFirstLine(filepath.Join(f.repo, ".git", "logs", "refs", "heads", "feat", "y"))
+	if !ok || !strings.HasPrefix(line, strings.Repeat("0", 40)+" ") || !strings.Contains(line, "\tBranch: renamed ") {
+		t.Fatalf("first log line %q, want a rename with a zero old id", line)
+	}
+	b := ownCommitJudge(t, f, SystemGit{})
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/y"); own || known {
+		t.Fatalf("own=%v known=%v, want unknown", own, known)
+	}
+}
+
+// TestOwnCommitInReflog_ReftableCreationFromGit (#2414 item 9, fix round
+// 5): a reftable repository has no loose log file; the creation is read
+// from git's own reflog output, so a commit-less branch is known to have no
+// commit of its own.
+func TestOwnCommitInReflog_ReftableCreationFromGit(t *testing.T) {
+	t.Parallel()
+	bin := gitBinOrSkip(t)
+	repo := t.TempDir()
+	if out, err := exec.Command(bin, "init", "-q", "--ref-format=reftable", "-b", "main", repo).CombinedOutput(); err != nil {
+		t.Skipf("this git cannot make a reftable repository (%v): %s", err, out)
+	}
+	writeFile(t, filepath.Join(repo, "a.txt"), "a\n")
+	gitIn(t, repo, "add", "a.txt")
+	gitIn(t, repo, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "-m", "i")
+	gitIn(t, repo, "branch", "feat/x")
+	if exists(filepath.Join(repo, ".git", "logs", "refs", "heads", "feat", "x")) {
+		t.Fatal("a reftable repository wrote a loose log")
+	}
+	b := &builder{repo: &repoState{git: gitCmd{run: SystemGit{}, bin: bin}, folder: repo,
+		commonDir: filepath.Join(repo, ".git"), defaultBranch: "main"}}
+	if own, known := b.ownCommitInReflog(context.Background(), "feat/x"); own || !known {
+		t.Fatalf("own=%v known=%v, want known and not own", own, known)
+	}
+}
+
+// TestBranchBirth_FIFOLogIsNotBorn (#2414 fix round 5): a FIFO in place of
+// the branch's log is no birth, read at once without blocking; a regular
+// log still is.
+func TestBranchBirth_FIFOLogIsNotBorn(t *testing.T) {
+	t.Parallel()
+	common := t.TempDir()
+	heads := filepath.Join(common, "logs", "refs", "heads")
+	if err := os.MkdirAll(heads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(heads, "fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(heads, "plain"),
+		strings.Repeat("0", 40)+" "+strings.Repeat("1", 40)+" a <a@example.com> 1577836800 +0000\tbranch: Created from main\n")
+	if err := os.Symlink(filepath.Join(heads, "plain"), filepath.Join(heads, "link")); err != nil {
+		t.Fatal(err)
+	}
+	r := &repoState{commonDir: common}
+	if _, ok := r.branchBirth("fifo"); ok {
+		t.Fatal("a FIFO log was a birth")
+	}
+	if _, ok := r.branchBirth("link"); ok {
+		t.Fatal("a symlinked log was a birth")
+	}
+	if at, ok := r.branchBirth("plain"); !ok || at.Unix() != 1577836800 {
+		t.Fatalf("plain log: %v %v", at, ok)
+	}
+}
+
+// TestOwnCommitInReflog_UpdateRefWithoutMessageIsUnknown (#2484 case 1, a
+// limit kept on purpose): `git update-ref refs/heads/x <sha>` with no -m
+// starts the branch's reflog with an empty subject and an all-zero old id.
+// An update-ref with no -m in the middle of a branch's history, once
+// `reflog expire --rewrite` drops the entries before it, leaves the same
+// entry first — identical in git's reflog output (an empty subject; the
+// zero old id is not shown) — although a commit of the branch's own was
+// made before it. git's reflog output (both ref backends) cannot tell the
+// two apart, so neither is read as a creation:
+// unknown, and reachability decides, which finds the own commit of the
+// second.
+func TestOwnCommitInReflog_UpdateRefWithoutMessageIsUnknown(t *testing.T) {
+	t.Parallel()
+	bin := gitBinOrSkip(t)
+	// files: git's default, so a git older than --ref-format runs it too.
+	for format, flags := range map[string][]string{"files": nil, "reftable": {"--ref-format=reftable"}} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			repo := t.TempDir()
+			args := append([]string{"init", "-q", "-b", "main"}, flags...)
+			if out, err := exec.Command(bin, append(args, repo)...).CombinedOutput(); err != nil {
+				t.Skipf("this git cannot make a %s repository (%v): %s", format, err, out)
+			}
+			gitAt(t, repo, time.Unix(1577836800, 0), "commit", "-q", "--allow-empty", "-m", "i")
+			main := gitIn(t, repo, "rev-parse", "main")
+			b := &builder{repo: &repoState{git: gitCmd{run: SystemGit{}, bin: bin}, folder: repo,
+				commonDir: filepath.Join(repo, ".git"), defaultBranch: "main"}}
+			oldest := func(branch string) string {
+				out := gitIn(t, repo, "reflog", "show", "--format=%H [%gs]", "refs/heads/"+branch, "--")
+				return out[strings.LastIndex(out, "\n")+1:]
+			}
+
+			gitAt(t, repo, time.Unix(1577923200, 0), "update-ref", "refs/heads/made", main)
+			if got := oldest("made"); got != main+" []" {
+				t.Fatalf("made: oldest entry %q", got)
+			}
+			if own, known := b.ownCommitInReflog(context.Background(), "made"); own || known {
+				t.Fatalf("made: own=%v known=%v, want unknown", own, known)
+			}
+
+			gitAt(t, repo, time.Unix(1577836800, 0), "branch", "worked", "main")
+			gitAt(t, repo, time.Unix(1577836800, 0), "switch", "-q", "worked")
+			gitAt(t, repo, time.Unix(1577836800, 0), "commit", "-q", "--allow-empty", "-m", "own work")
+			own := gitIn(t, repo, "rev-parse", "worked")
+			gitAt(t, repo, time.Unix(1577836800, 0), "switch", "-q", "main")
+			gitAt(t, repo, time.Unix(1577923200, 0), "update-ref", "refs/heads/worked", main)
+			gitAt(t, repo, time.Unix(1578009600, 0), "update-ref", "-m", "reset: moving to "+own, "refs/heads/worked", own)
+			gitIn(t, repo, "reflog", "expire", "--rewrite", "--expire=2020-01-01T12:00:00Z", "refs/heads/worked")
+			if got := oldest("worked"); got != main+" []" {
+				t.Fatalf("worked: oldest entry %q, want the same shape as made's", got)
+			}
+			if own, known := b.ownCommitInReflog(context.Background(), "worked"); own || known {
+				t.Fatalf("worked: own=%v known=%v, want unknown", own, known)
+			}
+			if !b.hasOwnCommit(context.Background(), "worked") {
+				t.Fatal("reachability did not find the own commit")
+			}
+		})
 	}
 }

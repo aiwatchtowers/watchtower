@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -131,7 +132,7 @@ func TestLaunchCounterSurvivesClientReconnect(t *testing.T) {
 	if err := json.Unmarshal(c2.expect(Launched), &second); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { reap(t, second.Pid) })
+	t.Cleanup(func() { reap(t, path, second) })
 	if first.Launch != 1 || second.Launch != 2 {
 		t.Fatalf("launch counters = %d, %d, want 1, 2", first.Launch, second.Launch)
 	}
@@ -299,12 +300,18 @@ func TestStopDuringDrainKeepsTheExitNatural(t *testing.T) {
 	// alive, so a SIGHUP in the window would be delivered (and wrongly
 	// mark the run); a.launch's cleanup kills the group.
 	info := a.launch(1, `trap '' HUP; sleep 30 & exit 0`)
+	// Registered after a.launch's cleanup, so it runs first: a test that
+	// fails before the release still lets the host record the exit that
+	// cleanup's reap waits for.
+	var releaseOnce sync.Once
+	releaseFn := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseFn)
 	<-reaped
 
 	b := dial(t, path)
 	b.send(Stop, StopReq{Row: 1, Run: "r1", Launch: info.Launch})
 	m := b.stopping()
-	close(release)
+	releaseFn()
 	if !m.AlreadyExited {
 		t.Fatalf("stopping = %+v, want already_exited", m)
 	}

@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -90,11 +92,15 @@ func readRepo(ctx context.Context, g gitCmd, folder string, display bool) (*repo
 		return nil, fmt.Errorf("locating the repository of %s: %w", folder, err)
 	}
 	r.commonDir = absFrom(folder, strings.TrimSpace(string(out)))
-	r.locksBefore = readLocksBefore(r.commonDir)
-	if out, err = g.output(ctx, folder, "worktree", "list", "--porcelain"); err != nil {
+	if r.locksBefore, err = readLocksBefore(r.commonDir); err != nil {
+		return nil, err
+	}
+	if out, err = g.output(ctx, folder, worktreeListArgs...); err != nil {
 		return nil, fmt.Errorf("listing worktrees: %w", err)
 	}
-	r.worktrees = parseWorktrees(out)
+	if r.worktrees, err = parseWorktrees(out); err != nil {
+		return nil, fmt.Errorf("listing worktrees: %w", err)
+	}
 	for i := range r.worktrees {
 		r.worktrees[i].Root = resolvePath(r.worktrees[i].Root)
 	}
@@ -129,24 +135,48 @@ func resolvePath(p string) string {
 	return filepath.Clean(p)
 }
 
-// parseWorktrees reads `git worktree list --porcelain`; the first entry is
-// the main worktree.
-func parseWorktrees(out []byte) []worktree {
+// worktreeListArgs is the one `git worktree list` the cleanup runs: NUL
+// separated (-z), so a path holding a newline is read whole.
+var worktreeListArgs = []string{"worktree", "list", "--porcelain", "-z"}
+
+// errWorktreeListParse: `git worktree list --porcelain -z` output that is
+// not whole records — nothing is judged on a list read in part.
+var errWorktreeListParse = errors.New("the worktree list could not be read whole")
+
+// parseWorktrees reads `git worktree list --porcelain -z` (worktreeListArgs):
+// NUL-terminated fields, each record ending with an empty one; the first
+// record is the main worktree. It fails closed: output that does not end a
+// record, a field before any "worktree" line, an empty or relative root or
+// no record at all is errWorktreeListParse and no list.
+func parseWorktrees(out []byte) ([]worktree, error) {
+	if len(out) == 0 || !bytes.HasSuffix(out, []byte{0, 0}) {
+		return nil, fmt.Errorf("%w: it does not end a record", errWorktreeListParse)
+	}
 	var list []worktree
 	var cur *worktree
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		key, val, _ := strings.Cut(sc.Text(), " ")
+	for _, field := range strings.Split(string(out[:len(out)-1]), "\x00") {
+		if field == "" {
+			cur = nil // the record's end
+			continue
+		}
+		key, val, _ := strings.Cut(field, " ")
 		if key == "worktree" {
+			if cur != nil || val == "" || !filepath.IsAbs(val) {
+				return nil, fmt.Errorf("%w: a record starts badly", errWorktreeListParse)
+			}
 			list = append(list, worktree{Root: filepath.Clean(val), Main: len(list) == 0})
 			cur = &list[len(list)-1]
 			continue
 		}
-		if cur != nil {
-			cur.setField(key, val)
+		if cur == nil {
+			return nil, fmt.Errorf("%w: a field outside any record", errWorktreeListParse)
 		}
+		cur.setField(key, val)
 	}
-	return list
+	if len(list) == 0 {
+		return nil, fmt.Errorf("%w: no worktree", errWorktreeListParse)
+	}
+	return list, nil
 }
 
 func (w *worktree) setField(key, val string) {
@@ -165,13 +195,18 @@ func (w *worktree) setField(key, val string) {
 }
 
 func readBranches(ctx context.Context, g gitCmd, folder string) ([]branchRef, error) {
-	out, err := g.output(ctx, folder, "for-each-ref", "--format=%(refname:short)%00%(objectname)", "refs/heads")
+	// The full ref name, its prefix cut here: `%(refname:short)` would say
+	// "heads/foo" for a branch a same-named tag shadows (#2414 fix round 3).
+	out, err := g.output(ctx, folder, "for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads")
 	if err != nil {
 		return nil, fmt.Errorf("listing branches: %w", err)
 	}
 	var list []branchRef
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
-		if name, sha, ok := strings.Cut(line, "\x00"); ok && name != "" {
+	// Only the final newline goes: a name may start or end with Unicode
+	// whitespace, which git allows.
+	for line := range strings.SplitSeq(strings.TrimRight(string(out), "\n"), "\n") {
+		ref, sha, ok := strings.Cut(line, "\x00")
+		if name, isBranch := strings.CutPrefix(ref, "refs/heads/"); ok && isBranch && name != "" {
 			list = append(list, branchRef{Name: name, Sha: sha})
 		}
 	}
@@ -297,7 +332,9 @@ func (r *repoState) findDefaultBranch(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("reading %s: %w", originHead, err)
 	}
 	if code == 0 {
-		target := strings.TrimSpace(string(out))
+		// Only git's newline goes: a branch name may end with Unicode
+		// whitespace (#2484).
+		target := strings.TrimSuffix(string(out), "\n")
 		name, ok := strings.CutPrefix(target, "refs/remotes/origin/")
 		if !ok || name == "" {
 			return "", fmt.Errorf("%s points to %q", originHead, target)
@@ -477,18 +514,43 @@ func (r *repoState) worktreeBirth(root string, birth func(string) (time.Time, bo
 // branchBirth is the time of the first entry of the branch's reflog when
 // that entry is the branch's creation; false when there is no reflog, it
 // does not parse, or expiry has dropped the creation entry (the oldest
-// remaining one is only some later update).
+// remaining one is only some later update). The log is read only as a
+// regular file (reflogFirstLine): a FIFO, symlink or other entry in its
+// place is false at once, never a blocked read. Every caller takes false
+// as "birth unknown", which owns nothing and keeps the item.
 func (r *repoState) branchBirth(name string) (time.Time, bool) {
-	f, err := os.Open(filepath.Join(r.commonDir, "logs", "refs", "heads", filepath.FromSlash(name)))
-	if err != nil {
-		return time.Time{}, false
-	}
-	defer f.Close()
-	line, err := bufio.NewReader(f).ReadString('\n')
-	if err != nil && line == "" {
+	line, ok := reflogFirstLine(filepath.Join(r.commonDir, "logs", "refs", "heads", filepath.FromSlash(name)))
+	if !ok {
 		return time.Time{}, false
 	}
 	return reflogCreation(line)
+}
+
+// maxReflogLine bounds the first line reflogFirstLine reads.
+const maxReflogLine = 64 << 10
+
+// reflogFirstLine is the first line of the log file at path when it is a
+// regular file — Lstat'ed, opened without following a symlink and without
+// blocking, and still the file Lstat saw — read through at most
+// maxReflogLine bytes; false otherwise.
+func reflogFirstLine(path string) (string, bool) {
+	lfi, err := os.Lstat(path)
+	if err != nil || !lfi.Mode().IsRegular() {
+		return "", false
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) {
+		return "", false
+	}
+	line, err := bufio.NewReader(io.LimitReader(f, maxReflogLine)).ReadString('\n')
+	if err != nil && (line == "" || len(line) >= maxReflogLine) {
+		return "", false
+	}
+	return line, true
 }
 
 // reflogCreation reads "<old> <new> <name> <email> <unix> <tz>\t<msg>" and

@@ -28,11 +28,19 @@ enum InboxTuningChatSurface {
     static let figureDays = 7
     /// The Go `inboxtune.ChatPurpose`: the Tune chat's own Usage line.
     static let purpose = "inbox_tune.chat"
+    /// The automatic title's length (`setTitleIfEmpty`).
+    static let titleLimit = 60
 
-    /// AGENT-04 (the `TuningChatSurface.toolsAvailable` shape): tools only on
-    /// a provider the catalog knows as a CLI child.
+    /// AGENT-04 (the `AutomationEditorChatSurface.toolsAvailable` shape):
+    /// tools only on a provider the catalog knows as a CLI child.
     @MainActor static func toolsAvailable(provider: String?) -> Bool {
         AIModelCatalog.shared.isKnownCLI(provider ?? Constants.aiProviderID())
+    }
+
+    /// The panel's no-tools line: the catalog's read failure when that is
+    /// why, else the provider needs to change.
+    @MainActor static func unavailableHelp(catalog: AIModelCatalog = .shared) -> String {
+        catalog.unreadReason ?? InboxTuningTexts.noTools
     }
 
     // MARK: - Conversations
@@ -70,6 +78,29 @@ enum InboxTuningChatSurface {
             ORDER BY updated_at DESC, id DESC
             LIMIT ?
             """, arguments: [contextType, recentLimit])
+    }
+
+    /// The conversation's automatic title, once: the first owner message's
+    /// first `titleLimit` characters, written only while the title is empty.
+    /// `chat.set_title` has no "only if empty" form, so the read checks the
+    /// title first; a Tune chat has no owner rename, so the only other
+    /// writer is another fan-out writing the same line.
+    static func setTitleIfEmpty(dbPool: DatabasePool, writes: ChatWrites, conversationID: Int64) async throws {
+        guard let text = try await dbPool.read({ db -> String? in
+            let title = try String.fetchOne(db, sql: "SELECT title FROM chat_conversations WHERE id = ?",
+                                            arguments: [conversationID])
+            guard title?.isEmpty == true else { return nil }
+            return try String.fetchOne(db, sql: """
+                SELECT text FROM chat_messages WHERE conversation_id = ? AND role = 'user' ORDER BY id LIMIT 1
+                """, arguments: [conversationID])
+        }) else { return }
+        let joined = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let line = joined.trimmingCharacters(in: .whitespaces)
+        let title = String(line.prefix(titleLimit)).trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return }
+        let _: ChatDone = try await writes.perform(.chatSetTitle) {
+            ChatSetTitleRequest(requestID: $0, conversationID: conversationID, title: title)
+        }
     }
 
     /// The empty state's figures: the Inbox cards written in the last
@@ -207,7 +238,11 @@ enum InboxTuningTexts {
     static let title = "Tune Inbox"
     static let newChat = "New Tune chat"
     static let placeholder = "Tell me what to change in the Inbox…"
+    static let newButton = "New"
+    static let closeHelp = "Close (Esc)"
+    static let noTools = "Tuning tools need Claude or Codex — pick one in Settings → System → AI"
     static let noToolsDetail = "Without them the chat can talk, but it cannot read the Inbox or propose a change."
+    static let openSettings = "Open Settings"
     static let accept = "Accept"
     static let openDraft = "Open Draft"
     static let decline = "Decline"

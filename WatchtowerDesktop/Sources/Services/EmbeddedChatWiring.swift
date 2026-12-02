@@ -92,17 +92,15 @@ final class EmbeddedChatEngineFactory {
     /// this context saves a decision or fact. None of these leaves its own
     /// surface: a workbench code question (spec 2026-10-02 §9.4), a spec
     /// review Discuss thread (spec 2026-11-08 §3), Branch review's reviewer
-    /// thread, which quotes the folder's code (board #1025), Analytics'
-    /// tuning chat (spec 2026-11-03 §4.1), the Inbox's Tune chat (spec
-    /// 2026-11-28 §4) and the ask explain chat, which holds the ask's and
-    /// the folder's text (spec 2026-11-24). The Go readers filter the same
-    /// context types (`ListChatTurnsForIdeas`, the kb chat-artifact source,
-    /// `get_chat_history`). Remember still applies, as in every chat with
-    /// the owner's instructions.
+    /// thread, which quotes the folder's code (board #1025), the Inbox's Tune
+    /// chat (spec 2026-11-28 §4) and the ask explain chat, which holds the
+    /// ask's and the folder's text (spec 2026-11-24). The Go readers filter
+    /// the same context types (`ListChatTurnsForIdeas`, the kb chat-artifact
+    /// source, `get_chat_history`). Remember still applies, as in every chat
+    /// with the owner's instructions.
     static func savesKnowledge(contextType: String) -> Bool {
         ![CodeQuestionList.contextType, SpecReviewThreadKey.contextType, ReviewerSurface.contextType,
-          TuningChatSurface.contextType, InboxTuningChatSurface.contextType, AskExplainKey.contextType]
-            .contains(contextType)
+          InboxTuningChatSurface.contextType, AskExplainKey.contextType].contains(contextType)
     }
 
     @MainActor

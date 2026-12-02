@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workbench terminal session</title>
+<style>
+:root{--bg:#f6f5f2;--panel:#fff;--ink:#1d1d1f;--muted:#6e6e73;--accent:#2f6fde;--line:#e5e3de;--new:#fff4c2;--ok:#1f7a3a;}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1c1c1e;--panel:#2a2a2d;--ink:#f2f2f4;--muted:#a1a1a6;--accent:#7aa7ff;--line:#3a3a3d;--new:#4a3f12;--ok:#5fd37f;}}
+:root[data-theme="dark"]{--bg:#1c1c1e;--panel:#2a2a2d;--ink:#f2f2f4;--muted:#a1a1a6;--accent:#7aa7ff;--line:#3a3a3d;--new:#4a3f12;--ok:#5fd37f;}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;padding:24px 16px}
+h1{font-size:18px;margin:0 0 4px}
+p.note{color:var(--muted);margin:0 0 20px;max-width:720px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:20px}
+.state{background:var(--panel);border-radius:10px;padding:14px;box-shadow:0 1px 2px rgba(0,0,0,.06)}
+.state h2{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 10px}
+.menu{border:1px solid var(--line);border-radius:8px;padding:4px 0;max-width:260px}
+.item{display:flex;justify-content:space-between;padding:3px 12px}
+.item .k{color:var(--muted)}
+.sep{border-top:1px solid var(--line);margin:4px 0}
+.new{background:var(--new);border-radius:4px}
+.row{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok)}
+.dot.off{background:transparent;border:1px solid var(--muted)}
+.row .s{color:var(--muted);margin-left:auto}
+.legend{color:var(--muted);margin-top:10px;font-size:12px}
+</style>
+</head>
+<body>
+<h1>Workbench terminal session</h1>
+<p class="note">Spec 2026-11-27-workbench-shell-session-design.md. Highlighted lines are new; everything else is the current UI (see multi-folder/new-session-menu-*.png). Names and folders are samples.</p>
+<div class="grid">
+
+<section class="state">
+<h2>New session menu — one folder</h2>
+<div class="menu">
+  <div class="item">New Claude Code session</div>
+  <div class="item">New Codex session</div>
+  <div class="sep"></div>
+  <div class="item new">New Terminal</div>
+  <div class="sep"></div>
+  <div class="item">In This Folder <span class="k">›</span></div>
+  <div class="item">In Its Own Worktree <span class="k">›</span></div>
+</div>
+<div class="legend">New Terminal opens where the context session works (its worktree), else in the workbench folder.</div>
+</section>
+
+<section class="state">
+<h2>New session menu — several folders</h2>
+<div class="menu">
+  <div class="item">New Claude Code session</div>
+  <div class="item">New Codex session</div>
+  <div class="sep"></div>
+  <div class="item new">New Terminal</div>
+  <div class="sep"></div>
+  <div class="item">in hub <span class="k">›</span></div>
+  <div class="item">in site <span class="k">›</span></div>
+  <div class="sep"></div>
+  <div class="item">In This Folder <span class="k">›</span></div>
+  <div class="item">In Its Own Worktree <span class="k">›</span></div>
+</div>
+<div class="legend">Submenu “in site”:</div>
+<div class="menu">
+  <div class="item">New Claude Code session</div>
+  <div class="item">New Codex session</div>
+  <div class="sep"></div>
+  <div class="item new">New Terminal</div>
+</div>
+<div class="legend">In This Folder / In Its Own Worktree submenus are unchanged (agents only).</div>
+</section>
+
+<section class="state">
+<h2>Workbench menu (menu bar)</h2>
+<div class="menu">
+  <div class="item">New Session <span class="k">⌘T</span></div>
+  <div class="item new">New Terminal <span class="k">⇧⌘T</span></div>
+  <div class="item">Go to… <span class="k">⌘K</span></div>
+</div>
+</section>
+
+<section class="state">
+<h2>Sessions panel with a terminal</h2>
+<div class="row"><span class="dot"></span>Fix login redirect<span class="s">Working</span></div>
+<div class="row new"><span class="dot"></span>zsh — acme<span class="s">Running</span></div>
+<div class="row new"><span class="dot off"></span>zsh — acme-wt-login<span class="s">Not running · 2 min ago</span></div>
+<div class="legend">A terminal row has no agent state or target. Its dot and caption show only whether the shell runs (“Running”, or “Not running” with the usual age suffix every stopped row has). Exited → “Not running”, with the existing exit bar and Restart under the terminal, as for any session.</div>
+</section>
+
+<section class="state">
+<h2>Session strip — agent (today) vs terminal</h2>
+<div class="row"><span class="dot"></span>Fix login redirect · acme › fix/login<span class="s">Terminal · Report · Review</span></div>
+<div class="row new"><span class="dot"></span>zsh — acme-wt-login · site › fix/login</div>
+<div class="legend">A terminal’s strip keeps its name, dot and place/branch crumbs (the crumb names its bench folder, “site”). No Terminal/Workchat button, no Report, no Review, no Watchman control.</div>
+</section>
+
+</div>
+</body>
+</html>

@@ -76,11 +76,13 @@ struct SessionCleanupProgress: Equatable {
     var items: [SessionCleanupItem] = []
     /// Keys still waiting for their `checked` event.
     var checking: Set<String> = []
-    /// Removable worktrees checked and waiting for their size.
+    /// Removable worktrees and leftovers checked and waiting for their size.
     var sizing: Set<String> = []
     /// Keys the running apply is removing now.
     var removing: Set<String> = []
     var stage: CleanupStage = .listing
+    /// The ended run's notes (`done.plan.notes`): what it could not read.
+    var notes: [String] = []
 
     /// A plan's event. `checked` of a key `listed` never named (a stale
     /// LaunchServices entry, a sweep's branch) is a new row.
@@ -90,10 +92,11 @@ struct SessionCleanupProgress: Equatable {
             items = listed
             checking = Set(listed.map(\.key))
             sizing = []
+            notes = []
         case let .checked(item):
             upsert(item)
             checking.remove(item.key)
-            if item.kind == .worktree, item.action == .remove, !item.bytesKnown { sizing.insert(item.key) }
+            if item.kind.isSized, item.action == .remove, !item.bytesKnown { sizing.insert(item.key) }
         case let .sized(key, bytes, known):
             if let index = items.firstIndex(where: { $0.key == key }) {
                 items[index].bytes = bytes
@@ -102,6 +105,7 @@ struct SessionCleanupProgress: Equatable {
             sizing.remove(key)
         case let .done(plan):
             items = plan.items
+            notes = plan.notes
             checking = []
             sizing = []
             stage = .ready(at: now)
@@ -124,6 +128,7 @@ struct SessionCleanupProgress: Equatable {
             settle(item)
         case let .done(result):
             for item in result.items where item.done || applied.contains(item.key) { settle(item) }
+            notes = result.notes
             removing = []
             stage = .done(result)
         case .listed, .checked, .sized:
@@ -134,8 +139,10 @@ struct SessionCleanupProgress: Equatable {
     private mutating func settle(_ item: SessionCleanupItem) {
         if item.done {
             items.removeAll { $0.key == item.key }
+        } else if let index = items.firstIndex(where: { $0.key == item.key }) {
+            items[index] = item.settled(over: items[index])
         } else {
-            upsert(item)
+            items.append(item)
         }
     }
 
@@ -148,11 +155,11 @@ struct SessionCleanupProgress: Equatable {
     }
 
     /// Checking N of M worktrees until every worktree is checked, then
-    /// sizing N of M removable worktrees.
+    /// sizing N of M removable worktrees and leftovers.
     private var planStage: CleanupStage {
         let worktrees = items.filter { $0.kind == .worktree }
         let unchecked = worktrees.filter { checking.contains($0.key) }.count
-        let toSize = worktrees.filter { $0.action == .remove && !checking.contains($0.key) }.count
+        let toSize = items.filter { $0.kind.isSized && $0.action == .remove && !checking.contains($0.key) }.count
         if unchecked == 0, !sizing.isEmpty {
             return .sizing(done: toSize - sizing.count, of: toSize)
         }

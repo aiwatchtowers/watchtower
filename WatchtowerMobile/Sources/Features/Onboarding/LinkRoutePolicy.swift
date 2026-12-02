@@ -26,8 +26,9 @@ typealias RelayAccountAnswer = (paying: Bool, macs: [String])
 /// | hub on iCloud, offers Relay | available | yes, but every slot holds another Mac, and iCloud is usable | `.cloudKit` |
 /// | offers Relay | available | yes | `.relay` (also for a hub on iCloud) |
 /// | offers Relay | available | none (unreachable, backoff), device entitled | `.refuse(.relayUnreachable)` |
-/// | hub on iCloud | available | none, device not entitled | `.cloudKit` |
-/// | offers Relay | available | `.updateRequired` | `.refuse(.updateApp)` |
+/// | hub on iCloud | available | none (a failed registration included, even one asking for an update), device not entitled | `.cloudKit` |
+/// | hub on iCloud | available | a registration asking for an update, device entitled | `.refuse(.updateApp)` |
+/// | offers Relay | available | `.updateRequired` (on a hub on iCloud: of the read, not of the registration) | `.refuse(.updateApp)` |
 /// | hub on iCloud, no `relay_switch` (an older Mac) | any | not asked | `.cloudKit` |
 /// | hub on iCloud | off, or not paying | — | `.cloudKit` |
 /// | hub on Relay | off, or not paying | — | `.macOnRelay` / `.needsRelay` |
@@ -45,7 +46,7 @@ enum LinkRoutePolicy {
     ) async -> LinkRoute {
         await route(
             code, relay: relay, entitled: entitled, iCloudUsable: { true },
-            account: { await paying().map { (paying: $0, macs: []) } }
+            account: { await paying().map { (paying: $0, macs: []) }.mapError(AccountFailure.refused) }
         )
     }
 
@@ -60,7 +61,7 @@ enum LinkRoutePolicy {
         relay: RelayAvailability,
         entitled: () async -> Bool,
         iCloudUsable: () async -> Bool,
-        account: () async -> Result<RelayAccountAnswer, HostedRelayPairing.Refusal>
+        account: () async -> Result<RelayAccountAnswer, AccountFailure>
     ) async -> LinkRoute {
         guard hubOnRelay(code) else {
             guard code.offersCloudKit else {
@@ -74,8 +75,11 @@ enum LinkRoutePolicy {
                 let slotsFull = answer.macs.count >= HostedRelayLimits.maxMacSlots && !answer.macs.contains(mac)
                 guard slotsFull, await iCloudUsable() else { return .relay(mac: mac, authPub: authPub) }
                 return .cloudKit
-            case .success, .failure(.notPaying): return .cloudKit
-            case .failure(.updateRequired): return .refuse(.updateApp)
+            case .success, .failure(.refused(.notPaying)): return .cloudKit
+            case .failure(.refused(.updateRequired)): return .refuse(.updateApp)
+            // A registration that failed (an update asked for included) is a read without an answer: the free
+            // iCloud path stays open (#2488); a phone that pays is told what stops it.
+            case .failure(.notRegistered(.updateRequired)): return await entitled() ? .refuse(.updateApp) : .cloudKit
             case .failure: return await entitled() ? .refuse(.relayUnreachable) : .cloudKit
             }
         }
@@ -86,8 +90,8 @@ enum LinkRoutePolicy {
         guard case .available = relay else { return cannotUse }
         switch await account() {
         case let .success(answer): return answer.paying ? .relay(mac: mac, authPub: authPub) : cannotUse
-        case .failure(.notPaying): return cannotUse
-        case .failure(.updateRequired): return .refuse(.updateApp)
+        case .failure(.refused(.notPaying)): return cannotUse
+        case .failure(.refused(.updateRequired)), .failure(.notRegistered(.updateRequired)): return .refuse(.updateApp)
         case .failure: return .refuse(.relayUnreachable)
         }
     }
@@ -107,21 +111,46 @@ enum LinkRoutePolicy {
     /// The paying check over the relay's account state. Only `.updateRequired` keeps its meaning; every other
     /// failure, mapped or not, is transient (`.unreachable`).
     static func paying(_ accountState: () async throws -> RelayAccountAnswer) async -> Result<Bool, HostedRelayPairing.Refusal> {
-        await account(accountState).map(\.paying)
+        await account(accountState).map(\.paying).mapError(\.refusal)
     }
 
-    /// `paying` with the account's slots kept.
-    static func account(_ accountState: () async throws -> RelayAccountAnswer) async -> Result<RelayAccountAnswer, HostedRelayPairing.Refusal> {
+    /// `paying` with the account's slots kept, and whether it was the phone's first registration that failed
+    /// (`RelayRegistrationFailed`, thrown by `HostedRelayLinkOps.accountState`).
+    static func account(_ accountState: () async throws -> RelayAccountAnswer) async -> Result<RelayAccountAnswer, AccountFailure> {
         do {
             return .success(try await accountState())
+        } catch let failed as RelayRegistrationFailed {
+            return .failure(.notRegistered(failed.refusal))
         } catch HostedRelayPairing.Refusal.updateRequired {
-            return .failure(.updateRequired)
+            return .failure(.refused(.updateRequired))
         } catch HostedRelayPairing.Refusal.notPaying {
             return .success((paying: false, macs: []))
         } catch {
-            return .failure(.unreachable)
+            return .failure(.refused(.unreachable))
         }
     }
+
+    /// Why the route's account read has no answer.
+    enum AccountFailure: Error, Equatable {
+        /// The read (or its login) failed.
+        case refused(HostedRelayPairing.Refusal)
+        /// The phone's registration before its first read failed (#2488): on a hub on iCloud it never blocks the
+        /// iCloud path, not even when it asks for an update.
+        case notRegistered(HostedRelayPairing.Refusal)
+
+        var refusal: HostedRelayPairing.Refusal {
+            switch self {
+            case let .refused(refusal), let .notRegistered(refusal): refusal
+            }
+        }
+    }
+}
+
+/// The phone's registration on the relay, run once before its first account read, failed with `refusal`
+/// (`.updateRequired` when App Attest or the relay asks for an update, `.attestationBackoff` with its end, else
+/// `.unreachable`). Routing unwraps it (`LinkRoutePolicy.account`); every other reader of the account maps `refusal`.
+struct RelayRegistrationFailed: Error {
+    let refusal: HostedRelayPairing.Refusal
 }
 
 /// The device's Relay entitlement read (StoreKit), shared by every scan while it runs. Each caller waits under its

@@ -107,6 +107,7 @@ final class CompanySetupMockCopyTests: XCTestCase {
         XCTAssertEqual(Copy.companiesEmpty, Pres.companiesEmpty)
         XCTAssertEqual(Copy.portBusy, Pres.portBusyLine)
         XCTAssertEqual(Copy.codePlaceholder, Pres.codePlaceholder)
+        XCTAssertEqual(Copy.codeCaption, Pres.codeCaption)
         XCTAssertEqual(Copy.codeInvalid, Pres.codeInvalid)
         XCTAssertEqual(Copy.setUpForCompany, CompaniesZoneState.Action.setUpForCompany.title)
         XCTAssertEqual(Copy.connectWithCode, CompaniesZoneState.Action.connectWithCode.title)

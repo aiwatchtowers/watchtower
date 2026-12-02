@@ -31,7 +31,7 @@ extension CompanyConnectionsPresentation {
     /// Whether the Add Google Account sheet (Watchtower's baked client) may
     /// ask for Gmail. Go (`googleOnSharedClient`) refuses Gmail on the
     /// public, flavorless build's baked shared app (D11); a flavored build
-    /// bakes its company's app (or a developer's). Conservative: a
+    /// (dev; the corp build is retired, #1988) bakes a developer's app. Conservative: a
     /// flavorless build without a baked client (a local source build) also
     /// keeps Gmail off here, though Go would accept it with an env client.
     package static func sharedGoogleOffersGmail(buildFlavor: String) -> Bool {

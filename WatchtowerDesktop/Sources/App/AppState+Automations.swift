@@ -102,10 +102,12 @@ extension AppState {
     /// click does not activate the app, so a window behind another app would
     /// otherwise stay there. `windows` and `activate` are test seams; with
     /// no app object or window opener (tests) nothing is opened or activated.
+    /// Returns the window it fronted, nil when it opened a new one.
+    @discardableResult
     func bringMainWindowForward(
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate
-    ) {
+    ) -> NSWindow? {
         let shown = (windows ?? NSApp?.windows ?? []).first {
             TrayAppDelegate.isMainWindow($0) && ($0.isVisible || $0.isMiniaturized)
         }
@@ -119,6 +121,7 @@ extension AppState {
             activate()
             openMainWindow()
         }
+        return shown
     }
 
     // MARK: - Automation sessions (spec §13.1)

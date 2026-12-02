@@ -251,6 +251,23 @@ final class HostedRelaySessionTests: HostedRelayScenarioCase {
         XCTAssertTrue(secondLog.relayEvents.contains(.reachable(true)))
     }
 
+    /// #2488 review round 3: a start on a client that already registered contacts nothing to register, so a relay that
+    /// is down is never reported reachable for it.
+    func testAStartWithAKnownAccountNeverReportsAnUnseenRelayReachable() async throws {
+        let relay = try requireFake("crashes the relay (fake only, R15)")
+        let (phone, _, macs) = try await paired(macs: [1])
+        let session = HostedRelaySession(client: phone)
+        let transport = try transport(session, mac: macs[0])
+        let events = await log(transport)
+        relay.crash()
+
+        await transport.start()
+
+        await eventually { events.relayEvents.contains(.reachable(false)) }
+        XCTAssertFalse(events.relayEvents.contains(.reachable(true)), "\(events.relayEvents)")
+        await transport.stop()
+    }
+
     func testDisplacementNeverLoops() async throws {
         let (phone, tally, macs) = try await paired(macs: [1, 3])
         let session = HostedRelaySession(client: phone)

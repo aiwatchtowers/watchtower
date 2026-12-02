@@ -21,34 +21,31 @@ import (
 // proposeFixture is the read fixture with propose_tuning_edit registered, a
 // real tuning conversation and a few owner files: ~/.claude/CLAUDE.md, Claude
 // skills "a" and "crlf", and an empty Codex rules file.
-func proposeFixture(t *testing.T) (*fixture, int64) {
+func proposeFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
 	for _, tl := range ProposalTools(f.deps) {
 		require.NoError(t, f.reg.Register(tl))
 	}
-	res, err := f.d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
-		VALUES ('', ?, ?, 1, 1)`, ContextType, fmt.Sprint(f.wb))
-	require.NoError(t, err)
-	conv, err := res.LastInsertId()
-	require.NoError(t, err)
 	env := coach.Env{Home: f.home}
 	put(t, filepath.Join(f.home, ".claude", "CLAUDE.md"), "Alpha line.\n"+strings.Repeat("Beta.\n", 2))
 	put(t, coach.ClaudeSkillPath(env, "a"), "Read the plan.\nRun tests.\n")
 	put(t, coach.ClaudeSkillPath(env, "crlf"), "a\r\nb\r\n")
 	put(t, filepath.Join(f.home, ".codex", "rules", "default.rules"), "")
-	return f, conv
+	return f
 }
 
-func (f *fixture) tuningBinding(conv int64) tools.Binding {
+// tuningBinding is a workbench session of the fixture's workbench, running in
+// terminal session sessionID (0 = outside the Desktop).
+func (f *fixture) tuningBinding(sessionID int64) tools.Binding {
 	b := f.binding(fmt.Sprint(f.wb))
-	b.ConversationID = conv
+	b.TerminalSessionID = sessionID
 	return b
 }
 
-func (f *fixture) propose(conv int64, args map[string]any) (tools.Receipt, error) {
+func (f *fixture) propose(sessionID int64, args map[string]any) (tools.Receipt, error) {
 	raw, _ := json.Marshal(args)
-	return f.reg.Propose(context.Background(), proposeToolName, raw, f.tuningBinding(conv))
+	return f.reg.Propose(context.Background(), proposeToolName, raw, f.tuningBinding(sessionID))
 }
 
 func (f *fixture) count(t *testing.T, table string) int {
@@ -82,13 +79,18 @@ func TestProposeTuningEdit_Shape(t *testing.T) {
 	assert.False(t, tl.External)
 	assert.False(t, tl.AlwaysAsk)
 	assert.False(t, tl.CompanyData)
-	assert.Equal(t, []string{tools.SurfaceTuning}, tl.Surfaces)
+	assert.Equal(t, []string{tools.WorkbenchSurface}, tl.Surfaces)
 }
 
 func TestProposeTuningEdit_FilesChatProposal(t *testing.T) {
-	f, conv := proposeFixture(t)
-	rc, err := f.propose(conv, skillEdit(map[string]any{"refs": []string{"s12", "nonsense"}}))
+	f := proposeFixture(t)
+	before := f.tableCounts(t)
+	rc, err := f.propose(42, skillEdit(map[string]any{"refs": []string{"s12", "nonsense"}}))
 	require.NoError(t, err)
+	want := before
+	want["agent_actions"]++
+	want["coach_proposals"]++
+	assert.Equal(t, want, f.tableCounts(t), "only the action row and the proposal are written")
 	require.Equal(t, "applied", rc.Status, rc.Message)
 
 	ps, err := f.d.ListCoachProposals("open")
@@ -96,11 +98,8 @@ func TestProposeTuningEdit_FilesChatProposal(t *testing.T) {
 	require.Len(t, ps, 1)
 	p := ps[0]
 	assert.Equal(t, "chat", p.Origin)
-	require.NotNil(t, p.ConversationID)
-	assert.Equal(t, conv, *p.ConversationID)
-	require.NotEmpty(t, p.Evidence)
-	assert.Equal(t, db.CoachEvidence{Kind: "chat", Ref: fmt.Sprintf("c%d", conv)}, p.Evidence[0])
-	assert.Equal(t, []db.CoachEvidence{{Kind: "chat", Ref: fmt.Sprintf("c%d", conv)}, {Kind: "session", Ref: "s12"}}, p.Evidence)
+	assert.Nil(t, p.ConversationID, "a workbench session has no conversation")
+	assert.Equal(t, []db.CoachEvidence{{Kind: "session", Ref: "s42"}, {Kind: "session", Ref: "s12"}}, p.Evidence)
 	assert.Equal(t, 2, p.Sources)
 	assert.Equal(t, "a", p.Skill)
 	assert.Equal(t, "Read the plan.\nRun tests.\nCheck the board.", p.AfterText)
@@ -108,7 +107,7 @@ func TestProposeTuningEdit_FilesChatProposal(t *testing.T) {
 	rows, err := f.d.ListAgentActions(db.AgentActionFilter{})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.Equal(t, tools.SurfaceTuning, rows[0].Surface)
+	assert.Equal(t, tools.WorkbenchSurface, rows[0].Surface)
 	assert.Equal(t, "applied", rows[0].Status)
 	var result map[string]any
 	require.NoError(t, json.Unmarshal([]byte(rows[0].ResultJSON), &result))
@@ -125,12 +124,12 @@ func TestProposeTuningEdit_After(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, conv := proposeFixture(t)
+			f := proposeFixture(t)
 			args := skillEdit(map[string]any{"replace": nil, "after": tc.after})
 			if tc.find != "" {
 				args["find"] = tc.find
 			}
-			rc, err := f.propose(conv, args)
+			rc, err := f.propose(0, args)
 			require.NoError(t, err)
 			require.Equal(t, "applied", rc.Status, rc.Message)
 			ps, err := f.d.ListCoachProposals("open")
@@ -177,8 +176,8 @@ func TestProposeTuningEdit_Refusals(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, conv := proposeFixture(t)
-			_, err := f.propose(conv, skillEdit(tc.args))
+			f := proposeFixture(t)
+			_, err := f.propose(0, skillEdit(tc.args))
 			var ve *tools.ValidationError
 			require.ErrorAs(t, err, &ve)
 			assert.Contains(t, err.Error(), tc.want)
@@ -188,15 +187,11 @@ func TestProposeTuningEdit_Refusals(t *testing.T) {
 	}
 }
 
-func TestProposeTuningEdit_RepoFileDefaultsToThePanelsWorkbench(t *testing.T) {
-	f, conv := proposeFixture(t)
+func TestProposeTuningEdit_RepoFileDefaultsToTheBoundWorkbench(t *testing.T) {
+	f := proposeFixture(t)
 	f.repoWorkbench(t, map[string]string{"CLAUDE.md": "Use make.\n"})
-	// The panel's workbench is the binding's context id; the conversation
-	// row names the same one.
-	_, err := f.d.Exec(`UPDATE chat_conversations SET context_id = ? WHERE id = ?`, fmt.Sprint(f.wb), conv)
-	require.NoError(t, err)
 
-	rc, err := f.propose(conv, skillEdit(map[string]any{"destination": coach.DestRepoClaudeMD, "skill": nil}))
+	rc, err := f.propose(0, skillEdit(map[string]any{"destination": coach.DestRepoClaudeMD, "skill": nil}))
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, rc.Message)
 	ps, err := f.d.ListCoachProposals("open")
@@ -206,47 +201,21 @@ func TestProposeTuningEdit_RepoFileDefaultsToThePanelsWorkbench(t *testing.T) {
 	assert.Equal(t, coach.DestRepoClaudeMD, ps[0].Destination)
 }
 
-func TestProposeTuningEdit_ConversationRemoved(t *testing.T) {
-	f, conv := proposeFixture(t)
-	_, err := f.d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
-	require.NoError(t, err)
-
-	_, err = f.propose(conv, skillEdit(nil))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "conversation removed")
-	assert.Zero(t, f.count(t, "coach_proposals"))
-	assert.Zero(t, f.count(t, "agent_actions"))
-}
-
-// The conversation can go between the check and the insert: the insert's
-// own check answers, and nothing is filed.
-func TestProposeTuningEdit_ConversationRemovedAtInsert(t *testing.T) {
-	f, conv := proposeFixture(t)
-	p, err := validateProposal(context.Background(), f.d, f.deps, mustJSON(t, skillEdit(nil)), f.tuningBinding(conv))
-	require.NoError(t, err)
-	_, err = f.d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, conv)
-	require.NoError(t, err)
-
-	_, err = fileProposal(f.d, p, conv, testNow)
-	require.ErrorIs(t, err, db.ErrConversationRemoved)
-	assert.Zero(t, f.count(t, "coach_proposals"))
-}
-
 // A concurrent call filed the same edit between validation and the insert:
 // the fingerprint conflict is "already proposed as #N", never a success.
 func TestProposeTuningEdit_FingerprintRaceIsAlreadyProposed(t *testing.T) {
-	f, conv := proposeFixture(t)
-	p, err := validateProposal(context.Background(), f.d, f.deps, mustJSON(t, skillEdit(nil)), f.tuningBinding(conv))
+	f := proposeFixture(t)
+	p, err := validateProposal(context.Background(), f.d, f.deps, mustJSON(t, skillEdit(nil)), f.tuningBinding(0))
 	require.NoError(t, err)
-	first, err := fileProposal(f.d, p, conv, testNow)
+	first, err := fileProposal(f.d, p, nil, testNow)
 	require.NoError(t, err)
 
-	_, err = fileProposal(f.d, p, conv, testNow)
+	_, err = fileProposal(f.d, p, nil, testNow)
 	require.EqualError(t, err, fmt.Sprintf("already proposed as #%d", first))
 	assert.Equal(t, 1, f.count(t, "coach_proposals"))
 
 	// Through the tool, the coach's own check answers first.
-	_, err = f.propose(conv, skillEdit(nil))
+	_, err = f.propose(0, skillEdit(nil))
 	assert.ErrorContains(t, err, fmt.Sprintf("already proposed as #%d (open)", first))
 }
 
@@ -256,16 +225,14 @@ func TestProposeTuningEdit_NotFound(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{"workbench", map[string]any{"destination": coach.DestRepoClaudeMD, "skill": nil, "workbench_id": 99},
-			"workbench 99 not found"},
 		{"prompt", map[string]any{"destination": coach.DestPromptAdd, "skill": nil, "prompt_id": "nope"},
 			"prompt nope not found"},
 		{"skill", map[string]any{"skill": "nope"}, "skill nope not found"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f, conv := proposeFixture(t)
-			_, err := f.propose(conv, skillEdit(tc.args))
+			f := proposeFixture(t)
+			_, err := f.propose(0, skillEdit(tc.args))
 			var ve *tools.ValidationError
 			require.ErrorAs(t, err, &ve)
 			assert.Contains(t, err.Error(), tc.want)
@@ -282,33 +249,86 @@ func mustJSON(t *testing.T, v any) json.RawMessage {
 	return raw
 }
 
-func TestProposeTuningEdit_RefusesAForeignBinding(t *testing.T) {
-	f, conv := proposeFixture(t)
-	raw := mustJSON(t, skillEdit(nil))
-	main, err := f.d.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+func TestProposeTuningEdit_EvidenceNamesTheSession(t *testing.T) {
+	f := proposeFixture(t)
+	_, err := f.propose(42, skillEdit(map[string]any{"refs": []string{"s7"}}))
 	require.NoError(t, err)
-	mainConv, err := main.LastInsertId()
+	ps, err := f.d.ListCoachProposals("open")
+	require.NoError(t, err)
+	require.Len(t, ps, 1)
+	require.NotEmpty(t, ps[0].Evidence)
+	assert.Equal(t, "s42", ps[0].Evidence[0].Ref)
+	for _, e := range ps[0].Evidence {
+		assert.NotEqual(t, "c0", e.Ref)
+	}
+}
+
+func TestProposeTuningEdit_NoSessionNoRef(t *testing.T) {
+	f := proposeFixture(t)
+	_, err := f.propose(0, skillEdit(map[string]any{"refs": []string{"s7"}}))
+	require.NoError(t, err)
+	ps, err := f.d.ListCoachProposals("open")
+	require.NoError(t, err)
+	require.Len(t, ps, 1)
+	assert.Equal(t, []db.CoachEvidence{{Kind: "session", Ref: "s7"}}, ps[0].Evidence)
+}
+
+// The server killed after the proposal committed: a retry is refused by the
+// fingerprint, and no second card appears.
+func TestProposeTuningEdit_WorkbenchServerKilledAfterCommit(t *testing.T) {
+	f := proposeFixture(t)
+	rc, err := f.propose(42, skillEdit(nil))
+	require.NoError(t, err)
+	_, err = f.d.Exec(`UPDATE agent_actions SET status = 'executing' WHERE id = ?`, rc.ActionID)
 	require.NoError(t, err)
 
-	noConv := f.tuningBinding(0)
-	otherPanel := f.tuningBinding(conv)
-	otherPanel.ContextID = "77"
-	cases := map[string]struct {
-		b    tools.Binding
-		want string
-	}{
-		"no conversation":      {noConv, "the tuning chat has no conversation"},
-		"a main chat":          {f.tuningBinding(mainConv), "this conversation is not the tuning chat's"},
-		"another panel's chat": {otherPanel, "this conversation is not the tuning chat's"},
+	_, err = f.propose(42, skillEdit(nil))
+	require.ErrorContains(t, err, "already proposed as #")
+	assert.Equal(t, 1, f.count(t, "coach_proposals"))
+}
+
+func TestProposeTuningEdit_WorkbenchGone(t *testing.T) {
+	f := proposeFixture(t)
+	b := f.tuningBinding(42)
+	require.NoError(t, f.d.DeleteWorkbench(f.wb))
+
+	_, err := f.reg.Propose(context.Background(), proposeToolName, mustJSON(t, skillEdit(nil)), b)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), fmt.Sprintf("workbench %d no longer exists", f.wb))
+	assert.Zero(t, f.count(t, "coach_proposals"))
+	assert.Zero(t, f.count(t, "agent_actions"))
+}
+
+// writeTables are the tables propose_tuning_edit's Execute could touch.
+var writeTables = []string{"coach_proposals", "agent_actions", "chat_conversations", "chat_messages",
+	"targets", "prompt_additions", "skill_pack_overlays"}
+
+func (f *fixture) tableCounts(t *testing.T) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for _, tbl := range writeTables {
+		out[tbl] = f.count(t, tbl)
 	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := f.reg.Propose(context.Background(), proposeToolName, raw, tc.b)
-			var ve *tools.ValidationError
-			require.ErrorAs(t, err, &ve)
-			assert.Equal(t, tc.want, err.Error())
-			assert.Zero(t, f.count(t, "agent_actions"))
-			assert.Zero(t, f.count(t, "coach_proposals"))
-		})
-	}
+	return out
+}
+
+func TestProposeTuningEdit_RefusesAnotherWorkbench(t *testing.T) {
+	f := proposeFixture(t)
+	other, err := f.d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	_, err = f.propose(42, skillEdit(map[string]any{"workbench_id": other}))
+	var ve *tools.ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, err.Error(), "not this session's workbench")
+	assert.Zero(t, f.count(t, "agent_actions"))
+	assert.Zero(t, f.count(t, "coach_proposals"))
+}
+
+func TestProposeTuningEdit_RefusedOnMain(t *testing.T) {
+	f := proposeFixture(t)
+	b := tools.Binding{Surface: "main", ConversationID: 1, DirectApply: true}
+	_, err := f.reg.Propose(context.Background(), proposeToolName, mustJSON(t, skillEdit(nil)), b)
+	require.Error(t, err)
+	assert.Zero(t, f.count(t, "agent_actions"))
+	assert.Zero(t, f.count(t, "coach_proposals"))
 }

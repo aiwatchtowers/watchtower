@@ -285,6 +285,19 @@ final class RelayUpgradeWiringTests: XCTestCase {
         XCTAssertEqual(try bed.row()?.link.relayUpgrade?.step, .awaitingReader)
     }
 
+    /// #2488: the phone's registration before the read asking for an update refuses like the read's own answer.
+    func testARegistrationAskingForAnUpdateRefusesTheUpgrade() async throws {
+        let errors: [any Error] = [HostedRelayPairing.Refusal.updateRequired, RelayRegistrationFailed(refusal: .updateRequired)]
+        for error in errors {
+            let (bed, session) = try await upgradeBed()
+            bed.relayOps.fail("accountState", with: error)
+
+            let outcome = await session.upgradeToRelay()
+
+            XCTAssertEqual(outcome.refusal, .vouch(.updateRequired), "\(error)")
+        }
+    }
+
     /// The retry of a first start that decided nothing comes from the resumer, not from a second call.
     func testAnUnknownFirstStartIsRetriedByTheResumer() async throws {
         let (bed, session) = try await upgradeBed()

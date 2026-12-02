@@ -79,6 +79,83 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
         XCTAssertTrue(call.dataProtection)
     }
 
+    /// #2488: the link flow's read, an account press and a transport's start can each be the first to register;
+    /// overlapping callers share one register, so App Attest attests once.
+    func testOverlappingFirstUsesShareOneRegister() async throws {
+        let gate = RegisterGateHTTP()
+        let phone = try await phone(seed: 46) { gate.wrapping($0) }
+        let other = HostedRelayAccount(
+            session: HostedRelaySession(client: phone.client),
+            identity: KeychainRelayIdentity(backend: phone.keychain, group: Self.group)
+        )
+        // Every change of the client's joined count, finished once any caller ends: a caller that throws early, or
+        // (single-flight broken) one whose own register passes the gate, ends the wait instead of hanging it.
+        let (joins, joined) = AsyncStream<Int>.makeStream()
+        await phone.client.observeRegisterJoiners { joined.yield($0) }
+        // The first caller's register is held at the relay; the others start while it is. A first caller that ends
+        // before its register reached the relay wakes the wait, so the test fails instead of hanging.
+        let viaAccount = Task {
+            defer {
+                gate.wake()
+                joined.finish()
+            }
+            return try await phone.account.accountID()
+        }
+        await gate.untilHeld()
+        XCTAssertEqual(gate.registerRequests, 1, "the first register is held")
+        let viaOther = Task {
+            defer { joined.finish() }
+            return try await other.accountID()
+        }
+        let viaTransport = Task {
+            defer { joined.finish() }
+            return try await phone.client.registerIfNeeded().accountID
+        }
+        var bothJoined = false
+        for await count in joins where count >= 2 {
+            bothJoined = true
+            break
+        }
+        XCTAssertTrue(bothJoined, "the two later callers joined the register in flight")
+        gate.release()
+
+        let first = try await viaAccount.value
+        let second = try await viaOther.value
+        let third = try await viaTransport.value
+        XCTAssertEqual([first, second], [first, first])
+        XCTAssertEqual(third, first.uuidString.lowercased())
+        XCTAssertEqual(registers(), 1, "one register for the three callers")
+        XCTAssertEqual(gate.registerRequests, 1)
+    }
+
+    /// #2488: a phone's account id that is no UUID is never reused from the client: the next first use registers
+    /// again and recovers.
+    func testAMalformedAccountIDIsNotReusedAndTheNextUseRecovers() async throws {
+        let phone = try await phone(seed: 48) { RewritingAccountHTTP(inner: $0, times: 1) }
+
+        await assertRelayError(.undecodable(status: 200)) { _ = try await phone.account.accountID() }
+        XCTAssertNil(phone.keychain.item("relay.account"))
+
+        let id = try await phone.account.accountID()
+        XCTAssertEqual(registers(), 2)
+        let stored = try await stand.accountID(ofPhone: phone.client.deviceID)
+        XCTAssertEqual(id.uuidString.lowercased(), stored)
+    }
+
+    /// #2488: an id the client already registered for (a transport's `start()`, which keeps no Keychain item) is
+    /// stored without registering again.
+    func testAnIDTheClientRegisteredIsStoredWithoutASecondRegister() async throws {
+        let phone = try await phone(seed: 47)
+        _ = try await phone.client.register()
+
+        let id = try await phone.account.accountID()
+
+        XCTAssertEqual(registers(), 1)
+        let stored = try await stand.accountID(ofPhone: phone.client.deviceID)
+        XCTAssertEqual(id.uuidString.lowercased(), stored)
+        XCTAssertNotNil(phone.keychain.item("relay.account"))
+    }
+
     func testALockedKeychainCreatesNoAccountItem() async throws {
         let phone = try await phone(seed: 41)
         phone.keychain.isLocked = true
@@ -95,7 +172,7 @@ final class HostedRelayAccountTests: HostedRelayScenarioCase {
     }
 
     func testAnAccountIDThatIsNoUUIDIsRefused() async throws {
-        let phone = try await phone(seed: 42, wrapHTTP: RewritingAccountHTTP.init)
+        let phone = try await phone(seed: 42) { RewritingAccountHTTP(inner: $0) }
 
         await assertRelayError(.undecodable(status: 200)) { _ = try await phone.account.accountID() }
         XCTAssertNil(phone.keychain.item("relay.account"), "a refused id is never stored")
@@ -396,12 +473,26 @@ private final class FailingSubmitHTTP: @unchecked Sendable {
 }
 
 /// Rewrites the relay's `registered` answer so its account id is no UUID.
-private struct RewritingAccountHTTP: RelayHTTP {
+private final class RewritingAccountHTTP: RelayHTTP, @unchecked Sendable {
     let inner: any RelayHTTP
+    private let lock = NSLock()
+    /// Register answers still to rewrite.
+    private var remaining: Int
+
+    init(inner: any RelayHTTP, times: Int = .max) {
+        self.inner = inner
+        remaining = times
+    }
 
     func post(_ url: URL, body: Data, headers: [String: String]) async throws -> (status: Int, body: Data) {
         let (status, data) = try await inner.post(url, body: body, headers: headers)
         guard var response = try? Relay_V1_Response(serializedBytes: data), case .registered = response.result else { return (status, data) }
+        let rewrites = lock.withLock {
+            guard remaining > 0 else { return false }
+            remaining -= 1
+            return true
+        }
+        guard rewrites else { return (status, data) }
         response.registered.accountID = "not-a-uuid"
         return (status, try response.serializedData())
     }
@@ -469,5 +560,87 @@ final class AccountTestKeychain: KeychainBackend, @unchecked Sendable {
             if locked { throw KeyStoreError.locked }
             items[account] = nil
         }
+    }
+}
+
+/// Holds every `register` request at the relay until `release()`, and counts them; other ops pass.
+private final class RegisterGateHTTP: RelayHTTP, @unchecked Sendable {
+    private let lock = NSLock()
+    private var inner: (any RelayHTTP)?
+    private var requests = 0
+    private var released = false
+    private var woken = false
+    private var held: [CheckedContinuation<Void, Never>] = []
+    private var heldWatchers: [CheckedContinuation<Void, Never>] = []
+
+    func wrapping(_ inner: any RelayHTTP) -> any RelayHTTP {
+        lock.withLock { self.inner = inner }
+        return self
+    }
+
+    /// `register` requests that reached the relay.
+    var registerRequests: Int { lock.withLock { requests } }
+
+    /// Returns once a register is held, or after `wake()`.
+    func untilHeld() async {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock {
+                if !held.isEmpty || woken { return true }
+                heldWatchers.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
+
+    /// Ends every `untilHeld` wait, held or not (the first caller ended).
+    func wake() {
+        let watchers = lock.withLock {
+            woken = true
+            defer { heldWatchers = [] }
+            return heldWatchers
+        }
+        watchers.forEach { $0.resume() }
+    }
+
+    func release() {
+        let waiting = lock.withLock {
+            released = true
+            defer { held = [] }
+            return held
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    func post(_ url: URL, body: Data, headers: [String: String]) async throws -> (status: Int, body: Data) {
+        let isRegister: Bool = if case .register? = (try? Relay_V1_Request(serializedBytes: body))?.op { true } else { false }
+        if isRegister {
+            await withCheckedContinuation { continuation in
+                let (passes, watchers) = lock.withLock { () -> (Bool, [CheckedContinuation<Void, Never>]) in
+                    requests += 1
+                    // Only the first register is held: a second one (single-flight broken) passes and ends its caller.
+                    if released || requests > 1 { return (true, []) }
+                    held.append(continuation)
+                    defer { heldWatchers = [] }
+                    return (false, heldWatchers)
+                }
+                watchers.forEach { $0.resume() }
+                if passes { continuation.resume() }
+            }
+        }
+        return try await relay().post(url, body: body, headers: headers)
+    }
+
+    func put(_ url: URL, file: URL, headers: [String: String]) async throws -> Int {
+        try await relay().put(url, file: file, headers: headers)
+    }
+
+    func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
+        try await relay().get(url, to: file, maxBytes: maxBytes, headers: headers)
+    }
+
+    private func relay() throws -> any RelayHTTP {
+        guard let inner = lock.withLock({ inner }) else { throw URLError(.badURL) }
+        return inner
     }
 }

@@ -21,8 +21,11 @@ import (
 // lock only tried — the session applies, then the repository pass over the
 // repositories of every workbench's folders (#2402). It logs a line only
 // when a session's apply or a repository's pass removed something or
-// failed, or the pass failed.
+// failed, or the pass failed. The repository pass keeps its pending
+// branches in the workspace's data directory and its rotation in memory,
+// one for the daemon process (#2414 items 1, 2).
 func sessionCleanupPass(cfg *config.Config, database *db.DB, port *sessionstart.Port, logger *log.Logger) func(context.Context) {
+	rotation := &sessioncleanup.PassRotation{}
 	return func(ctx context.Context) {
 		res, err := sessioncleanup.AutoRun(ctx, sessioncleanup.AutoDeps{
 			Deps:       cleanupDeps(database),
@@ -35,6 +38,8 @@ func sessionCleanupPass(cfg *config.Config, database *db.DB, port *sessionstart.
 			},
 			Logf:        logger.Printf,
 			Workbenches: sessioncleanup.DBWorkbenches(database),
+			StateDir:    cfg.WorkspaceDir(),
+			Rotation:    rotation,
 		}, time.Now())
 		if err != nil {
 			logger.Printf("session cleanup: %v", err)

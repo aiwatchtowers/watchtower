@@ -13,10 +13,8 @@ final class ReportProblemCopyTests: XCTestCase {
             "Tell us what went wrong. Watchtower sends nothing itself: you review everything below "
                 + "and submit it on GitHub yourself."
         )
-        XCTAssertEqual(Copy.corpIntro, "This is your organization's build. Save the diagnostics to a file to share them.")
         XCTAssertEqual(Copy.fieldLabel, "What happened?")
         XCTAssertEqual(Copy.fieldPlaceholder, "What you did, what you expected, what you saw instead.")
-        XCTAssertEqual(Copy.corpFieldPlaceholder, "Steps to reproduce, what you expected, and what happened instead.")
         XCTAssertEqual(Copy.fieldRequired, "Describe the problem to continue.")
         XCTAssertEqual(Copy.blockTitle, "Diagnostics that will be included")
         XCTAssertEqual(

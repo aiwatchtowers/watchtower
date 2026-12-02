@@ -495,6 +495,24 @@ func TestLinearAccountOAuthSource(t *testing.T) {
 	require.NoError(t, oauthclient.NewStore(ws, linearClientVendor, id).Save(oauthclient.Client{ClientID: "old-linear"}))
 	_, err = source()
 	require.ErrorIs(t, err, oauthclient.ErrClientRejected)
+
+	// An untied account on a build with no shared Linear client resolves to
+	// no client: Re-login needed with unknown_client, never revoked.
+	prevID := linear.DefaultLinearClientID
+	linear.DefaultLinearClientID = ""
+	t.Cleanup(func() { linear.DefaultLinearClientID = prevID })
+	t.Setenv("WATCHTOWER_LINEAR_CLIENT_ID", "")
+	untied, err := database.CreateLinearAccountForCompany("", "")
+	require.NoError(t, err)
+	_, err = linearAccountOAuthSource(cfg, database, untied)()
+	require.ErrorIs(t, err, oauthclient.ErrClientRejected)
+	marked, err := database.MarkAccountClientRejected("linear", untied)
+	require.NoError(t, err)
+	require.True(t, marked)
+	l, err := database.GetLinearAccount(untied)
+	require.NoError(t, err)
+	assert.Equal(t, "error", l.Status)
+	assert.Equal(t, oauthclient.CodeUnknownClient, l.Error)
 }
 
 // stubOutlookLogin sets `outlook login --company slug` and records the

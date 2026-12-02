@@ -100,7 +100,7 @@ final class EmbeddedChatReplayTests: XCTestCase {
     func testOnlyHistorySurfacesReadChatHistory() {
         XCTAssertTrue(ChatSurfaceSpec.ToolAccess.actions(surface: "target").readsChatHistory)
         XCTAssertTrue(ChatSurfaceSpec.ToolAccess.actionsWithoutContext(surface: "automation_editor").readsChatHistory)
-        XCTAssertFalse(ChatSurfaceSpec.ToolAccess.actions(surface: "tuning").readsChatHistory)
+        XCTAssertFalse(ChatSurfaceSpec.ToolAccess.actions(surface: "project").readsChatHistory)
         XCTAssertFalse(ChatSurfaceSpec.ToolAccess.draftOnly.readsChatHistory)
     }
 }

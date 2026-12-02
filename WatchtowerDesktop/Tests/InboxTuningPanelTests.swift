@@ -169,7 +169,7 @@ final class InboxTuningPanelTests: XCTestCase {
         let chat = try await chat { false }
         let view = panel(chat, vm: inbox())
         XCTAssertNil(ai(chat), "no tools: a draft-only turn")
-        XCTAssertNoThrow(try view.inspect().find(TuningNoToolsCard.self))
+        XCTAssertNoThrow(try view.inspect().find(InboxTuningNoToolsCard.self))
         XCTAssertThrowsError(try view.inspect().find(text: InboxTuningTexts.starters(XCTUnwrap(chat.figures))[0].title))
     }
 
@@ -319,7 +319,7 @@ final class InboxTuningPanelTests: XCTestCase {
                                         loader: loader)
         XCTAssertNoThrow(try host.inspect().find(text: InboxTuningTexts.openFailed("down")))
         XCTAssertNoThrow(try host.inspect().find(button: "Close"))
-        try host.inspect().find(button: TuningChatTexts.retry).tap()
+        try host.inspect().find(button: InboxTuningTexts.retry).tap()
         XCTAssertEqual(loader.attempt, 1, "Retry asks the host's task to build it again")
 
         await loader.load(folderID: 1) { _ in

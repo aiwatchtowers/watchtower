@@ -78,7 +78,8 @@ package final class OwnGoogleProjectConnectDriver: ConnectServiceDriving {
         guard model.hasTypedSecret else {
             return .failure(.badArgs("call request_secret with kind google_client_secret before connect_start"))
         }
-        model.open()
+        // Started from a row's open page: the sign-in still lands on that row.
+        model.open(accountID: model.isOpen ? model.accountID : nil)
         model.enterClientID(clientID)
         guard model.canConnect else { return .failure(.busy) }
         flowCount += 1

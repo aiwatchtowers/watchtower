@@ -5,7 +5,10 @@ import Foundation
 /// than `template` and `title` are field ids of
 /// `.github/ISSUE_TEMPLATE/bug_report.yml` (`testLinkKeysMatchForm`).
 ///
-/// Budget, by encoded length: the whole URL stays within `maxURLLength`.
+/// Budget, by encoded length: the URL aims to stay within `maxURLLength`.
+/// A target, not a guarantee: the three steps below never cut the title
+/// (capped at `maxTitleLength` characters by `firstLine`) or the answer's
+/// own fields, which are not capped, so those two can overrun it.
 /// Steps, stopping at the first that fits: 1. the full link; 2. `logs`
 /// replaced by a paste placeholder; 3. `actual` also cut at a character
 /// boundary, ending with a "full text in the pasted report" marker.
