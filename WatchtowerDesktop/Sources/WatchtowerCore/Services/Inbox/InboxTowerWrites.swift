@@ -11,8 +11,11 @@ package struct InboxTowerWrites: Sendable {
         /// It landed; `already` when it was a guarded no-op (nothing changed).
         case done(already: Bool)
         /// It did not land, or its tool failed: Go's sentence (or the
-        /// client's for no answer), shown on the row with Retry.
-        case failed(String)
+        /// client's for no answer), shown on the row with Retry. `answered`
+        /// when Go said so (a refusal, a tool's error); false when no answer
+        /// came, so the press may have landed and a re-send keeps its params
+        /// (and so its request_id).
+        case failed(String, answered: Bool = false)
     }
 
     private let client: TowerClient
@@ -29,9 +32,9 @@ package struct InboxTowerWrites: Sendable {
         }
         switch outcome {
         case .ok(let result):
-            if let error = result.error, !error.isEmpty { return .failed(error) }
+            if let error = result.error, !error.isEmpty { return .failed(error, answered: true) }
             return .done(already: result.already == true)
-        case .refused(let refusal): return .failed(refusal.sentence)
+        case .refused(let refusal): return .failed(refusal.sentence, answered: true)
         case .unknown: return .failed(TowerText.didntConfirmMac)
         case .failed(let failure): return .failed(failure.sentence)
         }

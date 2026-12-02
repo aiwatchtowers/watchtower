@@ -452,7 +452,7 @@ package final class ActionStripViewModel {
         case .retry: params = ActParams(approvalVerb: .retry)
         case .dismiss: params = ActParams(approvalVerb: .dismiss)
         }
-        if case let .failed(sentence) = await towerWrites.act(target: "a\(id)", verb: .approval, params: params) {
+        if case let .failed(sentence, _) = await towerWrites.act(target: "a\(id)", verb: .approval, params: params) {
             settlePress(pressed, landed: false)
             return sentence
         }
@@ -486,7 +486,7 @@ package final class ActionStripViewModel {
             // Landed: its row leaving is this Mac's doing; failed: another hand's, later.
             if case .failed = outcome { settlePress(pressed, landed: false) } else { settlePress(pressed, landed: true) }
             await refresh()
-            if case let .failed(sentence) = outcome {
+            if case let .failed(sentence, answered) = outcome {
                 let gone = item.map { !isOpenRecord($0) } ?? false
                 // A row's failure stays on its row only (mockup §7); a press
                 // with no row says it in the Inbox-wide line.
@@ -495,9 +495,10 @@ package final class ActionStripViewModel {
                         rowErrors[item] = InboxRowFailure(message: sentence, press: press)
                         // Retry sends this very request again (same target and
                         // params: the same key, so a request whose answer was
-                        // lost keeps its request_id), from the list or the card.
+                        // lost keeps its request_id), from the list or the card;
+                        // only a refused snooze is told again from then.
                         failedRequests[item] = FailedRequest(key: key, press: press, target: target, verb: verb,
-                                                             params: params)
+                                                             params: params, answered: answered)
                     }
                 } else if !gone {
                     lastError = sentence
@@ -720,9 +721,6 @@ package final class ActionStripViewModel {
     /// leaving is this Mac's doing, so the next waiting row opens instead
     /// of "This card is gone". A failed press takes its rows back out.
     @ObservationIgnored package internal(set) var pressedEntryIDs: Set<String> = []
-    /// The rows of a press made here that is still under way (`markPressed`):
-    /// they stay shown, so a failure lands on its row.
-    @ObservationIgnored package internal(set) var pressingEntryIDs: Set<String> = []
     /// The rows this Mac's own Move Automation to Folder took out of this
     /// filter: the next row opens, though the card is still in the feed.
     @ObservationIgnored var movedEntryIDs: Set<String> = []
@@ -913,16 +911,18 @@ package final class ActionStripViewModel {
         return rowErrors[record] != nil && failedRequests[record] != nil
     }
 
-    /// Sends `record`'s failed request again, exactly as it was sent; false
-    /// when none is kept (the caller repeats its own press).
+    /// Sends `record`'s failed request again: as it was sent when no answer
+    /// came (the same request_id), with its snooze told again from now when
+    /// Go refused it. False when none is kept (the caller repeats its own press).
     package func replayFailure(_ record: InboxSelection) async -> Bool {
         guard rowErrors[record] != nil, let failed = failedRequests[record] else { return false }
         await towerWrite(failed.key, press: failed.press, target: failed.target, verb: failed.verb,
-                         params: Self.freshened(failed.params, press: failed.press, now: clock()))
+                         params: failed.answered ? Self.freshened(failed.params, press: failed.press, now: clock())
+                             : failed.params)
         return true
     }
 
-    /// A snooze's end told again from `now` (a replay later than the press
+    /// A snooze's end told again from `now` (a refused press replayed later
     /// must not snooze into the past); every other request as it was.
     nonisolated package static func freshened(_ params: ActParams, press: InboxRowPress, now: Date) -> ActParams {
         var params = params
@@ -944,6 +944,9 @@ package final class ActionStripViewModel {
         let target: String
         let verb: ActVerb
         let params: ActParams
+        /// Go refused it: a replay is a new press. Unanswered, it may have
+        /// landed, so it is re-sent as it was (the same request_id).
+        let answered: Bool
     }
 
     @ObservationIgnored private var failedRequests: [InboxSelection: FailedRequest] = [:]
@@ -1711,7 +1714,7 @@ package final class ActionStripViewModel {
                 target: target, verb: .replyPropose, params: ActParams(text: text, refKind: .inboxItem, refID: Int64(itemID)))
             if case .done = outcome, replyDrafts[itemID]?.text == sent { replyDrafts[itemID] = nil }
             await refresh()
-            if case let .failed(sentence) = outcome { replyDrafts[itemID]?.error = sentence }
+            if case let .failed(sentence, _) = outcome { replyDrafts[itemID]?.error = sentence }
         }
     }
 
@@ -1983,7 +1986,7 @@ package final class ActionStripViewModel {
             let seen = targetProposals[context]?.id
             let outcome = await towerWrites.act(
                 target: "o\(outputID)", verb: .press, params: ActParams(contentHash: hash, index: index, actionKind: InboxActionKind.target))
-            if case let .failed(sentence) = outcome {
+            if case let .failed(sentence, _) = outcome {
                 targetPressErrors[context] = TargetPressFailure(message: sentence, seenRowID: seen)
             } else {
                 targetPressErrors[context] = nil

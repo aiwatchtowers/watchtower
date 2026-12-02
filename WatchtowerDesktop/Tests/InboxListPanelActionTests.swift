@@ -452,6 +452,37 @@ final class InboxListPanelActionTests: XCTestCase {
         XCTAssertGreaterThan(laterUntil, clock.now)
     }
 
+    /// A snooze whose answer never came may have landed: its Retry, even
+    /// days later, re-sends the very request (the same `until`, so the same
+    /// request_id, which Go answers from its ledger) — never a second snooze.
+    func testUnansweredSnoozeReplaysTheSameRequest() async throws {
+        let clock = TestClock(InboxListFeeds.now)
+        let (vm, tower) = try await following("desktop_folder_pane_reply_row") { clock.now }
+        let towerClock = TowerTestClock()
+        vm.attachWrites(InboxTowerWrites(client: TowerClient(
+            transport: tower, clock: towerClock, restartDaemon: nil, startDaemon: nil)))
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        tower.actGate = { for await _ in gate { break } }
+        defer { open.finish() } // the lost call's transport task ends
+        let press = Task { await vm.snoozeMessage(1, duration: "1d") }
+        await waitForActs(tower, 1)
+        await towerClock.waitForSleeper(at: TowerTiming.writeAnswerLimit)
+        towerClock.advance(by: TowerTiming.writeAnswerLimit) // no answer: the client gives up
+        await press.value
+        XCTAssertNotNil(vm.entryFailure("o1#inbox_item:1"), "the row keeps its Retry")
+
+        tower.actGate = nil
+        clock.now = InboxListFeeds.now.addingTimeInterval(3 * 86_400)
+        let retry = Task { await vm.retryThread("o1#inbox_item:1") }
+        // The client reconnects after its first wait from the drop.
+        await towerClock.waitForSleeper(at: TowerTiming.writeAnswerLimit + TowerTiming.retryStart)
+        towerClock.advance(by: TowerTiming.retryStart)
+        await retry.value
+        XCTAssertEqual(tower.acts.count, 2)
+        XCTAssertEqual(tower.acts[1].params, tower.acts[0].params, "the same snooze, not one from the retry's day")
+        XCTAssertEqual(tower.acts[1].requestID, tower.acts[0].requestID)
+    }
+
     /// The window back after midnight with the Inbox hidden reads nothing;
     /// showing the Inbox reads once, for the new day, with the zone.
     func testWindowBackWithTheInboxHiddenWaitsForTheInbox() async throws {
