@@ -13,7 +13,7 @@ A release ships two things: the public Mac app (GitHub release, which also bumps
 3. Fetch the PRs merged since the previous tag **once** — Steps 2 and 6 read this file instead of calling `gh` per PR (a per-PR loop exhausts the GitHub API limit):
    ```bash
    prev=$(git tag -l 'v*' --sort=-v:refname | head -1)
-   rm -rf build-release && mkdir build-release   # gitignored; shell variables do not survive between commands, so later steps read these files
+   mkdir -p build-release && rm -f build-release/*   # gitignored; shell variables do not survive between commands, so later steps read these files
    echo "$prev" > build-release/prev && git rev-parse origin/main > build-release/base
    gh pr list --state merged --base main --limit 300 \
        --search "merged:>=$(git log -1 --format=%cI "$(cat build-release/prev)")" \
@@ -204,13 +204,13 @@ Prerequisites on this machine (all live outside the repo — never commit them):
 
 **A TestFlight build is never the App Store build.** It carries the staging relay origin, so never promote it to App Store review: a submission for review gets its own, dark `make mobile-archive` build.
 
-If a prerequisite is missing, or `cloudkit-check` reports a schema gap (deploy it to Production by hand in the CloudKit Console) or a missing subscription-types stamp (only the user can confirm the deploy; never write the stamp yourself), tell the user exactly what is missing and go on with the Mac release — a TestFlight failure never holds or undoes it; once the user has fixed it, run `make testflight VERSION=<version> MOBILE_OUT=build-mobile` (archive and upload in one go). Never pass `SKIP_CLOUDKIT_CHECK=1` without the user's go-ahead.
+If a prerequisite is missing, or `cloudkit-check` reports a schema gap (deploy it to Production by hand in the CloudKit Console) or a missing subscription-types stamp (only the user can confirm the deploy; never write the stamp yourself), tell the user exactly what is missing and go on with the Mac release — a TestFlight failure never holds or undoes it; once the user has fixed it, rerun Step 5's `make testflight … TESTFLIGHT_ARCHIVE_ONLY=1` if Step 8 has not run yet (the upload stays in Step 8), or `make testflight VERSION=<version> MOBILE_OUT=build-mobile` (archive and upload in one go) after it. Never pass `SKIP_CLOUDKIT_CHECK=1` without the user's go-ahead.
 
 ## Step 8: Push & Create Release
 
 Only after the Mac artifacts exist and the user confirmed the release notes.
 
-First check `main` has not moved since Step 0: `git fetch origin && test "$(git rev-parse origin/main)" = "$(cat build-release/base)"`. If it moved, stop: the build stamps the release commit's hash and the gate checked the old base, so a rebase means Step 4 onwards again on the new base (tell the user what landed meanwhile). Never force-push `main`. `--atomic` below pushes `main` and the tag together or neither.
+First check `main` has not moved since Step 0: `git fetch origin && test "$(git rev-parse origin/main)" = "$(cat build-release/base)"`. If it moved, stop: the build stamps the release commit's hash and the gate checked the old base, so a rebase means Step 4 onwards again on the new base — rewrite `build-release/base` (`git rev-parse origin/main > build-release/base`) after the rebase (tell the user what landed meanwhile). Never force-push `main`. `--atomic` below pushes `main` and the tag together or neither.
 
 1. Push the commits and the tag:
    ```bash
@@ -248,7 +248,7 @@ gh release upload "v<version>" \
 4. Show the release URL to the user.
 5. Upload the iPhone archive (in the background):
    ```bash
-   make mobile-testflight-upload MOBILE_OUT=build-mobile
+   make mobile-testflight-upload MOBILE_OUT=build-mobile VERSION=<version>
    ```
    Tell the user the uploaded version and build number it prints; the build appears in TestFlight after Apple finishes processing it. A failure here is reported and leaves the Mac release as is.
 6. Watch the tag push's `release.yml` run in the background and report its result; a red gate is reported to the user at once. Pick the push run of the tagged commit — publishing the release starts a second `release.yml` run (the Homebrew bump) whose gate jobs are skipped:
@@ -256,6 +256,7 @@ gh release upload "v<version>" \
    id=$(gh run list --workflow release.yml --event push --commit "$(git rev-parse "v<version>^{commit}")" --limit 1 --json databaseId --jq '.[0].databaseId')
    gh run watch "$id" --exit-status
    ```
+   An empty `$id` means GitHub has not registered the run yet: run the `gh run list` line again before watching (never `gh run watch` with an empty id — it turns interactive).
 
 ### Requiring a minimum version (only when asked)
 

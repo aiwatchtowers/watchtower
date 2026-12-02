@@ -412,7 +412,7 @@ mobile-testflight:
 	origin=$$(bash scripts/testflight-relay-origin.sh "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_DARK)") && \
 	$(MAKE) mobile-archive MOBILE_BUILD_NUMBER=$(MOBILE_BUILD_NUMBER) MOBILE_VERSION=$(MOBILE_VERSION) MOBILE_ARCHIVE_AUTH='$(ASC_AUTH)' \
 		MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=$$origin" MOBILE_NO_EXPORT=1
-	$(if $(TESTFLIGHT_ARCHIVE_ONLY),@echo "Archived for TestFlight (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(MOBILE_OUT) uploads it.",$(MAKE) mobile-testflight-upload)
+	$(if $(TESTFLIGHT_ARCHIVE_ONLY),@echo "Archived for TestFlight (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(MOBILE_OUT) MOBILE_VERSION=$(MOBILE_VERSION) uploads it.",$(MAKE) mobile-testflight-upload)
 
 # Uploads the archive mobile-testflight made. TESTFLIGHT_ARCHIVE_ONLY=1 stops
 # mobile-testflight before this step, so /release archives while the Mac builds
@@ -432,6 +432,10 @@ mobile-testflight-upload:
 		exit 1; \
 	fi
 	@if [ ! -d "$(MOBILE_ARCHIVE)" ]; then echo "error: no archive at $(MOBILE_ARCHIVE); run make mobile-testflight first"; exit 1; fi
+	@have=$$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' $(MOBILE_ARCHIVE)/Info.plist); \
+	if [ "$$have" != "$(MOBILE_VERSION)" ]; then \
+		echo "error: $(MOBILE_ARCHIVE) is version $$have, not $(MOBILE_VERSION) (a stale archive?); archive again or pass VERSION=$$have"; exit 1; \
+	fi
 	cp WatchtowerMobile/ExportOptions.plist $(MOBILE_OUT)/ExportOptions-upload.plist
 	plutil -replace destination -string upload $(MOBILE_OUT)/ExportOptions-upload.plist
 	xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
