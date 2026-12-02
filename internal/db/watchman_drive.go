@@ -102,7 +102,7 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 		      OR (wi.state = 'done' AND wi.outcome = 'parked' AND wi.owner_done_at IS NULL)
 		      OR (wi.state = 'done' AND (substr(wi.error, 1, length(?5)) = ?5 OR wi.error = ?6) AND wi.owner_done_at IS NULL
 		          AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts WHERE ts.target_id IN (SELECT id FROM down)
-		              AND ts.created_at > COALESCE(wi.decided_at, wi.created_at)
+		              AND ts.`+NotDeletingSQL+` AND ts.created_at > COALESCE(wi.decided_at, wi.created_at)
 		              AND (ts.agent_state_at IS NOT NULL
 		                   OR EXISTS (SELECT 1 FROM watchman_starts st WHERE st.ok = 1 AND st.session_id = ts.id)))))))`,
 		targetID, project, WatchmanStartPending, WatchmanStartClaimed,
@@ -250,14 +250,43 @@ func WatchmanTargetArmedTx(ctx context.Context, tx *sql.Tx, targetID int64) (boo
 	return watchmanTargetArmedTx(ctx, tx, targetID)
 }
 
-// SettleWatchmanMergedTx finishes a done merge item merged — a PR the owner
-// merged by hand after the item ended (parked or superseded) — with choice
-// and rationale; false when it already reads merged.
+// WatchmanParkPRClosed is the park reason of a merge item whose PR was
+// closed: terminal for that PR (a merge call on it is settled, never made
+// again).
+const WatchmanParkPRClosed = "the PR was closed"
+
+// watchmanSettleableSQL picks a merge item whose fate another pass may
+// record: not merged yet, and not leased by a live pass (done, queued,
+// waiting on a fix, or deciding past its lease — an item taken back is
+// never leased again). ? is now.
+const watchmanSettleableSQL = `kind = 'merge' AND outcome != 'merged' AND (state != 'deciding' OR lease_until < ?)`
+
+// SettleWatchmanMergedTx finishes merge item id merged — a PR the owner
+// merged by hand after the item ended (parked or superseded), or Watchman's
+// own merge call another pass found landed — with choice and rationale;
+// false when it already reads merged or a live pass holds it.
 func SettleWatchmanMergedTx(ctx context.Context, tx *sql.Tx, id int64, choice, rationale string, now time.Time) (bool, error) {
-	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET outcome = 'merged', choice = ?, rationale = ?, decided_at = ?
-		WHERE id = ? AND kind = 'merge' AND state = 'done' AND outcome != 'merged'`, choice, rationale, wmTime(now), id)
+	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'merged', choice = ?, rationale = ?,
+			lease_until = NULL, not_before = NULL, decided_at = ?
+		WHERE id = ? AND `+watchmanSettleableSQL, choice, rationale, wmTime(now), id, wmTime(now))
 	if err != nil {
 		return false, fmt.Errorf("settling merge item %d merged: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// SettleWatchmanMergeClosedTx finishes merge item id parked "the PR was
+// closed" (WatchmanParkPRClosed): the PR its merge call named was closed, so
+// that call no longer holds the branch (a new PR on a reused branch may be
+// merged); its merge-call mark stays. False when it already reads merged or
+// a live pass holds it.
+func SettleWatchmanMergeClosedTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?,
+			lease_until = NULL, not_before = NULL, decided_at = ?
+		WHERE id = ? AND `+watchmanSettleableSQL, WatchmanParkPRClosed, wmTime(now), id, wmTime(now))
+	if err != nil {
+		return false, fmt.Errorf("settling merge item %d closed: %w", id, err)
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
@@ -290,8 +319,9 @@ func (db *DB) ParkWatchmanRoundWaitCard(ctx context.Context, workbenchID, target
 
 // WatchmanUnsettledMergeCalls are the merge items other than itemID on its
 // branch (question) in its workbench folder that carry a merge-call mark and
-// did not finish merged, oldest first: a merge was called on that branch's
-// PR and its fate is not recorded, so no second merge may be called.
+// did not finish merged or parked on the PR's close, oldest first: a merge
+// was called on that branch's PR and its fate is not recorded, so no second
+// merge may be called.
 func (db *DB) WatchmanUnsettledMergeCalls(ctx context.Context, itemID int64) ([]WatchmanItem, error) {
 	var wb int64
 	if err := db.QueryRowContext(ctx, `SELECT workbench_id FROM watchman_items WHERE id = ?`, itemID).Scan(&wb); err != nil {
@@ -306,8 +336,10 @@ func (db *DB) WatchmanUnsettledMergeCalls(ctx context.Context, itemID int64) ([]
 		  AND wi.question = (SELECT question FROM watchman_items WHERE id = :item)
 		  AND `+watchmanMergeFolderSQL+` = (SELECT `+watchmanMergeFolderSQL+` FROM watchman_items wi WHERE wi.id = :item)
 		  AND substr(wi.error, 1, length(:mark)) = :mark AND wi.outcome != 'merged'
+		  AND NOT (wi.outcome = 'parked' AND wi.park_reason = :closed)
 		ORDER BY wi.id`,
-		sql.Named("home", home), sql.Named("wb", wb), sql.Named("item", itemID), sql.Named("mark", WatchmanMergeCallPrefix))
+		sql.Named("home", home), sql.Named("wb", wb), sql.Named("item", itemID), sql.Named("mark", WatchmanMergeCallPrefix),
+		sql.Named("closed", WatchmanParkPRClosed))
 	if err != nil {
 		return nil, fmt.Errorf("reading the merge calls beside merge item %d: %w", itemID, err)
 	}

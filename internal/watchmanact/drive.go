@@ -150,7 +150,7 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 		return err
 	}
 	last := lastMerge(merges)
-	if last != nil && last.RefKind == "target" && last.Outcome == OutcomeMerged {
+	if last != nil && last.RefKind == "target" && last.RefID == a.TargetID && last.Outcome == OutcomeMerged {
 		return t.journalFinished(ctx, a, merges, 0)
 	}
 	tg, err := t.d.DB.GetTargetByID(int(a.TargetID))
@@ -187,17 +187,20 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 // finishUmbrella brings umbrella into def. The subtree's merges are read in
 // the order they finished, the umbrella's own merge items (its rounds' and
 // the final one) as one history:
-//   - the last merge of the subtree is the umbrella landing in def → done;
+//   - an umbrella item landed in def and nothing merged into the umbrella
+//     after it (or the umbrella's head on GitHub is still the head it
+//     landed) → done: the Complete leaves moved to Done, journalled;
 //   - the umbrella's PR merged into def since its newest item, covering the
-//     umbrella's current head (or the branch is gone and nothing landed on
-//     it after) → that item settled merged (Watchman's when its own call
-//     made it), the board moved, done;
+//     umbrella's current head (or the branch is gone and nothing else landed
+//     after it) → the item it settles (Watchman's merge when its own call
+//     made it) recorded merged, the board moved, done;
 //   - a merge call made on any umbrella item and not settled → nothing more
 //     (never merged twice);
-//   - the newest item parked for a cause no push remedies → the owner's;
+//   - the newest item parked for a cause no push remedies → the owner's
+//     (also when he deleted the branch: no read-failure card);
 //   - the newest Approve voided by a newer round → wait for the twin's
 //     decision on it, start an umbrella session to address its changes, or
-//     tell the owner once that it waits for his review;
+//     tell the owner once that it waits for his decision;
 //   - else the final merge on the still-valid Approve of the head GitHub
 //     has, when the newest item may resume; an umbrella session when there
 //     is no such Approve.
@@ -208,8 +211,10 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 			items = append(items, m)
 		}
 	}
-	if last := lastMerge(merges); last != nil && strings.TrimSpace(last.Question) == umbrella && landedIn(*last, def) {
-		return t.journalFinished(ctx, a, merges, 0)
+	landed, workAfter := umbrellaLanding(items, merges, umbrella, def)
+	if landed != nil && !workAfter {
+		t.readOK(a.TargetID)
+		return t.finishLanded(ctx, a, *landed, umbrella, def, merges)
 	}
 	newest := lastMerge(items)
 	var pr *PRInfo
@@ -224,7 +229,12 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 	if err != nil {
 		return t.readFailed(ctx, a, "the umbrella "+umbrella, err)
 	}
-	if settle, ok := ownerLanded(items, merges, pr, def, head, onGitHub); ok {
+	if landed != nil && onGitHub && landed.ApprovedHead != "" && head == landed.ApprovedHead {
+		// The merges after the landing brought nothing onto the umbrella.
+		t.readOK(a.TargetID)
+		return t.finishLanded(ctx, a, *landed, umbrella, def, merges)
+	}
+	if settle, ok := ownerLanded(items, merges, pr, umbrella, def, head, onGitHub); ok {
 		t.readOK(a.TargetID)
 		done, err := t.settleLanded(ctx, a, dir, settle, pr, umbrella, def)
 		if err != nil || !done {
@@ -232,18 +242,14 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 		}
 		return t.journalFinished(ctx, a, merges, pr.Number)
 	}
+	if ownersStop(items) {
+		t.readOK(a.TargetID)
+		return nil
+	}
 	if !onGitHub {
 		return t.readFailed(ctx, a, "the umbrella "+umbrella, fmt.Errorf("%s is not on GitHub", umbrella))
 	}
 	t.readOK(a.TargetID)
-	for _, m := range items {
-		if strings.HasPrefix(m.Error, db.WatchmanMergeCallPrefix) && m.Outcome != OutcomeMerged {
-			return nil // a merge was called on it: never a second call
-		}
-	}
-	if newest != nil && newest.Outcome == OutcomeParked && !requeueAfterPush(newest.ParkReason) {
-		return nil // the owner's park (the PR closed, a refusal): never undone here
-	}
 	ap, err := t.umbrellaApproval(items)
 	if err != nil {
 		return err
@@ -271,6 +277,65 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 	return nil
 }
 
+// ownersStop reports whether the umbrella's merge is no longer Watchman's to
+// go on with (items oldest first): a merge call on one of them is not
+// settled (never a second call), or the newest is parked for a cause no
+// push remedies (the PR closed, a refusal: the owner's).
+func ownersStop(items []db.WatchmanItem) bool {
+	for _, m := range items {
+		if unsettledCall(m) {
+			return true
+		}
+	}
+	newest := lastMerge(items)
+	return newest != nil && newest.Outcome == OutcomeParked && !requeueAfterPush(newest.ParkReason)
+}
+
+// unsettledCall reports a merge item whose merge call's fate is not recorded:
+// marked, not merged, not parked on the PR's close
+// (db.WatchmanUnsettledMergeCalls' rule).
+func unsettledCall(m db.WatchmanItem) bool {
+	return isMergeMark(m.Error) && m.Outcome != OutcomeMerged && (m.Outcome != OutcomeParked || m.ParkReason != reasonPRClosed)
+}
+
+// umbrellaLanding reads the umbrella's newest landing in def among its items
+// (nil = none) and whether work merged into another base of the subtree —
+// the umbrella — after it (merges oldest first): later items that did not
+// merge, or merged into def, leave the landing standing.
+func umbrellaLanding(items, merges []db.WatchmanItem, umbrella, def string) (landed *db.WatchmanItem, workAfter bool) {
+	for i := len(items) - 1; i >= 0; i-- {
+		if landedIn(items[i], def) {
+			landed = &items[i]
+			break
+		}
+	}
+	if landed == nil {
+		return nil, false
+	}
+	after := false
+	for _, m := range merges {
+		if m.ID == landed.ID {
+			after = true
+			continue
+		}
+		if after && strings.TrimSpace(m.Question) != umbrella && m.Outcome == OutcomeMerged && !landedIn(m, def) {
+			return landed, true
+		}
+	}
+	return landed, false
+}
+
+// finishLanded finishes a target whose umbrella item it already landed in
+// def: the Complete leaves are moved to Done (compare-and-set, so again is a
+// no-op), then the target is journalled.
+func (t *Twin) finishLanded(ctx context.Context, a db.WatchmanArmedTarget, it db.WatchmanItem, umbrella, def string, merges []db.WatchmanItem) error {
+	done, err := t.landUmbrella(ctx, a, it, nil, umbrella, def)
+	if err != nil || !done {
+		return err
+	}
+	return t.journalFinished(ctx, a, merges, 0)
+}
+
 // startUmbrellaSession starts a session that brings the umbrella to a head
 // the twin approves (never a tip it did not approve).
 func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarget, def string) error {
@@ -282,34 +347,41 @@ func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarge
 // ownerLanded reports the umbrella item to settle when the umbrella's PR pr
 // merged into def after the newest umbrella item (items oldest first) was
 // created and the merge covers the umbrella's work: its head is the
-// umbrella's head on GitHub, or — the branch gone — no merge of the subtree
-// finished after it. The item settled is the one whose merge call named the
-// PR, else the final item, else the newest.
-func ownerLanded(items, merges []db.WatchmanItem, pr *PRInfo, def, head string, onGitHub bool) (db.WatchmanItem, bool) {
+// umbrella's head on GitHub, or — the branch gone — no other merge of the
+// subtree finished after it. The item settled is the one whose merge call
+// named the PR, else the final item, else the newest — never one that reads
+// merged already (settle nil: only the board moves and the journal are left).
+func ownerLanded(items, merges []db.WatchmanItem, pr *PRInfo, umbrella, def, head string, onGitHub bool) (*db.WatchmanItem, bool) {
 	newest := lastMerge(items)
 	if newest == nil || pr == nil || pr.State != "MERGED" || pr.BaseRef != def || !endedSince(pr, newest.CreatedAt) {
-		return db.WatchmanItem{}, false
+		return nil, false
 	}
 	if onGitHub && pr.HeadOID != head {
-		return db.WatchmanItem{}, false // work landed on the umbrella after that merge
+		return nil, false // work landed on the umbrella after that merge
 	}
 	if !onGitHub {
 		ended, _ := time.Parse(time.RFC3339, pr.EndedAt)
 		for _, m := range merges {
-			if m.Outcome == OutcomeMerged && m.DecidedAt != nil && m.DecidedAt.After(ended) {
-				return db.WatchmanItem{}, false
+			if strings.TrimSpace(m.Question) != umbrella && m.Outcome == OutcomeMerged && m.DecidedAt != nil && m.DecidedAt.After(ended) {
+				return nil, false
 			}
 		}
 	}
-	settle := *newest
-	for _, m := range items {
-		if m.RefKind == "target" {
+	var settle *db.WatchmanItem
+	pick := func(m *db.WatchmanItem) {
+		if m.Outcome != OutcomeMerged {
 			settle = m
 		}
 	}
-	for _, m := range items {
-		if n, ok := mergeMarkPR(m.Error); ok && n == pr.Number && m.Outcome != OutcomeMerged {
-			settle = m
+	pick(newest)
+	for i := range items {
+		if items[i].RefKind == "target" {
+			pick(&items[i])
+		}
+	}
+	for i := range items {
+		if n, ok := mergeMarkPR(items[i].Error); ok && n == pr.Number {
+			pick(&items[i])
 		}
 	}
 	return settle, true
@@ -353,44 +425,56 @@ func (t *Twin) umbrellaApproval(items []db.WatchmanItem) (umbrellaApproval, erro
 }
 
 // waitVoidedApproval is the drive while a newer round r voids the umbrella's
-// Approve: the twin still deciding it → wait; changes asked on it (by the
-// twin or the owner) → an umbrella session addresses them; else the owner
-// reviews it himself (or approved it: Watchman merges only on its own
-// Approve) → one card per round, so the target never idles silently.
+// Approve. The twin's review that decides r is keyed as the finish gate keys
+// it — on the session's last sent round (before any, the session): while
+// that item is open → wait. Changes asked on r (its recorded outcome: the
+// twin's request is sent on r, the owner's too) → an umbrella session
+// addresses them. Else the owner reviews r himself, or approved it
+// (Watchman merges only on its own Approve) → one card per round that it
+// waits for his decision, so the target never idles silently.
 func (t *Twin) waitVoidedApproval(ctx context.Context, a db.WatchmanArmedTarget, def string, r *db.ReviewRound) error {
-	twin, err := t.d.DB.WatchmanItemByRef("round", r.ID, "review_code")
-	if err != nil {
-		return err
-	}
-	if twin == nil && r.SessionID.Valid {
-		if twin, err = t.d.DB.WatchmanItemByRef("session", r.SessionID.Int64, "review_code"); err != nil {
+	if r.SessionID.Valid {
+		gate, err := t.d.DB.LastSentReviewRound(r.ProjectID, r.SessionID.Int64)
+		if err != nil {
 			return err
 		}
+		refKind, refID := "session", r.SessionID.Int64
+		if gate != nil {
+			refKind, refID = "round", gate.ID
+		}
+		twin, err := t.d.DB.WatchmanItemByRef(refKind, refID, "review_code")
+		if err != nil {
+			return err
+		}
+		if twin != nil && twin.State != "done" {
+			return nil // the twin decides it
+		}
 	}
-	sent := r.Status == "sent" || r.Status == "delivered"
-	switch {
-	case twin != nil && twin.State != "done":
-		return nil // the twin decides it
-	case (twin != nil && twin.Outcome == OutcomeChanges) || (sent && r.Outcome == db.ReviewOutcomeChanges):
+	if (r.Status == "sent" || r.Status == "delivered") && r.Outcome == db.ReviewOutcomeChanges {
 		return t.startUmbrellaSession(ctx, a, def)
 	}
-	reason := fmt.Sprintf("the umbrella of #%d waits for the owner's review of round #%d before it goes into %s", a.TargetID, r.ID, def)
-	_, err = t.d.DB.ParkWatchmanRoundWaitCard(ctx, a.WorkbenchID, a.TargetID, r.ID, reason, t.d.Clock())
+	reason := fmt.Sprintf("the umbrella of #%d waits for the owner's decision on round #%d before it goes into %s", a.TargetID, r.ID, def)
+	_, err := t.d.DB.ParkWatchmanRoundWaitCard(ctx, a.WorkbenchID, a.TargetID, r.ID, reason, t.d.Clock())
 	return err
 }
 
 // mayResume reports whether the umbrella's merge may go on past umbrella
 // merge item it (finished without being the last landing), the umbrella now
 // at head: deferred to the end → yes; merged but work landed after it →
-// yes; superseded → when the head moved since, or the target was armed again
-// after it ended (a Take back superseded it, not new commits); parked → only
+// yes; superseded → when the head moved since, the target was armed again
+// after it ended (a Take back superseded it, not new commits), or it is a
+// final item that failed closed for want of a round; parked → only
 // for a cause a push remedies and once the head moved; anything else → no.
 func mayResume(it db.WatchmanItem, head string, armedAt time.Time) bool {
 	switch it.Outcome {
 	case OutcomeDeferredToEnd, OutcomeMerged:
 		return true
 	case OutcomeSuperseded:
-		return it.ApprovedHead != head || (it.DecidedAt != nil && armedAt.After(*it.DecidedAt))
+		// A final item with no approving round failed closed: it goes on
+		// once a valid Approve of the head is there (the requeue records
+		// its round; the merge step checks that round again).
+		return it.ApprovedHead != head || (it.RefKind == "target" && it.RoundID == 0) ||
+			(it.DecidedAt != nil && armedAt.After(*it.DecidedAt))
 	case OutcomeParked:
 		return requeueAfterPush(it.ParkReason) && it.ApprovedHead != head
 	}
@@ -404,23 +488,38 @@ func requeueAfterPush(reason string) bool {
 	return strings.HasPrefix(reason, fixParkPrefix) || reason == reasonNoCI
 }
 
-// errNotSettled rolls back a settle whose item was already merged.
+// errNotSettled rolls back a landing whose target was taken back or whose
+// item was already settled.
 var errNotSettled = errors.New("the merge item was settled meanwhile")
 
-// settleLanded settles umbrella merge item it as merged by PR pr — Watchman's
-// merge when its own call named pr and pr merged its approved head, else the
-// owner's — with the board moves the merge step makes for an umbrella that
-// lands (its Complete leaves to Done), in one transaction that re-reads the
-// target's arming. done is false, with nothing written, when the target was
-// taken back or the item was already merged.
-func (t *Twin) settleLanded(ctx context.Context, a db.WatchmanArmedTarget, dir string, it db.WatchmanItem, pr *PRInfo, umbrella, def string) (done bool, err error) {
+// settleLanded records the umbrella's landing by PR pr: settle (nil = none
+// left to settle) finished merged — Watchman's merge when its own call named
+// pr and pr merged its approved head, else the owner's — with the board
+// moves, through landUmbrella.
+func (t *Twin) settleLanded(ctx context.Context, a db.WatchmanArmedTarget, dir string, settle *db.WatchmanItem, pr *PRInfo, umbrella, def string) (bool, error) {
+	if settle == nil {
+		return t.landUmbrella(ctx, a, db.WatchmanItem{WorkbenchID: a.WorkbenchID}, nil, umbrella, def)
+	}
+	l := &landing{choice: fmt.Sprintf("PR #%d into %s", pr.Number, pr.BaseRef), rationale: mergedBySomeoneElse}
+	if n, ok := mergeMarkPR(settle.Error); ok && n == pr.Number && pr.HeadOID == settle.ApprovedHead {
+		l.rationale = mergeCommit(ctx, t.d.Run, dir, pr.Number)
+	}
+	return t.landUmbrella(ctx, a, *settle, l, umbrella, def)
+}
+
+// landing is how landUmbrella settles its item merged.
+type landing struct{ choice, rationale string }
+
+// landUmbrella writes the umbrella's landing in def: with l, item it
+// finished merged; the board moves the merge step makes for an umbrella that
+// lands (its session's leaves and the Complete leaves to Done; each a
+// compare-and-set, so a second landing moves nothing) — in one transaction
+// that re-reads the target's arming. done is false, with nothing written,
+// when the target was taken back or it was settled meanwhile.
+func (t *Twin) landUmbrella(ctx context.Context, a db.WatchmanArmedTarget, it db.WatchmanItem, l *landing, umbrella, def string) (done bool, err error) {
 	moves, err := t.mergeLeafMoves(ctx, it, mergePlace{branch: umbrella, def: def, umbrella: umbrella, umbrellaTarget: a.TargetID}, intoMain)
 	if err != nil {
 		return false, err
-	}
-	rationale := mergedBySomeoneElse
-	if n, ok := mergeMarkPR(it.Error); ok && n == pr.Number && pr.HeadOID == it.ApprovedHead {
-		rationale = mergeCommit(ctx, t.d.Run, dir, pr.Number)
 	}
 	err = t.d.DB.WithTx(func(tx *sql.Tx) error {
 		armed, err := db.WatchmanTargetArmedTx(ctx, tx, a.TargetID)
@@ -430,12 +529,14 @@ func (t *Twin) settleLanded(ctx context.Context, a db.WatchmanArmedTarget, dir s
 		if !armed {
 			return errNotSettled
 		}
-		ok, err := db.SettleWatchmanMergedTx(ctx, tx, it.ID, fmt.Sprintf("PR #%d into %s", pr.Number, pr.BaseRef), rationale, t.d.Clock())
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errNotSettled
+		if l != nil {
+			ok, err := db.SettleWatchmanMergedTx(ctx, tx, it.ID, l.choice, l.rationale, t.d.Clock())
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errNotSettled
+			}
 		}
 		for _, m := range moves {
 			if _, err := db.CloseTargetIfTx(tx, m.id, m.from, 0, "done", m.column); err != nil {

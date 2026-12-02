@@ -91,6 +91,27 @@ func TestWatchmanTargetBusy(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, busy)
 	})
+	t.Run("failed handover start: a session being deleted is no replacement", func(t *testing.T) {
+		d, wb, root, leaf := driveFixture(t)
+		s := driveSession(t, d, wb, leaf)
+		id, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, SessionID: s, Kind: "handover", RefKind: "ask", RefID: 1})
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered', error = ?, decided_at = '2000-01-01T00:00:00Z' WHERE id = ?`,
+			WatchmanHandoverMayHaveStarted, id)
+		require.NoError(t, err)
+		next := driveSession(t, d, wb, leaf)
+		_, err = d.Exec(`UPDATE terminal_sessions SET agent_state_at = ?, delete_requested_at = ? WHERE id = ?`,
+			AgentStateStamp(time.Now()), AgentStateStamp(time.Now()), next)
+		require.NoError(t, err)
+		busy, err := d.WatchmanTargetBusy(root)
+		require.NoError(t, err)
+		assert.True(t, busy, "deleting")
+		_, err = d.Exec(`UPDATE terminal_sessions SET delete_requested_at = NULL WHERE id = ?`, next)
+		require.NoError(t, err)
+		busy, err = d.WatchmanTargetBusy(root)
+		require.NoError(t, err)
+		assert.False(t, busy, "the same session, kept")
+	})
 	t.Run("another target's merge", func(t *testing.T) {
 		d, wb, root, _ := driveFixture(t)
 		other := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "other")
@@ -253,8 +274,62 @@ func TestWatchmanUnsettledMergeCalls(t *testing.T) {
 	add(3, "feature/x", "merged", WatchmanMergeCallPrefix+"#6 at 2026-12-01T09:00:00Z") // settled
 	add(4, "task/y", "parked", WatchmanMergeCallPrefix+"#8 at 2026-12-01T10:00:00Z")    // another branch
 	add(5, "feature/x", "parked", "")                                                   // no call
+	closed := add(6, "feature/x", "parked", WatchmanMergeCallPrefix+"#5 at 2026-12-01T08:00:00Z")
+	_, err := d.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, WatchmanParkPRClosed, closed) // its PR closed: settled
+	require.NoError(t, err)
 	got, err := d.WatchmanUnsettledMergeCalls(ctx, mine)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	assert.Equal(t, marked, got[0].ID)
+}
+
+// A merge call's fate is recorded on its item in any state but one a live
+// pass holds: merged (choice, rationale) or parked on the PR's close, the
+// mark kept; never twice.
+func TestSettleWatchmanMergeCall(t *testing.T) {
+	ctx := context.Background()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	mark := WatchmanMergeCallPrefix + "#7 at 2026-12-01T10:00:00Z"
+	add := func(ref int64, state, lease string) int64 {
+		id, _, err := d.queueWatchmanItemOnce(WatchmanItem{WorkbenchID: wb, Kind: "merge", RefKind: "round", RefID: ref, Question: "feature/x"})
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE watchman_items SET state = ?, lease_until = NULLIF(?, ''), error = ? WHERE id = ?`, state, lease, mark, id)
+		require.NoError(t, err)
+		return id
+	}
+	settle := func(id int64, merged bool) bool {
+		var ok bool
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			var err error
+			if merged {
+				ok, err = SettleWatchmanMergedTx(ctx, tx, id, "PR #7 into main", "mc1", now)
+			} else {
+				ok, err = SettleWatchmanMergeClosedTx(ctx, tx, id, now)
+			}
+			return err
+		}))
+		return ok
+	}
+	queued := add(1, "queued", "")
+	assert.True(t, settle(queued, true), "a queued item taken back")
+	it, err := d.WatchmanItemByRef("round", 1, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "done", it.State)
+	assert.Equal(t, "merged", it.Outcome)
+	assert.Equal(t, "mc1", it.Rationale)
+	assert.Nil(t, it.LeaseUntil)
+	assert.False(t, settle(queued, true), "never twice")
+	assert.False(t, settle(queued, false), "a merged item is not closed")
+
+	held := add(2, "deciding", now.Add(time.Hour).Format(time.RFC3339))
+	assert.False(t, settle(held, true), "a live pass holds it")
+	stale := add(3, "deciding", now.Add(-time.Hour).Format(time.RFC3339))
+	assert.True(t, settle(stale, false), "a lease run out")
+	it, err = d.WatchmanItemByRef("round", 3, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "parked", it.Outcome)
+	assert.Equal(t, WatchmanParkPRClosed, it.ParkReason)
+	assert.Equal(t, mark, it.Error, "the mark stays")
 }

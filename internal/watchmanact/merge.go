@@ -57,7 +57,7 @@ const (
 
 // Park copy (spec, exact).
 const (
-	reasonPRClosed     = "the PR was closed"
+	reasonPRClosed     = db.WatchmanParkPRClosed
 	reasonNoCI         = "CI never reported on the PR"
 	reasonPROpenFailed = "the PR could not be opened"
 	reasonGitHubDown   = "GitHub could not be reached"
@@ -781,15 +781,26 @@ func (j *job) reconcileCalled(ctx context.Context, p mergePlace, n int) {
 }
 
 // reconcileOtherCall settles the umbrella's merge call made by another item
-// (other, its mark naming the PR) before this item may call one: other still
-// open → it reconciles itself, this one waits; PR MERGED → other settled
-// merged (Watchman's merge when it landed other's approved head) and this
-// item goes on next pass; CLOSED → parked; still OPEN → waits up to
-// mergeWaitMax after that call, then parks.
+// (other, its mark naming the PR) before this item may call one. other
+// still open and armed → it reconciles itself, this one waits; other taken
+// back (never leased again) or done → its PR is read by number, never merged
+// here: MERGED → other settled merged with its own board moves (Watchman's
+// merge when it landed other's approved head) and this item goes on next
+// pass; CLOSED → other settled parked on the close (that PR is never merged;
+// a new PR of the branch may be) and this item goes on next pass, where a PR
+// closed on its own head parks it; still OPEN → waits up to mergeWaitMax
+// after that call, then parks (one card).
 func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.WatchmanItem) {
 	if other.State != "done" {
-		j.deferFor(ciDefer)
-		return
+		armed, err := j.t.d.DB.WatchmanItemArmed(other.SessionID, other.TargetID)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if armed {
+			j.deferFor(ciDefer)
+			return
+		}
 	}
 	n, ok := mergeMarkPR(other.Error)
 	if !ok {
@@ -803,20 +814,20 @@ func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.Wat
 	}
 	switch pr.State {
 	case "MERGED":
-		rationale := mergedBySomeoneElse
-		if pr.HeadOID == other.ApprovedHead {
-			rationale = mergeCommit(ctx, j.t.d.Run, p.dir, n)
+		if err := j.t.settleOtherMerged(ctx, p.dir, other, pr, j.now()); err != nil {
+			j.fail(ctx, err)
+			return
 		}
+		j.deferFor(ciDefer)
+	case "CLOSED":
 		if err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
-			_, err := db.SettleWatchmanMergedTx(ctx, tx, other.ID, fmt.Sprintf("PR #%d into %s", n, pr.BaseRef), rationale, j.now())
+			_, err := db.SettleWatchmanMergeClosedTx(ctx, tx, other.ID, j.now())
 			return err
 		}); err != nil {
 			j.fail(ctx, err)
 			return
 		}
 		j.deferFor(ciDefer)
-	case "CLOSED":
-		j.park(ctx, reasonPRClosed)
 	default:
 		called, ok := mergeMarkTime(other.Error)
 		if !ok || j.now().Sub(called) >= mergeWaitMax {
@@ -825,6 +836,57 @@ func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.Wat
 		}
 		j.deferFor(ciDefer)
 	}
+}
+
+// settleOtherMerged records merge item other merged by PR pr (read MERGED by
+// the number its merge call named) together with the board moves its own
+// merge makes — its session's leaves, its target, the base it landed in — in
+// one transaction. The moves are written only while other's session or
+// target is still armed (re-read in the transaction); a Take back leaves the
+// board alone and records the merge only. A settle that matches no row (it
+// reads merged already, or a live pass holds it) writes nothing.
+func (t *Twin) settleOtherMerged(ctx context.Context, dir string, other db.WatchmanItem, pr *PRInfo, now time.Time) error {
+	rationale := mergedBySomeoneElse
+	if pr.HeadOID == other.ApprovedHead {
+		rationale = mergeCommit(ctx, t.d.Run, dir, pr.Number)
+	}
+	armed, err := t.d.DB.WatchmanItemArmed(other.SessionID, other.TargetID)
+	if err != nil {
+		return err
+	}
+	var moves []leafMove
+	if armed {
+		op, err := t.mergePlaceOf(ctx, other)
+		if err != nil {
+			return fmt.Errorf("reading where merge item %d merged: %w", other.ID, err)
+		}
+		into := intoMain
+		if pr.BaseRef != op.def {
+			into = intoUmbrella
+		}
+		if moves, err = t.mergeLeafMoves(ctx, other, op, into); err != nil {
+			return fmt.Errorf("reading the leaves merge item %d closes: %w", other.ID, err)
+		}
+	}
+	err = t.d.DB.WithTx(func(tx *sql.Tx) error {
+		ok, err := db.SettleWatchmanMergedTx(ctx, tx, other.ID, fmt.Sprintf("PR #%d into %s", pr.Number, pr.BaseRef), rationale, now)
+		if err != nil || !ok || len(moves) == 0 {
+			return err
+		}
+		if armed, err := db.WatchmanItemArmedTx(tx, other.SessionID, other.TargetID); err != nil || !armed {
+			return err
+		}
+		for _, m := range moves {
+			if _, err := db.CloseTargetIfTx(tx, m.id, m.from, 0, "done", m.column); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		t.wake()
+	}
+	return err
 }
 
 // prFate sorts the PR read for an item approved at head and created at
