@@ -326,3 +326,116 @@ final class ChatApprovalWiringTests: XCTestCase {
         XCTAssertFalse(card.toneUse.isWaitingOrAsk)
     }
 }
+
+/// The kept draft of a main-chat conversation around a relay send (CHAT-01): the coordinator settles it only for a
+/// screen that is closed (its composer cannot), with the sent quotes; a live composer settles its own field; a
+/// refusal or a fixed answer leaves it.
+@MainActor
+final class ChatKeptDraftTests: XCTestCase {
+    private var sleeper: TickSleeper!
+    private var recorder: RecordingChatSender!
+
+    override func setUp() async throws {
+        sleeper = TickSleeper()
+        recorder = RecordingChatSender()
+    }
+
+    override func tearDown() async throws {
+        sleeper.cancelAll()
+    }
+
+    private func applied(_ index: Int) -> ActionRequestPayload {
+        var echo = ActionRequestPayload(id: RecordingChatSender.actionID(index), kind: .chatTurn, entityID: nil, createdAt: ChatFixture.now)
+        echo.status = .applied
+        echo.result = ["user_message_id": .integer(40), "assistant_message_id": .integer(41), "turn_id": .string("t")]
+        return echo
+    }
+
+    /// A screen on chat 7 with its composer on screen, as the view registers it.
+    private func screen(_ center: ChatsCenter) -> ChatComposerModel {
+        center.setGate(ChatsGateModel(ChatFixture.inputs()))
+        let (_, composer) = center.conversation(ChatRoute(id: 7))
+        center.composerAppeared(composer)
+        return composer
+    }
+
+    /// The view's draft wiring.
+    private func type(_ center: ChatsCenter, _ composer: ChatComposerModel, _ text: String) {
+        composer.draft = text
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes)
+    }
+
+    private func send(_ composer: ChatComposerModel) async throws -> Task<Bool, Never> {
+        let send = Task { await composer.send() }
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        return send
+    }
+
+    private func finish(_ task: Task<Bool, Never>) async throws {
+        var done = false
+        Task { _ = await task.value; done = true }
+        try await pollBounded({ done }, "the send finished")
+    }
+
+    func testAClosedScreensKeptDraftIsSettledWithItsQuotes() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        composer.addQuote("the SSO deadline")
+        type(center, composer, "When?")
+        let send = try await send(composer)
+        center.composerDisappeared(composer)
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "")
+        XCTAssertEqual(center.drafts.draft(7).quotes, [], "the sent quotes leave with the text")
+    }
+
+    func testTextTypedAfterASendSurvivesAClosedScreen() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        type(center, composer, "Hi")
+        let send = try await send(composer)
+        type(center, composer, "Hi and more")
+        center.composerDisappeared(composer)
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "and more")
+    }
+
+    func testARefusedSendLeavesTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        type(center, composer, "Hi")
+        let send = try await send(composer)
+        center.composerDisappeared(composer)
+        var snapshot = center.snapshot
+        snapshot.failures = [RecordingChatSender.actionID(1): ChatActionFailure(reason: .conversationBusy, message: "busy")]
+        center.apply(snapshot)
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "Hi", "a refused send is never settled away")
+    }
+
+    func testAFixedAnswerLeavesAnUnrelatedDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        type(center, composer, "Yes, and also the budget")
+        let answer = Task { await composer.sendFixed("Yes"); return true }
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "answered")
+        center.composerDisappeared(composer)
+        center.receiveApplied(applied(1))
+        try await finish(answer)
+        XCTAssertEqual(center.drafts.draft(7).text, "Yes, and also the budget")
+    }
+
+    func testTypingDuringAnInFlightSendKeepsAllOfIt() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        type(center, composer, "Hi")
+        let send = try await send(composer)
+        type(center, composer, "Hi Hi again")
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(composer.draft, "Hi again", "the live composer settles its own field")
+        XCTAssertEqual(center.drafts.draft(7).text, "Hi Hi again", "the coordinator leaves a live composer's draft to it")
+    }
+}

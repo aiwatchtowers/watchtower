@@ -31,6 +31,8 @@ final class InboxTuneSession: Identifiable {
     @ObservationIgnored private weak var center: ChatsCenter?
     @ObservationIgnored private var visible = false
     @ObservationIgnored private var starting = false
+    /// The last `tune_start` was refused or failed: its reason is the composer's line, and Send starts it again.
+    @ObservationIgnored private var startFailed = false
     /// The hub answers now, and which tower it is (`follow`): Send's hold reads them.
     @ObservationIgnored private var online = false
     @ObservationIgnored private var host = TowerHost.mac
@@ -50,8 +52,19 @@ final class InboxTuneSession: Identifiable {
     /// The chat's id is known: the composer takes its kept draft (what was typed, or a send a relaunch gave back
     /// with its reason as `notice`), and Send is held while a send of it is still on its way.
     private func adopted(_ id: Int64) {
-        followed = composer.draft
-        draftChanged(id)
+        // What was typed while the chat opened goes beside the kept draft (as a relaunch's restore merges), and is kept.
+        // A send that opened the chat keeps its field as it is (its own settle follows).
+        guard !composer.isSending else {
+            followed = composer.draft
+            updateHold()
+            return
+        }
+        let typed = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kept = center?.drafts.draft(id).text ?? ""
+        let merged = typed.isEmpty ? kept : kept.isEmpty || kept == composer.draft ? composer.draft : kept + "\n\n" + composer.draft
+        composer.draft = merged
+        followed = merged
+        keepDraft()
         updateHold()
     }
 
@@ -75,7 +88,7 @@ final class InboxTuneSession: Identifiable {
     /// tab's) — never two of the same text.
     var currentHold: String? {
         guard online else { return ChatText.waitingForHub(host) }
-        guard let id = conversation.conversationID else { return ChatText.opening(host) }
+        guard let id = conversation.conversationID else { return startFailed ? nil : ChatText.opening(host) }
         return center?.hold(id, composerSending: composer.isSending, host: host)
     }
 
@@ -99,6 +112,8 @@ final class InboxTuneSession: Identifiable {
     func setVisible(_ visible: Bool) {
         self.visible = visible
         if visible, content == .chat { conversation.start() } else { conversation.stop() }
+        // While on screen the composer owns the chat's kept draft (it settles its own field after a send).
+        if visible { center?.composerAppeared(composer) } else { center?.composerDisappeared(composer) }
     }
 
     static func content(_ inputs: ChatsGateInputs) -> InboxTuneContent {
@@ -140,7 +155,7 @@ final class InboxTuneSession: Identifiable {
         guard content == .chat, gate.online, conversation.conversationID == nil, !starting else { return }
         starting = true
         Task {
-            await composer.prepareConversation()
+            startFailed = await composer.prepareConversation() == nil
             starting = false
             updateHold()
         }

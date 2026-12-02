@@ -42,15 +42,16 @@ final class ChatDraftStore {
         onChange?(conversation)
     }
 
-    /// An applied send's text leaves the kept draft (what was typed after it stays), so a screen opened later never
-    /// offers the sent text again.
-    func settle(sent: String, conversation: Int64) {
+    /// An applied send's text and quotes leave the kept draft (what was typed after it stays), so a screen opened
+    /// later never offers them again.
+    func settle(sent: String, quotes: [String], conversation: Int64) {
         update(conversation) { draft in
             if draft.text == sent {
                 draft.text = ""
             } else if !sent.isEmpty, draft.text.hasPrefix(sent) {
                 draft.text = String(draft.text.dropFirst(sent.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
+            draft.quotes.removeAll { quotes.contains($0.quote) }
         }
     }
 
@@ -242,6 +243,11 @@ final class ChatSendCoordinator {
     @ObservationIgnored private let copy: ChatOfflineCopy
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private let withdraw: ChatWithdraw
+    /// Whether a composer on screen is sending into the conversation: it settles its own field (and the view keeps
+    /// it); without one (the screen closed mid-send) an applied send settles the kept draft here.
+    @ObservationIgnored var ownsDraft: (Int64) -> Bool = { _ in false }
+    /// Hears a send ending or a recovered one settling: what holds Send may have moved.
+    @ObservationIgnored var onPendingChange: (() -> Void)?
     @ObservationIgnored private var waiters: [String: CheckedContinuation<Echo, Never>] = [:]
     /// Echoes that came before their waiter. Only a send in flight can still claim one: a send's own are dropped
     /// when it ends, and every one once no send is in flight (an applied chat_new/chat_turn of no send here).
@@ -347,8 +353,11 @@ final class ChatSendCoordinator {
             } else {
                 pending[conversation] = nil
             }
-            // A composer that keeps its own draft clears it; the kept copy of it goes here, even with the screen closed.
-            if !request.restoresDraft, let sent = request.draft?.text { drafts.settle(sent: sent, conversation: conversation) }
+            // A composer that keeps its own draft settles its field itself; once its screen closed, the kept copy of
+            // what it sent (never a fixed answer's, which carries no draft) is settled here.
+            if !request.restoresDraft, let sent = request.draft, !ownsDraft(conversation) {
+                drafts.settle(sent: sent.text, quotes: sent.quotes.map(\.quote), conversation: conversation)
+            }
             return .applied(conversationID: conversation, result: result)
         case let .failed(failure):
             let message = refuse(request, conversation: conversation, message: failure.message, record: record)
@@ -403,6 +412,7 @@ final class ChatSendCoordinator {
             let record = recovered.remove(at: index)
             forget(record)
             pending[record.conversationID] = nil
+            onPendingChange?()
         }
         if waiters[action.id] != nil || [.chatNew, .chatTurn, .tuneTurn].contains(action.kind) || requestsInFlight > 0 {
             resolve(action.id, .applied(action.result))
@@ -439,6 +449,7 @@ final class ChatSendCoordinator {
     /// usual patience); a turn gone from the outbox was applied.
     func recover(failures: [String: ChatActionFailure], queued: [String: QueuedChatAction]) {
         guard !recovered.isEmpty else { return }
+        defer { onPendingChange?() }
         for var record in recovered {
             if record.turnActionID == nil, let turn = Self.queuedTurn(of: record, in: queued) {
                 // Killed after the outbox took the turn, before the kept send heard its id (M2): the outbox has it.
@@ -672,6 +683,7 @@ final class ChatSendCoordinator {
         sendsInFlight -= 1
         for id in [record.newActionID, record.turnActionID].compactMap({ $0 }) { early[id] = nil }
         if sendsInFlight == 0 { early.removeAll() }
+        onPendingChange?()
     }
 
     /// Echoes held for a waiter not there yet (tests).

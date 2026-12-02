@@ -259,9 +259,14 @@ final class TuneChatClient: ChatClient {
     /// `tune_turn`, kept in `chat_outgoing` until applied. The applied answer carries no turn id for the model to
     /// keep: Stop comes from the record alone (`chatFeed`), so a stale id never offers Stop on someone else's turn.
     private func turn(_ request: ChatTurnRequest) async throws -> ChatEcho {
+        // One turn at a time: a fixed answer while a send of this chat is still on its way waits (the hold says so).
+        guard !sender.isSending(request.conversationID) else {
+            return .refused(code: "conversation_busy", message: ChatText.waitingForHub(host))
+        }
+        // A fixed answer (a card's) carries no draft: nothing of the kept draft is settled by it.
+        let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quotes.map { ChatQuoteDraft(quote: $0, comment: "") }) }
         let send = ChatSendCoordinator.Request(
-            conversationID: request.conversationID, text: request.text,
-            draft: ChatDraft(text: request.draft?.text ?? request.text), restoresDraft: false, tune: true
+            conversationID: request.conversationID, text: request.text, draft: draft, restoresDraft: false, tune: true
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case .applied: return .applied(.none)

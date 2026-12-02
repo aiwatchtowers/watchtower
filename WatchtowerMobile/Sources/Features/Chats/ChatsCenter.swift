@@ -235,6 +235,8 @@ final class ChatsCenter {
     /// The replica the observation reads (`start`); the client reads a record from it before the first snapshot.
     @ObservationIgnored private var replica: ReplicaStore?
     @ObservationIgnored private var relayClient: RelayChatClient?
+    /// The conversation screens' composers on screen (held weakly).
+    @ObservationIgnored private var liveComposers: [WeakComposer] = []
     /// The open Tune sheets (held weakly), told of every snapshot and every draft change.
     @ObservationIgnored private var tuneSessions: [WeakTuneSession] = []
     @ObservationIgnored private var chatList: ChatListModel?
@@ -268,6 +270,8 @@ final class ChatsCenter {
         self.staging = staging
         prefetch = ChatPrefetcher(sender: sender, copy: copy, now: now, sleep: sleep)
         prefetch.onPatience = { [weak self] in self?.stepPrefetch() }
+        sending.ownsDraft = { [weak self] conversation in self?.hasLiveComposer(conversation) ?? false }
+        sending.onPendingChange = { [weak self] in self?.tuneSessions.forEach { $0.session?.updateHold() } }
     }
 
     /// The Chats tab's line while the copy is off (nil otherwise).
@@ -334,6 +338,23 @@ final class ChatsCenter {
         routings.removeAll { $0.model == nil }
         routings.append(WeakRouting(model: routing))
         return routing
+    }
+
+    /// A conversation screen's composer came on screen: while it is, it owns its conversation's kept draft and
+    /// settles its own field after a send (`ChatSendCoordinator.ownsDraft`).
+    func composerAppeared(_ composer: ChatComposerModel) {
+        liveComposers.removeAll { $0.composer == nil || $0.composer === composer }
+        liveComposers.append(WeakComposer(composer: composer))
+    }
+
+    /// A conversation screen's composer left the screen: a send it made settles the kept draft instead.
+    func composerDisappeared(_ composer: ChatComposerModel) {
+        liveComposers.removeAll { $0.composer == nil || $0.composer === composer }
+    }
+
+    /// A composer on screen is sending into `conversation`: it settles its own field when the send is applied.
+    func hasLiveComposer(_ conversation: Int64) -> Bool {
+        liveComposers.contains { $0.composer?.conversation.conversationID == conversation && $0.composer?.isSending == true }
     }
 
     /// The composer's text and quotes, kept per conversation while the screen is away; the notice a relaunch left goes
@@ -518,6 +539,11 @@ private struct SleepClock: ChatUIClock {
     func sleep(for duration: Duration) async throws {
         try await sleep(duration)
     }
+}
+
+/// A composer on screen, held weakly by the center.
+private struct WeakComposer {
+    weak var composer: ChatComposerModel?
 }
 
 /// An open Tune sheet, held weakly by the center.
