@@ -150,10 +150,11 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "cli zip: checksums.txt does not include the CLI zip"
         return
     fi
-    # Made after the app zip's notarization, before the checksums.
+    # Made after the notarization (the DMG, which carries the app and its CLI),
+    # before the checksums.
     local zip_line notary_line sum_line
     zip_line=$(grep -n '# BEGIN cli-zip' "$BUILD_APP" | cut -d: -f1)
-    notary_line=$(grep -n 'xcrun notarytool submit "\$ZIP_NAME"' "$BUILD_APP" | cut -d: -f1)
+    notary_line=$(grep -n 'xcrun notarytool submit "\$DMG_PATH"' "$BUILD_APP" | cut -d: -f1)
     sum_line=$(grep -n '^shasum -a 256' "$BUILD_APP" | cut -d: -f1)
     if [ "$zip_line" -le "$notary_line" ] || [ "$zip_line" -ge "$sum_line" ]; then
         note_fail "cli zip: block at line $zip_line is not between the notarization ($notary_line) and the checksums ($sum_line)"

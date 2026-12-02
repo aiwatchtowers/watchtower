@@ -960,74 +960,24 @@ rm -rf "$DMG_STAGING"
 
 DMG_SIZE=$(du -h "$DMG_PATH" | cut -f1)
 
-# Create ZIP (used by auto-update + install script)
-echo "==> Creating ZIP..."
-ZIP_NAME="Watchtower-${VERSION}${FLAVOR_SUFFIX}-arm64.zip"
-cd "$STAGE_DIR"
-ditto -c -k --keepParent "$APP_NAME.app" "$ZIP_NAME"
-ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
-
-# Notarize if credentials are configured
+# Notarize once: the DMG, the outermost container. Apple's notary records a
+# ticket for every piece of code inside it (the app, its frameworks, the CLI),
+# so after one wait both the DMG and the app bundle can be stapled. The ZIP is
+# then made from the stapled app. Before, the ZIP was notarized, the app
+# stapled, the DMG rebuilt and notarized again: two notary waits in a row.
+# Trade-off: the app inside the DMG carries no ticket of its own; the DMG's
+# stapled ticket covers it, and Gatekeeper finds the app's ticket online.
 if [ "$SIGN_IDENTITY" != "-" ] && [ -n "$NOTARIZE_PROFILE" ]; then
-    echo "==> Notarizing ZIP..."
-    xcrun notarytool submit "$ZIP_NAME" \
-        --keychain-profile "$NOTARIZE_PROFILE" \
-        --wait
-
-    echo "==> Stapling app bundle..."
-    xcrun stapler staple "$APP_BUNDLE"
-
-    # Re-create DMG with stapled app
-    echo "==> Re-creating DMG with stapled app..."
-    rm -f "$DMG_PATH"
-    DMG_STAGING="$STAGE_DIR/dmg-staging"
-    rm -rf "$DMG_STAGING"
-    mkdir -p "$DMG_STAGING"
-    cp -R "$APP_BUNDLE" "$DMG_STAGING/"
-    # No manual Applications symlink — see the first DMG block.
-
-    if command -v create-dmg &>/dev/null; then
-        create-dmg \
-            --volname "Watchtower" \
-            --volicon "$APP_BUNDLE/Contents/Resources/AppIcon.icns" \
-            --window-pos 200 120 \
-            --window-size 600 400 \
-            --icon-size 100 \
-            --icon "$APP_NAME.app" 150 185 \
-            --icon "Applications" 450 185 \
-            --hide-extension "$APP_NAME.app" \
-            --app-drop-link 450 185 \
-            --no-internet-enable \
-            "$DMG_PATH" \
-            "$DMG_STAGING" || {
-                [ $? -eq 2 ] || exit 1
-            }
-    else
-        ln -s /Applications "$DMG_STAGING/Applications"
-        hdiutil create \
-            -volname "Watchtower" \
-            -srcfolder "$DMG_STAGING" \
-            -ov \
-            -format UDZO \
-            "$DMG_PATH"
-    fi
-    rm -rf "$DMG_STAGING"
-
-    echo "==> Notarizing DMG..."
+    echo "==> Notarizing DMG (covers the app inside)..."
     xcrun notarytool submit "$DMG_PATH" \
         --keychain-profile "$NOTARIZE_PROFILE" \
         --wait
 
-    echo "==> Stapling DMG..."
+    echo "==> Stapling DMG and app bundle..."
     xcrun stapler staple "$DMG_PATH"
-
-    # Re-create ZIP with stapled app
-    echo "==> Re-creating ZIP with stapled app..."
-    rm -f "$ZIP_NAME"
-    ditto -c -k --keepParent "$APP_NAME.app" "$ZIP_NAME"
-
-    DMG_SIZE=$(du -h "$DMG_PATH" | cut -f1)
-    ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
+    xcrun stapler staple "$APP_BUNDLE"
+    xcrun stapler validate "$DMG_PATH"
+    xcrun stapler validate "$APP_BUNDLE"
 else
     if [ "$SIGN_IDENTITY" = "-" ]; then
         echo "==> Skipping notarization (ad-hoc signing)"
@@ -1036,11 +986,20 @@ else
     fi
 fi
 
+# Create ZIP (used by auto-update + install script) — from the stapled app on
+# the notarized branch.
+echo "==> Creating ZIP..."
+ZIP_NAME="Watchtower-${VERSION}${FLAVOR_SUFFIX}-arm64.zip"
+cd "$STAGE_DIR"
+rm -f "$ZIP_NAME"
+ditto -c -k --keepParent "$APP_NAME.app" "$ZIP_NAME"
+ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
+
 # BEGIN cli-zip (extracted verbatim by scripts/tests/test-build-app-relay.sh)
 # The CLI-only Mac download (Go hub, a headless host): the bundle's signed
 # Contents/MacOS/watchtower alone. Only on the signed, notarized branch — its
-# cdhash was in the notarized ZIP, so Gatekeeper finds the ticket online (a
-# bare Mach-O cannot be stapled). The ad-hoc branch makes none.
+# cdhash was in the notarized DMG (inside the app), so Gatekeeper finds the
+# ticket online (a bare Mach-O cannot be stapled). The ad-hoc branch makes none.
 CLI_ZIP_NAME=""
 if [ "$SIGN_IDENTITY" != "-" ] && [ -n "$NOTARIZE_PROFILE" ]; then
     CLI_ZIP_NAME="Watchtower-CLI-${VERSION}${FLAVOR_SUFFIX}-arm64.zip"
