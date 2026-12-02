@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -22,6 +23,7 @@ import (
 	"watchtower/internal/gitbin"
 	"watchtower/internal/kb"
 	"watchtower/internal/workbenchfolders"
+	"watchtower/internal/workbenchgit"
 )
 
 const folderTestBin = "/usr/local/bin/watchtower"
@@ -639,4 +641,62 @@ func plainDir(t *testing.T, name string) string {
 	dir := filepath.Join(root, name)
 	require.NoError(t, os.MkdirAll(dir, 0o755))
 	return dir
+}
+
+// Removing the home folder moves the home: the old home's spare worktree is
+// retired as a workbench delete retires it — under the placement lock,
+// taken before the home moves and let go once the spare is gone (the
+// install leaves the folder after it). Removing another folder leaves the
+// spare.
+func TestFolderRemoveOfTheHomeRetiresItsSpare(t *testing.T) {
+	f := newFolderFixture(t)
+	home := gitBranchRepo(t)
+	pid, err := f.database.CreateWorkbench("real", home)
+	require.NoError(t, err)
+	f.pid, f.app = pid, home
+	site := plainDir(t, "site")
+	require.True(t, f.add(t, site).OK)
+	other := plainDir(t, "other")
+	require.True(t, f.add(t, other).OK)
+	ctx := context.Background()
+	o := workbenchgit.Options{Folder: home}
+	built, err := workbenchgit.BuildSpare(ctx, o, pid, nil)
+	require.NoError(t, err, "%+v", built)
+	head, err := workbenchgit.SpareCleanHead(ctx, o, pid)
+	require.NoError(t, err)
+	require.NoError(t, workbenchgit.LockSpareAt(ctx, o, pid, head))
+
+	out, errOut, err := runFolder(t, "remove", "--workbench", f.id(), "--folder", other, "--json")
+	require.NoError(t, err, errOut)
+	require.True(t, decodeFolderResult(t, out).OK, out)
+	_, state := spareState(t, home, pid)
+	require.Equal(t, workbenchgit.SpareReady, state, "another folder's removal leaves the home's spare")
+
+	prev := lockSparePlacement
+	t.Cleanup(func() { lockSparePlacement = prev })
+	var order []string
+	lockSparePlacement = func(lctx context.Context, path string) (func(), error) {
+		assert.True(t, strings.HasSuffix(path, "workbench-"+f.id()+".place.lock"), path)
+		wb, err := f.database.GetWorkbench(pid)
+		require.NoError(t, err)
+		assert.Equal(t, home, wb.FolderPath, "the lock is taken before the home moves")
+		assert.DirExists(t, built.Path)
+		order = append(order, "lock")
+		unlock, err := prev(lctx, path)
+		require.NoError(t, err)
+		return func() {
+			assert.NoDirExists(t, built.Path, "the spare is gone before the lock is let go")
+			order = append(order, "unlock")
+			unlock()
+		}, nil
+	}
+	out, errOut, err = runFolder(t, "remove", "--workbench", f.id(), "--folder", home, "--json")
+	require.NoError(t, err, errOut)
+	require.True(t, decodeFolderResult(t, out).OK, out)
+	assert.Equal(t, []string{"lock", "unlock"}, order)
+	assert.NoDirExists(t, built.Path)
+	assert.Empty(t, strings.TrimSpace(gitOut(t, home, "branch", "--list", "wt/"+workbenchgit.SpareName(pid))))
+	wb, err := f.database.GetWorkbench(pid)
+	require.NoError(t, err)
+	assert.Equal(t, site, wb.FolderPath)
 }

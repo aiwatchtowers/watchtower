@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -310,10 +311,27 @@ func runWorkbenchFolderRemove(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return folderRefused(cmd, database, err)
 	}
+	// Removing the home folder moves the home: the old home's spare worktree
+	// (#2544) is retired with it, as a workbench delete retires it — under
+	// the placement lock (lock order folder → placement → the repository's
+	// worktree lock, as the delete's), taken before the row changes so no
+	// start claims the old home's spare meanwhile, and before the install
+	// goes, while the shared exclude lines still hide the spare's own
+	// install files.
+	wasHome := strings.EqualFold(filepath.Clean(p.FolderPath), filepath.Clean(f.FolderPath))
+	releasePlacement, lockNote := func() {}, ""
+	if wasHome {
+		releasePlacement, lockNote = lockWorkbenchPlacement(ctx, cfg.DBPath(), p.ID)
+	}
+	defer releasePlacement()
 	f, err = workbenchfolders.Remove(ctx, database, f.ID, folderLiveSessions(cfg, database))
 	if err != nil {
 		return folderRefused(cmd, database, err)
 	}
+	if wasHome {
+		retireOldHomeSpare(ctx, cmd.ErrOrStderr(), database, folderBench(p, f), lockNote)
+	}
+	releasePlacement()
 	// After the commit (spec §6.3): Watchtower's install out of the folder
 	// (PROJ-02 for that folder; files and git untouched, PROJ-24), then its
 	// documents out of the index.
@@ -332,6 +350,24 @@ func runWorkbenchFolderRemove(cmd *cobra.Command, _ []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: dropping %s's documents from search failed: %v (the next index pass drops them)\n", f.Name, err)
 	}
 	return folderDone(cmd, database, f, step, fmt.Sprintf("Removed %s from workbench %d.", f.Name, p.ID))
+}
+
+// retireOldHomeSpare removes the spare worktree of oldHome, the folder that
+// was the workbench's home, with the workbench delete's rules
+// (removeWorkbenchSpare: only the workbench's own spare; one with work in it,
+// or held by a session row, stays and is named). Every note is a warning on
+// stderr; the folder remove goes on whatever it says. The caller holds the
+// placement lock.
+func retireOldHomeSpare(ctx context.Context, stderr io.Writer, database *db.DB, oldHome *db.Workbench, lockNote string) {
+	held, heldErr := database.HeldWorktreeBranches(ctx)
+	spare := removeWorkbenchSpare(ctx, oldHome, held, heldErr)
+	notes := spare.Notes
+	if lockNote != "" {
+		notes = append([]string{lockNote}, notes...)
+	}
+	for _, n := range notes {
+		fmt.Fprintf(stderr, "warning: %s\n", n)
+	}
 }
 
 func runWorkbenchFolderLocate(cmd *cobra.Command, _ []string) error {
