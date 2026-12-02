@@ -46,9 +46,7 @@ enum SessionStartText {
 
     /// The hub's message, else a fallback for the reason.
     static func failure(_ row: PendingAction, fallback: String) -> String {
-        if let message = row.errorMessage, !message.isEmpty, message != ActionOutbox.noMessageFallback {
-            return message
-        }
+        if let message = row.hubMessage { return message }
         return row.reason == .outcomeUnknown ? outcomeUnknown : fallback
     }
 

@@ -327,7 +327,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 			return err
 		}
 		if skipped {
-			out, run = Outcome{Status: wire.StatusExpired, Reason: reasonExpired}, false
+			out, run = expiredOutcome(), false
 		}
 	}
 	if run {
@@ -484,10 +484,13 @@ func (p *Processor) gate(b mailbox, a wire.ActionRequest, reg registration, regi
 		return Outcome{Status: wire.StatusExpired, Reason: reasonExpired, Message: clockAheadMessage}, false
 	}
 	if age > maxAge {
-		return Outcome{Status: wire.StatusExpired, Reason: reasonExpired}, false
+		return expiredOutcome(), false
 	}
-	if slices.Contains(RefusedKinds, a.Kind) || !registered {
-		return failed(reasonUnsupported, ""), false
+	if slices.Contains(RefusedKinds, a.Kind) {
+		return failed(reasonUnsupported, refusedKindMessage), false
+	}
+	if !registered {
+		return failed(reasonUnsupported, unsupportedMessage), false
 	}
 	return Outcome{}, true
 }

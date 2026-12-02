@@ -223,3 +223,32 @@ public struct PendingAction: Equatable, Identifiable {
     public let delivery: Delivery?
     public let undeliveredReason: UndeliveredReason?
 }
+
+public extension PendingAction {
+    /// The hub's own sentence on a failed row; nil when the echo carried none (stored as
+    /// `ActionOutbox.noMessageFallback`) or an empty one, so a screen shows its own text for the reason (#2570).
+    var hubMessage: String? {
+        guard let errorMessage, !errorMessage.isEmpty, errorMessage != ActionOutbox.noMessageFallback else { return nil }
+        return errorMessage
+    }
+
+    /// A failed row's sentence: the hub's own, else its reason's `failureText`, else `fallback`.
+    func failureText(fallback: String) -> String {
+        hubMessage ?? reason?.failureText ?? fallback
+    }
+}
+
+public extension ActionReason {
+    /// The sentence of an action that failed for this reason when the hub sent none (the go hub's
+    /// `actions.FallbackMessage`); nil for a reason each screen words itself.
+    var failureText: String? {
+        switch self {
+        case .expired: "Your tower did not get this in time — send it again"
+        case .unsupportedInPOC: "Your tower's Watchtower can't do this yet — update it"
+        case .notSupported: "Your tower can't do this from the phone"
+        case .writeFailed: "Your tower could not save this"
+        case .outcomeUnknown: "Your tower may have done this — check it there"
+        default: nil
+        }
+    }
+}
