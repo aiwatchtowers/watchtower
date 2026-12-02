@@ -78,8 +78,12 @@ var (
 	sparePlacementWaiting func()
 	spareAfterMark        func()
 	// spareRoundDone runs at the end of a round's work, while the round
-	// still holds the flock (a test seam for a start asking then).
-	spareRoundDone func()
+	// still holds the flock (a test seam for a start asking then);
+	// spareHomeRead once the round read the home, before it takes the
+	// flock; spareRoundStarted once it holds the flock, before its delay.
+	spareRoundDone    func()
+	spareHomeRead     func()
+	spareRoundStarted func()
 )
 
 func init() {
@@ -180,6 +184,9 @@ var (
 	// errSpareStatusFailed: the home folder is in a repository whose status
 	// git could not read.
 	errSpareStatusFailed = errors.New("the home folder's git status could not be read")
+	// errSpareRetireFailed: retiring the spare of a home the round began
+	// with, no longer home, failed (not: left on purpose).
+	errSpareRetireFailed = errors.New("retiring the old home's spare failed")
 )
 
 func prepareSpare(ctx context.Context, cfg *config.Config, id int64) (outcome, handOff error) {
@@ -225,6 +232,23 @@ const spareRounds = 3
 // file), prepares the spare, and lets the flock go. A spare removed or
 // claimed with no start asking is not rebuilt until a start asks.
 func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int64) spareRound {
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return spareRound{err: fmt.Errorf("opening database: %w", err)}
+	}
+	defer database.Close()
+	// The home as the round begins, read before the flock is taken: a
+	// folder remove or a delete that finds the flock held leaves a spare
+	// still marked "building" to this round, and it moved the home before
+	// it looked at the flock — so this read names the home whose spare it
+	// left, whatever home the round reads after its delay (unless that move
+	// lands between this read and the flock: a window of a few calls). A
+	// staler read is harmless: retireLeftHome compares it with the home
+	// then current.
+	startHome, homeErr := spareRoundHome(database, id)
+	if spareHomeRead != nil {
+		spareHomeRead()
+	}
 	unlock, ok, err := fsutil.TryLockFile(spareLockPath(dbPath, id))
 	if err != nil {
 		return spareRound{err: err}
@@ -244,25 +268,113 @@ func prepareRound(ctx context.Context, cfg *config.Config, dbPath string, id int
 	}
 	noop := false
 	err = func() error {
-		defer unlock()
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				unlock()
+			}
+		}
+		defer release()
+		if spareRoundStarted != nil {
+			spareRoundStarted()
+		}
 		if err := spareDelay(ctx); err != nil {
-			return err
+			return errors.Join(err, homeErr)
 		}
-		database, err := db.Open(dbPath)
-		if err != nil {
-			return fmt.Errorf("opening database: %w", err)
-		}
-		defer database.Close()
 		err = prepareOnce(ctx, cfg, database, id, &noop)
 		if spareRoundDone != nil {
 			spareRoundDone()
 		}
-		return err
+		return errors.Join(err, homeErr, retireLeftHome(ctx, cfg, database, id, startHome, release))
 	}()
 	// A failed round still looks for a request: a start that asked meanwhile
 	// gets another round.
 	again, reqErr := spareRequested(dbPath, id)
 	return spareRound{again: again, noop: noop, err: errors.Join(err, reqErr)}
+}
+
+// spareRoundHome is the workbench's home folder, "" when the workbench is
+// gone already (whoever deleted it saw no round running). A row that cannot
+// be read is the error, and the round retires nothing at its end.
+func spareRoundHome(database *db.DB, id int64) (string, error) {
+	wb, err := database.GetWorkbench(id)
+	switch {
+	case errors.Is(err, db.ErrWorkbenchNotFound):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("reading the home as the round began: %w", err)
+	}
+	return wb.FolderPath, nil
+}
+
+// retireLeftHome ends a round: under the folder lock (a folder remove and a
+// delete take it before they look at the builder flock) it reads whether
+// startHome, the home as the round began, is still the workbench's home,
+// and lets the builder flock go (release) before the folder lock. A delete
+// or remove that ran while the round held the flock left a "building"
+// spare at startHome to this round (SpareRetireOptions.BuildRunning); it is
+// retired here, under the placement lock (lock order folder → placement →
+// the repository's worktree lock), with the folder remove's rules
+// (OwnedBranchOnly). One that runs after it finds the flock free and
+// retires the spare itself. A new home in the same checkout shares the
+// spare's path, and this round worked on it already: nothing is retired.
+func retireLeftHome(ctx context.Context, cfg *config.Config, database *db.DB, id int64, startHome string, release func()) error {
+	if startHome == "" {
+		return nil
+	}
+	unlockFolders, err := lockFolders(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer unlockFolders()
+	defer release() // before the folder lock goes
+	gone := spareOwnerGone(database, id, startHome)
+	if !ownerGone(gone) {
+		return gone // nil while it is home; a read failure is the round's
+	}
+	o := workbenchgit.Options{Folder: startHome, Run: spareGitRun}
+	if errors.Is(gone, errSpareHomeMoved) && sameCheckout(ctx, o, database, id) {
+		return nil
+	}
+	held, err := database.HeldWorktreeBranches(ctx)
+	if err != nil {
+		return fmt.Errorf("retiring the old home's spare: reading the held branches: %w", err)
+	}
+	// What stayed on purpose (a spare with changes, a held branch) is
+	// RetireSpare's ordinary outcome, as a folder remove's notes are, not a
+	// failure: it is not reported. A removal that failed, or an outcome
+	// that could not be verified, is (errSpareRetireFailed).
+	var out workbenchgit.SpareRemoval
+	err = underPlacementLock(ctx, cfg.DBPath(), id, func() error {
+		out = workbenchgit.RetireSpare(ctx, o, id, held, workbenchgit.SpareRetireOptions{OwnedBranchOnly: true})
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %w", errSpareRetireFailed, err)
+	}
+	if out.Err != nil {
+		return fmt.Errorf("%w: %w", errSpareRetireFailed, out.Err)
+	}
+	return nil
+}
+
+// sameCheckout: the workbench's current home is in the same checkout as
+// o.Folder, so both have one spare path.
+func sameCheckout(ctx context.Context, o workbenchgit.Options, database *db.DB, id int64) bool {
+	wb, err := database.GetWorkbench(id)
+	return err == nil && sameTop(ctx, o, wb.FolderPath)
+}
+
+// sameTop: folder is in the checkout o.Folder is in (the top levels
+// match); a folder either cannot be read in is not.
+func sameTop(ctx context.Context, o workbenchgit.Options, folder string) bool {
+	oldTop, err := workbenchgit.IncludeSource(ctx, o)
+	if err != nil {
+		return false
+	}
+	newTop, err := workbenchgit.IncludeSource(ctx, workbenchgit.Options{Folder: folder, Run: o.Run})
+	return err == nil && oldTop == newTop
 }
 
 // spareRequested reports a pending request; only "does not exist" means
@@ -553,6 +665,12 @@ func spareInstall(ctx context.Context, cfg *config.Config, database *db.DB, id i
 	if err := spareOwnerGone(database, id, home); err != nil {
 		return nil, nil, err
 	}
+	// The spare must still be its own checkout right before the installer
+	// writes into it (Populate checked it last before handing it over): a
+	// folder put in its place gets nothing. Left unmarked for the repair.
+	if err := workbenchgit.CheckSpareCheckout(ctx, workbenchgit.Options{Folder: home, Run: spareGitRun}, id, folder); err != nil {
+		return nil, nil, fmt.Errorf("not installed: %w", err)
+	}
 	// The registration and codex's hook trust go in here, off the click
 	// path; the claim then installs the files alone (installWorktreeFiles).
 	claudeErr, codexErr = installIntegrationParts(ctx, id, folder, "", true)
@@ -629,6 +747,8 @@ func spareFailureClass(err error) string {
 		return "the repository's worktrees stayed busy"
 	case errors.Is(err, errSpareStatusFailed):
 		return "the home folder's git status could not be read"
+	case errors.Is(err, errSpareRetireFailed):
+		return "retiring the old home's spare failed"
 	case errors.Is(err, workbenchgit.ErrSpareForeign):
 		return "another worktree is at the spare's path"
 	case errors.Is(err, context.DeadlineExceeded):

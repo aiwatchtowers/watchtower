@@ -91,6 +91,9 @@ public struct ChatFeedContext {
     /// (Workchat, spec 2026-11-24-workchat-polish §2, spec 2026-11-26-chat-text-highlights); nil keeps the agent's
     /// text plain (the AI chat, the phone).
     public var agentTextHighlighting: AgentTextHighlighting?
+    /// The conversation shown, for a feed without `follow` (the blank probe, #2543: a snapshot that slides past its
+    /// oldest message is not a switch); nil falls back to the first message's id.
+    public var conversationID: Int64?
 
     public init(
         provider: String? = nil,
@@ -165,6 +168,12 @@ public struct ChatFeedView: View {
                 plainScroll(rows)
             }
         }
+        .modifier(ChatFeedBlankProbe(
+            conversation: context.follow?.conversationID ?? context.conversationID ?? messages.first?.id,
+            messageCount: messages.count,
+            follows: context.follow != nil, anchorsBottom: context.follow?.anchorsBottom ?? true,
+            compact: context.compact
+        ))
         .modifier(ChatFeedQuoteSupport(onQuote: context.rowActions.quote))
         .accessibilityIdentifier("chat.feed")
     }
@@ -242,33 +251,34 @@ public struct ChatFeedRows: View {
     }
 
     public var body: some View {
+        // Every item publishes its frame to the feed's blank probe (`chatFeedItemFrame`; only inside a ChatFeedView).
         if context.hasEarlier {
-            SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier))
+            SystemRow(kind: .earlier(onLoad: context.rowActions.loadEarlier)).chatFeedItemFrame()
         }
         if let header = context.header {
-            header
+            header.chatFeedItemFrame()
         }
         ForEach(rows) { row in
             if case let .message(message, _) = row, let heading = context.messageHeader?(message) {
-                heading
+                heading.chatFeedItemFrame()
             }
-            rowView(row).id(row.id)
+            rowView(row).id(row.id).chatFeedItemFrame()
             if case let .message(_, parts) = row, let approveAll = context.partActions.approvals.approveAll,
                let turn = ApproveAllRow.turn(of: approvalActions(parts)) {
-                ApproveAllRow(turnID: turn, approveAll: approveAll)
+                ApproveAllRow(turnID: turn, approveAll: approveAll).chatFeedItemFrame()
             }
             if case let .message(message, _) = row, let accessory = context.messageAccessory?(message) {
-                accessory
+                accessory.chatFeedItemFrame()
             }
         }
         if let footer = context.footer {
-            footer
+            footer.chatFeedItemFrame()
         }
         if let staleLine = context.staleLine {
-            SystemRow(kind: .line(staleLine))
+            SystemRow(kind: .line(staleLine)).chatFeedItemFrame()
         }
         if let notice = context.notice {
-            SystemRow(kind: .notice(notice))
+            SystemRow(kind: .notice(notice)).chatFeedItemFrame()
         }
     }
 

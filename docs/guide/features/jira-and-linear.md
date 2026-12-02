@@ -1,6 +1,6 @@
 # Jira and Linear
 
-Watchtower copies the Jira boards you pick onto your Mac and turns them into four overview tabs: **Project Map**, **Releases**, **Blockers** and **Workload**. It is for anyone who wants to see what is stuck, late or overloaded without opening Jira. Linear workspaces connect in **Connections** too, and their issues show in **Blockers** and the weekly digest's progress next to Jira's.
+Watchtower copies the Jira boards you pick onto your Mac and turns them into four overview tabs: **Project Map**, **Releases**, **Blockers** and **Workload**. It is for anyone who wants to see what is stuck, late or overloaded without opening Jira. Linear issues show in **Blockers** and the weekly digest too.
 
 ## Why use it
 
@@ -52,7 +52,7 @@ action: nav:projectMap
 requires: source:jira
 -->
 
-The background sync pulls issues from the boards you selected every 15 minutes (`jira.sync_interval_mins`), one pass per connected Jira site. Nothing is written back to Jira from the tabs. The four tabs read the local copy, so they show what the last sync saw.
+The background sync pulls issues from the boards you selected every 15 minutes (`jira.sync_interval_mins`), one pass per connected Jira site. Nothing is written back to Jira from the tabs. The four tabs read the local copy, so they show what the last sync saw. Each issue keeps every filled custom field under its Jira name, so the assistant can read them.
 
 - **Blockers** lists Jira and Linear issues of two kinds. *Blocked* means a Jira status name contains "block", or a Linear issue is blocked by another one that is not done; done issues never count. *Stale* means it is in progress and its status category has not changed for more than 7 days.
 - A **weekly digest** of a Jira or Linear install shows **Epic & Project Progress** (Jira epics and Linear projects with 3 or more issues) and **Active Sprints & Cycles**.
@@ -65,7 +65,7 @@ The **Jira Features** switches (role preset plus one switch per signal) decide w
 
 ### Linear
 
-Linear workspaces connect in **Connections** → **Linear**; their issues show in **Blockers** and the weekly digest next to Jira's, and the assistant can read and change them. See [Linear](linear.md).
+Linear workspaces connect in **Connections** → **Linear**; the assistant can read and change their issues. See [Linear](linear.md).
 
 ## Using it
 <!-- learn
