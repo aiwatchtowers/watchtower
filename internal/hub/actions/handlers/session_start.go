@@ -64,7 +64,7 @@ var startStopKinds = []string{"session_start", "session_stop"}
 // session_stop (entity the session id) is a host Stop request on a live
 // board session; one that is not live is applied with no request.
 func (h *Handlers) sessionStartStop(ctx context.Context, r actions.Request) actions.Outcome {
-	return h.withTimeout(ctx, "session_start_stop", startTimeoutMessage, func(ctx context.Context) actions.Outcome {
+	return h.withLateOutcome(ctx, r, "session_start_stop", startTimeoutMessage, func(ctx context.Context) actions.Outcome {
 		if r.Action.Kind == "session_stop" {
 			return h.stopSession(ctx, r)
 		}

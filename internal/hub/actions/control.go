@@ -287,7 +287,7 @@ func (p *Processor) skipTo(ctx context.Context, b mailbox, rec transport.Stored,
 		log.Printf("hub: skip_to of device %s jumps past the order window: dropped", b.id)
 		return p.markRead(ctx, b, rec, o)
 	}
-	skipped := Outcome{Status: wire.StatusExpired, Reason: reasonExpired}
+	skipped := expiredOutcome()
 	stored, err := encodeStored(skipped)
 	if err != nil {
 		return err

@@ -15,6 +15,17 @@ public enum EnvelopeError: Error, Equatable {
     case signatureRequired, oversized, wrongClass(EnvelopeClass), wrongHub, wrongSender
 }
 
+public extension EnvelopeError {
+    /// The envelope comes from a newer format (version or suite) this build cannot open: updating the app helps,
+    /// re-sending the record does not.
+    var isNewerFormat: Bool {
+        switch self {
+        case .unsupportedVersion, .unsupportedSuite: true
+        default: false
+        }
+    }
+}
+
 /// 68 bytes: "WTE" | ver | suite | flags | hub_id 16 | sender_id 16 | epoch u32 | seq u64 | nonce 12 | class u16 | body_len u32.
 public struct EnvelopeHeader: Equatable, Sendable {
     public static let length = 68

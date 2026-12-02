@@ -18,8 +18,12 @@ enum NowAnswer: Equatable {
     /// An answer is queued behind a stopped flush (no network, a rate limit): it goes by itself once the outbox
     /// can write again, and a queued row cannot be retried (`ActionOutbox.retry` takes failed rows only).
     case waitingToSend
-    /// The newest answer failed or is listed under Not delivered: **Retry** writes it again (`HubSession.retry`).
+    /// The newest answer never reached the hub: listed under Not delivered, or a legacy row failed without the hub's
+    /// reason (the 24 h silent sweep). **Retry** writes it again (`HubSession.retry`).
     case notDelivered(rowID: String)
+    /// The hub refused the newest answer: its message (the ask form's text, `AskFormModel.status`), with **Retry**
+    /// where a resend can help (`retryableReasons`), else **Dismiss**, which removes the row so the options come back.
+    case refused(String, rowID: String, canRetry: Bool)
 
     static let chipLimit = 3
     /// A label longer than this does not fit a chip.
@@ -30,9 +34,10 @@ enum NowAnswer: Equatable {
     static let waitingToSendText = "Answer waiting to send"
     static let notDeliveredText = "Answer not delivered"
     static let retryTitle = "Retry"
+    static let dismissTitle = "Dismiss"
 
     /// The ask's newest `ask_answer` row decides (`AskFormModel.status`'s rule): a pending one is on its way, a
-    /// failed one (a refusal, Not delivered, the Mac's error) offers Retry. With none, an answer being written
+    /// failed one is Not delivered or the hub's refusal (`failed`). With none, an answer being written
     /// (`writing`) or one the Mac applied whose ask the replica still shows open (`overlay`, live link R5) reads
     /// as sending; else the quick answers, if any. A live overlay's caption names the answer it sends.
     static func of(
@@ -59,8 +64,44 @@ enum NowAnswer: Equatable {
             if row.delivery == .queued, flushStopped { return .waitingToSend }
             return .sending(WorkbenchReplicaSnapshot.sendingCaption(macOnline ? sendingText : waitingForMacText, answer: label))
         case .failed:
+            return failed(row, ask: ask)
+        }
+    }
+
+    /// A refusal a resend can get past: the answer outlived its age window (`expired`), the hub restarted before it
+    /// knew the outcome (`outcome_unknown`), its write failed (`write_failed`), another answer to the ask was being
+    /// saved (`conflict`), or a reason this build cannot read (nil). Every other reason (`ask_not_open`,
+    /// `invalid_answer`, `device_not_allowed`, `wrong_hub`, …) would be refused again.
+    static let retryableReasons: Set<ActionReason?> = [nil, .expired, .outcomeUnknown, .writeFailed, .conflict]
+
+    /// A failed row the hub answered is a refusal worded as the ask form words it. The hub answered when the row
+    /// carries its reason, the ordered outbox settled it, or a legacy row holds a message other than the local
+    /// silent-pending sweep's (an echo whose reason this build cannot read). A row listed under Not delivered, or a
+    /// legacy row the sweep failed, never reached the hub.
+    private static func failed(_ row: PendingAction, ask: OwnerAsk) -> Self {
+        let echoed = row.delivery == nil
+            && row.errorMessage.map { !$0.isEmpty && $0 != ActionOutbox.silentPendingMessage } == true
+        guard row.delivery != .undelivered, row.reason != nil || row.delivery == .settled || echoed else {
             return .notDelivered(rowID: row.id)
         }
+        if row.reason == .askNotOpen { return .refused(AskText.notOpen(ask), rowID: row.id, canRetry: false) }
+        let message = row.errorMessage.flatMap { $0.isEmpty || $0 == ActionOutbox.noMessageFallback ? nil : $0 }
+        return .refused(message ?? AskText.genericFailure, rowID: row.id, canRetry: retryableReasons.contains(row.reason))
+    }
+
+    /// The row **Retry** writes again; nil when the line offers no Retry.
+    var retryRowID: String? {
+        switch self {
+        case let .notDelivered(rowID): rowID
+        case let .refused(_, rowID, canRetry): canRetry ? rowID : nil
+        case .none, .chips, .openForm, .sending, .waitingToSend: nil
+        }
+    }
+
+    /// The refused row **Dismiss** removes (the ask form's Dismiss) when a resend cannot help; nil otherwise.
+    var dismissRowID: String? {
+        if case let .refused(_, rowID, false) = self { return rowID }
+        return nil
     }
 
     /// Up to `chipLimit` answers of up to `chipLabelLimit` characters each are chips; more or longer is one
@@ -77,13 +118,16 @@ enum NowAnswer: Equatable {
         case let .sending(text): text
         case .waitingToSend: Self.waitingToSendText
         case .notDelivered: Self.notDeliveredText
+        case let .refused(text, _, _): text
         case .none, .chips, .openForm: nil
         }
     }
 
     var statusTone: PhoneTone {
-        if case .notDelivered = self { return .red }
-        return .secondary
+        switch self {
+        case .notDelivered, .refused: .red
+        case .none, .chips, .openForm, .sending, .waitingToSend: .secondary
+        }
     }
 
     func toneUses(row: String) -> [ToneUse] {
@@ -92,6 +136,11 @@ enum NowAnswer: Equatable {
             [
                 ToneUse(element: "now answer \(row) not delivered", tone: .red, role: .status),
                 ToneUse(element: "now answer \(row) retry", tone: .accent, role: .info)
+            ]
+        case let .refused(_, _, canRetry):
+            [
+                ToneUse(element: "now answer \(row) refused", tone: .red, role: .status),
+                ToneUse(element: "now answer \(row) \(canRetry ? "retry" : "dismiss")", tone: .accent, role: .info)
             ]
         case .sending, .waitingToSend:
             [ToneUse(element: "now answer \(row) status", tone: .secondary, role: .info)]

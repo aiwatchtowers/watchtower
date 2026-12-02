@@ -120,3 +120,34 @@ func TestLateEchoWithoutASealerFailsClosed(t *testing.T) {
 		t.Fatalf("%d writes queued", len(rows))
 	}
 }
+
+// A late echo re-reads the ledger inside its decision: a final echo another
+// processor decided after this one's first read (a hub's writer that
+// outlived its stop, the next hub's) is never overwritten.
+func TestLateEchoNeverOverwritesAFinalDecidedMeanwhile(t *testing.T) {
+	w := newWorld(t, transport.KindRelay)
+	seen := heldThenLate(w)
+	seq := w.act("session_input")
+	w.settle()
+	final, err := encodeStored(Outcome{Status: wire.StatusApplied, Delivery: "submitted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, at := w.ledgerKey(seq), w.clock()
+	w.proc.beforeLateDecide = func() {
+		if err := w.st.WithTx(w.ctx, func(tx *sql.Tx) error {
+			return state.MarkDone(tx, key, wire.StatusApplied, final, nil, at)
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+
+	err = w.proc.LateEcho(w.ctx, *seen, Outcome{Status: wire.StatusHeld, Reason: "needs_approval"})
+
+	if !errors.Is(err, ErrNotDecided) {
+		t.Fatalf("err = %v, want ErrNotDecided", err)
+	}
+	if phase, outcome, _, err := w.st.Phase(w.ledgerKey(seq)); err != nil || phase != state.PhaseDone || outcome != wire.StatusApplied {
+		t.Fatalf("ledger %s/%s %v, want the final kept", phase, outcome, err)
+	}
+}
