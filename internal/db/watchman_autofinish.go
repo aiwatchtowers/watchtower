@@ -54,9 +54,10 @@ func QueueWatchmanMergeTx(tx *sql.Tx, it WatchmanItem) (id int64, inserted bool,
 // WaitFixWatchmanItem puts a deciding merge item to wait for the agent's fix
 // until notBefore: state waiting_fix, the reason and the PR head it was asked
 // at kept, one more fix request counted and the attempt not spent
-// (attempts-1). requestedAt is stamped as fix_requested_at, which no defer
-// moves, so the wait's deadline survives a restart. False when the lease is
-// stale.
+// (attempts-1). requestedAt is stamped as fix_requested_at, which
+// DeferWatchmanItem never moves (DeferFixStartWatchmanItem stamps it for a
+// refused fix start), so the wait's deadline survives a restart. False when
+// the lease is stale.
 func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, head string, requestedAt time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0),
 			not_before = ?, fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?
@@ -66,6 +67,45 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 	}
 	n, err := res.RowsAffected()
 	return n > 0, err
+}
+
+// DeferFixStartWatchmanItem hands a deciding merge item whose fix session
+// could not be started now (another live session on the target, a start
+// already under way) back to the queue until notBefore, the attempt not
+// spent and no fix request counted. fix_requested_at keeps the first
+// refusal's time (fix_head stays empty, so the item is still decided as a
+// fresh request): a merge item is one request cycle, since a pushed head
+// supersedes it and the new review queues a new item. False when the lease
+// is stale.
+func (db *DB) DeferFixStartWatchmanItem(id int64, lease, notBefore time.Time, reason string, requestedAt time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'queued', lease_until = NULL, attempts = MAX(attempts - 1, 0),
+			not_before = ?, fix_reason = ?, fix_requested_at = COALESCE(fix_requested_at, ?)
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), reason, wmTime(requestedAt), id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("deferring the fix start of watchman item %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// WatchmanFixStartMade returns when the newest confirmed fix start of the
+// merge item itemID on targetID was made at or after since (made false when
+// there is none): the current request's fix session, so a crash between the
+// start and the wait does not start a second one.
+func (db *DB) WatchmanFixStartMade(targetID, itemID int64, since time.Time) (made bool, startedAt time.Time, err error) {
+	var at string
+	switch err = db.QueryRow(`SELECT started_at FROM watchman_starts
+		WHERE target_id = ? AND cause = ? AND item_id = ? AND ok = 1 AND started_at >= ?
+		ORDER BY started_at DESC LIMIT 1`, targetID, WatchmanStartFix, itemID, wmTime(since)).Scan(&at); {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, time.Time{}, nil
+	case err != nil:
+		return false, time.Time{}, fmt.Errorf("reading the fix starts of watchman item %d: %w", itemID, err)
+	}
+	if startedAt, err = time.Parse(time.RFC3339, at); err != nil {
+		return false, time.Time{}, fmt.Errorf("parsing watchman start time %q: %w", at, err)
+	}
+	return true, startedAt, nil
 }
 
 // NoteDecidingWatchmanItemError sets the error of a deciding item under the

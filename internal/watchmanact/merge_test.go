@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
@@ -371,22 +370,6 @@ func TestMerge_ConflictRequestsFix(t *testing.T) {
 		t.Fatalf("lines = %q", l)
 	}
 	e.wantNoMerge()
-}
-
-// A fix request with no live session parks (starting a fix session is the
-// drive step's).
-func TestMerge_FixRequestNoLiveSessionParks(t *testing.T) {
-	e := newMergeEnv(t)
-	e.gh.pr.Mergeable = "CONFLICTING"
-	e.port.mu.Lock()
-	e.port.live[e.session] = false
-	e.port.mu.Unlock()
-	e.run()
-	it := e.item(e.itemID)
-	wantOutcome(t, it, OutcomeParked)
-	if it.ParkReason != fixParkPrefix+conflictLine("main") {
-		t.Fatalf("park reason = %q", it.ParkReason)
-	}
 }
 
 func TestMerge_FixWaitSupersededOnNewHead(t *testing.T) {
@@ -1285,20 +1268,6 @@ func TestMerge_TaskBranchNewerTipSupersedes(t *testing.T) {
 	wantOutcome(t, e.item(e.itemID), OutcomeSuperseded)
 	if l := e.lines(); len(l) != 0 {
 		t.Fatalf("lines = %q", l)
-	}
-}
-
-func TestMerge_FixRequestCannotTypeParks(t *testing.T) {
-	e := newMergeEnv(t)
-	e.gh.pr.Mergeable = "CONFLICTING"
-	e.port.mu.Lock()
-	e.port.outcome = askanswer.DeliverNoPasteMode
-	e.port.mu.Unlock()
-	e.run()
-	it := e.item(e.itemID)
-	wantOutcome(t, it, OutcomeParked)
-	if it.ParkReason != fixParkPrefix+conflictLine("main") {
-		t.Fatalf("park reason = %q", it.ParkReason)
 	}
 }
 

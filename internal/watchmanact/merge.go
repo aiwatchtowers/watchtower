@@ -870,6 +870,20 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 		j.park(ctx, fixParkPrefix+j.it.FixReason)
 		return
 	}
+	// A fix session whose start failed is tried again (the start path spaces
+	// the tries and ends them on the third failure).
+	if j.it.TargetID != 0 {
+		n, _, _, err := j.t.d.DB.WatchmanFailedStarts(j.it.TargetID, db.WatchmanStartFix, j.it.ID, j.now().Add(-startWindow))
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if n > 0 {
+			if _, err := j.t.startFixSession(ctx, j, p.branch, j.it.FixReason); err != nil {
+				log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+			}
+		}
+	}
 	notBefore := j.now().Add(mergeDefer)
 	ok, err := j.t.d.DB.RewaitFixWatchmanItem(j.it.ID, j.lease, notBefore)
 	switch {
@@ -882,39 +896,152 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 	}
 }
 
-// requestFix asks the agent to fix the PR (or the umbrella merge) at head:
-// the line goes into the live session and the item waits for the head to
-// move. With maxFixRequests already asked on the branch since it last
-// merged (counted across its merge items), no live session, or a line the
-// session cannot take, it parks "the PR could not be fixed: <reason>".
-// (Starting a fix session is the drive step's.)
+// requestFix asks the agent to fix the PR (or the umbrella merge) at head and
+// then waits for the head to move. The line goes into the session when it is
+// live; when no session can take it (none live, or one this host cannot type
+// into) a fix session is started on the item's target through the capped
+// start path, its first prompt the reason and the fix suffix. With
+// maxFixRequests already asked on the branch since it last merged (counted
+// across its merge items), or no target to start on, it parks "the PR could
+// not be fixed: <reason>". A start that is refused at the daily cap or fails
+// its third try is settled by the start path itself (card, superseded or
+// parked item); a request it leaves open waits as usual, and waitFix retries
+// a failed start.
 func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head string) {
 	asked, err := t.d.DB.WatchmanBranchFixRequests(ctx, j.it.ID)
 	if err != nil {
 		j.fail(ctx, err)
 		return
 	}
-	if asked >= maxFixRequests || j.it.SessionID == 0 {
+	if asked >= maxFixRequests {
 		j.park(ctx, fixParkPrefix+reason)
 		return
 	}
-	switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(branch)) {
-	case askanswer.DeliverySubmitted, askanswer.DeliveryTyped, askanswer.DeliveryHeld:
-	default: // no live session, or one this host cannot type into
+	// A merge item is one request cycle (a pushed head supersedes it and the
+	// new review queues a new item), so its own refusals and starts are this
+	// request's.
+	var since time.Time // zero: from the item's creation
+	if j.it.FixRequestedAt != nil {
+		since = *j.it.FixRequestedAt
+	}
+	requestedAt := j.now()
+	delivered := false
+	if j.it.TargetID != 0 {
+		// A fix session already started for this request takes the place of
+		// any delivery and of the refusal deadline (the crash fell between the
+		// start and the wait); the wait counts from that start.
+		made, at, err := t.d.DB.WatchmanFixStartMade(j.it.TargetID, j.it.ID, since)
+		if err != nil {
+			j.fail(ctx, err)
+			return
+		}
+		if made {
+			delivered, requestedAt = true, at
+		}
+	}
+	// Without a start, a refusal on earlier passes ends like a wait that never
+	// saw a push.
+	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax {
 		j.park(ctx, fixParkPrefix+reason)
 		return
 	}
-	now := j.now()
-	notBefore := now.Add(mergeDefer)
-	ok, err := t.d.DB.WaitFixWatchmanItem(j.it.ID, j.lease, notBefore, reason, head, now)
+	if !delivered && j.it.SessionID != 0 {
+		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(branch)) {
+		case askanswer.DeliverySubmitted, askanswer.DeliveryTyped, askanswer.DeliveryHeld:
+			delivered = true
+		case askanswer.DeliveryCannotType:
+			// A live session this host cannot type into would refuse a second
+			// session on its target anyway.
+			j.park(ctx, fixParkPrefix+reason)
+			return
+		}
+	}
+	if !delivered && !t.fixStartReady(ctx, j, branch, reason) {
+		return
+	}
+	notBefore := j.now().Add(mergeDefer)
+	ok, err := t.d.DB.WaitFixWatchmanItem(j.it.ID, j.lease, notBefore, reason, head, requestedAt)
 	switch {
 	case err != nil:
 		log.Printf("watchman twin: %v", err)
 	case !ok:
-		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
+		// Stale lease: the start path may have settled the item already (cap
+		// card, third failed start), or the lease was lost; nothing to do.
+		log.Printf("watchman twin: item %d: lease lost or already finished, nothing written", j.it.ID)
 	default:
 		t.wakeAt(notBefore)
 	}
+}
+
+// fixStartReady starts a fix session for the item and reports whether the
+// caller records the wait: a fix session started now, or a start that failed
+// with tries left (waitFix tries again). False when the item was settled
+// here: parked (no target to start on, target not armed at its own scope),
+// settled by the start path (cap card, third failed start), deferred (a start
+// that is refused for now), or failed.
+func (t *Twin) fixStartReady(ctx context.Context, j *job, branch, reason string) bool {
+	if j.it.TargetID == 0 {
+		j.park(ctx, fixParkPrefix+reason)
+		return false
+	}
+	armed, err := t.d.DB.WatchmanStartArmed(0, j.it.TargetID)
+	if err != nil {
+		j.fail(ctx, err)
+		return false
+	}
+	if !armed {
+		// Automatic starts need the target armed (a session armed alone gets
+		// none); a target taken back meanwhile is dropped by the next lease.
+		itemArmed, err := t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
+		switch {
+		case err != nil:
+			j.fail(ctx, err)
+		case itemArmed:
+			j.park(ctx, fixParkPrefix+reason)
+		default:
+			j.deferFor(StartRetryAfter)
+		}
+		return false
+	}
+	started, err := t.startFixSession(ctx, j, branch, reason)
+	switch {
+	case started:
+		if err != nil {
+			log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+		}
+		return true
+	case err != nil:
+		// A failed start with tries left is retried by waitFix; an error before
+		// any start was claimed is the item's own failure.
+		n, _, _, qerr := t.d.DB.WatchmanFailedStarts(j.it.TargetID, db.WatchmanStartFix, j.it.ID, j.now().Add(-startWindow))
+		if qerr != nil || n == 0 {
+			j.fail(ctx, errors.Join(err, qerr))
+			return false
+		}
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+		return true
+	}
+	// Nothing started and nothing failed: the start path settled the item
+	// (cap card, disarm) or refused for now (another live session, a start
+	// under way). A settled item has no lease left, so the defer writes
+	// nothing; a refused one is asked again, its 6 h counting from the first
+	// refusal.
+	now := j.now()
+	notBefore := now.Add(StartRetryAfter)
+	switch ok, err := t.d.DB.DeferFixStartWatchmanItem(j.it.ID, j.lease, notBefore, reason, now); {
+	case err != nil:
+		log.Printf("watchman twin: %v", err)
+	case ok:
+		t.wakeAt(notBefore)
+	}
+	return false
+}
+
+// startFixSession starts a fix session on the item's target for reason.
+func (t *Twin) startFixSession(ctx context.Context, j *job, branch, reason string) (bool, error) {
+	started, _, err := t.startForTarget(ctx, StartReq{WorkbenchID: j.it.WorkbenchID, TargetID: j.it.TargetID, ItemID: j.it.ID,
+		Cause: db.WatchmanStartFix, Brief: reason + " " + fixSuffix(branch), CapCause: reason, FailPark: fixParkPrefix + reason})
+	return started, err
 }
 
 // stillWanted is the "task still wanted" check before a merge: a park

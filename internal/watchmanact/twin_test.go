@@ -328,6 +328,20 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				t.Fatal("Decide ran for an unarmed session")
 			}
 		})
+		// A red PR on an unarmed session or target starts no fix session.
+		t.Run(c.name+"/no fix session start", func(t *testing.T) {
+			e := newFixStartEnv(t)
+			c.unarm(e.twinEnv)
+			_, err := e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
+			e.run()
+			if len(e.briefs) != 0 {
+				t.Fatalf("started a fix session for an unarmed target: %q", e.briefs)
+			}
+			if it := e.full(e.itemID); it.State != "queued" {
+				t.Fatalf("item = %s, want queued untouched", it.State)
+			}
+		})
 		// The stall watch pings no unarmed or taken-back session (spec
 		// 2026-11-21-watchman-tuning §4b), however long it has been stopped.
 		t.Run(c.name+"/no stall ping", func(t *testing.T) {
