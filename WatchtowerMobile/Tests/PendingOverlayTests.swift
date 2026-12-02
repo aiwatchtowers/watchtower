@@ -155,6 +155,18 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertTrue(book.reconcile(with: overtaken, now: t0.addingTimeInterval(2)).isEmpty)
     }
 
+    /// Review #2576: the overtaking record arrives before the echo (the hub publishes the slice first). It is not
+    /// the echo's baseline: the record the write was first judged against is, so the echo clears the overlay.
+    func testOvertakenBeforeTheEchoDropsAtTheEcho() throws {
+        let book = book()
+        status(book)
+        _ = book.reconcile(with: try replica(), now: t0)
+        let overtaken = try replica(targets: set(415, status: .blocked))
+        XCTAssertEqual(book.reconcile(with: overtaken, now: t0.addingTimeInterval(1)).count, 1, "not applied yet: still ours")
+        book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertTrue(book.reconcile(with: overtaken, now: t0.addingTimeInterval(2)).isEmpty)
+    }
+
     // MARK: - Create and comment
 
     func testCreateMatchedByEchoTargetID() throws {
@@ -390,8 +402,8 @@ final class PendingOverlayTests: XCTestCase {
     }
 
     /// The newer save throws while the older write is on its way: In progress shows again. Another writer then
-    /// moves the card to Done; once In progress is settled (its echo, then the entity's next record) nothing of it
-    /// is left over the replica.
+    /// moves the card to Done; once In progress is applied, that Done record (not the one In progress was judged
+    /// against, review #2576) overtakes it, and nothing of it is left over the replica.
     func testARolledBackReversalNeverLeavesAStaleValue() throws {
         let book = reversal()
         XCTAssertEqual(shownStatus(book, try replica(), after: 0.1), .todo)
@@ -401,11 +413,7 @@ final class PendingOverlayTests: XCTestCase {
         let done = try replica(targets: set(416, status: .done))
         XCTAssertEqual(shownStatus(book, done, after: 0.3), .inProgress, "not applied yet: still on its way")
         book.receiveEcho(echo("a", .boardTargetStatus, entity: 416), now: t0.addingTimeInterval(0.4))
-        XCTAssertEqual(shownStatus(book, done, after: 0.5), .inProgress)
-        let later = try replica { targets in
-            targets = targets.map { $0.id == 416 ? $0.overlaid(status: .done, priority: $0.priority == .high ? .low : .high) : $0 }
-        }
-        XCTAssertEqual(shownStatus(book, later, after: 0.6), .done)
+        XCTAssertEqual(shownStatus(book, done, after: 0.5), .done)
         XCTAssertTrue(book.overlays.isEmpty)
     }
 
@@ -673,6 +681,38 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertEqual(card.caption?.state, .sending("Waiting for your tower"))
         XCTAssertNotNil(lane(of: "Fix login timeout", in: board))
         XCTAssertTrue(board.pendingCreates.isEmpty, "the card is in its lane, no separate pending row")
+    }
+
+    /// Review #2576: the outbox drops the applied row before the echo reaches the book (a separate main-actor
+    /// task). A pass in between, past `expiry`, keeps the overlay for `echoGrace`; the echo then keeps it until the
+    /// slice shows the change.
+    func testAQueuedWriteWhoseRowGoesBeforeItsEchoWaitsForTheEcho() async throws {
+        let book = book()
+        let (writer, store) = try writer(book)
+        try await writer.setStatus(.inReview, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
+        let queued = try replica(pending: try store.pendingActions(), heartbeatAge: 3_600, at: t0.addingTimeInterval(3_000))
+        XCTAssertEqual(book.reconcile(with: queued, now: t0.addingTimeInterval(PendingOverlay.expiry + 1)).count, 1)
+
+        // The tower wakes at t0 + 3600: the row goes first, the echo comes a moment later.
+        let woke = t0.addingTimeInterval(3_600)
+        let rowGone = try replica(at: woke)
+        XCTAssertEqual(book.reconcile(with: rowGone, now: woke).count, 1, "the row's end without an echo is not expiry")
+        XCTAssertEqual(book.nextDeadline, woke.addingTimeInterval(PendingOverlay.echoGrace))
+        book.receiveEcho(echo(try XCTUnwrap(book.overlays.first).actionID, .boardTargetStatus, entity: 415), now: woke.addingTimeInterval(1))
+        XCTAssertEqual(book.reconcile(with: rowGone, now: woke.addingTimeInterval(PendingOverlay.echoGrace + 1)).count, 1,
+                       "applied: kept until the slice shows it")
+        XCTAssertTrue(book.reconcile(with: try replica(targets: set(415, status: .inReview), at: woke), now: woke.addingTimeInterval(40)).isEmpty)
+    }
+
+    /// With no echo after its row went, the overlay goes `echoGrace` later.
+    func testARowGoneWithoutAnEchoDropsAfterTheGrace() async throws {
+        let book = book()
+        let (writer, store) = try writer(book)
+        try await writer.setStatus(.inReview, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
+        _ = book.reconcile(with: try replica(pending: try store.pendingActions()), now: t0.addingTimeInterval(700))
+        let gone = t0.addingTimeInterval(800)
+        XCTAssertEqual(book.reconcile(with: try replica(), now: gone).count, 1)
+        XCTAssertTrue(book.reconcile(with: try replica(), now: gone.addingTimeInterval(PendingOverlay.echoGrace)).isEmpty)
     }
 
     /// An overlay with neither its outbox row (withdrawn, or never saved) nor an echo goes at `expiry`.

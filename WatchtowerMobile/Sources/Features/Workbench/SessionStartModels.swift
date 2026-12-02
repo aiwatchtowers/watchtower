@@ -130,7 +130,9 @@ enum StartStage: Equatable {
             // sent over ends it (the Mac's clock is never compared with the
             // phone's).
             let newerState = attempt.baseline[sessionID].map { session.hasNewerState(than: $0) } ?? true
-            return attempt.params.mode == .new || newerState ? .ended(sessionID: sessionID) : .starting(sessionID: sessionID)
+            if attempt.params.mode == .new || newerState { return .ended(sessionID: sessionID) }
+            // Only the record from before a resume: no newer state within the wait says to check the tower.
+            return waited ? .unconfirmed(sessionID: sessionID) : .starting(sessionID: sessionID)
         }
         // No row yet: the replica read has not caught up with the save.
         return rows.first { $0.id == attempt.actionID }.map(Self.init) ?? .sent
@@ -154,7 +156,8 @@ enum StartStage: Equatable {
 /// The progress the start sheet draws: three steps, then Open session.
 struct StartProgressModel: Equatable {
     struct Step: Equatable, Identifiable {
-        enum State: Equatable { case done, current, todo }
+        /// `waiting`: the step is not confirmed and nothing is in progress on the phone (check the tower).
+        enum State: Equatable { case done, current, waiting, todo }
 
         var id: String { title }
         let title: String
@@ -187,7 +190,8 @@ struct StartProgressModel: Equatable {
         }
         let titles = [SessionStartText.sent, SessionStartText.pickedUp, SessionStartText.starting(agentName)]
         steps = titles.enumerated().map { index, title in
-            Step(title: title, state: index < reached ? .done : (index == reached ? .current : .todo))
+            let reachedState: Step.State = stage.isUnconfirmed ? .waiting : .current
+            return Step(title: title, state: index < reached ? .done : (index == reached ? reachedState : .todo))
         }
         notice = stage.isUnconfirmed ? SessionStartText.checkOnTower : nil
         if case .ended = stage {
@@ -241,7 +245,7 @@ struct StartProgressModel: Equatable {
     }
 
     var toneUses: [ToneUse] {
-        steps.filter { $0.state != .todo }.map { ToneUse(element: "start step \($0.title)", tone: .green, role: .progress) }
+        steps.filter { $0.state == .done || $0.state == .current }.map { ToneUse(element: "start step \($0.title)", tone: .green, role: .progress) }
             + (failure == nil ? [] : [ToneUse(element: "start failure", tone: .red, role: .status)])
     }
 }

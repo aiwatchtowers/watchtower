@@ -298,6 +298,7 @@ struct StartSessionSheet: View {
         switch state {
         case .done: "Done"
         case .current: "In progress"
+        case .waiting: "Not confirmed"
         case .todo: "Not yet"
         }
     }
@@ -306,6 +307,7 @@ struct StartSessionSheet: View {
         switch state {
         case .done: .done
         case .current: .current
+        case .waiting: .waiting
         case .todo: .todo
         }
     }

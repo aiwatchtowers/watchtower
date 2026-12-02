@@ -960,10 +960,37 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertNil(progress.openSessionID, "no record to open yet")
         XCTAssertEqual(progress.notice, SessionStartText.checkOnTower)
         XCTAssertEqual(progress.caption, SessionStartText.checkOnTower)
+        XCTAssertEqual(progress.steps.map(\.state), [.done, .done, .waiting], "nothing shows as in progress")
+        XCTAssertFalse(progress.toneUses.contains { $0.element.hasPrefix("start step Starting") })
 
         var late = replica
         late.sessions.append(try session(7, target: 400, ["live": true, "state_kind": "working"]))
         XCTAssertEqual(StartStage.of(.target(400), attempt: attempt, snapshot: late, now: due), .open(sessionID: 7))
+    }
+
+    /// Review #2576: a resume whose only record is the stopped one from before the start (no newer Mac state) also
+    /// turns to check-on-the-tower after the wait; a newer state still ends it.
+    func testAResumeWithOnlyItsOldRecordTurnsToCheckOnTheTower() throws {
+        let old = try mirror(TerminalSessionState.self, stoppedSessionJSON(16, at: now.addingTimeInterval(-1_200)))
+        var replica = try snapshot(try TestPhone.replica())
+        replica.sessions.removeAll { $0.id == 16 }
+        replica.sessions.append(old)
+        var attempt = StartAttempt(actionID: "s1", targetID: 416, params: try startParams(416, mode: .openExisting))
+        attempt.applied = true
+        attempt.appliedAt = now
+        attempt.sessionID = 16
+        attempt.baseline = [16: old]
+
+        XCTAssertEqual(
+            StartStage.of(.target(416), attempt: attempt, snapshot: replica, now: now.addingTimeInterval(StartStage.recordWait - 1)),
+            .starting(sessionID: 16))
+        let due = now.addingTimeInterval(StartStage.recordWait)
+        XCTAssertEqual(StartStage.of(.target(416), attempt: attempt, snapshot: replica, now: due), .unconfirmed(sessionID: 16))
+
+        var exited = replica
+        exited.sessions.removeAll { $0.id == 16 }
+        exited.sessions.append(try mirror(TerminalSessionState.self, stoppedSessionJSON(16, at: now.addingTimeInterval(30), caption: "Exited")))
+        XCTAssertEqual(StartStage.of(.target(416), attempt: attempt, snapshot: exited, now: due), .ended(sessionID: 16))
     }
 
     /// An applied echo without a session id waits as long, then says the same.

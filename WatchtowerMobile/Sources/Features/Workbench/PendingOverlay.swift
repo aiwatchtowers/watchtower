@@ -48,6 +48,9 @@ struct PendingOverlay: Equatable, Identifiable {
     /// overlay goes. While its row waits in the outbox (the tower asleep) it stays: the row's own end (an echo, a
     /// refusal, the 24 h silent-pending sweep) settles it (#2576).
     static let expiry: TimeInterval = 600
+    /// After its queued row goes with no echo yet (the outbox drops an applied row before its echo reaches the
+    /// book), the overlay waits this long for the echo before `expiry` can drop it.
+    static let echoGrace: TimeInterval = 30
 
     let actionID: String
     let hubID: String
@@ -57,13 +60,16 @@ struct PendingOverlay: Equatable, Identifiable {
     /// The tap.
     let createdAt: Date
     var echo: Echo?
-    /// The entity's record at the last reconcile pass (change kinds).
+    /// The entity's record when the write was first judged, about the tap (change kinds): the echo's baseline, so a
+    /// record that came before the echo and differs from it reads as overtaken.
     var seen: Seen?
     /// A create's or comment's same-content records that predate the tap, learnt at its first pass: only a newer
     /// one hides the overlay.
     var earlierMatches: Set<Int64>?
     /// Its outbox row was still pending at the last reconcile pass: the write is queued for the tower, so no expiry.
     var queued = false
+    /// When a pass first found its queued row gone with no echo yet.
+    var leftQueueAt: Date?
 
     var id: String { actionID }
 
@@ -84,11 +90,13 @@ struct PendingOverlay: Equatable, Identifiable {
         .sending(echo == nil && !macOnline ? BoardWriteText.waitingForMac : BoardWriteText.sending)
     }
 
-    /// When a pass next drops it by time alone: `appliedWait` after the echo, else `expiry` after the tap; nil while
-    /// its row is queued in the outbox.
+    /// When a pass next drops it by time alone: `appliedWait` after the echo, else `expiry` after the tap (and at
+    /// least `echoGrace` after its queued row went); nil while its row is queued in the outbox.
     var deadline: Date? {
         if let echo { return echo.at.addingTimeInterval(Self.appliedWait) }
-        return queued ? nil : createdAt.addingTimeInterval(Self.expiry)
+        guard !queued else { return nil }
+        let expires = createdAt.addingTimeInterval(Self.expiry)
+        return leftQueueAt.map { max(expires, $0.addingTimeInterval(Self.echoGrace)) } ?? expires
     }
 }
 
@@ -207,7 +215,9 @@ final class OverlayBook {
         // Per field: the newest write kept, and whether an older one is still unsettled.
         var newest: [Field: String] = [:]
         for var overlay in overlays {
-            overlay.queued = queued.contains(overlay.actionID)
+            let isQueued = queued.contains(overlay.actionID)
+            if overlay.queued, !isQueued, overlay.echo == nil { overlay.leftQueueAt = now }
+            overlay.queued = isQueued
             guard !refused.contains(overlay.actionID), overlay.deadline.map({ now < $0 }) ?? true else { continue }
             let field = Self.field(overlay)
             if let field, newest[field] != nil {
@@ -288,12 +298,13 @@ final class OverlayBook {
         }
     }
 
-    /// A change of an existing entity: done once the replica shows it, or, after the echo, at the entity's first
-    /// different record (overtaken); the 30 s wait is the deadline.
+    /// A change of an existing entity: done once the replica shows it, or, after the echo, at a record other than
+    /// the one it was first judged against (overtaken, also when that record came before the echo); `appliedWait`
+    /// is the deadline.
     private static func change<Record: Hashable>(_ overlay: inout PendingOverlay, record: Record?, shows: Bool) -> State {
         guard !shows else { return .done }
         let seen = PendingOverlay.Seen(record: record.map(AnyHashable.init))
-        overlay.seen = seen
+        if overlay.seen == nil { overlay.seen = seen }
         if overlay.echo != nil {
             guard let baseline = overlay.echo?.baseline else {
                 overlay.echo?.baseline = seen
