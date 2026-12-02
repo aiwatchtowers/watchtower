@@ -150,7 +150,7 @@ func (db *DB) DeleteGoogleAccount(id int64) error {
 // over a purged row except with "ok" (account_access.go); the Gmail and
 // Calendar switches stay as the login path sets them.
 func (db *DB) SetGoogleAccountAuthState(accountID int64, status, errMsg string) error {
-	return db.setAccountAuthState("google_accounts", `, updated_at = `+nowSQL, accountID, status, errMsg)
+	return db.setAccountAuthState("google_accounts", authStateExtraSet["google"], accountID, status, errMsg)
 }
 
 // ClearGoogleAccountError clears a plain recorded error (status error, no

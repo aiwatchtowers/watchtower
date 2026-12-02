@@ -329,7 +329,8 @@ func (s *slackConnectServer) refusal(t slackconnect.Target) error {
 	if _, err := slackConnectRow(s.database, t); err != nil {
 		return err
 	}
-	return refuseSlackConnectDuringPurge(s.database, t.AccountID)
+	_, err := refuseSlackConnectDuringPurge(s.database, t.AccountID, "")
+	return err
 }
 
 func (s *slackConnectServer) handleEvent(ev slackconnect.Event) error {
@@ -373,7 +374,7 @@ func (s *slackConnectServer) callback(ev slackconnect.Event) error {
 	default:
 		return s.failed(ev.Flow, string(res.Outcome), res.Message)
 	}
-	accountID, rebound, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, s.logger.Writer())
+	accountID, rebound, err := writeConnectedAccount(s.ctx, s.cfg, s.database, ev.Target, res.Grant, connectSince("", res.Opened), s.logger.Writer())
 	ev.Reply <- err
 	if err != nil {
 		s.logger.Printf("storing the Slack connection of flow %s: %v", ev.Flow, err)
