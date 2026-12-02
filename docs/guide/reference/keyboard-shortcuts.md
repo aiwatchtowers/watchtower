@@ -121,8 +121,8 @@ The arrows, ⌘Return and Space work while the list has the keyboard: when it fi
 | **↑ / ↓** | Open the card above or below; it is marked read |
 | **⌘Return** | Press the selected card's main button as shown, such as Approve or Done; Create in a new idea |
 | **Space** | Mark the selected card read (a read card stays read) |
-| **⌥⌘S** | Show or hide the list panel (Workbench menu, **Show List Panel** / **Hide List Panel**) |
-| **Esc** | Go back from an opened item of Track my threads, Idea finder or Messages to its list; close the Tune panel |
+| **⌥⌘S** | Show or hide the list panel |
+| **Esc** | Close the card or the Tune panel |
 
 ### Workbench
 <!-- learn

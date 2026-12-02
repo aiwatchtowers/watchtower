@@ -73,7 +73,7 @@ package enum KeyboardShortcutCatalog {
             Entry("⌘Return", "Press the selected card's main button as shown, such as Approve or Done; Create in a new idea"),
             Entry("Space", "Mark the selected card read (a read card stays read)"),
             Entry("⌥⌘S", "Show or hide the list panel"),
-            Entry("Esc", "Close the card")
+            Entry("Esc", "Close the card or the Tune panel")
         ]),
         Area("Workbench", note: "The Workbench menu lists most of these; ⌘1–⌘9 and ⌘[ are in the View menu.", [
             Entry("⌘T", "New session"),
