@@ -391,8 +391,9 @@ func TestMerge_FixRefusedStartThenPushSupersedes(t *testing.T) {
 // a daemon down for hours does not extend the deadline.
 func TestMerge_FixCrashWaitCountsFromTheStart(t *testing.T) {
 	e := newFixStartEnv(t)
-	at := e.now().Add(-7 * time.Hour)
+	at := e.now()
 	e.confirmedFixStart(at)
+	e.advance(7 * time.Hour) // the daemon was down
 	e.run()
 	assert.Empty(t, e.briefs)
 	it := e.full(e.itemID)
@@ -418,4 +419,23 @@ func TestMerge_FixStartedBeforeDeliveryNoSecondDelivery(t *testing.T) {
 	assert.Empty(t, e.briefs)
 	assert.Empty(t, e.lines())
 	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+}
+
+// An earlier refusal's stamp is past 6 h, but the fix session started since
+// (the daemon died before the wait was recorded): the request waits from the
+// start, it is not parked.
+func TestMerge_FixRefusalStampThenStartThenCrashWaits(t *testing.T) {
+	e := newFixStartEnv(t)
+	refused := e.now().Add(-6*time.Hour - 10*time.Minute)
+	_, err := e.db.Exec(`UPDATE watchman_items SET fix_requested_at = ?, fix_reason = ? WHERE id = ?`,
+		refused.UTC().Format(time.RFC3339), conflictLine("main"), e.itemID)
+	e.must(err)
+	started := e.now().Add(-10 * time.Minute)
+	e.confirmedFixStart(started)
+	e.run()
+	assert.Empty(t, e.briefs)
+	it := e.full(e.itemID)
+	require.Equal(t, "waiting_fix", it.State, "not parked by the refusal stamp")
+	require.NotNil(t, it.FixRequestedAt)
+	assert.True(t, it.FixRequestedAt.Equal(started), "the wait counts from the start, got %v", it.FixRequestedAt)
 }

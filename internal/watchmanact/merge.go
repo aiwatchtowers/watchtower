@@ -919,22 +919,17 @@ func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head stri
 	}
 	// A merge item is one request cycle (a pushed head supersedes it and the
 	// new review queues a new item), so its own refusals and starts are this
-	// request's. A start refused on earlier passes ends like a wait that never
-	// saw a push.
+	// request's.
 	var since time.Time // zero: from the item's creation
 	if j.it.FixRequestedAt != nil {
 		since = *j.it.FixRequestedAt
-		if j.now().Sub(since) >= fixWaitMax {
-			j.park(ctx, fixParkPrefix+reason)
-			return
-		}
 	}
 	requestedAt := j.now()
 	delivered := false
 	if j.it.TargetID != 0 {
 		// A fix session already started for this request takes the place of
-		// any delivery (the crash fell between the start and the wait); the
-		// wait counts from that start.
+		// any delivery and of the refusal deadline (the crash fell between the
+		// start and the wait); the wait counts from that start.
 		made, at, err := t.d.DB.WatchmanFixStartMade(j.it.TargetID, j.it.ID, since)
 		if err != nil {
 			j.fail(ctx, err)
@@ -943,6 +938,12 @@ func (t *Twin) requestFix(ctx context.Context, j *job, branch, reason, head stri
 		if made {
 			delivered, requestedAt = true, at
 		}
+	}
+	// Without a start, a refusal on earlier passes ends like a wait that never
+	// saw a push.
+	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax {
+		j.park(ctx, fixParkPrefix+reason)
+		return
 	}
 	if !delivered && j.it.SessionID != 0 {
 		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, reason+" "+fixSuffix(branch)) {
