@@ -5,6 +5,8 @@ package shellread
 
 import (
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -32,61 +34,94 @@ func Split(line string) (parts []Command, ok bool) {
 	return parts, true
 }
 
-// wrapperWords are programs that run another command or a string as a
-// command: a rule over their text would cover what they run.
-var wrapperWords = map[string]bool{
-	"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true,
-	"eval": true, "env": true, "xargs": true, "sudo": true, "doas": true,
-	"nohup": true, "time": true, "exec": true, "command": true,
+// extraWrappers are programs that run another command and are not in
+// Wrappers (shells, eval, builtins that execute their operand).
+var extraWrappers = []string{"sh", "bash", "zsh", "dash", "ksh", "fish", "eval", "env", "xargs", "sudo", "doas", "nohup", "time",
+	"exec", "command", "builtin", "source", ".", "nice", "timeout", "caffeinate", "stdbuf", "xcrun", "setsid"}
+
+func isWrapper(prog string) bool {
+	_, ok := Wrappers[prog]
+	return ok || slices.Contains(extraWrappers, prog)
 }
 
-// Simple reports a line that is exactly one plain command: no separator,
-// redirection, subshell, substitution, background job, leading assignment
-// or wrapper. Anything else returns false.
+var literalProgram = regexp.MustCompile(`^[A-Za-z0-9._/+-]+$`)
+
+// plainText reports a line made only of literal characters: ASCII blanks
+// only, no newline or backslash, and outside plain single quotes none of
+// $ ` ( ) { } ; & | < > # ! * ? [ ] ~ (inside double quotes none of $ ` \).
+func plainText(line string) bool {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		switch {
+		case ch >= 0x80 || ch < 0x20 && ch != '\t', ch == 0x7f:
+			return false // non-ASCII (Unicode blanks) or a control character, newline included
+		case quote == '\'':
+			if ch == '\'' {
+				quote = 0
+			}
+		case ch == '\\' || ch == '$' || ch == '`':
+			return false
+		case quote == '"':
+			if ch == '"' {
+				quote = 0
+			}
+		case ch == '"' || ch == '\'':
+			quote = ch
+		case strings.IndexByte("(){};&|<>#!*?[]~", ch) >= 0:
+			return false
+		}
+	}
+	return quote == 0
+}
+
+// Simple reports a line that is exactly one plain command with a literal
+// program word: an allowlist, so anything the reader cannot place is false.
 func Simple(line string) (Command, bool) {
-	line = strings.TrimSpace(line)
+	if !plainText(line) {
+		return Command{}, false
+	}
 	parts, ok := Split(line)
-	if !ok || len(parts) != 1 {
+	if !ok || len(parts) != 1 || parts[0].Hidden || len(parts[0].Words) == 0 {
 		return Command{}, false
 	}
 	c := parts[0]
-	if c.Hidden || len(c.Words) == 0 || redirects(line) {
+	raw := strings.FieldsFunc(line, func(r rune) bool { return r == ' ' || r == '\t' })
+	if len(raw) == 0 || raw[0] != c.Words[0] || !literalProgram.MatchString(raw[0]) {
 		return Command{}, false
 	}
-	first := c.Words[0]
-	if i := strings.Index(first, "="); i > 0 && !strings.ContainsAny(first[:i], "/-") {
-		return Command{}, false
+	for _, w := range raw { // zsh =cmd expansion; NAME= is refused by literalProgram
+		if strings.HasPrefix(w, "=") {
+			return Command{}, false
+		}
 	}
-	if wrapperWords[path.Base(first)] {
+	if isWrapper(path.Base(raw[0])) {
 		return Command{}, false
 	}
 	return c, true
 }
 
-// redirects reports an unquoted, unescaped < or > (a redirection or a
-// process substitution).
-func redirects(text string) bool {
-	var quote byte
-	for i := 0; i < len(text); i++ {
-		ch := text[i]
-		switch {
-		case quote == '\'':
-			if ch == '\'' {
-				quote = 0
-			}
-		case ch == '\\':
-			i++
-		case quote == '"':
-			if ch == '"' {
-				quote = 0
-			}
-		case ch == '\'' || ch == '"':
-			quote = ch
-		case ch == '<' || ch == '>':
-			return true
-		}
-	}
-	return false
+// Wrappers maps each wrapper program to the options that take an operand
+// (the macOS BSD and GNU man pages together).
+var Wrappers = map[string]map[string]bool{
+	"sudo": {"-a": true, "-c": true, "-u": true, "-g": true, "-p": true, "-r": true, "-t": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true,
+		"--auth-type": true, "--login-class": true, "--user": true, "--group": true, "--prompt": true, "--role": true, "--type": true,
+		"--close-from": true, "--chdir": true, "--chroot": true, "--command-timeout": true, "--other-user": true},
+	"command": {},
+	"time":    {"-f": true, "-o": true, "--format": true, "--output": true},
+	"nohup":   {},
+	"env": {"-a": true, "-u": true, "-C": true, "-S": true, "-L": true, "-P": true, "-U": true, "--argv0": true, "--unset": true, "--chdir": true,
+		"--split-string": true},
+	"exec": {"-a": true},
+	"nice": {"-n": true, "--adjustment": true},
+	// timeout's command follows a duration as well (stripWrappers).
+	"timeout":    {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
+	"caffeinate": {"-t": true, "-w": true},
+	"doas":       {"-a": true, "-u": true, "-C": true},
+	"stdbuf":     {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
+	"xcrun":      {"--sdk": true, "-sdk": true, "--toolchain": true, "-toolchain": true},
+	"xargs": {"-a": true, "-d": true, "-E": true, "-I": true, "-J": true, "-L": true, "-n": true, "-P": true, "-R": true, "-s": true, "-S": true,
+		"--max-args": true, "--max-procs": true, "--max-chars": true, "--delimiter": true, "--arg-file": true, "--process-slot-var": true},
 }
 
 // compoundStarts are the first words of shell syntax this reader does not
