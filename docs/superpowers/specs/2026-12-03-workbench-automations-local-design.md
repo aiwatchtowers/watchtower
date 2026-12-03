@@ -14,7 +14,9 @@ A workbench recipe lives in `<folder>/.watchtower/automations/*.md` (`automation
 - D4. An exclude does not hide tracked files: the app lists the tracked recipes and offers `git rm --cached` as a separate step the owner confirms; the app never commits. — ask #2073
 - D5. The toggle sits in the workbench folder's settings on the Desktop (design kit); the Go side is a CLI command the Desktop calls, like the other folder verbs. — ask #2073
 - D6. After the feature ships, the watchtower folder is switched to Only on This Mac and its four recipes are untracked, in a follow-up PR; nightwatch is handled through an ask first (§7). — session brief from #342
-- D7. The setting is not stored in the database: the exclude file is the only truth (prefer simple designs; nothing to drift). — this spec, open to review
+- D7. The setting is not stored in the database: the exclude file is the only truth. `info/exclude` is per repository whatever the database says, so a stored per-folder value could only mirror it and drift (two bench folders of one repository, an owner's hand edit); a folder that is not a git repository has nothing to ignore, so it needs no setting. — this spec (prefer simple designs)
+- D8. The section lives on the existing Agent Settings page screen (one row per bench folder), not in a new sheet: the style guide allows a sheet only for a short blocking flow, and the screen already holds the folder's other settings. — this spec, after spec review round 1
+- D9. The exclude line stays when a folder leaves the bench (§1 "Leaving the bench"). — this spec
 
 ## 1. The state and where it lives
 
@@ -23,13 +25,24 @@ There is no new column. The state of a folder is read from git each time:
 | State | Meaning | Toggle |
 |---|---|---|
 | `git` | no ignore rule covers `.watchtower/automations/` | on In Git, enabled |
-| `local` | our managed block holds the folder's anchored line | on Only on This Mac, enabled |
-| `ignored_elsewhere` | git ignores the directory, but through a rule that is not ours (the owner's own `info/exclude` line, a `.gitignore`, a global excludes file) | shows Only on This Mac, disabled, caption names the source (`git check-ignore -v`) |
+| `local` | our managed block holds the folder's anchored line and git ignores the directory | on Only on This Mac, enabled |
+| `overridden` | our block holds the line, but a negation (`!…`) with higher precedence un-ignores the directory | on Only on This Mac, enabled; caption names the negation and says recipes still go to git; `--untrack` refused |
+| `ignored_elsewhere` | our line is absent and git ignores the directory through a rule that is not ours (the owner's own `info/exclude` line, a `.gitignore`, a global excludes file) | shows Only on This Mac, disabled, caption names the source (`git check-ignore -v`) |
 | `not_git` | the folder is not inside a git work tree | hidden; caption "Not a git repository" |
 
 The anchored line is `loc.anchor(".watchtower/automations/")` — for a folder that is the work tree's top it is `/.watchtower/automations/`, for a subfolder `/<rel>/.watchtower/automations/` (the existing anchoring, glob characters escaped).
 
-`ignored_elsewhere` is detected with `git check-ignore -v --no-index -- .watchtower/automations/` run in the folder through `gitbin.ReadArgsIn`; when it reports a match whose source is not our block's line, the state is `ignored_elsewhere`. Our line is found by parsing the exclude file (`readExclude`, `doc.block`), not by git output.
+Two inputs decide the state: whether our block holds the line (parsed from the exclude file, `readExclude`/`doc.block`, never from git output), and git's verdict from `git check-ignore -v --non-matching --no-index -- .watchtower/automations/` run in the folder through `gitbin.ReadArgsIn`. That command prints the one pattern that decides the path (git's precedence: per-directory `.gitignore` over `info/exclude` over `core.excludesFile`; later lines over earlier), including a `!` negation, so a second rule matching too never confuses the result:
+
+| Our line | Deciding pattern | State |
+|---|---|---|
+| present | any ignoring pattern (ours or another — e.g. a `.gitignore` line that also matches) | `local` (an extra rule is harmless; switching to In Git removes ours, and the next read shows `ignored_elsewhere`) |
+| present | a negation `!…` | `overridden` |
+| present | none | `overridden` (cannot happen with a correct anchor; reported, not hidden) |
+| absent | an ignoring pattern | `ignored_elsewhere`, `ignored_by` = `source:line:pattern` |
+| absent | a negation or none | `git` |
+
+The probe is the directory itself. A rule that ignores only some files inside it (`.watchtower/automations/*.md` in a `.gitignore`) does not decide the directory and reads as `git`; the `tracked` list still shows what is in git. Out of scope.
 
 ### Linked worktrees and the shared exclude file
 
@@ -37,13 +50,24 @@ The anchored line is `loc.anchor(".watchtower/automations/")` — for a folder t
 
 - the setting applies to the whole repository on this Mac, not to one checkout;
 - two bench folders that are checkouts of the same repository (on one bench or on two) always show the same state, and flipping one flips the other;
-- the sheet says so under the toggle: "Applies to every checkout of this repository on this Mac."
+- the row always says so under the picker: "Applies to every checkout of this repository on this Mac, session worktrees included." It is shown unconditionally: session worktrees are linked worktrees of the folder's repository, so "more than one checkout" is true almost always and would not tell the owner anything.
+
+### Session worktrees
+
+A session worktree (`git worktree add` under the folder, `internal/workbenchgit`) checks out committed files only. Under Only on This Mac the recipes are not committed, so:
+
+- A session worktree has no `.watchtower/automations/`. The live recipes are the bench folder's copies, which is what the indexer, the scheduler and the buttons already read ("only the workbench's main folder counts, not a worktree's copy", `docs/features/automations.md` Rescans). In-app authoring (`save_automation`, `automations save`) writes the bench folder's file, so it is unaffected.
+- An agent in a session worktree that edits a recipe by hand edits the bench folder's file by its absolute path (the guide and the `create-automation` skill say so).
+- A recipe file an agent creates inside its session worktree is ignored there (the exclude matches every checkout's top). It is not indexed — the same as today for a worktree copy before merge — and it does not leak into a commit. The session cleanup keeps a worktree with ignored work (`internal/sessioncleanup/ignored.go`, PROJ-18), so the file is not deleted silently; the cleanup report lists the worktree as kept.
+- We do not copy recipes into session worktrees (`.worktreeinclude` lives in the repository, and a copy would be a second, diverging recipe). Not in scope.
+
+Test: `TestFolderAutomations_SessionWorktreeSeesNoRecipesAndKeepsAnIgnoredOne` (internal/workbenchgit + sessioncleanup: a worktree made after `--set local` has no recipe dir; a recipe written there reads as ignored and makes the cleanup keep the worktree).
 
 A bench folder that is a subfolder of a repository gets its own anchored line, so two subfolders of one repository are independent. That is the existing `locateGitExclude` behaviour; nothing new.
 
 ### Leaving the bench
 
-`workbench folder remove`, `integrate remove` and workbench delete leave the line in place. Dropping it would make the recipes show up as untracked in `git status` the next time the owner runs `git add .`, which is the leak this feature prevents. The recipe files already stay on delete (PROJ changelog, `docs/inventory/workbench.md`); their ignore rule stays with them. The owner removes it by hand or by putting the folder back and choosing In Git. The guide says this.
+`workbench folder remove`, `integrate remove` and workbench delete leave the line in place (D9). Dropping it would make the recipes show up as untracked in `git status` the next time the owner runs `git add .`, which is the leak this feature prevents. The recipe files already stay on delete (`docs/inventory/workbench.md`); their ignore rule stays with them. It is one line inside the block marked as Watchtower's, so it is easy to find; the owner removes it by putting the folder back on a bench and choosing In Git, or by deleting the line in an editor. The guide says both. A later re-install of the workbench in that folder (`InstallWorkbench`) keeps the line: it rewrites only its own lines.
 
 ## 2. Go: the command
 
@@ -54,8 +78,8 @@ watchtower workbench folder automations --workbench <id> --folder <id|name|path>
 ```
 
 - No `--set`/`--untrack`: read-only, prints the state.
-- `--set local`: `EnsureGitExclude(folder, [".watchtower/automations/"])`. `--set git`: `RemoveGitExclude` of the same line. Refused with `ignored_elsewhere` or `not_git` (usage error, nothing written).
-- `--untrack`: runs `git rm --cached -r --quiet -- .watchtower/automations/` in the folder; refused unless the state is `local` or `ignored_elsewhere` (untracking while In Git would show the files as untracked and invite re-adding). It stages the removal only; no commit.
+- `--set local`: `EnsureGitExclude(folder, [".watchtower/automations/"])`. `--set git`: `RemoveGitExclude` of the same line. Refused with `ignored_elsewhere` or `not_git` (usage error, nothing written). Allowed from `overridden` both ways (the owner may drop our now-useless line).
+- `--untrack`: runs `git rm --cached -r --quiet -- .watchtower/automations/` in the folder; refused unless the state is `local` or `ignored_elsewhere` (untracking while the directory is not ignored — `git` or `overridden` — would show the files as untracked and invite re-adding). It stages the removal only; no commit.
 - Writes are refused under an AI agent (`checkFolderWriter`), like the other folder verbs. The read is allowed.
 
 JSON (`folderAutomationsJSON`), the contract the Desktop decodes:
@@ -65,22 +89,22 @@ JSON (`folderAutomationsJSON`), the contract the Desktop decodes:
   "folder_id": 3,
   "state": "git | local | ignored_elsewhere | not_git",
   "ignored_by": ".gitignore:12:.watchtower/",
-  "shared_checkouts": true,
   "tracked": [".watchtower/automations/release.md"],
   "staged_removal": [".watchtower/automations/release.md"]
 }
 ```
 
 - `tracked`: `git ls-files -- .watchtower/automations/` in the folder (paths relative to the folder). Empty for `not_git`.
-- `staged_removal`: paths deleted in the index but still present on disk (`git diff --cached --name-only --diff-filter=D -- .watchtower/automations/`), so the sheet can say "Removal staged — commit it yourself" after `--untrack` and after a relaunch.
-- `shared_checkouts`: the repository has more than one worktree (`git worktree list --porcelain` count > 1), so the shared-file caption is shown only when it matters.
-- `ignored_by`: only for `ignored_elsewhere`, `check-ignore -v`'s `source:line:pattern`.
+- `staged_removal`: paths deleted in the index but still present on disk (`git diff --cached --name-only --diff-filter=D -- .watchtower/automations/`), so the row can say "Removal staged — commit it yourself" after `--untrack` and after a relaunch.
+- `ignored_by`: for `ignored_elsewhere` and `overridden`, `check-ignore -v`'s `source:line:pattern` of the deciding pattern.
 
-devpack gets two small exported helpers next to `EnsureGitExclude`: `AutomationsExcludeLine = ".watchtower/automations/"` and `HasOwnGitExclude(dir, line) (bool, error)` (our block holds the anchored line). The git calls (check-ignore, ls-files, diff, rm, worktree list) live in `internal/workbenchgit` (`automations.go`), which already owns folder-level git reads.
+devpack gets two small exported helpers next to `EnsureGitExclude`: `AutomationsExcludeLine = ".watchtower/automations/"` and `HasOwnGitExclude(dir, line) (bool, error)` (our block holds the anchored line). The git calls (check-ignore, ls-files, diff, rm) live in `internal/workbenchgit` (`automations.go`), which already owns folder-level git reads.
 
 ### A lock around the exclude file
 
 Today two code paths write `<common>/info/exclude` without a lock: devpack's `EnsureGitExclude`/`RemoveGitExclude` (read, then atomic rename) and `workbenchgit.ensureExcludeLine` (O_APPEND of the session-worktree and include-staging lines, on every session worktree creation). An append that lands between devpack's read and its rename is lost. This verb lets the owner trigger a devpack write at any moment, which makes that race likelier, so all three take one lock: a new `gitdir.LockExclude(ctx, commonDir)` = `fsutil.LockFile(<common>/info/watchtower-exclude.lock)` around the read and the write (both packages already depend on `internal/gitdir`). The lock file is ours (git never reads it), sits inside `.git` (never in `git status`) and is left in place, as `LockFile` documents.
+
+Scope cost: session worktree creation (`ensureExcludeLine`, on every start) now takes this lock. It is held only for one local read and one small write of `info/exclude` — no git process, no network inside it — so the wait is microseconds except behind another exclude writer. The lock is taken with the caller's context; a cancelled start returns its context error as today. Without it the new verb would turn a rare existing race into an owner-triggerable one (a session start at the moment the owner flips the picker loses its worktree's exclude line), so the lock is part of this feature, not a separate fix. Test: `TestGitExclude_ConcurrentWritersKeepAllLines` (§4).
 
 ## 3. Writers of the same data, and who wins
 
@@ -97,25 +121,32 @@ Today two code paths write `<common>/info/exclude` without a lock: devpack's `En
 | Failure | Result | Test |
 |---|---|---|
 | Process dies between read and atomic rename of `info/exclude` | file is old or new, never partial (`atomicWriteFile`); lock released by the kernel | existing atomic-write tests and `fsutil.LockFile`'s own release-on-exit test; new `TestGitExclude_ConcurrentWritersKeepAllLines` (goroutines running `EnsureGitExclude` of different lines and `ensureExcludeLine` at once; every line present) |
-| `git` binary missing | `--set` still works (pure file); `ignored_elsewhere` detection, `tracked`, `--untrack` fail with an error the sheet shows; the toggle stays usable | `TestFolderAutomations_NoGitBinaryStillToggles` (fake locator) |
-| `index.lock` held during `--untrack` | error returned, state unchanged, sheet shows it and keeps the button | `TestFolderAutomations_UntrackIndexLocked` |
+| `git` binary missing | `--set` still works (pure file); `ignored_elsewhere` detection, `tracked`, `--untrack` fail with an error the row shows; the toggle stays usable | `TestFolderAutomations_NoGitBinaryStillToggles` (fake locator) |
+| `index.lock` held during `--untrack` | error returned, state unchanged, the row shows it and keeps the button | `TestFolderAutomations_UntrackIndexLocked` |
 | Folder gone (moved/deleted) | `not_found` like the other folder verbs | `TestFolderAutomations_MissingFolder` |
 | Folder not a git repo | `not_git`; `--set`/`--untrack` refused | `TestFolderAutomations_NotGit` |
-| App relaunched after `--untrack`, before the owner commits | `staged_removal` lists the paths; sheet shows the commit hint again | `TestFolderAutomations_ReportsStagedRemoval` |
-| Owner commits, then switches back to In Git | the files are untracked and no longer ignored → show in `git status` as untracked; sheet's In Git caption warns "Recipes will show up in git status" | Swift `FolderSettingsViewModelTests` caption test |
+| A `.gitignore` negation un-ignores the dir while our line is set | `overridden`, `--untrack` refused, `--set git` removes our line | `TestFolderAutomations_NegationOverridesOurLine` |
+| Our line and a `.gitignore` rule both ignore the dir | `local`; `--set git` → `ignored_elsewhere` with `ignored_by` | `TestFolderAutomations_OurLineAndGitignoreBoth` |
+| Session worktree made under Only on This Mac | no recipe dir there; an ignored recipe written there keeps the worktree in cleanup | `TestFolderAutomations_SessionWorktreeSeesNoRecipesAndKeepsAnIgnoredOne` |
+| Folder leaves the bench | exclude line stays | `TestProjNN_FolderRemoveKeepsAutomationsExclude` (§6 inventory) |
+| App relaunched after `--untrack`, before the owner commits | `staged_removal` lists the paths; the row shows the commit hint again | `TestFolderAutomations_ReportsStagedRemoval` |
+| Owner commits, then switches back to In Git | the files are untracked and no longer ignored → show in `git status` as untracked; the row's In Git caption warns "Recipes will show up in git status" | Swift `FolderAutomationsViewModelTests` caption test |
 
 ## 5. Desktop
 
-- `FilesRootRow`'s context menu gets **Folder Settings…** (above Divider). It opens a sheet `FolderSettingsSheet` (design kit: `SettingsRows`, `KitSegmentedPicker`, kit buttons; style guide rules), the first per-folder settings surface — today it holds only the automations section.
-- Section "Automations": a segmented picker In Git / Only on This Mac, a caption per state (§1), the shared-checkout caption when `shared_checkouts`.
-- When `tracked` is non-empty and the state is `local` or `ignored_elsewhere`: "These recipes are still in git:" + the list + **Remove from Git…** → a confirmation dialog ("Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself.") → `--untrack`.
+Mockup: [`docs/design/mockups/2596-automations-local/`](../../design/mockups/2596-automations-local/README.md).
+
+- The **Agent Settings** page screen (`AgentSettingsScreen`, header menu **Agent Settings…**) gets a `SettingsSection(title: "Automations")` below "Folder rules", with one `SettingRow` per live bench folder of the workbench (`vm.benchFolders[project.id]`, main folder first). No new window or sheet (D8). The screen's subtitle gains "…and where its automations live".
+- Each row: the folder name, a `KitSegmentedPicker` In Git / Only on This Mac, the state caption (§1), the shared-checkout caption (always, for git folders). Not a git repository: the caption only, no picker.
+- When `tracked` is non-empty and the state is `local` or `ignored_elsewhere`: "These recipes are still in git:" + the list + **Remove from Git…** (kit secondary button) → a confirmation dialog — the short blocking flow a sheet/dialog is for ("Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself.") → `--untrack`.
 - When `staged_removal` is non-empty: "Removal staged. Commit it yourself to finish." No commit button.
-- `WorkbenchCLI+Folders.swift`: `folderAutomations(workbenchID:folderID:set:untrack:)` decoding `FolderAutomations`. `FolderSettingsViewModel` (`@MainActor`, loads on appear, re-reads after each write; errors shown inline).
-- Not git: the section shows the caption, no picker.
+- `WorkbenchCLI+Folders.swift`: `folderAutomations(workbenchID:folderID:set:untrack:)` decoding `FolderAutomations`. `FolderAutomationsViewModel` (`@MainActor`, loads every folder's state when the screen appears, re-reads a folder after each write; errors shown inline on that row).
+- Shots: `AgentSettingsShotFixtures.screen()` gains the section on fixture folders (`acme-app` local with two tracked recipes, `acme-docs` git, `notes` not git) in `DesignShotCatalog`; `make desktop-shots` light/dark are looked at and attached to the PR. The screen is not new, so no separate owner review of the shots is filed.
 
 ## 6. Docs
 
-- `docs/guide/features/workbench/folders.md` (6.8 KB, room): new `### Keep automations out of git` with a Learn card (`since: next`, `area: workbench`). `docs/guide/features/automations.md` is at 8157/8192 bytes; it gets one short pointer link and a trimmed sentence elsewhere to stay under the cap.
+- `docs/guide/features/workbench/folders.md` (7.3 KB with cards, room): new `### Keep automations out of git` (where the switch is, what it writes, linked worktrees, session worktrees, the line left behind when a folder leaves the bench, how to drop it) with a Learn card (`since: next`, `area: workbench`).
+- `docs/guide/features/automations-recipes.md:81` says a workbench recipe lives in `.watchtower/automations/` "so it travels with the repository" — rewritten to "…so it travels with the repository, unless the folder keeps automations on this Mac ([Folders](workbench/folders.md#keep-automations-out-of-git))", trimming elsewhere on that page if `TestFeaturePagesUnder8KB` (size without Learn cards) needs it. `docs/guide/features/automations.md` names no repository behaviour and is not touched.
 - `docs/features/automations.md` "Workbench automations": one paragraph on the setting. `docs/features/workbench.md`: the new verb under folders. `docs/features/README.md` summary line updated.
 - `docs/inventory/workbench.md`: a new contract PROJ-NN "a bench folder's automations exclude line survives remove/delete" with its guard test.
 
@@ -133,7 +164,7 @@ Nothing in nightwatch is committed, discarded or overwritten by this session wit
 
 ## 8. Guard tests touched
 
-Grep of tests reading the touched functions (`EnsureGitExclude`, `RemoveGitExclude`, `readExclude`, `writeExclude`, `FilesRootRow`, `WorkbenchCLI+Folders`):
+Grep of tests reading the touched functions (`EnsureGitExclude`, `RemoveGitExclude`, `readExclude`, `writeExclude`, `AgentSettingsScreen`, `WorkbenchCLI+Folders`, `sessioncleanup` ignored work):
 
 | Test | Fails? | Why / fix |
 |---|---|---|
@@ -144,12 +175,14 @@ Grep of tests reading the touched functions (`EnsureGitExclude`, `RemoveGitExclu
 | `internal/workbenchgit` worktree/spare/include tests (`ensureExcludeLine` callers) | no | same lines appended; the lock only serializes |
 | `TestProj04_ResyncKeepsAnEditedLegacySkill` | no | exclude content unchanged |
 | Swift `WorkbenchDeleteSummaryTests` | no | copy unchanged |
+| Swift `AgentSettings*` tests, `DesignShotCatalog` agent-settings shot | shot changes on purpose | fixture gains the section; the shot is regenerated and looked at |
+| `internal/sessioncleanup` ignored-work tests | no | behaviour unchanged; the new test only uses it |
 | `docs/guide` `TestFeaturePagesUnder8KB` | must stay green | §6 trimming |
 
 ## 9. Plan shape
 
 One umbrella `feature/2596-automations-local`:
 1. Go: devpack lock + helpers, `workbenchgit` reads, the verb, tests (§2–4).
-2. Desktop: sheet, view model, CLI call, tests (§5). Depends on the JSON contract only, so it runs in parallel with Task 1.
+2. Desktop: Agent Settings section, view model, CLI call, shots, tests (§5). Depends on the JSON contract only, so it runs in parallel with Task 1.
 3. Docs (§6).
 4. Follow-up PR (§7) after the umbrella merges and the nightwatch ask is answered.
