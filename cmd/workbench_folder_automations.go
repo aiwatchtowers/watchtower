@@ -1,14 +1,19 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/workbenchfolders"
 	"watchtower/internal/workbenchgit"
@@ -41,6 +46,8 @@ const (
 	folderCodeNotGit           = "not_git"
 	folderCodeIgnoredElsewhere = "ignored_elsewhere"
 	folderCodeNotIgnored       = "not_ignored"
+	folderCodeNotApplied       = "not_applied"
+	folderCodeGitMissing       = "git_missing"
 )
 
 // folderAutomationsJSON is the verb's answer, read after any write; the
@@ -67,14 +74,16 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	if strings.TrimSpace(folderFlagFolder) == "" {
 		return usageError("--folder is required")
 	}
-	if folderFlagSet != "" && folderFlagUntrack {
+	setGiven := cmd.Flags().Changed("set")
+	if setGiven && folderFlagUntrack {
 		return usageError("--set and --untrack cannot be used together")
 	}
-	if folderFlagSet != "" && folderFlagSet != string(workbenchgit.AutomationsGit) && folderFlagSet != string(workbenchgit.AutomationsLocal) {
+	if setGiven && folderFlagSet != string(workbenchgit.AutomationsGit) && folderFlagSet != string(workbenchgit.AutomationsLocal) {
 		return folderFailed(cmd, folderCodeBadArgs, fmt.Errorf("--set takes git or local, not %q", folderFlagSet))
 	}
+	write := setGiven || folderFlagUntrack
 	ctx := cmdContext(cmd)
-	fc, err := openFolderCmd(ctx, folderFlagSet != "" || folderFlagUntrack)
+	fc, err := openFolderCmd(ctx, write)
 	if err != nil {
 		return err
 	}
@@ -83,32 +92,48 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return folderRefused(cmd, fc.database, err)
 	}
-	if st, err := os.Stat(f.FolderPath); err != nil || !st.IsDir() {
-		return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
-			Detail: fmt.Sprintf("%s is not at %s any more. Locate it first.", f.Name, f.FolderPath)})
+	if r, err := folderGone(f); r != nil || err != nil {
+		if err != nil {
+			return err
+		}
+		return folderRefused(cmd, fc.database, r)
 	}
 	o := folderAutomationsOptions(f.FolderPath)
 	fa, warning, err := readFolderAutomations(cmd, o)
 	if err != nil {
 		return err
 	}
-	if folderFlagSet != "" || folderFlagUntrack {
-		if r := automationsRefusal(fa, f.Name); r != nil {
+	if write {
+		// An untrack needs git: never judged from a state git did not verify.
+		if folderFlagUntrack && warning != "" {
+			return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: folderCodeGitMissing, Detail: "git is not available on this Mac."})
+		}
+		if r := automationsRefusal(fa, f.Name, setGiven); r != nil {
 			return folderRefused(cmd, fc.database, r)
 		}
+		applied := true
 		switch {
 		case folderFlagUntrack:
 			err = workbenchgit.UntrackAutomations(ctx, o)
 		case folderFlagSet == string(workbenchgit.AutomationsLocal):
-			_, err = devpack.EnsureGitExclude(ctx, f.FolderPath, []string{devpack.AutomationsExcludeLine})
+			applied, err = ensureAutomationsLine(ctx, f.FolderPath)
 		default:
 			err = devpack.RemoveGitExclude(ctx, f.FolderPath, []string{devpack.AutomationsExcludeLine})
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.Name, err)
 		}
+		if !applied {
+			return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: folderCodeNotApplied,
+				Detail: f.Name + "'s info/exclude already has the line outside Watchtower's block, so nothing was written. Remove that line, or keep it and leave the setting as it is."})
+		}
 		if fa, warning, err = readFolderAutomations(cmd, o); err != nil {
 			return err
+		}
+		if folderFlagSet == string(workbenchgit.AutomationsLocal) &&
+			fa.State != workbenchgit.AutomationsLocal && fa.State != workbenchgit.AutomationsOverridden {
+			return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: folderCodeNotApplied,
+				Detail: fmt.Sprintf("%s's automations are still %s after the line was written; the state did not change.", f.Name, fa.State)})
 		}
 	}
 	out := folderAutomationsJSON{FolderID: f.ID, State: string(fa.State), IgnoredBy: fa.IgnoredBy,
@@ -118,6 +143,50 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	}
 	printFolderAutomations(cmd.OutOrStdout(), f.Name, out)
 	return nil
+}
+
+// folderGone refuses (not_found) a folder no longer at its stored path:
+// absent, not a directory, or a symlink there now (stored paths are
+// resolved on add, so a link points somewhere else). Any other failure to
+// look is the command's error.
+func folderGone(f db.WorkbenchFolder) (*workbenchfolders.Refusal, error) {
+	moved := &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
+		Detail: fmt.Sprintf("%s is not at %s any more (moved or deleted). Locate it first.", f.Name, f.FolderPath)}
+	st, err := os.Stat(f.FolderPath)
+	switch {
+	case gonePath(err):
+		return moved, nil
+	case err != nil:
+		return nil, fmt.Errorf("looking at %s: %w", f.FolderPath, err)
+	case !st.IsDir():
+		return moved, nil
+	}
+	resolved, err := filepath.EvalSymlinks(f.FolderPath)
+	switch {
+	case gonePath(err):
+		return moved, nil
+	case err != nil:
+		return nil, fmt.Errorf("looking at %s: %w", f.FolderPath, err)
+	case resolved != f.FolderPath:
+		return moved, nil
+	}
+	return nil, nil
+}
+
+func gonePath(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
+
+// ensureAutomationsLine writes the folder's line into Watchtower's block;
+// false when nothing was written and the block still lacks it (the owner's
+// own copy of the line outside the block made the write a no-op).
+func ensureAutomationsLine(ctx context.Context, folder string) (bool, error) {
+	lines := []string{devpack.AutomationsExcludeLine}
+	added, err := devpack.EnsureGitExclude(ctx, folder, lines)
+	if err != nil || len(added) > 0 {
+		return err == nil, err
+	}
+	return devpack.HasOwnGitExclude(folder, devpack.AutomationsExcludeLine)
 }
 
 // readFolderAutomations reads o.Folder's state. A missing git is a warning,
@@ -136,13 +205,20 @@ func readFolderAutomations(cmd *cobra.Command, o workbenchgit.Options) (workbenc
 // automationsRefusal is the refusal of a write from state fa, or nil when
 // it may run: never outside git; --set never while another rule decides;
 // --untrack only while git ignores the recipes.
-func automationsRefusal(fa workbenchgit.FolderAutomations, name string) *workbenchfolders.Refusal {
+func automationsRefusal(fa workbenchgit.FolderAutomations, name string, set bool) *workbenchfolders.Refusal {
 	switch {
 	case fa.State == workbenchgit.AutomationsNotGit:
 		return &workbenchfolders.Refusal{Code: folderCodeNotGit, Detail: name + " is not a git repository."}
-	case folderFlagSet != "" && fa.State == workbenchgit.AutomationsIgnoredElsewhere:
+	case set && fa.State == workbenchgit.AutomationsIgnoredElsewhere:
 		return &workbenchfolders.Refusal{Code: folderCodeIgnoredElsewhere,
 			Detail: fmt.Sprintf("git already ignores %s's automations through %s. Change that rule instead.", name, fa.IgnoredBy)}
+	case folderFlagUntrack && fa.State == workbenchgit.AutomationsOverridden:
+		rule := "another ignore rule"
+		if fa.IgnoredBy != "" {
+			rule = fa.IgnoredBy
+		}
+		return &workbenchfolders.Refusal{Code: folderCodeNotIgnored,
+			Detail: fmt.Sprintf("git does not ignore %s's automations: %s un-ignores them, so untracked recipes would show up in git status. Change that rule first.", name, rule)}
 	case folderFlagUntrack && fa.State != workbenchgit.AutomationsLocal && fa.State != workbenchgit.AutomationsIgnoredElsewhere:
 		return &workbenchfolders.Refusal{Code: folderCodeNotIgnored,
 			Detail: fmt.Sprintf("git does not ignore %s's automations, so untracked recipes would show up in git status. Choose Only on This Mac first.", name)}

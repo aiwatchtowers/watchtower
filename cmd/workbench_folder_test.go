@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -48,6 +49,13 @@ type folderFixture struct {
 
 func newFolderFixture(t *testing.T) folderFixture {
 	t.Helper()
+	return newFolderFixtureAt(t, func() string { return repoDir(t, "app") })
+}
+
+// newFolderFixtureAt is newFolderFixture with the bench's home folder made
+// by home (called once the workspace is set up).
+func newFolderFixtureAt(t *testing.T, home func() string) folderFixture {
+	t.Helper()
 	database := writeActionsConfig(t)
 	f := useFakeWorkbenchClaude(t)
 	prevExe, prevLive := workbenchExecutable, folderLiveSessions
@@ -56,7 +64,7 @@ func newFolderFixture(t *testing.T) folderFixture {
 		return func(context.Context, int64) (int, error) { return 0, nil }
 	}
 	t.Cleanup(func() { workbenchExecutable, folderLiveSessions = prevExe, prevLive })
-	app := repoDir(t, "app")
+	app := home()
 	pid, err := database.CreateWorkbench("acme", app)
 	require.NoError(t, err)
 	return folderFixture{database: database, claude: f, pid: pid, app: app}
@@ -723,23 +731,37 @@ func TestFolderRemoveOfTheHomeKeepsAnUnmadeSpareBranch(t *testing.T) {
 }
 
 // PROJ-25: a bench folder's automations exclude line survives the folder
-// leaving the bench and the workbench delete — dropping it would show the
-// recipes in `git status` the next `git add .`.
+// leaving the bench, `integrate remove`, a re-install and the workbench
+// delete — dropping it would show the recipes in `git status` the next
+// `git add .`. The home folder is a real repository, so the install and its
+// removal (not stubbed) edit the same info/exclude block the line is in.
 func TestProj25_FolderRemoveKeepsAutomationsExclude(t *testing.T) {
-	f := newFolderFixture(t)
+	var home string
+	f := newFolderFixtureAt(t, func() string { home = gitBranchRepo(t); return home })
+	homeID, err := f.database.HomeFolderID(context.Background(), f.pid)
+	require.NoError(t, err)
+	f.readAutomations(t, strconv.FormatInt(homeID, 10), "--set", "local")
 	removed, removedID := f.gitRepoOnBench(t)
-	deleted, deletedID := f.gitRepoOnBench(t)
-	for _, id := range []string{removedID, deletedID} {
-		f.readAutomations(t, id, "--set", "local")
-	}
+	f.readAutomations(t, removedID, "--set", "local")
 
 	out, errOut, err := runFolder(t, "remove", "--workbench", f.id(), "--folder", removedID, "--json")
 	require.NoError(t, err, errOut)
 	require.True(t, decodeFolderResult(t, out).OK, out)
 	assert.True(t, ourAutomationsLine(t, removed), "PROJ-25: folder remove dropped the automations line")
 
+	integrate := []*cobra.Command{integrateClaudeCodeCmd, integrateRemoveCmd}
+	_, errOut, err = runRootCmd(t, integrate, "integrate", "claude-code", "--workbench", f.id())
+	require.NoError(t, err, errOut)
+	_, errOut, err = runRootCmd(t, integrate, "integrate", "remove", "--workbench", f.id())
+	require.NoError(t, err, errOut)
+	assert.True(t, ourAutomationsLine(t, home), "PROJ-25: integrate remove dropped the automations line")
+
+	_, errOut, err = runRootCmd(t, integrate, "integrate", "claude-code", "--workbench", f.id())
+	require.NoError(t, err, errOut)
+	assert.True(t, ourAutomationsLine(t, home), "PROJ-25: a re-install dropped the automations line")
+
 	_, errOut, err = runWorkbench(t, "delete", f.id())
 	require.NoError(t, err, errOut)
-	assert.True(t, ourAutomationsLine(t, deleted), "PROJ-25: workbench delete dropped the automations line")
-	assert.Contains(t, excludeText(t, deleted), "\n/.watchtower/automations/\n")
+	assert.True(t, ourAutomationsLine(t, home), "PROJ-25: workbench delete dropped the automations line")
+	assert.Contains(t, excludeText(t, home), "\n/.watchtower/automations/\n")
 }

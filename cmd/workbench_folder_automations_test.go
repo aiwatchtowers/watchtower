@@ -136,6 +136,10 @@ func TestFolderAutomations_FlagErrors(t *testing.T) {
 	assert.ErrorContains(t, err, "--set and --untrack")
 	res := f.refusedAutomations(t, id, "--set", "somewhere")
 	assert.Equal(t, folderCodeBadArgs, res.ErrorCode)
+	res = f.refusedAutomations(t, id, "--set=")
+	assert.Equal(t, folderCodeBadArgs, res.ErrorCode, "an empty --set is no read")
+	_, err = f.automations(t, id, "--set=", "--untrack")
+	assert.ErrorContains(t, err, "--set and --untrack")
 	_, _, err = runFolder(t, "automations", "--workbench", f.id(), "--json")
 	assert.ErrorContains(t, err, "--folder is required")
 }
@@ -322,4 +326,101 @@ func TestFolderAutomations_NoGitBinaryStillToggles(t *testing.T) {
 	got = f.readAutomations(t, id, "--set", "git")
 	assert.Equal(t, string(workbenchgit.AutomationsGit), got.State)
 	assert.False(t, ourAutomationsLine(t, repo))
+}
+
+// The owner's own copy of the anchored line outside our block makes the
+// write a no-op; with a negation un-ignoring the directory the state stays
+// git, and the verb says nothing was applied instead of answering "git".
+func TestFolderAutomations_SetLocalNotApplied(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	exclude := filepath.Join(repo, ".git", "info", "exclude")
+	ex, err := os.OpenFile(exclude, os.O_APPEND|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = ex.WriteString("/.watchtower/automations/\n")
+	require.NoError(t, err)
+	require.NoError(t, ex.Close())
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("!.watchtower/automations/\n"), 0o644))
+	writeTestRecipe(t, repo)
+	before := excludeText(t, repo)
+
+	res := f.refusedAutomations(t, id, "--set", "local")
+	assert.Equal(t, folderCodeNotApplied, res.ErrorCode)
+	assert.Contains(t, res.Error, "outside Watchtower's block")
+	assert.Equal(t, before, excludeText(t, repo))
+	assert.False(t, ourAutomationsLine(t, repo))
+}
+
+// A bench folder whose path is a symlink now (stored paths are resolved on
+// add) has moved: refused before any write.
+func TestFolderAutomations_SymlinkAtThePathIsMoved(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	elsewhere := gitBranchRepo(t)
+	require.NoError(t, os.RemoveAll(repo))
+	require.NoError(t, os.Symlink(elsewhere, repo))
+	before := excludeText(t, elsewhere)
+
+	res := f.refusedAutomations(t, id, "--set", "local")
+	assert.Equal(t, "not_found", res.ErrorCode)
+	assert.Contains(t, res.Error, "Locate it first")
+	assert.Equal(t, before, excludeText(t, elsewhere), "nothing written through the link")
+}
+
+// A folder that cannot be looked at is an error, not "not found".
+func TestFolderAutomations_UnreadableParentIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	f := newFolderFixture(t)
+	gitBranchRepo(t) // the owner's git config kept out
+	parent := plainDir(t, "locked")
+	repo := filepath.Join(parent, "repo")
+	require.NoError(t, os.Mkdir(repo, 0o755))
+	gitIn(t, repo, "init", "-q")
+	added := f.add(t, repo)
+	require.True(t, added.OK, added.Error)
+	id := strconv.FormatInt(added.Folder.ID, 10)
+	require.NoError(t, os.Chmod(parent, 0))
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+
+	out, err := f.automations(t, id)
+	require.Error(t, err, out)
+	assert.ErrorContains(t, err, "looking at")
+}
+
+// --untrack without git is refused git_missing before any state-based
+// refusal: the state git did not verify never says not_ignored.
+func TestFolderAutomations_UntrackWithoutGit(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	commitRecipe(t, repo)
+	prev := folderAutomationsOptions
+	folderAutomationsOptions = func(folder string) workbenchgit.Options {
+		return workbenchgit.Options{Folder: folder, Locate: func() (string, bool) { return "", false }}
+	}
+	t.Cleanup(func() { folderAutomationsOptions = prev })
+
+	res := f.refusedAutomations(t, id, "--untrack")
+	assert.Equal(t, folderCodeGitMissing, res.ErrorCode, "never not_ignored from an unverified state")
+	f.readAutomations(t, id, "--set", "local")
+	res = f.refusedAutomations(t, id, "--untrack")
+	assert.Equal(t, folderCodeGitMissing, res.ErrorCode)
+	assert.Equal(t, "git_missing: git is not available on this Mac.", res.Error)
+}
+
+// --untrack from overridden names the rule to change, not the picker.
+func TestFolderAutomations_UntrackOverriddenNamesTheRule(t *testing.T) {
+	f := newFolderFixture(t)
+	repo, id := f.gitRepoOnBench(t)
+	writeTestRecipe(t, repo)
+	require.NoError(t, os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("!.watchtower/automations/\n"), 0o644))
+	got := f.readAutomations(t, id, "--set", "local")
+	require.Equal(t, string(workbenchgit.AutomationsOverridden), got.State)
+
+	res := f.refusedAutomations(t, id, "--untrack")
+	assert.Equal(t, folderCodeNotIgnored, res.ErrorCode)
+	assert.Contains(t, res.Error, ".gitignore:1:!.watchtower/automations/")
+	assert.Contains(t, res.Error, "Change that rule first")
+	assert.NotContains(t, res.Error, "Only on This Mac")
 }
