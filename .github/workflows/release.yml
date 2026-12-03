@@ -98,6 +98,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
     steps:
@@ -118,23 +120,28 @@ jobs:
   # macos-15 + Xcode 26.3 after ci.yml moved (v0.14.0's cold SPM resolve
   # failed on mlx-swift's swift-tools-version 6.3), and it kept an unsharded
   # `swift test` on the cloud runner after ci.yml moved to the Mac and the
-  # sharded runner (#2592). It never saves the SPM cache: the main push that
-  # carried the tagged commit already did, under the key restored here.
+  # sharded runner (#2592). It never saves the SPM cache: it restores what
+  # ci.yml's main pushes saved — the tagged commit's own entry when that run
+  # got to its save, else the newest older one.
   swift-test:
     name: Swift Test
     needs: pick-runner
-    if: github.event_name == 'push'
+    # Runs even when pick-runner itself failed (a checkout error, its
+    # timeout): then its output is empty and the job goes to the cloud.
+    if: ${{ !cancelled() && github.event_name == 'push' }}
     # macos-26 in the cloud: its image carries Xcode 26.4+ (Swift 6.3), which
     # the pinned mlx-swift 0.31.6 (via speech-swift) needs.
-    runs-on: ${{ fromJSON(needs.pick-runner.outputs.swifttest) }}
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.swifttest || '"macos-26"') }}
     # A hang must fail the job, not run to GitHub's 6 h default. On the Mac
     # the job takes ~7 min. In the cloud a cold build took 16 min (v0.29.11);
     # with the steps' own caps (Test 25 + strict pool 10 + editor bridge 10)
     # and setup that is ~65 min at worst, so 90 never cuts a step short.
     timeout-minutes: 90
     # The Mac's runners have no window server: the classes that need one skip
-    # there (WindowServerTestGate); ci.yml's Swift UI Tests runs them in the
-    # cloud after the main push of the same commit.
+    # there (WindowServerTestGate). ci.yml's Swift UI Tests runs them in the
+    # cloud after the main push of the same commit; this gate does not check
+    # that run (a later main push can cancel it) — the trade-off of running
+    # on the Mac, accepted to keep the release off macos-26's queue (#2592).
     env:
       WATCHTOWER_CI_NO_WINDOW_SERVER: ${{ contains(needs.pick-runner.outputs.swifttest, 'self-hosted') && '1' || '' }}
     defaults:
@@ -151,6 +158,12 @@ jobs:
         if: runner.environment == 'self-hosted'
         working-directory: .
         run: git clean -ffd
+
+      # "Aqua" means the runner sits in ci's login session and has a window
+      # server; "Background" means WindowServerTestGate's skips are still needed.
+      - name: Launchd session
+        if: runner.environment == 'self-hosted'
+        run: launchctl managername
 
       # The image's default toolchain may predate the macOS 26 SDK that
       # AppleProvider.swift's Speech declarations weak-link against, and the
