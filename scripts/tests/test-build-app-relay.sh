@@ -160,10 +160,14 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "cli zip: block at line $zip_line is not between the notarization ($notary_line) and the checksums ($sum_line)"
         return
     fi
-    # The DMG is signed on the signed branch, before it is notarized.
+    # The DMG is signed on the signed branch (the one indented codesign right
+    # under `if [ "$SIGN_IDENTITY" != "-" ]`), before it is notarized.
     local dmgsign_line
-    dmgsign_line=$(grep -n 'codesign --force ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$DMG_PATH"' "$BUILD_APP" | cut -d: -f1)
-    if [ -z "$dmgsign_line" ] || [ -z "$notary_line" ] || [ "$dmgsign_line" -ge "$notary_line" ]; then
+    dmgsign_line=$(grep -n -A2 '^if \[ "\$SIGN_IDENTITY" != "-" \]; then$' "$BUILD_APP" \
+        | grep -F -- '-    codesign --force ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$DMG_PATH"' \
+        | cut -d- -f1)
+    if [ -z "$dmgsign_line" ] || [ "$(printf '%s\n' "$dmgsign_line" | wc -l)" -ne 1 ] \
+        || [ -z "$notary_line" ] || [ "$dmgsign_line" -ge "$notary_line" ]; then
         note_fail "dmg: signed at line '$dmgsign_line', not before its notarization (line '$notary_line')"
         return
     fi
