@@ -3526,3 +3526,12 @@ Entry format:
 - rule-gap: the existing dual-path rule (a Go guard lands with its Swift mirror) was the one that decided F1. Candidate (dim 6/8): *a change that makes an idempotent action answer a failure where main answered success (stop of an ended session, rerun of a stored answer) must show that the failure is something the owner can act on; when the outcome the owner wanted is already true, the answer stays success.*
 - rule-gap (candidate, dim 6): *a non-final echo that more than one tower path emits with the same shape (reason-less `held`: gap hold and deadline hold) is captioned only with what is true of every path ("Received"), never with what one path implies ("Running").*
 - outcome: TBD
+
+## 2026-12-03 — fix/2592-release-swift-runner — verdict: approve
+
+- contested: the Mac's WATCHTOWER_CI_NO_WINDOW_SERVER skips in the release gate (window-server classes unchecked by the tag gate) — the owner chose this design (ask #2059) and the comment now says the gate does not check ci.yml's Swift UI Tests run; kept as a documented trade-off and sent to the owner, not a blocker [2]
+- miss: codex alone caught that `continue-on-error` on a step does not cover a failed picker JOB — a dependent job with plain `needs:` is skipped; the fix is `!cancelled()` in its `if` plus a default at the use site (`fromJSON(output || '"macos-26"')`) [3]
+- false-positive: codex's unstaged deletion of .watchtower/automations/release.md — a working-tree change from another session, not in the branch diff; out of scope for the verdict [9]
+- weak-dimension: none; the prosecutor's mirror-check against ci.yml's swift-test (Launchd step, permissions) did its job
+- rule-gap: a CI job that mirrors another workflow's job should be diffed step by step against it in review (release.yml swift-test vs ci.yml swift-test drifted twice: #2592, v0.14.0)
+- outcome: TBD
