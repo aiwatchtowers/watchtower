@@ -958,6 +958,16 @@ fi
 
 rm -rf "$DMG_STAGING"
 
+# Sign the DMG itself with the app's identity, before notarization (Apple's
+# order: sign, notarize, staple). Without it the image carries no signature,
+# so `spctl -t open` rejects it and nothing vouches for the container; the app
+# inside is signed either way. The ad-hoc branch leaves the DMG unsigned.
+if [ "$SIGN_IDENTITY" != "-" ]; then
+    echo "==> Signing DMG..."
+    codesign --force ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$DMG_PATH"
+    codesign --verify --strict "$DMG_PATH"
+fi
+
 DMG_SIZE=$(du -h "$DMG_PATH" | cut -f1)
 
 # Notarize once: the DMG, the outermost container. Apple's notary records a
