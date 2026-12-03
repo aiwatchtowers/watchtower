@@ -306,6 +306,41 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(model.row(folderID: 3), before3)
     }
 
+    /// A later good read of the folder (after the write is done) drops the
+    /// stale refusal.
+    func testAGoodReadAfterTheWriteClearsItsRefusal() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        runner.answer { args in
+            args.contains("--set")
+                ? #"{"ok":false,"error_code":"ignored_elsewhere","error":"ignored_elsewhere: .gitignore already ignores it"}"#
+                : Self.standard(args)
+        }
+        await model.set(.git, folderID: 1)
+        XCTAssertEqual(model.row(folderID: 1)?.error, ".gitignore already ignores it", "the write's own refresh keeps it")
+        await model.load(workbenchID: 7, folders: Self.bench)
+        XCTAssertNil(model.row(folderID: 1)?.error)
+        XCTAssertNil(model.writeErrors[1])
+    }
+
+    /// A row with no answer yet reads as loading; an answer or an error ends it.
+    func testARowWithoutAnAnswerIsLoading() async throws {
+        let runner = GatedRunner(Self.standard)
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        runner.hold { Self.folderID($0) == 2 }
+        let load = Task { await model.load(workbenchID: 7, folders: Self.bench) }
+        await runner.waitForHeld()
+        XCTAssertEqual(model.row(folderID: 2)?.isLoading, true)
+        XCTAssertEqual(model.row(folderID: 2)?.captions, [])
+        runner.release(Self.json(2, "git"))
+        await load.value
+        XCTAssertEqual(model.folderRows.map(\.isLoading), [false, false, false])
+
+        let failing = AutomationsRunner { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "git is busy") }
+        let failed = await loaded(failing)
+        XCTAssertEqual(failed.row(folderID: 2)?.isLoading, false, "an error is an answer")
+    }
+
     /// Two checkouts of one repository: a write on one changes what the
     /// other reads.
     func testAWriteRereadsTheOtherFolders() async throws {
