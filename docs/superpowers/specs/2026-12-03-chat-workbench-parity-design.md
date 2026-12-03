@@ -43,7 +43,7 @@ Nothing below is an owner decision yet; the review answer settles each.
 | # | Proposal | Why |
 |---|---|---|
 | P1 | The phone's main chat gets the same built-ins, the Allow/Deny card shown on the phone. | the phone chat is the same warm `ai session` on the Mac; the alternative is a phone-only tool set (a second mode to keep) |
-| P2 | Codex chats get no built-ins in v1: layer 2 (all Watchtower tools) and Quick Connections only, as today's read-folder code questions keep theirs. Shell, edits and fetch for codex come with the card through codex `app-server` — a follow-up target filed with the plan. | `codex exec` has no approval channel, and codex's sandbox limits writes but not reads: a shell without a card would read Watchtower's config, database and the CLIs' logins with no press, and send them out through web search or a Quick Connection |
+| P2 | Codex chats get no built-ins in v1: layer 2 (all Watchtower tools) and Quick Connections only. Shell, edits and fetch for codex come with the card through codex `app-server` — a follow-up target filed with the plan. | `codex exec` has no approval channel, and codex's sandbox limits writes but not reads: a shell without a card would read Watchtower's config, database and the CLIs' logins with no press, and send them out through web search or a Quick Connection |
 | P3 | Ollama (runtime B) chats get layer 2 only, no built-ins. | runtime B is our own Go loop with no Bash/file tools; writing them is its own project |
 | P4 | The Setup assistant stays without tools. | it runs during onboarding as a memory chat, before a database conversation can exist; a tool mode needs a conversation id |
 | P5 | No card for: `ToolSearch`, `Read`/`Grep`/`Glob`/`LS` inside the chat's folder, `WebSearch`, `TodoWrite`, `Agent`, `Skill`, and Edit/Write inside a chat's own `chat-work` folder. | the card the owner chose covers Bash, edits and WebFetch; reads and searches are what the workbench does without asking. Reads outside the chat's folder get the card (§2) |
@@ -95,8 +95,15 @@ Nothing below is an owner decision yet; the review answer settles each.
   context type/id (each is already a database conversation). The Setup
   assistant stays `.draftOnly` (P4). The connect
   assistant is not a chat and is untouched. Code question keeps its read-folder
-  run and also gets the chat tool mode (`--read-folder` and `--tools chat`
-  become compatible; `TestAIQueryReadFolder_RefusesToolsChat` is rewritten).
+  run and also gets the chat tool mode **on Claude only** (`--read-folder` and
+  `--tools chat` become compatible there; its reads go through the gate's path
+  scope and secrets lists like any Claude chat). **A codex code question stays
+  exactly as today** — read-folder shell in a read-only sandbox, no chat tool
+  mode, no Quick Connections: its shell reads anything without a card, so it
+  must keep no way out. `ai query` refuses `--read-folder` with `--tools chat`
+  on a provider whose capability row has no chat gate
+  (`providers.CapsOf(...).ChatGate`), and `TestAIQueryReadFolder_RefusesToolsChat`
+  is narrowed to that case: `TestAIQueryReadFolder_CodexRefusesToolsChat` (T3).
 - **Quick Connections** mount on every `--tools chat` run (`quickConnectionsOn`
   returns true for every chat surface; runtime B the same). QC-02's per-tool
   allowlist and the organization policy still apply.
@@ -284,7 +291,7 @@ Each relaxed entry gets a history line in its inventory file naming the asks.
 | CHAT-05 (`docs/inventory/chat.md:210`), `sandbox_test.go` | no | extended: every chat child is sandboxed (strengthening) (T6) |
 | QC-02 (`docs/inventory/quick-connections.md:19`) "headless chats cannot prompt" | text only | amended: built-ins can prompt through the gate; Quick Connection tools still per-tool allowlisted (T4) |
 | Codex: `internal/codex/client_test.go` `TestClient_BuildArgs`, `features_test.go` snapshot, `generator_test.go:378` | no | codex flags unchanged (P2) |
-| `cmd/ai_read_folder_test.go` `TestAIQueryReadFolder_RefusesToolsChat` | yes | flag pair allowed (T3) |
+| `cmd/ai_read_folder_test.go` `TestAIQueryReadFolder_RefusesToolsChat` | yes | narrowed: refused on a provider with no chat gate (codex, ollama), allowed on Claude (T3) |
 | `TestMCPChatOptions_NoChatSurfaceBindsDirectApply`, AGENT-03 External never auto-executes, DEV-06, CHAT-04 argv | no | untouched |
 | Watchman hard limits (`docs/inventory/watchman.md`, `internal/watchman/hardlimit_test.go`) | no | T10 moves the reader only; the tests run unchanged against the moved code |
 | LLMTRANSPORT-01 | no if T5/T7 branch on `providers.CapsOf`, never on provider names | — |
