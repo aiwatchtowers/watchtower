@@ -121,13 +121,29 @@ Nothing below is an owner decision yet; the review answer settles each.
   own `chat-work/<id>` folder, with a card anywhere else.
 - **Always a card** unless a rule matches: `Bash, BashOutput, KillShell,
   WebFetch`, and Edit/Write/NotebookEdit in a workbench folder.
-- **Never, card or not** — the secrets list, denied by the gate and by the
-  file sandbox for every tool including Bash: `~/.ssh`, `~/.aws`, `~/.gnupg`,
-  `~/.netrc`, `~/.config/gh`, `~/.config/watchtower`, `~/.claude` and
-  `~/.codex` credentials files, `~/Library/Keychains`, Watchtower's
-  Application Support folder (database, keys, tokens) except the chat's own
-  `chat-work/<id>`. The list is one Go table (`chatsandbox.SecretPaths`),
-  shared by the gate and the sandbox profile; a test pins that both read it.
+- **Secrets — two lists, because the chat's own process chain must keep
+  working.** The watchtower MCP server, Quick Connection servers and the CLI's
+  own login all run as children of the chat process and inherit its sandbox;
+  they read `~/.config/watchtower`, the database, the CLI copy in Application
+  Support and the CLI's credentials. So:
+  - **Sandbox-denied** (no process of the chain needs them, every tool and
+    every child is refused, card or not): `~/.ssh`, `~/.aws`, `~/.gnupg`,
+    `~/.netrc`, `~/.config/gh`, `~/.docker/config.json`, `~/.kube`.
+  - **Gate-denied** (the chain needs them, so the sandbox allows them; the
+    gate refuses every Read/Grep/Glob/LS/Edit/Write/NotebookEdit naming them,
+    offers no Allow always on a Bash command naming them, and the card marks
+    such a command "touches Watchtower's or the assistant's credentials"):
+    `~/.config/watchtower`, the data folder `~/.local/share/watchtower/`
+    (databases, keys, logs) except the chat's own `chat-work/<id>`,
+    `~/Library/Application Support/Watchtower`, `~/.claude/.credentials.json`
+    and `~/.claude.json`, `~/.codex/auth.json`, `~/Library/Keychains`.
+    An owner-approved Bash command can still read them — said in the
+    residual risks.
+  Both lists are one Go table (`chatsandbox.SecretPaths`, each entry tagged
+  `sandbox` or `gate`), read by the gate and the sandbox profile; a test pins
+  that both read it, and `TestChatChild_SandboxedChainStartsAndCallsWatchtower`
+  starts a real sandboxed chat child with the watchtower MCP server and a
+  Quick Connection stub and calls one tool of each (T6).
 - **The gate everywhere.** Every Claude chat child runs with
   `--permission-prompt-tool stdio`; `routeControl`
   (`internal/chat/claude_backend.go:767`) always has a gate. The one-shot
@@ -145,8 +161,12 @@ Nothing below is an owner decision yet; the review answer settles each.
 - **"Allow always" rules** — new table `chat_tool_rules (id, tool, pattern,
   created_at, UNIQUE(tool, pattern))` (migration, `schema.sql`, golden,
   Swift test schema). Pattern per tool:
-  - Bash → the command's first word plus its subcommand (`git status`,
-    `go test`). A rule matches **only a simple command**: the gate reads the
+  - Bash → the program plus its subcommand for programs that have
+    subcommands (a fixed table: `git`, `go`, `gh`, `npm`, `pnpm`, `yarn`,
+    `cargo`, `swift`, `make`, `docker`, `kubectl`, `brew`, `xcodebuild`,
+    `watchtower` → `git status`, `go test`); for any other program the
+    program alone (`curl`, `cat`, `ls`), and the button says so ("Allow any
+    `curl` command always"). A rule matches **only a simple command**: the gate reads the
     command with Watchman's shell reader (`internal/watchman/hardlimit.go`:
     `splitCommands`, `splitWords`, `hiddenText`, moved to a shared
     `internal/shellread` package both use), and a command that splits into
@@ -160,7 +180,12 @@ Nothing below is an owner decision yet; the review answer settles each.
     Code's "allow all edits" in a terminal session, kept across sessions. The
     card says so in its Allow always label ("Allow edits in <folder> always").
     Writes in a chat's own `chat-work` folder need no rule (P5).
-  - Read outside the chat's folder → the folder read.
+  - Read outside the chat's folder → the read path's own folder (a file's
+    parent directory, a Grep/Glob's root), shown on the button. No Allow
+    always is offered when that folder is `/`, the home folder itself, a
+    folder directly under `/` or one of the TCC-guarded folders' roots
+    (`~/Documents`, `~/Desktop`, `~/Downloads`): one press never opens a whole
+    home or volume.
   - WebFetch → the host.
   Only an owner press writes a rule (`watchtower actions approve --always` and
   the phone's `chat_action_answer` with `always: true`); the model has no tool
@@ -181,7 +206,8 @@ Nothing below is an owner decision yet; the review answer settles each.
   workbench's home folder. Edits land in its working tree, as a terminal
   session's do; nothing new to clean up — they show in `git status` and the
   diff reviewer.
-- **Any other chat:** cwd = `<workspace>/chat-work/<conversation id>/`, created
+- **Any other chat:** cwd = `~/.local/share/watchtower/<workspace>/chat-work/<conversation id>/`
+  (the workspace data folder, `config.WorkspaceDir`), created
   at the turn's start. Removed with its conversation (the conversation delete
   path), and at daemon start for any folder whose conversation no longer exists.
   Not `~`: a first `ls ~` would raise the Documents/Desktop/Downloads prompts.
@@ -189,7 +215,7 @@ Nothing below is an owner decision yet; the review answer settles each.
   runs inside the CHAT-05 sandbox (`internal/chat/sandbox.go`), which today
   wraps only the claude.ai child: file access under the TCC-guarded folders
   is denied, except the chat's own cwd when a workbench folder lies inside one;
-  the secrets list (§2) is denied too. The sandbox does **not** stop reads
+  the sandbox-denied secrets (§2) are denied too. The sandbox does **not** stop reads
   elsewhere in the home folder: those are kept off by the gate's path scope
   (a read outside the chat's folder is a card), and a Bash command that reads
   is a card unless a rule matches.
@@ -225,6 +251,7 @@ the same gate, cards in its proposals strip).
 | Workbench arg | unbound chat proposes `update_target` for a deleted workbench | refused at Propose by `scope`; a workbench deleted after approval fails Apply with "workbench N no longer exists" | `TestWorkbenchTool_UnboundChatScopesWorkbenchID` (T1) |
 | Bash rule | compound or unreadable command under a matching first word | card, never the rule | `TestBashRule_CompoundNeverMatches` (T5, T10) |
 | Secrets | Read/Bash of `~/.ssh/id_ed25519` | gate denies; sandbox denies the Bash read | `TestChatSandbox_SecretPathsDenied`, `TestGate_SecretPathsNeverAllowed` (T5, T6) |
+| Sandbox | the sandboxed chain cannot start its MCP servers or log in | caught before release: the start-and-call test runs a real sandboxed child | `TestChatChild_SandboxedChainStartsAndCallsWatchtower` (T6) |
 | Sandbox | `sandbox-exec` missing | the chat refuses to start built-ins (as CHAT-05 today), the turn runs with layer 2 only and says so | `TestChatChild_NoSandboxNoBuiltins` (T6) |
 
 ## Writers and races
@@ -274,6 +301,8 @@ Each relaxed entry gets a history line in its inventory file naming the asks.
 - **T6** Chat cwd (workbench folder / `chat-work/<id>`), lifecycle and sweep, sandbox on every chat child, `--setting-sources ""`.
 - **T7** Codex chats: workspace-write sandbox in the chat folder, shell on.
 - **T8** Cards: Mac and phone render `builtin_tool_call` with Allow / Allow always / Deny; Settings → Assistant rules list. Mockups: [docs/design/mockups/chat-workbench-parity/](../../design/mockups/chat-workbench-parity/README.md). Tests: `BuiltinToolCallCardTests` (Mac: buttons per state, Allow always label per tool, a compound Bash command shows no Allow always), `ChatToolRulesSettingsTests` (list, Remove runs `chat-rules remove`), phone `BuiltinToolCallCardTests` in `WatchtowerMobile` (grant off → "Approve on the Mac"); `make desktop-shots` and `make mobile-shots` frames for the card and the Settings list reviewed before merge.
+- **T11** `list_workbenches` read tool and the `workbench_id` argument on workbench tools for unbound chats (part of T1's surface, its own task for the review).
+- **T12** CLI `watchtower chat-rules list|remove` (the Desktop's Settings list and Remove; JSON output) — used by T8.
 - **T10** Shared shell reader: move Watchman's command reader to `internal/shellread`; Watchman's hard-limit guards stay green unchanged.
 - **T9** Docs: `docs/features/embedded-chat.md`, `unified-chat.md`, `automations.md`, inventory entries above, user guide page on chat permissions.
 
@@ -294,6 +323,9 @@ it can still do after this change, honestly:
 - **Edits.** An "always" edit rule for a workbench lets an injection change any
   file of that repository; the change shows in `git status` and the diff
   reviewer, nothing reverts it.
+- **Gate-denied secrets** (Watchtower's config and data, the CLIs' logins)
+  are readable by a Bash command the owner approves on its card; the card
+  marks such a command, and no rule ever covers it.
 - **The file sandbox** only denies the TCC-guarded folders and the secrets
   list; it is a guard against prompts and credential reads, not a general
   barrier.
