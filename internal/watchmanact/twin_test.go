@@ -1713,18 +1713,9 @@ func TestTwin_FreedSlotWakesTheNextPass(t *testing.T) {
 		_, id := e.question(title)
 		ids = append(ids, id)
 	}
-	// The decisions hold their slots until the pass has returned: a decision
-	// that ended mid-pass would free its slot to the same pass's lease loop
-	// (MaxDeciding caps concurrent decisions, not leases per pass), and the
-	// third item would never wait for the wake under test.
-	gate := make(chan struct{})
-	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
-		<-gate
-		return decision("SQLite"), nil
-	}
-	n := e.twin.RunOnce(context.Background())
-	close(gate)
-	e.twin.Wait()
+	// A pass leases before any of its decisions starts (#2593), so it takes
+	// MaxDeciding items and the third waits for the wake under test.
+	n := e.run()
 	if n != MaxDeciding {
 		t.Fatalf("RunOnce = %d, want %d", n, MaxDeciding)
 	}

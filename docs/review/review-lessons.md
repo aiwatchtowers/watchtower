@@ -3535,3 +3535,14 @@ Entry format:
 - weak-dimension: none; the prosecutor's mirror-check against ci.yml's swift-test (Launchd step, permissions) did its job
 - rule-gap: a CI job that mirrors another workflow's job should be diffed step by step against it in review (release.yml swift-test vs ci.yml swift-test drifted twice: #2592, v0.14.0)
 - outcome: TBD
+
+## 2026-12-03 — fix/2593-watchman-twin-release (cba2a0a58: twin `RunOnce` leases the whole pass before starting any job, so a fast-failing job requeued at a whole-second `not_before` is not re-leased in the same pass; 2 files; panel: prosecutor (2) + codex (2); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: approve
+
+- contested: codex C1 (deferred starts delay leased jobs while merges keep leasing). Rejected: the loop is DB-only (count + lease per item) against a 10-min `LeaseFor`, and the seen-set alternative keeps the start-before-lease interleaving that caused the flake. Leased-first gives one attempt per item per pass by construction. [4/6]
+- contested: F2 (no deterministic regression test) against dim-6 "a fix adds a test that fails on pre-fix code". Accepted as a residual: the earliest test hook runs after the loop's next lease, so a candidate test passed 50/50 on the reverted code. The guard stays the existing test plus the stress repro numbers (4/4800 vs 0/4800). Adding a production hook only for the test was judged worse. [7]
+- false-positive: codex C2 (unstaged deletion of .watchtower/automations/release.md) came up for the second review running. It is another session's working-tree change and not in the branch diff. [9]
+- miss: none; the prosecutor's F1 (a test gate and comment justified by mid-pass slot freeing, which the fix made impossible) was the only real defect and it is fixed. [7]
+- weak-dimension: none.
+- rule-gap (candidate, dim 7): *when a fix changes an ordering invariant (lease vs start, check vs act), grep the tests for gates and comments that worked around the old ordering and remove them in the same change; a stale workaround hides whether the new invariant holds.*
+- rule-gap (process): codex reports unstaged working-tree files from other sessions; its brief should limit it to `git diff main...HEAD`.
+- outcome: TBD
