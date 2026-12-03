@@ -160,6 +160,13 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "cli zip: block at line $zip_line is not between the notarization ($notary_line) and the checksums ($sum_line)"
         return
     fi
+    # The DMG is signed on the signed branch, before it is notarized.
+    local dmgsign_line
+    dmgsign_line=$(grep -n 'codesign --force ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$DMG_PATH"' "$BUILD_APP" | cut -d: -f1)
+    if [ -z "$dmgsign_line" ] || [ -z "$notary_line" ] || [ "$dmgsign_line" -ge "$notary_line" ]; then
+        note_fail "dmg: signed at line '$dmgsign_line', not before its notarization (line '$notary_line')"
+        return
+    fi
     # The app ZIP (auto-update) is made from the stapled app.
     local staple_line appzip_line
     staple_line=$(grep -n 'xcrun stapler staple "\$APP_BUNDLE"' "$BUILD_APP" | cut -d: -f1)
