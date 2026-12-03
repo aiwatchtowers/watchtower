@@ -39,21 +39,26 @@ struct CoachAcceptedLogView: View {
         .onAppear { coach.syncPRs() }
     }
 
-    static func tone(_ p: CoachProposal) -> Color {
-        if p.status == "rolled_back" { return .secondary }
-        switch p.verdict {
-        case "works": return Tone.success
-        case "no_effect": return .secondary
-        default: return Tone.warning
+    /// The row's dot: filled in its tone, except not measured — a hollow
+    /// grey ring of the same size, so it never reads as no effect.
+    @ViewBuilder
+    static func dot(_ state: CoachVerdictDot) -> some View {
+        switch state {
+        case .works: Circle().fill(Tone.success)
+        case .noEffect: Circle().fill(.secondary)
+        case .pending: Circle().fill(Tone.warning)
+        case .notMeasured:
+            Circle().strokeBorder(.tertiary, lineWidth: Stroke.selection).help(Self.notMeasuredHelp)
         }
     }
+
+    static let notMeasuredHelp = "The coach cannot count this edit: no counter moves with it."
 
     private func row(_ p: CoachProposal) -> some View {
         let hasCut = open.contains { $0.revertsID == p.id }
         return VStack(alignment: .leading, spacing: Spacing.tight) {
             HStack(spacing: Spacing.regular) {
-                Circle()
-                    .fill(Self.tone(p))
+                Self.dot(p.verdictDot)
                     .frame(width: IconSize.stateDot, height: IconSize.stateDot)
                     .accessibilityHidden(true)
                 Text(Self.date(p.decidedAt)).font(.caption.weight(.semibold).monospacedDigit())
@@ -62,16 +67,19 @@ struct CoachAcceptedLogView: View {
                 if let url = URL(string: p.prURL), !p.prURL.isEmpty {
                     CoachPRLink(label: p.prLabel, url: url).font(.caption)
                 }
-                Text(p.verdictLine(hasCut: hasCut, now: Date(), writtenPath: coach.written[p.id]?.path))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                 if p.status == "accepted" {
                     Button("Roll Back") { onRollback(p) }
                         .buttonStyle(.kitQuiet)
                         .controlSize(.small)
                         .disabled(coach.pending.contains(p.id))
                 }
+            }
+            verdict(p, line: p.verdictLine(hasCut: hasCut, now: Date(), writtenPath: coach.written[p.id]?.path))
+            ForEach([p.contextLine, p.preV2Label].compactMap { $0 }, id: \.self) { line in
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, IconSize.stateDot + Spacing.regular)
             }
             if p.revertLine != nil, let url = URL(string: p.revertPRURL) {
                 HStack(spacing: Spacing.compact) {
@@ -98,6 +106,22 @@ struct CoachAcceptedLogView: View {
         .padding(.horizontal, Spacing.regular)
         .frame(minHeight: ListLayout.rowMinHeight)
         .kitRow(isSelected: false)
+    }
+
+    /// The verdict on its own line under the title, wrapping in a narrow
+    /// pane; not measured carries its explanation as help and to VoiceOver.
+    @ViewBuilder
+    private func verdict(_ p: CoachProposal, line: String) -> some View {
+        let text = Text(line)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, IconSize.stateDot + Spacing.regular)
+        if p.verdictDot == .notMeasured {
+            text.help(Self.notMeasuredHelp).accessibilityLabel("\(line). \(Self.notMeasuredHelp)")
+        } else {
+            text
+        }
     }
 
     static func date(_ raw: String?, timeZone: TimeZone = .current) -> String {

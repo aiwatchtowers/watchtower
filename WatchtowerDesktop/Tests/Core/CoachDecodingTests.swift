@@ -80,6 +80,37 @@ final class CoachDecodingTests: XCTestCase {
         XCTAssertEqual(pr.revertPRURL, "https://github.com/acme/repo/pull/13")
     }
 
+    func testDecodesWithoutSignalFields() throws {
+        let old = try decodeProposal("")
+        XCTAssertEqual(old.signal, "")
+        XCTAssertEqual(old.signalArg, "")
+        XCTAssertNil(old.contextBaseline)
+        XCTAssertNil(old.contextValue)
+        let works = try JSONDecoder().decode(CoachProposal.self, from: Data("""
+            {"id":9,"title":"t","why":"w","destination":"session","workbench_id":3,"prompt_id":"",\
+            "kind":"add","metric":"corrections","before":"","after":"x","evidence":[],"sources":1,\
+            "status":"accepted","created_at":"2026-11-01T09:00:00Z","decided_at":"2026-11-02T09:00:00Z",\
+            "baseline":3,"verdict":"works","verdict_value":2,"verdict_at":null,"reverts_id":0,"budget":0}
+            """.utf8))
+        XCTAssertEqual(works.signal, "")
+        XCTAssertEqual(works.preV2Label, "judged by the workbench-wide metric (before v2)")
+    }
+
+    func testDecodesSignalFields() throws {
+        let p = try decodeProposal(#","signal":"denied","signal_arg":"git","signal_label":"ignored","#
+            + #""context_baseline":2.5,"context_value":1.5"#)
+        XCTAssertEqual(p.signal, "denied")
+        XCTAssertEqual(p.signalArg, "git")
+        XCTAssertEqual(p.signalLabel, "denied git calls per session", "the Swift table, not the CLI's field")
+        XCTAssertEqual(p.contextBaseline, 2.5)
+        XCTAssertEqual(p.contextValue, 1.5)
+        let nulls = try decodeProposal(#","signal":"repeat_runs","signal_arg":"","context_baseline":null,"#
+            + #""context_value":null"#)
+        XCTAssertEqual(nulls.signal, "repeat_runs")
+        XCTAssertNil(nulls.contextBaseline)
+        XCTAssertNil(nulls.contextValue)
+    }
+
     func testSyncResultDecodes() throws {
         let ok = try JSONDecoder().decode(CoachSyncResult.self, from: Data(
             #"{"ok":true,"changed":2,"sync_error":"","sync_code":""}"#.utf8))

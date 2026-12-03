@@ -1,6 +1,7 @@
 package coach
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/prompts"
@@ -296,7 +298,7 @@ func TestAccept_StatusFailureRestoresBefore(t *testing.T) {
 	w, err := a.writeDestination(p, cur, "After.", applyNow)
 	require.NoError(t, err)
 	require.NoError(t, d.DecideCoachProposal(id, "open", "declined", applyNow))
-	require.ErrorIs(t, d.MarkCoachAccepted(id, w.result, "", "", nil, 0, applyNow), db.ErrCoachStateChanged)
+	require.ErrorIs(t, d.MarkCoachAccepted(id, w.result, "", "", db.CoachBaseline{}, applyNow), db.ErrCoachStateChanged)
 	require.NoError(t, w.undo())
 	got, err := d.GetOwnerInstructions()
 	require.NoError(t, err)
@@ -640,10 +642,80 @@ func TestApplier_PackOverlayBaselineUsesAll(t *testing.T) {
 	d.sessionOf(t, "claude", wb, "sc", ids, 2, 1.0)
 	d.sessionOf(t, "codex", wb, "sx", ids, 4, 1.0)
 	for dest, want := range map[string]float64{"pack_overlay": 6, "repo_workflow": 6, DestSession: 6, DestProcedure: 6, DestChat: 2, DestClaudeMDUser: 2, "codex_skill_user": 4} {
-		b, n, err := newApplier(t, d).baseline(db.CoachProposal{Destination: dest, Metric: "corrections"}, applyNow)
+		b, err := newApplier(t, d).baseline(db.CoachProposal{Destination: dest, Metric: "corrections"}, applyNow)
 		require.NoError(t, err, dest)
-		require.NotNil(t, b, dest)
-		assert.InDelta(t, want, *b, 1e-9, dest)
-		assert.Equal(t, 1, n, dest)
+		require.NotNil(t, b.Value, dest)
+		assert.InDelta(t, want, *b.Value, 1e-9, dest)
+		assert.Equal(t, 1, b.N, dest)
 	}
+}
+
+// A v2 row stores its signal's baseline and N, and the metric over the same
+// window as context.
+func TestAccept_V2StoresSignalAndContextBaseline(t *testing.T) {
+	d := openDBs(t)
+	wb, _ := d.workbench(t, "a", 1)
+	for i := range 6 {
+		d.toolRuns(t, "claude", wb, fmt.Sprintf("b%d", i), applyNow.Add(-time.Duration(i+1)*24*time.Hour), 2)
+	}
+	require.NoError(t, d.SetWorkbenchInstruction(wb, db.InstructionProcedure, "Run the tests."))
+	id := propose(t, d, db.CoachProposal{Destination: DestProcedure, WorkbenchID: wb, Metric: "owner_loop",
+		Signal: agentreport.SignalRepeatRuns, BeforeText: "Run the tests.", AfterText: "Run the tests.\nKeep diffs small."})
+	require.NoError(t, newApplier(t, d).acceptErr(id, ""))
+
+	p := proposal(t, d, id)
+	require.NotNil(t, p.Baseline)
+	assert.InDelta(t, 2.0, *p.Baseline, 1e-9)
+	assert.Equal(t, 6, p.BaselineN)
+	m, err := Measure(d.DB, d.al, wb, applyNow.Add(-baselineWindow), applyNow, AgentFor(DestProcedure))
+	require.NoError(t, err)
+	ctx := m.Of("owner_loop")
+	require.True(t, ctx.Known)
+	require.NotNil(t, p.ContextBaseline)
+	assert.InDelta(t, ctx.V, *p.ContextBaseline, 1e-9)
+}
+
+// Accept's baseline ends at the second decided_at stores: a session starting
+// later in that second is measured after Accept only, never in the baseline too.
+func TestAccept_BaselineEndsAtTheStoredSecond(t *testing.T) {
+	d := openDBs(t)
+	wb, _ := d.workbench(t, "a", 1)
+	for i := range 6 {
+		d.toolRuns(t, "claude", wb, fmt.Sprintf("b%d", i), applyNow.Add(-time.Duration(i+1)*24*time.Hour), 2)
+	}
+	// Starts 300 ms into the second Accept runs in (the agent log keeps
+	// milliseconds); Accept itself runs 700 ms into it.
+	d.toolRunsAt(t, "claude", wb, "same-second", applyNow.Add(300*time.Millisecond), 5, 4, "",
+		"2006-01-02T15:04:05.000Z")
+	require.NoError(t, d.SetWorkbenchInstruction(wb, db.InstructionProcedure, "Run the tests."))
+	id := propose(t, d, db.CoachProposal{Destination: DestProcedure, WorkbenchID: wb, Metric: "owner_loop",
+		Signal: agentreport.SignalRepeatRuns, BeforeText: "Run the tests.", AfterText: "Run the tests.\nKeep diffs small."})
+	a := newApplier(t, d)
+	a.Now = func() time.Time { return applyNow.Add(700 * time.Millisecond) }
+	require.NoError(t, a.acceptErr(id, ""))
+
+	p := proposal(t, d, id)
+	require.NotNil(t, p.Baseline)
+	assert.Equal(t, 6, p.BaselineN, "the session later in the Accept second is not in the baseline")
+	assert.InDelta(t, 2.0, *p.Baseline, 1e-9)
+	assert.True(t, p.DecidedAt.Equal(applyNow), "decided_at is the same second the baseline ends at")
+}
+
+// A pre-v2 row (no signal) keeps the metric baseline and stores no context.
+func TestAccept_PreV2KeepsMetricBaseline(t *testing.T) {
+	d := openDBs(t)
+	wb, ids := d.workbench(t, "a", 1)
+	d.session(t, wb, "s", ids, 2, 1.0)
+	require.NoError(t, d.SetWorkbenchInstruction(wb, db.InstructionProcedure, "Run the tests."))
+	id := propose(t, d, db.CoachProposal{Destination: DestProcedure, WorkbenchID: wb,
+		BeforeText: "Run the tests.", AfterText: "Run the tests.\nKeep diffs small."})
+	require.NoError(t, newApplier(t, d).acceptErr(id, ""))
+
+	p := proposal(t, d, id)
+	m, err := Measure(d.DB, d.al, wb, applyNow.Add(-baselineWindow), applyNow, AgentFor(DestProcedure))
+	require.NoError(t, err)
+	require.NotNil(t, p.Baseline)
+	assert.InDelta(t, m.Of("corrections").V, *p.Baseline, 1e-9)
+	assert.InDelta(t, 2.0, *p.Baseline, 1e-9)
+	assert.Nil(t, p.ContextBaseline)
 }
