@@ -341,24 +341,7 @@ func loadExternalMCPServersFrom(cfg *config.Config, database *db.DB, codexEnv []
 		log.Printf("external MCP: listing enabled connections: %v", err)
 		return nil
 	}
-	// A reserved name is refused first: before the codex env probe reads its
-	// secret, and before any listing could start its server.
-	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
-		if !externalmcp.ReservedName(c.Name) {
-			return false
-		}
-		recordReservedName(database, c)
-		return true
-	})
-	// The organization's policy (#608) next, before any secret is read or
-	// server started; the QC-02 checks below still apply to the rest.
-	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
-		err := connectionPolicyError(c.Name, c.Kind, c.URL, c.Command)
-		if err != nil {
-			log.Printf("external connection %d (%s): not mounted: %v", c.ID, c.Name, err)
-		}
-		return err != nil
-	})
+	conns = dropUnmountable(database, conns)
 	var skipped map[int64]string
 	if codexEnv != nil {
 		skipped = codexEnvSkips(cfg, conns, codexEnv)
@@ -374,6 +357,29 @@ func loadExternalMCPServersFrom(cfg *config.Config, database *db.DB, codexEnv []
 		}
 	}
 	return servers
+}
+
+// dropUnmountable leaves out the enabled connections no chat launch mounts: a
+// reserved name first (before the codex env probe reads its secret, and
+// before any listing could start its server), then the organization's policy
+// (#608). The mount path and the reserve capability check share it, so a
+// connection that is never mounted never blocks a fallback.
+func dropUnmountable(database *db.DB, conns []db.ExternalConnection) []db.ExternalConnection {
+	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
+		if !externalmcp.ReservedName(c.Name) {
+			return false
+		}
+		recordReservedName(database, c)
+		return true
+	})
+	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
+		err := connectionPolicyError(c.Name, c.Kind, c.URL, c.Command)
+		if err != nil {
+			log.Printf("external connection %d (%s): not mounted: %v", c.ID, c.Name, err)
+		}
+		return err != nil
+	})
+	return conns
 }
 
 // codexEnvSkips are the stdio connections whose secret env a codex launch

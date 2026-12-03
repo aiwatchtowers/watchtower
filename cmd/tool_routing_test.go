@@ -219,3 +219,32 @@ func TestQueryReserveCapable_EveryChatSurfaceRefusesAReserveThatCannotMount(t *t
 		assert.False(t, ok, "%s: a reserve that drops the connection is refused", surface)
 	}
 }
+
+// A connection the organization's policy disallows is never mounted, so its
+// conflicting env must not make the reserve look incapable on any surface; a
+// reserved name behaves the same.
+func TestQueryReserveCapable_UnmountableConnectionDoesNotBlockTheReserve(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("QC_RESERVE_TOKEN", "from-the-environment")
+	policytest.Set(t, map[string]any{"AllowedQuickConnections": []any{"/usr/local/bin/acme-mcp"}})
+	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "claude"}}
+	dbPath := cfg.DBPath()
+	database, err := db.Open(dbPath)
+	require.NoError(t, err)
+	for _, name := range []string{"trello", "watchtower-extra"} {
+		connID, err := database.InsertExternalConnection(db.ExternalConnection{
+			Name: name, Kind: "stdio", Command: "npx", Enabled: true,
+		})
+		require.NoError(t, err)
+		require.NoError(t, externalmcp.NewSecretStore(cfg.WorkspaceDir(), connID).Save(&externalmcp.Secret{
+			Env: map[string]string{"QC_RESERVE_TOKEN": "the-connections-own"},
+		}))
+	}
+	require.NoError(t, database.Close())
+
+	for _, surface := range tools.ChatSurfaces() {
+		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface)("codex")
+		require.NoError(t, err, surface)
+		assert.True(t, ok, "%s: a connection that is never mounted does not block the reserve", surface)
+	}
+}

@@ -156,8 +156,9 @@ func newRuntimeBChatBackend(w sessionWiring) (chat.Backend, error) {
 // per turn on the session's open database: each turn is a new codex
 // launch, so OAuth tokens are refreshed as for claude (QC-04); tools are
 // re-listed only when the cache needs it (mountConnection). A connection a
-// launch cannot mount says so on its row (markCodexSkipped). The session's
-// surfaces are main and target only, never automation_editor (D11). Stop
+// launch cannot mount says so on its row (markCodexSkipped). Quick
+// Connections mount on every chat surface (the session's own surface set is
+// separate). Stop
 // and close cancel the turn: the whole process group goes (ai.ConfigureChild).
 // The session alone searches the web, as only the Claude session unhides
 // WebSearch (ask #533; the prompt reads the capability row).
