@@ -1,0 +1,278 @@
+package workbenchgit
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"watchtower/internal/devpack"
+	"watchtower/internal/workbenchcheck"
+)
+
+const recipe = ".watchtower/automations/release.md"
+
+// setLocal puts the automations line into our block of dir's exclude.
+func setLocal(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := devpack.EnsureGitExclude(t.Context(), dir, []string{devpack.AutomationsExcludeLine}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func setGit(t *testing.T, dir string) {
+	t.Helper()
+	if err := devpack.RemoveGitExclude(t.Context(), dir, []string{devpack.AutomationsExcludeLine}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readAutomations(t *testing.T, dir string) FolderAutomations {
+	t.Helper()
+	fa, err := ReadFolderAutomations(t.Context(), Options{Folder: dir})
+	if err != nil {
+		t.Fatalf("ReadFolderAutomations: %v", err)
+	}
+	return fa
+}
+
+func writeRecipe(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, ".watchtower", "automations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, recipe, "# release\n")
+}
+
+func wantPaths(t *testing.T, what string, got, want []string) {
+	t.Helper()
+	if got == nil {
+		t.Fatalf("%s is nil, want a non-nil list", what)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%s = %q, want %q", what, got, want)
+	}
+}
+
+func TestAutomationsState_Git(t *testing.T) {
+	gitBin(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "init", "-q", "-b", "main")
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsGit || fa.IgnoredBy != "" {
+		t.Fatalf("got %+v, want git with no IgnoredBy", fa)
+	}
+	wantPaths(t, "Tracked", fa.Tracked, []string{})
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{})
+	wantPaths(t, "Untracked", fa.Untracked, []string{})
+}
+
+func TestAutomationsState_Local(t *testing.T) {
+	dir := newRepo(t)
+	setLocal(t, dir)
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsLocal || fa.IgnoredBy != "" {
+		t.Fatalf("got %+v, want local with no IgnoredBy", fa)
+	}
+}
+
+func TestAutomationsState_NegationOverridesOurLine(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	gitIn(t, dir, "add", recipe)
+	gitIn(t, dir, "commit", "-q", "-m", "recipe")
+	setLocal(t, dir)
+	writeFile(t, dir, ".gitignore", "!.watchtower/automations/\n")
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsOverridden {
+		t.Fatalf("state = %q, want overridden", fa.State)
+	}
+	if !strings.Contains(fa.IgnoredBy, ".gitignore:1:!.watchtower/automations/") {
+		t.Fatalf("IgnoredBy = %q, want the negation", fa.IgnoredBy)
+	}
+	if err := UntrackAutomations(t.Context(), Options{Folder: dir}); err == nil {
+		t.Fatal("UntrackAutomations under a negation succeeded")
+	}
+	if got := gitIn(t, dir, "ls-files", "--", recipe); got != recipe {
+		t.Fatalf("index changed: ls-files = %q", got)
+	}
+}
+
+func TestAutomationsState_OurLineAndGitignoreBoth(t *testing.T) {
+	dir := newRepo(t)
+	setLocal(t, dir)
+	writeFile(t, dir, ".gitignore", ".watchtower/\n")
+	if fa := readAutomations(t, dir); fa.State != AutomationsLocal || fa.IgnoredBy != "" {
+		t.Fatalf("got %+v, want local", fa)
+	}
+	setGit(t, dir)
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsIgnoredElsewhere {
+		t.Fatalf("state = %q, want ignored_elsewhere", fa.State)
+	}
+	if !strings.HasPrefix(fa.IgnoredBy, ".gitignore:1:") {
+		t.Fatalf("IgnoredBy = %q, want .gitignore:1:…", fa.IgnoredBy)
+	}
+}
+
+func TestAutomationsState_NotGit(t *testing.T) {
+	dir := t.TempDir()
+	o := Options{
+		Folder: dir,
+		Run: func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+			t.Fatal("a git process ran outside a work tree")
+			return nil, 0, nil
+		},
+	}
+	fa, err := ReadFolderAutomations(t.Context(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fa.State != AutomationsNotGit {
+		t.Fatalf("state = %q, want not_git", fa.State)
+	}
+	wantPaths(t, "Tracked", fa.Tracked, []string{})
+	if err := UntrackAutomations(t.Context(), o); err == nil {
+		t.Fatal("UntrackAutomations outside a work tree succeeded")
+	}
+}
+
+func commitCount(t *testing.T, dir string) string {
+	t.Helper()
+	return gitIn(t, dir, "rev-list", "--count", "HEAD")
+}
+
+func TestAutomationsState_TrackedAndStaged(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	gitIn(t, dir, "add", recipe)
+	gitIn(t, dir, "commit", "-q", "-m", "recipe")
+	setLocal(t, dir)
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsLocal {
+		t.Fatalf("state = %q, want local", fa.State)
+	}
+	wantPaths(t, "Tracked", fa.Tracked, []string{recipe})
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{})
+
+	before := commitCount(t, dir)
+	if err := UntrackAutomations(t.Context(), Options{Folder: dir}); err != nil {
+		t.Fatalf("UntrackAutomations: %v", err)
+	}
+	fa = readAutomations(t, dir)
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{recipe})
+	wantPaths(t, "Tracked", fa.Tracked, []string{})
+	if _, err := os.Stat(filepath.Join(dir, recipe)); err != nil {
+		t.Fatalf("the recipe left the disk: %v", err)
+	}
+	if after := commitCount(t, dir); after != before {
+		t.Fatalf("commit count %s -> %s: untrack committed", before, after)
+	}
+}
+
+func TestAutomationsState_UntrackedAfterCommitAndBackToGit(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	gitIn(t, dir, "add", recipe)
+	gitIn(t, dir, "commit", "-q", "-m", "recipe")
+	setLocal(t, dir)
+	if err := UntrackAutomations(t.Context(), Options{Folder: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if fa := readAutomations(t, dir); len(fa.Untracked) != 0 {
+		t.Fatalf("Untracked = %q while ignored, want none", fa.Untracked)
+	}
+	gitIn(t, dir, "commit", "-q", "-m", "untrack recipes")
+	setGit(t, dir)
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsGit {
+		t.Fatalf("state = %q, want git", fa.State)
+	}
+	wantPaths(t, "Tracked", fa.Tracked, []string{})
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{})
+	wantPaths(t, "Untracked", fa.Untracked, []string{recipe})
+}
+
+func TestAutomationsState_Subfolder(t *testing.T) {
+	repo := newRepo(t)
+	app := filepath.Join(repo, "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeRecipe(t, app)
+	gitIn(t, app, "add", recipe)
+	gitIn(t, app, "commit", "-q", "-m", "recipe")
+	// A recipe of the repository's top is not the folder's.
+	writeRecipe(t, repo)
+	gitIn(t, repo, "add", recipe)
+	gitIn(t, repo, "commit", "-q", "-m", "top recipe")
+
+	setLocal(t, app)
+	fa := readAutomations(t, app)
+	if fa.State != AutomationsLocal {
+		t.Fatalf("state = %q, want local", fa.State)
+	}
+	wantPaths(t, "Tracked", fa.Tracked, []string{recipe})
+	if top := readAutomations(t, repo); top.State != AutomationsGit {
+		t.Fatalf("the top's state = %q, want git (the line is the subfolder's)", top.State)
+	}
+
+	if err := UntrackAutomations(t.Context(), Options{Folder: app}); err != nil {
+		t.Fatal(err)
+	}
+	fa = readAutomations(t, app)
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{recipe})
+	if got := gitIn(t, repo, "ls-files", "--", recipe); got != recipe {
+		t.Fatalf("the top's recipe left the index: ls-files = %q", got)
+	}
+}
+
+func TestUntrackAutomations_IndexLocked(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	gitIn(t, dir, "add", recipe)
+	gitIn(t, dir, "commit", "-q", "-m", "recipe")
+	setLocal(t, dir)
+	lock := filepath.Join(dir, ".git", "index.lock")
+	writeFile(t, dir, filepath.Join(".git", "index.lock"), "")
+	err := UntrackAutomations(t.Context(), Options{Folder: dir})
+	if err == nil || !strings.Contains(err.Error(), "index.lock") {
+		t.Fatalf("err = %v, want one naming index.lock", err)
+	}
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	fa := readAutomations(t, dir)
+	wantPaths(t, "Tracked", fa.Tracked, []string{recipe})
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{})
+}
+
+func TestAutomationsState_NoGitBinary(t *testing.T) {
+	dir := newRepo(t)
+	setLocal(t, dir)
+	var run workbenchcheck.Runner = func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+		t.Fatal("git ran without a located binary")
+		return nil, 0, nil
+	}
+	o := Options{Folder: dir, Run: run, Locate: func() (string, bool) { return "", false }}
+	fa, err := ReadFolderAutomations(t.Context(), o)
+	if !errors.Is(err, ErrGitMissing) {
+		t.Fatalf("err = %v, want ErrGitMissing", err)
+	}
+	if fa.State != AutomationsLocal {
+		t.Fatalf("state = %q, want local from our line alone", fa.State)
+	}
+	setGit(t, dir)
+	if fa, _ := ReadFolderAutomations(t.Context(), o); fa.State != AutomationsGit {
+		t.Fatalf("state = %q, want git from our line alone", fa.State)
+	}
+	if err := UntrackAutomations(t.Context(), o); !errors.Is(err, ErrGitMissing) {
+		t.Fatalf("untrack err = %v, want ErrGitMissing", err)
+	}
+}
