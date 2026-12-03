@@ -363,8 +363,53 @@ func TestFolderAutomations_SymlinkAtThePathIsMoved(t *testing.T) {
 
 	res := f.refusedAutomations(t, id, "--set", "local")
 	assert.Equal(t, "not_found", res.ErrorCode)
-	assert.Contains(t, res.Error, "Locate it first")
+	assert.Contains(t, res.Error, "Move the link out of the way")
 	assert.Equal(t, before, excludeText(t, elsewhere), "nothing written through the link")
+}
+
+// --folder <A's path> where A's path is now a link to bench folder B: the
+// stored path matches A exactly, so the write never lands in B.
+func TestFolderAutomations_PathOfALinkToAnotherBenchFolder(t *testing.T) {
+	f := newFolderFixture(t)
+	a, _ := f.gitRepoOnBench(t)
+	b, bID := f.gitRepoOnBench(t)
+	require.NoError(t, os.RemoveAll(a))
+	require.NoError(t, os.Symlink(b, a))
+	before := excludeText(t, b)
+
+	res := f.refusedAutomations(t, a, "--set", "local")
+	assert.Equal(t, "not_found", res.ErrorCode)
+	assert.Contains(t, res.Error, "A link now sits at "+a)
+	assert.Equal(t, before, excludeText(t, b), "B untouched")
+	assert.Equal(t, string(workbenchgit.AutomationsGit), f.readAutomations(t, bID).State)
+}
+
+// A write through a path that is a link and no stored path is refused.
+func TestFolderAutomations_WriteThroughALinkPathRefused(t *testing.T) {
+	f := newFolderFixture(t)
+	b, _ := f.gitRepoOnBench(t)
+	link := filepath.Join(plainDir(t, "links"), "to-b")
+	require.NoError(t, os.Symlink(b, link))
+	before := excludeText(t, b)
+
+	res := f.refusedAutomations(t, link, "--set", "local")
+	assert.Equal(t, "not_found", res.ErrorCode)
+	assert.Contains(t, res.Error, "is a link")
+	assert.Equal(t, before, excludeText(t, b))
+}
+
+// A link loop at the stored path is the moved refusal, not a process error.
+func TestFolderAutomations_LinkLoopAtThePath(t *testing.T) {
+	f := newFolderFixture(t)
+	a, id := f.gitRepoOnBench(t)
+	require.NoError(t, os.RemoveAll(a))
+	require.NoError(t, os.Symlink(a, a))
+
+	res := f.refusedAutomations(t, id, "--set", "local")
+	assert.Equal(t, "not_found", res.ErrorCode)
+	assert.Contains(t, res.Error, "Move the link out of the way")
+	res = f.refusedAutomations(t, id)
+	assert.Equal(t, "not_found", res.ErrorCode)
 }
 
 // A folder that cannot be looked at is an error, not "not found".

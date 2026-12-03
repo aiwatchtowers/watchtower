@@ -2765,7 +2765,7 @@ owner never saw.
 **Why locked:** dropping the line would make the recipes show up as untracked in `git status` the next time the owner runs `git add .` — the leak the setting exists to prevent. The recipe files already stay on delete; their ignore rule stays with them.
 
 **Test guards:**
-- `cmd/workbench_folder_test.go::TestProj25_FolderRemoveKeepsAutomationsExclude` — the line set on the home folder (a real repository) and on a second folder; `workbench folder remove` of the second, then on the home `integrate claude-code` → `integrate remove`, a re-install (`integrate claude-code` again) and `workbench delete` with the real install removal; the line is checked after each (it goes red when the line joins the install's own exclude lines)
+- `cmd/workbench_folder_test.go::TestProj25_FolderRemoveKeepsAutomationsExclude` — the line set on the home folder (a real repository), on a second folder that stays on the bench and on a third; `workbench folder remove` of the third, then on the home `integrate claude-code` → `integrate remove`, a re-install (`integrate claude-code` again) and `workbench delete` with the real install removal (the home's and the second folder's lines checked after it); the line is checked after each (it goes red when the line joins the install's own exclude lines)
 - supporting: `cmd/workbench_folder_automations_test.go` (`TestFolderAutomations_*`), `internal/workbenchgit/automations_test.go`
 
 **Locked since:** 2026-12-03

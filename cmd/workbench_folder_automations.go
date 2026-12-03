@@ -88,7 +88,7 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer fc.done()
-	f, err := workbenchfolders.Resolve(ctx, fc.database, fc.p.ID, folderFlagFolder)
+	f, err := resolveAutomationsFolder(ctx, fc.database, fc.p.ID, folderFlagFolder, write)
 	if err != nil {
 		return folderRefused(cmd, fc.database, err)
 	}
@@ -145,30 +145,69 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
+// resolveAutomationsFolder is the bench folder --folder names. A path is
+// matched against the stored paths as given (cleaned, absolute, links not
+// followed) before workbenchfolders.Resolve, which follows links: a stored
+// folder whose path is now a link to another bench folder must never resolve
+// to that other folder. Without an exact match a write refuses a path that
+// is itself a link.
+func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int64, ref string, write bool) (db.WorkbenchFolder, error) {
+	ref = strings.TrimSpace(ref)
+	if filepath.IsAbs(ref) || strings.ContainsRune(ref, filepath.Separator) {
+		path, err := filepath.Abs(ref)
+		if err != nil {
+			return db.WorkbenchFolder{}, fmt.Errorf("reading --folder %s: %w", ref, err)
+		}
+		folders, err := database.WorkbenchFolders(ctx, benchID, false)
+		if err != nil {
+			return db.WorkbenchFolder{}, err //nolint:wrapcheck // db's message names the workbench
+		}
+		for _, f := range folders {
+			if filepath.Clean(f.FolderPath) == path {
+				return f, nil
+			}
+		}
+		if write {
+			if st, err := os.Lstat(path); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+				return db.WorkbenchFolder{}, &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
+					Detail: path + " is a link, not a folder of the workbench. Name the folder by its own path, name or id."}
+			}
+		}
+	}
+	return workbenchfolders.Resolve(ctx, database, benchID, ref) //nolint:wrapcheck // a Refusal reads "<code>: <sentence>"
+}
+
 // folderGone refuses (not_found) a folder no longer at its stored path:
-// absent, not a directory, or a symlink there now (stored paths are
-// resolved on add, so a link points somewhere else). Any other failure to
-// look is the command's error.
+// absent, not a directory, or a link there now (stored paths are resolved on
+// add, so a link — at the path or above it — points somewhere else). The
+// path itself is classified without following it, so a link loop or a link
+// into an unreadable place is a refusal; any other failure to look is the
+// command's error.
 func folderGone(f db.WorkbenchFolder) (*workbenchfolders.Refusal, error) {
-	moved := &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
+	missing := &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
 		Detail: fmt.Sprintf("%s is not at %s any more (moved or deleted). Locate it first.", f.Name, f.FolderPath)}
-	st, err := os.Stat(f.FolderPath)
+	linked := &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
+		Detail: fmt.Sprintf("A link now sits at %s, where %s was. Move the link out of the way; if the folder moved, Locate it after that.", f.FolderPath, f.Name)}
+	st, err := os.Lstat(f.FolderPath)
 	switch {
 	case gonePath(err):
-		return moved, nil
+		return missing, nil
 	case err != nil:
 		return nil, fmt.Errorf("looking at %s: %w", f.FolderPath, err)
+	case st.Mode()&fs.ModeSymlink != 0:
+		return linked, nil
 	case !st.IsDir():
-		return moved, nil
+		return missing, nil
 	}
 	resolved, err := filepath.EvalSymlinks(f.FolderPath)
 	switch {
 	case gonePath(err):
-		return moved, nil
+		return missing, nil
 	case err != nil:
 		return nil, fmt.Errorf("looking at %s: %w", f.FolderPath, err)
 	case resolved != f.FolderPath:
-		return moved, nil
+		return &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
+			Detail: fmt.Sprintf("%s now leads to %s through a link above it, not to %s. Move the link out of the way; if the folder moved, Locate it after that.", f.FolderPath, resolved, f.Name)}, nil
 	}
 	return nil, nil
 }

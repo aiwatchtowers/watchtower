@@ -741,6 +741,8 @@ func TestProj25_FolderRemoveKeepsAutomationsExclude(t *testing.T) {
 	homeID, err := f.database.HomeFolderID(context.Background(), f.pid)
 	require.NoError(t, err)
 	f.readAutomations(t, strconv.FormatInt(homeID, 10), "--set", "local")
+	kept, keptID := f.gitRepoOnBench(t) // stays on the bench through the delete
+	f.readAutomations(t, keptID, "--set", "local")
 	removed, removedID := f.gitRepoOnBench(t)
 	f.readAutomations(t, removedID, "--set", "local")
 
@@ -763,5 +765,6 @@ func TestProj25_FolderRemoveKeepsAutomationsExclude(t *testing.T) {
 	_, errOut, err = runWorkbench(t, "delete", f.id())
 	require.NoError(t, err, errOut)
 	assert.True(t, ourAutomationsLine(t, home), "PROJ-25: workbench delete dropped the automations line")
+	assert.True(t, ourAutomationsLine(t, kept), "PROJ-25: workbench delete dropped a second folder's automations line")
 	assert.Contains(t, excludeText(t, home), "\n/.watchtower/automations/\n")
 }
