@@ -821,3 +821,36 @@ func TestEnsureGitExclude_LockHeldHonoursCallerCtx(t *testing.T) {
 		t.Fatalf("exclude file changed while the lock was held:\n%s", got)
 	}
 }
+
+// Nothing to remove takes no lock: a done ctx still succeeds and no lock
+// file is created.
+func TestRemoveGitExclude_NothingToRemoveTakesNoLock(t *testing.T) {
+	dir := fakeRepo(t)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := RemoveGitExclude(cancelled, dir, nil); err != nil {
+		t.Fatalf("empty remove: %v", err)
+	}
+	if err := RemoveGitExclude(cancelled, dir, testExcludeLines); err != nil {
+		t.Fatalf("remove of absent lines: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "info", "watchtower-exclude.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a no-op remove must not create the lock file: %v", err)
+	}
+}
+
+// Lines already present take no lock: a done ctx still succeeds and no lock
+// file is created.
+func TestEnsureGitExclude_AlreadyPresentTakesNoLock(t *testing.T) {
+	dir := fakeRepo(t)
+	writeTestFile(t, filepath.Join(dir, ".git", "info", "exclude"), "/.watchtower/automations/\n")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	added, err := EnsureGitExclude(cancelled, dir, []string{AutomationsExcludeLine})
+	if err != nil || added != nil {
+		t.Fatalf("ensure of a present line: added=%v err=%v", added, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git", "info", "watchtower-exclude.lock")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a no-op ensure must not create the lock file: %v", err)
+	}
+}

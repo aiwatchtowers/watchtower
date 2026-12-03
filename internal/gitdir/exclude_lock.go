@@ -16,8 +16,8 @@ const excludeLockName = "watchtower-exclude.lock"
 
 // LockExclude takes the exclusive lock guarding <commonDir>/info/exclude,
 // creating the info dir when missing. It waits as long as ctx allows; a
-// cancelled or expired ctx — even one done before the call, with the lock
-// free — returns "waiting for the exclude lock: <ctx err>", so its caller
+// cancelled or expired ctx — even one done before the call or just as the
+// lock came free — returns "waiting for the exclude lock: <ctx err>", so its caller
 // writes nothing.
 func LockExclude(ctx context.Context, commonDir string) (unlock func(), err error) {
 	if err := ctx.Err(); err != nil {
@@ -32,6 +32,11 @@ func LockExclude(ctx context.Context, commonDir string) (unlock func(), err erro
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
 		}
+		return nil, fmt.Errorf("waiting for the exclude lock: %w", err)
+	}
+	// LockFile can win the lock on a retry after ctx expired between polls.
+	if err := ctx.Err(); err != nil {
+		unlock()
 		return nil, fmt.Errorf("waiting for the exclude lock: %w", err)
 	}
 	return unlock, nil

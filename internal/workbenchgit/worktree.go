@@ -229,24 +229,23 @@ func (r *repo) freeSlug(ctx context.Context, top, slug string, taken []string) (
 
 // ensureExcludeLine appends line, under a "# watchtower: <comment>" line,
 // to <commonDir>/info/exclude unless a line equal to it is already there;
-// the owner's lines are never rewritten. The read and the append run under
-// the exclude lock every Watchtower writer of that file takes
-// (gitdir.LockExclude), waited for with ctx.
+// the owner's lines are never rewritten. A line already present returns
+// after a lock-free read; an append runs under the exclude lock every
+// Watchtower writer of that file takes (gitdir.LockExclude), waited for with
+// ctx, and checks again under it.
 func ensureExcludeLine(ctx context.Context, commonDir, comment, line string) error {
+	file := filepath.Join(commonDir, "info", "exclude")
+	if _, has, err := readExcludeHas(file, line); err != nil || has {
+		return err
+	}
 	unlock, err := gitdir.LockExclude(ctx, commonDir)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	file := filepath.Join(commonDir, "info", "exclude")
-	raw, err := os.ReadFile(file)
-	if err != nil && !os.IsNotExist(err) {
+	raw, has, err := readExcludeHas(file, line)
+	if err != nil || has {
 		return err
-	}
-	for l := range strings.SplitSeq(string(raw), "\n") {
-		if strings.TrimSpace(l) == line {
-			return nil
-		}
 	}
 	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -261,6 +260,21 @@ func ensureExcludeLine(ctx context.Context, commonDir, comment, line string) err
 		werr = cerr
 	}
 	return werr
+}
+
+// readExcludeHas reads the exclude file (missing reads as empty) and reports
+// whether a line equal to line, spaces trimmed, is in it.
+func readExcludeHas(file, line string) (raw []byte, has bool, err error) {
+	raw, err = os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false, err
+	}
+	for l := range strings.SplitSeq(string(raw), "\n") {
+		if strings.TrimSpace(l) == line {
+			return raw, true, nil
+		}
+	}
+	return raw, false, nil
 }
 
 // EnsureWorktree puts a placed session's worktree back at path from its

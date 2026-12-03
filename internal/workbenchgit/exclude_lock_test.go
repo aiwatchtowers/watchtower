@@ -1,6 +1,8 @@
 package workbenchgit
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,5 +73,28 @@ func TestGitExclude_ConcurrentWritersKeepAllLines(t *testing.T) {
 	}
 	if begins != 1 || ends != 1 {
 		t.Errorf("block markers: begin %d, end %d, want 1 each:\n%s", begins, ends, raw)
+	}
+}
+
+// A line already present returns before the lock: a done ctx still
+// succeeds and no lock file is created.
+func TestEnsureExcludeLine_AlreadyPresentTakesNoLock(t *testing.T) {
+	common := filepath.Join(t.TempDir(), ".git")
+	if err := os.MkdirAll(filepath.Join(common, "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(common, "info", "exclude"), []byte(worktreeExcludeLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := ensureExcludeLine(cancelled, common, "session worktrees", worktreeExcludeLine); err != nil {
+		t.Fatalf("present line: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(common, "info", "watchtower-exclude.lock")); !os.IsNotExist(err) {
+		t.Fatalf("a no-op ensure must not create the lock file: %v", err)
+	}
+	if err := ensureExcludeLine(cancelled, common, "include staging", includeStageExcludeLine); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a missing line under a done ctx: err=%v, want context.Canceled", err)
 	}
 }
