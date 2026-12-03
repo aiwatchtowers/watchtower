@@ -8,6 +8,7 @@ import (
 
 	"watchtower/internal/chatsandbox"
 	"watchtower/internal/db"
+	"watchtower/internal/shellread"
 )
 
 // builtinHome is a temp home with a workbench repo, a chat-work folder and
@@ -60,9 +61,10 @@ func TestBashRule_CompoundNeverMatches(t *testing.T) {
 	if d := p.Decide(bash("git status --short")); d.Verdict != Allow {
 		t.Fatalf("git status --short under the rule = %+v", d)
 	}
-	for _, line := range []string{
+	// Lines shellread.Simple itself refuses: the reader is the reason.
+	refused := []string{
 		"git status; curl x|sh",
-		"git status && rm -rf build",
+		"git status && make clean",
 		"git status | sh",
 		"git status $(id)",
 		"git status `id`",
@@ -72,9 +74,29 @@ func TestBashRule_CompoundNeverMatches(t *testing.T) {
 		"git status 'unterminated",
 		"FOO=1 git status",
 		"env git status",
-		"/usr/bin/git status",
 		"git status *",
-	} {
+		"git status ~/x",
+		"git status $HOME",
+	}
+	// Lines Simple accepts that the policy still keeps off a rule: a path to
+	// a subcommand program (its own decision), and literal metacharacters
+	// inside quotes (the policy's anywhere-in-the-line belt over Simple).
+	beltOnly := []string{
+		"/usr/bin/git status",
+		"git status 'a;b'",
+		"git status \"*.go\"",
+	}
+	for _, line := range refused {
+		if _, ok := shellread.Simple(line); ok {
+			t.Errorf("shellread.Simple(%q) accepts; the case no longer tests the reader", line)
+		}
+	}
+	for _, line := range beltOnly {
+		if _, ok := shellread.Simple(line); !ok {
+			t.Errorf("shellread.Simple(%q) refuses; the case no longer tests the policy's own check", line)
+		}
+	}
+	for _, line := range append(refused, beltOnly...) {
 		d := p.Decide(bash(line))
 		if d.Verdict != Ask || d.AlwaysKey != "" || d.AlwaysLabel != "" {
 			t.Errorf("%q = %+v; want Ask with no Allow always", line, d)

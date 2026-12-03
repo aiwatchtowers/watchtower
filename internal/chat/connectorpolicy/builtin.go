@@ -56,8 +56,9 @@ var ruleWord = regexp.MustCompile(`^[A-Za-z0-9_./][A-Za-z0-9._+:@/-]*$`)
 
 // unplainChars are characters a rule-matching command line may not carry
 // anywhere, quoted or not: expansions, globs, escapes, separators. Such a
-// line gets the card every time. shellread.Simple refuses most of the
-// shapes they start; this is the gate's own belt over it.
+// line gets the card every time. It is the set shellread.Simple's allowlist
+// refuses outside plain quotes; this belt over it, defence in depth, also
+// refuses them inside quotes (a literal "a;b" only loses Allow always).
 const unplainChars = "$`\\\n~*?[]{}();&|<>#!"
 
 // AlwaysKey joins a rule's table tool and pattern: "<tool>\x00<pattern>".
