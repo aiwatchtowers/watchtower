@@ -180,7 +180,7 @@ Grep of tests reading the touched functions (`EnsureGitExclude`, `RemoveGitExclu
 
 | Test | Fails? | Why / fix |
 |---|---|---|
-| `TestEnsureGitExclude*`, `TestRemoveGitExcludeRemovesOnlyTheGivenLines` (`internal/devpack/workbench_settings_test.go`) | no | signatures and file format unchanged; the lock file sits in `info/`, not in `exclude` |
+| `TestEnsureGitExclude*`, `TestRemoveGitExcludeRemovesOnlyTheGivenLines` (`internal/devpack/workbench_settings_test.go`) | compile, then pass | `EnsureGitExclude`/`RemoveGitExclude` gain a ctx (plan Task 1), so their test calls add `t.Context()`; assertions and the file format unchanged; the lock file sits in `info/`, not in `exclude` |
 | `TestEnsureGitExcludeInALinkedWorktreeUsesTheCommonDir` | no | lock is taken in the common dir too |
 | `TestInstallProjectInstallsSkillHookExcludeAndMCP`, codex install/remove, `workbench_legacy_test.go`, `TestSPARE06_*` | no | they assert exclude contents only; a test that lists `info/` would see `watchtower-exclude.lock` — none does (checked) |
 | `TestProj02_RemoveLegacyFolderLeavesNothingInstalled` | no | it checks `git status --porcelain` and the exclude text; the lock file is inside `.git`, invisible to status |
