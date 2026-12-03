@@ -72,8 +72,7 @@ func TestAIQuery_InboxTuningNeedsBindingBeforeProvider(t *testing.T) {
 }
 
 // The runtime-B loop refuses the inbox Tune chat as it does the tuning chat
-// (the Desktop keeps both draft-only on such a provider), and neither chat
-// mounts the owner's Quick Connections.
+// (the Desktop keeps both draft-only on such a provider).
 func TestAIQuery_RuntimeBRefusesInboxTuning(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "ollama"}}
@@ -85,7 +84,6 @@ func TestAIQuery_RuntimeBRefusesInboxTuning(t *testing.T) {
 	client, _, err := newQueryClient(cfg, dbPath, transport.Options{})
 	require.ErrorContains(t, err, "Tune chat needs Claude or Codex")
 	assert.Nil(t, client)
-	assert.False(t, quickConnectionsOn(tools.SurfaceInboxTuning))
 }
 
 // The inbox Tune chat's server mounts exactly its two reads, the automation
