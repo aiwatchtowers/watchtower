@@ -29,11 +29,11 @@ package enum AgentToolsContract {
         case .target:
             lines = header + targetTools + rules
         case .automationEditor:
-            lines = header + automationEditorTools + Array(rules.prefix(3)) + [draftFirstRule]
-                + [rules[rules.count - 1]]
+            lines = header + mainWriteTools + automationEditorTools + Array(rules.dropLast()) + [slackSendRule]
+                + [draftFirstRule] + [rules[rules.count - 1]]
         case .inboxTuning:
-            lines = inboxTuningHeader + automationEditorTools + inboxTuningTools + Array(rules.prefix(3))
-                + inboxTuningRules
+            lines = inboxTuningHeader + automationEditorTools + inboxTuningTools + mainWriteTools
+                + Array(rules.prefix(3)) + inboxTuningRules + Array(rules[3..<(rules.count - 1)]) + [slackSendRule]
                 + [rules[rules.count - 1]]
         }
         var text = lines.joined(separator: "\n")
@@ -74,7 +74,10 @@ package enum AgentToolsContract {
             + "rewrite a section; the owner approves a word-level diff before anything is written."
     ]
 
-    private static let mainTools = [
+    /// The main chat's write tools but save_automation, which the authoring
+    /// chats list beside draft_automation. Every chat surface carries main's
+    /// set (spec 2026-12-03-chat-workbench-parity-design §1, D1).
+    private static let mainWriteTools = [
         "- create_target — propose a new task or reminder (a task with a due date) in the owner's task list.",
         "- create_jira_issue — propose a Jira issue on a connected site.",
         "- connect_jira_board — propose watching a Jira board so its issues start syncing; pass board_name when "
@@ -88,11 +91,12 @@ package enum AgentToolsContract {
         "- remind_me — set a reminder that resurfaces in the Inbox at a chosen time; pass message_ref when it is "
             + "about one Slack message.",
         "- send_slack_message — propose a Slack message sent as the owner to a channel, a thread (pass a message "
-            + "link), or a person (DM).",
-        saveAutomationTool
+            + "link), or a person (DM)."
     ]
 
-    /// save_automation's line on main and automation_editor (Automations P3, spec 2026-10-14 §11).
+    private static let mainTools = mainWriteTools + [saveAutomationTool]
+
+    /// save_automation's line on main, automation_editor and inbox_tuning (Automations P3, spec 2026-10-14 §11).
     private static let saveAutomationTool = "- save_automation — propose saving an automation recipe: draft and "
         + "dry-run it first with draft_automation, which writes nothing; Save is the owner's Approve on the card, and "
         + "the automation never runs before it. Always needs the owner's approval."
@@ -109,7 +113,8 @@ package enum AgentToolsContract {
         + "Call draft_automation with the whole recipe_text and its slug, fix every error it reports, tell the owner "
         + "in plain words what the dry run did, then propose save_automation with the same recipe_text and slug."
 
-    /// The main surface's Slack send rule, placed before the closing get_action line.
+    /// The Slack send rule of every block that lists send_slack_message (not the target's),
+    /// placed after the other rules.
     private static let slackSendRule = "- To write to Slack, call get_writing_style FIRST and draft the message in "
         + "the owner's own voice: their language, their tone for this audience, short, no facts you were not given. "
         + "Mention people as <@USER_ID>. The owner sees the text on the card and may edit it before approving."
@@ -136,14 +141,17 @@ package enum AgentToolsContract {
             + "top of the owner's message reports outcomes since your last turn."
     ]
 
-    /// The inbox Tune chat's block (spec 2026-11-28 §4): the authoring pair, the
-    /// receipt and one-proposal rules, its read and draft-first rules, the
-    /// closing get_action line; no pre-approval (plan P8).
+    /// The inbox Tune chat's block (spec 2026-11-28 §4): the authoring pair and the
+    /// route, which never run before the owner's Approve (plan P8), then main's write
+    /// tools (spec 2026-12-03 §1); the receipt and one-proposal rules, its read and
+    /// draft-first rules, main's rules, the closing get_action line.
     private static let inboxTuningHeader = [
         "=== INBOX TUNING TOOLS ===",
         "You help the owner tune their Inbox: which automations write cards, when they run, what they keep and how "
             + "their cards look. You read with the read tools and never change anything yourself: every change is a "
-            + "proposal the owner approves on its card, and nothing changes before they press Approve.",
+            + "proposal the owner approves on its card. A recipe save or an Inbox route never changes anything before "
+            + "they press Approve; another write tool the owner has pre-approved runs at once, and its receipt already "
+            + "says \"applied\".",
         "Proposal tools on this surface:"
     ]
 

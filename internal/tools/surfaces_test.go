@@ -37,3 +37,10 @@ func TestChatSurfaces_PinnedOrder(t *testing.T) {
 	assert.Equal(t, "inbox_tuning", tools.SurfaceInboxTuning)
 	assert.True(t, tools.KnownChatSurface(tools.SurfaceInboxTuning))
 }
+
+// Every chat surface carries one tool set (spec
+// 2026-12-03-chat-workbench-parity-design §1, D1): AllChatSurfaces names the
+// chat surfaces in ChatSurfaces' order.
+func TestAllChatSurfaces_SameAsChatSurfaces(t *testing.T) {
+	assert.Equal(t, []string{"main", "target", "automation_editor", "inbox_tuning"}, tools.AllChatSurfaces())
+}

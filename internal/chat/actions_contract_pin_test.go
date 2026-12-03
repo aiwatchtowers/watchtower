@@ -12,8 +12,15 @@ import (
 // The actions contract is a Go↔Swift dual path (spec §4.1 item 4): Go owns
 // the main chat's prompt, Swift's AgentToolsContract still feeds the target
 // chat. Both sides compare against the SAME fixture files, so an edit to one
-// copy without the other fails on the side that drifted.
+// copy without the other fails on the side that drifted. `-update` rewrites
+// the four fixtures from Go.
 func TestActionsContract_MatchesSharedFixtures(t *testing.T) {
+	if *updateGolden {
+		for _, surface := range []string{"main", "target", "automation_editor", "inbox_tuning"} {
+			require.NoError(t, os.WriteFile("testdata/actions_contract_"+surface+".txt",
+				[]byte(ActionsContract(surface)+"\n"), 0o600))
+		}
+	}
 	for _, surface := range []string{"main", "target", "automation_editor"} {
 		raw, err := os.ReadFile("testdata/actions_contract_" + surface + ".txt")
 		require.NoError(t, err)
@@ -59,22 +66,30 @@ func TestActionsContract_ListsEveryWriteToolOfTheSurface(t *testing.T) {
 	}
 }
 
-// The editor chat (spec 2026-10-14 §14.5, D11) names exactly the authoring
-// pair and the draft-first rule; draft_automation and save_automation are
-// not offered on the target surface.
-func TestActionsContract_AutomationEditorNamesOnlyDraftAndSave(t *testing.T) {
-	block := ActionsContract("automation_editor")
+// namedTools is the tool names a contract block lists ("- name — …" lines).
+func namedTools(block string) []string {
 	var named []string
 	for line := range strings.SplitSeq(block, "\n") {
 		if name, _, ok := strings.Cut(strings.TrimPrefix(line, "- "), " — "); ok && strings.HasPrefix(line, "- ") {
 			named = append(named, name)
 		}
 	}
-	assert.Equal(t, []string{"draft_automation", "save_automation"}, named)
+	return named
+}
+
+// The editor chat names main's write tools plus the authoring pair (spec
+// 2026-12-03-chat-workbench-parity-design §1, D1; asks #2068, #2078) and
+// keeps the draft-first rule; the target block still names neither
+// draft_automation nor save_automation.
+func TestActionsContract_AutomationEditorNamesMainWritesAndDraftSave(t *testing.T) {
+	block := ActionsContract("automation_editor")
+	named := namedTools(block)
+	assert.Subset(t, named, namedTools(ActionsContract("main")), "every main write tool is named on automation_editor")
+	assert.Subset(t, named, []string{"draft_automation", "save_automation"})
+	assert.Len(t, named, len(namedTools(ActionsContract("main")))+1, "main's tools plus draft_automation, nothing else")
 	assert.Contains(t, block, "draft and dry-run first; Save is the owner's Approve on the card")
-	for _, other := range []string{"jira", "Jira", "Confluence", "Slack", "watchtower-action"} {
-		assert.NotContains(t, block, other)
-	}
+	assert.Contains(t, block, "call get_writing_style FIRST", "the Slack rule rides with send_slack_message")
+	assert.NotContains(t, block, "watchtower-action", "the block grammar is the target chat's")
 	target := ActionsContract("target")
 	assert.NotContains(t, target, "draft_automation")
 	assert.NotContains(t, target, "save_automation")
@@ -82,22 +97,21 @@ func TestActionsContract_AutomationEditorNamesOnlyDraftAndSave(t *testing.T) {
 
 // The inbox Tune chat's block (spec 2026-11-28-inbox-redesign-design §4) is
 // pinned to its own fixture, which Swift's AgentToolsContract reads too. It
-// names draft_automation and save_automation as its tools (C17: a save needs
-// a draft and its dry run), names its reads list_automation_runs included,
-// and promises no pre-approval: the surface is no trust place (P8).
+// names draft_automation, save_automation and propose_inbox_route first (C17:
+// a save needs a draft and its dry run), then main's write tools (spec
+// 2026-12-03 §1, asks #2068, #2078), and names its reads list_automation_runs
+// included. Its own Inbox changes never run before Approve (P8); main's
+// tools may be pre-approved there as on main.
 func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	raw, err := os.ReadFile("testdata/actions_contract_inbox_tuning.txt")
 	require.NoError(t, err)
 	block := ActionsContract("inbox_tuning")
 	assert.Equal(t, strings.TrimSuffix(string(raw), "\n"), block)
 
-	var named []string
-	for line := range strings.SplitSeq(block, "\n") {
-		if name, _, ok := strings.Cut(strings.TrimPrefix(line, "- "), " — "); ok && strings.HasPrefix(line, "- ") {
-			named = append(named, name)
-		}
-	}
-	assert.Equal(t, []string{"draft_automation", "save_automation", "propose_inbox_route"}, named)
+	named := namedTools(block)
+	assert.Equal(t, []string{"draft_automation", "save_automation", "propose_inbox_route"}, named[:3])
+	assert.Subset(t, named, namedTools(ActionsContract("main")), "every main write tool is named on inbox_tuning")
+	assert.Len(t, named, len(namedTools(ActionsContract("main")))+2, "main's tools plus draft_automation and propose_inbox_route")
 	for _, read := range []string{"inbox_overview", "inbox_presses", "list_automations", "get_automation",
 		"list_automation_runs", "list_inbox_folders"} {
 		assert.Contains(t, block, read)
@@ -109,8 +123,9 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	assert.Contains(t, block, "leaves the card following the automation's route")
 	assert.Contains(t, block, "the Needs approval built-in: its route is fixed")
 	assert.NotContains(t, block, "You cannot propose one here yet")
-	assert.NotContains(t, block, "pre-approved", "inbox_tuning is no trust place")
-	for _, other := range []string{"Jira", "Confluence", "Slack", "watchtower-action", "propose_tuning_edit"} {
+	assert.Contains(t, block, "A recipe save or an Inbox route never changes anything before they press Approve",
+		"its own Inbox tools are no trust place (P8)")
+	for _, other := range []string{"watchtower-action", "propose_tuning_edit"} {
 		assert.NotContains(t, block, other)
 	}
 }

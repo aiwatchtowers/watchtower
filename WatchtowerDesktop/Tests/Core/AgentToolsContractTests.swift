@@ -70,15 +70,24 @@ final class AgentToolsContractTests: XCTestCase {
     }
 
     /// The inbox Tune chat's block is byte-identical to Go's (the same fixture
-    /// `TestActionsContract_InboxTuningGolden` reads) and promises no
-    /// pre-approval: the surface is no trust place (plan P8).
+    /// `TestActionsContract_InboxTuningGolden` reads): its own Inbox changes never
+    /// run before Approve (plan P8), and it carries main's write tools (spec
+    /// 2026-12-03 §1, asks #2068, #2078).
     func testInboxTuningMatchesGo() throws {
         let block = AgentToolsContract.promptBlock(surface: .inboxTuning)
         XCTAssertEqual(block, try Self.goFixture("inbox_tuning"))
         XCTAssertEqual(AgentSurface.inboxTuning.rawValue, "inbox_tuning")
-        XCTAssertFalse(block.contains("pre-approved"))
+        XCTAssertTrue(block.contains("A recipe save or an Inbox route never changes anything before they press Approve"))
         XCTAssertTrue(block.contains("- draft_automation — "))
         XCTAssertTrue(block.contains("- save_automation — "))
+        XCTAssertTrue(Set(Self.named(block)).isSuperset(of: Self.named(AgentToolsContract.promptBlock(surface: .main))))
+    }
+
+    private static func named(_ block: String) -> [String] {
+        block.split(separator: "\n").compactMap { line -> String? in
+            guard line.hasPrefix("- "), let dash = line.range(of: " — ") else { return nil }
+            return String(line[line.index(line.startIndex, offsetBy: 2)..<dash.lowerBound])
+        }
     }
 
     /// Every agent surface is a chat surface, in the Go list's order.
@@ -86,20 +95,19 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertEqual(AgentSurface.allCases.map(\.rawValue), AssistantToolSurface.chatSurfaces)
     }
 
-    /// The editor chat (spec 2026-10-14 §14.5, D11) names exactly the authoring
-    /// pair and the draft-first rule, nothing about Jira, Confluence or Slack.
-    func testAutomationEditorBlockNamesOnlyDraftAndSave() {
+    /// The editor chat names main's write tools plus the authoring pair (spec
+    /// 2026-12-03-chat-workbench-parity-design §1, D1; asks #2068, #2078) and keeps
+    /// the draft-first rule; the block grammar stays the target chat's.
+    func testAutomationEditorBlockNamesMainWritesAndDraftSave() {
         XCTAssertEqual(AgentSurface.automationEditor.rawValue, "automation_editor")
         let block = AgentToolsContract.promptBlock(surface: .automationEditor)
-        let named = block.split(separator: "\n").compactMap { line -> String? in
-            guard line.hasPrefix("- "), let dash = line.range(of: " — ") else { return nil }
-            return String(line[line.index(line.startIndex, offsetBy: 2)..<dash.lowerBound])
-        }
-        XCTAssertEqual(named, ["draft_automation", "save_automation"])
+        let named = Self.named(block)
+        let main = Self.named(AgentToolsContract.promptBlock(surface: .main))
+        XCTAssertTrue(Set(named).isSuperset(of: main))
+        XCTAssertEqual(named.count, main.count + 1, "main's tools plus draft_automation")
+        XCTAssertTrue(named.contains("draft_automation"))
         XCTAssertTrue(block.contains("draft and dry-run first; Save is the owner's Approve on the card"))
-        for other in ["Jira", "Confluence", "Slack", "watchtower-action"] {
-            XCTAssertFalse(block.contains(other), other)
-        }
+        XCTAssertFalse(block.contains("watchtower-action"))
         XCTAssertTrue(AgentToolsContract.promptBlock(surface: .main).contains("- save_automation — "))
         XCTAssertFalse(AgentToolsContract.promptBlock(surface: .target).contains("save_automation"))
     }

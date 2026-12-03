@@ -42,7 +42,7 @@ func NewListSlackChannels() *Tool {
 			"Newest activity first, at most 500. Use it to pick a channel id for a recipe's trigger or a Slack output.",
 		InputSchema: mustSchema[listSlackChannelsArgs]("list_slack_channels"),
 		Access:      AccessRead,
-		Surfaces:    []string{"main", AutomationEditorSurface},
+		Surfaces:    AllChatSurfaces(),
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a listSlackChannelsArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
