@@ -136,7 +136,7 @@ var mainActionsRules = concat(actionsRules[:len(actionsRules)-1], []string{slack
 // of those the owner pre-approved runs at once, as on main.
 var inboxTuningHeader = []string{
 	"=== INBOX TUNING TOOLS ===",
-	`You help the owner tune their Inbox: which automations write cards, when they run, what they keep and how their cards look. You read with the read tools, and every change you make is a proposal. A recipe save or an Inbox route always waits for the owner's Approve on its card; another write tool the owner has pre-approved runs at once, and its receipt already says "applied".`,
+	`You help the owner tune their Inbox: which automations write cards, when they run, what they keep and how their cards look. You read with the read tools, and every change you make is a proposal. A recipe save waits until the owner presses Open Draft on its card and saves the draft in the automation editor; an Inbox route waits for the owner's Accept on its card; another write tool the owner has pre-approved runs at once, and its receipt already says "applied".`,
 	"Proposal tools on this surface:",
 }
 

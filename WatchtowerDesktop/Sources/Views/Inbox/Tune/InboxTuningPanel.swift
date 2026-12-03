@@ -21,6 +21,14 @@ import WatchtowerCore
 /// read and saved in the automation editor. The same rows wait in Needs
 /// approval.
 struct InboxTuningPanel: View {
+    /// The Inbox's hooks for a shared tool's card (`sharedCard`), as Needs approval's card gets them: the in-app Open
+    /// of an applied row, and Reconnect Slack for a send whose token lacks the grant. Nil members hide the buttons.
+    struct SharedCardHooks {
+        var onOpen: ((AgentActionDestination) -> Void)?
+        var onReconnectSlack: ((Int64) async -> SlackReconnectOutcome)?
+        var reconnectSlackWait: ((Int64) -> MacAgentActionCard.SlackSignInWait?)?
+    }
+
     let chat: InboxTuningChat
     let vm: ActionStripViewModel
     let onClose: () -> Void
@@ -28,6 +36,7 @@ struct InboxTuningPanel: View {
     /// (`AppState.openSaveProposalDraft`).
     var onOpenSaveDraft: (SaveAutomationCardModel) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
+    var sharedCardHooks = SharedCardHooks()
     var catalog: AIModelCatalog = .shared
     /// The artifact a reply's card opened, in the embedded chats' sheet.
     @State private var artifact: ChatArtifactContent?
@@ -143,7 +152,10 @@ struct InboxTuningPanel: View {
             onReject: { decide { await vm.reject(action.id) } },
             onRetry: { decide { await vm.retry(action.id) } },
             gestureError: vm.actionFeed.rowErrors[action.id],
+            onOpen: sharedCardHooks.onOpen,
             onApproveEdited: { patch in decide { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
+            onReconnectSlack: sharedCardHooks.onReconnectSlack,
+            reconnectSlackWait: sharedCardHooks.reconnectSlackWait,
             onDismiss: { decide { await vm.dismiss(action.id) } }
         )
     }
@@ -232,13 +244,14 @@ struct InboxTuningPanelHost: View {
     let onClose: () -> Void
     var onOpenSaveDraft: (SaveAutomationCardModel) -> Void = { _ in }
     var onOpenSettings: () -> Void = {}
+    var sharedCardHooks = InboxTuningPanel.SharedCardHooks()
     @State var loader = InboxTuningPanelLoader()
 
     var body: some View {
         Group {
             if let chat = loader.chat {
                 InboxTuningPanel(chat: chat, vm: vm, onClose: onClose, onOpenSaveDraft: onOpenSaveDraft,
-                                 onOpenSettings: onOpenSettings)
+                                 onOpenSettings: onOpenSettings, sharedCardHooks: sharedCardHooks)
             } else if let error = loader.error {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
                     Label(error, systemImage: "exclamationmark.triangle")

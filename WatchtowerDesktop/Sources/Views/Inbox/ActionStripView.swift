@@ -356,7 +356,9 @@ struct ActionStripActionsView: View {
     private func tunePanel(_ make: @escaping InboxTuningPanelHost.MakeChat) -> some View {
         InboxTuningPanelHost(folderID: vm.folderMenu.selectedFolderID, makeChat: make, vm: vm,
                              onClose: { tuneOpen = false }, onOpenSaveDraft: onOpenSaveDraft,
-                             onOpenSettings: onOpenAISettings)
+                             onOpenSettings: onOpenAISettings,
+                             sharedCardHooks: .init(onOpen: onOpen, onReconnectSlack: onReconnectSlack,
+                                                    reconnectSlackWait: reconnectSlackWait))
             .detailBackground()
     }
 

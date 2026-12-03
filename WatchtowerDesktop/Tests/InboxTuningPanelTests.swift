@@ -1,6 +1,7 @@
 import XCTest
 import GRDB
 import SwiftUI
+import ChatUI
 import ChatWire
 import ViewInspector
 @testable import WatchtowerDesktop
@@ -276,6 +277,22 @@ final class InboxTuningPanelTests: XCTestCase {
         let view = panel(chat, vm: inbox())
         XCTAssertNoThrow(try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id })
         XCTAssertThrowsError(try card(view, id), "no Tune card for a shared tool")
+    }
+
+    /// The Inbox's hooks reach a shared tool's card in the panel, as they reach
+    /// Needs approval's: Reconnect Slack (a send whose token lacks the grant)
+    /// and the in-app Open of an applied row.
+    func testSharedCardGetsReconnectAndOpen() async throws {
+        let chat = try await chat()
+        let id = try await propose(chat, tool: "send_slack_message", args: #"{"channel":"release","text":"Hi","reason":"r"}"#)
+        let hooks = InboxTuningPanel.SharedCardHooks(
+            onOpen: { _ in }, onReconnectSlack: { _ in .signedIn }, reconnectSlackWait: { _ in nil })
+        let view = InboxTuningPanel(chat: chat, vm: inbox(), onClose: {}, sharedCardHooks: hooks)
+        let shared = try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id }
+            .actualView()
+        XCTAssertNotNil(shared.onOpen)
+        XCTAssertNotNil(shared.onReconnectSlack)
+        XCTAssertNotNil(shared.reconnectSlackWait)
     }
 
     /// The chat's own nine tools (Go `tools.InboxTuningOwnTools`) keep the Tune

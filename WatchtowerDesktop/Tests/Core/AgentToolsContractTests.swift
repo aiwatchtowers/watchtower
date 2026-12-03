@@ -77,7 +77,7 @@ final class AgentToolsContractTests: XCTestCase {
         let block = AgentToolsContract.promptBlock(surface: .inboxTuning)
         XCTAssertEqual(block, try Self.goFixture("inbox_tuning"))
         XCTAssertEqual(AgentSurface.inboxTuning.rawValue, "inbox_tuning")
-        XCTAssertTrue(block.contains("A recipe save or an Inbox route always waits for the owner's Approve on its card"))
+        XCTAssertTrue(block.contains("an Inbox route waits for the owner's Accept on its card"))
         XCTAssertTrue(block.contains("- draft_automation — "))
         XCTAssertTrue(block.contains("- save_automation — "))
         XCTAssertTrue(Set(Self.named(block)).isSuperset(of: Self.named(AgentToolsContract.promptBlock(surface: .main))))

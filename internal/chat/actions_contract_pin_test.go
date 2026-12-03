@@ -123,8 +123,11 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	assert.Contains(t, block, "leaves the card following the automation's route")
 	assert.Contains(t, block, "the Needs approval built-in: its route is fixed")
 	assert.NotContains(t, block, "You cannot propose one here yet")
-	assert.Contains(t, block, "A recipe save or an Inbox route always waits for the owner's Approve on its card",
+	assert.Contains(t, block, "an Inbox route waits for the owner's Accept on its card",
 		"its own Inbox tools are no trust place (P8)")
+	assert.Contains(t, block, "A recipe save waits until the owner presses Open Draft on its card",
+		"a pending save has no Approve: the card's press is Open Draft")
+	assert.NotContains(t, block, "Approve on its card", "no card here offers that press")
 	for _, other := range []string{"watchtower-action", "propose_tuning_edit"} {
 		assert.NotContains(t, block, other)
 	}

@@ -41,7 +41,7 @@ Tune chats are not listed in **Chats**. The newest one opens each time, whicheve
 3. A proposal shows as a card under the reply that made it:
    - A folder move reads like "Move “Release notes” here, with its 6 past cards". **Accept** moves it; **Decline** closes it.
    - A recipe edit shows the lines that change. **Open Draft** opens the recipe in the automation editor, where you can change it; your save marks the proposal done. **Decline** closes it.
-   - Any other proposal (a task, a Slack message, a Confluence edit) shows the same card as in the AI chat, with **Approve** and **Reject**.
+   - Any other pending proposal (a task, a Slack message, a Confluence edit) shows the same card as in the AI chat, with **Approve** and **Reject**. A tool you let run without approval in **Inbox Tune** runs at once, and its card shows what it did.
 4. **New** starts another Tune chat; the picker in the title row reopens an earlier one.
 
 ### On the iPhone
