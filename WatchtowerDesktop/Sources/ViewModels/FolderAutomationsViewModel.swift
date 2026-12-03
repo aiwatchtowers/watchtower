@@ -139,6 +139,8 @@ final class FolderAutomationsViewModel {
     private var mainID: Int64?
     /// The newest refresh; an older one's answers are dropped.
     private var refreshGeneration = 0
+    /// A load arrived while a write ran; the write refreshes once more.
+    private var pendingReload = false
 
     init(cli: WorkbenchCLI?) {
         self.cli = cli
@@ -172,6 +174,10 @@ final class FolderAutomationsViewModel {
         rows = rows.filter { kept.contains($0.key) }
         writeErrors = writeErrors.filter { kept.contains($0.key) }
         readErrors = readErrors.filter { kept.contains($0.key) }
+        if writing != nil {
+            pendingReload = true
+            return
+        }
         await refreshAll()
     }
 
@@ -226,8 +232,8 @@ final class FolderAutomationsViewModel {
     }
 
     /// Runs one write while no other runs, then reads every live folder
-    /// again (the others may share the exclude file); the lock holds until
-    /// that refresh is done. A failed or refused write is that row's error.
+    /// again (the others may share the exclude file), and once more if a
+    /// load came in meanwhile; the lock holds until those refreshes are done. A failed or refused write is that row's error.
     private func write(
         folderID: Int64, _ call: (WorkbenchCLI, Int64) async throws -> FolderAutomations
     ) async {
@@ -240,7 +246,9 @@ final class FolderAutomationsViewModel {
         defer { writing = nil }
         writeErrors[folderID] = nil
         do {
-            _ = try await call(cli, workbenchID)
+            // The CLI reads the folder again after writing: a fresh answer.
+            rows[folderID] = .success(try await call(cli, workbenchID))
+            readErrors[folderID] = nil
         } catch {
             if !(error is CancellationError || Task.isCancelled) {
                 writeErrors[folderID] = error.localizedDescription
@@ -248,5 +256,11 @@ final class FolderAutomationsViewModel {
         }
         if Task.isCancelled { return }
         await refreshAll()
+        // A load that came in meanwhile (new folders, a moved path) is read
+        // before the lock lets go.
+        while pendingReload, !Task.isCancelled {
+            pendingReload = false
+            await refreshAll()
+        }
     }
 }

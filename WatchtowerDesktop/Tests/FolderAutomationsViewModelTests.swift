@@ -456,6 +456,46 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertNil(model.row(folderID: 2)?.error, "a good read clears it")
     }
 
+    func testTheWritesOwnAnswerShowsWhenItsRefreshFails() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        XCTAssertEqual(model.row(folderID: 1)?.selection, .local)
+        runner.answer { args in
+            if args.contains("--set") { return Self.json(1, "git") }
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "git is busy")
+        }
+        await model.set(.git, folderID: 1)
+        let main = try XCTUnwrap(model.row(folderID: 1))
+        XCTAssertEqual(main.selection, .git, "the write's answer is the folder's state")
+        XCTAssertTrue(main.error?.contains("git is busy") ?? false)
+    }
+
+    /// A load during a write's refresh waits for the write: the write reads
+    /// once more, and the lock holds until that read lands.
+    func testALoadDuringAWriteIsReadBeforeTheLockLetsGo() async throws {
+        let runner = GatedRunner(Self.standard)
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
+        runner.hold { args in Self.folderID(args) == 2 && !args.contains("--set") }
+        let write = Task { await model.set(.local, folderID: 2) }
+        await runner.waitForHeld()
+        let before = runner.invocations.count
+        await model.load(workbenchID: 7, folders: Self.moved)
+        XCTAssertEqual(runner.invocations.count, before, "the load starts no refresh of its own")
+        runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local", warning: "follow-up") : Self.standard(args) }
+        runner.hold { args in Self.folderID(args) == 2 && !args.contains("--set") }
+        runner.release(Self.json(2, "local"))
+        await runner.waitForHeld()
+        XCTAssertNotNil(model.writing, "the lock holds through the follow-up refresh")
+        XCTAssertFalse(model.folderRows.contains { $0.pickerEnabled })
+        runner.release(Self.json(2, "local", warning: "follow-up"))
+        await write.value
+        XCTAssertNil(model.writing)
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, ["follow-up"], "the follow-up's answer is what shows")
+        XCTAssertTrue(model.row(folderID: 2)?.pickerEnabled ?? false)
+    }
+
     func testPlaceholder() async throws {
         let runner = AutomationsRunner(Self.standard)
         let model = await loaded(runner)
