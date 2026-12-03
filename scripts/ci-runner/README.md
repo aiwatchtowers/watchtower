@@ -12,7 +12,9 @@ exactly as before. Nothing else changes for contributors.
   `runs-on`: `linux` and `macos` → `[self-hosted, wt-general]` while a
   `wt-general` runner is online, else `ubuntu-24.04` / `macos-26`;
   `swifttest` (Swift Test) → `[self-hosted, wt-swift]` while `wt-swift` is
-  online, else `macos-26`.
+  online, else `macos-26`. `.github/workflows/release.yml`'s `pick-runner`
+  job runs the same script for the tag gate's Swift Test, which then queues
+  for `wt-swift` behind ci.yml's run of the same commit.
 - **Swift Test on the Mac** runs on the one `wt-swift` runner, so its
   checkout keeps `WatchtowerDesktop/.build` warm between runs (no cache
   restore or save; only a top-level change in a module rebuilds much), with

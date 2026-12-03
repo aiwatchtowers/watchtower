@@ -86,30 +86,94 @@ jobs:
         timeout-minutes: 30
         run: make test-race SHARD=${{ matrix.shard }}/3
 
+  # Where Swift Test runs: the owner's Mac (wt-swift) when it is online, else
+  # macos-26 in the cloud — the same scripts/ci-pick-runner.sh ci.yml's gate
+  # uses. Always-cloud failed three releases in a row (#2592): v0.29.10 and
+  # v0.29.12 never got a macos-26 runner ("not acquired … capacity
+  # constraints", cancelled after 15 min queued), v0.29.11's unsharded test
+  # ran past its 20-minute step timeout. Never fails: anything unexpected
+  # keeps the job in the cloud (continue-on-error + the output's default).
+  pick-runner:
+    name: Pick Swift runner
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # A failed picker (checkout, its timeout) must not turn the release red:
+    # Swift Test then runs in the cloud.
+    continue-on-error: true
+    permissions:
+      contents: read
+    outputs:
+      swifttest: ${{ steps.pick.outputs.swifttest || '"macos-26"' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/ci-pick-runner.sh
+          sparse-checkout-cone-mode: false
+
+      - id: pick
+        continue-on-error: true
+        env:
+          EVENT: ${{ github.event_name }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: bash scripts/ci-pick-runner.sh
+
   # Mirrors ci.yml's swift-test job — keep the two in step (runner, Xcode,
-  # Go, cache, steps, timeouts). The release gate drifted once: it stayed on
-  # macos-15 + Xcode 26.3 after ci.yml moved, and v0.14.0's cold SPM resolve
-  # failed on mlx-swift's swift-tools-version 6.3.
+  # Go, cache, steps, timeouts). The release gate drifted twice: it stayed on
+  # macos-15 + Xcode 26.3 after ci.yml moved (v0.14.0's cold SPM resolve
+  # failed on mlx-swift's swift-tools-version 6.3), and it kept an unsharded
+  # `swift test` on the cloud runner after ci.yml moved to the Mac and the
+  # sharded runner (#2592). It never saves the SPM cache: it restores what
+  # ci.yml's main pushes saved — the tagged commit's own entry when that run
+  # got to its save, else the newest older one.
   swift-test:
     name: Swift Test
-    if: github.event_name == 'push'
-    # macos-26: its image carries Xcode 26.4+ (Swift 6.3). The pinned mlx-swift
-    # 0.31.6 (via speech-swift) declares swift-tools-version 6.3, which Xcode
-    # 26.3 (Swift 6.2.4, the newest on macos-15) cannot load.
-    runs-on: macos-26
-    # A hang must fail the job, not run to GitHub's 6 h default. Measured
-    # ~8 min in ci.yml, up to ~12; the margin is for a cold SPM cache.
-    timeout-minutes: 45
+    needs: pick-runner
+    # Runs even when pick-runner itself failed (a checkout error, its
+    # timeout): then its output is empty and the job goes to the cloud.
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    # macos-26 in the cloud: its image carries Xcode 26.4+ (Swift 6.3), which
+    # the pinned mlx-swift 0.31.6 (via speech-swift) needs.
+    runs-on: ${{ fromJSON(needs.pick-runner.outputs.swifttest || '"macos-26"') }}
+    # A hang must fail the job, not run to GitHub's 6 h default. On the Mac
+    # the job takes ~7 min. In the cloud a cold build took 16 min (v0.29.11);
+    # with the steps' own caps (Test 25 + strict pool 10 + editor bridge 10)
+    # and setup that is ~65 min at worst, so 90 never cuts a step short.
+    timeout-minutes: 90
+    # The Mac's runners have no window server: the classes that need one skip
+    # there (WindowServerTestGate). ci.yml's Swift UI Tests runs them in the
+    # cloud after the main push of the same commit; this gate does not check
+    # that run (a later main push can cancel it) — the trade-off of running
+    # on the Mac, accepted to keep the release off macos-26's queue (#2592).
+    env:
+      WATCHTOWER_CI_NO_WINDOW_SERVER: ${{ contains(needs.pick-runner.outputs.swifttest, 'self-hosted') && '1' || '' }}
     defaults:
       run:
         working-directory: WatchtowerDesktop
     steps:
+      # clean: false on the Mac keeps WatchtowerDesktop/.build (ignored).
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      # Untracked files a previous run's branch left behind would be compiled.
+      - name: Remove untracked files
+        if: runner.environment == 'self-hosted'
+        working-directory: .
+        run: git clean -ffd
+
+      # "Aqua" means the runner sits in ci's login session and has a window
+      # server; "Background" means WindowServerTestGate's skips are still needed.
+      - name: Launchd session
+        if: runner.environment == 'self-hosted'
+        run: launchctl managername
 
       # The image's default toolchain may predate the macOS 26 SDK that
       # AppleProvider.swift's Speech declarations weak-link against, and the
-      # Swift 6.3 toolchain is what mlx-swift's manifest needs.
+      # Swift 6.3 toolchain is what mlx-swift's manifest needs. On the Mac the
+      # runner's .env sets DEVELOPER_DIR (the action needs sudo).
       - uses: maxim-lobanov/setup-xcode@v1
+        if: runner.environment == 'github-hosted'
         with:
           xcode-version: "26.4.1"
 
@@ -119,23 +183,32 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.9"
+          cache: ${{ runner.environment == 'github-hosted' }}
 
-      - name: Cache SPM build
-        uses: actions/cache@v4
+      # ci.yml's main push saves its build products under the commit's sha;
+      # a tag on that commit restores them exactly, else the newest entry.
+      - name: Restore SPM build
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache/restore@v4
         with:
           path: WatchtowerDesktop/.build
-          key: ${{ runner.os }}-spm-${{ hashFiles('WatchtowerDesktop/Package.resolved') }}
-          restore-keys: ${{ runner.os }}-spm-
+          key: ${{ runner.os }}-spm-v2-${{ hashFiles('WatchtowerDesktop/Package.resolved') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-spm-v2-${{ hashFiles('WatchtowerDesktop/Package.resolved') }}-
+            ${{ runner.os }}-spm-v2-
 
       - name: Build
-        run: swift build
+        run: swift build --build-tests -Xswiftc -enable-incremental-file-hashing
 
+      # Concurrent xctest lanes over slices of the test classes, as in ci.yml;
+      # LANE_TIMEOUT kills a hung lane and prints its log.
       - name: Test
-        timeout-minutes: 20
+        timeout-minutes: 25
         env:
+          LANE_TIMEOUT: "600"
           # SQLCipherInteropTests fail instead of skipping without Go (#603).
           WATCHTOWER_REQUIRE_GO: "1"
-        run: swift test
+        run: ../scripts/swift-test-sharded.sh ${{ runner.environment == 'self-hosted' && 6 || 3 }}
 
       # The process-spawning suites again on a one-thread concurrency pool,
       # so blocking I/O that slips back onto pool threads fails here.
@@ -143,6 +216,13 @@ jobs:
         timeout-minutes: 10
         working-directory: .
         run: make test-swift-strict-pool
+
+      # The code viewer's and Branch review's editor pages in a headless
+      # WKWebView against the pinned Monaco build (fetched, checksummed).
+      - name: Editor bridge check
+        timeout-minutes: 10
+        working-directory: .
+        run: scripts/fetch-monaco.sh && make editor-bridge-check
 
   # Rewrites version and sha256 in the tap's Casks/watchtower.rb once the
   # release assets are up. Every release is the public build (the corp build

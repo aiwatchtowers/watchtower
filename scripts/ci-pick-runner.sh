@@ -1,7 +1,7 @@
 #!/bin/bash
-# CI runner picker (.github/workflows/ci.yml, job `gate`, step `pick`): says
-# where each class of job runs and writes its `runs-on` value as JSON to
-# $GITHUB_OUTPUT:
+# CI runner picker (.github/workflows/ci.yml, job `gate`, step `pick`; and
+# release.yml's `pick-runner`, which reads only `swifttest`): says where each
+# class of job runs and writes its `runs-on` value as JSON to $GITHUB_OUTPUT:
 #
 #   linux — the jobs that run on ubuntu-24.04 in the cloud
 #   macos — Swift Lint + Kit Test (macos-26 in the cloud)
