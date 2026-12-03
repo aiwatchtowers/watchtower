@@ -43,7 +43,7 @@ Nothing below is an owner decision yet; the review answer settles each.
 | # | Proposal | Why |
 |---|---|---|
 | P1 | The phone's main chat gets the same built-ins, the Allow/Deny card shown on the phone. | the phone chat is the same warm `ai session` on the Mac; the alternative is a phone-only tool set (a second mode to keep) |
-| P2 | Codex chats: no card in v1; shell and edits inside a `workspace-write` sandbox confined to the chat's folder, network off inside the sandbox (no fetch), web search on. | `codex exec` has no approval channel; the card needs codex `app-server` — a follow-up target |
+| P2 | Codex chats get no built-ins in v1: layer 2 (all Watchtower tools) and Quick Connections only, as today's read-folder code questions keep theirs. Shell, edits and fetch for codex come with the card through codex `app-server` — a follow-up target filed with the plan. | `codex exec` has no approval channel, and codex's sandbox limits writes but not reads: a shell without a card would read Watchtower's config, database and the CLIs' logins with no press, and send them out through web search or a Quick Connection |
 | P3 | Ollama (runtime B) chats get layer 2 only, no built-ins. | runtime B is our own Go loop with no Bash/file tools; writing them is its own project |
 | P4 | The Setup assistant stays without tools. | it runs during onboarding as a memory chat, before a database conversation can exist; a tool mode needs a conversation id |
 | P5 | No card for: `ToolSearch`, `Read`/`Grep`/`Glob`/`LS` inside the chat's folder, `WebSearch`, `TodoWrite`, `Agent`, `Skill`, and Edit/Write inside a chat's own `chat-work` folder. | the card the owner chose covers Bash, edits and WebFetch; reads and searches are what the workbench does without asking. Reads outside the chat's folder get the card (§2) |
@@ -192,12 +192,10 @@ Nothing below is an owner decision yet; the review answer settles each.
   for it. Settings → Assistant lists the rules with Remove; Remove runs
   `watchtower chat-rules remove <id>` from Swift, as the action feed runs
   `watchtower actions` — the Desktop never writes the table itself.
-- **Codex chats.** `codex exec` has no approval channel; a card is not
-  possible in v1. Codex chats get `shell_tool` on and `sandbox_mode=workspace-write`
-  confined to the chat's folder (network off inside the sandbox; web search on).
-  Codex's own sandbox stands in for the card (P2); the card via codex
-  `app-server` is a follow-up target. The secrets list is denied by the
-  CHAT-05 profile around the codex child as well.
+- **Codex chats (P2)** keep today's codex flags (`sandbox_mode=read-only`,
+  `approval_policy=never`, `shell_tool` off, web search as today) and gain
+  layer 2 and Quick Connections only. Their Settings/chat footer says
+  "Commands and file edits in chats need the Claude provider for now".
 - **Ollama (runtime B)** has no built-ins; it gets layer 2 only (P3).
 
 ### 3. Where a chat works — D6
@@ -211,7 +209,7 @@ Nothing below is an owner decision yet; the review answer settles each.
   at the turn's start. Removed with its conversation (the conversation delete
   path), and at daemon start for any folder whose conversation no longer exists.
   Not `~`: a first `ls ~` would raise the Documents/Desktop/Downloads prompts.
-- **No stray permission prompts.** Every chat child (one-shot, warm, codex)
+- **No stray permission prompts.** Every Claude chat child (one-shot, warm)
   runs inside the CHAT-05 sandbox (`internal/chat/sandbox.go`), which today
   wraps only the claude.ai child: file access under the TCC-guarded folders
   is denied, except the chat's own cwd when a workbench folder lies inside one;
@@ -285,7 +283,7 @@ Each relaxed entry gets a history line in its inventory file naming the asks.
 | `cmd/ai_session_gate_test.go` `TestClaudeSessionOptions_ClaudeAIModeWiring` (exact AllowedTools) | yes | new pre-allowed list (T5) |
 | CHAT-05 (`docs/inventory/chat.md:210`), `sandbox_test.go` | no | extended: every chat child is sandboxed (strengthening) (T6) |
 | QC-02 (`docs/inventory/quick-connections.md:19`) "headless chats cannot prompt" | text only | amended: built-ins can prompt through the gate; Quick Connection tools still per-tool allowlisted (T4) |
-| Codex: `internal/codex/client_test.go` `TestClient_BuildArgs`, `features_test.go` snapshot, `generator_test.go:378` | yes | workspace-write + shell_tool for chat runs; read-only kept for non-chat runs (T7) |
+| Codex: `internal/codex/client_test.go` `TestClient_BuildArgs`, `features_test.go` snapshot, `generator_test.go:378` | no | codex flags unchanged (P2) |
 | `cmd/ai_read_folder_test.go` `TestAIQueryReadFolder_RefusesToolsChat` | yes | flag pair allowed (T3) |
 | `TestMCPChatOptions_NoChatSurfaceBindsDirectApply`, AGENT-03 External never auto-executes, DEV-06, CHAT-04 argv | no | untouched |
 | Watchman hard limits (`docs/inventory/watchman.md`, `internal/watchman/hardlimit_test.go`) | no | T10 moves the reader only; the tests run unchanged against the moved code |
@@ -299,7 +297,7 @@ Each relaxed entry gets a history line in its inventory file naming the asks.
 - **T4** Quick Connections on every chat surface (one-shot, runtime B, warm).
 - **T5** Built-in chat set, the gate on every Claude chat run (one-shot via stream-json input), `builtin_tool_call`, `chat_tool_rules` migration, Allow always, orphan/timeout sweeps.
 - **T6** Chat cwd (workbench folder / `chat-work/<id>`), lifecycle and sweep, sandbox on every chat child, `--setting-sources ""`.
-- **T7** Codex chats: workspace-write sandbox in the chat folder, shell on.
+- **T7** Codex chats: the "needs the Claude provider" line; a follow-up board target for the codex `app-server` card (built-ins for codex chats).
 - **T8** Cards: Mac and phone render `builtin_tool_call` with Allow / Allow always / Deny; Settings → Assistant rules list. Mockups: [docs/design/mockups/chat-workbench-parity/](../../design/mockups/chat-workbench-parity/README.md). Tests: `BuiltinToolCallCardTests` (Mac: buttons per state, Allow always label per tool, a compound Bash command shows no Allow always), `ChatToolRulesSettingsTests` (list, Remove runs `chat-rules remove`), phone `BuiltinToolCallCardTests` in `WatchtowerMobile` (grant off → "Approve on the Mac"); `make desktop-shots` and `make mobile-shots` frames for the card and the Settings list reviewed before merge.
 - **T11** `list_workbenches` read tool and the `workbench_id` argument on workbench tools for unbound chats (part of T1's surface, its own task for the review).
 - **T12** CLI `watchtower chat-rules list|remove` (the Desktop's Settings list and Remove; JSON output) — used by T8.
@@ -329,8 +327,8 @@ it can still do after this change, honestly:
 - **The file sandbox** only denies the TCC-guarded folders and the secrets
   list; it is a guard against prompts and credential reads, not a general
   barrier.
-- **Codex chats (P2)** run shell commands without a card, bounded by codex's
-  workspace-write sandbox (writes only in the chat folder, no network inside).
+- **Codex chats (P2)** gain no built-ins, so this change opens nothing new
+  there beyond the Watchtower tools and Quick Connections.
 
 Board items this reshapes: #2240 (Quick Connection exfiltration, "the WebFetch
 channel") and #554 (tool results are data) — both stay valid and are
