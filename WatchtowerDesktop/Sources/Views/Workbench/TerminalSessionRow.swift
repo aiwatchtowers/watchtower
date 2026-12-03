@@ -258,17 +258,23 @@ private struct DetailsLineOpens: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     /// A click opens the session (a not running one starts); both lines of
-    /// the row carry it, its buttons do not.
+    /// the row carry it with its tooltip, its buttons do not.
     func opensSession(
         _ session: TerminalSession,
         row: SessionSwitcherPresentation.Row,
         actions: SessionRowActions
     ) -> some View {
+        opensOnClick(session, actions: actions)
+            .help(row.state.live ? session.title : "Not running — click to start")
+    }
+
+    /// The click alone: the layer behind the panel's row
+    /// (`SessionsPanelSessionRow`), which needs no tooltip.
+    func opensOnClick(_ session: TerminalSession, actions: SessionRowActions) -> some View {
         contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { actions.open(session) })
-            .help(row.state.live ? session.title : "Not running — click to start")
     }
 }
 
