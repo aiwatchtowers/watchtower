@@ -326,6 +326,14 @@ func TestAutomationsState_StagedRemovalOnlyKeptFiles(t *testing.T) {
 	gitIn(t, dir, "rm", "-q", "--cached", recipe)
 	fa := readAutomations(t, dir)
 	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{recipe})
+
+	// A parent replaced by a file: that removal's file is gone too.
+	if err := os.RemoveAll(filepath.Join(dir, ".watchtower")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, ".watchtower", "now a file\n")
+	fa = readAutomations(t, dir)
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{})
 }
 
 // A folder inside the repository's git dir is not a work tree.
@@ -356,4 +364,44 @@ func TestAutomationsState_UntrackedExceptionIsNotIgnored(t *testing.T) {
 	}
 	wantPaths(t, "Untracked", fa.Untracked, []string{recipe})
 	wantPaths(t, "Tracked", fa.Tracked, []string{})
+
+	// With our line the directory itself is ignored and git cannot
+	// re-include a file under it: local.
+	setLocal(t, dir)
+	if fa := readAutomations(t, dir); fa.State != AutomationsLocal || len(fa.Untracked) != 0 {
+		t.Fatalf("with our line: got %+v, want local", fa)
+	}
+}
+
+// The untracked recipes are probed with the tracked ones, so a negation
+// that re-includes one is named.
+func TestAutomationsVerdict_NamesAnUntrackedRecipesNegation(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	writeFile(t, dir, ".gitignore", ".watchtower/automations/*\n!.watchtower/automations/release.md\n")
+	r, err := open(Options{Folder: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, ignoring, err := r.automationsVerdict(t.Context(), []string{}, []string{recipe})
+	if err != nil || ignoring || source != ".gitignore:2:!.watchtower/automations/release.md" {
+		t.Fatalf("got %q, %v, %v; want the negation, not ignoring", source, ignoring, err)
+	}
+}
+
+// A recipe directory ls-files cannot read fails the read instead of an
+// empty untracked list passing for "everything ignored".
+func TestAutomationsState_UnreadableRecipeDirFails(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	writeFile(t, dir, ".gitignore", ".watchtower/automations/*\n!.watchtower/automations/release.md\n")
+	rd := filepath.Join(dir, ".watchtower", "automations")
+	if err := os.Chmod(rd, 0o311); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(rd, 0o755) })
+	fa, err := ReadFolderAutomations(t.Context(), Options{Folder: dir})
+	if err == nil {
+		t.Fatalf("got %+v with no error, want the unreadable directory reported", fa)
+	}
 }

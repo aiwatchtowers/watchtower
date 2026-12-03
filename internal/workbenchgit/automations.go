@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 
 	"watchtower/internal/devpack"
 	"watchtower/internal/gitbin"
@@ -121,11 +124,18 @@ func ReadFolderAutomations(ctx context.Context, o Options) (FolderAutomations, e
 		switch {
 		case err == nil:
 			kept = append(kept, p)
-		case !errors.Is(err, fs.ErrNotExist):
+		case !gone(err):
 			return fa, err
 		}
 	}
 	fa.StagedRemoval = kept
+	// ls-files skips a directory it cannot read with only a warning: an empty
+	// untracked list is trusted only when the recipe directory can be read.
+	if len(fa.Untracked) == 0 {
+		if err := readableDir(filepath.Join(folder, filepath.FromSlash(automationsDir))); err != nil {
+			return fa, fmt.Errorf("reading the recipes: %w", err)
+		}
+	}
 	source, ignoring, err := r.automationsVerdict(ctx, fa.Tracked, fa.Untracked)
 	if err != nil {
 		return fa, err
@@ -180,8 +190,9 @@ func (r *repo) checkIgnore(ctx context.Context, paths []string) ([]ignoreVerdict
 // judges as what is on disk: when the directory exists and is not ignored,
 // that answer names the deciding negation. An ignored directory still
 // counts as not ignored when one of its recipes is not (`dir/*` with a
-// `!dir/release.md`): an untracked one git status shows (untracked, git's
-// own list) or a tracked one a probe of the index paths finds un-ignored.
+// `!dir/release.md`): an untracked one git status shows, or a tracked one
+// the probe finds un-ignored. Both lists are probed (git's own spelling), so
+// a re-including negation is named.
 func (r *repo) automationsVerdict(ctx context.Context, tracked, untracked []string) (source string, ignoring bool, err error) {
 	v, err := r.checkIgnore(ctx, []string{automationsDir, strings.TrimSuffix(automationsDir, "/")})
 	if err != nil {
@@ -195,24 +206,45 @@ func (r *repo) automationsVerdict(ctx context.Context, tracked, untracked []stri
 		return "", false, nil
 	case dir.negation():
 		return dir.String(), false, nil
-	case len(untracked) > 0:
-		return "", false, nil
-	case len(tracked) == 0:
+	}
+	paths := append(slices.Clone(tracked), untracked...)
+	if len(paths) == 0 {
 		return dir.String(), true, nil
 	}
-	fv, err := r.checkIgnore(ctx, tracked)
+	fv, err := r.checkIgnore(ctx, paths)
 	if err != nil {
 		return "", false, err
 	}
+	ignoring = len(untracked) == 0 // an untracked recipe is one git status shows
 	for _, f := range fv {
 		if f.negation() {
 			return f.String(), false, nil
 		}
 		if !f.matched() {
-			return "", false, nil
+			ignoring = false
 		}
 	}
+	if !ignoring {
+		return "", false, nil
+	}
 	return dir.String(), true, nil
+}
+
+// readableDir: dir is absent (a parent may be a file) or its entries can be
+// listed.
+func readableDir(dir string) error {
+	f, err := os.Open(dir)
+	if gone(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
 }
 
 // UntrackAutomations stages the removal of o.Folder's tracked recipes from
@@ -240,6 +272,11 @@ func UntrackAutomations(ctx context.Context, o Options) error {
 	}
 	_, err = r.git(ctx, "rm", "--cached", "-r", "--quiet", "--", automationsDir)
 	return err
+}
+
+// gone: err says nothing is at the path — absent, or a parent is a file now.
+func gone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // splitNUL splits git's -z output into its entries; never nil.
