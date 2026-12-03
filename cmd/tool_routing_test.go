@@ -231,9 +231,11 @@ func TestQueryReserveCapable_UnmountableConnectionDoesNotBlockTheReserve(t *test
 	dbPath := cfg.DBPath()
 	database, err := db.Open(dbPath)
 	require.NoError(t, err)
-	for _, name := range []string{"trello", "watchtower-extra"} {
+	// trello is dropped by the policy (npx is not allowed); watchtower_extra
+	// is policy-allowed but dropped by the reserved-name filter.
+	for name, command := range map[string]string{"trello": "npx", "watchtower_extra": "/usr/local/bin/acme-mcp"} {
 		connID, err := database.InsertExternalConnection(db.ExternalConnection{
-			Name: name, Kind: "stdio", Command: "npx", Enabled: true,
+			Name: name, Kind: "stdio", Command: command, Enabled: true,
 		})
 		require.NoError(t, err)
 		require.NoError(t, externalmcp.NewSecretStore(cfg.WorkspaceDir(), connID).Save(&externalmcp.Secret{
