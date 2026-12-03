@@ -95,7 +95,8 @@ read-only old→new tool name map for stored `agent_actions` rows (DEV-06); see
 `WatchtowerDesktop/Sources/WatchtowerCore/{Models/SessionCleanup,Services/SessionCleanupPresentation,Services/SessionDeleteCleanupChoice}.swift` +
 `WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+SessionCleanup.swift` + `WatchtowerDesktop/Sources/ViewModels/WorkbenchesViewModel+CleanupSweep.swift` + `WatchtowerDesktop/Sources/WatchtowerCore/Services/CleanupScreenModel.swift` +
 `internal/workbenchfolders/` + `internal/db/migrations/00209_multi_folder_workbench.sql` + `cmd/{workbench_folder,workbench_folder_answer,workbench_merge,workbench_message,workbench_outside_touch}.go` + `internal/sessionstart/install_backstop.go` +
-`internal/sessionmsg/` (incl. `delivery/`) + `internal/sessionline/` + `internal/daemon/session_messages.go` + `internal/tools/{workbench_messages,workbench_sessions,workbench_folder_suggest}.go` (PROJ-23, PROJ-24)
+`internal/sessionmsg/` (incl. `delivery/`) + `internal/sessionline/` + `internal/daemon/session_messages.go` + `internal/tools/{workbench_messages,workbench_sessions,workbench_folder_suggest}.go` (PROJ-23, PROJ-24) +
+`cmd/workbench_folder_automations.go` + `internal/workbenchgit/automations.go` + `internal/devpack/workbench_settings.go` (`EnsureGitExclude`/`RemoveGitExclude`/`HasOwnGitExclude`) (PROJ-25)
 **Last full audit:** 2026-09-29
 
 ## PROJ-01 — workbench targets never reach a non-board reader
@@ -2755,6 +2756,20 @@ owner never saw.
 
 **Locked since:** 2026-11-18
 
+## PROJ-25 — a bench folder's `.watchtower/automations/` exclude line survives `workbench folder remove`, `integrate remove` and workbench delete
+
+**Status:** Enforced (Go; new contract, spec `docs/superpowers/specs/2026-12-03-workbench-automations-local-design.md` §1 "Leaving the bench", decision D9; board #2596)
+
+**Observable:** `workbench folder automations --set local` writes the folder's anchored line (`/<rel>/.watchtower/automations/`, `devpack.AutomationsExcludeLine` anchored by `locateGitExclude`) into Watchtower's managed block of the repository's `info/exclude`. Taking the folder off the bench (`workbench folder remove`), removing the integration (`integrate remove`) and deleting the workbench leave that line in place; only `--set git` (or the owner's editor) removes it. A later re-install in the folder keeps it (an install rewrites only its own lines).
+
+**Why locked:** dropping the line would make the recipes show up as untracked in `git status` the next time the owner runs `git add .` — the leak the setting exists to prevent. The recipe files already stay on delete; their ignore rule stays with them.
+
+**Test guards:**
+- `cmd/workbench_folder_test.go::TestProj25_FolderRemoveKeepsAutomationsExclude` (folder remove, then workbench delete)
+- supporting: `cmd/workbench_folder_automations_test.go` (`TestFolderAutomations_*`), `internal/workbenchgit/automations_test.go`
+
+**Locked since:** 2026-12-03
+
 ## SPARE — a start that needs a worktree claims the workbench's ready spare and runs no checkout or claude on the click path; the spare is only ever ready, repaired or claimed under the placement lock
 
 **Status:** Enforced (Go; new contract, owner approved in asks #2021 and #2028, spec `docs/superpowers/specs/2026-12-01-instant-session-start-design.md`)
@@ -3067,6 +3082,7 @@ owner never saw.
   "~" figure; the sweep never signals processes; the one-time sweep hint plans in the background only after the Workbench page stayed on screen 30 s, one hint plan app-wide at a time, stopped after 5 minutes or when the page is left; when the worktrees take 1 GB or less it is snoozed for 7 days (`projects.cleanupHintCheckedAt.<id>`), and only when every worktree was measured — otherwise it checks again at the next launch; a future stamp counts as due, a failed or timed-out plan waits for the next launch, and once the banner went up or the sweep sheet was opened (`projects.cleanupHintShown.<id>`) it never runs for that workbench again.
 
 ## Changelog
+- 2026-12-03 (workbench automations in git or only on this Mac, board #2596, spec `docs/superpowers/specs/2026-12-03-workbench-automations-local-design.md`): **PROJ-25 added** — a bench folder's `.watchtower/automations/` exclude line survives `workbench folder remove`, `integrate remove` and workbench delete; guard `TestProj25_FolderRemoveKeepsAutomationsExclude`. No other contract changed.
 - 2026-12-02 (Inbox redesign Task 21, docs for Tasks 20a and 20b, #2427, owner decision ask #1997): extension only — **PROJ-22 unchanged, no guard relaxed or renamed**. **PROJ-22(b)** gains a second ledger: `instruction_chat_outcomes` (migration 00217, one row per owner message: `added`, `already_present`, `too_long`, `empty`, `not_owner_text` or `failed`; `db.RecordRememberOutcome`, an upsert by `message_id`) records what each `remember:` line of an Inbox Tune turn did, written by the composed `ai query --compose inbox_tuning` child in-process before `started`, so no client guesses the outcome from the text. The (b) rule itself holds: the line is the owner's own words, verbatim, written once by that child (`chatstore.Store.RememberOwnerLine`, `TestQueryCompose_RememberWritesTheLineOnce`, `TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat`), and the Mac's Tune panel shows the recorded outcome (falling back to the ledger line, read as added) with Undo and Open in Settings, making no remember call of its own (`InboxTuningPanelComposeTests`: `testRememberUndoAfterAMacSend`, `testRememberFullStoreLabel`, `testPhoneTurnRememberMarkShows`). The phone shows the outcome without Undo. PROJ-22(a) is unchanged: the composed turn's owner instructions are appended once (`TestQueryCompose_OwnerInstructionsAppearOnce`).
 - 2026-12-02 (instant session start, #2544, spec `docs/superpowers/specs/2026-12-01-instant-session-start-design.md`, **owner approved in ask #2028**): **PROJ-02 amended** — a workbench delete also removes the workbench's own spare worktree (order: spare under the placement lock, held through the row delete, then the folder removal, then the row; `workbenchgit.DeleteSpare`) (and a dirty or held one is kept and listed in `kept_worktrees`); it is still no sweep of the repository. **PROJ-18 unchanged**: the spare is a locked worktree with no commit of its own, so every catch keeps it (`locked`), the sweep names it with origin `spare`, and the Clean Up screen shows it as "Spare worktree for new sessions", never tickable. No guard relaxed or renamed; `TestSPARE06` is added to PROJ-02's guards.
 - 2026-12-02 (spare worktree follow-ups, #2569; **for the owner's sight at the PR**): **SPARE Observable amended** — the forced removal of an unbuilt spare also needs every submodule path empty or missing (narrower, never wider); a prep round retires the old home's `building` spare a delete or folder remove left to it; `workbench folder locate` of the home retires the old home's spare as `folder remove` does. No guard relaxed or renamed; the supporting `TestSparePopulateIsPinnedToItsOwnCheckout` now expects the populate to refuse (marker left `building`) once the spare's `.git` is gone, as the new swapped-folder check requires.

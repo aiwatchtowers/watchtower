@@ -721,3 +721,25 @@ func TestFolderRemoveOfTheHomeKeepsAnUnmadeSpareBranch(t *testing.T) {
 	require.Len(t, res.Notes, 1, out)
 	assert.Contains(t, res.Notes[0], branch)
 }
+
+// PROJ-25: a bench folder's automations exclude line survives the folder
+// leaving the bench and the workbench delete — dropping it would show the
+// recipes in `git status` the next `git add .`.
+func TestProj25_FolderRemoveKeepsAutomationsExclude(t *testing.T) {
+	f := newFolderFixture(t)
+	removed, removedID := f.gitRepoOnBench(t)
+	deleted, deletedID := f.gitRepoOnBench(t)
+	for _, id := range []string{removedID, deletedID} {
+		f.readAutomations(t, id, "--set", "local")
+	}
+
+	out, errOut, err := runFolder(t, "remove", "--workbench", f.id(), "--folder", removedID, "--json")
+	require.NoError(t, err, errOut)
+	require.True(t, decodeFolderResult(t, out).OK, out)
+	assert.True(t, ourAutomationsLine(t, removed), "PROJ-25: folder remove dropped the automations line")
+
+	_, errOut, err = runWorkbench(t, "delete", f.id())
+	require.NoError(t, err, errOut)
+	assert.True(t, ourAutomationsLine(t, deleted), "PROJ-25: workbench delete dropped the automations line")
+	assert.Contains(t, excludeText(t, deleted), "\n/.watchtower/automations/\n")
+}
