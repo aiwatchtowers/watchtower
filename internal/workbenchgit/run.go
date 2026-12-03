@@ -203,7 +203,7 @@ func ownerWrite(args []string) bool {
 	case args[0] == "switch":
 		return true
 	case args[0] == "rm":
-		return slices.Contains(args, "--cached")
+		return len(args) > 1 && args[1] == "--cached"
 	case args[0] == "stash" && len(args) > 1:
 		return args[1] == "push" || args[1] == "apply"
 	}

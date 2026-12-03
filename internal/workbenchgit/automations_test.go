@@ -276,3 +276,70 @@ func TestAutomationsState_NoGitBinary(t *testing.T) {
 		t.Fatalf("untrack err = %v, want ErrGitMissing", err)
 	}
 }
+
+// A per-file negation inside an ignored directory sends that recipe to git:
+// the directory does not count as ignored.
+func TestAutomationsState_PerFileNegationInsideAnIgnoredDir(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	gitIn(t, dir, "add", recipe)
+	gitIn(t, dir, "commit", "-q", "-m", "recipe")
+	writeFile(t, dir, ".gitignore", ".watchtower/automations/*\n!.watchtower/automations/release.md\n")
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsGit || fa.IgnoredBy != "" {
+		t.Fatalf("got %+v, want git", fa)
+	}
+	if err := UntrackAutomations(t.Context(), Options{Folder: dir}); err == nil {
+		t.Fatal("UntrackAutomations succeeded while a recipe is not ignored")
+	}
+	if got := gitIn(t, dir, "ls-files", "--", recipe); got != recipe {
+		t.Fatalf("index changed: ls-files = %q", got)
+	}
+
+	setLocal(t, dir) // the directory itself is now ignored: release.md cannot be re-included
+	if fa := readAutomations(t, dir); fa.State != AutomationsLocal {
+		t.Fatalf("with our line: got %+v, want local", fa)
+	}
+}
+
+// git reports no negation for a directory that does not exist: overridden
+// with no IgnoredBy.
+func TestAutomationsState_NegationWithTheDirAbsent(t *testing.T) {
+	dir := newRepo(t)
+	setLocal(t, dir)
+	writeFile(t, dir, ".gitignore", "!.watchtower/automations/\n")
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsOverridden || fa.IgnoredBy != "" {
+		t.Fatalf("got %+v, want overridden with no IgnoredBy", fa)
+	}
+}
+
+// StagedRemoval lists only removals whose file is still on disk.
+func TestAutomationsState_StagedRemovalOnlyKeptFiles(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	writeFile(t, dir, ".watchtower/automations/gone.md", "# gone\n")
+	gitIn(t, dir, "add", ".watchtower")
+	gitIn(t, dir, "commit", "-q", "-m", "recipes")
+	setLocal(t, dir)
+	gitIn(t, dir, "rm", "-q", ".watchtower/automations/gone.md")
+	gitIn(t, dir, "rm", "-q", "--cached", recipe)
+	fa := readAutomations(t, dir)
+	wantPaths(t, "StagedRemoval", fa.StagedRemoval, []string{recipe})
+}
+
+// A folder inside the repository's git dir is not a work tree.
+func TestAutomationsState_FolderInsideGitDir(t *testing.T) {
+	dir := newRepo(t)
+	o := Options{
+		Folder: filepath.Join(dir, ".git", "info"),
+		Run: func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+			t.Fatal("a git process ran inside the git dir")
+			return nil, 0, nil
+		},
+	}
+	fa, err := ReadFolderAutomations(t.Context(), o)
+	if err != nil || fa.State != AutomationsNotGit {
+		t.Fatalf("got %+v, %v; want not_git", fa, err)
+	}
+}

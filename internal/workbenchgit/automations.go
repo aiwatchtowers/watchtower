@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 
 	"watchtower/internal/devpack"
@@ -63,22 +65,24 @@ type FolderAutomations struct {
 
 // ReadFolderAutomations reads the state of o.Folder's recipe directory
 // (spec §1 of the workbench-automations-local design): whether our exclude
-// block holds its line (devpack, read from the file) and the pattern git
-// says decides the directory (`check-ignore -v`), plus the recipe paths in
-// the index, staged for removal and untracked. Outside a work tree it is
-// not_git and no git process runs. Without git the State is our line's
-// alone (local or git) and the error wraps ErrGitMissing, so a caller can
-// still show and change the setting; any other failure is returned as is.
+// block holds its line (devpack, read from the file) and whether git
+// ignores the directory and every recipe in it (`check-ignore -v`), plus the
+// recipe paths in the index, staged for removal and untracked. Outside a
+// work tree — a folder inside a git dir included — it is not_git and no git
+// process runs. With an error, the State is meaningful only when
+// errors.Is(err, ErrGitMissing): then it is our line's alone (local or git),
+// so a caller can still show and change the setting.
 func ReadFolderAutomations(ctx context.Context, o Options) (FolderAutomations, error) {
 	fa := FolderAutomations{State: AutomationsNotGit, Tracked: []string{}, StagedRemoval: []string{}, Untracked: []string{}}
 	folder, err := filepath.Abs(o.Folder)
 	if err != nil {
 		return fa, err
 	}
-	if _, _, found, err := gitdir.FindWorkTree(folder); err != nil || !found {
+	_, gitDir, found, err := gitdir.FindWorkTree(folder)
+	if err != nil || !found || within(folder, filepath.Clean(gitDir)) {
 		return fa, err
 	}
-	ours, err := devpack.HasOwnGitExclude(o.Folder, devpack.AutomationsExcludeLine)
+	ours, err := devpack.HasOwnGitExclude(folder, devpack.AutomationsExcludeLine)
 	if err != nil {
 		return fa, fmt.Errorf("reading the folder's exclude block: %w", err)
 	}
@@ -93,21 +97,11 @@ func ReadFolderAutomations(ctx context.Context, o Options) (FolderAutomations, e
 	if err != nil {
 		return fa, err
 	}
-	source, ignoring, err := r.automationsVerdict(ctx)
-	if err != nil {
-		return fa, err
-	}
-	switch {
-	case ours && !ignoring:
-		fa.State, fa.IgnoredBy = AutomationsOverridden, source
-	case !ours && ignoring:
-		fa.State, fa.IgnoredBy = AutomationsIgnoredElsewhere, source
-	}
 	lists := []struct {
 		dst  *[]string
 		args []string
 	}{
-		{&fa.Tracked, []string{"ls-files", "-z", "--", automationsDir}},
+		{&fa.Tracked, []string{"ls-files", "-z", "--deduplicate", "--", automationsDir}},
 		{&fa.Untracked, []string{"ls-files", "-z", "--others", "--exclude-standard", "--", automationsDir}},
 		// --relative: diff prints paths from the top otherwise; --no-renames:
 		// a removal paired with an added copy still reads as a removal.
@@ -120,46 +114,136 @@ func ReadFolderAutomations(ctx context.Context, o Options) (FolderAutomations, e
 		}
 		*l.dst = splitNUL(out)
 	}
+	// A removal whose file is gone too (a plain `git rm`) is no recipe kept
+	// on this Mac.
+	fa.StagedRemoval = slices.DeleteFunc(fa.StagedRemoval, func(p string) bool {
+		_, err := os.Lstat(filepath.Join(folder, filepath.FromSlash(p)))
+		return err != nil
+	})
+	source, ignoring, err := r.automationsVerdict(ctx, folder, fa.Tracked)
+	if err != nil {
+		return fa, err
+	}
+	switch {
+	case ours && !ignoring:
+		fa.State, fa.IgnoredBy = AutomationsOverridden, source
+	case !ours && ignoring:
+		fa.State, fa.IgnoredBy = AutomationsIgnoredElsewhere, source
+	}
 	return fa, nil
 }
 
-// verdictLine is one `check-ignore -v --non-matching` line:
-// "<source>:<line>:<pattern>\t<path>", "::\t<path>" when nothing matches.
-var verdictLine = regexp.MustCompile(`^(.*?):([0-9]*):(.*)\t`)
+// ignoreVerdict is one `check-ignore -v --non-matching` answer.
+type ignoreVerdict struct {
+	source, line, pattern string
+}
 
-// automationsVerdict asks git which pattern decides the recipe directory
-// (`check-ignore -v --non-matching --no-index`): source is it as
-// "source:line:pattern" ("" when none matches), ignoring whether git
-// ignores the directory. The probe names the directory with its slash,
-// which git judges as a directory whether or not it exists — but then
-// reports only a pattern that ignores it, never a negation that un-ignores
-// it. So the same call also names the directory without the slash, which
-// git judges as what is on disk: when the directory exists and is not
-// ignored, that line names the deciding negation.
-func (r *repo) automationsVerdict(ctx context.Context) (source string, ignoring bool, err error) {
-	out, code, err := r.run(ctx, "check-ignore", "-v", "--non-matching", "--no-index", "--",
-		automationsDir, strings.TrimSuffix(automationsDir, "/"))
-	if err != nil && code != 1 { // 1: nothing ignored, the verdict is still printed
+func (v ignoreVerdict) matched() bool  { return v.source != "" || v.line != "" }
+func (v ignoreVerdict) negation() bool { return strings.HasPrefix(v.pattern, "!") }
+func (v ignoreVerdict) String() string { return v.source + ":" + v.line + ":" + v.pattern }
+
+// checkIgnore runs `check-ignore -v --non-matching --no-index --stdin -z` on
+// paths (folder-relative) and returns git's verdict for each, in order.
+func (r *repo) checkIgnore(ctx context.Context, paths []string) ([]ignoreVerdict, error) {
+	stdin := []byte(strings.Join(paths, "\x00") + "\x00")
+	out, code, err := r.o.Run(ctx, r.o.Folder, stdin, r.bin,
+		"check-ignore", "-v", "--non-matching", "--no-index", "--stdin", "-z")
+	if err != nil && code != 1 { // 1: nothing ignored, the verdicts are still printed
+		return nil, err
+	}
+	// -z: source NUL line NUL pattern NUL path NUL, per path.
+	f := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(f) != 4*len(paths) {
+		return nil, fmt.Errorf("git check-ignore: unexpected output %q", out)
+	}
+	v := make([]ignoreVerdict, len(paths))
+	for i := range v {
+		v[i] = ignoreVerdict{source: f[4*i], line: f[4*i+1], pattern: f[4*i+2]}
+	}
+	return v, nil
+}
+
+// automationsVerdict tells whether git ignores the recipe directory and
+// every recipe in it (tracked, or on disk under folder): source is the
+// deciding pattern as "source:line:pattern" — the ignoring one, or the
+// negation that un-ignores — "" when none is known.
+//
+// The directory is probed with its slash, which git judges as a directory
+// whether or not it exists — but then reports only a pattern that ignores
+// it, never a negation. So it is probed without the slash too, which git
+// judges as what is on disk: when the directory exists and is not ignored,
+// that answer names the deciding negation. An ignored directory still
+// counts as not ignored when one of its recipes is not (`dir/*` with a
+// `!dir/release.md`): that file would go to git.
+func (r *repo) automationsVerdict(ctx context.Context, folder string, tracked []string) (source string, ignoring bool, err error) {
+	v, err := r.checkIgnore(ctx, []string{automationsDir, strings.TrimSuffix(automationsDir, "/")})
+	if err != nil {
 		return "", false, err
 	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	var m [2][]string
-	for i := range m {
-		if len(lines) == len(m) {
-			m[i] = verdictLine.FindStringSubmatch(lines[i])
-		}
-		if m[i] == nil {
-			return "", false, fmt.Errorf("git check-ignore: unexpected output %q", out)
-		}
-	}
-	dir, onDisk := m[0], m[1]
+	dir, onDisk := v[0], v[1]
 	switch {
-	case dir[1] != "" || dir[2] != "":
-		return dir[1] + ":" + dir[2] + ":" + dir[3], !strings.HasPrefix(dir[3], "!"), nil
-	case strings.HasPrefix(onDisk[3], "!"):
-		return onDisk[1] + ":" + onDisk[2] + ":" + onDisk[3], false, nil
+	case !dir.matched() && onDisk.negation():
+		return onDisk.String(), false, nil
+	case !dir.matched():
+		return "", false, nil
+	case dir.negation():
+		return dir.String(), false, nil
 	}
-	return "", false, nil
+	files, err := recipeFiles(folder, tracked)
+	if err != nil || len(files) == 0 {
+		return dir.String(), err == nil, err
+	}
+	fv, err := r.checkIgnore(ctx, files)
+	if err != nil {
+		return "", false, err
+	}
+	for _, f := range fv {
+		if f.negation() {
+			return f.String(), false, nil
+		}
+		if !f.matched() {
+			return "", false, nil
+		}
+	}
+	return dir.String(), true, nil
+}
+
+// recipeFiles is every file under folder's recipe directory on disk (no
+// symlink followed) and every tracked path, folder-relative, deduplicated.
+func recipeFiles(folder string, tracked []string) ([]string, error) {
+	seen := map[string]bool{}
+	files := []string{}
+	add := func(p string) {
+		if !seen[p] {
+			seen[p] = true
+			files = append(files, p)
+		}
+	}
+	root := filepath.Join(folder, filepath.FromSlash(automationsDir))
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path == root && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(folder, path)
+		if err != nil {
+			return err
+		}
+		add(filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing the recipes: %w", err)
+	}
+	for _, p := range tracked {
+		add(p)
+	}
+	return files, nil
 }
 
 // UntrackAutomations stages the removal of o.Folder's tracked recipes from
