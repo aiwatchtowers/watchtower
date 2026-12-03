@@ -17,6 +17,8 @@ A workbench recipe lives in `<folder>/.watchtower/automations/*.md` (`automation
 - D7. The setting is not stored in the database: the exclude file is the only truth. `info/exclude` is per repository whatever the database says, so a stored per-folder value could only mirror it and drift (two bench folders of one repository, an owner's hand edit); a folder that is not a git repository has nothing to ignore, so it needs no setting. — this spec (prefer simple designs)
 - D8. The section lives on the existing Agent Settings page screen (one row per bench folder), not in a new sheet: the style guide allows a sheet only for a short blocking flow, and the screen already holds the folder's other settings. — this spec, after spec review round 1
 - D9. The exclude line stays when a folder leaves the bench (§1 "Leaving the bench"). — this spec
+- D10. The setting stays per folder on a multi-folder workbench (each repository its own row); the main folder's row is marked as where new recipes are saved. — conversation (owner's question on three repositories)
+- D11. The Automations section's shots go to the owner as a review ask before the umbrella merges. — ask #2086
 
 ## 1. The state and where it lives
 
@@ -43,6 +45,10 @@ Two inputs decide the state: whether our block holds the line (parsed from the e
 | absent | a negation or none | `git` |
 
 The probe is the directory itself. A rule that ignores only some files inside it (`.watchtower/automations/*.md` in a `.gitignore`) does not decide the directory and reads as `git`; the `tracked` list still shows what is in git. Out of scope.
+
+### Several folders on one workbench
+
+A multi-folder workbench has one recipe directory per live bench folder: the indexer, the scheduler and the CLI read `<folder>/.watchtower/automations/` of every live folder (`cmd/automations.go` `benchRecipeDirs`, `internal/automations/scheduler.go`), each recipe labelled with its folder's name (`indexer.go` `workbenchFolderSpace`). A new recipe made in the app (`save_automation`, **New Automation…**) is saved into the workbench's main folder (`authoring/save.go`, `wb.Folder`); a recipe lands in another folder only when someone puts the file there. So the setting is per folder, one row each, and the main folder's row decides where new recipes from the app go. Nothing about which folder holds a recipe changes. Test: `TestFolderAutomations_PerFolderOnAMultiFolderBench` (three repositories on one bench; `--set local` on one leaves the other two `git`).
 
 ### Linked worktrees and the shared exclude file
 
@@ -137,16 +143,16 @@ Scope cost: session worktree creation (`ensureExcludeLine`, on every start) now 
 
 Mockup: [`docs/design/mockups/2596-automations-local/`](../../design/mockups/2596-automations-local/README.md).
 
-- The **Agent Settings** page screen (`AgentSettingsScreen`, header menu **Agent Settings…**) gets a `SettingsSection(title: "Automations")` below "Folder rules", with one `SettingRow` per live bench folder of the workbench (`vm.benchFolders[project.id]`, main folder first). No new window or sheet (D8). The screen's subtitle gains "…and where its automations live".
+- The **Agent Settings** page screen (`AgentSettingsScreen`, header menu **Agent Settings…**) gets a `SettingsSection(title: "Automations")` below "Folder rules", with one `SettingRow` per live bench folder of the workbench (`vm.benchFolders[project.id]`, main folder first). No new window or sheet (D8). The main folder's row carries the caption "New automations are saved here" (§1 "Several folders on one workbench"). The screen's subtitle gains "…and where its automations live".
 - Each row: the folder name, a `KitSegmentedPicker` In Git / Only on This Mac, the state caption (§1), the shared-checkout caption (always, for git folders). Not a git repository: the caption only, no picker.
 - When `tracked` is non-empty and the state is `local` or `ignored_elsewhere`: "These recipes are still in git:" + the list + **Remove from Git…** (kit secondary button) → a confirmation dialog — the short blocking flow a sheet/dialog is for ("Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself.") → `--untrack`.
 - When `staged_removal` is non-empty: "Removal staged. Commit it yourself to finish." No commit button.
 - `WorkbenchCLI+Folders.swift`: `folderAutomations(workbenchID:folderID:set:untrack:)` decoding `FolderAutomations`. `FolderAutomationsViewModel` (`@MainActor`, loads every folder's state when the screen appears, re-reads a folder after each write; errors shown inline on that row).
-- Shots: `AgentSettingsShotFixtures.screen()` gains the section on fixture folders (`acme-app` local with two tracked recipes, `acme-docs` git, `notes` not git) in `DesignShotCatalog`; `make desktop-shots` light/dark are looked at and attached to the PR. The screen is not new, so no separate owner review of the shots is filed.
+- Shots: `AgentSettingsShotFixtures.screen()` gains the section on fixture folders (`acme-app` local with two tracked recipes, `acme-docs` git, `notes` not git) in `DesignShotCatalog`; `make desktop-shots` light/dark are looked at and attached to the PR. Before the umbrella merges, the shots go to the owner as a review ask (`kind: review`, the PNGs plus the mockup), as the style guide asks of a new screen — the owner asked for that in ask #2086.
 
 ## 6. Docs
 
-- `docs/guide/features/workbench/folders.md` (7.3 KB with cards, room): new `### Keep automations out of git` (where the switch is, what it writes, linked worktrees, session worktrees, the line left behind when a folder leaves the bench, how to drop it) with a Learn card (`since: next`, `area: workbench`).
+- `docs/guide/features/workbench/folders.md` (7.3 KB with cards, room): new `### Keep automations out of git` (where the switch is, one row per folder and new recipes going to the main folder, what it writes, linked worktrees, session worktrees, the line left behind when a folder leaves the bench, how to drop it) with a Learn card (`since: next`, `area: workbench`).
 - `docs/guide/features/automations-recipes.md:81` says a workbench recipe lives in `.watchtower/automations/` "so it travels with the repository" — rewritten to "…so it travels with the repository, unless the folder keeps automations on this Mac ([Folders](workbench/folders.md#keep-automations-out-of-git))", trimming elsewhere on that page if `TestFeaturePagesUnder8KB` (size without Learn cards) needs it. `docs/guide/features/automations.md` names no repository behaviour and is not touched.
 - `docs/features/automations.md` "Workbench automations": one paragraph on the setting. `docs/features/workbench.md`: the new verb under folders. `docs/features/README.md` summary line updated.
 - `docs/inventory/workbench.md`: a new contract PROJ-NN "a bench folder's automations exclude line survives remove/delete" with its guard test.
