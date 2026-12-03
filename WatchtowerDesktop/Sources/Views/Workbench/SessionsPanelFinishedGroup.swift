@@ -53,10 +53,20 @@ struct SessionsPanelSessionRow: View {
                     .accessibilityHidden(true)
             }
         }
-        // Deleted, its background cleanup queued or running (board #1716):
-        // no resume, no menu. A Clean Up… apply leaves it clickable.
-        .disabled(!vm.canResume(row.id))
         .panelTab(isSelected: vm.panelSelection == .session(row.id))
+        // The rest of the tab opens the session too (board #2621): the gaps
+        // around the trailing buttons, between the lines, the tab's padding
+        // and the nesting indent. A layer behind the row, so a button above
+        // it keeps its click and never opens the session as well.
+        .background {
+            Color.clear
+                .opensOnClick(row.session, actions: actions)
+                .accessibilityHidden(true)
+        }
+        // Deleted, its background cleanup queued or running (board #1716):
+        // no resume, no menu, no open layer. A Clean Up… apply leaves it
+        // clickable.
+        .disabled(!vm.canResume(row.id))
         .onHover { inside in
             if inside {
                 hoveredRow = row.id
