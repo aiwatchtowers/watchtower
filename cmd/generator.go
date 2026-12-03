@@ -255,7 +255,7 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 			TurnID:         aiFlagTurn,
 		}
 		// The owner's Quick Connections, as the MCP-child transports get
-		// them; the automation editor gets none (quickConnectionsOn).
+		// them on every chat surface (quickConnectionsOn).
 		var ext []ai.ExternalMCPServer
 		if quickConnectionsOn(aiFlagSurface) {
 			ext = loadExternalMCPServersFrom(cfg, database, nil)
@@ -292,11 +292,11 @@ func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface string) fu
 }
 
 // quickConnectionsOn reports whether a chat surface mounts the owner's Quick
-// Connections. The automation editor carries only draft/save and read tools
-// (spec 2026-10-14 §14.5, D11) and the inbox Tune chat only its own (spec
-// 2026-11-28 §4); an external server may expose writes.
+// Connections: every chat surface does (the owner reversed D11 in asks #2068
+// and #2078). The QC-02 per-tool allowlist and the organization's policy still
+// bound what an external server may offer, writes included.
 func quickConnectionsOn(surface string) bool {
-	return surface != tools.AutomationEditorSurface && surface != tools.SurfaceInboxTuning
+	return tools.KnownChatSurface(surface)
 }
 
 // loadExternalMCPServers reads the owner's enabled external MCP connections
@@ -341,24 +341,7 @@ func loadExternalMCPServersFrom(cfg *config.Config, database *db.DB, codexEnv []
 		log.Printf("external MCP: listing enabled connections: %v", err)
 		return nil
 	}
-	// A reserved name is refused first: before the codex env probe reads its
-	// secret, and before any listing could start its server.
-	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
-		if !externalmcp.ReservedName(c.Name) {
-			return false
-		}
-		recordReservedName(database, c)
-		return true
-	})
-	// The organization's policy (#608) next, before any secret is read or
-	// server started; the QC-02 checks below still apply to the rest.
-	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
-		err := connectionPolicyError(c.Name, c.Kind, c.URL, c.Command)
-		if err != nil {
-			log.Printf("external connection %d (%s): not mounted: %v", c.ID, c.Name, err)
-		}
-		return err != nil
-	})
+	conns = dropUnmountable(database, conns)
 	var skipped map[int64]string
 	if codexEnv != nil {
 		skipped = codexEnvSkips(cfg, conns, codexEnv)
@@ -374,6 +357,29 @@ func loadExternalMCPServersFrom(cfg *config.Config, database *db.DB, codexEnv []
 		}
 	}
 	return servers
+}
+
+// dropUnmountable leaves out the enabled connections no chat launch mounts: a
+// reserved name first (before the codex env probe reads its secret, and
+// before any listing could start its server), then the organization's policy
+// (#608). The mount path and the reserve capability check share it, so a
+// connection that is never mounted never blocks a fallback.
+func dropUnmountable(database *db.DB, conns []db.ExternalConnection) []db.ExternalConnection {
+	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
+		if !externalmcp.ReservedName(c.Name) {
+			return false
+		}
+		recordReservedName(database, c)
+		return true
+	})
+	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
+		err := connectionPolicyError(c.Name, c.Kind, c.URL, c.Command)
+		if err != nil {
+			log.Printf("external connection %d (%s): not mounted: %v", c.ID, c.Name, err)
+		}
+		return err != nil
+	})
+	return conns
 }
 
 // codexEnvSkips are the stdio connections whose secret env a codex launch

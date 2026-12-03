@@ -144,28 +144,8 @@ var chdirOpts = map[string]map[string]bool{
 
 const cwdUnknown = "?"
 
-// wrappers maps each wrapper program to the options that take an operand
-// (the macOS BSD and GNU man pages together).
-var wrappers = map[string]map[string]bool{
-	"sudo": {"-a": true, "-c": true, "-u": true, "-g": true, "-p": true, "-r": true, "-t": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true,
-		"--auth-type": true, "--login-class": true, "--user": true, "--group": true, "--prompt": true, "--role": true, "--type": true,
-		"--close-from": true, "--chdir": true, "--chroot": true, "--command-timeout": true, "--other-user": true},
-	"command": {},
-	"time":    {"-f": true, "-o": true, "--format": true, "--output": true},
-	"nohup":   {},
-	"env": {"-a": true, "-u": true, "-C": true, "-S": true, "-L": true, "-P": true, "-U": true, "--argv0": true, "--unset": true, "--chdir": true,
-		"--split-string": true},
-	"exec": {"-a": true},
-	"nice": {"-n": true, "--adjustment": true},
-	// timeout's command follows a duration as well (stripWrappers).
-	"timeout":    {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
-	"caffeinate": {"-t": true, "-w": true},
-	"doas":       {"-a": true, "-u": true, "-C": true},
-	"stdbuf":     {"-i": true, "-o": true, "-e": true, "--input": true, "--output": true, "--error": true},
-	"xcrun":      {"--sdk": true, "-sdk": true, "--toolchain": true, "-toolchain": true},
-	"xargs": {"-a": true, "-d": true, "-E": true, "-I": true, "-J": true, "-L": true, "-n": true, "-P": true, "-R": true, "-s": true, "-S": true,
-		"--max-args": true, "--max-procs": true, "--max-chars": true, "--delimiter": true, "--arg-file": true, "--process-slot-var": true},
-}
+// wrappers is the shared wrapper table (shellread.Wrappers).
+var wrappers = shellread.Wrappers
 
 // unresolved stands for a command that cannot be read (a wrapper around
 // nothing readable, an unterminated quote); it parks.
