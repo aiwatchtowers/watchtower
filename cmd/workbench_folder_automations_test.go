@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -379,7 +380,7 @@ func TestFolderAutomations_PathOfALinkToAnotherBenchFolder(t *testing.T) {
 
 	res := f.refusedAutomations(t, a, "--set", "local")
 	assert.Equal(t, "not_found", res.ErrorCode)
-	assert.Contains(t, res.Error, "A link now sits at "+a)
+	assert.Contains(t, res.Error, "reaches this folder through a link")
 	assert.Equal(t, before, excludeText(t, b), "B untouched")
 	assert.Equal(t, string(workbenchgit.AutomationsGit), f.readAutomations(t, bID).State)
 }
@@ -394,7 +395,7 @@ func TestFolderAutomations_WriteThroughALinkPathRefused(t *testing.T) {
 
 	res := f.refusedAutomations(t, link, "--set", "local")
 	assert.Equal(t, "not_found", res.ErrorCode)
-	assert.Contains(t, res.Error, "is a link")
+	assert.Contains(t, res.Error, "reaches this folder through a link")
 	assert.Equal(t, before, excludeText(t, b))
 }
 
@@ -468,4 +469,57 @@ func TestFolderAutomations_UntrackOverriddenNamesTheRule(t *testing.T) {
 	assert.Contains(t, res.Error, ".gitignore:1:!.watchtower/automations/")
 	assert.Contains(t, res.Error, "Change that rule first")
 	assert.NotContains(t, res.Error, "Only on This Mac")
+}
+
+// A bare relative alias in the working directory reaches B through a link:
+// refused for a write, B untouched; the read still answers.
+func TestFolderAutomations_RelativeAliasRefused(t *testing.T) {
+	f := newFolderFixture(t)
+	b, _ := f.gitRepoOnBench(t)
+	cwd := plainDir(t, "cwd")
+	require.NoError(t, os.Symlink(b, filepath.Join(cwd, "alias")))
+	t.Chdir(cwd)
+	before := excludeText(t, b)
+
+	res := f.refusedAutomations(t, "alias", "--set", "local")
+	assert.Equal(t, "not_found", res.ErrorCode)
+	assert.Contains(t, res.Error, "alias reaches this folder through a link")
+	assert.Equal(t, before, excludeText(t, b))
+	assert.Equal(t, string(workbenchgit.AutomationsGit), f.readAutomations(t, "alias").State)
+}
+
+// `~/<alias>` expands as Resolve expands it, and still reaches B only
+// through a link.
+func TestFolderAutomations_HomeAliasRefused(t *testing.T) {
+	f := newFolderFixture(t)
+	b, _ := f.gitRepoOnBench(t)
+	// HOME is TestMain's temp home (the workspace config lives under it).
+	link := filepath.Join(os.Getenv("HOME"), "alias-"+strconv.FormatInt(f.pid, 10)+"-"+filepath.Base(b))
+	require.NoError(t, os.Symlink(b, link))
+	t.Cleanup(func() { _ = os.Remove(link) })
+	ref := "~/" + filepath.Base(link)
+	before := excludeText(t, b)
+
+	res := f.refusedAutomations(t, ref, "--untrack")
+	assert.Equal(t, "not_found", res.ErrorCode)
+	res = f.refusedAutomations(t, ref, "--set", "local")
+	assert.Equal(t, "not_found", res.ErrorCode)
+	assert.Equal(t, before, excludeText(t, b))
+}
+
+// The stored path in another case is the same folder on a case-insensitive
+// volume: allowed. The id and the name work too.
+func TestFolderAutomations_WriteByIDNameAndCaseVariant(t *testing.T) {
+	f := newFolderFixture(t)
+	b, id := f.gitRepoOnBench(t)
+	assert.Equal(t, string(workbenchgit.AutomationsLocal), f.readAutomations(t, id, "--set", "local").State)
+	name := filepath.Base(b)
+	assert.Equal(t, string(workbenchgit.AutomationsGit), f.readAutomations(t, name, "--set", "git").State)
+
+	upper := strings.ToUpper(b)
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("the temp volume is case-sensitive; no case variant to try")
+	}
+	assert.Equal(t, string(workbenchgit.AutomationsLocal), f.readAutomations(t, upper, "--set", "local").State)
+	assert.True(t, ourAutomationsLine(t, b))
 }

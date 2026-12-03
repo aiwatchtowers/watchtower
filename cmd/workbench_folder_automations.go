@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -145,36 +146,25 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// resolveAutomationsFolder is the bench folder --folder names. A path is
-// matched against the stored paths as given (cleaned, absolute, links not
-// followed) before workbenchfolders.Resolve, which follows links: a stored
-// folder whose path is now a link to another bench folder must never resolve
-// to that other folder. Without an exact match a write refuses a path that
-// is itself a link.
+// resolveAutomationsFolder is the bench folder --folder names
+// (workbenchfolders.Resolve). A write goes on only when ref named that row
+// itself: its id, its name, or its stored path as written (expanded as
+// Resolve expands it, case ignored as APFS ignores it, links not followed).
+// A ref that reaches the row only through a link — an alias, a link at
+// another folder's old path — is refused, so a write never lands in a folder
+// the owner did not name.
 func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int64, ref string, write bool) (db.WorkbenchFolder, error) {
-	ref = strings.TrimSpace(ref)
-	if filepath.IsAbs(ref) || strings.ContainsRune(ref, filepath.Separator) {
-		path, err := filepath.Abs(ref)
-		if err != nil {
-			return db.WorkbenchFolder{}, fmt.Errorf("reading --folder %s: %w", ref, err)
-		}
-		folders, err := database.WorkbenchFolders(ctx, benchID, false)
-		if err != nil {
-			return db.WorkbenchFolder{}, err //nolint:wrapcheck // db's message names the workbench
-		}
-		for _, f := range folders {
-			if filepath.Clean(f.FolderPath) == path {
-				return f, nil
-			}
-		}
-		if write {
-			if st, err := os.Lstat(path); err == nil && st.Mode()&fs.ModeSymlink != 0 {
-				return db.WorkbenchFolder{}, &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
-					Detail: path + " is a link, not a folder of the workbench. Name the folder by its own path, name or id."}
-			}
-		}
+	f, err := workbenchfolders.Resolve(ctx, database, benchID, ref)
+	if err != nil || !write {
+		return f, err //nolint:wrapcheck // a Refusal reads "<code>: <sentence>"
 	}
-	return workbenchfolders.Resolve(ctx, database, benchID, ref) //nolint:wrapcheck // a Refusal reads "<code>: <sentence>"
+	ref = strings.TrimSpace(ref)
+	if ref == strconv.FormatInt(f.ID, 10) || strings.EqualFold(ref, f.Name) ||
+		strings.EqualFold(workbenchfolders.ExpandedForm(ref), f.FolderPath) {
+		return f, nil
+	}
+	return db.WorkbenchFolder{}, &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
+		Detail: fmt.Sprintf("%s reaches this folder through a link; pass the folder's id or its path as stored (%s).", ref, f.FolderPath)}
 }
 
 // folderGone refuses (not_found) a folder no longer at its stored path:
