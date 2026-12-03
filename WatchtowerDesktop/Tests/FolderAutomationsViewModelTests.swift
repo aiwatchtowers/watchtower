@@ -92,6 +92,11 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         WorkbenchFolder(id: 4, workbenchID: 7, folderPath: "/tmp/old", position: 3, removedAt: "2026-11-01", name: "old")
     ], homeID: 1)
 
+    /// `bench` with acme-docs moved (`workbench folder locate`: same id).
+    private static let moved = BenchFolders(folders: bench.folders.map {
+        $0.id == 2 ? WorkbenchFolder(id: 2, workbenchID: 7, folderPath: "/tmp/acme-docs-2", position: 0, name: "acme-docs") : $0
+    }, homeID: 1)
+
     nonisolated private static func json(
         _ id: Int64,
         _ state: String,
@@ -318,7 +323,8 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(model.row(folderID: 2)?.selection, .local, "the shared exclude file shows on the other row")
     }
 
-    func testASlowReadFromBeforeAWriteIsDropped() async throws {
+    /// A refresh started before a write's own refresh never publishes over it.
+    func testARefreshFromBeforeAWriteNeverPublishesOverIt() async throws {
         let runner = GatedRunner(Self.standard)
         let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
         await model.load(workbenchID: 7, folders: Self.bench)
@@ -330,23 +336,47 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
         runner.release(Self.json(2, "git"))
         await slow.value
-        XCTAssertEqual(model.row(folderID: 2)?.selection, .local, "the read from before the write does not overwrite its re-read")
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local, "the older refresh's answer is dropped")
     }
 
-    func testLoadSkipsAFolderWithAWriteInFlight() async throws {
+    /// A folder moved while a refresh reads its old path: the new bench's
+    /// refresh supersedes it, and only the new answer lands.
+    func testAMoveSupersedesTheRefreshInFlight() async throws {
+        let runner = GatedRunner(Self.standard)
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        runner.hold { Self.folderID($0) == 2 }
+        let old = Task { await model.load(workbenchID: 7, folders: Self.bench) }
+        await runner.waitForHeld()
+        runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
+        await model.load(workbenchID: 7, folders: Self.moved)
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local, "the moved folder is read again at its new path")
+        runner.release(Self.json(2, "git"))
+        await old.value
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local, "the old path's answer is dropped")
+    }
+
+    func testDuringAWriteEveryRowsControlsAreOff() async throws {
         let runner = GatedRunner(Self.standard)
         let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
         await model.load(workbenchID: 7, folders: Self.bench)
         runner.hold { $0.contains("--set") }
         let write = Task { await model.set(.local, folderID: 2) }
         await runner.waitForHeld()
-        let before = runner.invocations.count
-        await model.load(workbenchID: 7, folders: Self.bench)
-        XCTAssertEqual(Set(runner.invocations.dropFirst(before).map(Self.folderID)), [1, 3])
+        XCTAssertEqual(model.writing, 2)
+        for row in model.folderRows {
+            XCTAssertFalse(row.pickerEnabled, "\(row.name)'s picker is off while a write runs")
+            XCTAssertFalse(row.removeEnabled, "\(row.name)'s Remove from Git… is off while a write runs")
+        }
+        await model.untrack(folderID: 1)
+        XCTAssertFalse(runner.invocations.contains { $0.contains("--untrack") }, "a second write waits for none: it does not start")
         runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
         runner.release(Self.json(2, "local"))
         await write.value
-        XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
+        XCTAssertNil(model.writing)
+        let main = try XCTUnwrap(model.row(folderID: 1))
+        XCTAssertTrue(main.pickerEnabled)
+        XCTAssertTrue(main.removeEnabled)
     }
 
     /// `workbench folder locate` keeps the id and changes the path: the old
@@ -356,11 +386,8 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
         await model.load(workbenchID: 7, folders: Self.bench)
         XCTAssertEqual(model.row(folderID: 2)?.selection, .git)
-        let moved = BenchFolders(folders: Self.bench.folders.map {
-            $0.id == 2 ? WorkbenchFolder(id: 2, workbenchID: 7, folderPath: "/tmp/acme-docs-2", position: 0, name: "acme-docs") : $0
-        }, homeID: 1)
         runner.hold { Self.folderID($0) == 2 }
-        let reload = Task { await model.load(workbenchID: 7, folders: moved) }
+        let reload = Task { await model.load(workbenchID: 7, folders: Self.moved) }
         await runner.waitForHeld()
         let pending = try XCTUnwrap(model.row(folderID: 2))
         XCTAssertNil(pending.selection)
@@ -383,6 +410,20 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         let model = await loaded(runner)
         XCTAssertEqual(model.row(folderID: 2)?.warnings, ["w2"], "an unknown state")
         XCTAssertEqual(model.row(folderID: 3)?.warnings, ["w3"], "not a git repository")
+    }
+
+    func testPlaceholder() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        typealias Placeholder = FolderAutomationsPlaceholder
+        XCTAssertEqual(Placeholder.of(folders: nil, foldersError: nil, rows: []), .loading, "the bench is still being read")
+        XCTAssertEqual(Placeholder.of(folders: nil, foldersError: "disk I/O error", rows: []), .failed("disk I/O error"))
+        XCTAssertEqual(Placeholder.of(folders: BenchFolders(), foldersError: nil, rows: []), .empty)
+        let gone = BenchFolders(folders: Self.bench.folders.filter { $0.isRemoved }, homeID: nil)
+        XCTAssertEqual(Placeholder.of(folders: gone, foldersError: nil, rows: []), .empty, "only removed folders is empty")
+        XCTAssertEqual(Placeholder.emptyText, "No folders on this bench.")
+        XCTAssertEqual(Placeholder.of(folders: Self.bench, foldersError: nil, rows: []), .loading, "states not read yet")
+        XCTAssertNil(Placeholder.of(folders: Self.bench, foldersError: nil, rows: model.folderRows))
     }
 
     func testIgnoredByRendering() {

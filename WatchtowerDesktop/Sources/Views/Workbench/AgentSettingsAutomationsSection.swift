@@ -18,7 +18,6 @@ struct AgentSettingsAutomationsSection: View {
     /// The folder whose **Remove from Git…** waits for its confirmation.
     @State private var confirming: Int64?
 
-    static let emptyText = "No folders on this bench."
     static let dialogTitle = "Remove these recipes from git?"
     static let dialogMessage = "Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself."
 
@@ -32,12 +31,11 @@ struct AgentSettingsAutomationsSection: View {
     var body: some View {
         SettingsSection(title: "Automations", footer: FolderAutomationsRow.footer) {
             let rows = model.folderRows
-            if let folders, folders.live.isEmpty {
-                caption(Self.emptyText)
-            } else if folders == nil, let foldersError {
-                caption(foldersError, color: Tone.error)
-            } else if rows.isEmpty {
-                ProgressView().controlSize(.small)
+            switch FolderAutomationsPlaceholder.of(folders: folders, foldersError: foldersError, rows: rows) {
+            case .loading: ProgressView().controlSize(.small)
+            case .empty: caption(FolderAutomationsPlaceholder.emptyText)
+            case .failed(let error): caption(error, color: Tone.error)
+            case nil: EmptyView()
             }
             ForEach(rows, id: \.folderID) { row in
                 rowView(row)
@@ -64,12 +62,11 @@ struct AgentSettingsAutomationsSection: View {
     }
 
     private func rowView(_ row: FolderAutomationsRow) -> some View {
-        let busy = model.busy.contains(row.folderID)
-        return VStack(alignment: .leading, spacing: Spacing.small) {
+        VStack(alignment: .leading, spacing: Spacing.small) {
             SettingRow(title: row.name) {
                 if row.showsPicker {
                     picker(row)
-                        .disabled(!row.pickerEnabled || busy)
+                        .disabled(!row.pickerEnabled)
                 }
             }
             ForEach(row.captions, id: \.self) { caption($0) }
@@ -93,7 +90,7 @@ struct AgentSettingsAutomationsSection: View {
                     Button("Remove from Git…") { confirming = row.folderID }
                         .buttonStyle(.kitSecondary)
                         .controlSize(.small)
-                        .disabled(busy)
+                        .disabled(!row.removeEnabled)
                 }
             }
         }

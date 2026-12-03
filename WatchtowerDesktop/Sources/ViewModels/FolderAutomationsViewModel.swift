@@ -25,6 +25,8 @@ struct FolderAutomationsRow: Equatable {
     var selection: FolderAutomationsMode?
     var showsPicker = false
     var pickerEnabled = false
+    /// **Remove from Git…** can be pressed (off while any write runs).
+    var removeEnabled = true
     /// Tracked recipes the row offers **Remove from Git…** for.
     var stillInGit: [String] = []
 
@@ -87,29 +89,53 @@ struct FolderAutomationsRow: Equatable {
     }
 }
 
+/// What the section shows in place of its rows, if anything.
+enum FolderAutomationsPlaceholder: Equatable {
+    /// The bench's folders or their states are still being read.
+    case loading
+    /// The bench has no live folder.
+    case empty
+    /// The bench's folders could not be read.
+    case failed(String)
+
+    static let emptyText = "No folders on this bench."
+
+    /// `folders` is the bench as read (nil until read), `foldersError` why
+    /// it could not be read, `rows` the rows the model has so far.
+    static func of(folders: BenchFolders?, foldersError: String?, rows: [FolderAutomationsRow]) -> Self? {
+        guard let folders else { return foldersError.map(Self.failed) ?? .loading }
+        if folders.live.isEmpty { return .empty }
+        return rows.isEmpty ? .loading : nil
+    }
+}
+
 /// The Automations section's state: every live bench folder's answer from
-/// `workbench folder automations`, read when the screen appears and again
-/// after each write — every live folder, since checkouts of one repository
-/// share `.git/info/exclude`. The exclude file is the only truth (spec D7),
-/// so nothing is stored; every write goes through the CLI. Only the newest
-/// read per folder is published: each read or write takes a generation,
-/// and an answer whose generation is no longer current is dropped.
+/// `workbench folder automations`, read when the screen appears, when the
+/// bench's folders change and after each write — every live folder, since
+/// checkouts of one repository share `.git/info/exclude`. The exclude file
+/// is the only truth (spec D7), so nothing is stored; every write goes
+/// through the CLI.
+///
+/// Two rules keep the answers in order: one write at a time for the whole
+/// section (every row's controls are off while it runs), and one refresh
+/// generation for the whole section — each refresh reserves the next one
+/// before it reads anything, and only the newest refresh publishes.
 @MainActor
 @Observable
 final class FolderAutomationsViewModel {
     private let cli: WorkbenchCLI?
     /// The last answer per folder id.
     private(set) var rows: [Int64: Result<FolderAutomations, Error>] = [:]
-    /// A write's failure per folder id; the last good state stays shown.
+    /// A write's failure per folder id.
     private(set) var writeErrors: [Int64: String] = [:]
-    /// Folders with a write in flight.
-    private(set) var busy: Set<Int64> = []
+    /// The folder whose write is running; nil when none is.
+    private(set) var writing: Int64?
     private var workbenchID: Int64?
     /// Live folders, the main one first.
     private var folders: [WorkbenchFolder] = []
     private var mainID: Int64?
-    /// The newest read or write per folder id; older answers are dropped.
-    private var generation: [Int64: Int] = [:]
+    /// The newest refresh; an older one's answers are dropped.
+    private var refreshGeneration = 0
 
     init(cli: WorkbenchCLI?) {
         self.cli = cli
@@ -120,14 +146,18 @@ final class FolderAutomationsViewModel {
 
     func row(folderID: Int64) -> FolderAutomationsRow? {
         guard let folder = folders.first(where: { $0.id == folderID }) else { return nil }
-        return FolderAutomationsRow(folderID: folderID, name: folder.name, isMain: folderID == mainID,
-                                    state: rows[folderID], error: writeErrors[folderID])
+        var row = FolderAutomationsRow(folderID: folderID, name: folder.name, isMain: folderID == mainID,
+                                       state: rows[folderID], error: writeErrors[folderID])
+        if writing != nil {
+            row.pickerEnabled = false
+            row.removeEnabled = false
+        }
+        return row
     }
 
-    /// Reads every live folder of the bench, skipping one whose write is in
-    /// flight (its write reads it again). Earlier answers stay shown until
-    /// their folder's new one arrives — unless the folder moved (`workbench
-    /// folder locate` keeps the id): its row is cleared until the new read.
+    /// Takes the bench's live folders and reads them all. Earlier answers
+    /// stay shown until the new ones arrive — unless the folder moved
+    /// (`workbench folder locate` keeps the id): its row is cleared.
     func load(workbenchID: Int64, folders bench: BenchFolders) async {
         let live = bench.live
         let main = live.filter { $0.id == bench.homeID }
@@ -135,11 +165,10 @@ final class FolderAutomationsViewModel {
         self.workbenchID = workbenchID
         mainID = bench.homeID
         folders = main + live.filter { $0.id != bench.homeID }
-        let ids = Set(folders.map(\.id))
-        let moved = Set(folders.filter { folder in paths[folder.id].map { $0 != folder.folderPath } ?? false }.map(\.id))
-        rows = rows.filter { ids.contains($0.key) && !moved.contains($0.key) }
-        writeErrors = writeErrors.filter { ids.contains($0.key) && !moved.contains($0.key) }
-        await readAll(skipping: busy)
+        let kept = Set(folders.filter { folder in paths[folder.id].map { $0 == folder.folderPath } ?? true }.map(\.id))
+        rows = rows.filter { kept.contains($0.key) }
+        writeErrors = writeErrors.filter { kept.contains($0.key) }
+        await refreshAll()
     }
 
     /// In Git / Only on This Mac.
@@ -157,28 +186,24 @@ final class FolderAutomationsViewModel {
         }
     }
 
-    private func readAll(skipping: Set<Int64>) async {
-        let ids = folders.map(\.id).filter { !skipping.contains($0) }
+    /// Reads every live folder; supersedes any refresh in flight. The
+    /// generation is reserved here, before any read starts.
+    private func refreshAll() async {
+        let generation = refreshGeneration &+ 1
+        refreshGeneration = generation
+        guard let cli, let workbenchID else {
+            for folder in folders { rows[folder.id] = .failure(FolderSuggestionError.noCLI) }
+            return
+        }
+        let ids = folders.map(\.id)
         await withTaskGroup(of: Void.self) { group in
             for id in ids {
-                group.addTask { await self.read(folderID: id) }
+                group.addTask { await self.read(folderID: id, workbenchID: workbenchID, cli: cli, generation: generation) }
             }
         }
     }
 
-    /// Takes the folder's next generation.
-    private func begin(_ folderID: Int64) -> Int {
-        let next = (generation[folderID] ?? 0) + 1
-        generation[folderID] = next
-        return next
-    }
-
-    private func read(folderID: Int64) async {
-        guard let cli, let workbenchID else {
-            rows[folderID] = .failure(FolderSuggestionError.noCLI)
-            return
-        }
-        let mine = begin(folderID)
+    private func read(folderID: Int64, workbenchID: Int64, cli: WorkbenchCLI, generation: Int) async {
         let answer: Result<FolderAutomations, Error>
         do {
             answer = .success(try await cli.folderAutomations(workbenchID: workbenchID, folderID: folderID))
@@ -186,33 +211,32 @@ final class FolderAutomationsViewModel {
             if error is CancellationError || Task.isCancelled { return }
             answer = .failure(error)
         }
-        guard generation[folderID] == mine else { return }
+        guard generation == refreshGeneration else { return }
         rows[folderID] = answer
     }
 
-    /// Runs one write, then re-reads every live folder (the others may share
-    /// the exclude file) except those with their own write in flight. A
-    /// read started before the write is dropped. A failed or refused write
-    /// is the row's error; the state it had stays.
+    /// Runs one write while no other runs, then reads every live folder
+    /// again (the others may share the exclude file). A failed or refused
+    /// write is that row's error.
     private func write(
         folderID: Int64, _ call: (WorkbenchCLI, Int64) async throws -> FolderAutomations
     ) async {
-        guard !busy.contains(folderID) else { return }
+        guard writing == nil else { return }
         guard let cli, let workbenchID else {
             writeErrors[folderID] = WorkbenchesViewModel.cliMissingMessage
             return
         }
-        busy.insert(folderID)
-        defer { busy.remove(folderID) }
+        writing = folderID
         writeErrors[folderID] = nil
-        _ = begin(folderID)
         do {
             _ = try await call(cli, workbenchID)
         } catch {
-            if error is CancellationError || Task.isCancelled { return }
-            writeErrors[folderID] = error.localizedDescription
-            return
+            if !(error is CancellationError || Task.isCancelled) {
+                writeErrors[folderID] = error.localizedDescription
+            }
         }
-        await readAll(skipping: busy.subtracting([folderID]))
+        writing = nil
+        if Task.isCancelled { return }
+        await refreshAll()
     }
 }
