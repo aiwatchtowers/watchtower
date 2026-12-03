@@ -1,6 +1,7 @@
 package devpack
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -192,7 +193,7 @@ type MethodologyReport struct {
 // pre-v10 core of ours becomes the v10 split before the preset follows it (an
 // owner-edited or foreign one is left as it is, DEV-04). A directory without
 // the core skill is left alone.
-func SyncMethodology(o WorkbenchInstallOptions) (MethodologyReport, error) {
+func SyncMethodology(ctx context.Context, o WorkbenchInstallOptions) (MethodologyReport, error) {
 	if err := o.validate(); err != nil {
 		return MethodologyReport{}, err
 	}
@@ -221,7 +222,7 @@ func SyncMethodology(o WorkbenchInstallOptions) (MethodologyReport, error) {
 			continue
 		}
 		if !o.PresetNone {
-			if _, err := EnsureGitExclude(o.Folder, []string{d.exclude}); err != nil {
+			if _, err := EnsureGitExclude(ctx, o.Folder, []string{d.exclude}); err != nil {
 				errs = append(errs, err)
 			}
 		}

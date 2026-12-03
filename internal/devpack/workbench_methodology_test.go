@@ -188,14 +188,14 @@ func TestSyncMethodology_FollowsThePresetInBothSkillDirs(t *testing.T) {
 	require.NoError(t, err)
 
 	o.PresetNone = true
-	rep, err := SyncMethodology(o)
+	rep, err := SyncMethodology(t.Context(), o)
 	require.NoError(t, err)
 	assert.Equal(t, StateRemoved, rep.Claude.State)
 	assert.Equal(t, StateRemoved, rep.Codex.State)
 	assert.Equal(t, MethodologyLayout{Core: true}, FolderMethodologyLayout(folder))
 
 	o.PresetNone = false
-	rep, err = SyncMethodology(o)
+	rep, err = SyncMethodology(t.Context(), o)
 	require.NoError(t, err)
 	assert.Equal(t, StateInstalled, rep.Claude.State)
 	assert.Equal(t, StateInstalled, rep.Codex.State)
@@ -216,7 +216,7 @@ func TestFolderMethodologyLayout_SeesAnEditedPreset(t *testing.T) {
 // A folder without the core skill (never set up) is left alone.
 func TestSyncMethodology_LeavesAFolderWithoutTheCoreAlone(t *testing.T) {
 	folder := fakeRepo(t)
-	rep, err := SyncMethodology(workbenchOpts(folder, newFakeClaude()))
+	rep, err := SyncMethodology(t.Context(), workbenchOpts(folder, newFakeClaude()))
 	require.NoError(t, err)
 	assert.Equal(t, MethodologyReport{}, rep)
 	assert.False(t, exists(filepath.Join(folder, ".claude")))
@@ -249,7 +249,7 @@ func TestSyncMethodology_UpgradesAPreV9CoreOfOurs(t *testing.T) {
 			o := workbenchOpts(folder, newFakeClaude())
 			o.PresetNone = true
 
-			rep, err := SyncMethodology(o)
+			rep, err := SyncMethodology(t.Context(), o)
 
 			require.NoError(t, err)
 			assert.Equal(t, workbenchSkill().Content, readTestFile(t, workbenchSkillFile(folder)))
@@ -266,7 +266,7 @@ func TestSyncMethodology_UpgradesAPreV9CoreOfOurs(t *testing.T) {
 		require.NoError(t, writeShippedDigest(filepath.Dir(workbenchSkillFile(folder)), v8CoreSHA256))
 		o := workbenchOpts(folder, newFakeClaude())
 
-		rep, err := SyncMethodology(o)
+		rep, err := SyncMethodology(t.Context(), o)
 
 		require.NoError(t, err)
 		assert.Equal(t, edited, readTestFile(t, workbenchSkillFile(folder)))
