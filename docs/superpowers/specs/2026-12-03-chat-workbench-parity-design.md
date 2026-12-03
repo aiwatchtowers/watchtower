@@ -2,6 +2,7 @@
 
 **Board:** #2595. **Owner decisions:** ask #2068, ask #2069.
 **Status:** draft for review.
+**Mockups:** [docs/design/mockups/chat-workbench-parity/](../../design/mockups/chat-workbench-parity/README.md).
 
 ## Problem
 
@@ -33,7 +34,19 @@ being the latest). Today's limits sit in three layers:
 | D4 | Quick Connections on in the automation editor chat (and every other chat with tools). Reverses D11. | ask #2068 |
 | D5 | Bash, Edit/Write and WebFetch are approved by an Allow/Deny card in the chat, with "Allow always". | ask #2069 |
 | D6 | A chat bound to a workbench works in the workbench folder. The owner asked for no stray macOS permission prompts and a clear cleanup story. | ask #2069 |
-| D7 | The phone has no automation editor; its main chat gets the same capabilities, with the Allow/Deny card on the phone. | ask #2069 (owner's question answered: no automation editor on iPhone), default for the rest — **confirm in this review** |
+| D7 | The phone has no automation editor (the owner's question in ask #2069, answered: it has none). | ask #2069 |
+
+### Open — the author's proposals, each to be confirmed by the owner in this review
+
+Nothing below is an owner decision yet; the review answer settles each.
+
+| # | Proposal | Why |
+|---|---|---|
+| P1 | The phone's main chat gets the same built-ins, the Allow/Deny card shown on the phone. | the phone chat is the same warm `ai session` on the Mac; the alternative is a phone-only tool set (a second mode to keep) |
+| P2 | Codex chats: no card in v1; shell and edits inside a `workspace-write` sandbox confined to the chat's folder, network off inside the sandbox (no fetch), web search on. | `codex exec` has no approval channel; the card needs codex `app-server` — a follow-up target |
+| P3 | Ollama (runtime B) chats get layer 2 only, no built-ins. | runtime B is our own Go loop with no Bash/file tools; writing them is its own project |
+| P4 | The Setup assistant stays without tools. | it runs during onboarding as a memory chat, before a database conversation can exist; a tool mode needs a conversation id |
+| P5 | No card for: `ToolSearch`, `Read`/`Grep`/`Glob`/`LS` inside the chat's folder, `WebSearch`, `TodoWrite`, `Agent`, `Skill`, and Edit/Write inside a chat's own `chat-work` folder. | the card the owner chose covers Bash, edits and WebFetch; reads and searches are what the workbench does without asking. Reads outside the chat's folder get the card (§2) |
 
 ## Design
 
@@ -59,14 +72,28 @@ being the latest). Today's limits sit in three layers:
     "New automation" chat → the workbench its prompt names, if any;
   - Spec review thread, Reviewer, Not clear? → the ask's workbench;
   - main chat, Idea, Track, Meeting, Inbox Tune → none.
+- **Chats with no workbench still get the board** (D1 "all chats"): there the
+  workbench tools take a required `workbench_id` argument, and a new read tool
+  `list_workbenches` (id, name, home folder) lets the model find it — "put this
+  on the watchtower board" works from the main chat. `Normalize` pins the
+  resolved id into the stored args, and the tool's `scope` checks the workbench
+  exists at Propose and again at Apply. In a bound chat the argument is
+  optional and must equal the bound workbench when given.
   The binding never sets `DirectApply` (`TestMCPChatOptions_NoChatSurfaceBindsDirectApply`
   stays green): every workbench write from a chat is a proposal with the usual
   card, and the workbench tools get chat trust surfaces so the owner can set
   them to execute (`TrustSurfaces`).
+- **Trust on Inbox Tune.** Its own Inbox tools stay no trust place (plan P8:
+  a route or a recipe change is always approved). Every tool it gains from
+  `main`'s set takes a trust level on `inbox_tuning` as on `main`, so the
+  owner can set, say, `create_target` to execute there.
+- **Target brief.** The brief (`TargetBriefCenter`) is sent into the target
+  chat, which is `.actions("target")`; the `.draftOnly` in
+  `TargetChatViewModel.placeholderSpec` is a placeholder replaced before any
+  turn runs. It gets everything the target chat gets.
 - **Former draft-only chats** declare `.actions(surface: "main")` with their own
   context type/id (each is already a database conversation). The Setup
-  assistant stays `.draftOnly`: it is a memory chat with no conversation, run
-  before the database is set up — a v1 limit, named in the docs. The connect
+  assistant stays `.draftOnly` (P4). The connect
   assistant is not a chat and is untouched. Code question keeps its read-folder
   run and also gets the chat tool mode (`--read-folder` and `--tools chat`
   become compatible; `TestAIQueryReadFolder_RefusesToolsChat` is rewritten).
@@ -85,11 +112,22 @@ being the latest). Today's limits sit in three layers:
   session that outlives a turn), `PowerShell`, and the Artifact family outside
   claude.ai mode. New CLI built-ins stay hidden by default (the allowlist
   shape of `--tools` is kept).
-- **Pre-allowed** (`--allowedTools`, no card): `ToolSearch, Read, Grep, Glob,
-  LS, WebSearch, TodoWrite, Agent, Skill`. Sub-agent and skill calls of the
-  gated tools still reach the gate.
-- **Gated** (card): `Bash, BashOutput, KillShell, Edit, Write, NotebookEdit,
-  WebFetch`.
+- **No card** (P5; `--allowedTools` for the path-free ones): `ToolSearch,
+  WebSearch, TodoWrite, Agent, Skill`. Sub-agent and skill calls of the gated
+  tools still reach the gate.
+- **Path-scoped, decided by the gate**: `Read`, `Grep`, `Glob`, `LS` without a
+  card when every path they name lies inside the chat's folder, with a card
+  otherwise; `Edit`, `Write`, `NotebookEdit` without a card inside the chat's
+  own `chat-work/<id>` folder, with a card anywhere else.
+- **Always a card** unless a rule matches: `Bash, BashOutput, KillShell,
+  WebFetch`, and Edit/Write/NotebookEdit in a workbench folder.
+- **Never, card or not** — the secrets list, denied by the gate and by the
+  file sandbox for every tool including Bash: `~/.ssh`, `~/.aws`, `~/.gnupg`,
+  `~/.netrc`, `~/.config/gh`, `~/.config/watchtower`, `~/.claude` and
+  `~/.codex` credentials files, `~/Library/Keychains`, Watchtower's
+  Application Support folder (database, keys, tokens) except the chat's own
+  `chat-work/<id>`. The list is one Go table (`chatsandbox.SecretPaths`),
+  shared by the gate and the sandbox profile; a test pins that both read it.
 - **The gate everywhere.** Every Claude chat child runs with
   `--permission-prompt-tool stdio`; `routeControl`
   (`internal/chat/claude_backend.go:767`) always has a gate. The one-shot
@@ -106,18 +144,36 @@ being the latest). Today's limits sit in three layers:
   (15 min, as the connector gate) answers the CLI "denied by the owner".
 - **"Allow always" rules** — new table `chat_tool_rules (id, tool, pattern,
   created_at, UNIQUE(tool, pattern))` (migration, `schema.sql`, golden,
-  Swift test schema). Pattern per tool, the same granularity Claude Code uses:
-  Bash → the command's first word plus its subcommand (`git status`, `go test`);
-  Edit/Write/NotebookEdit → the folder the chat works in; WebFetch → the host.
+  Swift test schema). Pattern per tool:
+  - Bash → the command's first word plus its subcommand (`git status`,
+    `go test`). A rule matches **only a simple command**: the gate reads the
+    command with Watchman's shell reader (`internal/watchman/hardlimit.go`:
+    `splitCommands`, `splitWords`, `hiddenText`, moved to a shared
+    `internal/shellread` package both use), and a command that splits into
+    more than one part (`;`, `&&`, `||`, `|`, `&`, newline), carries a
+    redirection, a subshell, `$(…)`, backticks, a process substitution, a
+    variable assignment or a shell wrapper (`sh -c`, `bash -c`, `eval`,
+    `env …`), or cannot be read (an unterminated quote) never matches a rule —
+    it always gets the card. `git status; curl … | sh` is therefore a card.
+  - Edit/Write/NotebookEdit → one workbench folder: the rule allows edits
+    anywhere in that repository, persistently — the same reach as Claude
+    Code's "allow all edits" in a terminal session, kept across sessions. The
+    card says so in its Allow always label ("Allow edits in <folder> always").
+    Writes in a chat's own `chat-work` folder need no rule (P5).
+  - Read outside the chat's folder → the folder read.
+  - WebFetch → the host.
   Only an owner press writes a rule (`watchtower actions approve --always` and
   the phone's `chat_action_answer` with `always: true`); the model has no tool
-  for it. Settings → Assistant lists the rules with Remove.
+  for it. Settings → Assistant lists the rules with Remove; Remove runs
+  `watchtower chat-rules remove <id>` from Swift, as the action feed runs
+  `watchtower actions` — the Desktop never writes the table itself.
 - **Codex chats.** `codex exec` has no approval channel; a card is not
   possible in v1. Codex chats get `shell_tool` on and `sandbox_mode=workspace-write`
   confined to the chat's folder (network off inside the sandbox; web search on).
-  Codex's own sandbox stands in for the card. **Confirm in this review**; the
-  card via codex `app-server` is a follow-up target.
-- **Ollama (runtime B)** has no built-ins; it gets layer 2 only. v1 limit.
+  Codex's own sandbox stands in for the card (P2); the card via codex
+  `app-server` is a follow-up target. The secrets list is denied by the
+  CHAT-05 profile around the codex child as well.
+- **Ollama (runtime B)** has no built-ins; it gets layer 2 only (P3).
 
 ### 3. Where a chat works — D6
 
@@ -132,7 +188,11 @@ being the latest). Today's limits sit in three layers:
 - **No stray permission prompts.** Every chat child (one-shot, warm, codex)
   runs inside the CHAT-05 sandbox (`internal/chat/sandbox.go`), which today
   wraps only the claude.ai child: file access under the TCC-guarded folders
-  is denied, except the chat's own cwd when a workbench folder lies inside one.
+  is denied, except the chat's own cwd when a workbench folder lies inside one;
+  the secrets list (§2) is denied too. The sandbox does **not** stop reads
+  elsewhere in the home folder: those are kept off by the gate's path scope
+  (a read outside the chat's folder is a card), and a Bash command that reads
+  is a card unless a rule matches.
   A denied read fails inside the tool ("Operation not permitted") instead of a
   macOS prompt attributed to Watchtower.
 - **No folder hooks.** Chat runs load no settings sources (`--setting-sources ""`,
@@ -141,7 +201,7 @@ being the latest). Today's limits sit in three layers:
 - The warm main session fixes its cwd at spawn; the pool already keys one
   process per conversation (`internal/chatengine/pool.go:192`).
 
-### 4. Phone — D7
+### 4. Phone — P1
 
 The phone's main chat is the same warm `ai session`, so it gets the same tools.
 A `builtin_tool_call` card reaches the phone's feed like every approval (the
@@ -162,6 +222,9 @@ the same gate, cards in its proposals strip).
 | Scratch dir | Conversation deleted during a live turn | delete waits for the conversation lease, then removes the folder | `TestChatWorkDir_DeleteWaitsForLiveTurn` (T6) |
 | Scratch dir | Daemon dies before the delete removed it | start-up sweep removes it | `TestChatWorkDir_SweepRemovesOrphans` (T6) |
 | Workbench | Workbench deleted mid-chat | binding resolves no workbench next turn: workbench tools vanish, cwd falls back to the scratch dir | `TestChatBinding_DeletedWorkbenchFallsBack` (T1, T6) |
+| Workbench arg | unbound chat proposes `update_target` for a deleted workbench | refused at Propose by `scope`; a workbench deleted after approval fails Apply with "workbench N no longer exists" | `TestWorkbenchTool_UnboundChatScopesWorkbenchID` (T1) |
+| Bash rule | compound or unreadable command under a matching first word | card, never the rule | `TestBashRule_CompoundNeverMatches` (T5, T10) |
+| Secrets | Read/Bash of `~/.ssh/id_ed25519` | gate denies; sandbox denies the Bash read | `TestChatSandbox_SecretPathsDenied`, `TestGate_SecretPathsNeverAllowed` (T5, T6) |
 | Sandbox | `sandbox-exec` missing | the chat refuses to start built-ins (as CHAT-05 today), the turn runs with layer 2 only and says so | `TestChatChild_NoSandboxNoBuiltins` (T6) |
 
 ## Writers and races
@@ -198,6 +261,7 @@ Each relaxed entry gets a history line in its inventory file naming the asks.
 | Codex: `internal/codex/client_test.go` `TestClient_BuildArgs`, `features_test.go` snapshot, `generator_test.go:378` | yes | workspace-write + shell_tool for chat runs; read-only kept for non-chat runs (T7) |
 | `cmd/ai_read_folder_test.go` `TestAIQueryReadFolder_RefusesToolsChat` | yes | flag pair allowed (T3) |
 | `TestMCPChatOptions_NoChatSurfaceBindsDirectApply`, AGENT-03 External never auto-executes, DEV-06, CHAT-04 argv | no | untouched |
+| Watchman hard limits (`docs/inventory/watchman.md`, `internal/watchman/hardlimit_test.go`) | no | T10 moves the reader only; the tests run unchanged against the moved code |
 | LLMTRANSPORT-01 | no if T5/T7 branch on `providers.CapsOf`, never on provider names | — |
 
 ## Tasks (each promise above names one)
@@ -209,16 +273,33 @@ Each relaxed entry gets a history line in its inventory file naming the asks.
 - **T5** Built-in chat set, the gate on every Claude chat run (one-shot via stream-json input), `builtin_tool_call`, `chat_tool_rules` migration, Allow always, orphan/timeout sweeps.
 - **T6** Chat cwd (workbench folder / `chat-work/<id>`), lifecycle and sweep, sandbox on every chat child, `--setting-sources ""`.
 - **T7** Codex chats: workspace-write sandbox in the chat folder, shell on.
-- **T8** Cards: Mac and phone render `builtin_tool_call` with Allow / Allow always / Deny; Settings → Assistant rules list.
+- **T8** Cards: Mac and phone render `builtin_tool_call` with Allow / Allow always / Deny; Settings → Assistant rules list. Mockups: [docs/design/mockups/chat-workbench-parity/](../../design/mockups/chat-workbench-parity/README.md). Tests: `BuiltinToolCallCardTests` (Mac: buttons per state, Allow always label per tool, a compound Bash command shows no Allow always), `ChatToolRulesSettingsTests` (list, Remove runs `chat-rules remove`), phone `BuiltinToolCallCardTests` in `WatchtowerMobile` (grant off → "Approve on the Mac"); `make desktop-shots` and `make mobile-shots` frames for the card and the Settings list reviewed before merge.
+- **T10** Shared shell reader: move Watchman's command reader to `internal/shellread`; Watchman's hard-limit guards stay green unchanged.
 - **T9** Docs: `docs/features/embedded-chat.md`, `unified-chat.md`, `automations.md`, inventory entries above, user guide page on chat permissions.
 
-## Risks the owner accepted (ask #2068)
+## Residual risks (the owner accepted the class in ask #2068)
 
-Synced content (mail, Slack, Jira) can carry a prompt injection. With Bash and
-WebFetch in chats, such text can ask for a command or a fetch that leaks data.
-What stays between it and the machine: the card on every gated call (unless an
-"always" rule matches — an "always" WebFetch rule for a host is an open channel
-to that host), External Watchtower writes never auto-execute (AGENT-03), and
-the file sandbox. Board items this reshapes: #2240 (Quick Connection
-exfiltration "the WebFetch channel") and #554 (tool results are data) — both
-stay valid and are cross-linked.
+Synced content (mail, Slack, Jira, web pages) can carry a prompt injection. What
+it can still do after this change, honestly:
+
+- **Exfiltration without a card.** WebSearch, Quick Connection tools allowed
+  by QC-02 and Watchtower write proposals the owner approves carry text out.
+  With Read free inside the chat's folder, an injection can read a file of the
+  workbench repository (a `.env` in it included) and put it into a search
+  query or a Quick Connection call. The secrets list and the read path scope
+  keep the home folder's credentials out; the repository is not protected.
+- **"Always" rules are standing channels.** A WebFetch rule for a host lets any
+  later injection send to that host; a Bash rule for `curl` lets any simple
+  `curl` run. The card's Allow always says what the rule covers.
+- **Edits.** An "always" edit rule for a workbench lets an injection change any
+  file of that repository; the change shows in `git status` and the diff
+  reviewer, nothing reverts it.
+- **The file sandbox** only denies the TCC-guarded folders and the secrets
+  list; it is a guard against prompts and credential reads, not a general
+  barrier.
+- **Codex chats (P2)** run shell commands without a card, bounded by codex's
+  workspace-write sandbox (writes only in the chat folder, no network inside).
+
+Board items this reshapes: #2240 (Quick Connection exfiltration, "the WebFetch
+channel") and #554 (tool results are data) — both stay valid and are
+cross-linked.
