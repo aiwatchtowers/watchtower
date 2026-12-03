@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"watchtower/internal/devpack"
@@ -116,11 +115,18 @@ func ReadFolderAutomations(ctx context.Context, o Options) (FolderAutomations, e
 	}
 	// A removal whose file is gone too (a plain `git rm`) is no recipe kept
 	// on this Mac.
-	fa.StagedRemoval = slices.DeleteFunc(fa.StagedRemoval, func(p string) bool {
+	kept := []string{}
+	for _, p := range fa.StagedRemoval {
 		_, err := os.Lstat(filepath.Join(folder, filepath.FromSlash(p)))
-		return err != nil
-	})
-	source, ignoring, err := r.automationsVerdict(ctx, folder, fa.Tracked)
+		switch {
+		case err == nil:
+			kept = append(kept, p)
+		case !errors.Is(err, fs.ErrNotExist):
+			return fa, err
+		}
+	}
+	fa.StagedRemoval = kept
+	source, ignoring, err := r.automationsVerdict(ctx, fa.Tracked, fa.Untracked)
 	if err != nil {
 		return fa, err
 	}
@@ -164,9 +170,9 @@ func (r *repo) checkIgnore(ctx context.Context, paths []string) ([]ignoreVerdict
 }
 
 // automationsVerdict tells whether git ignores the recipe directory and
-// every recipe in it (tracked, or on disk under folder): source is the
-// deciding pattern as "source:line:pattern" — the ignoring one, or the
-// negation that un-ignores — "" when none is known.
+// every recipe in it: source is the deciding pattern as
+// "source:line:pattern" — the ignoring one, or the negation that
+// un-ignores — "" when none is known.
 //
 // The directory is probed with its slash, which git judges as a directory
 // whether or not it exists — but then reports only a pattern that ignores
@@ -174,8 +180,9 @@ func (r *repo) checkIgnore(ctx context.Context, paths []string) ([]ignoreVerdict
 // judges as what is on disk: when the directory exists and is not ignored,
 // that answer names the deciding negation. An ignored directory still
 // counts as not ignored when one of its recipes is not (`dir/*` with a
-// `!dir/release.md`): that file would go to git.
-func (r *repo) automationsVerdict(ctx context.Context, folder string, tracked []string) (source string, ignoring bool, err error) {
+// `!dir/release.md`): an untracked one git status shows (untracked, git's
+// own list) or a tracked one a probe of the index paths finds un-ignored.
+func (r *repo) automationsVerdict(ctx context.Context, tracked, untracked []string) (source string, ignoring bool, err error) {
 	v, err := r.checkIgnore(ctx, []string{automationsDir, strings.TrimSuffix(automationsDir, "/")})
 	if err != nil {
 		return "", false, err
@@ -188,12 +195,12 @@ func (r *repo) automationsVerdict(ctx context.Context, folder string, tracked []
 		return "", false, nil
 	case dir.negation():
 		return dir.String(), false, nil
+	case len(untracked) > 0:
+		return "", false, nil
+	case len(tracked) == 0:
+		return dir.String(), true, nil
 	}
-	files, err := recipeFiles(folder, tracked)
-	if err != nil || len(files) == 0 {
-		return dir.String(), err == nil, err
-	}
-	fv, err := r.checkIgnore(ctx, files)
+	fv, err := r.checkIgnore(ctx, tracked)
 	if err != nil {
 		return "", false, err
 	}
@@ -206,44 +213,6 @@ func (r *repo) automationsVerdict(ctx context.Context, folder string, tracked []
 		}
 	}
 	return dir.String(), true, nil
-}
-
-// recipeFiles is every file under folder's recipe directory on disk (no
-// symlink followed) and every tracked path, folder-relative, deduplicated.
-func recipeFiles(folder string, tracked []string) ([]string, error) {
-	seen := map[string]bool{}
-	files := []string{}
-	add := func(p string) {
-		if !seen[p] {
-			seen[p] = true
-			files = append(files, p)
-		}
-	}
-	root := filepath.Join(folder, filepath.FromSlash(automationsDir))
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if path == root && errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(folder, path)
-		if err != nil {
-			return err
-		}
-		add(filepath.ToSlash(rel))
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("listing the recipes: %w", err)
-	}
-	for _, p := range tracked {
-		add(p)
-	}
-	return files, nil
 }
 
 // UntrackAutomations stages the removal of o.Folder's tracked recipes from

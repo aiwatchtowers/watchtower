@@ -343,3 +343,17 @@ func TestAutomationsState_FolderInsideGitDir(t *testing.T) {
 		t.Fatalf("got %+v, %v; want not_git", fa, err)
 	}
 }
+
+// An untracked recipe an exception rule leaves visible to `git add .`
+// makes the directory count as not ignored.
+func TestAutomationsState_UntrackedExceptionIsNotIgnored(t *testing.T) {
+	dir := newRepo(t)
+	writeRecipe(t, dir)
+	writeFile(t, dir, ".gitignore", ".watchtower/automations/*\n!.watchtower/automations/release.md\n")
+	fa := readAutomations(t, dir)
+	if fa.State != AutomationsGit || fa.IgnoredBy != "" {
+		t.Fatalf("got %+v, want git", fa)
+	}
+	wantPaths(t, "Untracked", fa.Untracked, []string{recipe})
+	wantPaths(t, "Tracked", fa.Tracked, []string{})
+}
