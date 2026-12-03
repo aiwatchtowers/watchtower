@@ -1,7 +1,7 @@
 # Chats with workbench parity — design
 
 **Board:** #2595. **Owner decisions:** ask #2068, ask #2069.
-**Status:** draft for review.
+**Status:** approved (ask #2078).
 **Mockups:** [docs/design/mockups/chat-workbench-parity/](../../design/mockups/chat-workbench-parity/README.md).
 
 ## Problem
@@ -36,9 +36,7 @@ being the latest). Today's limits sit in three layers:
 | D6 | A chat bound to a workbench works in the workbench folder. The owner asked for no stray macOS permission prompts and a clear cleanup story. | ask #2069 |
 | D7 | The phone has no automation editor (the owner's question in ask #2069, answered: it has none). | ask #2069 |
 
-### Open — the author's proposals, each to be confirmed by the owner in this review
-
-Nothing below is an owner decision yet; the review answer settles each.
+### Proposals P1–P5 — approved with the spec (ask #2078)
 
 | # | Proposal | Why |
 |---|---|---|
