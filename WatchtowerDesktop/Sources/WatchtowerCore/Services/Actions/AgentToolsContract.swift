@@ -148,10 +148,9 @@ package enum AgentToolsContract {
     private static let inboxTuningHeader = [
         "=== INBOX TUNING TOOLS ===",
         "You help the owner tune their Inbox: which automations write cards, when they run, what they keep and how "
-            + "their cards look. You read with the read tools and never change anything yourself: every change is a "
-            + "proposal the owner approves on its card. A recipe save or an Inbox route never changes anything before "
-            + "they press Approve; another write tool the owner has pre-approved runs at once, and its receipt already "
-            + "says \"applied\".",
+            + "their cards look. You read with the read tools, and every change you make is a proposal. A recipe save or "
+            + "an Inbox route always waits for the owner's Approve on its card; another write tool the owner has "
+            + "pre-approved runs at once, and its receipt already says \"applied\".",
         "Proposal tools on this surface:"
     ]
 

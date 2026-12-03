@@ -9,6 +9,9 @@ import WatchtowerCore
 /// an `InboxTuningChat`, with the conversation's proposals as cards under
 /// the reply that filed them.
 ///
+/// A proposal of a tool the Tune chat shares with the main chat (spec 2026-12-03 §1) draws the shared
+/// `MacAgentActionCard`; only the chat's own tools (`InboxTuningCard.ownTools`) draw `InboxTuningProposalCard`.
+///
 /// Every decision is the Inbox's own (STRIP-03): Accept on a route is
 /// `ActionStripViewModel.approve` pinned to the args the card drew, Decline
 /// is `reject`, a failed row's Retry is `retry` where the tool may run again
@@ -120,9 +123,29 @@ struct InboxTuningPanel: View {
 
     @ViewBuilder private func cards(_ actions: [AgentAction]) -> some View {
         ForEach(actions) { action in
-            InboxTuningProposalCard(card: InboxTuningCard(action), inFlight: vm.actionFeed.inFlight.contains(action.id),
-                                    error: vm.actionFeed.rowErrors[action.id]?.message) { press(action, $0) }
+            if InboxTuningCard.drawsOwnCard(action.tool) {
+                InboxTuningProposalCard(card: InboxTuningCard(action), inFlight: vm.actionFeed.inFlight.contains(action.id),
+                                        error: vm.actionFeed.rowErrors[action.id]?.message) { press(action, $0) }
+            } else {
+                sharedCard(action)
+            }
         }
+    }
+
+    /// A proposal of a tool the Tune chat shares with the main chat (spec 2026-12-03 §1) draws the same card the main
+    /// chat and Needs approval do — the Confluence diff, the Slack workspace picker and the patched approve included
+    /// — never a second copy of it. Its decisions go through the Inbox's feed like the Tune chat's own.
+    private func sharedCard(_ action: AgentAction) -> MacAgentActionCard {
+        MacAgentActionCard(
+            action: action,
+            inFlight: vm.actionFeed.inFlight.contains(action.id),
+            onApprove: { decide { await vm.approve(action.id, shownArgs: action.argsJSON) } },
+            onReject: { decide { await vm.reject(action.id) } },
+            onRetry: { decide { await vm.retry(action.id) } },
+            gestureError: vm.actionFeed.rowErrors[action.id],
+            onApproveEdited: { patch in decide { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
+            onDismiss: { decide { await vm.dismiss(action.id) } }
+        )
     }
 
     private func press(_ action: AgentAction, _ press: InboxTuningCard.Press) {
