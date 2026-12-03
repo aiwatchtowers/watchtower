@@ -480,9 +480,12 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         runner.hold { args in Self.folderID(args) == 2 && !args.contains("--set") }
         let write = Task { await model.set(.local, folderID: 2) }
         await runner.waitForHeld()
-        let before = runner.invocations.count
+        // Folder 2's read is held, so its count is settled; the others may
+        // still be landing from the write's refresh.
+        func folder2Reads() -> Int { runner.invocations.filter { Self.folderID($0) == 2 && !$0.contains("--set") }.count }
+        let before = folder2Reads()
         await model.load(workbenchID: 7, folders: Self.moved)
-        XCTAssertEqual(runner.invocations.count, before, "the load starts no refresh of its own")
+        XCTAssertEqual(folder2Reads(), before, "the load starts no refresh of its own")
         runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local", warning: "follow-up") : Self.standard(args) }
         runner.hold { args in Self.folderID(args) == 2 && !args.contains("--set") }
         runner.release(Self.json(2, "local"))

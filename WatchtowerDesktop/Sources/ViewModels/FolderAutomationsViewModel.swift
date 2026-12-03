@@ -175,6 +175,9 @@ final class FolderAutomationsViewModel {
         writeErrors = writeErrors.filter { kept.contains($0.key) }
         readErrors = readErrors.filter { kept.contains($0.key) }
         if writing != nil {
+            // Supersede the refresh in flight: an old-path answer must not
+            // refill a row cleared above.
+            refreshGeneration &+= 1
             pendingReload = true
             return
         }
@@ -255,6 +258,8 @@ final class FolderAutomationsViewModel {
             }
         }
         if Task.isCancelled { return }
+        // A load during the CLI call is covered by this refresh.
+        pendingReload = false
         await refreshAll()
         // A load that came in meanwhile (new folders, a moved path) is read
         // before the lock lets go.
