@@ -128,6 +128,9 @@ final class FolderAutomationsViewModel {
     private(set) var rows: [Int64: Result<FolderAutomations, Error>] = [:]
     /// A write's failure per folder id.
     private(set) var writeErrors: [Int64: String] = [:]
+    /// A failed read of a folder that had a good answer: the answer stays
+    /// and this is the row's error, until a read succeeds.
+    private(set) var readErrors: [Int64: String] = [:]
     /// The folder whose write is running; nil when none is.
     private(set) var writing: Int64?
     private var workbenchID: Int64?
@@ -147,7 +150,7 @@ final class FolderAutomationsViewModel {
     func row(folderID: Int64) -> FolderAutomationsRow? {
         guard let folder = folders.first(where: { $0.id == folderID }) else { return nil }
         var row = FolderAutomationsRow(folderID: folderID, name: folder.name, isMain: folderID == mainID,
-                                       state: rows[folderID], error: writeErrors[folderID])
+                                       state: rows[folderID], error: writeErrors[folderID] ?? readErrors[folderID])
         if writing != nil {
             row.pickerEnabled = false
             row.removeEnabled = false
@@ -168,6 +171,7 @@ final class FolderAutomationsViewModel {
         let kept = Set(folders.filter { folder in paths[folder.id].map { $0 == folder.folderPath } ?? true }.map(\.id))
         rows = rows.filter { kept.contains($0.key) }
         writeErrors = writeErrors.filter { kept.contains($0.key) }
+        readErrors = readErrors.filter { kept.contains($0.key) }
         await refreshAll()
     }
 
@@ -212,12 +216,18 @@ final class FolderAutomationsViewModel {
             answer = .failure(error)
         }
         guard generation == refreshGeneration else { return }
-        rows[folderID] = answer
+        switch (answer, rows[folderID]) {
+        case (.failure(let error), .success?):
+            readErrors[folderID] = error.localizedDescription
+        default:
+            rows[folderID] = answer
+            readErrors[folderID] = nil
+        }
     }
 
     /// Runs one write while no other runs, then reads every live folder
-    /// again (the others may share the exclude file). A failed or refused
-    /// write is that row's error.
+    /// again (the others may share the exclude file); the lock holds until
+    /// that refresh is done. A failed or refused write is that row's error.
     private func write(
         folderID: Int64, _ call: (WorkbenchCLI, Int64) async throws -> FolderAutomations
     ) async {
@@ -227,6 +237,7 @@ final class FolderAutomationsViewModel {
             return
         }
         writing = folderID
+        defer { writing = nil }
         writeErrors[folderID] = nil
         do {
             _ = try await call(cli, workbenchID)
@@ -235,7 +246,6 @@ final class FolderAutomationsViewModel {
                 writeErrors[folderID] = error.localizedDescription
             }
         }
-        writing = nil
         if Task.isCancelled { return }
         await refreshAll()
     }

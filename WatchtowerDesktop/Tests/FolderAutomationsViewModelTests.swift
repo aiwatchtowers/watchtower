@@ -412,6 +412,50 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(model.row(folderID: 3)?.warnings, ["w3"], "not a git repository")
     }
 
+    func testControlsStayOffUntilTheWritesRefreshIsDone() async throws {
+        let runner = GatedRunner(Self.standard)
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
+        runner.hold { args in Self.folderID(args) == 2 && !args.contains("--set") }
+        let write = Task { await model.set(.local, folderID: 2) }
+        await runner.waitForHeld()
+        XCTAssertTrue(runner.invocations.contains { $0.contains("--set") }, "the write itself is done")
+        for row in model.folderRows {
+            XCTAssertFalse(row.pickerEnabled, "\(row.name)'s picker stays off until the refresh is done")
+            XCTAssertFalse(row.removeEnabled)
+        }
+        runner.release(Self.json(2, "local"))
+        await write.value
+        XCTAssertNil(model.writing)
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
+        XCTAssertTrue(model.row(folderID: 2)?.pickerEnabled ?? false)
+    }
+
+    func testFailedReadsAfterAFailedWriteKeepEveryRowsState() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        let before = model.folderRows.map(\.selection)
+        runner.answer { args in
+            if args.contains("--set") { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "exclude is read-only") }
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "git is busy")
+        }
+        await model.set(.git, folderID: 1)
+        XCTAssertEqual(model.folderRows.map(\.selection), before, "every row keeps its last good state")
+        let main = try XCTUnwrap(model.row(folderID: 1))
+        XCTAssertTrue(main.error?.contains("exclude is read-only") ?? false, "the attempted row shows the write error")
+        XCTAssertTrue(main.pickerEnabled)
+        XCTAssertTrue(main.offersRemove)
+        let docs = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertTrue(docs.error?.contains("git is busy") ?? false, "a failed read is the row's inline error")
+        XCTAssertTrue(docs.pickerEnabled)
+        XCTAssertEqual(try model.rows[2]?.get().state, .git)
+
+        runner.answer(Self.standard)
+        await model.load(workbenchID: 7, folders: Self.bench)
+        XCTAssertNil(model.row(folderID: 2)?.error, "a good read clears it")
+    }
+
     func testPlaceholder() async throws {
         let runner = AutomationsRunner(Self.standard)
         let model = await loaded(runner)
