@@ -71,6 +71,14 @@ struct TerminalSessionRow: View {
         } trailing: {
             trailingControls
         }
+        // The rest of the row opens it too: the gaps around the trailing
+        // buttons and between the lines. A layer behind the row, so a button
+        // above it keeps its click and never opens the session as well.
+        .background {
+            Color.clear
+                .opensOnClick(session, actions: actions)
+                .accessibilityHidden(true)
+        }
         .overlay {
             if hasCursor {
                 RoundedRectangle(cornerRadius: 5)
@@ -260,15 +268,20 @@ private struct DetailsLineOpens: ViewModifier {
 
 private extension View {
     /// A click opens the session (a not running one starts); both lines of
-    /// the row carry it, its buttons do not.
+    /// the row carry it with its tooltip, its buttons do not.
     func opensSession(
         _ session: TerminalSession,
         row: SessionSwitcherPresentation.Row,
         actions: SessionRowActions
     ) -> some View {
+        opensOnClick(session, actions: actions)
+            .help(row.state.live ? session.title : "Not running — click to start")
+    }
+
+    /// The click alone: the layer behind the row, which needs no tooltip.
+    func opensOnClick(_ session: TerminalSession, actions: SessionRowActions) -> some View {
         contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { actions.open(session) })
-            .help(row.state.live ? session.title : "Not running — click to start")
     }
 }
 

@@ -202,6 +202,36 @@ final class WorkbenchSessionReportLineTests: XCTestCase {
         XCTAssertEqual(opened, [row.id])
     }
 
+    /// Board #2621: a hovered Ready-to-check row's trailing controls (the
+    /// ask count, Review Branch, the ✕) took most of the details line and
+    /// the gaps around them did nothing. A clear layer behind the whole row
+    /// opens it too; the buttons sit above it, never inside it, so a button
+    /// click does not open the session as well.
+    func testTheLayerBehindTheRowOpensItAndHoldsNoButton() async throws {
+        let row = try await session(projectID: workbench())
+        let state = SessionSwitcherPresentation.State.live(
+            .readyToCheck, openAsks: 1, openQuestionAsks: 0, openReviewAsks: 1
+        )
+        let status = SessionAgentStatus(sessionID: row.id, workbenchID: row.projectID, workbenchName: "acme",
+                                        title: row.title, state: state, at: "t")
+        let presented = SessionSwitcherPresentation.rows([row], liveIDs: [row.id], statuses: [row.id: status],
+                                                         now: Date())[0]
+        var opened: [Int64] = []
+        let actions = SessionRowActions(open: { opened.append($0.id) }, rename: { _ in }, delete: { _ in },
+                                        reviewChanges: { _ in })
+        let view = TerminalSessionRow(row: presented, actions: actions, openAsks: 1,
+                                      reportLine: "#314 · 14/15 · PR #147 open", quickDelete: {}, showsDelete: true)
+        XCTAssertNoThrow(try view.inspect().find(button: "Review Branch"), "the hovered row shows Review Branch")
+
+        let layer = try view.inspect().find(ViewType.Color.self) { color in
+            (try? color.simultaneousGesture(TapGesture.self)) != nil
+        }
+        XCTAssertTrue(try layer.accessibilityHidden(), "the title line's control reads the row out")
+        XCTAssertThrowsError(try layer.find(ViewType.Button.self), "no button inside the open layer")
+        try layer.simultaneousGesture(TapGesture.self).callOnEnded(value: ())
+        XCTAssertEqual(opened, [row.id])
+    }
+
     func testTheDetailsLineIsHiddenFromVoiceOver() async throws {
         let row = try await session(projectID: workbench())
         let presented = SessionSwitcherPresentation.rows([row], liveIDs: [], statuses: [:], now: Date())[0]
