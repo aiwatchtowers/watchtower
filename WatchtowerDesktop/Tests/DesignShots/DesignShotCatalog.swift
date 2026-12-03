@@ -541,7 +541,7 @@ enum DesignShotCatalog {
                 ReviewShotFixtures.chapterRisks()
             },
             // Agent Settings as a page screen (#1150).
-            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 900)) {
+            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 1500)) {
                 AgentSettingsShotFixtures.screen()
             },
             // The coach on the Analytics pane (#1120, Plan 2).

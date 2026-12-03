@@ -201,3 +201,97 @@ extension WorkbenchCLI {
         return try JSONDecoder().decode(WorkbenchCLIAck.self, from: data)
     }
 }
+
+/// Whether a bench folder's recipes (`.watchtower/automations/`) go to git
+/// (#2596): read from git each time, never stored (spec D7).
+enum FolderAutomationsState: String, Decodable, Equatable, Sendable {
+    /// Nothing ignores the directory: recipes are committed.
+    case git
+    /// Watchtower's line in `.git/info/exclude` ignores it.
+    case local
+    /// Our line is there, but a negation un-ignores the directory.
+    case overridden
+    /// A rule that is not ours ignores it (`ignored_by`).
+    case ignoredElsewhere = "ignored_elsewhere"
+    case notGit = "not_git"
+    /// A state a newer CLI sends.
+    case unknown
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? .unknown
+    }
+}
+
+/// The choice `--set` writes.
+enum FolderAutomationsMode: String, Equatable, Sendable {
+    case git, local
+}
+
+/// `workbench folder automations --json` on success.
+struct FolderAutomations: Decodable, Equatable, Sendable {
+    let folderID: Int64
+    let state: FolderAutomationsState
+    /// The deciding rule as `source:line:pattern` (`ignored_elsewhere`, `overridden`).
+    let ignoredBy: String?
+    /// Recipes git still tracks.
+    let tracked: [String]
+    /// Recipes whose removal is staged but not committed.
+    let stagedRemoval: [String]
+    /// Recipes git sees as untracked (In Git after a committed removal).
+    let untracked: [String]
+    /// A partial read the CLI still answered (e.g. no git binary).
+    let warning: String?
+
+    enum CodingKeys: String, CodingKey {
+        case state, tracked, untracked, warning
+        case folderID = "folder_id"
+        case ignoredBy = "ignored_by"
+        case stagedRemoval = "staged_removal"
+    }
+}
+
+/// `workbench folder automations` refused the call (`ok: false`, exit 0).
+struct FolderAutomationsRefusal: LocalizedError, Equatable {
+    /// The raw code: `not_found`, `not_git`, `ignored_elsewhere`, `not_ignored`.
+    let code: String
+    let error: String
+
+    var errorDescription: String? { WorkbenchRefusalCode.sentence(error, code: code) }
+}
+
+extension WorkbenchCLI {
+    /// Reads a bench folder's automations state; `set` first writes or drops
+    /// Watchtower's exclude line, `untrack` first stages `git rm --cached`
+    /// of the tracked recipes. Either way the answer is the state after it.
+    func folderAutomations(
+        workbenchID: Int64, folderID: Int64, set: FolderAutomationsMode? = nil, untrack: Bool = false
+    ) async throws -> FolderAutomations {
+        var args = ["workbench", "folder", "automations", "--workbench", String(workbenchID), "--folder", String(folderID)]
+        if let set { args += ["--set", set.rawValue] }
+        if untrack { args.append("--untrack") }
+        let data = try await runner.run(args: args + ["--json"])
+        /// A success carries no `ok`; a refusal carries `ok: false`.
+        struct Envelope: Decodable {
+            let ok: Bool
+            let errorCode: String
+            let error: String
+            enum CodingKeys: String, CodingKey {
+                case ok, error
+                case errorCode = "error_code"
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+                errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode) ?? ""
+                error = try c.decodeIfPresent(String.self, forKey: .error) ?? ""
+            }
+        }
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        if !envelope.ok {
+            throw FolderAutomationsRefusal(code: envelope.errorCode, error: envelope.error)
+        }
+        return try JSONDecoder().decode(FolderAutomations.self, from: data)
+    }
+}

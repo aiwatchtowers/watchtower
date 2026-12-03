@@ -78,6 +78,24 @@ A Codex agent is not reminded, so it suggests a folder only when it sees the nee
 
 If the folder you add already belongs to another bench, Watchtower offers **Merge “<B>” into “<A>”?** instead. **Merge** moves that bench's board, asks, sessions and folders into this one, and it leaves the workbench list. Its board columns and its **Never for This Folder** choices are dropped; each target lands in this board's first column for its status. If the other bench has its own session instructions, target procedure or worktree setup, the confirmation says they will be dropped and this bench's stay. On a suggestion card the same choice reads **Merge Benches…**; Watchtower checks first which bench the folder is on now. While a session of the other bench runs, the merge waits with **Can’t merge “<B>” yet**.
 
+### Keep automations out of git
+<!-- learn
+id: folders-automations-local
+title: Keep automations out of git
+text: In **Agent Settings…**, set a folder's **Automations** to **Only on This Mac** so its recipes stay out of git.
+area: automations
+level: power
+kind: feature
+since: next
+action: nav:projects
+-->
+
+Recipes in a folder's `.watchtower/automations/` go to git by default. To keep them on this Mac, open **Agent Settings…** from the workbench header: the **Automations** section has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
+
+**Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. Every checkout of the repository on this Mac shares that file, so the choice applies to all of them. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
+
+Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
+
 ## When it's empty or wrong
 
 - **Git unavailable** or **Not a repository** on a root. The folder works for reading and sessions; branch features are off there.
