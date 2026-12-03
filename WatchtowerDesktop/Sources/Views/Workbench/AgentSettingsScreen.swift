@@ -40,6 +40,7 @@ struct AgentSettingsScreen: View {
             VStack(alignment: .leading, spacing: Spacing.wide) {
                 header
                 methodologySection
+                automationsSection
                 instructionsSection
             }
             .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
@@ -106,7 +107,19 @@ struct AgentSettingsScreen: View {
                 fileRow(state)
             }
         }
-        AgentSettingsAutomationsSection(model: automations, workbenchID: project.id, folders: vm.benchFolders[project.id])
+    }
+
+    // MARK: Automations
+
+    private var automationsSection: some View {
+        AgentSettingsAutomationsSection(
+            model: automations,
+            workbenchID: project.id,
+            folders: vm.benchFolders[project.id],
+            foldersError: vm.benchFolderErrors[project.id]
+        ) { [vm, id = project.id] in
+            await vm.loadBenchFolders(projectID: id)
+        }
     }
 
     private func setting(_ key: WorkbenchMethodologyKey, state: WorkbenchMethodologyState) -> some View {

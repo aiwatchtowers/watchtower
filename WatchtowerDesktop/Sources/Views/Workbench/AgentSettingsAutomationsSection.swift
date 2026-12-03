@@ -11,21 +11,32 @@ struct AgentSettingsAutomationsSection: View {
     let workbenchID: Int64
     /// `WorkbenchesViewModel.benchFolders` of this workbench; nil until read.
     let folders: BenchFolders?
+    /// Why `folders` could not be read, if it could not.
+    let foldersError: String?
+    /// Reads `folders` when nothing has read them yet.
+    let loadFolders: () async -> Void
     /// The folder whose **Remove from Git…** waits for its confirmation.
     @State private var confirming: Int64?
 
+    static let emptyText = "No folders on this bench."
     static let dialogTitle = "Remove these recipes from git?"
     static let dialogMessage = "Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself."
 
-    /// Reads again when the bench's folders change.
-    private var loadKey: [Int64] {
-        [workbenchID, folders?.homeID ?? 0] + (folders?.live.map(\.id) ?? [])
+    /// Reads again when the bench's folders change — a folder moved by
+    /// `workbench folder locate` keeps its id, so its path is in the key.
+    private var loadKey: [String] {
+        guard let folders else { return ["\(workbenchID)", "unread"] }
+        return ["\(workbenchID)", "\(folders.homeID ?? 0)"] + folders.live.map { "\($0.id):\($0.folderPath)" }
     }
 
     var body: some View {
         SettingsSection(title: "Automations", footer: FolderAutomationsRow.footer) {
             let rows = model.folderRows
-            if rows.isEmpty {
+            if let folders, folders.live.isEmpty {
+                caption(Self.emptyText)
+            } else if folders == nil, let foldersError {
+                caption(foldersError, color: Tone.error)
+            } else if rows.isEmpty {
                 ProgressView().controlSize(.small)
             }
             ForEach(rows, id: \.folderID) { row in
@@ -33,7 +44,10 @@ struct AgentSettingsAutomationsSection: View {
             }
         }
         .task(id: loadKey) {
-            guard let folders else { return }
+            guard let folders else {
+                await loadFolders()
+                return
+            }
             await model.load(workbenchID: workbenchID, folders: folders)
         }
         .confirmationDialog(

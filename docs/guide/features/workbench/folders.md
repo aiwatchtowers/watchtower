@@ -92,7 +92,7 @@ action: nav:projects
 
 Recipes in a folder's `.watchtower/automations/` go to git by default. To keep them on this Mac, open **Agent Settings…** from the workbench header: the **Automations** section has one row per folder with **In Git** and **Only on This Mac**. New recipes from the app are saved in the main folder, the row that says **New automations are saved here.**
 
-**Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. Every checkout of the repository on this Mac shares that file, so the choice applies to all of them. Session worktrees get no recipes; to change one by hand, edit the bench folder's file.
+**Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. Every checkout of the repository on this Mac shares that file, so the choice applies to all of them. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
 
 Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
 

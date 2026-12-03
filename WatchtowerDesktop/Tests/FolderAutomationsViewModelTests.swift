@@ -27,6 +27,59 @@ private final class AutomationsRunner: CLIRunnerProtocol, @unchecked Sendable {
     func run(args: [String], stdin: Data) async throws -> Data { try await run(args: args) }
 }
 
+/// Holds the first call matching `hold` until `release` answers it, so a
+/// test can order a slow read against a write without waiting on time.
+/// Every other call is answered from `script` at once.
+private final class GatedRunner: CLIRunnerProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [[String]] = []
+    private var script: @Sendable ([String]) throws -> String
+    private var hold: (@Sendable ([String]) -> Bool)?
+    private var held: CheckedContinuation<Data, Error>?
+    private let arrived: AsyncStream<Void>
+    private let arrival: AsyncStream<Void>.Continuation
+
+    init(_ script: @escaping @Sendable ([String]) throws -> String) {
+        self.script = script
+        (arrived, arrival) = AsyncStream.makeStream()
+    }
+
+    var invocations: [[String]] { lock.withLock { calls } }
+    func answer(_ next: @escaping @Sendable ([String]) throws -> String) { lock.withLock { script = next } }
+    func hold(_ matching: @escaping @Sendable ([String]) -> Bool) { lock.withLock { hold = matching } }
+
+    /// Returns once the held call has arrived.
+    func waitForHeld() async {
+        var iterator = arrived.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    func release(_ json: String) {
+        let held = lock.withLock { () -> CheckedContinuation<Data, Error>? in
+            defer { self.held = nil }
+            return self.held
+        }
+        held?.resume(returning: Data(json.utf8))
+    }
+
+    func run(args: [String]) async throws -> Data {
+        let (holds, script) = lock.withLock { () -> (Bool, @Sendable ([String]) throws -> String) in
+            calls.append(args)
+            let holds = hold?(args) ?? false
+            if holds { hold = nil }
+            return (holds, self.script)
+        }
+        guard holds else { return Data(try script(args).utf8) }
+        return try await withCheckedThrowingContinuation { continuation in
+            lock.withLock { held = continuation }
+            arrival.yield()
+        }
+    }
+
+    func run(args: [String], timeout: TimeInterval) async throws -> Data { try await run(args: args) }
+    func run(args: [String], stdin: Data) async throws -> Data { try await run(args: args) }
+}
+
 /// The Agent Settings screen's Automations section (#2596, spec §5): one
 /// row per bench folder from the CLI's pinned JSON, its writes, and what
 /// each state reads as.
@@ -92,11 +145,14 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         let runner = AutomationsRunner(Self.standard)
         let model = await loaded(runner)
         runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
+        let before = runner.invocations.count
         await model.set(.local, folderID: 2)
-        XCTAssertEqual(Array(runner.invocations.suffix(2)), [
-            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "2", "--set", "local", "--json"],
-            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "2", "--json"]
-        ])
+        let calls = Array(runner.invocations.dropFirst(before))
+        XCTAssertEqual(calls.first,
+                       ["workbench", "folder", "automations", "--workbench", "7", "--folder", "2", "--set", "local", "--json"])
+        XCTAssertEqual(Set(calls.dropFirst()), Set([1, 2, 3].map {
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", String($0), "--json"]
+        }), "every live folder is read again: checkouts of one repository share the exclude file")
         XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
         XCTAssertEqual(model.row(folderID: 2)?.captions.first, "Recipes stay on this Mac: git ignores .watchtower/automations/.")
     }
@@ -216,11 +272,11 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         let runner = AutomationsRunner(Self.standard)
         let model = await loaded(runner)
         runner.answer { args in Self.folderID(args) == 1 ? Self.json(1, "local", staged: Self.recipes) : Self.standard(args) }
+        let before = runner.invocations.count
         await model.untrack(folderID: 1)
-        XCTAssertEqual(Array(runner.invocations.suffix(2)), [
-            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "1", "--untrack", "--json"],
-            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "1", "--json"]
-        ])
+        let calls = Array(runner.invocations.dropFirst(before))
+        XCTAssertEqual(calls.first, ["workbench", "folder", "automations", "--workbench", "7", "--folder", "1", "--untrack", "--json"])
+        XCTAssertEqual(calls.count, 4, "the untrack, then a read of each live folder")
         let row = try XCTUnwrap(model.row(folderID: 1))
         XCTAssertTrue(row.captions.contains("Removal staged. Commit it yourself to finish."))
         XCTAssertFalse(row.offersRemove)
@@ -243,6 +299,90 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(row.selection, .local, "the state stays what it was")
         XCTAssertEqual(model.row(folderID: 2), before2)
         XCTAssertEqual(model.row(folderID: 3), before3)
+    }
+
+    /// Two checkouts of one repository: a write on one changes what the
+    /// other reads.
+    func testAWriteRereadsTheOtherFolders() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .git)
+        runner.answer { args in
+            switch Self.folderID(args) {
+            case 1: return Self.json(1, "local", tracked: Self.recipes)
+            case 2: return Self.json(2, "local")
+            default: return Self.standard(args)
+            }
+        }
+        await model.set(.local, folderID: 1)
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local, "the shared exclude file shows on the other row")
+    }
+
+    func testASlowReadFromBeforeAWriteIsDropped() async throws {
+        let runner = GatedRunner(Self.standard)
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        runner.hold { args in Self.folderID(args) == 2 && !args.contains("--set") }
+        let slow = Task { await model.load(workbenchID: 7, folders: Self.bench) }
+        await runner.waitForHeld()
+        runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
+        await model.set(.local, folderID: 2)
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
+        runner.release(Self.json(2, "git"))
+        await slow.value
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local, "the read from before the write does not overwrite its re-read")
+    }
+
+    func testLoadSkipsAFolderWithAWriteInFlight() async throws {
+        let runner = GatedRunner(Self.standard)
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        runner.hold { $0.contains("--set") }
+        let write = Task { await model.set(.local, folderID: 2) }
+        await runner.waitForHeld()
+        let before = runner.invocations.count
+        await model.load(workbenchID: 7, folders: Self.bench)
+        XCTAssertEqual(Set(runner.invocations.dropFirst(before).map(Self.folderID)), [1, 3])
+        runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
+        runner.release(Self.json(2, "local"))
+        await write.value
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
+    }
+
+    /// `workbench folder locate` keeps the id and changes the path: the old
+    /// answer is cleared until the new folder's read arrives.
+    func testAMovedFolderClearsItsRowUntilTheNewRead() async throws {
+        let runner = GatedRunner(Self.standard)
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .git)
+        let moved = BenchFolders(folders: Self.bench.folders.map {
+            $0.id == 2 ? WorkbenchFolder(id: 2, workbenchID: 7, folderPath: "/tmp/acme-docs-2", position: 0, name: "acme-docs") : $0
+        }, homeID: 1)
+        runner.hold { Self.folderID($0) == 2 }
+        let reload = Task { await model.load(workbenchID: 7, folders: moved) }
+        await runner.waitForHeld()
+        let pending = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertNil(pending.selection)
+        XCTAssertFalse(pending.showsPicker)
+        XCTAssertEqual(pending.captions, [])
+        XCTAssertNotNil(model.row(folderID: 1)?.selection, "unmoved rows keep their answer")
+        runner.release(Self.json(2, "local"))
+        await reload.value
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
+    }
+
+    func testTheCLIWarningShowsForEveryState() async throws {
+        let runner = AutomationsRunner { args in
+            switch Self.folderID(args) {
+            case 2: return Self.json(2, "something_new", warning: "w2")
+            case 3: return Self.json(3, "not_git", warning: "w3")
+            default: return Self.standard(args)
+            }
+        }
+        let model = await loaded(runner)
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, ["w2"], "an unknown state")
+        XCTAssertEqual(model.row(folderID: 3)?.warnings, ["w3"], "not a git repository")
     }
 
     func testIgnoredByRendering() {

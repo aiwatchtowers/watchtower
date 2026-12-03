@@ -59,6 +59,7 @@ struct FolderAutomationsRow: Equatable {
 
     private mutating func describe(_ info: FolderAutomations) {
         let rule = info.ignoredBy.map(Self.rule) ?? "another rule"
+        defer { if let warning = info.warning, !warning.isEmpty { warnings.append(warning) } }
         switch info.state {
         case .git:
             captions.append("Recipes are committed with the repository.")
@@ -79,7 +80,6 @@ struct FolderAutomationsRow: Equatable {
         }
         captions.append(Self.sharedCaption)
         if !info.stagedRemoval.isEmpty { captions.append(Self.stagedCaption) }
-        if let warning = info.warning, !warning.isEmpty { warnings.append(warning) }
         selection = info.state == .git ? .git : .local
         showsPicker = true
         pickerEnabled = info.state != .ignoredElsewhere
@@ -89,8 +89,11 @@ struct FolderAutomationsRow: Equatable {
 
 /// The Automations section's state: every live bench folder's answer from
 /// `workbench folder automations`, read when the screen appears and again
-/// after each write. The exclude file is the only truth (spec D7), so
-/// nothing is stored; every write goes through the CLI.
+/// after each write — every live folder, since checkouts of one repository
+/// share `.git/info/exclude`. The exclude file is the only truth (spec D7),
+/// so nothing is stored; every write goes through the CLI. Only the newest
+/// read per folder is published: each read or write takes a generation,
+/// and an answer whose generation is no longer current is dropped.
 @MainActor
 @Observable
 final class FolderAutomationsViewModel {
@@ -105,6 +108,8 @@ final class FolderAutomationsViewModel {
     /// Live folders, the main one first.
     private var folders: [WorkbenchFolder] = []
     private var mainID: Int64?
+    /// The newest read or write per folder id; older answers are dropped.
+    private var generation: [Int64: Int] = [:]
 
     init(cli: WorkbenchCLI?) {
         self.cli = cli
@@ -119,22 +124,22 @@ final class FolderAutomationsViewModel {
                                     state: rows[folderID], error: writeErrors[folderID])
     }
 
-    /// Reads every live folder of the bench. Earlier answers stay shown
-    /// until their folder's new one arrives.
+    /// Reads every live folder of the bench, skipping one whose write is in
+    /// flight (its write reads it again). Earlier answers stay shown until
+    /// their folder's new one arrives — unless the folder moved (`workbench
+    /// folder locate` keeps the id): its row is cleared until the new read.
     func load(workbenchID: Int64, folders bench: BenchFolders) async {
         let live = bench.live
         let main = live.filter { $0.id == bench.homeID }
+        let paths = Dictionary(folders.map { ($0.id, $0.folderPath) }) { $1 }
         self.workbenchID = workbenchID
         mainID = bench.homeID
         folders = main + live.filter { $0.id != bench.homeID }
         let ids = Set(folders.map(\.id))
-        rows = rows.filter { ids.contains($0.key) }
-        writeErrors = writeErrors.filter { ids.contains($0.key) }
-        await withTaskGroup(of: Void.self) { group in
-            for folder in folders {
-                group.addTask { await self.read(folderID: folder.id) }
-            }
-        }
+        let moved = Set(folders.filter { folder in paths[folder.id].map { $0 != folder.folderPath } ?? false }.map(\.id))
+        rows = rows.filter { ids.contains($0.key) && !moved.contains($0.key) }
+        writeErrors = writeErrors.filter { ids.contains($0.key) && !moved.contains($0.key) }
+        await readAll(skipping: busy)
     }
 
     /// In Git / Only on This Mac.
@@ -152,20 +157,42 @@ final class FolderAutomationsViewModel {
         }
     }
 
+    private func readAll(skipping: Set<Int64>) async {
+        let ids = folders.map(\.id).filter { !skipping.contains($0) }
+        await withTaskGroup(of: Void.self) { group in
+            for id in ids {
+                group.addTask { await self.read(folderID: id) }
+            }
+        }
+    }
+
+    /// Takes the folder's next generation.
+    private func begin(_ folderID: Int64) -> Int {
+        let next = (generation[folderID] ?? 0) + 1
+        generation[folderID] = next
+        return next
+    }
+
     private func read(folderID: Int64) async {
         guard let cli, let workbenchID else {
             rows[folderID] = .failure(FolderSuggestionError.noCLI)
             return
         }
+        let mine = begin(folderID)
+        let answer: Result<FolderAutomations, Error>
         do {
-            rows[folderID] = .success(try await cli.folderAutomations(workbenchID: workbenchID, folderID: folderID))
+            answer = .success(try await cli.folderAutomations(workbenchID: workbenchID, folderID: folderID))
         } catch {
             if error is CancellationError || Task.isCancelled { return }
-            rows[folderID] = .failure(error)
+            answer = .failure(error)
         }
+        guard generation[folderID] == mine else { return }
+        rows[folderID] = answer
     }
 
-    /// Runs one write, then re-reads the folder. A failed or refused write
+    /// Runs one write, then re-reads every live folder (the others may share
+    /// the exclude file) except those with their own write in flight. A
+    /// read started before the write is dropped. A failed or refused write
     /// is the row's error; the state it had stays.
     private func write(
         folderID: Int64, _ call: (WorkbenchCLI, Int64) async throws -> FolderAutomations
@@ -178,6 +205,7 @@ final class FolderAutomationsViewModel {
         busy.insert(folderID)
         defer { busy.remove(folderID) }
         writeErrors[folderID] = nil
+        _ = begin(folderID)
         do {
             _ = try await call(cli, workbenchID)
         } catch {
@@ -185,6 +213,6 @@ final class FolderAutomationsViewModel {
             writeErrors[folderID] = error.localizedDescription
             return
         }
-        await read(folderID: folderID)
+        await readAll(skipping: busy.subtracting([folderID]))
     }
 }
