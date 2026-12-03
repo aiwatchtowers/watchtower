@@ -87,7 +87,7 @@ JSON (`folderAutomationsJSON`), the contract the Desktop decodes:
 ```json
 {
   "folder_id": 3,
-  "state": "git | local | ignored_elsewhere | not_git",
+  "state": "git | local | overridden | ignored_elsewhere | not_git",
   "ignored_by": ".gitignore:12:.watchtower/",
   "tracked": [".watchtower/automations/release.md"],
   "staged_removal": [".watchtower/automations/release.md"]
@@ -96,6 +96,7 @@ JSON (`folderAutomationsJSON`), the contract the Desktop decodes:
 
 - `tracked`: `git ls-files -- .watchtower/automations/` in the folder (paths relative to the folder). Empty for `not_git`.
 - `staged_removal`: paths deleted in the index but still present on disk (`git diff --cached --name-only --diff-filter=D -- .watchtower/automations/`), so the row can say "Removal staged — commit it yourself" after `--untrack` and after a relaunch.
+- `state`: one of the five values of §1. The Swift `FolderAutomationsState` decodes an unknown value as `.unknown` (row shows "Unknown state — update Watchtower", picker disabled) instead of failing the whole response; tested by `FolderAutomationsDecodingTests` with every value plus an unknown one, and the Go side by `TestFolderAutomations_JSONStates`.
 - `ignored_by`: for `ignored_elsewhere` and `overridden`, `check-ignore -v`'s `source:line:pattern` of the deciding pattern.
 
 devpack gets two small exported helpers next to `EnsureGitExclude`: `AutomationsExcludeLine = ".watchtower/automations/"` and `HasOwnGitExclude(dir, line) (bool, error)` (our block holds the anchored line). The git calls (check-ignore, ls-files, diff, rm) live in `internal/workbenchgit` (`automations.go`), which already owns folder-level git reads.
