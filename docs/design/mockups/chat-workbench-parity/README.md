@@ -82,3 +82,23 @@ asks again once a rule is removed.
 - Empty state: "Nothing yet. Choose Allow always on a chat card to add a rule."
 - Remove runs `watchtower chat-rules remove <id>`; a failure shows the CLI's
   error in place of the row's button.
+
+## 5. Mac — read outside the chat's folder, and a command touching credentials
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ ⌕ Read outside this chat's folder                            │
+│   ~/Projects/other/README.md                                 │
+│   [ Deny ]   [ Allow reads in ~/Projects/other always ] [ Allow ] │
+└──────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│ ⌘ Run a command                                              │
+│   cat ~/.config/watchtower/config.yaml                       │
+│   ⚠ Touches Watchtower's or the assistant's credentials.     │
+│   [ Deny ]                                       [ Allow ]   │
+└──────────────────────────────────────────────────────────────┘
+```
+
+- A credentials card never offers Allow always.
+- Allow always whose rule could not be saved closes as
+  `Allowed once — the rule was not saved: <error>`.
