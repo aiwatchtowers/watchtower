@@ -20,9 +20,20 @@ struct AgentSettingsScreen: View {
     @State private var analyticsOn = false
     @State private var analyticsKnown = false
     @FocusState private var focused: Bool
+    /// The Automations section's folder states (#2596).
+    @State private var automations: FolderAutomationsViewModel
+
+    /// `automations` is the section's model when one is already loaded (the
+    /// design shots); the screen makes its own otherwise.
+    init(vm: WorkbenchesViewModel, project: Workbench, automations: FolderAutomationsViewModel? = nil) {
+        self.vm = vm
+        self.project = project
+        _automations = State(initialValue: automations ?? FolderAutomationsViewModel(cli: vm.cli))
+    }
 
     static let title = "Agent settings"
-    static let subtitle = "How this workbench's agents work: their methodology, the ask guard, the finish check and your instructions."
+    static let subtitle = "How this workbench's agents work: their methodology, the ask guard, the finish check, "
+        + "your instructions and where its automations live."
 
     var body: some View {
         ScrollView {
@@ -95,6 +106,7 @@ struct AgentSettingsScreen: View {
                 fileRow(state)
             }
         }
+        AgentSettingsAutomationsSection(model: automations, workbenchID: project.id, folders: vm.benchFolders[project.id])
     }
 
     private func setting(_ key: WorkbenchMethodologyKey, state: WorkbenchMethodologyState) -> some View {

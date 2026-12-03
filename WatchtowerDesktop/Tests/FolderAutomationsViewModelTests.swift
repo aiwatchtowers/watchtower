@@ -1,0 +1,259 @@
+import XCTest
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+
+/// Answers `workbench folder automations` from a script keyed on the call's
+/// argv, recording every call.
+private final class AutomationsRunner: CLIRunnerProtocol, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [[String]] = []
+    private var script: @Sendable ([String]) throws -> String
+
+    init(_ script: @escaping @Sendable ([String]) throws -> String) { self.script = script }
+
+    var invocations: [[String]] { lock.withLock { calls } }
+    func answer(_ next: @escaping @Sendable ([String]) throws -> String) { lock.withLock { script = next } }
+
+    func run(args: [String]) async throws -> Data {
+        let script = lock.withLock { () -> @Sendable ([String]) throws -> String in
+            calls.append(args)
+            return self.script
+        }
+        return Data(try script(args).utf8)
+    }
+
+    func run(args: [String], timeout: TimeInterval) async throws -> Data { try await run(args: args) }
+    func run(args: [String], stdin: Data) async throws -> Data { try await run(args: args) }
+}
+
+/// The Agent Settings screen's Automations section (#2596, spec §5): one
+/// row per bench folder from the CLI's pinned JSON, its writes, and what
+/// each state reads as.
+@MainActor
+final class FolderAutomationsViewModelTests: XCTestCase {
+    private static let bench = BenchFolders(folders: [
+        WorkbenchFolder(id: 2, workbenchID: 7, folderPath: "/tmp/acme-docs", position: 0, name: "acme-docs"),
+        WorkbenchFolder(id: 1, workbenchID: 7, folderPath: "/tmp/acme-app", position: 1, name: "acme-app"),
+        WorkbenchFolder(id: 3, workbenchID: 7, folderPath: "/tmp/notes", position: 2, name: "notes"),
+        WorkbenchFolder(id: 4, workbenchID: 7, folderPath: "/tmp/old", position: 3, removedAt: "2026-11-01", name: "old")
+    ], homeID: 1)
+
+    nonisolated private static func json(
+        _ id: Int64,
+        _ state: String,
+        ignoredBy: String? = nil,
+        tracked: [String] = [],
+        staged: [String] = [],
+        untracked: [String] = [],
+        warning: String? = nil
+    ) -> String {
+        func list(_ items: [String]) -> String { "[" + items.map { "\"\($0)\"" }.joined(separator: ",") + "]" }
+        var fields = [#""folder_id":\#(id)"#, #""state":"\#(state)""#,
+                      #""tracked":\#(list(tracked))"#, #""staged_removal":\#(list(staged))"#, #""untracked":\#(list(untracked))"#]
+        if let ignoredBy { fields.append(#""ignored_by":"\#(ignoredBy)""#) }
+        if let warning { fields.append(#""warning":"\#(warning)""#) }
+        return "{" + fields.joined(separator: ",") + "}"
+    }
+
+    nonisolated private static func folderID(_ args: [String]) -> Int64 {
+        args.firstIndex(of: "--folder").flatMap { Int64(args[$0 + 1]) } ?? 0
+    }
+
+    nonisolated private static let recipes = [".watchtower/automations/release.md", ".watchtower/automations/triage.md"]
+
+    /// acme-app local with two tracked, acme-docs git, notes not git.
+    nonisolated private static func standard(_ args: [String]) -> String {
+        switch folderID(args) {
+        case 1: return json(1, "local", tracked: recipes)
+        case 2: return json(2, "git")
+        default: return json(3, "not_git")
+        }
+    }
+
+    private func loaded(_ runner: AutomationsRunner) async -> FolderAutomationsViewModel {
+        let model = FolderAutomationsViewModel(cli: WorkbenchCLI(runner: runner))
+        await model.load(workbenchID: 7, folders: Self.bench)
+        return model
+    }
+
+    func testLoadFillsOneRowPerLiveFolderMainFirst() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        XCTAssertEqual(model.folderRows.map(\.name), ["acme-app", "acme-docs", "notes"], "the main folder first, removed ones out")
+        XCTAssertEqual(model.rows.count, 3)
+        XCTAssertEqual(try model.rows[1]?.get().state, .local)
+        XCTAssertEqual(Set(runner.invocations), Set([1, 2, 3].map {
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", String($0), "--json"]
+        }))
+    }
+
+    func testSetCallsTheVerbThenReReads() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        runner.answer { args in Self.folderID(args) == 2 ? Self.json(2, "local") : Self.standard(args) }
+        await model.set(.local, folderID: 2)
+        XCTAssertEqual(Array(runner.invocations.suffix(2)), [
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "2", "--set", "local", "--json"],
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "2", "--json"]
+        ])
+        XCTAssertEqual(model.row(folderID: 2)?.selection, .local)
+        XCTAssertEqual(model.row(folderID: 2)?.captions.first, "Recipes stay on this Mac: git ignores .watchtower/automations/.")
+    }
+
+    func testAFailedFolderLeavesTheOthers() async throws {
+        let runner = AutomationsRunner { args in
+            if Self.folderID(args) == 2 { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "permission denied") }
+            return Self.standard(args)
+        }
+        let model = await loaded(runner)
+        XCTAssertEqual(model.row(folderID: 1)?.selection, .local)
+        XCTAssertEqual(model.row(folderID: 3)?.captions, ["Not a git repository"])
+        let failed = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertTrue(failed.error?.contains("permission denied") ?? false)
+        XCTAssertFalse(failed.showsPicker)
+    }
+
+    func testCaptionsPerState() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        let main = try XCTUnwrap(model.row(folderID: 1))
+        XCTAssertEqual(main.captions, [
+            "New automations are saved here.",
+            "Recipes stay on this Mac: git ignores .watchtower/automations/.",
+            "Applies to every checkout of this repository on this Mac, session worktrees included."
+        ])
+        XCTAssertEqual(main.stillInGit, Self.recipes)
+        XCTAssertTrue(main.offersRemove)
+        XCTAssertTrue(main.pickerEnabled)
+
+        let docs = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertEqual(docs.captions, [
+            "Recipes are committed with the repository.",
+            "Applies to every checkout of this repository on this Mac, session worktrees included."
+        ])
+        XCTAssertEqual(docs.warnings, [], "In Git with nothing untracked warns of nothing")
+        XCTAssertEqual(docs.selection, .git)
+        XCTAssertFalse(docs.offersRemove)
+
+        let notes = try XCTUnwrap(model.row(folderID: 3))
+        XCTAssertEqual(notes.captions, ["Not a git repository"])
+        XCTAssertFalse(notes.showsPicker)
+    }
+
+    /// Also on a fresh load: the app relaunched after the owner committed
+    /// the removal and switched back to In Git (spec §4, last row).
+    func testInGitWithUntrackedRecipesWarns() async throws {
+        let runner = AutomationsRunner { args in Self.json(Self.folderID(args), "git", untracked: Self.recipes) }
+        let model = await loaded(runner)
+        XCTAssertEqual(model.row(folderID: 2)?.warnings, ["Recipes will show up in git status"])
+    }
+
+    func testTheCLIWarningShowsAndThePickerStaysEnabled() async throws {
+        let runner = AutomationsRunner { args in
+            Self.folderID(args) == 2 ? Self.json(2, "git", warning: "git not found; tracked files unknown") : Self.standard(args)
+        }
+        let model = await loaded(runner)
+        let row = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertEqual(row.warnings, ["git not found; tracked files unknown"])
+        XCTAssertTrue(row.pickerEnabled)
+    }
+
+    func testIgnoredElsewhereNamesTheRuleAndDisablesThePicker() async throws {
+        let runner = AutomationsRunner { args in
+            Self.folderID(args) == 2 ? Self.json(2, "ignored_elsewhere", ignoredBy: ".gitignore:12:.watchtower/", tracked: Self.recipes)
+                : Self.standard(args)
+        }
+        let model = await loaded(runner)
+        let row = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertEqual(row.captions.first, "Git already ignores it: .gitignore:12 .watchtower/")
+        XCTAssertEqual(row.selection, .local)
+        XCTAssertTrue(row.showsPicker)
+        XCTAssertFalse(row.pickerEnabled)
+        XCTAssertTrue(row.offersRemove, "tracked recipes under another rule can still leave git")
+    }
+
+    func testOverriddenNamesTheNegation() async throws {
+        let runner = AutomationsRunner { args in
+            Self.folderID(args) == 2 ? Self.json(2, "overridden", ignoredBy: ".gitignore:3:!.watchtower/automations/", tracked: Self.recipes)
+                : Self.standard(args)
+        }
+        let model = await loaded(runner)
+        let row = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertEqual(row.captions.first,
+                       "Not ignored: .gitignore:3 !.watchtower/automations/ wins over Watchtower's line. Recipes still go to git.")
+        XCTAssertTrue(row.pickerEnabled)
+        XCTAssertFalse(row.offersRemove, "--untrack is refused while a negation wins")
+    }
+
+    func testAnUnknownStateAsksForAnUpdate() async throws {
+        let runner = AutomationsRunner { args in
+            Self.folderID(args) == 2 ? Self.json(2, "something_new") : Self.standard(args)
+        }
+        let model = await loaded(runner)
+        let row = try XCTUnwrap(model.row(folderID: 2))
+        XCTAssertEqual(row.captions, ["Unknown state — update Watchtower"])
+        XCTAssertFalse(row.pickerEnabled)
+        XCTAssertNil(row.selection)
+    }
+
+    func testAFailedUntrackKeepsTheListAndTheButton() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        runner.answer { args in
+            if args.contains("--untrack") { throw CLIRunnerError.nonZeroExit(code: 1, stderr: "index.lock exists") }
+            return Self.standard(args)
+        }
+        await model.untrack(folderID: 1)
+        let row = try XCTUnwrap(model.row(folderID: 1))
+        XCTAssertTrue(row.error?.contains("index.lock exists") ?? false, "the row carries the failure")
+        XCTAssertEqual(row.stillInGit, Self.recipes)
+        XCTAssertTrue(row.offersRemove)
+        XCTAssertNil(model.row(folderID: 2)?.error)
+    }
+
+    func testAnUntrackStagesAndSaysSo() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        runner.answer { args in Self.folderID(args) == 1 ? Self.json(1, "local", staged: Self.recipes) : Self.standard(args) }
+        await model.untrack(folderID: 1)
+        XCTAssertEqual(Array(runner.invocations.suffix(2)), [
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "1", "--untrack", "--json"],
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "1", "--json"]
+        ])
+        let row = try XCTUnwrap(model.row(folderID: 1))
+        XCTAssertTrue(row.captions.contains("Removal staged. Commit it yourself to finish."))
+        XCTAssertFalse(row.offersRemove)
+        XCTAssertNil(row.error)
+    }
+
+    func testARefusedSetIsThatRowsErrorOnly() async throws {
+        let runner = AutomationsRunner(Self.standard)
+        let model = await loaded(runner)
+        let before2 = model.row(folderID: 2)
+        let before3 = model.row(folderID: 3)
+        runner.answer { args in
+            args.contains("--set")
+                ? #"{"ok":false,"error_code":"ignored_elsewhere","error":"ignored_elsewhere: .gitignore already ignores it"}"#
+                : Self.standard(args)
+        }
+        await model.set(.git, folderID: 1)
+        let row = try XCTUnwrap(model.row(folderID: 1))
+        XCTAssertEqual(row.error, ".gitignore already ignores it")
+        XCTAssertEqual(row.selection, .local, "the state stays what it was")
+        XCTAssertEqual(model.row(folderID: 2), before2)
+        XCTAssertEqual(model.row(folderID: 3), before3)
+    }
+
+    func testIgnoredByRendering() {
+        XCTAssertEqual(FolderAutomationsRow.rule(".gitignore:12:.watchtower/"), ".gitignore:12 .watchtower/")
+        XCTAssertEqual(FolderAutomationsRow.rule("~/.config/git/ignore:4:.watchtower"), "~/.config/git/ignore:4 .watchtower")
+        XCTAssertEqual(FolderAutomationsRow.rule("odd"), "odd", "a shape this build does not know stays as sent")
+    }
+
+    func testNoCLIIsEveryRowsError() async throws {
+        let model = FolderAutomationsViewModel(cli: nil)
+        await model.load(workbenchID: 7, folders: Self.bench)
+        XCTAssertEqual(model.folderRows.map(\.error), Array(repeating: WorkbenchesViewModel.cliMissingMessage, count: 3))
+    }
+}
