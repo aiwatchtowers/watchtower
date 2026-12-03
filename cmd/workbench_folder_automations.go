@@ -131,11 +131,6 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 		if fa, warning, err = readFolderAutomations(cmd, o); err != nil {
 			return err
 		}
-		if folderFlagSet == string(workbenchgit.AutomationsLocal) &&
-			fa.State != workbenchgit.AutomationsLocal && fa.State != workbenchgit.AutomationsOverridden {
-			return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: folderCodeNotApplied,
-				Detail: fmt.Sprintf("%s's automations are still %s after the line was written; the state did not change.", f.Name, fa.State)})
-		}
 	}
 	out := folderAutomationsJSON{FolderID: f.ID, State: string(fa.State), IgnoredBy: fa.IgnoredBy,
 		Tracked: fa.Tracked, StagedRemoval: fa.StagedRemoval, Untracked: fa.Untracked, Warning: warning}
@@ -148,11 +143,12 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 
 // resolveAutomationsFolder is the bench folder --folder names
 // (workbenchfolders.Resolve). A write goes on only when ref named that row
-// itself: its id, its name, or its stored path as written (expanded as
-// Resolve expands it, case ignored as APFS ignores it, links not followed).
-// A ref that reaches the row only through a link — an alias, a link at
-// another folder's old path — is refused, so a write never lands in a folder
-// the owner did not name.
+// itself: its id, its name, or its stored path — as written (expanded as
+// Resolve expands it), or a spelling the volume takes for the same directory
+// entry (a case variant on a case-insensitive volume: same inode, links not
+// followed). A ref that reaches the row only through a link — an alias, a
+// link at another folder's old path — is refused, so a write never lands in a
+// folder the owner did not name.
 func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int64, ref string, write bool) (db.WorkbenchFolder, error) {
 	f, err := workbenchfolders.Resolve(ctx, database, benchID, ref)
 	if err != nil || !write {
@@ -160,11 +156,27 @@ func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int6
 	}
 	ref = strings.TrimSpace(ref)
 	if ref == strconv.FormatInt(f.ID, 10) || strings.EqualFold(ref, f.Name) ||
-		strings.EqualFold(workbenchfolders.ExpandedForm(ref), f.FolderPath) {
+		sameEntry(workbenchfolders.ExpandedForm(ref), f.FolderPath) {
 		return f, nil
 	}
 	return db.WorkbenchFolder{}, &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
 		Detail: fmt.Sprintf("%s reaches this folder through a link; pass the folder's id or its path as stored (%s).", ref, f.FolderPath)}
+}
+
+// sameEntry: a and b are one string, or name one directory entry without
+// following a link at either (os.Lstat + os.SameFile). A case variant on a
+// case-insensitive volume is the same entry; a link is its own inode, so it
+// never matches what it points at.
+func sameEntry(a, b string) bool {
+	if a == b {
+		return true
+	}
+	sa, err := os.Lstat(a)
+	if err != nil {
+		return false
+	}
+	sb, err := os.Lstat(b)
+	return err == nil && os.SameFile(sa, sb)
 }
 
 // folderGone refuses (not_found) a folder no longer at its stored path:

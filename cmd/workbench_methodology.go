@@ -156,7 +156,7 @@ func runWorkbenchMethodology(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("workbench %d: %w", id, err)
 	}
-	res, stepErr := applyWorkbenchMethodology(cmd.Context(), database, p, changes, workbenchMethodologyFlagCreateFile)
+	res, stepErr := applyWorkbenchMethodology(cmdContext(cmd), database, p, changes, workbenchMethodologyFlagCreateFile)
 	if workbenchFlagJSON {
 		return writeJSON(cmd.OutOrStdout(), res)
 	}

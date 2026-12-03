@@ -817,7 +817,10 @@ if (res.exit_code !== 0) {
    an edit, the existing automation's slug) and `reason` says why. For a
    workbench recipe pass `workbench_id`: on Approve the recipe is written to
    that workbench folder's `.watchtower/automations/<slug>.md` (it travels
-   with the repository) and nowhere else in the folder.
+   with the repository unless the folder keeps automations on this Mac, Agent
+   Settings → Automations) and nowhere else in the folder. From a session
+   worktree, edit the bench folder's file by its absolute path: a worktree has
+   no copy of an untracked recipe.
 5. If `draft_automation` answers `dry_run.status: "refused"`, say so: a recipe
    that is not confirmed yet can only be dry-run by the owner, from its card.
    Point the owner to **Dry run** on the card.
