@@ -1367,7 +1367,7 @@ final class RelayAccountCenterTests: XCTestCase {
                 XCTAssertEqual(center.purchase, .storeFailed)
                 XCTAssertEqual(bed.store.finished, [])
             } else {
-                try await bed.until("settled") { center.purchase == .done }
+                try await bed.until("settled and finished") { center.purchase == .done && bed.store.finished.count == 1 }
                 XCTAssertEqual(bed.store.finished.count, 1)
             }
         }

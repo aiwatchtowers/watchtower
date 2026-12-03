@@ -278,6 +278,31 @@ final class PermissionCardTests: XCTestCase {
         )
     }
 
+    /// #2577: the tower's session_stop takes the typing grant, as an
+    /// interrupt does, so Stop is offered on the same terms: the tower's
+    /// Allow and the phone's own typing toggle, on a live session.
+    func testStopTakesTheSameTypingTermsAsInterrupt() throws {
+        let replica = try snapshot([])
+        let working = try XCTUnwrap(replica.session(10), "the demo's working session")
+        func actions(_ grant: DeviceGrant?, requested: Bool = true) -> SessionActionsModel {
+            SessionActionsModel(session: working, snapshot: replica, inFlight: [], now: now, grant: grant, typingRequested: requested)
+        }
+
+        XCTAssertTrue(actions(grant()).canStop)
+        XCTAssertFalse(actions(grant(typing: false)).canStop, "the tower has not allowed typing")
+        XCTAssertFalse(actions(grant(), requested: false).canStop, "the phone's typing toggle is off")
+        XCTAssertFalse(actions(nil).canStop, "no grant read yet")
+        for model in [actions(grant(typing: false)), actions(grant(), requested: false), actions(nil)] {
+            XCTAssertEqual(model.canStop, model.canInterrupt, "Stop and Interrupt share the typing terms")
+            XCTAssertFalse(model.hasActions)
+        }
+        let stopping = SessionActionsModel(
+            session: working, snapshot: replica, inFlight: [SessionStarter.stopKey(10)], now: now,
+            grant: grant(), typingRequested: true
+        )
+        XCTAssertFalse(stopping.canStop, "one stop at a time")
+    }
+
     func testAPendingRequestShowsInNowAndTheBadge() throws {
         let replica = try snapshot([permissionRequestJSON(7, session: 12, [
             "summary": "rm -rf build\nClean the build", "created_at": DemoSeed.JSON.stamp(now.addingTimeInterval(-60))

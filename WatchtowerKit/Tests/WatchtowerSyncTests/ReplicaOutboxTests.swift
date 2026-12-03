@@ -302,11 +302,14 @@ final class ReplicaOutboxTests: XCTestCase {
         XCTAssertNil(overlay.first?.epoch)
         XCTAssertNil(overlay.first?.delivery)
         XCTAssertNil(overlay.first?.undeliveredReason)
+        XCTAssertNil(overlay.first?.answeredAt)
         XCTAssertEqual(try phone.store.outboxRows([.queued, .sent, .settled, .undelivered]), [])
         // The new columns, index and tables are there.
         let columns = try await phone.store.reader.read { db in try db.columns(in: "pending_actions").map(\.name) }
         XCTAssertTrue(
-            Set(columns).isSuperset(of: ["action_seq", "epoch", "record_seq", "sent_at", "delivery", "undelivered_reason"]))
+            Set(columns).isSuperset(of: [
+                "action_seq", "epoch", "record_seq", "sent_at", "delivery", "undelivered_reason", "answered_at"
+            ]))
         try await insertOrdered(1, phone)
         XCTAssertTrue(try phone.store.dismissAction(id: "old"))
         XCTAssertEqual(try phone.store.queuedControls(), [])

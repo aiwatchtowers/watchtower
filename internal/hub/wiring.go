@@ -54,6 +54,8 @@ var errNoSessionHost = errors.New("hub: no session host")
 // one fails.
 type noSessionHost struct{}
 
+var _ handlers.Hostless = noSessionHost{}
+
 func (noSessionHost) Live(context.Context, int64) (handlers.LiveRun, bool, error) {
 	return handlers.LiveRun{}, false, nil
 }
@@ -69,6 +71,11 @@ func (noSessionHost) Start(context.Context, handlers.StartRequest) (handlers.Sta
 }
 
 func (noSessionHost) Stop(context.Context, int64) error { return errNoSessionHost }
+
+func (noSessionHost) StopLaunch(context.Context, int64, uint64) error { return errNoSessionHost }
+
+// Hostless marks this port as a tower with no session host (handlers.Hostless).
+func (noSessionHost) Hostless() {}
 
 // wiring is the database part of a running hub (Plan 1b): the sources and
 // their runners, the action handlers, the data_version watch on its own read

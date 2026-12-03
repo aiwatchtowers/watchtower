@@ -37,7 +37,7 @@ func (h *Handlers) sessionReportRequest(ctx context.Context, r actions.Request) 
 		if h.d.Windows != nil {
 			var err error
 			if in, err = h.d.Windows.InReportWindow(ctx, sessionID); err != nil {
-				return failed(reasonWriteFailed, err.Error())
+				return writeFailed("session_report_request: reading the report window", err, "Your tower could not read this session report — try again")
 			}
 		}
 		if !in {

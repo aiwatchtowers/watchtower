@@ -88,7 +88,7 @@ Type into **Message the session…** and send. Your line shows under it:
 
 ### Stop, finish or see the report
 
-The **⋯** menu has **Stop**, **Finish** (asks the agent to wrap up), **Interrupt**, **Report and timeline** and **Open board target**. A Codex session takes no **Interrupt** from the phone; stop it on the Mac. Tasks not done yet whose branch is already merged into the branch of the task above them are counted apart, as on the Mac: "1 / 3 targets · 1 merged".
+The **⋯** menu has **Stop**, **Finish** (asks the agent to wrap up), **Interrupt**, **Report and timeline** and **Open board target**. **Stop** and **Interrupt** need **Type into sessions** and the Mac's **Allow…**. Codex takes no **Interrupt** from the phone. Open tasks merged into their parent's branch count apart, as on the Mac: "1 / 3 targets · 1 merged".
 
 ### Find a target on the board
 <!-- learn
@@ -117,7 +117,7 @@ kind: feature
 since: 0.26.2
 -->
 
-A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac right away, the same as **Run now** there. A recipe that asks before it runs asks on the phone. Each row shows its last run, and **Running** while one is in progress. Only running works from the phone: confirm, edit or turn recipes on and off on the Mac, and read their results in the Mac's **Inbox**. Running needs the same allow as starting sessions (see [Let the phone do more](iphone.md#let-the-phone-do-more)).
+A workbench with automations has an **Automations** tab beside **Sessions** and **Board**. **Run** starts one on the Mac now, as **Run now** does there; a recipe that asks first asks on the phone. Each row shows its last run, or **Running** during one. Your run reads **Sending…** until the tower answers, then **Received by your tower**. Confirm, edit or turn recipes on and off on the Mac; results land in its **Inbox**. Running needs the same allow as starting sessions (see [Let the phone do more](iphone.md#let-the-phone-do-more)).
 
 ### Keep the Mac awake for the phone
 <!-- learn

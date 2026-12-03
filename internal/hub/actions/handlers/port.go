@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 
 	"watchtower/internal/askanswer"
 )
@@ -69,4 +70,18 @@ type SessionPort interface {
 	Start(ctx context.Context, r StartRequest) (StartResult, error)
 	// Stop is a host Stop request: its Exit carries requested: true.
 	Stop(ctx context.Context, sessionID int64) error
+	// StopLaunch is Stop for the one launch the caller observed (LiveRun.Run):
+	// a run that is gone or relaunched since is ErrRunChanged, nothing
+	// stopped.
+	StopLaunch(ctx context.Context, sessionID int64, launch uint64) error
 }
+
+// ErrRunChanged is StopLaunch's answer for a session whose live run is not
+// the launch the caller observed (gone, or relaunched since): nothing is
+// stopped.
+var ErrRunChanged = errors.New("the session's run changed since it was observed")
+
+// Hostless marks the SessionPort of a tower with no session host (the hub's
+// noSessionHost): nothing is live there because nothing can run, so a stop
+// is refused session_not_running rather than applied.
+type Hostless interface{ Hostless() }
