@@ -15,7 +15,7 @@
 - Exclude line (dir-relative, passed to `EnsureGitExclude`/`RemoveGitExclude`): `.watchtower/automations/`; anchored by the existing `excludeLoc.anchor` (`/.watchtower/automations/` at a work tree's top, `/<rel>/.watchtower/automations/` for a subfolder).
 - States (JSON strings, exact): `git`, `local`, `overridden`, `ignored_elsewhere`, `not_git`. Decision table: spec §1 (our line present + any ignoring pattern → `local`; present + negation or none → `overridden`; absent + ignoring → `ignored_elsewhere`; absent + negation or none → `git`; no work tree → `not_git`).
 - Git reads: `check-ignore -v --non-matching --no-index -- .watchtower/automations/`, `ls-files -- .watchtower/automations/`, `diff --cached --name-only --diff-filter=D -- .watchtower/automations/`; write: `rm --cached -r --quiet -- .watchtower/automations/`. Never `git commit`.
-- Lock file: `<common>/info/watchtower-exclude.lock` (via `fsutil.LockFile`), held around every read-modify-write of `<common>/info/exclude`; left in place. Callers with a ctx pass it; devpack's ctx-less `EnsureGitExclude`/`RemoveGitExclude` wait at most `excludeLockWait` (var, 30 s) and then fail with "the git exclude file is locked by another Watchtower process" — never an unbounded wait.
+- Lock file: `<common>/info/watchtower-exclude.lock` (via `fsutil.LockFile`), held around every read-modify-write of `<common>/info/exclude`; left in place. Every writer takes it with its caller's context (spec §2): `EnsureGitExclude`/`RemoveGitExclude` gain a `ctx` first parameter, threaded from the callers; a cancelled or expired ctx returns "waiting for the exclude lock: <ctx err>" and writes nothing. No `context.Background()` anywhere on this path.
 - `--set` refused for `ignored_elsewhere`, `not_git`; allowed both ways from `overridden`. `--untrack` refused unless `local` or `ignored_elsewhere`. Writes refused under an agent marker (`checkFolderWriter`); the read is allowed.
 - The exclude line stays on `workbench folder remove`, `integrate remove` and workbench delete (D9).
 - Copy (exact): row captions — `git`: "Recipes are committed with the repository."; `local`: "Recipes stay on this Mac: git ignores .watchtower/automations/."; `overridden`: "Not ignored: <ignored_by> wins over Watchtower's line. Recipes still go to git."; `ignored_elsewhere`: "Git already ignores it: <ignored_by>"; `not_git`: "Not a git repository"; shared: "Applies to every checkout of this repository on this Mac, session worktrees included."; main folder: "New automations are saved here."; tracked header "These recipes are still in git:"; button **Remove from Git…**; dialog "Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself."; staged "Removal staged. Commit it yourself to finish."; In Git warning after untrack "Recipes will show up in git status" (state `git` with `untracked` non-empty); unknown state "Unknown state — update Watchtower"; section footer "Only on This Mac writes one line into .git/info/exclude; nothing is written into the repository."; a `warning` is shown under the row's caption in `Tone.warning`. `ignored_by` (`source:line:pattern`) is rendered as "source:line pattern" (e.g. ".gitignore:12 .watchtower/"), as in the mockup.
@@ -39,7 +39,7 @@
 
 **Files:**
 - Create: `internal/gitdir/exclude_lock.go`, `internal/gitdir/exclude_lock_test.go`
-- Modify: `internal/devpack/workbench_settings.go` (`EnsureGitExclude` ~1183, `RemoveGitExclude` ~1209, `locateGitExclude` ~1261 — return the common dir too)
+- Modify: `internal/devpack/workbench_settings.go` (`EnsureGitExclude` ~1183, `RemoveGitExclude` ~1209, `locateGitExclude` ~1261 — return the common dir too), `internal/devpack/codex_install.go`, `internal/devpack/workbench.go`, `internal/devpack/methodology.go`, `cmd/workbench_methodology.go` (ctx threading)
 - Modify: `internal/workbenchgit/worktree.go` (`ensureExcludeLine` ~231 — take the lock; callers at :139, :142), `internal/workbenchgit/spare.go` (:475, :478), `internal/workbenchgit/worktree_branch.go` (:66, :69), `internal/workbenchgit/worktree_include.go` (:122) — 7 callers, each passes its own ctx
 - Test: `internal/devpack/workbench_settings_test.go`, `internal/workbenchgit/worktree_test.go` (or a new `exclude_lock_test.go` there)
 
@@ -47,7 +47,7 @@
 - Produces: `gitdir.LockExclude(ctx context.Context, commonDir string) (unlock func(), err error)` — `MkdirAll(<common>/info, 0o755)` then `fsutil.LockFile(ctx, <common>/info/watchtower-exclude.lock)`; error wrapped "waiting for the exclude lock: …".
 - Produces: `devpack.AutomationsExcludeLine = ".watchtower/automations/"`; `devpack.HasOwnGitExclude(dir, line string) (bool, error)` — true when our block (not the owner's lines) holds `loc.anchor(line)`; `false, nil` outside a work tree.
 - Produces: `ensureExcludeLine(ctx context.Context, commonDir, comment, line string) error` (ctx added).
-- `EnsureGitExclude`/`RemoveGitExclude` keep their signatures (many callers, none with a ctx) and lock with `context.WithTimeout(context.Background(), excludeLockWait)`; `var excludeLockWait = 30 * time.Second` (a test seam).
+- `devpack.EnsureGitExclude(ctx context.Context, dir string, lines []string) ([]string, error)` and `devpack.RemoveGitExclude(ctx context.Context, dir string, lines []string) error` (ctx added). Their 6 callers, all in `internal/devpack`: `codex_install.go:146` (`InstallCodex`, has ctx), `:203` (`RemoveCodex` — rename its `_` ctx to `ctx`), `workbench.go:300` and `:328` (`installWorkbenchFiles` — add a `ctx` parameter, passed from `InstallWorkbench`), `:372` (`RemoveWorkbench`, has ctx), `methodology.go:224` (`SyncMethodology` — add `ctx context.Context` first; its one production caller `cmd/workbench_methodology.go:259` passes the command's ctx; update its 7 test calls). `HasOwnGitExclude` only reads and takes no lock.
 
 - [ ] **Step 1: Write the failing tests**
   - `TestLockExclude_CreatesInfoDirAndSerializes` (gitdir): a common dir without `info/`; first `LockExclude` succeeds and creates `info/watchtower-exclude.lock`; a second call with an already-cancelled ctx returns an error wrapping `context.Canceled` while the first holds; after unlock a third succeeds.
@@ -55,13 +55,13 @@
   - `TestHasOwnGitExclude_EscapedSubfolder` (devpack): repo with subfolder `acme [beta]`; `EnsureGitExclude(sub, {AutomationsExcludeLine})`; `HasOwnGitExclude(sub, AutomationsExcludeLine)` = true; the file holds `/acme \[beta\]/.watchtower/automations/` in the block.
   - `TestHasOwnGitExclude_OwnerLineIsNotOurs` (devpack): the same anchored line written by hand outside the block → `false`; `EnsureGitExclude` adds nothing (existing skip rule) → still `false`.
   - `TestHasOwnGitExclude_NotAWorkTree` → `false, nil`.
-  - `TestEnsureGitExclude_LockHeldFailsBounded` (devpack): hold `gitdir.LockExclude` in the test, set `excludeLockWait = 0` (restore in `t.Cleanup`) → `EnsureGitExclude` returns the "locked by another Watchtower process" error and the file is unchanged. No wall-clock wait.
+  - `TestEnsureGitExclude_LockHeldHonoursCallerCtx` (devpack): hold `gitdir.LockExclude` in the test; call `EnsureGitExclude` with an already-cancelled ctx → error wrapping `context.Canceled`, file unchanged; same for `RemoveGitExclude`. No wall-clock wait.
 
 - [ ] **Step 2: Run them to see them fail**
   Run: `go test ./internal/gitdir ./internal/devpack ./internal/workbenchgit -run 'LockExclude|ConcurrentWriters|HasOwnGitExclude'`
   Expected: FAIL (undefined `LockExclude`, `HasOwnGitExclude`, `AutomationsExcludeLine`; `ensureExcludeLine` arity).
 
-- [ ] **Step 3: Implement** `LockExclude`; `locateGitExclude` also returns the common dir (field `common` on `excludeLoc`); `EnsureGitExclude`/`RemoveGitExclude` lock before `readExclude` and unlock after `writeExclude`; `HasOwnGitExclude` = locate + `readExclude` + `slices.ContainsFunc(doc.block, trimCR(l)==p)`; `ensureExcludeLine` locks around its read + append; update its 7 callers to pass their ctx.
+- [ ] **Step 3: Implement** `LockExclude`; `locateGitExclude` also returns the common dir (field `common` on `excludeLoc`); `EnsureGitExclude`/`RemoveGitExclude` take ctx, lock before `readExclude` and unlock after `writeExclude`; thread ctx through the 6 callers listed above; `HasOwnGitExclude` = locate + `readExclude` + `slices.ContainsFunc(doc.block, trimCR(l)==p)`; `ensureExcludeLine` locks around its read + append; update its 7 callers to pass their ctx.
 
 - [ ] **Step 4: Run the package tests**
   Run: `go test ./internal/gitdir ./internal/devpack ./internal/workbenchgit` then `go test -race ./internal/workbenchgit -run ConcurrentWriters`
@@ -140,7 +140,7 @@
 - Modify: `docs/inventory/workbench.md` (PROJ-25), `docs/features/automations.md` ("Workbench automations": one paragraph), `docs/features/workbench.md` (the verb under folders), `docs/features/README.md` (summary lines of both notes)
 
 **Interfaces:**
-- Consumes: `workbenchgit.ReadFolderAutomations`, `UntrackAutomations`, `devpack.EnsureGitExclude`/`RemoveGitExclude`/`AutomationsExcludeLine`, `openFolderCmd(ctx, write)`, `workbenchfolders.Resolve`.
+- Consumes: `workbenchgit.ReadFolderAutomations`, `UntrackAutomations`, `devpack.EnsureGitExclude(ctx, …)`/`RemoveGitExclude(ctx, …)` with the command's ctx, `devpack.AutomationsExcludeLine`, `openFolderCmd(ctx, write)`, `workbenchfolders.Resolve`.
 - Produces (CLI): `watchtower workbench folder automations --workbench <id> --folder <id|name|path> [--set git|local] [--untrack] --json`. JSON `folderAutomationsJSON` (exact keys): `{"folder_id": int64, "state": string, "ignored_by": string (omitempty), "tracked": [string], "staged_removal": [string], "untracked": [string], "warning": string (omitempty — a git read that failed while the state is still known, e.g. git missing)}` — `tracked`/`staged_removal`/`untracked` never null. `untracked` and `warning`, and the refusal code `not_ignored`, are additions to the spec's §2 contract (recorded there). A refusal is `folderResultJSON`-style `{ok:false, error_code, error}` like the other folder verbs (codes: `not_found`, `not_git`, `ignored_elsewhere`, `not_ignored` for `--untrack` from `git`/`overridden`). After a write, the JSON is a fresh read.
 - `--set` and `--untrack` together → usage error. A write takes `lockFolders` (via `openFolderCmd(ctx, true)`).
 
