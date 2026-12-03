@@ -17,7 +17,7 @@ A workbench recipe lives in `<folder>/.watchtower/automations/*.md` (`automation
 - D7. The setting is not stored in the database: the exclude file is the only truth. `info/exclude` is per repository whatever the database says, so a stored per-folder value could only mirror it and drift (two bench folders of one repository, an owner's hand edit); a folder that is not a git repository has nothing to ignore, so it needs no setting. — this spec (prefer simple designs)
 - D8. The section lives on the existing Agent Settings page screen (one row per bench folder), not in a new sheet: the style guide allows a sheet only for a short blocking flow, and the screen already holds the folder's other settings. — this spec, after spec review round 1
 - D9. The exclude line stays when a folder leaves the bench (§1 "Leaving the bench"). — this spec
-- D10. The setting stays per folder on a multi-folder workbench (each repository its own row); the main folder's row is marked as where new recipes are saved. — conversation (owner's question on three repositories)
+- D10. On a multi-folder workbench the setting stays per folder, one row per repository — this is D1's "per-folder setting" (ask #2073), not a new choice. Marking the main folder's row as where new recipes are saved is this spec's addition (answers the owner's question in conversation on three repositories). — ask #2073 + this spec
 - D11. The Automations section's shots go to the owner as a review ask before the umbrella merges. — ask #2086
 
 ## 1. The state and where it lives

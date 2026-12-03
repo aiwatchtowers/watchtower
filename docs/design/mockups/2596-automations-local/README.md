@@ -1,11 +1,12 @@
 # Agent Settings — "Automations" section (#2596)
 
-Text mockup of the new section on the Agent Settings screen, below "Folder rules". Fixture data only. The light/dark shots come from `DesignShotCatalog` (`AgentSettingsShotFixtures`) in the Desktop task and are attached to the PR.
+Text mockup of the new section on the Agent Settings screen, below "Folder rules". One row per bench folder, the main folder (`acme-app`) first, marked as where new automations are saved. Fixture data only. The light/dark shots come from `DesignShotCatalog` (`AgentSettingsShotFixtures`) in the Desktop task and are attached to the PR.
 
 ```
 Automations
 ┌──────────────────────────────────────────────────────────────────────┐
 │ acme-app              [ In Git | Only on This Mac ]                  │
+│   New automations are saved here.                                    │
 │   Recipes stay on this Mac: git ignores .watchtower/automations/.    │
 │   Applies to every checkout of this repository on this Mac,          │
 │   session worktrees included.                                        │
