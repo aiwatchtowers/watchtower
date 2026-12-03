@@ -255,7 +255,7 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 			TurnID:         aiFlagTurn,
 		}
 		// The owner's Quick Connections, as the MCP-child transports get
-		// them; the automation editor gets none (quickConnectionsOn).
+		// them on every chat surface (quickConnectionsOn).
 		var ext []ai.ExternalMCPServer
 		if quickConnectionsOn(aiFlagSurface) {
 			ext = loadExternalMCPServersFrom(cfg, database, nil)
@@ -292,11 +292,11 @@ func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface string) fu
 }
 
 // quickConnectionsOn reports whether a chat surface mounts the owner's Quick
-// Connections. The automation editor carries only draft/save and read tools
-// (spec 2026-10-14 §14.5, D11) and the inbox Tune chat only its own (spec
-// 2026-11-28 §4); an external server may expose writes.
+// Connections: every chat surface does (the owner reversed D11 in asks #2068
+// and #2078). The QC-02 per-tool allowlist and the organization's policy still
+// bound what an external server may offer, writes included.
 func quickConnectionsOn(surface string) bool {
-	return surface != tools.AutomationEditorSurface && surface != tools.SurfaceInboxTuning
+	return tools.KnownChatSurface(surface)
 }
 
 // loadExternalMCPServers reads the owner's enabled external MCP connections

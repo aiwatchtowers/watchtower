@@ -10,6 +10,8 @@ import (
 
 	"watchtower/internal/ai"
 	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/externalmcp"
 	"watchtower/internal/policy/policytest"
 	"watchtower/internal/providerhealth"
 	"watchtower/internal/providerrouting"
@@ -176,17 +178,44 @@ func TestRouting_CheckCapabilityReadsCaps(t *testing.T) {
 	assert.False(t, got)
 }
 
-// A surface that mounts no Quick Connection never checks them on the reserve
-// (no database is opened: the path is a folder), while the main chat does.
-func TestQueryReserveCapable_SurfacesWithoutQuickConnections(t *testing.T) {
+// Every chat surface reads the owner's Quick Connections on a reserve check
+// (here the path is a folder, so opening the database fails): a fallback must
+// not silently drop tools the chat had. A non-chat tool set checks none.
+func TestQueryReserveCapable_EveryChatSurfaceNeedsConnections(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.AI.Provider = "claude"
-	missing := t.TempDir() // a folder: opening it as a database fails
-	for _, surface := range []string{tools.AutomationEditorSurface} {
-		ok, err := queryReserveCapable(cfg, missing, "chat", surface)("codex")
-		require.NoError(t, err, surface)
-		assert.True(t, ok, surface)
+	missing := t.TempDir()
+	for _, surface := range tools.ChatSurfaces() {
+		_, err := queryReserveCapable(cfg, missing, "chat", surface)("codex")
+		require.Error(t, err, surface)
 	}
-	_, err := queryReserveCapable(cfg, missing, "chat", "main")("codex")
-	require.Error(t, err, "the main chat reads its Quick Connections")
+	ok, err := queryReserveCapable(cfg, missing, "", "main")("codex")
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+// With an enabled Quick Connection whose secret env conflicts with the
+// reserve provider's launch environment, the reserve is refused on every chat
+// surface, automation_editor and inbox_tuning included (as on main).
+func TestQueryReserveCapable_EveryChatSurfaceRefusesAReserveThatCannotMount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("QC_RESERVE_TOKEN", "from-the-environment")
+	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "claude"}}
+	dbPath := cfg.DBPath()
+	database, err := db.Open(dbPath)
+	require.NoError(t, err)
+	connID, err := database.InsertExternalConnection(db.ExternalConnection{
+		Name: "trello", Kind: "stdio", Command: "npx", Enabled: true,
+	})
+	require.NoError(t, err)
+	require.NoError(t, externalmcp.NewSecretStore(cfg.WorkspaceDir(), connID).Save(&externalmcp.Secret{
+		Env: map[string]string{"QC_RESERVE_TOKEN": "the-connections-own"},
+	}))
+	require.NoError(t, database.Close())
+
+	for _, surface := range tools.ChatSurfaces() {
+		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface)("codex")
+		require.NoError(t, err, surface)
+		assert.False(t, ok, "%s: a reserve that drops the connection is refused", surface)
+	}
 }
