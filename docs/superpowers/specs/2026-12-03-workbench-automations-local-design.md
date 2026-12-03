@@ -96,12 +96,17 @@ JSON (`folderAutomationsJSON`), the contract the Desktop decodes:
   "state": "git | local | overridden | ignored_elsewhere | not_git",
   "ignored_by": ".gitignore:12:.watchtower/",
   "tracked": [".watchtower/automations/release.md"],
-  "staged_removal": [".watchtower/automations/release.md"]
+  "staged_removal": [".watchtower/automations/release.md"],
+  "untracked": [],
+  "warning": ""
 }
 ```
 
 - `tracked`: `git ls-files -- .watchtower/automations/` in the folder (paths relative to the folder). Empty for `not_git`.
 - `staged_removal`: paths deleted in the index but still present on disk (`git diff --cached --name-only --diff-filter=D -- .watchtower/automations/`), so the row can say "Removal staged — commit it yourself" after `--untrack` and after a relaunch.
+- `untracked` (added in the plan): `git ls-files --others --exclude-standard -- .watchtower/automations/` — recipes `git status` would show as new; the In Git warning "Recipes will show up in git status" is shown when the state is `git` and this is non-empty, so it survives a commit and a relaunch.
+- `warning` (added in the plan, omitempty): a git read that failed while the state is still known (git missing); the row shows it, the picker stays usable.
+- Refusals are `{ok:false, error_code, error}` like the other folder verbs; codes `not_found`, `not_git`, `ignored_elsewhere`, `not_ignored` (`--untrack` while `git`/`overridden`).
 - `state`: one of the five values of §1. The Swift `FolderAutomationsState` decodes an unknown value as `.unknown` (row shows "Unknown state — update Watchtower", picker disabled) instead of failing the whole response; tested by `FolderAutomationsDecodingTests` with every value plus an unknown one, and the Go side by `TestFolderAutomations_JSONStates`.
 - `ignored_by`: for `ignored_elsewhere` and `overridden`, `check-ignore -v`'s `source:line:pattern` of the deciding pattern.
 
@@ -152,7 +157,7 @@ Mockup: [`docs/design/mockups/2596-automations-local/`](../../design/mockups/259
 
 ## 6. Docs
 
-- `docs/guide/features/workbench/folders.md` (7.3 KB with cards, room): new `### Keep automations out of git` (where the switch is, one row per folder and new recipes going to the main folder, what it writes, linked worktrees, session worktrees, the line left behind when a folder leaves the bench, how to drop it) with a Learn card (`since: next`, `area: workbench`).
+- `docs/guide/features/workbench/folders.md` (7.3 KB with cards, room): new `### Keep automations out of git` (where the switch is, one row per folder and new recipes going to the main folder, what it writes, linked worktrees, session worktrees, the line left behind when a folder leaves the bench, how to drop it) with a Learn card (`since: next`, `area: automations` — `workbench` is not in the Learn vocabulary).
 - `docs/guide/features/automations-recipes.md:81` says a workbench recipe lives in `.watchtower/automations/` "so it travels with the repository" — rewritten to "…so it travels with the repository, unless the folder keeps automations on this Mac ([Folders](workbench/folders.md#keep-automations-out-of-git))", trimming elsewhere on that page if `TestFeaturePagesUnder8KB` (size without Learn cards) needs it. `docs/guide/features/automations.md` names no repository behaviour and is not touched.
 - `docs/features/automations.md` "Workbench automations": one paragraph on the setting. `docs/features/workbench.md`: the new verb under folders. `docs/features/README.md` summary line updated.
 - `docs/inventory/workbench.md`: a new contract PROJ-NN "a bench folder's automations exclude line survives remove/delete" with its guard test.

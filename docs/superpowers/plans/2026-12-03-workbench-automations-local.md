@@ -15,10 +15,10 @@
 - Exclude line (dir-relative, passed to `EnsureGitExclude`/`RemoveGitExclude`): `.watchtower/automations/`; anchored by the existing `excludeLoc.anchor` (`/.watchtower/automations/` at a work tree's top, `/<rel>/.watchtower/automations/` for a subfolder).
 - States (JSON strings, exact): `git`, `local`, `overridden`, `ignored_elsewhere`, `not_git`. Decision table: spec §1 (our line present + any ignoring pattern → `local`; present + negation or none → `overridden`; absent + ignoring → `ignored_elsewhere`; absent + negation or none → `git`; no work tree → `not_git`).
 - Git reads: `check-ignore -v --non-matching --no-index -- .watchtower/automations/`, `ls-files -- .watchtower/automations/`, `diff --cached --name-only --diff-filter=D -- .watchtower/automations/`; write: `rm --cached -r --quiet -- .watchtower/automations/`. Never `git commit`.
-- Lock file: `<common>/info/watchtower-exclude.lock` (via `fsutil.LockFile`), held around every read-modify-write of `<common>/info/exclude`; left in place.
+- Lock file: `<common>/info/watchtower-exclude.lock` (via `fsutil.LockFile`), held around every read-modify-write of `<common>/info/exclude`; left in place. Callers with a ctx pass it; devpack's ctx-less `EnsureGitExclude`/`RemoveGitExclude` wait at most `excludeLockWait` (var, 30 s) and then fail with "the git exclude file is locked by another Watchtower process" — never an unbounded wait.
 - `--set` refused for `ignored_elsewhere`, `not_git`; allowed both ways from `overridden`. `--untrack` refused unless `local` or `ignored_elsewhere`. Writes refused under an agent marker (`checkFolderWriter`); the read is allowed.
 - The exclude line stays on `workbench folder remove`, `integrate remove` and workbench delete (D9).
-- Copy (exact): row captions — `git`: "Recipes are committed with the repository."; `local`: "Recipes stay on this Mac: git ignores .watchtower/automations/."; `overridden`: "Not ignored: <ignored_by> wins over Watchtower's line. Recipes still go to git."; `ignored_elsewhere`: "Git already ignores it: <ignored_by>"; `not_git`: "Not a git repository"; shared: "Applies to every checkout of this repository on this Mac, session worktrees included."; main folder: "New automations are saved here."; tracked header "These recipes are still in git:"; button **Remove from Git…**; dialog "Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself."; staged "Removal staged. Commit it yourself to finish."; In Git warning after untrack "Recipes will show up in git status"; unknown state "Unknown state — update Watchtower".
+- Copy (exact): row captions — `git`: "Recipes are committed with the repository."; `local`: "Recipes stay on this Mac: git ignores .watchtower/automations/."; `overridden`: "Not ignored: <ignored_by> wins over Watchtower's line. Recipes still go to git."; `ignored_elsewhere`: "Git already ignores it: <ignored_by>"; `not_git`: "Not a git repository"; shared: "Applies to every checkout of this repository on this Mac, session worktrees included."; main folder: "New automations are saved here."; tracked header "These recipes are still in git:"; button **Remove from Git…**; dialog "Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself."; staged "Removal staged. Commit it yourself to finish."; In Git warning after untrack "Recipes will show up in git status" (state `git` with `untracked` non-empty); unknown state "Unknown state — update Watchtower"; section footer "Only on This Mac writes one line into .git/info/exclude; nothing is written into the repository."; a `warning` is shown under the row's caption in `Tone.warning`. `ignored_by` (`source:line:pattern`) is rendered as "source:line pattern" (e.g. ".gitignore:12 .watchtower/"), as in the mockup.
 - Workbench procedure: umbrella `feature/2596-automations-local` off main; each task in its own worktree on a branch off the umbrella, merged into it locally (`git merge`) after its review; the full gate (every `.github/workflows/*.yml` job locally) once on the umbrella before its single PR into main. Inner loop per task only: `go test ./internal/<pkg>` / `go test ./cmd -run …`, `make lint-diff`; Swift `make test-swift FILTER=…` + `make lint-swift` (lint-diff never checks Swift). No `sleep`/polling; long commands in the background.
 - Tests that create git repositories: the package's `TestMain` already calls `gittest.DisableBackgroundGit()` (`internal/workbenchgit`, `internal/sessioncleanup`, `cmd`); keep it.
 - Public repo: fixtures use `acme`, `example.com`; no live paths.
@@ -40,14 +40,14 @@
 **Files:**
 - Create: `internal/gitdir/exclude_lock.go`, `internal/gitdir/exclude_lock_test.go`
 - Modify: `internal/devpack/workbench_settings.go` (`EnsureGitExclude` ~1183, `RemoveGitExclude` ~1209, `locateGitExclude` ~1261 — return the common dir too)
-- Modify: `internal/workbenchgit/worktree.go` (`ensureExcludeLine` ~231 — take the lock; its 8 callers already have a ctx)
+- Modify: `internal/workbenchgit/worktree.go` (`ensureExcludeLine` ~231 — take the lock; callers at :139, :142), `internal/workbenchgit/spare.go` (:475, :478), `internal/workbenchgit/worktree_branch.go` (:66, :69), `internal/workbenchgit/worktree_include.go` (:122) — 7 callers, each passes its own ctx
 - Test: `internal/devpack/workbench_settings_test.go`, `internal/workbenchgit/worktree_test.go` (or a new `exclude_lock_test.go` there)
 
 **Interfaces:**
 - Produces: `gitdir.LockExclude(ctx context.Context, commonDir string) (unlock func(), err error)` — `MkdirAll(<common>/info, 0o755)` then `fsutil.LockFile(ctx, <common>/info/watchtower-exclude.lock)`; error wrapped "waiting for the exclude lock: …".
 - Produces: `devpack.AutomationsExcludeLine = ".watchtower/automations/"`; `devpack.HasOwnGitExclude(dir, line string) (bool, error)` — true when our block (not the owner's lines) holds `loc.anchor(line)`; `false, nil` outside a work tree.
 - Produces: `ensureExcludeLine(ctx context.Context, commonDir, comment, line string) error` (ctx added).
-- `EnsureGitExclude`/`RemoveGitExclude` keep their signatures and take the lock with `context.Background()` (held for one local read + write; no git, no network inside).
+- `EnsureGitExclude`/`RemoveGitExclude` keep their signatures (many callers, none with a ctx) and lock with `context.WithTimeout(context.Background(), excludeLockWait)`; `var excludeLockWait = 30 * time.Second` (a test seam).
 
 - [ ] **Step 1: Write the failing tests**
   - `TestLockExclude_CreatesInfoDirAndSerializes` (gitdir): a common dir without `info/`; first `LockExclude` succeeds and creates `info/watchtower-exclude.lock`; a second call with an already-cancelled ctx returns an error wrapping `context.Canceled` while the first holds; after unlock a third succeeds.
@@ -55,12 +55,13 @@
   - `TestHasOwnGitExclude_EscapedSubfolder` (devpack): repo with subfolder `acme [beta]`; `EnsureGitExclude(sub, {AutomationsExcludeLine})`; `HasOwnGitExclude(sub, AutomationsExcludeLine)` = true; the file holds `/acme \[beta\]/.watchtower/automations/` in the block.
   - `TestHasOwnGitExclude_OwnerLineIsNotOurs` (devpack): the same anchored line written by hand outside the block → `false`; `EnsureGitExclude` adds nothing (existing skip rule) → still `false`.
   - `TestHasOwnGitExclude_NotAWorkTree` → `false, nil`.
+  - `TestEnsureGitExclude_LockHeldFailsBounded` (devpack): hold `gitdir.LockExclude` in the test, set `excludeLockWait = 0` (restore in `t.Cleanup`) → `EnsureGitExclude` returns the "locked by another Watchtower process" error and the file is unchanged. No wall-clock wait.
 
 - [ ] **Step 2: Run them to see them fail**
   Run: `go test ./internal/gitdir ./internal/devpack ./internal/workbenchgit -run 'LockExclude|ConcurrentWriters|HasOwnGitExclude'`
   Expected: FAIL (undefined `LockExclude`, `HasOwnGitExclude`, `AutomationsExcludeLine`; `ensureExcludeLine` arity).
 
-- [ ] **Step 3: Implement** `LockExclude`; `locateGitExclude` also returns the common dir (field `common` on `excludeLoc`); `EnsureGitExclude`/`RemoveGitExclude` lock before `readExclude` and unlock after `writeExclude`; `HasOwnGitExclude` = locate + `readExclude` + `slices.ContainsFunc(doc.block, trimCR(l)==p)`; `ensureExcludeLine` locks around its read + append; update its 8 callers to pass their ctx.
+- [ ] **Step 3: Implement** `LockExclude`; `locateGitExclude` also returns the common dir (field `common` on `excludeLoc`); `EnsureGitExclude`/`RemoveGitExclude` lock before `readExclude` and unlock after `writeExclude`; `HasOwnGitExclude` = locate + `readExclude` + `slices.ContainsFunc(doc.block, trimCR(l)==p)`; `ensureExcludeLine` locks around its read + append; update its 7 callers to pass their ctx.
 
 - [ ] **Step 4: Run the package tests**
   Run: `go test ./internal/gitdir ./internal/devpack ./internal/workbenchgit` then `go test -race ./internal/workbenchgit -run ConcurrentWriters`
@@ -97,6 +98,7 @@
       IgnoredBy     string   // "source:line:pattern" of the deciding pattern; "" unless overridden/ignored_elsewhere
       Tracked       []string // folder-relative, never nil
       StagedRemoval []string // folder-relative, never nil
+      Untracked     []string // `ls-files --others --exclude-standard` — recipes git status would show as new; never nil
   }
   func ReadFolderAutomations(ctx context.Context, o Options) (FolderAutomations, error)   // o.Folder = the bench folder
   func UntrackAutomations(ctx context.Context, o Options) error
@@ -110,6 +112,7 @@
   - `TestAutomationsState_OurLineAndGitignoreBoth` — our line + `.gitignore` `.watchtower/` → `local`; after `RemoveGitExclude` → `ignored_elsewhere`, `IgnoredBy` starts with `.gitignore:1:`.
   - `TestAutomationsState_NotGit` — plain dir → `not_git`, no git process run (fake `o.Run` that fails the test if called).
   - `TestAutomationsState_TrackedAndStaged` — commit `.watchtower/automations/release.md`, set local → `Tracked` = `[".watchtower/automations/release.md"]`; `UntrackAutomations` → `StagedRemoval` = same path, file still on disk, `git log` count unchanged (no commit).
+  - `TestAutomationsState_UntrackedAfterCommitAndBackToGit` — commit a recipe, set local, untrack, commit the removal, `RemoveGitExclude` → state `git`, `Tracked` empty, `Untracked` = `[".watchtower/automations/release.md"]`.
   - `TestAutomationsState_Subfolder` — bench folder `repo/app`; paths relative to `app`.
   - `TestUntrackAutomations_IndexLocked` — create `.git/index.lock` → error mentioning `index.lock`; `Tracked` unchanged, `StagedRemoval` empty.
   - `TestAutomationsState_NoGitBinary` — `o.Locate` returns false, our line set → `State` `local` + error `errors.Is(err, ErrGitMissing)`.
@@ -119,7 +122,7 @@
   Run: `go test ./internal/workbenchgit ./internal/sessioncleanup -run 'AutomationsState|UntrackAutomations|SessionWorktreeSeesNoRecipes'`
   Expected: FAIL (undefined symbols); the sessioncleanup row may already pass — then it stays as a guard.
 
-- [ ] **Step 3: Implement** via `open(o)` + `r.in(folder).git(ctx, …)` for reads and the write (`git rm` runs as an owner write — check `ownerWrite`'s allowlist in `run.go` and add `rm --cached` there if writes are filtered). Parse `check-ignore -v --non-matching` output: `<source>:<line>:<pattern>\t<path>`; an empty source (`::\t…`) = no match; a pattern starting `!` = negation. Apply the spec §1 table with `HasOwnGitExclude`. `ls-files -z` / `diff -z` parsing.
+- [ ] **Step 3: Implement** via `open(o)` + `r.in(folder).git(ctx, …)` for reads and the write (`git rm` runs as an owner write — check `ownerWrite`'s allowlist in `run.go` and add `rm --cached` there if writes are filtered). Parse `check-ignore -v --non-matching` output: `<source>:<line>:<pattern>\t<path>`; an empty source (`::\t…`) = no match; a pattern starting `!` = negation. Apply the spec §1 table with `HasOwnGitExclude`. `ls-files -z` (tracked and `--others --exclude-standard`) / `diff -z` parsing.
 
 - [ ] **Step 4: Run** `go test ./internal/workbenchgit ./internal/sessioncleanup` and `make lint-diff`. Expected: PASS.
 
@@ -138,7 +141,7 @@
 
 **Interfaces:**
 - Consumes: `workbenchgit.ReadFolderAutomations`, `UntrackAutomations`, `devpack.EnsureGitExclude`/`RemoveGitExclude`/`AutomationsExcludeLine`, `openFolderCmd(ctx, write)`, `workbenchfolders.Resolve`.
-- Produces (CLI): `watchtower workbench folder automations --workbench <id> --folder <id|name|path> [--set git|local] [--untrack] --json`. JSON `folderAutomationsJSON` (exact keys): `{"folder_id": int64, "state": string, "ignored_by": string (omitempty), "tracked": [string], "staged_removal": [string], "warning": string (omitempty — a git read that failed while the state is still known, e.g. git missing)}` — `tracked`/`staged_removal` never null. A refusal is `folderResultJSON`-style `{ok:false, error_code, error}` like the other folder verbs (codes: `not_found`, `not_git`, `ignored_elsewhere`, `not_ignored` for `--untrack` from `git`/`overridden`). After a write, the JSON is a fresh read.
+- Produces (CLI): `watchtower workbench folder automations --workbench <id> --folder <id|name|path> [--set git|local] [--untrack] --json`. JSON `folderAutomationsJSON` (exact keys): `{"folder_id": int64, "state": string, "ignored_by": string (omitempty), "tracked": [string], "staged_removal": [string], "untracked": [string], "warning": string (omitempty — a git read that failed while the state is still known, e.g. git missing)}` — `tracked`/`staged_removal`/`untracked` never null. `untracked` and `warning`, and the refusal code `not_ignored`, are additions to the spec's §2 contract (recorded there). A refusal is `folderResultJSON`-style `{ok:false, error_code, error}` like the other folder verbs (codes: `not_found`, `not_git`, `ignored_elsewhere`, `not_ignored` for `--untrack` from `git`/`overridden`). After a write, the JSON is a fresh read.
 - `--set` and `--untrack` together → usage error. A write takes `lockFolders` (via `openFolderCmd(ctx, true)`).
 
 - [ ] **Step 1: Write the failing tests** (`cmd`, real repos, the existing folder-test harness):
@@ -188,7 +191,7 @@
   enum FolderAutomationsState: String, Decodable { case git, local, overridden, ignoredElsewhere = "ignored_elsewhere", notGit = "not_git", unknown
       // init(from:) maps any other string to .unknown
   }
-  struct FolderAutomations: Decodable, Equatable { let folderID: Int64; let state: FolderAutomationsState; let ignoredBy: String?; let tracked: [String]; let stagedRemoval: [String]; let warning: String? }
+  struct FolderAutomations: Decodable, Equatable { let folderID: Int64; let state: FolderAutomationsState; let ignoredBy: String?; let tracked: [String]; let stagedRemoval: [String]; let untracked: [String]; let warning: String? }
   extension WorkbenchCLI { func folderAutomations(workbenchID: Int64, folderID: Int64, set: FolderAutomationsMode? = nil, untrack: Bool = false) async throws -> FolderAutomations }
   enum FolderAutomationsMode: String { case git, local }
   @MainActor @Observable final class FolderAutomationsViewModel { var rows: [Int64: Result<FolderAutomations, Error>]; func load(workbenchID:folders:) async; func set(_:folderID:) async; func untrack(folderID:) async }
@@ -197,17 +200,17 @@
 
 - [ ] **Step 1: Write the failing tests**
   - `FolderAutomationsDecodingTests` (in `WorkbenchCLIFolderTests.swift`): each of the five states decodes; `"something_new"` decodes to `.unknown` without throwing; `tracked: []` → empty array.
-  - `FolderAutomationsViewModelTests`: load fills one row per folder (fake runner with pinned JSON); `set(.local)` calls `workbench folder automations … --set local --json` then re-reads; an error on one folder leaves the others; caption mapping — `.git` after a staged removal → "Recipes will show up in git status"; `.ignoredElsewhere` → picker disabled; `.unknown` → "Unknown state — update Watchtower", picker disabled; the main folder's row has "New automations are saved here.".
+  - `FolderAutomationsViewModelTests`: load fills one row per folder (fake runner with pinned JSON); `set(.local)` calls `workbench folder automations … --set local --json` then re-reads; an error on one folder leaves the others; caption mapping — `.git` with `untracked` non-empty (also on a fresh load, i.e. after a relaunch) → "Recipes will show up in git status", with `untracked` empty → no warning; a `warning` in the JSON is shown on that row and the picker stays enabled; `.ignoredElsewhere` → picker disabled; `.unknown` → "Unknown state — update Watchtower", picker disabled; the main folder's row has "New automations are saved here."; `untrack` failing (fake runner exits non-zero with "index.lock exists") → that row's inline error carries the message, `tracked` still listed, **Remove from Git…** still shown; an `ok:false` refusal (`ignored_elsewhere`) on `set` → that row's inline error, the other rows unchanged; `ignored_by` ".gitignore:12:.watchtower/" renders "Git already ignores it: .gitignore:12 .watchtower/".
 
 - [ ] **Step 2: Run them to see them fail**
   Run: `make test-swift FILTER='FolderAutomationsDecodingTests|FolderAutomationsViewModelTests'`
   Expected: FAIL (undefined types).
 
-- [ ] **Step 3: Implement** the model, call, view model and section with `SettingsSection(title: "Automations")`, one `SettingRow` per `vm.benchFolders[project.id]?.live` folder (main first), `KitSegmentedPicker`, kit secondary button **Remove from Git…** + `confirmationDialog`; exact copy from Global Constraints; subtitle → "How this workbench's agents work: their methodology, the ask guard, the finish check, your instructions and where its automations live." Read `docs/design/desktop-style-guide.md` first; mockup `docs/design/mockups/2596-automations-local/README.md`.
+- [ ] **Step 3: Implement** the model, call, view model and section with `SettingsSection(title: "Automations")`, one `SettingRow` per `vm.benchFolders[project.id]?.live` folder (main first), `KitSegmentedPicker`, the section footer, kit secondary button **Remove from Git…** + `confirmationDialog`; exact copy from Global Constraints; subtitle → "How this workbench's agents work: their methodology, the ask guard, the finish check, your instructions and where its automations live." Read `docs/design/desktop-style-guide.md` first; mockup `docs/design/mockups/2596-automations-local/README.md`.
 
 - [ ] **Step 4: Shots** — extend `AgentSettingsShotFixtures` with a fake runner answering the section's calls for `acme-app` (main, `local`, two tracked), `acme-docs` (`git`), `notes` (`not_git`); `make desktop-shots DESKTOP_SHOTS=<scratch dir>`; open the agent-settings light/dark PNGs and check: soft fills, no hard borders, nothing clipped. Copy the two PNGs to `docs/design/mockups/2596-automations-local/` (agent-settings-automations-light.png / -dark.png).
 
-- [ ] **Step 5: Guide** — `folders.md`: `### Keep automations out of git` (where the switch is; one row per folder, new recipes saved in the main folder; Only on This Mac writes one line into `.git/info/exclude`, nothing into the repository; shared by every checkout of the repository; session worktrees have no recipes, edit the bench folder's file; Remove from Git… stages, you commit; the line stays when the folder leaves the bench, drop it with In Git or by hand) + Learn card `id: folders-automations-local`, `area: development`, `level: power`, `kind: feature`, `since: next`, `action: nav:workbench` if the nav target exists, else none. `automations-recipes.md:81` → "…so it travels with the repository, unless the folder keeps automations on this Mac ([Folders](workbench/folders.md#keep-automations-out-of-git))." Follow `docs/guide/WRITING.md`.
+- [ ] **Step 5: Guide** — `folders.md`: `### Keep automations out of git` (where the switch is; one row per folder, new recipes saved in the main folder; Only on This Mac writes one line into `.git/info/exclude`, nothing into the repository; shared by every checkout of the repository; session worktrees have no recipes, edit the bench folder's file; Remove from Git… stages, you commit; the line stays when the folder leaves the bench, drop it with In Git or by hand) + Learn card `id: folders-automations-local`, `area: automations`, `level: power`, `kind: feature`, `since: next`, `action: nav:workbench` if the nav target exists, else none. `automations-recipes.md:81` → "…so it travels with the repository, unless the folder keeps automations on this Mac ([Folders](workbench/folders.md#keep-automations-out-of-git))." Follow `docs/guide/WRITING.md`.
 
 - [ ] **Step 6: Run** `make test-swift FILTER='FolderAutomations|WorkbenchCLIFolder|AgentSettings'`, `make lint-swift`, `go test ./docs/guide ./internal/learn`. Expected: PASS (`TestFeaturePagesUnder8KB` green; trim `automations-recipes.md` elsewhere if needed).
 
