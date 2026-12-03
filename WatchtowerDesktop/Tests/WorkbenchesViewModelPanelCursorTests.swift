@@ -197,11 +197,12 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
 
     /// Board #2621: a hovered Ready-to-check row's trailing controls (the
     /// ask count, Review Branch, the ✕) took most of its details line, and
-    /// the gaps around them, the tab's padding and the nesting indent did
-    /// nothing. A clear layer behind the whole tab opens the session: in
-    /// the background, so the buttons above it keep their own clicks (an
-    /// overlay would take them), and under `.disabled`, so a row being
-    /// cleaned up does not open from it either.
+    /// the gaps around them and the nesting indent did nothing. A clear
+    /// layer behind the row opens the session: in the background, so the
+    /// buttons above it keep their own clicks (an overlay would take them);
+    /// inside the tab, so the tab's hover fill behind it never takes the
+    /// click first; under `.disabled`, so a row being cleaned up does not
+    /// open from it either.
     func testTheLayerBehindTheTabOpensTheSession() async throws {
         let vm = makeVM()
         let (a, _, _) = try await threeRows(vm)
