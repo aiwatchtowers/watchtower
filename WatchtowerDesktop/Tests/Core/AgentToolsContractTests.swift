@@ -15,11 +15,14 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertTrue(block.contains("awaits their approval"))
     }
 
-    func testTargetBlockOmitsCreateTargetAndDrawsTheLine() {
+    /// Since ask #2094 the target block names main's whole set (spec 2026-12-03 §1) and keeps the line: this task's
+    /// vertical line through `watchtower-action` blocks, anything else through the tools' cards.
+    func testTargetBlockOffersMainSetAndDrawsTheLine() {
         let block = AgentToolsContract.promptBlock(surface: .target)
-        XCTAssertFalse(block.contains("create_target"))
-        XCTAssertTrue(block.contains("create_jira_issue"))
+        XCTAssertEqual(Self.named(block), Self.named(AgentToolsContract.promptBlock(surface: .main)))
+        XCTAssertTrue(block.contains("- create_target — "))
         XCTAssertTrue(block.contains("watchtower-action"), "coexistence rule with the block grammar")
+        XCTAssertFalse(block.contains("Never create other Watchtower tasks from here"))
     }
 
     func testNoToolsBlockIsHonest() {
@@ -109,7 +112,7 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertTrue(block.contains("draft and dry-run first; Save is the owner's Approve on the card"))
         XCTAssertFalse(block.contains("watchtower-action"))
         XCTAssertTrue(AgentToolsContract.promptBlock(surface: .main).contains("- save_automation — "))
-        XCTAssertFalse(AgentToolsContract.promptBlock(surface: .target).contains("save_automation"))
+        XCTAssertFalse(AgentToolsContract.promptBlock(surface: .target).contains("- draft_automation — "))
     }
 
     func testBothBlocksTeachConfluenceEditing() {
@@ -128,7 +131,7 @@ final class AgentToolsContractTests: XCTestCase {
             XCTAssertTrue(block.contains("- \(tool) — "), tool)
         }
         for tool in ["create_track", "create_idea", "remind_me"] {
-            XCTAssertFalse(block.contains("- \(tool) — "), "\(tool) is main-chat only")
+            XCTAssertTrue(block.contains("- \(tool) — "), "\(tool) is on every chat since ask #2094")
         }
     }
 }

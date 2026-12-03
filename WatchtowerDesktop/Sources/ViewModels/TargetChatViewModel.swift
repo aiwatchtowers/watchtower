@@ -826,7 +826,9 @@ final class TargetChatViewModel {
     the directive implies. Findings beyond the mandate (sibling branches, other
     people's blockers) go into your prose reply, NEVER into actions. Never emit
     actions the owner did not ask for, and never create targets outside this
-    task's vertical line.
+    task's vertical line with an action block. When the owner asks for work
+    outside it (another task, an issue, a message), propose it with the write
+    tools when AGENT ACTIONS below lists them; without them, say so in prose.
 
     WHERE BLOCKS GO: write action blocks after your last tool call, at the end
     of your reply. A block written before a tool call is ignored, so after a

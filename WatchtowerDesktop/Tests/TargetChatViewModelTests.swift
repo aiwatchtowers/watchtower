@@ -1368,7 +1368,9 @@ final class TargetChatViewModelTests: XCTestCase {
         let prompt = TargetChatViewModel.buildSystemPrompt(target: target, dbPool: manager.dbPool)
         XCTAssertTrue(prompt.contains("=== AGENT ACTIONS ==="))
         XCTAssertTrue(prompt.contains("create_jira_issue"))
-        XCTAssertFalse(prompt.contains("- create_target"), "TGT-BRIEF-01: no top-level task creation from a target chat")
+        XCTAssertTrue(prompt.contains("Anything else the owner asks for — another task, a Jira or Linear issue, a Slack "
+                                      + "message, a track or an idea — goes through the write tools above"),
+                      "TGT-BRIEF-01 axis 3 lifted (ask #2094): other work items through a card, the block grammar kept")
         XCTAssertTrue(prompt.contains("=== TASK ACTIONS ==="), "the block grammar is unchanged")
         let ollama = TargetChatViewModel.buildSystemPrompt(target: target, dbPool: manager.dbPool, toolsAvailable: false)
         XCTAssertFalse(ollama.contains("=== AGENT ACTIONS ==="))

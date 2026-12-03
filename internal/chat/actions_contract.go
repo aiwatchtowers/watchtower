@@ -19,7 +19,7 @@ func ActionsContract(surface string) string {
 	case "main":
 		lines = concat(actionsHeader, mainActionTools, mainActionsRules)
 	case "target":
-		lines = concat(actionsHeader, targetActionTools, actionsRules)
+		lines = concat(actionsHeader, mainActionTools, mainActionsRules)
 	case tools.AutomationEditorSurface:
 		lines = concat(actionsHeader, mainWriteTools, automationEditorTools, automationEditorRules)
 	case tools.SurfaceInboxTuning:
@@ -93,15 +93,8 @@ var automationEditorTools = []string{
 	saveAutomationTool,
 }
 
-var targetActionTools = concat(
-	[]string{"- create_jira_issue — propose a Jira issue on a connected site."},
-	jiraIssueWriteTools,
-	linearWriteTools,
-	confluenceWriteTools,
-)
-
 // slackSendRule is the rule for send_slack_message on every surface whose
-// block lists it (the target block does not).
+// block lists it.
 const slackSendRule = "- To write to Slack, call get_writing_style FIRST and draft the message in the owner's own voice: their language, their tone for this audience, short, no facts you were not given. Mention people as <@USER_ID>. The owner sees the text on the card and may edit it before approving."
 
 var actionsRules = []string{
@@ -115,8 +108,12 @@ var actionsRules = []string{
 	"- get_action <id> answers what happened to a proposal; an ACTIONS SINCE YOUR LAST MESSAGE block at the top of the owner's message reports outcomes since your last turn.",
 }
 
-const targetCoexistence = "Changes to THIS task and its vertical line still go through `watchtower-action` blocks (TASK ACTIONS above); " +
-	"Jira and Linear work goes through their tools. Never create other Watchtower tasks from here — report the finding in prose instead."
+// targetCoexistence ends the target block: the block grammar keeps this
+// task's vertical line (TGT-BRIEF-01); since ask #2094 the target chat has
+// main's whole set for everything else (spec 2026-12-03 §1).
+const targetCoexistence = "Changes to THIS task and its vertical line still go through `watchtower-action` blocks (TASK ACTIONS above). " +
+	"Anything else the owner asks for — another task, a Jira or Linear issue, a Slack message, a track or an idea — goes through the write tools above: " +
+	"each is a proposal the owner approves on its card, or runs at once when the owner pre-approved the tool."
 
 // automationEditorRules are main's rules (the Slack send rule included) with
 // the draft-first rule before the closing get_action line.

@@ -46,14 +46,17 @@ func TestActionsContract_ListsEveryWriteToolOfTheSurface(t *testing.T) {
 		}
 		assert.Contains(t, block, "call list_linear_teams FIRST")
 	}
+	// The target chat has main's whole set (spec 2026-12-03 §1; ask #2094
+	// lifted TGT-BRIEF-01 axis 3's narrowing): the same tools and rules,
+	// then its block-grammar line.
 	target := ActionsContract("target")
-	for _, tool := range []string{"create_target", "connect_jira_board", "create_track", "dismiss_tracks", "create_idea", "remind_me", "send_slack_message"} {
-		assert.NotContains(t, target, "- "+tool+" — ", "%s is not offered on the target surface", tool)
-	}
-	// Slack send (#166): the style rule rides with the tool, main only.
+	assert.Equal(t, namedTools(main), namedTools(target))
+	// Slack send (#166): the style rule rides with the tool.
 	assert.Contains(t, main, "call get_writing_style FIRST")
-	assert.NotContains(t, target, "get_writing_style")
+	assert.Contains(t, target, "call get_writing_style FIRST")
 	assert.Contains(t, target, "watchtower-action")
+	assert.Contains(t, target, "Anything else the owner asks for — another task, a Jira or Linear issue, a Slack message, a track or an idea — goes through the write tools above")
+	assert.NotContains(t, target, "Never create other Watchtower tasks from here")
 	// Confluence page editing (spec 2026-09-30 §5): both surfaces carry the
 	// write tool and the read-first / markers / base_version rule.
 	for _, block := range []string{main, target} {
@@ -79,8 +82,8 @@ func namedTools(block string) []string {
 
 // The editor chat names main's write tools plus the authoring pair (spec
 // 2026-12-03-chat-workbench-parity-design §1, D1; asks #2068, #2078) and
-// keeps the draft-first rule; the target block still names neither
-// draft_automation nor save_automation.
+// keeps the draft-first rule; the target block lists save_automation with
+// main's set but not the editor's draft_automation line.
 func TestActionsContract_AutomationEditorNamesMainWritesAndDraftSave(t *testing.T) {
 	block := ActionsContract("automation_editor")
 	named := namedTools(block)
@@ -91,8 +94,8 @@ func TestActionsContract_AutomationEditorNamesMainWritesAndDraftSave(t *testing.
 	assert.Contains(t, block, "call get_writing_style FIRST", "the Slack rule rides with send_slack_message")
 	assert.NotContains(t, block, "watchtower-action", "the block grammar is the target chat's")
 	target := ActionsContract("target")
-	assert.NotContains(t, target, "draft_automation")
-	assert.NotContains(t, target, "save_automation")
+	assert.NotContains(t, target, "- draft_automation — ")
+	assert.Contains(t, target, "- save_automation — ")
 }
 
 // The inbox Tune chat's block (spec 2026-11-28-inbox-redesign-design §4) is
