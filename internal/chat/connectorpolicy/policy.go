@@ -37,10 +37,17 @@ func (v Verdict) String() string {
 
 // Decision is the verdict plus the reason the model (Deny) or the owner (Ask)
 // sees. UpdatedInput, when non-nil, replaces the call's input on Allow.
+// For a built-in Ask, AlwaysKey ("<tool>\x00<pattern>", see AlwaysKey) is
+// the rule an Allow always press writes and AlwaysLabel its button; both
+// are empty when no Allow always is offered. TouchesCredentials marks a
+// call naming a secret path (the card says so, and no rule covers it).
 type Decision struct {
-	Verdict      Verdict
-	Reason       string
-	UpdatedInput json.RawMessage
+	Verdict            Verdict
+	Reason             string
+	UpdatedInput       json.RawMessage
+	AlwaysKey          string
+	AlwaysLabel        string
+	TouchesCredentials bool
 }
 
 // Call is one can_use_tool request.
@@ -87,10 +94,23 @@ type Policy struct {
 	// bare id or its claude.ai link). A Docs write to any other doc asks:
 	// only the owner's own new private doc is free (ask #236).
 	OwnDoc func(id string) bool
+	// Builtin turns on the chat built-in branch (#2595); nil keeps the
+	// claude.ai-only table, which denies every other built-in.
+	Builtin *BuiltinContext
 }
 
 // Decide classifies one call. Rules apply in order, first match wins.
 func (p Policy) Decide(c Call) Decision {
+	if c.Server == "" && p.Builtin != nil && c.Tool != "Artifact" {
+		// A claude.ai-mode file tool inside the publish dir keeps its
+		// free pass; every other built-in goes to the chat's own table.
+		if p.PathCheck != nil && (c.Tool == "Write" || c.Tool == "Edit" || c.Tool == "Read") {
+			if d := p.decideFileTool(c); d.Verdict == Allow {
+				return d
+			}
+		}
+		return p.decideBuiltin(c)
+	}
 	if c.Server == "" {
 		switch c.Tool {
 		case "Write", "Edit", "Read":
