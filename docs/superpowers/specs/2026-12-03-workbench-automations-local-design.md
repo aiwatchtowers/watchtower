@@ -44,6 +44,8 @@ Two inputs decide the state: whether our block holds the line (parsed from the e
 | absent | an ignoring pattern | `ignored_elsewhere`, `ignored_by` = `source:line:pattern` |
 | absent | a negation or none | `git` |
 
+Git details found in implementation: the directory is probed both as `.watchtower/automations/` and `.watchtower/automations` (through `--stdin -z`): with the trailing slash git gives the ignore verdict even when the directory is absent but never prints a deciding negation; without it, git names the negation only when the directory exists. So for `overridden` with the directory absent, `ignored_by` may be empty (the row then says "another rule"). Then every existing recipe file is probed too: a per-file negation inside an ignored directory (`.watchtower/automations/*` + `!.watchtower/automations/release.md`) makes the directory count as not ignored (`overridden` with our line, else `git`), so `--untrack` is refused and nothing leaks into `git add .`.
+
 The probe is the directory itself. A rule that ignores only some files inside it (`.watchtower/automations/*.md` in a `.gitignore`) does not decide the directory and reads as `git`; the `tracked` list still shows what is in git. Out of scope.
 
 ### Several folders on one workbench
