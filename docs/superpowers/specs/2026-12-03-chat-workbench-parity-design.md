@@ -104,6 +104,18 @@ Nothing below is an owner decision yet; the review answer settles each.
   on a provider whose capability row has no chat gate
   (`providers.CapsOf(...).ChatGate`), and `TestAIQueryReadFolder_RefusesToolsChat`
   is narrowed to that case: `TestAIQueryReadFolder_CodexRefusesToolsChat` (T3).
+  **Swift side:** Code question picks its provider per turn (its composer
+  picker, `runOptions` read when each turn starts), so its access cannot be
+  fixed when the chat is built. A new `ChatSurfaceSpec.ToolAccess` case
+  `.actionsIfChatGate(surface: "main")` decides per turn: `toolMode(key:turnID:
+  provider:)` returns the main tool mode when that turn's provider capability
+  row has `chatGate`, and nil otherwise (codex, ollama, an unknown row), so the
+  turn runs exactly as today's read-folder run. Code question declares it;
+  no other surface does. Tests (T3): `CodeQuestionSurfaceTests`
+  `testClaudeTurnSendsMainToolModeWithReadFolder`,
+  `testCodexTurnSendsReadFolderWithoutToolMode`,
+  `testSwitchingProviderMidChatSwitchesToolModeNextTurn`; Core
+  `ChatSurfaceSpecTests.testActionsIfChatGateFollowsTheTurnsProvider`.
 - **Quick Connections** mount on every `--tools chat` run (`quickConnectionsOn`
   returns true for every chat surface; runtime B the same). QC-02's per-tool
   allowlist and the organization policy still apply.
@@ -276,7 +288,8 @@ Each relaxed entry gets a history line in its inventory file naming the asks.
 | Guard | Fails? | Fix |
 |---|---|---|
 | AGENT-04 (`docs/inventory/agent-actions.md:50`) and its Swift guards: `ChatSurfaceSpecTests.testDraftOnlyNeverBuildsAToolMode`, `WatchtowerAIServiceTests.testBuildArgsWithoutToolModeNeverEmitsToolsFlag` | no — `.draftOnly` stays for the Setup assistant | entry rewritten: draft-only now means the Setup assistant only |
-| Per-surface `.draftOnly` assertions: `AskExplainSurfaceTests:198`, `CodeQuestionSurfaceTests:77`, `SpecReviewThreadSurfaceTests:61`, `ReviewerSurfaceTests:95`, `IdeaChatSurfaceTests:95`, `MeetingChatSurfaceTests:202`, `TrackChatSkillsPromptTests:78` | yes | assert `.actions(surface: "main")` with the context (T3) |
+| `CodeQuestionSurfaceTests:77` (`.draftOnly`) | yes | asserts `.actionsIfChatGate(surface: "main")` plus the per-turn tests above (T3) |
+| Per-surface `.draftOnly` assertions: `AskExplainSurfaceTests:198`, `SpecReviewThreadSurfaceTests:61`, `ReviewerSurfaceTests:95`, `IdeaChatSurfaceTests:95`, `MeetingChatSurfaceTests:202`, `TrackChatSkillsPromptTests:78` | yes | assert `.actions(surface: "main")` with the context (T3) |
 | `AutomationEditorChatSurfaceTests:103,505`, `TargetChatViewModelTests:1447,1772,1820` | only the Ollama branch | unchanged |
 | `cmd/actions_registry_test.go` `TestAutomationEditorSurface_MountsOnlyDraftSaveAndReads`, `TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces` | yes | rewritten to pin the new sets (T1, T2) |
 | `internal/chat/actions_contract_pin_test.go` (`…AutomationEditorNamesOnlyDraftAndSave`, `…InboxTuningGolden`) + fixtures + Swift `AgentToolsContractTests` | yes | fixtures regenerated, the "only draft and save" test replaced by "main's writes plus draft and save" (T2) |
