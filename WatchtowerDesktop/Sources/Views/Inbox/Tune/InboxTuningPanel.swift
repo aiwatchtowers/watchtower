@@ -145,7 +145,8 @@ struct InboxTuningPanel: View {
     /// chat and Needs approval do — the Confluence diff, the Slack workspace picker and the patched approve included
     /// — never a second copy of it. Its decisions go through the Inbox's feed like the Tune chat's own.
     private func sharedCard(_ action: AgentAction) -> MacAgentActionCard {
-        MacAgentActionCard(
+        let dismiss: () -> Void = { decide { await vm.dismiss(action.id) } }
+        return MacAgentActionCard(
             action: action,
             inFlight: vm.actionFeed.inFlight.contains(action.id),
             onApprove: { decide { await vm.approve(action.id, shownArgs: action.argsJSON) } },
@@ -156,7 +157,7 @@ struct InboxTuningPanel: View {
             onApproveEdited: { patch in decide { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
             onReconnectSlack: sharedCardHooks.onReconnectSlack,
             reconnectSlackWait: sharedCardHooks.reconnectSlackWait,
-            onDismiss: { decide { await vm.dismiss(action.id) } }
+            onDismiss: dismiss
         )
     }
 

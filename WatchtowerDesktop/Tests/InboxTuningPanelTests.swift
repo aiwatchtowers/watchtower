@@ -288,8 +288,8 @@ final class InboxTuningPanelTests: XCTestCase {
         let hooks = InboxTuningPanel.SharedCardHooks(
             onOpen: { _ in }, onReconnectSlack: { _ in .signedIn }, reconnectSlackWait: { _ in nil })
         let view = InboxTuningPanel(chat: chat, vm: inbox(), onClose: {}, sharedCardHooks: hooks)
-        let shared = try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id }
-            .actualView()
+        let found = try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id }
+        let shared = try found.actualView()
         XCTAssertNotNil(shared.onOpen)
         XCTAssertNotNil(shared.onReconnectSlack)
         XCTAssertNotNil(shared.reconnectSlackWait)
