@@ -1,6 +1,7 @@
 package chatsandbox
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,12 +14,24 @@ func fakeHome(t *testing.T) (string, []SecretPath) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, d := range []string{".ssh", ".config/watchtower", ".local/share/watchtower/chat-work/1"} {
+	for _, d := range []string{".ssh", ".config/watchtower", ".local/share/watchtower/chat-work/1", "Documents"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return home, ExpandSecrets([]string{home})
+}
+
+// secretAnySpelling is what the gate does: the spelling as written, then
+// the walked one.
+func secretAnySpelling(list []SecretPath, home, p string) (SecretKind, bool) {
+	if k, ok := MatchSecret(list, p); ok {
+		return k, true
+	}
+	if r, err := Walk(p, []string{home}); err == nil {
+		return MatchSecret(list, r)
+	}
+	return 0, false
 }
 
 func TestSecrets_Kinds(t *testing.T) {
@@ -62,17 +75,24 @@ func TestSecrets_Spellings(t *testing.T) {
 		filepath.Join(home, ".ssh") + "/",
 		home + "/src/../.ssh/id_ed25519",
 		home + "/.SSH/id_ed25519",
-		filepath.Join(chat, "link", "id_ed25519"),
-		filepath.Join(chat, "link") + "/",
+		firmlinkData + home + "/.ssh/id_ed25519",
 	} {
-		if k, ok := MatchSecret(list, p); !ok || k != SandboxDenied {
+		if k, ok := secretAnySpelling(list, home, p); !ok || k != SandboxDenied {
 			t.Errorf("%s: got %v, %v; want sandbox", p, k, ok)
 		}
 	}
-	if k, ok := MatchSecret(list, "../../.config/watchtower/config.yaml"); !ok || k != GateDenied {
-		t.Errorf("relative spelling: got %v, %v", k, ok)
+	// Through a link in chat-work (itself in the gate-denied data folder):
+	// the walked spelling is the key folder.
+	for _, p := range []string{filepath.Join(chat, "link", "id_ed25519"), filepath.Join(chat, "link") + "/"} {
+		r, err := Walk(p, []string{home})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k, ok := MatchSecret(list, r); !ok || k != SandboxDenied {
+			t.Errorf("%s walked to %s: got %v, %v; want sandbox", p, r, k, ok)
+		}
 	}
-	if got := ExpandHome("~/.ssh", home); got != filepath.Join(home, ".ssh") {
+	if got := ExpandHome("~/.ssh", home); got != home+"/.ssh" {
 		t.Errorf("ExpandHome = %s", got)
 	}
 	if got := ExpandHome("~other/.ssh", home); got != "~other/.ssh" {
@@ -83,6 +103,83 @@ func TestSecrets_Spellings(t *testing.T) {
 	}
 	if _, ok := ContainsSecret(list, filepath.Join(home, "src")); ok {
 		t.Error("src holds no secret")
+	}
+}
+
+// C7: "~/" is replaced as a prefix only, so a ".." after a symlink is
+// walked physically, not folded away before the walk.
+func TestSecrets_TildeDotDotWalksPhysically(t *testing.T) {
+	home, list := fakeHome(t)
+	// ~/hop -> ~/.config/watchtower/sub; ~/hop/.. is ~/.config/watchtower.
+	sub := filepath.Join(home, ".config/watchtower/sub")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sub, filepath.Join(home, "hop")); err != nil {
+		t.Fatal(err)
+	}
+	p := ExpandHome("~/hop/../config.yaml", home)
+	if _, ok := MatchSecret(list, p); ok {
+		t.Fatalf("lexical spelling %s already matches; the case tests nothing", p)
+	}
+	if k, ok := secretAnySpelling(list, home, p); !ok || k != GateDenied {
+		t.Errorf("%s walked: got %v, %v; want gate", p, k, ok)
+	}
+}
+
+// R1: the data volume's firmlink spelling of a path is the same path.
+func TestSecrets_FirmlinkSpelling(t *testing.T) {
+	home, list := fakeHome(t)
+	data := firmlinkData + home
+	if _, err := os.Stat(data); err != nil {
+		t.Skipf("no firmlink spelling of the temp dir here: %v", err)
+	}
+	if k, ok := MatchSecret(list, data+"/.config/watchtower/config.yaml"); !ok || k != GateDenied {
+		t.Errorf("lexical firmlink: %v, %v", k, ok)
+	}
+	r, err := Walk(data+"/src", []string{home})
+	if err != nil || r != home+"/src" {
+		t.Errorf("Walk folds the firmlink: %q, %v; want %q", r, err, home+"/src")
+	}
+}
+
+// C5: a TCC-guarded folder is decided lexically and never touched, also
+// when a symlink leads there.
+func TestSecrets_ProtectedNeverWalked(t *testing.T) {
+	home, _ := fakeHome(t)
+	homes := []string{home}
+	for _, p := range []string{home + "/Documents/a", home + "/documents", "/Volumes/x", firmlinkData + home + "/Desktop/x",
+		home + "/Library/Mobile Documents/x"} {
+		if !Protected(p, homes) {
+			t.Errorf("Protected(%s) = false", p)
+		}
+		if _, err := Walk(p, homes); !errors.Is(err, ErrProtected) {
+			t.Errorf("Walk(%s) = %v; want ErrProtected", p, err)
+		}
+	}
+	if err := os.Symlink(home+"/Documents", home+"/docs"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Walk(home+"/docs/a", homes); !errors.Is(err, ErrProtected) {
+		t.Errorf("Walk through a link into Documents = %v; want ErrProtected", err)
+	}
+	if Protected(home+"/src/Documents", homes) {
+		t.Error("a Documents folder inside a repo is not protected")
+	}
+}
+
+// C1: a symlink to a missing target fails the walk; a missing tail under a
+// real folder does not.
+func TestSecrets_WalkDanglingFailsClosed(t *testing.T) {
+	home, _ := fakeHome(t)
+	if err := os.Symlink(home+"/nowhere/file", home+"/dangling"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Walk(home+"/dangling", []string{home}); !errors.Is(err, ErrDangling) {
+		t.Errorf("dangling link: %v", err)
+	}
+	if r, err := Walk(home+"/new/file", []string{home}); err != nil || r != home+"/new/file" {
+		t.Errorf("missing tail: %q, %v", r, err)
 	}
 }
 
@@ -99,6 +196,9 @@ func TestSecrets_IsSecretAccountHome(t *testing.T) {
 	}
 	if _, ok := IsSecret("/usr/bin/true"); ok {
 		t.Error("/usr/bin/true is not secret")
+	}
+	if k, ok := IsSecret("../../.config/watchtower/config.yaml"); !ok || k != GateDenied {
+		t.Errorf("relative spelling: got %v, %v", k, ok)
 	}
 }
 

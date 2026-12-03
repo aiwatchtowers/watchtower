@@ -127,3 +127,29 @@ func TestChatToolRules_AddWhileLockedReturnsBusy(t *testing.T) {
 		t.Fatalf("AddChatToolRule under a held lock = %v, want a busy error", err)
 	}
 }
+
+// C8: ids are never reused, so a Remove of an id the owner saw in a stale
+// list cannot delete a newer rule.
+func TestChatToolRules_IDsNeverReused(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.AddChatToolRule("Bash", "git log"); err != nil {
+		t.Fatal(err)
+	}
+	rules, err := d.ListChatToolRules()
+	if err != nil || len(rules) != 1 {
+		t.Fatalf("rules = %+v, %v", rules, err)
+	}
+	stale := rules[0].ID
+	if ok, err := d.RemoveChatToolRule(stale); err != nil || !ok {
+		t.Fatalf("remove = %v, %v", ok, err)
+	}
+	if err := d.AddChatToolRule("Bash", "curl"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := d.RemoveChatToolRule(stale); err != nil || ok {
+		t.Fatalf("stale remove = %v, %v; want false, nil", ok, err)
+	}
+	if rules, _ := d.ListChatToolRules(); len(rules) != 1 || rules[0].ID == stale {
+		t.Fatalf("rules = %+v", rules)
+	}
+}

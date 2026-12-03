@@ -44,6 +44,9 @@ func (h builtinHome) policy(cwd string, rules ...db.ChatToolRule) Policy {
 	}}
 }
 
+// firmlink is the data volume's spelling of every firmlinked folder (R1).
+const firmlink = "/System/Volumes/Data"
+
 func rule(tool, pattern string) db.ChatToolRule {
 	return db.ChatToolRule{ID: 1, Tool: tool, Pattern: pattern}
 }
@@ -119,8 +122,6 @@ func TestBashRule_LabelsAndPatterns(t *testing.T) {
 		"git log --oneline -5":         {"git log", "Allow always “git log”"},
 		"go test ./internal/db":        {"go test", "Allow always “go test”"},
 		"curl https://example.com/x":   {"curl", "Allow any “curl” command always"},
-		"./build.sh release":           {"./build.sh", "Allow any “./build.sh” command always"},
-		"watchtower actions list":      {"watchtower actions", "Allow always “watchtower actions”"},
 		"ls -la internal/chatsandbox/": {"ls", "Allow any “ls” command always"},
 	} {
 		d := p.Decide(bash(line))
@@ -164,6 +165,9 @@ func TestBashCard_SecretPathSpellingsMarked(t *testing.T) {
 		"ls ~/Library/Keychains",
 		"cat --file=~/.netrc",
 		"cat ../../.local/share/watchtower/watchtower.db",
+		"cat " + firmlink + h.home + "/.config/watchtower/config.yaml", // R1
+		"ls " + firmlink + h.home,                                      // R1: a folder holding secrets
+		"tar -cf out.tar -C" + h.home + " .",                           // R4: an option glued to its path
 	} {
 		d := p.Decide(bash(line))
 		if d.Verdict != Ask || !d.TouchesCredentials || d.AlwaysKey != "" {
@@ -239,6 +243,8 @@ func TestGate_SecretPathsNeverAllowed(t *testing.T) {
 		call("Edit", map[string]any{"file_path": "~/.claude.json", "old_string": "a", "new_string": "b"}),
 		call("Write", map[string]any{"file_path": filepath.Join(h.home, ".claude/.credentials.json"), "content": "x"}),
 		call("NotebookEdit", map[string]any{"notebook_path": "~/.local/share/watchtower/x.ipynb"}),
+		call("Read", map[string]any{"file_path": firmlink + h.home + "/.config/watchtower/config.yaml"}), // R1
+		call("Write", map[string]any{"file_path": firmlink + h.home + "/.claude.json", "content": "x"}),  // R1
 	} {
 		if d := p.Decide(c); d.Verdict != Deny {
 			t.Errorf("%s %s = %+v; want Deny", c.Tool, c.Input, d)
@@ -336,8 +342,8 @@ func TestBuiltin_NoAlwaysForHomeRoots(t *testing.T) {
 		filepath.Join(h.home, ".config/x"), // holds ~/.config/watchtower
 	} {
 		d := p.Decide(call("Read", map[string]any{"file_path": path}))
-		if d.Verdict != Ask || d.AlwaysKey != "" {
-			t.Errorf("read %s = %+v; want a card with no Allow always", path, d)
+		if d.Verdict == Allow || d.AlwaysKey != "" {
+			t.Errorf("read %s = %+v; want a card with no Allow always, or a denial", path, d)
 		}
 	}
 	for _, root := range []string{h.home, "/", filepath.Join(h.home, "Documents")} {
@@ -345,9 +351,9 @@ func TestBuiltin_NoAlwaysForHomeRoots(t *testing.T) {
 			t.Errorf("LS %s = %+v", root, d)
 		}
 	}
-	d := p.Decide(call("Read", map[string]any{"file_path": filepath.Join(h.home, "Documents/sub/a")}))
-	if d.Verdict != Ask || d.AlwaysKey != AlwaysKey("Read", filepath.Join(h.home, "Documents/sub")) {
-		t.Errorf("a folder below a TCC root may get a rule: %+v", d)
+	// C5: below a TCC root nothing is touched: the read is refused.
+	if d := p.Decide(call("Read", map[string]any{"file_path": filepath.Join(h.home, "Documents/sub/a")})); d.Verdict != Deny {
+		t.Errorf("a read below a TCC root = %+v; want Deny", d)
 	}
 	// A workbench at the home gets no edit rule.
 	wide := h.policy(h.repo)

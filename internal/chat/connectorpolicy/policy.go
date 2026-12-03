@@ -103,9 +103,11 @@ type Policy struct {
 func (p Policy) Decide(c Call) Decision {
 	if c.Server == "" && p.Builtin != nil && c.Tool != "Artifact" {
 		// A claude.ai-mode file tool inside the publish dir keeps its
-		// free pass; every other built-in goes to the chat's own table.
+		// free pass, and PathCheck's refusal of a path spelled inside it
+		// (a symlink, a hard link, another user's file) stays a denial;
+		// every other built-in goes to the chat's own table.
 		if p.PathCheck != nil && (c.Tool == "Write" || c.Tool == "Edit" || c.Tool == "Read") {
-			if d := p.decideFileTool(c); d.Verdict == Allow {
+			if d := p.decideFileTool(c); d.Verdict == Allow || p.inPublishDir(c) {
 				return d
 			}
 		}
@@ -144,6 +146,21 @@ func (p Policy) Decide(c Call) Decision {
 		return Decision{Verdict: Allow, Reason: "read-only connector tool"}
 	}
 	return Decision{Verdict: Ask, Reason: "connector tool that may change data"}
+}
+
+// inPublishDir reports a file tool whose file_path is spelled inside the
+// publish dir (lexically, ".." refused by PathCheck on its own), or whose
+// input cannot be read.
+func (p Policy) inPublishDir(c Call) bool {
+	in, err := parseObject(c.Input)
+	if err != nil {
+		return true
+	}
+	path, _, err := in.str("file_path")
+	if err != nil || p.PublishDir == "" || hasDotDot(path) {
+		return err != nil
+	}
+	return filepath.IsAbs(path) && strings.HasPrefix(filepath.Clean(path)+"/", strings.TrimSuffix(filepath.Clean(p.PublishDir), "/")+"/")
 }
 
 // decideFileTool confines the file built-ins to the publish dir.
