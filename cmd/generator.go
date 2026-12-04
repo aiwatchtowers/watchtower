@@ -219,7 +219,7 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		if err := connectProbeCheck(cfg.AI.Provider); err != nil {
 			return nil, noop, err
 		}
-		opts.DBPath, opts.Model = dbPath, model
+		opts.DBPath, opts.Model = childDBPath(dbPath), model
 		opts.BrowserProbe = true
 		// Nor does the probe's child inherit them from this process.
 		opts.ChildEnv = connectProbeEnv(os.Environ())
@@ -234,7 +234,7 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 			return nil, noop, providers.CapabilityError(cfg.AI.Provider, providers.ToolPreflight,
 				errors.New("this provider cannot guide a connection"))
 		}
-		opts.DBPath, opts.Model = dbPath, model
+		opts.DBPath, opts.Model = childDBPath(dbPath), model
 		opts.MCPArgs = []string{"--connect", aiFlagConnectService}
 		opts.MCPEnvVars = []string{connectwire.SocketEnv, connectwire.TokenEnv}
 		opts.Browser = connectplay.Mode(aiFlagConnectMode) == connectplay.ModeBrowser && c.Connect == caps.ConnectBrowser
@@ -274,7 +274,7 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		return loop, func() { _ = database.Close() }, nil
 	}
 
-	opts.DBPath, opts.Model = dbPath, model
+	opts.DBPath, opts.Model = childDBPath(dbPath), model
 	if toolSet == "chat" {
 		opts.MCPArgs = chatMCPArgs() // the MCP-child transports reach tools via the MCP subprocess
 		if quickConnectionsOn(aiFlagSurface) {

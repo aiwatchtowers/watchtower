@@ -75,6 +75,9 @@ var (
 	// its open, "opened" after, "lstat" between its look at the
 	// conversation's entry and its open.
 	chatWorkDirStepHook func(step string)
+	// chatWorkDirFDDir is where an open descriptor is reopened as a folder
+	// (rootOfDescriptor).
+	chatWorkDirFDDir = "/dev/fd/"
 )
 
 func chatWorkDirStep(step string) {
@@ -502,15 +505,21 @@ func openLevel(parent int, name, path string) (int, error) {
 	return fd, nil
 }
 
+// errDescriptorRoot is a failed handoff of an open folder to an os.Root
+// (rootOfDescriptor): the folder is left in place.
+var errDescriptorRoot = errors.New("opening the chats' work folder from its descriptor (/dev/fd)")
+
 // rootOfDescriptor is an os.Root on the folder open as fd. os has no
 // constructor from a descriptor, so the root is opened through /dev/fd/<fd>
 // — the open descriptor itself (a dup on macOS, its own folder on Linux),
 // never a path that could name another folder by now — and checked to be
 // that folder.
 func rootOfDescriptor(fd int, path string) (*os.Root, error) {
-	root, err := os.OpenRoot("/dev/fd/" + strconv.Itoa(fd))
+	root, err := os.OpenRoot(chatWorkDirFDDir + strconv.Itoa(fd))
 	if err != nil {
-		return nil, fmt.Errorf("opening the chats' work folder: %w", err)
+		// Never the cause's ENOENT, which the removal reads as "already
+		// gone": the folder is still there.
+		return nil, fmt.Errorf("%w: %v", errDescriptorRoot, err)
 	}
 	var want unix.Stat_t
 	got, err := root.Stat(".")

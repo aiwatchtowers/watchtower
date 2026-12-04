@@ -307,6 +307,26 @@ func TestChatWorkDir_FIFOAtAChatWorkLevelNeverHangs(t *testing.T) {
 	}
 }
 
+// An open folder that cannot be handed to its root (no /dev/fd) is an
+// error, never read as "already gone": the folder stays, and the sweep
+// does not count it as removed (#2595 fix round 5, codex P2).
+func TestChatWorkDir_DescriptorHandoffFailureRemovesNothing(t *testing.T) {
+	prev := chatWorkDirFDDir
+	chatWorkDirFDDir = filepath.Join(t.TempDir(), "no-fd") + "/"
+	t.Cleanup(func() { chatWorkDirFDDir = prev })
+	ws := testDBPath(t)
+	dir, err := EnsureChatWorkDir(ws, 40)
+	require.NoError(t, err)
+	removed, err := removeIfFree(ws, 40)
+	require.ErrorIs(t, err, errDescriptorRoot)
+	assert.NotErrorIs(t, err, os.ErrNotExist)
+	assert.False(t, removed)
+	n, err := SweepChatWorkDirs(db.OpenTestDB(t), ws)
+	require.ErrorIs(t, err, errDescriptorRoot)
+	assert.Zero(t, n, "nothing was removed")
+	assert.DirExists(t, dir)
+}
+
 // A level or a chat's folder that cannot be opened for a reason other than
 // a swap (here: no permission) fails with that cause — never reported as
 // "it changed" (#2595 fix round 4, codex P3).
@@ -372,8 +392,10 @@ func TestChatWorkDir_SwapMidDeleteStopsAtOnce(t *testing.T) {
 	require.NoError(t, err)
 	polled, _ := fakeWorkDirClock(t, 200*time.Millisecond)
 	// The hook runs on the delete's goroutine: its setup error comes back
-	// to the test's (no FailNow off it).
-	setup := make(chan error, 1)
+	// to the test's (no FailNow off it). Unbuffered: the delete waits in
+	// the hook until the test took the result, so done cannot win the
+	// select below.
+	setup := make(chan error)
 	chatWorkDirStepHook = func(step string) {
 		if step == "lstat" {
 			chatWorkDirStepHook = nil

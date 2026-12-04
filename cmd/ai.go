@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -316,21 +315,31 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	return q.Prompt, q.SystemPrompt, nil
 }
 
-// queryDBPath is the run's database: --db-path, or the workspace's. A
-// relative path is made absolute here, against this process's folder: the
-// CLI child and its MCP server run elsewhere (codex in a neutral folder or
-// the read folder, a chat in its own), where a relative path would open
-// another database. ":memory:" and a "file:" URI are kept as given.
-func queryDBPath(flag string, cfg *config.Config) (string, error) {
-	path := cmp.Or(flag, cfg.DBPath())
-	if path == ":memory:" || strings.HasPrefix(path, "file:") || filepath.IsAbs(path) {
-		return path, nil
+// childDBPath is dbPath as a CLI child's MCP server is handed it: the
+// child runs in another folder (codex in a neutral folder or the read
+// folder, a chat in its own), where a relative path would open another
+// database. A relative path — and a relative "file:" URI — is anchored to
+// this process's folder by plain joining, never cleaned: "link/../wt.db"
+// stays the file the OS resolves through the link, as this process opens
+// it. ":memory:", an absolute path and an absolute URI are kept; so is
+// the path when the folder cannot be read.
+func childDBPath(dbPath string) string {
+	path, uri := dbPath, strings.HasPrefix(dbPath, "file:")
+	if uri {
+		path = strings.TrimPrefix(dbPath, "file:")
 	}
-	abs, err := filepath.Abs(path)
+	if path == "" || path == ":memory:" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "?") {
+		return dbPath
+	}
+	cwd, err := os.Getwd()
 	if err != nil {
-		return "", fmt.Errorf("resolving --db-path: %w", err)
+		return dbPath
 	}
-	return abs, nil
+	anchored := strings.TrimSuffix(cwd, "/") + "/" + path
+	if uri {
+		return "file:" + anchored
+	}
+	return anchored
 }
 
 func runAIQuery(cmd *cobra.Command, args []string) error {
@@ -409,9 +418,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	// Determine database path
-	dbPath, err := queryDBPath(aiFlagDBPath, cfg)
-	if err != nil {
-		return err
+	dbPath := aiFlagDBPath
+	if dbPath == "" {
+		dbPath = cfg.DBPath()
 	}
 
 	readFolder, err := resolveReadFolder(cmd, dbPath, cfg.AI.Provider)
