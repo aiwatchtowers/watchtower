@@ -818,18 +818,17 @@ func (a *armedTree) capCards(t *testing.T) map[int64]int64 {
 	return out
 }
 
-// parkCap parks a cap hit on leaf with root and outer as the start's reads
-// saw them (outer 0 = root).
-func (a *armedTree) parkCap(t *testing.T, leaf, root, outer, item int64) WatchmanCapPark {
+// parkCap parks a cap hit on leaf with root as the start's reads saw it.
+func (a *armedTree) parkCap(t *testing.T, leaf, root, item int64) WatchmanCapPark {
 	t.Helper()
-	res, err := a.d.ParkWatchmanCap(context.Background(), WatchmanStartCard{WorkbenchID: a.wb, TargetID: leaf, RootID: root, OuterID: outer, ItemID: item,
+	res, err := a.d.ParkWatchmanCap(context.Background(), WatchmanStartCard{WorkbenchID: a.wb, TargetID: leaf, RootID: root, ItemID: item,
 		ParkReason: "cap"}, 10, a.since, a.now)
 	require.NoError(t, err)
 	return res
 }
 
-// D3: a nested armed C is a root of its own — its starts and sessions are
-// not R's.
+// D3: a nested armed C is a root of its own — its starts are not R's; R's
+// live check reads its whole subtree, C's sessions included.
 func TestCountWatchmanStartsUnder_SkipsArmedDescendant(t *testing.T) {
 	a := newArmedTree(t)
 	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
@@ -852,7 +851,7 @@ func TestCountWatchmanStartsUnder_SkipsArmedDescendant(t *testing.T) {
 	onR := driveSession(t, a.d, a.wb, a.l2)
 	got, err := a.d.WatchmanTargetSessions(a.r)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{onC, onR}, got, "one live session per armed tree: a session under C is R's too")
+	assert.Equal(t, []int64{onC, onR}, got, "R's live check sees its whole subtree, C's session included")
 	got, err = a.d.WatchmanTargetSessions(c)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{onC}, got)
@@ -872,8 +871,8 @@ func TestParkWatchmanCap_NestedRootsBothCarded(t *testing.T) {
 		a.seed(t, cl) // the newest start overall is C's
 	}
 	itC, itR := a.openItem(t, cl, 1), a.openItem(t, a.l1, 2)
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, cl, c, a.r, itC))
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, 0, itR))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, cl, c, itC))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, itR))
 	cards := a.capCards(t)
 	require.Len(t, cards, 2)
 	assert.Contains(t, cards, c)
@@ -890,12 +889,12 @@ func TestParkWatchmanCap_RefTakenGetsFreshRef(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		a.seed(t, a.l1)
 	}
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, 0, a.openItem(t, a.l1, 1)))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, a.openItem(t, a.l1, 1)))
 	r2 := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "root 2")
 	a.arm(t, r2)
 	a.reparent(t, a.l1, r2)
 	it := a.openItem(t, a.l1, 2)
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, r2, 0, it))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, r2, it))
 	cards := a.capCards(t)
 	require.Len(t, cards, 2)
 	assert.NotEqual(t, cards[a.r], cards[r2])
@@ -914,17 +913,17 @@ func TestParkWatchmanCap_MovedOrUnderCapWritesNothing(t *testing.T) {
 	a.arm(t, r2)
 	a.reparent(t, a.l1, r2)
 	it := a.openItem(t, a.l2, 1)
-	assert.Equal(t, WatchmanCapMoved, a.parkCap(t, a.l1, a.r, 0, it), "moved under R2 since R was found capped")
+	assert.Equal(t, WatchmanCapMoved, a.parkCap(t, a.l1, a.r, it), "moved under R2 since R was found capped")
 	assert.Empty(t, a.capCards(t))
 	assert.Empty(t, a.itemOutcome(t, it), "the item stays open")
 
-	assert.Equal(t, WatchmanCapBelowCap, a.parkCap(t, a.l2, a.r, 0, it), "R's own count is 0 now: under the cap")
+	assert.Equal(t, WatchmanCapBelowCap, a.parkCap(t, a.l2, a.r, it), "R's own count is 0 now: under the cap")
 	assert.Empty(t, a.capCards(t))
 	assert.Empty(t, a.itemOutcome(t, it))
 
 	_, err := a.d.DeleteWatchmanArming("target", r2)
 	require.NoError(t, err)
-	assert.Equal(t, WatchmanCapDisarmed, a.parkCap(t, a.l1, r2, 0, it), "disarmed")
+	assert.Equal(t, WatchmanCapDisarmed, a.parkCap(t, a.l1, r2, it), "disarmed")
 	assert.Empty(t, a.capCards(t))
 }
 
@@ -947,28 +946,9 @@ func TestWatchmanArmedAncestor_DeepChainAndCycle(t *testing.T) {
 	assert.Zero(t, got, "a cycle with nothing armed ends with none")
 }
 
-// The outermost armed ancestor: through every armed level, no depth cap.
-func TestWatchmanArmedAncestors_Outer(t *testing.T) {
-	a := newArmedTree(t)
-	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
-	leaf := c
-	for i := 0; i < 70; i++ {
-		leaf = SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(leaf), "deep")
-	}
-	a.arm(t, c)
-	nearest, outer, err := a.d.WatchmanArmedAncestors(leaf)
-	require.NoError(t, err)
-	assert.Equal(t, c, nearest, "the nearest is C")
-	assert.Equal(t, a.r, outer, "past the nested armed C, more than 64 levels up")
-	nearest, outer, err = a.d.WatchmanArmedAncestors(a.other)
-	require.NoError(t, err)
-	assert.Zero(t, nearest)
-	assert.Zero(t, outer)
-}
-
 // M2: an ancestry that loops gets no armed target at all, from any start
 // node, so it never gets an automatic start.
-func TestWatchmanArmedAncestors_CycleIsUnarmed(t *testing.T) {
+func TestWatchmanArmedAncestor_CycleIsUnarmed(t *testing.T) {
 	a := newArmedTree(t)
 	x := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "A")
 	y := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(x), "B")
@@ -977,10 +957,6 @@ func TestWatchmanArmedAncestors_CycleIsUnarmed(t *testing.T) {
 	a.arm(t, x)
 	a.arm(t, y)
 	for _, id := range []int64{x, y, below} {
-		nearest, outer, err := a.d.WatchmanArmedAncestors(id)
-		require.NoError(t, err)
-		assert.Zero(t, nearest, "target %d", id)
-		assert.Zero(t, outer, "target %d", id)
 		got, err := a.d.WatchmanArmedAncestor(id)
 		require.NoError(t, err)
 		assert.Zero(t, got, "target %d", id)
@@ -989,51 +965,27 @@ func TestWatchmanArmedAncestors_CycleIsUnarmed(t *testing.T) {
 	assert.Equal(t, WatchmanClaimDisarmed, res, "the claim refuses a looping ancestry too")
 }
 
-// M1: the claim re-reads the outermost armed target as well.
-func TestClaimWatchmanStart_OuterChangedIsMoved(t *testing.T) {
+// D3: the claim and the cap park re-read the nearest armed target only — a
+// nested armed C hung under another armed parent keeps its own claim and
+// its own card.
+func TestClaimAndCap_NewArmedParentAboveNearestIsNotMoved(t *testing.T) {
 	a := newArmedTree(t)
 	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
 	cl := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(c), "child's leaf")
 	a.arm(t, c)
 	r3 := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "root 3")
 	a.arm(t, r3)
-	a.reparent(t, c, r3) // C now hangs under armed R3: nearest C unchanged, outer R → R3
-	id, res, err := a.d.ClaimWatchmanStartArmed(context.Background(),
-		WatchmanStart{TargetID: cl, RootID: c, OuterID: a.r, Cause: WatchmanStartFix, StartedAt: a.now}, 10, a.since)
-	require.NoError(t, err)
-	assert.Equal(t, WatchmanClaimMoved, res)
-	assert.Zero(t, id)
-	assert.Zero(t, a.rows(t, cl))
-	_, res, err = a.d.ClaimWatchmanStartArmed(context.Background(),
-		WatchmanStart{TargetID: cl, RootID: c, OuterID: r3, Cause: WatchmanStartFix, StartedAt: a.now}, 10, a.since)
-	require.NoError(t, err)
-	assert.Equal(t, WatchmanClaimMade, res)
-}
-
-// N2: the cap park re-reads the outermost armed target too.
-func TestParkWatchmanCap_OuterChangedIsMoved(t *testing.T) {
-	a := newArmedTree(t)
-	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
-	cl := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(c), "child's leaf")
-	a.arm(t, c)
-	for i := 0; i < 10; i++ {
+	a.reparent(t, c, r3) // C now hangs under armed R3: its nearest stays C
+	for i := 0; i < 9; i++ {
 		a.seed(t, cl)
 	}
-	r3 := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "root 3")
-	a.arm(t, r3)
-	a.reparent(t, c, r3)
+	id, res := a.claim(t, cl, c)
+	assert.Equal(t, WatchmanClaimMade, res)
+	assert.NotZero(t, id)
 	it := a.openItem(t, cl, 1)
-	park := func(outer int64) WatchmanCapPark {
-		res, err := a.d.ParkWatchmanCap(context.Background(), WatchmanStartCard{WorkbenchID: a.wb, TargetID: cl, RootID: c, OuterID: outer,
-			ItemID: it, ParkReason: "cap"}, 10, a.since, a.now)
-		require.NoError(t, err)
-		return res
-	}
-	assert.Equal(t, WatchmanCapMoved, park(a.r), "the live check read R's tree")
-	assert.Empty(t, a.capCards(t))
-	assert.Empty(t, a.itemOutcome(t, it), "the item stays open")
-	assert.Equal(t, WatchmanCapCarded, park(r3))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, cl, c, it))
 	assert.Equal(t, []int64{c}, mapKeys(a.capCards(t)))
+	assert.Equal(t, "superseded", a.itemOutcome(t, it))
 }
 
 func mapKeys(m map[int64]int64) []int64 {

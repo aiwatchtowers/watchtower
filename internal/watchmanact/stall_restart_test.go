@@ -399,9 +399,10 @@ func TestStall_StaleCapAfterStopKeepsTheMarker(t *testing.T) {
 	require.True(t, e.finished(e.session))
 }
 
-// The replacement's claim finds the target's armed targets changed (it was
-// moved under another armed tree after the start's live check): the stall
-// is not parked, the owed-restart marker stays, and the next tick restarts.
+// The replacement's claim finds the target's armed target changed (its own
+// arming taken back and the target moved under armed R3 after the start's
+// live check, so its nearest armed target is R3 now): the stall is not
+// parked, the owed-restart marker stays, and the next tick restarts.
 func TestStall_ClaimMovedKeepsTheMarker(t *testing.T) {
 	e := newRestartEnv(t)
 	r3 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 3")
@@ -409,8 +410,10 @@ func TestStall_ClaimMovedKeepsTheMarker(t *testing.T) {
 	calls := 0
 	e.onLive = func() {
 		calls++
-		if calls == 2 { // inside the replacement's start, after its live check reads the old tree
+		if calls == 2 { // inside the replacement's start, after its live check reads the old armed target
 			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, e.target)
+			e.must(err)
+			_, err = e.db.DeleteWatchmanArming("target", e.target)
 			e.must(err)
 		}
 	}
@@ -424,7 +427,7 @@ func TestStall_ClaimMovedKeepsTheMarker(t *testing.T) {
 	require.Zero(t, e.startRows(), "no claim was written")
 
 	e.check(at.Add(time.Second))
-	require.Len(t, e.placed(), 1, "the next tick restarts under the new tree")
+	require.Len(t, e.placed(), 1, "the next tick restarts under R3")
 	require.Zero(t, e.stallItemCount())
 }
 

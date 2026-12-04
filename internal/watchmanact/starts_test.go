@@ -606,9 +606,10 @@ func TestStart_MovedBetweenResolveAndClaimNoStart(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
-// One live session per armed tree: a session live under armed child C
-// defers a start on R's other leaf (R's drive works on the whole tree, C's
-// leaves included) and one on C's own leaf; nothing launches.
+// D3: the live check reads the nearest armed target's whole subtree. A
+// session live under armed child C defers a start on R's other leaf (C is
+// in R's subtree) and one on C's own leaf (same nearest armed target, C);
+// nothing launches.
 func TestStart_LiveInArmedChildBlocksParent(t *testing.T) {
 	e := newStartEnv(t)
 	l1 := e.leafUnder(e.target, "leaf 1")
@@ -675,32 +676,41 @@ func TestStart_LeafMovedDuringLaunchNoDuplicate(t *testing.T) {
 	assert.Equal(t, 1, launches)
 }
 
-// One live session per outermost armed tree: armed parent R's group session
-// is live, so a fix start on a leaf of armed child C waits for it.
-func TestStart_LiveInArmedParentBlocksChild(t *testing.T) {
+// D3: a nested armed target checks its own nearest armed target only. Armed
+// parent R's session is live on R itself and on its leaf L1 (outside C's
+// subtree): a start on a leaf of armed child C does not wait for them,
+// while a start on R's other leaf L2 does.
+func TestStart_LiveInArmedParentDoesNotBlockChild(t *testing.T) {
 	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	l2 := e.leafUnder(e.target, "leaf 2")
 	c := e.leafUnder(e.target, "child")
 	cl := e.leafUnder(c, "child's leaf")
 	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid-l1', ?)`, e.wb, l1)
+	e.must(err)
+	onL1, _ := res.LastInsertId()
 	onR := e.session // bound to R itself
 	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
 		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
-			return askanswer.LiveRun{}, sid == onR, nil
+			return askanswer.LiveRun{}, sid == onR || sid == onL1, nil
 		}, target, except)
 	}
-	for _, cause := range []string{db.WatchmanStartFix, db.WatchmanStartDrive} {
-		r := e.req(0)
-		r.TargetID, r.Cause = cl, cause
-		assert.False(t, e.mustStart(r), "%s under C waits for R's live session", cause)
-	}
+	r := e.req(0)
+	r.TargetID = l2
+	assert.False(t, e.mustStart(r), "R's other leaf waits for R's live sessions")
 	assert.Zero(t, e.calls)
+	r.TargetID, r.Cause = cl, db.WatchmanStartFix
+	assert.True(t, e.mustStart(r), "C's leaf starts beside them")
+	assert.Equal(t, 1, e.calls)
 	assert.Empty(t, e.capCardTargets())
 }
 
-// M1: armed C moves under another armed tree (R3) between the live check
-// on R and the claim: the claim refuses, nothing launches, and the next pass
-// checks R3's tree, where a session is live.
-func TestStart_OuterRootChangedBeforeClaimNoLaunch(t *testing.T) {
+// D3: armed C is moved under another armed target (R3) between the live
+// check and the claim. Its nearest armed target is still C, so the claim is
+// made and the start launches; only C was checked.
+func TestStart_NewArmedParentAboveNearestStillStarts(t *testing.T) {
 	e := newStartEnv(t)
 	c := e.leafUnder(e.target, "child")
 	cl := e.leafUnder(c, "child's leaf")
@@ -715,20 +725,16 @@ func TestStart_OuterRootChangedBeforeClaimNoLaunch(t *testing.T) {
 			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, c)
 			e.must(err)
 		}
-		return 700, target == r3, nil // a session is live in R3's tree
+		return 700, target == r3, nil // a session is live on R3
 	}
 	r := e.req(0)
 	r.TargetID, r.Cause = cl, db.WatchmanStartFix
-	ok, err := e.start(r)
-	assert.False(t, ok, "the claim sees the new outer tree")
-	assert.Error(t, err)
-	assert.Zero(t, e.calls)
-	assert.False(t, e.mustStart(r), "the next pass checks R3's tree")
-	assert.Zero(t, e.calls)
-	assert.Equal(t, []int64{e.target, r3}, asked)
+	assert.True(t, e.mustStart(r))
+	assert.Equal(t, 1, e.calls)
+	assert.Equal(t, []int64{c}, asked)
 	n, err := e.db.CountWatchmanStartsUnder(c, e.now.Add(-startWindow))
 	e.must(err)
-	assert.Zero(t, n, "no claim was written")
+	assert.Equal(t, 1, n, "charged to C")
 }
 
 // M2: an armed parent cycle gets no automatic start.

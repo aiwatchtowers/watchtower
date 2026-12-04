@@ -14,48 +14,37 @@ import (
 // close is.
 
 // WatchmanArmedAncestor is the nearest of targetID and its ancestors that is
-// armed itself (scope target); 0 when none is, or when its ancestry loops.
+// armed itself (scope target): the daily budget, the cap card, the live
+// check and the launch lock key on it (D3). 0 when none is, or when the
+// ancestry loops (a parent cycle gets no automatic start).
 func (db *DB) WatchmanArmedAncestor(targetID int64) (int64, error) {
-	nearest, _, err := watchmanArmedAncestorsOn(context.Background(), db, targetID)
-	return nearest, err
+	return watchmanArmedAncestorOn(context.Background(), db, targetID)
 }
 
-// WatchmanArmedAncestors are the nearest (the daily budget, the cap card) and
-// the topmost (the one live session per outermost armed tree) of targetID and
-// its ancestors that are armed themselves; 0, 0 when none is, or when the
-// ancestry loops (a parent cycle gets no automatic start: its "topmost" would
-// depend on where the walk began).
-func (db *DB) WatchmanArmedAncestors(targetID int64) (nearest, outer int64, err error) {
-	return watchmanArmedAncestorsOn(context.Background(), db, targetID)
-}
-
-// watchmanArmedAncestorsOn is WatchmanArmedAncestors read through q (a
-// write transaction re-reads it in its own snapshot). The walk has no fixed
-// depth: it carries the ids it visited (",id,id,") and stops, flagged, on
-// the first parent already in that path — the ancestry loops.
-func watchmanArmedAncestorsOn(ctx context.Context, q Querier, targetID int64) (nearest, outer int64, err error) {
+// watchmanArmedAncestorOn is WatchmanArmedAncestor read through q (a write
+// transaction re-reads it in its own snapshot). The walk has no fixed depth:
+// it carries the ids it visited (",id,id,") and stops, flagged, on the first
+// parent already in that path — the ancestry loops.
+func watchmanArmedAncestorOn(ctx context.Context, q Querier, targetID int64) (int64, error) {
 	var looped int
-	var near, out sql.NullInt64
-	err = q.QueryRowContext(ctx, `WITH RECURSIVE up(id, depth, path, looped) AS (
+	var near sql.NullInt64
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE up(id, depth, path, looped) AS (
 			SELECT ?1, 0, ',' || ?1 || ',', 0 WHERE ?1 > 0
 			UNION ALL
 			SELECT t.parent_id, up.depth + 1, up.path || t.parent_id || ',', instr(up.path, ',' || t.parent_id || ',') > 0
 			FROM targets t JOIN up ON t.id = up.id
 			WHERE t.parent_id IS NOT NULL AND up.looped = 0
-		),
-		armed(id, depth) AS (
-			SELECT up.id, up.depth FROM up JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = up.id
 		)
 		SELECT EXISTS (SELECT 1 FROM up WHERE looped),
-			(SELECT id FROM armed ORDER BY depth LIMIT 1),
-			(SELECT id FROM armed ORDER BY depth DESC LIMIT 1)`, targetID).Scan(&looped, &near, &out)
+			(SELECT up.id FROM up JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = up.id ORDER BY up.depth LIMIT 1)`,
+		targetID).Scan(&looped, &near)
 	if err != nil {
-		return 0, 0, fmt.Errorf("reading the armed ancestors of target %d: %w", targetID, err)
+		return 0, fmt.Errorf("reading the armed ancestor of target %d: %w", targetID, err)
 	}
 	if looped != 0 {
-		return 0, 0, nil
+		return 0, nil
 	}
-	return near.Int64, out.Int64, nil
+	return near.Int64, nil
 }
 
 // WatchmanArmedWorkbench is a workbench with an armed target: ArmedAt is the

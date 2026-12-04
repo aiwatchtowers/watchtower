@@ -70,10 +70,9 @@ type WatchmanStartCard struct {
 	// same transaction, whatever lease it holds (no lease check: a caller
 	// whose own finish then reports a stale lease treats it as finished).
 	ItemID int64
-	// RootID is the armed target whose cap the caller found reached, OuterID
-	// the outermost armed target its live check read (ParkWatchmanCap only;
-	// 0 = TargetID and 0 = RootID).
-	RootID, OuterID int64
+	// RootID is the armed target whose cap the caller found reached
+	// (ParkWatchmanCap only; 0 = TargetID).
+	RootID int64
 }
 
 // insertWatchmanStartCardTx writes c; false when a card with its ref was
@@ -158,9 +157,8 @@ func (r WatchmanCapPark) String() string {
 
 // ParkWatchmanCap settles a cap hit in one write transaction. It re-reads,
 // in the transaction, the nearest armed ancestor of c.TargetID and the starts
-// counted under it: none left is WatchmanCapDisarmed, another nearest one
-// than c.RootID (0 = c.TargetID) or another outermost one than c.OuterID
-// (0 = c.RootID) WatchmanCapMoved, a count since `since` below
+// counted under it: none left is WatchmanCapDisarmed, another one than
+// c.RootID (0 = c.TargetID) WatchmanCapMoved, a count since `since` below
 // limit WatchmanCapBelowCap — nothing is written and the item stays open.
 // An error writes nothing either (its outcome is WatchmanCapMoved).
 // Else it writes the cap card on that armed target when none
@@ -180,18 +178,14 @@ func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, limit in
 		return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	root, outer, err := watchmanArmedAncestorsOn(ctx, tx, c.TargetID)
+	root, err := watchmanArmedAncestorOn(ctx, tx, c.TargetID)
 	if err != nil {
 		return WatchmanCapMoved, err
 	}
 	if root == 0 {
 		return WatchmanCapDisarmed, nil
 	}
-	wantOuter := c.OuterID
-	if wantOuter == 0 {
-		wantOuter = want
-	}
-	if root != want || outer != wantOuter {
+	if root != want {
 		return WatchmanCapMoved, nil
 	}
 	n, err := countWatchmanStartsUnder(ctx, tx, root, since)

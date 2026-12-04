@@ -265,11 +265,7 @@ type WatchmanStart struct {
 	// RootID is the armed target whose subtree the daily cap counts
 	// (WatchmanArmedAncestor of TargetID, resolved by the caller); 0 =
 	// TargetID. The row itself keeps TargetID.
-	RootID int64
-	// OuterID is the outermost armed target the caller's live check read
-	// (WatchmanArmedAncestors); 0 = the root. The armed claim refuses when
-	// either has changed.
-	OuterID   int64
+	RootID    int64
 	Cause     string
 	ItemID    int64
 	StartedAt time.Time
@@ -295,14 +291,14 @@ const (
 	WatchmanClaimMade     WatchmanClaim = iota // a row was written
 	WatchmanClaimCapped                        // the daily cap is reached
 	WatchmanClaimDisarmed                      // the target (and its ancestors) is no longer armed
-	WatchmanClaimMoved                         // the target's nearest or outermost armed ancestor changed since the caller read them
+	WatchmanClaimMoved                         // the target's nearest armed ancestor changed since the caller read it
 )
 
 // ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
 // armed ancestor re-read inside the same write transaction: an owner's Take
 // back since the caller's own check (none left) is WatchmanClaimDisarmed, and
-// a target moved under another armed target (a nearest one other than
-// s.RootID, or an outermost one other than s.OuterID) is WatchmanClaimMoved — never a claim or a cap, so the count and the arming
+// a target moved under another armed target (one other than s.RootID) is
+// WatchmanClaimMoved — never a claim or a cap, so the count and the arming
 // read the same tree.
 func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
 	return db.claimWatchmanStart(ctx, s, limit, since, true)
@@ -325,18 +321,14 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 		root = s.TargetID
 	}
 	if requireArmed {
-		armed, outer, err := watchmanArmedAncestorsOn(ctx, tx, s.TargetID)
+		armed, err := watchmanArmedAncestorOn(ctx, tx, s.TargetID)
 		if err != nil {
 			return 0, WatchmanClaimCapped, err
 		}
 		if armed == 0 {
 			return 0, WatchmanClaimDisarmed, nil
 		}
-		wantOuter := s.OuterID
-		if wantOuter == 0 {
-			wantOuter = root
-		}
-		if armed != root || outer != wantOuter {
+		if armed != root {
 			return 0, WatchmanClaimMoved, nil
 		}
 	}
@@ -391,7 +383,7 @@ func (db *DB) CountWatchmanStartsUnder(rootID int64, since time.Time) (int, erro
 
 // watchmanOwnSubtreeCTE is target ?1 and its descendants, except the subtree
 // of any descendant armed itself (a nested armed target is a root of its
-// own: its budget and its live session are its own, D3). It follows
+// own: its budget is its own, D3). It follows
 // parent_id with no workbench filter, as the armed-ancestor walk does, so
 // the two read the same tree; UNION ends the walk on a row already seen.
 const watchmanOwnSubtreeCTE = `WITH RECURSIVE down(id) AS (
@@ -402,9 +394,9 @@ const watchmanOwnSubtreeCTE = `WITH RECURSIVE down(id) AS (
 	)`
 
 // watchmanTreeCTE is target ?1 and every descendant, armed or not, with no
-// workbench filter; UNION ends the walk on a row already seen. One live
-// session per armed tree reads it: a nested armed target's sessions block
-// its parent's starts too (the parent's drive works on the whole tree).
+// workbench filter; UNION ends the walk on a row already seen. The live
+// check reads it on the nearest armed target: any session on it or under it
+// blocks a start there (D3).
 const watchmanTreeCTE = `WITH RECURSIVE down(id) AS (
 		SELECT ?1
 		UNION
