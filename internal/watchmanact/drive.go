@@ -106,7 +106,7 @@ func (t *Twin) driveTarget(ctx context.Context, a db.WatchmanArmedTarget) error 
 		}
 		_, _, err = t.startForTarget(ctx, StartReq{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID, Cause: db.WatchmanStartDrive,
 			Brief: fmt.Sprintf("Work on group #%d", a.TargetID), CapCause: fmt.Sprintf("next task #%d", open[0].ID), FolderID: folderID})
-		return err
+		return noStaleErr(err)
 	}
 	// A leaf in progress, in review, blocked, snoozed or waiting on an ask is
 	// the agent's or the owner's: the target is not done yet.
@@ -391,7 +391,7 @@ func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarge
 		return err
 	}
 	_, _, err = t.startForTarget(ctx, r)
-	return err
+	return noStaleErr(err)
 }
 
 // targetFolderID is the workbench folder a drive start on target is made

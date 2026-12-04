@@ -1280,7 +1280,7 @@ func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason
 		return false, err
 	}
 	started, _, err := t.startForTarget(ctx, r)
-	return started, err
+	return started, noStaleErr(err)
 }
 
 // fixPlace places a fix session on the item's branch itself: in the

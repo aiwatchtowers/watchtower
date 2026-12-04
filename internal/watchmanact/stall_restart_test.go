@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -329,6 +330,99 @@ func TestStall_AtCapWritesOneCardAndNoStop(t *testing.T) {
 	var card string
 	e.must(e.db.QueryRow(`SELECT park_reason FROM watchman_items WHERE kind = 'drive'`).Scan(&card))
 	require.Equal(t, "the target keeps restarting — last cause: stalled session #"+itoa(e.session), card)
+}
+
+// The cap park re-reads the count and finds it below the cap (a start left
+// the window meanwhile): no cap card, no stall card, the stall stays open,
+// and the next tick restarts.
+func TestStall_CapRecheckUnderCapRetriesNextTick(t *testing.T) {
+	e := newRestartEnv(t)
+	for i := 0; i < MaxStartsPerDay; i++ {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+			StartedAt: stallT0}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	beforeCapPark = func() {
+		_, err := e.db.Exec(`DELETE FROM watchman_starts WHERE id = (SELECT MAX(id) FROM watchman_starts)`)
+		e.must(err)
+	}
+	t.Cleanup(func() { beforeCapPark = func() {} })
+	at := e.decide(e.stalledAfterThreePings())
+	beforeCapPark = func() {}
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.capCards(), "no cap card")
+	require.Zero(t, e.stallItemCount(), "no stall card")
+	require.Nil(t, e.row().ParkedAt, "the stall stays open")
+
+	e.check(at.Add(time.Second))
+	require.Equal(t, []int64{e.session}, e.stopped(), "the next tick restarts")
+	require.Len(t, e.placed(), 1)
+	require.Zero(t, e.stallItemCount())
+}
+
+// The second cap check, inside the start after the stop, finds the cap
+// changed on fresh reads: the stall is not parked, the owed-restart marker
+// stays, and the next tick starts the replacement.
+func TestStall_StaleCapAfterStopKeepsTheMarker(t *testing.T) {
+	e := newRestartEnv(t)
+	claim := func() {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+			StartedAt: stallT0}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	for i := 0; i < MaxStartsPerDay-1; i++ {
+		claim()
+	}
+	afterRestartPlace = func() { claim() } // the 10th start lands after the first check
+	beforeCapPark = func() {               // and leaves the window before the park re-reads
+		_, err := e.db.Exec(`DELETE FROM watchman_starts WHERE id = (SELECT MAX(id) FROM watchman_starts)`)
+		e.must(err)
+	}
+	t.Cleanup(func() { afterRestartPlace, beforeCapPark = func() {}, func() {} })
+	at := e.decide(e.stalledAfterThreePings())
+	afterRestartPlace, beforeCapPark = func() {}, func() {}
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.capCards())
+	require.Zero(t, e.stallItemCount(), "the stall is not parked")
+	require.Equal(t, stallRestarting, e.row().LastDelivery, "the owed-restart marker stays")
+
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick starts the replacement")
+	require.Zero(t, e.stallItemCount())
+	require.True(t, e.finished(e.session))
+}
+
+// The replacement's claim finds the target's armed targets changed (it was
+// moved under another armed tree after the start's live check): the stall
+// is not parked, the owed-restart marker stays, and the next tick restarts.
+func TestStall_ClaimMovedKeepsTheMarker(t *testing.T) {
+	e := newRestartEnv(t)
+	r3 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 3")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: r3, ArmedAt: stallT0, ArmedBy: "cli"}))
+	calls := 0
+	e.onLive = func() {
+		calls++
+		if calls == 2 { // inside the replacement's start, after its live check reads the old tree
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, e.target)
+			e.must(err)
+		}
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	e.onLive = nil
+	require.Equal(t, 2, calls, "the decision's check and the start's")
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.stallItemCount(), "the stall is not parked")
+	require.Equal(t, stallRestarting, e.row().LastDelivery, "the owed-restart marker stays")
+	require.Zero(t, e.startRows(), "no claim was written")
+
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick restarts under the new tree")
+	require.Zero(t, e.stallItemCount())
 }
 
 // Retries spent for the restart: the start-failure card stands for the stall.

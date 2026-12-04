@@ -9,8 +9,9 @@ import (
 
 // Categories of the drive cards the start path writes (watchman_items.category).
 //
-// A cap card's ref is ('start', -<newest start id>): ref_id is opaque (and
-// negative) for category cap, so it never collides with a start-failure
+// A cap card's ref is ('start', -<newest start id under its armed target>),
+// or a fresh negative id when another card holds that one: ref_id is opaque
+// (and negative) for category cap, so it never collides with a start-failure
 // card, whose ref is the failing start's own id.
 const (
 	WatchmanCardCap         = "cap"          // a target at its daily start cap
@@ -30,20 +31,6 @@ func watchmanTargetArmedTx(ctx context.Context, tx *sql.Tx, targetID int64) (boo
 		targetID, targetID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("checking watchman arming of target %d: %w", targetID, err)
-	}
-	return n > 0, nil
-}
-
-// WatchmanCapParkSince reports whether a cap card (a parked drive item with
-// category cap) was written for targetID at or after since: the cap card is
-// once per target per day, a query rather than a key.
-func (db *DB) WatchmanCapParkSince(targetID int64, since time.Time) (bool, error) {
-	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM watchman_items
-		WHERE kind = 'drive' AND outcome = 'parked' AND category = ? AND target_id = ? AND created_at >= ?`,
-		WatchmanCardCap, targetID, wmTime(since)).Scan(&n)
-	if err != nil {
-		return false, fmt.Errorf("reading watchman cap cards of target %d: %w", targetID, err)
 	}
 	return n > 0, nil
 }
@@ -83,17 +70,28 @@ type WatchmanStartCard struct {
 	// same transaction, whatever lease it holds (no lease check: a caller
 	// whose own finish then reports a stale lease treats it as finished).
 	ItemID int64
+	// RootID is the armed target whose cap the caller found reached, OuterID
+	// the outermost armed target its live check read (ParkWatchmanCap only;
+	// 0 = TargetID and 0 = RootID).
+	RootID, OuterID int64
 }
 
-func insertWatchmanStartCardTx(ctx context.Context, tx *sql.Tx, c WatchmanStartCard, now time.Time) error {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome,
+// insertWatchmanStartCardTx writes c; false when a card with its ref was
+// already there (nothing written).
+func insertWatchmanStartCardTx(ctx context.Context, tx *sql.Tx, c WatchmanStartCard, now time.Time) (bool, error) {
+	res, err := tx.ExecContext(ctx, `INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome,
 			category, park_reason, created_at, decided_at)
 		VALUES (?, ?, 'drive', 'start', ?, 'done', 'parked', ?, ?, ?, ?)
 		ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
-		c.WorkbenchID, wmNullID(c.TargetID), c.RefID, c.Category, c.ParkReason, wmTime(now), wmTime(now)); err != nil {
-		return fmt.Errorf("writing watchman start card on target %d: %w", c.TargetID, err)
+		c.WorkbenchID, wmNullID(c.TargetID), c.RefID, c.Category, c.ParkReason, wmTime(now), wmTime(now))
+	if err != nil {
+		return false, fmt.Errorf("writing watchman start card on target %d: %w", c.TargetID, err)
 	}
-	return nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("writing watchman start card on target %d: %w", c.TargetID, err)
+	}
+	return n > 0, nil
 }
 
 func supersedeWatchmanItemTx(ctx context.Context, tx *sql.Tx, id int64, now time.Time) error {
@@ -121,7 +119,7 @@ func (db *DB) ParkWatchmanStartCard(ctx context.Context, c WatchmanStartCard, no
 	if armed, err := watchmanTargetArmedTx(ctx, tx, c.TargetID); err != nil || !armed {
 		return false, err
 	}
-	if err := insertWatchmanStartCardTx(ctx, tx, c, now); err != nil {
+	if _, err := insertWatchmanStartCardTx(ctx, tx, c, now); err != nil {
 		return false, err
 	}
 	if err := supersedeWatchmanItemTx(ctx, tx, c.ItemID, now); err != nil {
@@ -133,45 +131,122 @@ func (db *DB) ParkWatchmanStartCard(ctx context.Context, c WatchmanStartCard, no
 	return true, nil
 }
 
-// ParkWatchmanCap settles a cap hit in one write transaction: unless the
-// target was disarmed meanwhile (nothing is written, the item stays), it
-// writes the cap card when none was written since `since` (ref ('start',
-// -newest start id), read in the same transaction) and finishes the
-// requesting item superseded. Concurrent cap hits yield exactly one card and
-// every requester is settled.
-func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, since, now time.Time) (carded bool, err error) {
+// WatchmanCapPark is how a cap park ended.
+type WatchmanCapPark int
+
+const (
+	WatchmanCapCarded   WatchmanCapPark = iota // the card is there (written now or earlier today), the item settled
+	WatchmanCapDisarmed                        // no armed ancestor is left: nothing written
+	WatchmanCapMoved                           // under another armed target now: nothing written, decide again next pass
+	WatchmanCapBelowCap                        // the count is below the cap now: nothing written, decide again next pass
+)
+
+// String names a cap park outcome for logs.
+func (r WatchmanCapPark) String() string {
+	switch r {
+	case WatchmanCapCarded:
+		return "carded"
+	case WatchmanCapDisarmed:
+		return "disarmed"
+	case WatchmanCapMoved:
+		return "moved under another armed target"
+	case WatchmanCapBelowCap:
+		return "below the cap now"
+	}
+	return fmt.Sprintf("cap park outcome %d", int(r))
+}
+
+// ParkWatchmanCap settles a cap hit in one write transaction. It re-reads,
+// in the transaction, the nearest armed ancestor of c.TargetID and the starts
+// counted under it: none left is WatchmanCapDisarmed, another nearest one
+// than c.RootID (0 = c.TargetID) or another outermost one than c.OuterID
+// (0 = c.RootID) WatchmanCapMoved, a count since `since` below
+// limit WatchmanCapBelowCap — nothing is written and the item stays open.
+// An error writes nothing either (its outcome is WatchmanCapMoved).
+// Else it writes the cap card on that armed target when none
+// was written there since `since` and finishes the requesting item
+// superseded. The card's ref is ('start', -newest start id under the armed
+// target), or a fresh negative id when another card already holds that ref
+// (a leaf moved between armed targets took its starts along), so every armed
+// target gets its own card. Concurrent cap hits, from any leaf under it,
+// yield exactly one card and every requester is settled.
+func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, limit int, since, now time.Time) (res WatchmanCapPark, err error) {
+	want := c.RootID
+	if want == 0 {
+		want = c.TargetID
+	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
+		return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	armed, err := watchmanTargetArmedTx(ctx, tx, c.TargetID)
-	if err != nil || !armed {
-		return false, err
+	root, outer, err := watchmanArmedAncestorsOn(ctx, tx, c.TargetID)
+	if err != nil {
+		return WatchmanCapMoved, err
+	}
+	if root == 0 {
+		return WatchmanCapDisarmed, nil
+	}
+	wantOuter := c.OuterID
+	if wantOuter == 0 {
+		wantOuter = want
+	}
+	if root != want || outer != wantOuter {
+		return WatchmanCapMoved, nil
+	}
+	n, err := countWatchmanStartsUnder(ctx, tx, root, since)
+	if err != nil {
+		return WatchmanCapMoved, err
+	}
+	if n < limit {
+		return WatchmanCapBelowCap, nil
 	}
 	var cards int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_items
 		WHERE kind = 'drive' AND outcome = 'parked' AND category = ? AND target_id = ? AND created_at >= ?`,
-		WatchmanCardCap, c.TargetID, wmTime(since)).Scan(&cards); err != nil {
-		return false, fmt.Errorf("reading watchman cap cards of target %d: %w", c.TargetID, err)
+		WatchmanCardCap, root, wmTime(since)).Scan(&cards); err != nil {
+		return WatchmanCapMoved, fmt.Errorf("reading watchman cap cards of target %d: %w", root, err)
 	}
 	if cards == 0 {
-		var latest int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM watchman_starts WHERE target_id = ?`, c.TargetID).Scan(&latest); err != nil {
-			return false, fmt.Errorf("reading the newest watchman start of target %d: %w", c.TargetID, err)
+		ref, err := watchmanCapRefTx(ctx, tx, root)
+		if err != nil {
+			return WatchmanCapMoved, err
 		}
-		c.RefID, c.Category = -latest, WatchmanCardCap
-		if err := insertWatchmanStartCardTx(ctx, tx, c, now); err != nil {
-			return false, err
+		c.TargetID, c.RefID, c.Category = root, ref, WatchmanCardCap
+		written, err := insertWatchmanStartCardTx(ctx, tx, c, now)
+		if err != nil {
+			return WatchmanCapMoved, err
+		}
+		if !written { // a ref taken in this very transaction cannot happen: never supersede without the card
+			return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: cap card ref %d already taken", root, ref)
 		}
 	}
 	if err := supersedeWatchmanItemTx(ctx, tx, c.ItemID, now); err != nil {
-		return false, err
+		return WatchmanCapMoved, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
+		return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
-	return true, nil
+	return WatchmanCapCarded, nil
+}
+
+// watchmanCapRefTx is the ref_id of root's next cap card: minus the newest
+// start counted under root, or, when another start card already holds that
+// ref, one below the lowest start card ref (a fresh negative id).
+func watchmanCapRefTx(ctx context.Context, tx *sql.Tx, root int64) (int64, error) {
+	var latest int64
+	if err := tx.QueryRowContext(ctx, watchmanOwnSubtreeCTE+`
+		SELECT COALESCE(MAX(id), 0) FROM watchman_starts WHERE target_id IN (SELECT id FROM down)`, root).Scan(&latest); err != nil {
+		return 0, fmt.Errorf("reading the newest watchman start under target %d: %w", root, err)
+	}
+	var ref int64
+	if err := tx.QueryRowContext(ctx, `SELECT CASE
+			WHEN EXISTS (SELECT 1 FROM watchman_items WHERE ref_kind = 'start' AND kind = 'drive' AND ref_id = ?1)
+			THEN MIN(COALESCE((SELECT MIN(ref_id) FROM watchman_items WHERE ref_kind = 'start' AND kind = 'drive'), 0), 0) - 1
+			ELSE ?1 END`, -latest).Scan(&ref); err != nil {
+		return 0, fmt.Errorf("choosing the cap card ref of target %d: %w", root, err)
+	}
+	return ref, nil
 }
 
 // ParkWatchmanItemOpen finishes an open item parked with reason, whatever

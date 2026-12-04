@@ -227,7 +227,15 @@ const (
 // WatchmanStart is one automatic start of an agent on a target: ItemID the
 // journal item that asked for it (0 = none), StartedAt when it was claimed.
 type WatchmanStart struct {
-	TargetID  int64
+	TargetID int64
+	// RootID is the armed target whose subtree the daily cap counts
+	// (WatchmanArmedAncestor of TargetID, resolved by the caller); 0 =
+	// TargetID. The row itself keeps TargetID.
+	RootID int64
+	// OuterID is the outermost armed target the caller's live check read
+	// (WatchmanArmedAncestors); 0 = the root. The armed claim refuses when
+	// either has changed.
+	OuterID   int64
 	Cause     string
 	ItemID    int64
 	StartedAt time.Time
@@ -237,8 +245,8 @@ type WatchmanStart struct {
 
 // ClaimWatchmanStart records a start before it is made, so a crash between
 // the claim and the start still counts against the daily cap. The count of
-// the target's starts since `since` and the insert run in one write
-// transaction: with limit starts already counted nothing is inserted and ok is
+// the starts since `since` under s.RootID (its subtree) and the insert run in
+// one write transaction: with limit starts already counted nothing is inserted and ok is
 // false. A StartedAt before `since` (a zero one included) is an error: the count would never see the row.
 // The returned id goes to MarkWatchmanStartOK once a session exists.
 func (db *DB) ClaimWatchmanStart(ctx context.Context, s WatchmanStart, limit int, since time.Time) (id int64, ok bool, err error) {
@@ -253,11 +261,15 @@ const (
 	WatchmanClaimMade     WatchmanClaim = iota // a row was written
 	WatchmanClaimCapped                        // the daily cap is reached
 	WatchmanClaimDisarmed                      // the target (and its ancestors) is no longer armed
+	WatchmanClaimMoved                         // the target's nearest or outermost armed ancestor changed since the caller read them
 )
 
-// ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's arming
-// re-read inside the same write transaction: an owner's Take back since the
-// caller's own check is WatchmanClaimDisarmed, never a claim or a cap.
+// ClaimWatchmanStartArmed is ClaimWatchmanStart with the target's nearest
+// armed ancestor re-read inside the same write transaction: an owner's Take
+// back since the caller's own check (none left) is WatchmanClaimDisarmed, and
+// a target moved under another armed target (a nearest one other than
+// s.RootID, or an outermost one other than s.OuterID) is WatchmanClaimMoved — never a claim or a cap, so the count and the arming
+// read the same tree.
 func (db *DB) ClaimWatchmanStartArmed(ctx context.Context, s WatchmanStart, limit int, since time.Time) (int64, WatchmanClaim, error) {
 	return db.claimWatchmanStart(ctx, s, limit, since, true)
 }
@@ -274,19 +286,29 @@ func (db *DB) claimWatchmanStart(ctx context.Context, s WatchmanStart, limit int
 		return 0, WatchmanClaimCapped, fmt.Errorf("claiming a watchman start on target %d: %w", s.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	root := s.RootID
+	if root == 0 {
+		root = s.TargetID
+	}
 	if requireArmed {
-		armed, err := watchmanTargetArmedTx(ctx, tx, s.TargetID)
+		armed, outer, err := watchmanArmedAncestorsOn(ctx, tx, s.TargetID)
 		if err != nil {
 			return 0, WatchmanClaimCapped, err
 		}
-		if !armed {
+		if armed == 0 {
 			return 0, WatchmanClaimDisarmed, nil
 		}
+		wantOuter := s.OuterID
+		if wantOuter == 0 {
+			wantOuter = root
+		}
+		if armed != root || outer != wantOuter {
+			return 0, WatchmanClaimMoved, nil
+		}
 	}
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_starts WHERE target_id = ? AND started_at >= ?`,
-		s.TargetID, wmTime(since)).Scan(&n); err != nil {
-		return 0, WatchmanClaimCapped, fmt.Errorf("counting watchman starts on target %d: %w", s.TargetID, err)
+	n, err := countWatchmanStartsUnder(ctx, tx, root, since)
+	if err != nil {
+		return 0, WatchmanClaimCapped, err
 	}
 	if n >= limit {
 		return 0, WatchmanClaimCapped, nil
@@ -324,14 +346,43 @@ func (db *DB) FailWatchmanStart(id, sessionID int64) error {
 	return nil
 }
 
-// CountWatchmanStarts counts the starts claimed on targetID at or after since
-// (made or not: a failed start still spends the cap).
-func (db *DB) CountWatchmanStarts(targetID int64, since time.Time) (int, error) {
+// CountWatchmanStartsUnder counts the starts claimed on rootID or anywhere in
+// its own subtree (watchmanOwnSubtreeCTE: a nested target armed itself keeps
+// its own budget, D3) at or after since (made or not: a failed start still
+// spends the cap) — the daily cap of an armed target, its sub-targets
+// included.
+func (db *DB) CountWatchmanStartsUnder(rootID int64, since time.Time) (int, error) {
+	return countWatchmanStartsUnder(context.Background(), db, rootID, since)
+}
+
+// watchmanOwnSubtreeCTE is target ?1 and its descendants, except the subtree
+// of any descendant armed itself (a nested armed target is a root of its
+// own: its budget and its live session are its own, D3). It follows
+// parent_id with no workbench filter, as the armed-ancestor walk does, so
+// the two read the same tree; UNION ends the walk on a row already seen.
+const watchmanOwnSubtreeCTE = `WITH RECURSIVE down(id) AS (
+		SELECT ?1
+		UNION
+		SELECT t.id FROM targets t JOIN down ON t.parent_id = down.id
+		WHERE NOT EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = t.id)
+	)`
+
+// watchmanTreeCTE is target ?1 and every descendant, armed or not, with no
+// workbench filter; UNION ends the walk on a row already seen. One live
+// session per armed tree reads it: a nested armed target's sessions block
+// its parent's starts too (the parent's drive works on the whole tree).
+const watchmanTreeCTE = `WITH RECURSIVE down(id) AS (
+		SELECT ?1
+		UNION
+		SELECT t.id FROM targets t JOIN down ON t.parent_id = down.id
+	)`
+
+func countWatchmanStartsUnder(ctx context.Context, q Querier, rootID int64, since time.Time) (int, error) {
 	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE target_id = ? AND started_at >= ?`,
-		targetID, wmTime(since)).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("counting watchman starts on target %d: %w", targetID, err)
+	if err := q.QueryRowContext(ctx, watchmanOwnSubtreeCTE+`
+		SELECT COUNT(*) FROM watchman_starts WHERE target_id IN (SELECT id FROM down) AND started_at >= ?2`,
+		rootID, wmTime(since)).Scan(&n); err != nil {
+		return 0, fmt.Errorf("counting watchman starts under target %d: %w", rootID, err)
 	}
 	return n, nil
 }
