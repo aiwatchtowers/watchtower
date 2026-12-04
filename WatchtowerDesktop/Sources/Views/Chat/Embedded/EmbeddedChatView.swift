@@ -3,6 +3,7 @@ import ChatUI
 import ChatWire
 import SwiftUI
 import WatchtowerChatText
+import WatchtowerDesign
 import WatchtowerCore
 
 /// How roomy a chat is: tab-sized embedded chats use `.regular`; docks, the setup side panel, popovers and collapsible
@@ -318,6 +319,19 @@ struct EmbeddedChatComposer: View {
     var hidesError = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            composerBar
+            if let line = engine.builtinsNeedClaudeLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.medium)
+                    .accessibilityIdentifier("chat.composer.builtinsNeedClaude")
+            }
+        }
+    }
+
+    private var composerBar: some View {
         ChatComposerBar(
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },

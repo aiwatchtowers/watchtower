@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 
 /// A starter prompt on a chat's empty state.
@@ -295,6 +296,20 @@ package struct ChatSurfaceSpec {
         if options.readsFolder, !catalog.capabilities(for: provider).chatGate { return nil }
         return toolAccess.toolMode(key: key, turnID: turnID, provider: provider, catalog: catalog)
     }
+    /// The line under the composer when this surface has a tool mode but the
+    /// turn's provider cannot hold its tool calls (no chat gate): the Setup
+    /// assistant (draft-only) and the connect assistant show nothing, and so
+    /// does a catalog not read yet. `provider` is the turn's, else the configured one.
+    @MainActor
+    package func builtinsNeedClaudeLine(provider: String) -> String? {
+        switch toolAccess {
+        case .draftOnly, .connect: return nil
+        case .actions, .actionsIfChatGate, .actionsWithoutContext: break
+        }
+        let catalog = catalog ?? .shared
+        guard let row = catalog.provider(provider)?.capabilities, row.chatGateKnown, !row.chatGate else { return nil }
+        return ChatRoutingPresentation.builtinsNeedClaude
+    }
     /// The catalog the surface reads provider rows from; nil = the app's
     /// one (`AIModelCatalog.shared`).
     package let catalog: AIModelCatalog?
@@ -359,6 +374,9 @@ package struct ChatSurfaceSpec {
     /// Read when each turn starts, so a choice stored between turns (the
     /// code question's model picker) applies to the next one.
     package let runOptions: @MainActor () -> ChatRunOptions
+    /// The provider the next turn is proposed to run on, read with no side effects (the footer reads it on every
+    /// render, never `runOptions`, which a surface runs only at a turn's start); nil = the configured one.
+    package let proposedProvider: @MainActor () -> String?
     /// Entries merged over the `ai query` child's environment, for that
     /// child only: the connect run's socket and token, which never go in
     /// argv. Read when each turn starts; empty on every other surface.
@@ -382,6 +400,7 @@ package struct ChatSurfaceSpec {
         emptyHint: String,
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
+        proposedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] }
     ) {
         self.key = key
@@ -401,6 +420,7 @@ package struct ChatSurfaceSpec {
         self.emptyHint = emptyHint
         self.starterPrompts = starterPrompts
         self.runOptions = runOptions
+        self.proposedProvider = proposedProvider
         self.extraEnvironment = extraEnvironment
     }
 }

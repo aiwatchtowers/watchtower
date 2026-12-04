@@ -133,6 +133,7 @@ enum SpecReviewThreadSurface {
             return ChatRunOptions(provider: context.provider.rawValue, purpose: purpose,
                                   readFolderAskID: access == .reads ? context.askID : nil)
         }
+        let proposedProvider = { @MainActor () -> String? in context.provider.rawValue }
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: context.contextID, conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
@@ -172,7 +173,8 @@ enum SpecReviewThreadSurface {
             willSend: { _ in !context.isOrphaned() },
             mayContinue: { !context.isOrphaned() },
             emptyHint: "Ask about this item. The assistant reads the document and the code and never changes them.",
-            runOptions: runOptions
+            runOptions: runOptions,
+            proposedProvider: proposedProvider
         )
     }
 

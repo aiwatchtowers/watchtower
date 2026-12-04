@@ -58,6 +58,9 @@ package final class EmbeddedChatEngine {
     /// that one for `LiveAssistantRow`). Never touched by a delta.
     package private(set) var messages: [ChatThreadItem] = []
     package private(set) var liveTurn: LiveTurn?
+    /// The provider the running turn actually ran on, once the engine's `.routing` event names it (a quota fallback
+    /// may differ from the proposal); nil before that and between turns.
+    package private(set) var routedProvider: String?
     /// The owner text of a turn waiting for a free slot; nil when none (or
     /// when the waiting turn is a follow-up with no owner text).
     package private(set) var queuedText: String?
@@ -514,6 +517,12 @@ package final class EmbeddedChatEngine {
         queuedFollowUps.removeAll()
     }
 
+    /// The footer line for a provider without the chat gate (#2595 Task 9), read
+    /// for the provider the next turn runs on (the surface's pick, else the configured one).
+    package var builtinsNeedClaudeLine: String? {
+        spec.builtinsNeedClaudeLine(provider: routedProvider ?? spec.proposedProvider() ?? currentProvider() ?? "")
+    }
+
     /// The surface asked for its engine again (see `spec`).
     package func update(spec newSpec: ChatSurfaceSpec) {
         guard newSpec.key == spec.key else { return }
@@ -665,6 +674,7 @@ package final class EmbeddedChatEngine {
         let now = clock()
         let turn = LiveTurn(messageID: ids.assistantID, turnID: turnID, startedAt: now)
         liveTurn = turn
+        routedProvider = nil
         running = RunningTurn(request: request, turn: turn, lastFlush: now,
                               lastEvent: now, bannerAtBegin: bannerError)
         refreshRows()
@@ -815,6 +825,7 @@ package final class EmbeddedChatEngine {
                     continue
                 }
                 if case let .routing(provider, model, _) = event {
+                    routedProvider = provider
                     let store = store
                     await writes.run { [self] in
                         do {
@@ -996,6 +1007,7 @@ package final class EmbeddedChatEngine {
     /// what waits started.
     private func settle(_ current: RunningTurn, outcome: TurnOutcome, earlierBanner: String?) {
         liveTurn = nil
+        routedProvider = nil
         gate.release(current.request.slot)
         refreshRows()
         switch outcome {

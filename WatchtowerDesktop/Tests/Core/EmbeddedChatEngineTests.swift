@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import ChatWire
 import WatchtowerTestSupport
 @testable import WatchtowerCore
 
@@ -1873,5 +1874,45 @@ extension EmbeddedChatEngineTests {
         engine.retry()
         await engine.finished()
         XCTAssertEqual(ai.calls.count, 1)
+    }
+}
+
+extension EmbeddedChatEngineTests {
+    private func footerSpec(proposed: String, runOptionsCalls: Box<Int>? = nil) -> ChatSurfaceSpec {
+        let base = spec()
+        let catalog = AIModelCatalog(providers: ProviderCatalogFixture.providers())
+        return ChatSurfaceSpec(key: base.key, persistence: base.persistence, toolAccess: .actions(surface: "main"),
+                               ownerInstructions: false, systemPrompt: { "SYSTEM" }, catalog: catalog, emptyHint: "",
+                               runOptions: { runOptionsCalls?.value += 1; return ChatRunOptions() },
+                               proposedProvider: { proposed })
+    }
+
+    final class Box<T> { var value: T; init(_ value: T) { self.value = value } }
+
+    /// Rendering the footer never runs the surface's turn-start hook (`runOptions`).
+    func testFooterLineReadsNoTurnStartHook() {
+        let calls = Box(0)
+        let engine = makeEngine(spec: footerSpec(proposed: "codex", runOptionsCalls: calls))
+        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsNeedClaude)
+        _ = engine.builtinsNeedClaudeLine
+        XCTAssertEqual(calls.value, 0)
+    }
+
+    /// A turn that the engine's routing event says ran on codex shows the line, though claude was proposed; the
+    /// proposal is back after the turn.
+    func testFooterLineFollowsTheRoutedProviderOfTheRunningTurn() async {
+        let engine = makeEngine(spec: footerSpec(proposed: "claude"))
+        XCTAssertNil(engine.builtinsNeedClaudeLine)
+        XCTAssertTrue(engine.send("hello"))
+        await engine.finished()
+        ai.emit(.routing(provider: "codex", model: "m", metadata: nil))
+        let routed = await waitForCondition { engine.routedProvider == "codex" }
+        XCTAssertTrue(routed)
+        XCTAssertEqual(engine.builtinsNeedClaudeLine, ChatRoutingPresentation.builtinsNeedClaude)
+        ai.emit(.text("ok"))
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+        XCTAssertNil(engine.routedProvider)
+        XCTAssertNil(engine.builtinsNeedClaudeLine)
     }
 }
