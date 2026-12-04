@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"watchtower/internal/db"
+	"watchtower/internal/shellread"
 )
 
 // LimitOwner is a limit the owner added (watchman_extra_limits, spec §5:
@@ -58,7 +59,7 @@ func CheckLimits(r PermissionAsk, extra []db.WatchmanExtraLimit) (HardLimit, boo
 // pattern's words. A pattern that cannot be split matches nothing (the CLI
 // refuses one, ValidateLimitPattern).
 func matchOwnerCommand(r PermissionAsk, pattern string) bool {
-	want, ok := splitWords(pattern)
+	want, ok := shellread.SplitWords(pattern)
 	if !ok || len(want) == 0 {
 		return false
 	}
@@ -77,7 +78,7 @@ func ValidateLimitPattern(kind, pattern string) error {
 	}
 	switch kind {
 	case ExtraLimitCommand:
-		words, ok := splitWords(pattern)
+		words, ok := shellread.SplitWords(pattern)
 		if !ok {
 			return errors.New("the command pattern has an unclosed quote")
 		}

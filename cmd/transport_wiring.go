@@ -156,8 +156,9 @@ func newRuntimeBChatBackend(w sessionWiring) (chat.Backend, error) {
 // per turn on the session's open database: each turn is a new codex
 // launch, so OAuth tokens are refreshed as for claude (QC-04); tools are
 // re-listed only when the cache needs it (mountConnection). A connection a
-// launch cannot mount says so on its row (markCodexSkipped). The session's
-// surfaces are main and target only, never automation_editor (D11). Stop
+// launch cannot mount says so on its row (markCodexSkipped). Quick
+// Connections mount on every chat surface (the session's own surface set is
+// separate). Stop
 // and close cancel the turn: the whole process group goes (ai.ConfigureChild).
 // The session alone searches the web, as only the Claude session unhides
 // WebSearch (ask #533; the prompt reads the capability row).
@@ -183,8 +184,7 @@ func codexSessionClient(w sessionWiring) *codex.Client {
 // the turn file. The enabled Quick Connections load per turn on the
 // session's open database, as for codex (QC-04 refresh; the QC-02 allowed
 // list and the organization's policy applied by loadExternalMCPServersFrom);
-// the session's surfaces are main and target only, never automation_editor
-// (D11).
+// the session mounts them on every chat surface it serves.
 func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 	loop := agentloop.NewClient(w.model, w.cfg.AI.OllamaURL, buildToolRegistry(w.cfg, w.database), sessionToolBinding(w))
 	loop.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
@@ -195,7 +195,7 @@ func runtimeBSessionClient(w sessionWiring) *agentloop.Client {
 
 // newRuntimeBQuerier is `ai query --tools chat` on a provider with no MCP
 // child: the in-process tool loop over reg, with the owner's Quick
-// Connections ext (nil on the automation editor).
+// Connections ext (nil when the surface mounts none).
 func newRuntimeBQuerier(cfg *config.Config, model string, reg *tools.Registry, binding tools.Binding, ext []ai.ExternalMCPServer, toolEvents bool) ai.Provider {
 	loop := agentloop.NewClient(model, cfg.AI.OllamaURL, reg, binding)
 	if ext != nil {
