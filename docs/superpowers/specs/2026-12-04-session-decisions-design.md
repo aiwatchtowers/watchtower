@@ -78,7 +78,7 @@ Indexes: `(workbench_id, created_at DESC)`, `(session_id, created_at)`. UNIQUE `
 
 ### Rule — the skill (pack v24 → v25)
 
-`watchtower-workbench/SKILL.md` gains a short **Decisions** rule: "When you choose something the owner did not spell out — a trade-off, a deferral, a scope cut, a default — call `record_decision` right away, one line: what, why, what happens if you are wrong. After an answered ask, record what it settled with `ask_id`; when the owner settled it in the terminal, pass his words as `owner_quote`. Not for routine steps." `watchtower-flow/SKILL.md` (v15): an SDD ledger decision is also recorded with `record_decision`. Pack bump follows the earlier pattern (testdata snapshot of v24, core SHA, fixture lists, marker, a v25 text test).
+`watchtower-workbench/SKILL.md` gains a short **Decisions** rule: "When you choose something the owner did not spell out — a trade-off, a deferral, a scope cut, a default — call `record_decision` right away, one line: what, why, what happens if you are wrong. After an answered ask, record what it settled with `ask_id`; when the owner settled it in the terminal, pass the owner's words as `owner_quote`. Not for routine steps." `watchtower-flow/SKILL.md` (v15): an SDD ledger decision is also recorded with `record_decision`. Pack bump follows the earlier pattern (testdata snapshot of v24, core SHA, fixture lists, marker, a v25 text test).
 
 ### `finish_session`
 
