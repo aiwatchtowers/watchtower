@@ -115,25 +115,34 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		stdout, stderr, err = gitbin.ExecFetch(ctx, dir, isUnattended(ctx), name, gitbin.FetchArgs(args...)...)
 	} else {
 		argv := gitbin.OwnerArgs(args...)
+		unattended := false
 		if !ownerWrite(args) {
 			guard := gitbin.ReadArgsIn
-			if gitDir, workTree, sub, ok := pinnedArgs(args); ok && isSpareWork(ctx) && spareContentWrite(sub) {
+			gitDir, workTree, sub, pinned := pinnedArgs(args)
+			switch {
+			case pinned && isSpareWork(ctx) && spareContentWrite(sub):
 				// A pinned spare write (Populate): the filter listing and git
 				// itself name the spare's own admin dir and work tree.
-				guard = func(ctx context.Context, bin, dir string, _ ...string) ([]string, error) {
-					argv, err := gitbin.BackgroundWriteArgsIn(ctx, bin, dir, gitDir, sub...)
-					if err != nil {
-						return nil, err
-					}
-					head := slices.Clone(argv[:len(argv)-len(sub)])
-					return append(append(head, "--work-tree="+workTree), sub...), nil
-				}
-			} else if isSpareWork(ctx) && spareContentWrite(args) {
+				guard = pinnedGuard(gitbin.BackgroundWriteArgsIn, gitDir, workTree, sub)
+			case isSpareWork(ctx) && spareContentWrite(args):
 				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
 					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
 				}
-			} else if IsUnattendedCheckout(ctx) && checkoutWrite(args) {
-				guard = gitbin.UnattendedCheckoutArgsIn
+			case pinned && IsUnattendedCheckout(ctx) && checkoutWrite(sub):
+				// An unattended place's populate (populateUnattended): listed
+				// from the new worktree's admin dir, where its includeIf
+				// conditions resolve as they do for the checkout.
+				guard, unattended = pinnedGuard(gitbin.UnattendedCheckoutArgsIn, gitDir, workTree, sub), true
+			case IsUnattendedCheckout(ctx) && checkoutWrite(args):
+				if isWorktreeAdd(args) && !slices.Contains(args, "--no-checkout") {
+					// Listed from the folder, a checkout into the new worktree
+					// would miss a filter its includeIf brings in there.
+					return nil, -1, &runError{args: args, err: errors.New("an unattended worktree add checks its files out only through its pinned populate")}
+				}
+				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
+					return gitbin.UnattendedCheckoutArgsIn(ctx, bin, dir, "", args...)
+				}
+				unattended = true
 			}
 			read, readErr := guard(ctx, name, dir, args...)
 			if readErr != nil {
@@ -141,7 +150,14 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 			}
 			argv = read
 		}
-		stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		if unattended {
+			// A kept git-lfs may go to the network for an uncached object:
+			// no askpass, batch ssh without the agent (gitbin.ExecFetch's
+			// unattended environment).
+			stdout, stderr, err = gitbin.ExecFetch(ctx, dir, true, name, argv...)
+		} else {
+			stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		}
 	}
 	var exitErr *exec.ExitError
 	switch {
@@ -188,6 +204,29 @@ func WithUnattendedCheckout(ctx context.Context) context.Context {
 func IsUnattendedCheckout(ctx context.Context) bool {
 	v, _ := ctx.Value(unattendedCheckoutKey{}).(bool)
 	return v
+}
+
+// pinnedGuard is build's argv for sub pinned to gitDir, with
+// --work-tree=workTree right before sub.
+func pinnedGuard(build func(ctx context.Context, bin, dir, gitDir string, args ...string) ([]string, error),
+	gitDir, workTree string, sub []string,
+) func(ctx context.Context, bin, dir string, _ ...string) ([]string, error) {
+	return func(ctx context.Context, bin, dir string, _ ...string) ([]string, error) {
+		argv, err := build(ctx, bin, dir, gitDir, sub...)
+		if err != nil {
+			return nil, err
+		}
+		head := slices.Clone(argv[:len(argv)-len(sub)])
+		return append(append(head, "--work-tree="+workTree), sub...), nil
+	}
+}
+
+// isWorktreeAdd: args, after any leading `-c k=v` pairs, are `worktree add`.
+func isWorktreeAdd(args []string) bool {
+	for len(args) > 1 && args[0] == "-c" {
+		args = args[2:]
+	}
+	return len(args) > 1 && args[0] == "worktree" && args[1] == "add"
 }
 
 // checkoutWrite: args, after any leading `-c k=v` pairs, check files out

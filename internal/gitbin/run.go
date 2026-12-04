@@ -120,18 +120,18 @@ func readsContent(args []string) bool {
 // the repository the listing reads (--git-dir), not the one git would find
 // from dir: the config, config.worktree included, of exactly that git dir.
 func filterOverrides(ctx context.Context, bin, dir, gitDir string) ([]string, error) {
-	fields, err := listFilterKeys(ctx, bin, dir, gitDir, "--name-only")
+	fields, err := listConfig(ctx, bin, dir, gitDir, filterDriverKeys, "--name-only")
 	if err != nil || fields == nil {
 		return nil, err
 	}
 	return overridesFor(fields)
 }
 
-// listFilterKeys is `git config --show-scope -z [extra] --get-regexp` over
-// filterDriverKeys, split at its NULs; nil when no key is set. With
-// --name-only the fields are scope, key, …; without it scope, key NL value.
-func listFilterKeys(ctx context.Context, bin, dir, gitDir string, extra ...string) ([]string, error) {
-	args := append(append([]string{"config", "--show-scope", "-z"}, extra...), "--get-regexp", filterDriverKeys)
+// listConfig is `git config --show-scope -z [extra] --get-regexp keys`,
+// split at its NULs; nil when no key is set. With --name-only the fields
+// are scope, key, …; without it scope, key NL value.
+func listConfig(ctx context.Context, bin, dir, gitDir, keys string, extra ...string) ([]string, error) {
+	args := append(append([]string{"config", "--show-scope", "-z"}, extra...), "--get-regexp", keys)
 	if gitDir != "" {
 		args = append([]string{"--git-dir=" + gitDir}, args...)
 	}
@@ -147,49 +147,103 @@ func listFilterKeys(ctx context.Context, bin, dir, gitDir string, extra ...strin
 	return strings.Split(strings.TrimSuffix(string(stdout), "\x00"), "\x00"), nil
 }
 
-// standardLFS is git-lfs's own value of each filter.lfs key (`git lfs
-// install`): an unattended checkout keeps a repository-local key holding
-// exactly it (spec 2026-12-02 §2a, D4). A planted command changes the value,
-// so it never passes.
+// standardLFS is git-lfs's own value of each filter.lfs driver key (`git
+// lfs install`): an unattended checkout keeps a key whose winning value is
+// exactly it (spec 2026-12-02 §2a, D4). A planted command changes the
+// value, so it never passes. (`filter.lfs.required` names no command and is
+// never listed: filterDriverKeys.)
 var standardLFS = map[string]string{
-	"filter.lfs.clean":    "git-lfs clean -- %f",
-	"filter.lfs.smudge":   "git-lfs smudge -- %f",
-	"filter.lfs.process":  "git-lfs filter-process",
-	"filter.lfs.required": "true",
+	"filter.lfs.clean":   "git-lfs clean -- %f",
+	"filter.lfs.smudge":  "git-lfs smudge -- %f",
+	"filter.lfs.process": "git-lfs filter-process",
 }
+
+// unattendedCheckoutKeys is filterDriverKeys plus the git-lfs keys that
+// name a program git-lfs runs while it smudges an object it has not cached
+// (a custom transfer agent, and the one it uses for every transfer): kept
+// git-lfs must not run a command the repository chose either.
+const unattendedCheckoutKeys = `^(filter\..*\.(clean|smudge|process)|lfs\.extension\..*\.(clean|smudge)|` +
+	`lfs\.customtransfer\..*\.(path|args)|lfs\.standalonetransferagent)$`
 
 // overridesKeepingLFS is overridesFor over a listing with values (scope,
-// key NL value, …): every key outside the global and system config is
-// blanked, except a filter.lfs key whose value is exactly standardLFS's. A
-// key listed without a value (a bare boolean) is never standard.
+// key NL value, …, in git's order: system, global, local, worktree,
+// command — the last definition of a key wins): every key defined outside
+// the global and system config is blanked, except a standardLFS key whose
+// winning value is exactly the standard one, so an earlier odd definition
+// a later standard one overrides does not blank LFS, and a later odd one
+// always blanks it. A key listed without a value (a bare boolean) is never
+// standard. A git-lfs transfer agent key (lfs.customtransfer.*,
+// lfs.standalonetransferagent) defined outside the owner's config is
+// blanked too.
 func overridesKeepingLFS(fields []string) ([]string, error) {
-	names := make([]string, 0, len(fields))
+	type def struct {
+		value    string
+		hasValue bool
+		local    bool // defined outside the global and system config
+	}
+	defs := map[string]*def{}
+	var order []string
 	for i := 0; i+1 < len(fields); i += 2 {
 		key, value, hasValue := strings.Cut(fields[i+1], "\n")
-		if want, ok := standardLFS[key]; ok && hasValue && value == want && fields[i] != "global" && fields[i] != "system" {
+		d := defs[key]
+		if d == nil {
+			d = &def{}
+			defs[key] = d
+			order = append(order, key)
+		}
+		d.value, d.hasValue = value, hasValue // later wins
+		if fields[i] != "global" && fields[i] != "system" {
+			d.local = true
+		}
+	}
+	var drivers, agents []string
+	for _, key := range order {
+		d := defs[key]
+		if !d.local {
 			continue
 		}
-		names = append(names, fields[i], key)
+		if want, ok := standardLFS[key]; ok && d.hasValue && d.value == want {
+			continue
+		}
+		if key == "lfs.standalonetransferagent" || strings.HasPrefix(key, "lfs.customtransfer.") {
+			if strings.ContainsAny(key, "=\n") {
+				return nil, fmt.Errorf("%w: the folder's git config names a transfer agent key git -c cannot override: %q", ErrFilterGuard, key)
+			}
+			agents = append(agents, "-c", key+"=")
+			continue
+		}
+		drivers = append(drivers, "local", key)
 	}
-	return overridesFor(names)
+	out, err := overridesFor(drivers)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, agents...), nil
 }
 
-// UnattendedCheckoutArgsIn is the argv of a worktree add (and the checkout
-// it implies) no owner is watching — a place Watchman makes for a session
-// it starts or a branch it fixes (spec 2026-12-02 §2a): ReadArgs' guard (no
-// hook, no fsmonitor, no signature check) and every filter driver dir's
-// config names outside the owner's global and system config blanked
-// (BackgroundWriteArgsIn's rule), except a repository-local filter.lfs key
-// holding git-lfs's standard value (standardLFS), so a local `git lfs
-// install` still checks real content out. A leading `-c k=v` pair of the
-// caller's stays first, ahead of the guard, so the guard's own -c pairs win.
-// An error refuses the checkout rather than run it unprotected.
-func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
+// UnattendedCheckoutArgsIn is the argv of a worktree add, or of the
+// read-tree or checkout that writes a new worktree's files, no owner is
+// watching — a place Watchman makes for a session it starts or a branch it
+// fixes (spec 2026-12-02 §2a): ReadArgs' guard (no hook, no fsmonitor, no
+// signature check), fetchConfig (no credential helper: a git-lfs smudge of
+// an uncached object goes to the network), and every filter driver,
+// git-lfs extension and git-lfs transfer agent outside the owner's global
+// and system config blanked (BackgroundWriteArgsIn's rule), except a
+// filter.lfs driver key whose winning value is git-lfs's standard one
+// (overridesKeepingLFS), so a local `git lfs install` still checks real
+// content out. Run it with ExecFetch's unattended environment (no askpass,
+// batch ssh without agent). gitDir, when set, is the repository the
+// listing reads and git runs on (--git-dir), as for BackgroundWriteArgsIn:
+// the new worktree's own admin dir, where its includeIf conditions
+// (onbranch, gitdir) resolve as they do for the checkout. A leading
+// `-c k=v` pair of the caller's stays first, so the guard's pairs win over
+// it. An error refuses the checkout rather than run it unprotected.
+func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir, gitDir string, args ...string) ([]string, error) {
 	var lead []string
 	for len(args) > 1 && args[0] == "-c" {
 		lead, args = append(lead, args[0], args[1]), args[2:]
 	}
-	fields, err := listFilterKeys(ctx, bin, dir, "")
+	fields, err := listConfig(ctx, bin, dir, gitDir, unattendedCheckoutKeys)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +252,11 @@ func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...stri
 		return nil, err
 	}
 	argv := append(lead, readConfig...)
+	argv = append(argv, fetchConfig...)
 	argv = append(argv, overrides...)
+	if gitDir != "" {
+		argv = append(argv, "--git-dir="+gitDir)
+	}
 	return append(argv, args...), nil
 }
 

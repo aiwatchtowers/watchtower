@@ -31,8 +31,23 @@ import (
 // are judged as RepairSpare judges them (spareIgnoredWork: include copies
 // and the staging folder pass).
 func (r *repo) unbuiltWork(ctx context.Context, p paths, path, prefix string, workbenchID int64) (string, error) {
+	if work, err := r.checkoutLeftWork(ctx, path, false); work != "" || err != nil {
+		return work, err
+	}
+	return r.spareIgnoredWork(ctx, p, path, prefix, workbenchID)
+}
+
+// checkoutLeftWork is unbuiltWork's check of the tracked and untracked
+// files of a checkout that read-tree may have stopped part-way: the first
+// path its writer did not put there, "" when there is none. ignored also
+// counts every ignored path as work (a populate that failed made none).
+func (r *repo) checkoutLeftWork(ctx context.Context, path string, ignored bool) (string, error) {
 	in := r.in(path)
-	out, err := in.git(ctx, "status", "--porcelain", "-z", "--ignore-submodules=all", "--untracked-files=all", "--ignored=no")
+	ignoredFlag := "--ignored=no"
+	if ignored {
+		ignoredFlag = "--ignored=matching"
+	}
+	out, err := in.git(ctx, "status", "--porcelain", "-z", "--ignore-submodules=all", "--untracked-files=all", ignoredFlag)
 	if err != nil {
 		return "", err
 	}
@@ -71,7 +86,7 @@ func (r *repo) unbuiltWork(ctx context.Context, p paths, path, prefix string, wo
 			return rel, nil
 		}
 	}
-	return r.spareIgnoredWork(ctx, p, path, prefix, workbenchID)
+	return "", nil
 }
 
 // emptyOrMissingDir: nothing is at abs, or a real (not symlinked) empty

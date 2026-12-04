@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -149,7 +150,7 @@ func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, 
 	}
 	err = realWorktreesFolder(p.topLevel)
 	if err == nil {
-		_, err = r.git(ctx, "worktree", "add", "-b", res.Branch, res.Path, res.Base)
+		err = r.addWorktree(ctx, p, res.Path, res.Branch, []string{"worktree", "add", "-b", res.Branch, res.Path, res.Base})
 	}
 	unlock()
 	if err != nil {
@@ -311,7 +312,8 @@ func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res Wo
 		_, err = r.git(ctx, "worktree", "prune")
 	}
 	if err == nil {
-		_, err = r.git(ctx, "worktree", "add", path, branch)
+		err = r.addWorktree(ctx, paths{topLevel: st.TopLevel, gitDir: st.GitDir, commonDir: st.CommonDir}, path, "",
+			[]string{"worktree", "add", path, branch})
 	}
 	unlock()
 	if err != nil {
@@ -370,6 +372,81 @@ func WorktreeOrigin(topLevel, root, branch string) Origin {
 		return OriginPlaced
 	}
 	return OriginManual
+}
+
+// addWorktree runs args (a `worktree add` of path, after any leading `-c
+// k=v` pairs) under the caller's worktree lock. An unattended add
+// (WithUnattendedCheckout, spec 2026-12-02 §2a) registers the worktree with
+// --no-checkout and writes its files with populateUnattended, whose filter
+// listing reads the new worktree's own admin dir: an includeIf of the
+// shared config (onbranch:<its branch>, gitdir:…/worktrees/…) that names a
+// filter only there is seen and blanked, which a listing from the folder
+// would miss. A populate that fails takes the half-made worktree back
+// (dropFailedCheckout) — newBranch, when set, is the branch the add made,
+// dropped with it — and returns the error.
+func (r *repo) addWorktree(ctx context.Context, p paths, path, newBranch string, args []string) error {
+	if !IsUnattendedCheckout(ctx) {
+		_, err := r.git(ctx, args...)
+		return err
+	}
+	at := slices.Index(args, "add") + 1
+	add := slices.Concat(args[:at], []string{"--no-checkout"}, args[at:])
+	if _, err := r.git(ctx, add...); err != nil {
+		return err
+	}
+	err := r.populateUnattended(ctx, p, path)
+	if err == nil {
+		return nil
+	}
+	// Plain text (gitError), so the caller's gitError shows both parts.
+	msg := "writing the worktree's files: " + gitError(err)
+	if derr := r.dropFailedCheckout(ctx, path, newBranch); derr != nil {
+		msg += "; " + derr.Error()
+	}
+	return errors.New(msg)
+}
+
+// populateUnattended writes the files of the worktree just registered at
+// path with --no-checkout: `read-tree -m -u HEAD` pinned to its admin dir
+// and directory (execRunner's unattended pinned guard), as a spare's
+// Populate does, only while path's .git still names that admin dir.
+func (r *repo) populateUnattended(ctx context.Context, p paths, path string) error {
+	admin, err := adminDirOf(p, path)
+	if err != nil {
+		return err
+	}
+	if err := gitFileNames(path, admin); err != nil {
+		return err
+	}
+	_, err = r.in(path).git(ctx, "--git-dir="+admin, "--work-tree="+path, "read-tree", "-m", "-u", "HEAD")
+	return err
+}
+
+// dropFailedCheckout removes the worktree at path whose populate failed,
+// still under the worktree lock that made it, and then newBranch when no
+// commit is lost (deleteIfReachable). --force, as the spare build's own
+// rollback, only because git reads the files read-tree had not written as
+// deletions, and only when the tree holds nothing but read-tree's own
+// output (checkoutLeftWork, ignored paths counted): anything else keeps
+// the tree, named in the error.
+func (r *repo) dropFailedCheckout(ctx context.Context, path, newBranch string) error {
+	work, err := r.checkoutLeftWork(ctx, path, true)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the half-made worktree %s is kept: checking it: %s", path, gitError(err))
+	case work != "":
+		return fmt.Errorf("the half-made worktree %s is kept: it holds %s", path, work)
+	}
+	if _, err := r.git(ctx, "worktree", "remove", "--force", path); err != nil {
+		return fmt.Errorf("the half-made worktree %s is kept: %s", path, gitError(err))
+	}
+	if newBranch == "" {
+		return nil
+	}
+	if err := r.deleteIfReachable(ctx, newBranch); err != nil {
+		return fmt.Errorf("the branch %s is kept: %s", newBranch, gitError(err))
+	}
+	return nil
 }
 
 // realWorktreesFolder refuses a .claude or .claude/worktrees under top
