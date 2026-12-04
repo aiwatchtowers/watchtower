@@ -3556,3 +3556,13 @@ Entry format:
 - rule-gap (candidate, dim 7): *when a fix changes an ordering invariant (lease vs start, check vs act), grep the tests for gates and comments that worked around the old ordering and remove them in the same change; a stale workaround hides whether the new invariant holds.*
 - rule-gap (process): codex reports unstaged working-tree files from other sessions; its brief should limit it to `git diff main...HEAD`.
 - outcome: TBD
+
+## 2026-12-04 — fix/2632-prune-recent-owner-builds — verdict: changes-needed
+
+- contested: codex P1 (the prune's final `liveClear` vetoes a live ledger owner before it looks at where that session works). Upheld as a blocker after a judge-run probe: the new positive fixture with owner 41 added to the host's live set keeps the build. The spec's motivating case is a controller that is live for days, and the positive test only covered a recent owner that is not live. [6]
+- contested: F3 (sweep order puts `catchRecentOwner` before the locked/uncommitted/unlock-pending/check-error catches, so a session_recent item never becomes check_failed). Held as minor: only gitignored build output is at stake, `pruneBuildDir` keeps a folder that git tracks a file in, and nested repos are still guarded. It is accepted as a residual or the prune re-runs the skipped catches. [8]
+- false-positive: none dismissed outright. Codex P2 (live-install measurements in the spec) is counts and sizes with no ids or names, so it was cut to minor and not treated as a leak-check blocker. [9]
+- miss: codex alone caught the `liveClear` ledger veto. The prosecutor mutation-tested `pruneCatches` but not the delete-time callback in `pruneBuildDir`, which is a second, independent gate. [6/7]
+- weak-dimension: 7. Two of the five new guards (F1, F2) never reach the prune, because `passCandidates` already filters in-use and non-idle trees. A guard named for a prune-time hold must show the plan admitted the tree.
+- rule-gap (candidate, dim 6/7): *when a change removes one veto from a multi-stage destructive path (plan catches → re-check catches → final act-time callback), list every stage that can still veto and give the positive test the motivating state at each stage (here: the owner live in the host, not only recent in the DB).*
+- outcome: TBD
