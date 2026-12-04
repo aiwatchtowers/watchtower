@@ -95,7 +95,7 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
 - [ ] **Step 3:** Migration with the spec's columns, FKs (`projects` CASCADE; `terminal_sessions`, `targets`, `owner_asks` SET NULL), CHECK on `decided_by`, indexes `(workbench_id, created_at DESC)`, `(session_id, created_at)`, UNIQUE `(session_id, decision)`. Mirror into `schema.sql`; add to `TestAllTablesExist`; regenerate goldens. `InsertSessionDecision` uses `INSERT … ON CONFLICT(session_id, decision) DO NOTHING` then reads the id back (autocommit, no transaction held across reads).
 - [ ] **Step 4:** `go test ./internal/db -run 'SessionDecision|TestAllTablesExist|TestSchemaGolden|TestDesktopTestSchema'` → PASS.
 - [ ] **Step 5: merge** — add `session_decisions` (`workbench_id`) to `mergeTables`; test `TestMergeMovesSessionDecisions` in `merge_test.go` (a row on the merged-away workbench ends on the survivor). `go test ./internal/workbenchfolders` → PASS incl. `TestMergeCoversEveryWorkbenchKeyedTable`.
-- [ ] **Step 6: SDEC-02 guard** `TestSDEC02_SessionDecisionsAreAppendOnly` — walk `internal/` and `cmd/` non-test `.go` and `.sql` files (migrations excluded) and Swift `Sources/`, fail on any `UPDATE session_decisions` / `DELETE FROM session_decisions` outside `merge.go`. Pattern: `TestAskPayloadItemsAreNeverRewritten` (`internal/db/ask_payload_guard_test.go`). Add SDEC-01/02 to `docs/inventory/workbench.md`.
+- [ ] **Step 6: SDEC-02 guard** `TestSDEC02_SessionDecisionsAreAppendOnly` — walk `internal/` and `cmd/` non-test `.go` and `.sql` files (migrations excluded) and Swift `Sources/`, fail on any `UPDATE session_decisions` / `DELETE FROM session_decisions` / `REPLACE INTO session_decisions` / `INSERT OR REPLACE INTO session_decisions` anywhere — no file is exempt: the merge re-keys through `mergeTables`' generic `UPDATE `+t.table+…` loop and never names the table in SQL. The test also asserts the `mergeTables` entry for `session_decisions` uses the plain re-key op (not `opDrop`/`opDedupe`, which could delete rows; the UNIQUE key has no `workbench_id`, so a re-key cannot clash). Pattern: `TestAskPayloadItemsAreNeverRewritten` (`internal/db/ask_payload_guard_test.go`). Add SDEC-01/02 to `docs/inventory/workbench.md`.
 - [ ] **Step 7:** Commit `feat(db): session_decisions table (#2640)`.
 
 ### Task 2: `record_decision` tool and owner-quote check
@@ -113,7 +113,7 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
   - `func NewRecordDecision(sessionEnv func() string, ownerTurns OwnerTurnsFunc) *Tool` — name `record_decision`, `AccessWrite`, `Surfaces: workbenchSurfaces`.
   - `type OwnerTurnsFunc func(ctx context.Context, sess *db.TerminalSession) ([]string, error)` in `internal/tools`.
   - `func MatchOwnerQuote(quote string, ownerTurns []string) error` in `internal/sessionfeed` — nil when matched; `ErrQuoteNotFound`, `ErrQuoteTooShort`.
-  - `func OwnerTurns(convs []Conversation) ([]string, error)` in `internal/sessionfeed` — texts of `KindOwner` entries from `Build(convs, nil, nil)`.
+  - `func OwnerTurns(convs []Conversation) ([]string, error)` in `internal/sessionfeed` — opens each conversation's main transcript (`Conversation.Path`) and runs `Parse` / `ParseCodex` on it, keeping `KindOwner` entries only; it never reads subagent transcripts and never calls `Build`. A conversation whose `Path` is empty or does not exist → `ErrTranscriptMissing` naming the agent session id (no silent skip).
   - Tool result JSON: `{"id": <int>, "decided_by": "<owner|watchman|agent>", "duplicate": <bool>}`.
 
 - [ ] **Step 1: matcher tests** (`owner_quote_test.go`):
@@ -124,6 +124,8 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
   - `TestOwnerTurns_SkipsAgentAndAskAnswerLines` — fixture JSONL where the quote is only in an assistant line and in an ask-answer line → not in the result.
   - `TestOwnerTurns_TornLastLine` — fixture whose last line is cut mid-JSON → no error, earlier owner turns returned.
   - `TestOwnerTurns_StitchesClearedAndCodex` — two conversations (pre-`/clear` Claude + Codex) → turns from both.
+  - `TestOwnerTurns_MissingTranscriptIsAnError` — one conversation path absent → `ErrTranscriptMissing`, not an empty result.
+  - `TestOwnerTurns_DoesNotReadSubagents` — the fixture's subagent directory is replaced by a file with mode 000; `OwnerTurns` still succeeds.
 - [ ] **Step 2:** `go test ./internal/sessionfeed -run 'OwnerQuote|OwnerTurns'` → FAIL; implement; → PASS.
 - [ ] **Step 3: tool tests** (`workbench_decisions_test.go`, fake `OwnerTurnsFunc`):
   - `TestRecordDecision_AgentByDefault` → `decided_by: agent`, target = the session's bound target.
@@ -135,9 +137,9 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
   - `TestRecordDecision_CapsRefused` (201-rune decision; error names `200`), `…_NewlinesCollapsed`.
   - `TestRecordDecision_DuplicateReturnsExisting`.
   - `TestRecordDecision_ForeignTargetRefused`.
-  - `TestRecordDecision_DecidedByArgIgnored` (SDEC-01: an extra `decided_by: "owner"` arg is rejected by the schema or ignored; stored value is `agent`).
+  - `TestRecordDecision_DecidedByArgRejected` (SDEC-01: a call carrying `decided_by` is **refused** as an unknown argument — the args schema has no such field and unknown fields are rejected; no row is written). If the tool layer does not already refuse unknown args, the tool's `Validate` checks the raw arg keys against the struct's fields.
 - [ ] **Step 4:** `go test ./internal/tools -run RecordDecision` → FAIL; implement `NewRecordDecision` (copy the `NewAskOwner` shape; validation order: session → caps → sources → target → insert); → PASS.
-- [ ] **Step 5:** Register in `workbenchTools` after `NewFinishSession`; wire `OwnerTurns` in `cmd` from `sessionFeedConversations` + `sessionfeed.OwnerTurns`. Update the four guard lists and DEV-06. Run `go test ./internal/tools ./internal/mcp ./internal/agentlog ./internal/sessionfeed` and `go test ./cmd -run 'Registry|Surface'` → PASS; `make lint-diff` clean.
+- [ ] **Step 5:** Register in `workbenchTools` after `NewFinishSession`; wire `OwnerTurns` in `cmd` from `sessionFeedConversations` + `sessionfeed.OwnerTurns`. Update the four guard lists and DEV-06. Add `TestRecordDecisionWiring_MissingTranscriptRefused` in `cmd` (a real session row whose stored transcript path does not exist → the tool refuses with `transcript` in the error, not `not in the owner's messages`); note `sessionFeedConversations` may drop absent files, so the `cmd` wiring passes every agent session id of `terminal_session_agent_sessions` to `OwnerTurns`, absent ones included. Run `go test ./internal/tools ./internal/mcp ./internal/agentlog ./internal/sessionfeed` and `go test ./cmd -run 'Registry|Surface'` → PASS; `make lint-diff` clean.
 - [ ] **Step 6:** Commit `feat(workbench): record_decision tool (#2640)`.
 
 ### Task 3: Skill pack v25 / flow v15
@@ -220,7 +222,7 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
 **Interfaces:**
 - Consumes: Go constants from Task 5 (mirror `SessionDecisionDiscussKey.contextType == "session_decision_discuss"`, `contextID(workbenchID:decisionID:)`), `SessionDecision` (Task 6).
 
-- [ ] **Step 1: failing tests** — `testContextIDMatchesGo` (`"7:42"`), `testSpecIsDraftOnlyStrongTier`, `testPurposeIsDecisionDiscuss`, `testSystemPromptCarriesDecisionWhyIfWrongDecidedByAndAsk` (prompt contains each field and the ask's question/answer when linked), `testReadFolderIsSessionFolderElseFirstWorkbenchFolder`, `testDiscussDoesNotSaveKnowledge` (EmbeddedChatWiring).
+- [ ] **Step 1: failing tests** — `testContextIDMatchesGo` (`"7:42"`), `testSpecIsDraftOnlyStrongTier`, `testPurposeIsDecisionDiscuss`, `testSystemPromptCarriesDecisionWhyIfWrongDecidedByAskAndTarget` (prompt contains the decision, why, if-wrong, who decided, the owner quote when present, the ask's question and answer when linked, the target's title and intent when linked; and omits the ask/target blocks when absent), `testReadFolderIsSessionFolderElseFirstWorkbenchFolder`, `testDiscussDoesNotSaveKnowledge` (EmbeddedChatWiring).
 - [ ] **Step 2:** `make test-swift FILTER='SessionDecisionDiscuss|EmbeddedChatWiring'` → FAIL; implement by mirroring `AskExplainSurface` / `AskExplain.swift` / `AskExplainChatView` (hidden first turn that explains the decision in plain words; `‹ Back to decisions`); → PASS.
 - [ ] **Step 3:** `make lint-swift`; shot `session-decisions-discuss`.
 - [ ] **Step 4:** Commit `feat(desktop): discuss a session decision (#2640)`.
