@@ -544,6 +544,44 @@ func (c *Client) settingSources() string {
 // Watchtower).
 func (c *Client) workDir() string { return QueryWorkDir(c.readFolder) }
 
+// turnEnd is what a Query run does at a result line, and its drain bound.
+type turnEnd struct {
+	in     *streamInput // nil: a run without stream-json input
+	cancel func()
+	sid    chan<- string
+	drain  *time.Timer
+	cut    atomic.Bool // the drain bound cancelled the child after its result
+}
+
+// result ends the turn at event: ending the input ends the child, the
+// drain bound armed first so nothing after the result can hold the run.
+// The first result's session id is the run's; a later result (a
+// stream-json run may write more than one) never blocks on a caller that
+// read the first or none. It returns the result to keep.
+func (t *turnEnd) result(event streamEvent) *streamEvent {
+	if t.in != nil && t.drain == nil {
+		t.drain = time.AfterFunc(streamDrainGrace, func() {
+			t.cut.Store(true)
+			t.cancel()
+		})
+	}
+	t.in.close()
+	if event.SessionID != "" {
+		select {
+		case t.sid <- event.SessionID:
+		default:
+		}
+	}
+	return &event
+}
+
+// stop disarms the drain bound when the run is over.
+func (t *turnEnd) stop() {
+	if t.drain != nil {
+		t.drain.Stop()
+	}
+}
+
 // QueryWorkDir is where a one-shot run with readFolder ("" = none) runs its
 // CLI child; a gated chat run records it on its built-in cards.
 func QueryWorkDir(readFolder string) string {
@@ -1018,13 +1056,8 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		// After a stream-json run's result its input is closed; a child that
 		// does not end within streamDrainGrace is cancelled, and the result
 		// it already gave stands.
-		var drainCut atomic.Bool
-		var drain *time.Timer
-		defer func() {
-			if drain != nil {
-				drain.Stop()
-			}
-		}()
+		end := &turnEnd{in: in, cancel: cancelRun, sid: sidCh}
+		defer end.stop()
 
 		// lastResult (declared above) remembers the most recent "result"
 		// event: its usage for the ledger, and its is_error/result fields —
@@ -1067,28 +1100,8 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 
 			hint := limits.Observe(line)
 			if event.Type == "result" {
-				// The turn is over: ending the input ends the child. The
-				// drain bound is armed first, so nothing after the result
-				// can hold the run.
-				if in != nil && drain == nil {
-					drain = time.AfterFunc(streamDrainGrace, func() {
-						drainCut.Store(true)
-						cancelRun()
-					})
-				}
-				in.close()
 				event.limit = hint
-				captured := event
-				lastResult = &captured
-				// The first result's session id is the run's; a later
-				// result (a stream-json run may write more than one) must
-				// never block on a caller that read the first or none.
-				if event.SessionID != "" {
-					select {
-					case sidCh <- event.SessionID:
-					default:
-					}
-				}
+				lastResult = end.result(event)
 			}
 
 			if c.toolEvents {
@@ -1150,7 +1163,7 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		}
 
 		waitErr := cmd.Wait()
-		if drainCut.Load() && lastResult != nil {
+		if end.cut.Load() && lastResult != nil {
 			waitErr = nil // cut after its result: the turn is complete
 		}
 
