@@ -325,13 +325,28 @@ func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...stri
 
 // ExecUnattendedCheckout runs an UnattendedCheckoutArgsIn argv like Exec,
 // with the transport hardening of a fetch that leaves the owner's
-// credentials alone — only the network protocols (networkProtocols: a lazy
-// fetch of a partial clone, or git-lfs's, never runs an `ext::` command or
-// reads a path remote) — in its own process group, killed whole when ctx
-// ends. The owner's credential helpers, ssh agent and Keychain stay
-// reachable.
+// credentials alone — only http, https and ssh (unattendedProtocols: a lazy
+// fetch of a partial clone, or git-lfs's, never runs an `ext::` command,
+// reads a path remote, or goes over git://, where the folder's
+// core.gitProxy command would run and `-c` cannot override it) — in its
+// own process group, killed whole when ctx ends. The owner's credential
+// helpers, ssh agent and Keychain stay reachable.
 func ExecUnattendedCheckout(ctx context.Context, dir, name string, args ...string) (stdout, stderr []byte, err error) {
-	return run(ctx, dir, []string{networkProtocols}, nil, true, name, args...)
+	inherited, set := os.LookupEnv("GIT_ALLOW_PROTOCOL")
+	return run(ctx, dir, []string{unattendedProtocols(inherited, set)}, nil, true, name, args...)
+}
+
+// unattendedProtocols is the GIT_ALLOW_PROTOCOL of an unattended checkout:
+// http, https and ssh, narrowed to the daemon's own GIT_ALLOW_PROTOCOL when
+// that is set (inherited, set) — the owner's policy is never widened. An
+// empty result stays empty: git then allows no transport (fail closed).
+func unattendedProtocols(inherited string, set bool) string {
+	allowed := []string{"http", "https", "ssh"}
+	if set {
+		owner := strings.Split(inherited, ":")
+		allowed = slices.DeleteFunc(allowed, func(p string) bool { return !slices.Contains(owner, p) })
+	}
+	return "GIT_ALLOW_PROTOCOL=" + strings.Join(allowed, ":")
 }
 
 // overridesFor turns `git config --show-scope -z --name-only` fields (scope,

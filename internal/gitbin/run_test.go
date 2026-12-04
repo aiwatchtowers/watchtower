@@ -958,7 +958,7 @@ func TestExecUnattendedCheckout_NetworkProtocolsAndGroup(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("output %q", out)
 	}
-	if lines[0] != "git:http:https:ssh" {
+	if lines[0] != "http:https:ssh" {
 		t.Errorf("GIT_ALLOW_PROTOCOL = %q", lines[0])
 	}
 	if lines[1] != "/tmp/owner-agent.sock" {
@@ -991,6 +991,53 @@ func TestUnattendedCheckout_LocalIncludeRefused(t *testing.T) {
 		_, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
 		if !errors.Is(err, ErrRepositoryInclude) || !errors.Is(err, ErrFilterGuard) {
 			t.Fatalf("a local %s: err %v, want ErrRepositoryInclude", key, err)
+		}
+	}
+}
+
+// TestExecUnattendedCheckout_NoGitProtocol: a lazy fetch over git:// would
+// run the folder's core.gitProxy command (which -c cannot override), so
+// the unattended checkout's transports leave git:// out: the fetch is
+// refused and the proxy never runs. No network is touched.
+func TestExecUnattendedCheckout_NoGitProtocol(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	marker := filepath.Join(t.TempDir(), "proxy-ran")
+	proxy := filepath.Join(t.TempDir(), "proxy")
+	mustNoErr(t, os.WriteFile(proxy, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755))
+	dir := t.TempDir()
+	mustGit(t, bin, dir, "init", "-q")
+	mustGit(t, bin, dir, "config", "remote.origin.url", "git://example.invalid/x")
+	mustGit(t, bin, dir, "config", "core.gitProxy", proxy)
+	_, stderr, err := ExecUnattendedCheckout(context.Background(), dir, bin, "fetch", "-q", "origin")
+	if err == nil || !strings.Contains(string(stderr), "transport 'git' not allowed") {
+		t.Fatalf("fetch over git://: err %v, stderr %q; want the transport refused", err, stderr)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the folder's core.gitProxy ran")
+	}
+}
+
+// The daemon's own GIT_ALLOW_PROTOCOL only narrows the unattended list; an
+// empty intersection allows nothing.
+func TestUnattendedProtocols_NeverWidensTheOwnersPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		inherited string
+		set       bool
+		want      string
+	}{
+		{"", false, "GIT_ALLOW_PROTOCOL=http:https:ssh"},
+		{"https:file:git", true, "GIT_ALLOW_PROTOCOL=https"},
+		{"ssh:http:https:git:file", true, "GIT_ALLOW_PROTOCOL=http:https:ssh"},
+		{"file:ext", true, "GIT_ALLOW_PROTOCOL="},
+		{"", true, "GIT_ALLOW_PROTOCOL="},
+	} {
+		if got := unattendedProtocols(tc.inherited, tc.set); got != tc.want {
+			t.Errorf("unattendedProtocols(%q, %v) = %q, want %q", tc.inherited, tc.set, got, tc.want)
 		}
 	}
 }
