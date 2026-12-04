@@ -3556,3 +3556,14 @@ Entry format:
 - rule-gap (candidate, dim 7): *when a fix changes an ordering invariant (lease vs start, check vs act), grep the tests for gates and comments that worked around the old ordering and remove them in the same change; a stale workaround hides whether the new invariant holds.*
 - rule-gap (process): codex reports unstaged working-tree files from other sessions; its brief should limit it to `git diff main...HEAD`.
 - outcome: TBD
+
+## 2026-12-04 — feature/session-decisions (umbrella final, 75f190cf7 vs merge-base dd695dbc0: session decisions journal, `record_decision` with `decided_by` from an ask or a verified owner quote, 00219, Desktop list + Discuss chat; 110 files +6228/−152; panel: prosecutor (5) + codex (6); pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: severity of the unprefixed spec-review lines (prosecutor F1 major, codex P1). Held as a blocker. `Owner's thread on spec review ask #N asks you: <LLM question>` and `Spec review of ask #N, round R: …` classify as `KindOwner`, so a shell-less agent quoting 3 of their words gets `decided_by=owner` (SDEC-01). The T2 lane ran five fix rounds on the launch-prompt drop and never listed the other Watchtower-typed lines that reach `OwnerTurns`. [6/9]
+- contested: codex #2 (A→B→A replay escapes the drop once B's transcript is deleted). Real, but it needs a harness replay plus the harness's own retention cleanup during the tab's life, and the fix needs a persisted launch fingerprint (schema change). Can-wait with a v1-limit line. [6]
+- false-positive: none dismissed outright. Codex #3 (`$.note` park prefix on question asks) and codex #4/#5 cut to minor: #3 fails toward "watchman", never toward "owner"; #5 is a small table. [4/6]
+- settled: model-invoked skills and slash commands do not write non-meta `<command-name>` user lines. Claude Code writes a `tool_result` ("Launching skill: …") and an `isMeta` text record with `sourceToolUseID`, and both are skipped. Checked against the parser and a sample of local transcripts (nothing copied into the repo). [6]
+- miss: the final-wave items the ledger parked (launch key, symbol ToLower, pane `.id`, tearDown unwrap, learn card) were still open at the final review. This is the same miss as the 2026-12-02 watchman-autofinish entry. [process]
+- weak-dimension: 6. When an evidence check reads a display classifier (`KindOwner`), every producer of that kind needs an inventory, not only the one the lane was asked about (launch prompts).
+- rule-gap (candidate, dim 6/9): *an authorship check that reuses a display classification (`sessionfeed.KindOwner`) gets a table test that feeds every line template Watchtower types into a session (`asks.*Line`, Watchman, review, handoff, the Desktop's typed lines) and asserts none of them counts as owner evidence.* This extends the 2026-12-02 candidate "a typed line carries a KindWatchtower prefix".
+- outcome: TBD
