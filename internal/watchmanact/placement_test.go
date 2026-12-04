@@ -2,8 +2,8 @@ package watchmanact
 
 import (
 	"context"
-	"path/filepath"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
