@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 	"time"
 
@@ -88,7 +87,7 @@ func TestBuiltinCall_InterruptedNeverRetried(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	n, err := reg.ExpireSessionCalls(7, time.Now().Add(-20*time.Minute))
+	n, err := reg.ExpireSessionCalls(7, time.Now().Add(-20*time.Minute), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 	status, msg := rowStatus(t, database, id)
@@ -109,44 +108,61 @@ func TestBuiltinCall_InterruptedNeverRetried(t *testing.T) {
 	// A pending or approved built-in call of a dead session lands as a
 	// connector call does.
 	pending := proposeBuiltinCall(t, reg, 7, "target")
-	_, err = reg.ExpireSessionCalls(7, time.Now().Add(-20*time.Minute))
+	_, err = reg.ExpireSessionCalls(7, time.Now().Add(-20*time.Minute), nil)
 	require.NoError(t, err)
 	status, msg = rowStatus(t, database, pending)
 	assert.Equal(t, "failed", status)
 	assert.Equal(t, "session ended before approval", msg)
 }
 
-// The outcome of an Allow always press, stored while the row was pending,
-// survives the claim and the finish: the row keeps it beside the call's
-// result. A row without one, and a connector call, keep their result as is.
+// proposeBuiltinWithKey proposes a built-in card offering alwaysKey.
+func proposeBuiltinWithKey(t *testing.T, reg *Registry, alwaysKey string) int64 {
+	t.Helper()
+	b, err := json.Marshal(StoredBuiltinCall{Tool: "Bash", Input: json.RawMessage(`{"command":"curl https://example.com"}`),
+		Cwd: "/work/acme", TurnID: "t1", AlwaysKey: alwaysKey, Reason: "runs a command"})
+	require.NoError(t, err)
+	rc, err := reg.ProposeSessionCall(context.Background(), BuiltinToolCallTool, b,
+		Binding{Surface: "main", ConversationID: 7, SessionToken: sessionToken, TurnID: "t1"})
+	require.NoError(t, err)
+	return rc.ActionID
+}
+
+func ruleCount(t *testing.T, database *db.DB) int {
+	t.Helper()
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	return len(rules)
+}
+
+// The outcome of an Allow always press, stored with the approval, survives
+// the claim and the finish: the row keeps it beside the call's result. A
+// row without one, and a connector call, keep their result as is.
 func TestBuiltinCall_RuleOutcomeKeptAtFinish(t *testing.T) {
 	reg, database := newBuiltinRegistry(t)
 	for name, tc := range map[string]struct {
-		ruleErr    error
-		withRule   bool
+		key        string
+		always     bool
 		result     string
 		callErr    string
 		wantStatus string
 		wantResult string
 	}{
-		"rule error": {ruleErr: errors.New("disk I/O error"), withRule: true, result: "hi",
-			wantStatus: "applied", wantResult: `{"result":"hi","rule_error":"disk I/O error"}`},
-		"rule saved": {withRule: true, result: `{"ok":true}`,
+		"rule error": {key: "Nope\x00curl", always: true, result: `"hi"`, wantStatus: "applied"},
+		"rule saved": {key: "Bash\x00curl", always: true, result: `{"ok":true}`,
 			wantStatus: "applied", wantResult: `{"result":{"ok":true},"rule":"saved"}`},
-		"failed call": {withRule: true, callErr: "exit status 1",
+		"failed call": {key: "Bash\x00curl", always: true, callErr: "exit status 1",
 			wantStatus: "failed", wantResult: `{"rule":"saved"}`},
-		"no press": {result: "hi", wantStatus: "applied", wantResult: `"hi"`},
+		"no press": {key: "Bash\x00curl", result: `"hi"`, wantStatus: "applied", wantResult: `"hi"`},
 	} {
-		id := proposeBuiltinCall(t, reg, 7, "main")
-		if tc.withRule {
-			ok, err := database.SetPendingAgentActionResult(id, RuleOutcomeJSON(tc.ruleErr))
-			require.NoError(t, err)
-			require.True(t, ok, name)
+		id := proposeBuiltinWithKey(t, reg, tc.key)
+		var ok bool
+		var ruleErr, err error
+		if tc.always {
+			ok, ruleErr, err = reg.ApproveSeenAlways(context.Background(), id, nil, "")
+		} else {
+			ok, err = reg.Approve(context.Background(), id, nil)
 		}
-		// The owner's Approve (every approve path goes through ApproveSeen,
-		// which keeps result_json).
-		ok, err := reg.Approve(context.Background(), id, nil)
-		require.NoError(t, err)
+		require.NoError(t, err, name)
 		require.True(t, ok, name)
 		_, ok, err = reg.ClaimSessionCall(id, sessionToken)
 		require.NoError(t, err)
@@ -155,24 +171,132 @@ func TestBuiltinCall_RuleOutcomeKeptAtFinish(t *testing.T) {
 		row, err := database.GetAgentAction(id)
 		require.NoError(t, err)
 		assert.Equal(t, tc.wantStatus, row.Status, name)
+		if name == "rule error" {
+			require.Error(t, ruleErr)
+			var res map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(row.ResultJSON), &res))
+			assert.JSONEq(t, `"hi"`, string(res["result"]))
+			assert.Contains(t, string(res["rule_error"]), "CHECK")
+			continue
+		}
+		assert.NoError(t, ruleErr, name)
 		assert.JSONEq(t, tc.wantResult, row.ResultJSON, name)
 	}
-
-	// A row no longer pending takes no rule outcome.
-	id := proposeBuiltinCall(t, reg, 7, "main")
-	approveRow(t, database, id)
-	ok, err := database.SetPendingAgentActionResult(id, RuleOutcomeJSON(nil))
-	require.NoError(t, err)
-	assert.False(t, ok)
 
 	// A connector call's result is stored as before.
 	cid := proposeConnectorCall(t, reg, 7)
 	approveRow(t, database, cid)
-	_, ok, err = reg.ClaimSessionCall(cid, sessionToken)
+	_, ok, err := reg.ClaimSessionCall(cid, sessionToken)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.NoError(t, reg.FinishSessionCall(cid, sessionToken, "sent", ""))
 	row, err := database.GetAgentAction(cid)
 	require.NoError(t, err)
 	assert.Equal(t, `"sent"`, row.ResultJSON)
+}
+
+// Allow always saves its rule only with a landed approve: a stale
+// --args-sha256, an edit (the tool takes none), a row already decided or a
+// card offering no rule save nothing. A malformed rule still approves.
+func TestBuiltinCall_AlwaysRuleOnlyWithTheApprove(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	ctx := context.Background()
+
+	stale := proposeBuiltinWithKey(t, reg, "Bash\x00curl")
+	_, _, err := reg.ApproveSeenAlways(ctx, stale, nil, "deadbeef")
+	require.ErrorIs(t, err, ErrArgsChanged)
+
+	patched := proposeBuiltinWithKey(t, reg, "Bash\x00curl")
+	_, _, err = reg.ApproveSeenAlways(ctx, patched, json.RawMessage(`{"input":{"command":"ls"}}`), "")
+	require.Error(t, err)
+
+	rejected := proposeBuiltinWithKey(t, reg, "Bash\x00curl")
+	ok, err := reg.Reject(rejected)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, _, err = reg.ApproveSeenAlways(ctx, rejected, nil, "")
+	require.NoError(t, err)
+	assert.False(t, ok)
+
+	none := proposeBuiltinWithKey(t, reg, "")
+	_, _, err = reg.ApproveSeenAlways(ctx, none, nil, "")
+	require.ErrorIs(t, err, ErrNoAlwaysRule)
+
+	assert.Equal(t, 0, ruleCount(t, database), "no rule without a landed approve")
+	for _, id := range []int64{stale, patched, none} {
+		status, _ := rowStatus(t, database, id)
+		assert.Equal(t, "pending", status, id)
+	}
+
+	bad := proposeBuiltinWithKey(t, reg, "no separator")
+	ok, ruleErr, err := reg.ApproveSeenAlways(ctx, bad, nil, "")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	assert.ErrorIs(t, ruleErr, db.ErrMalformedRule)
+	assert.Equal(t, 0, ruleCount(t, database))
+}
+
+// An approved Allow always card the session never runs (Close, Stop, a dead
+// session swept at the next gate start) keeps its rule outcome when it is
+// expired, as FinishSessionCall does.
+func TestBuiltinCall_RuleOutcomeSurvivesExpire(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	ctx := context.Background()
+	closed := proposeBuiltinWithKey(t, reg, "Nope\x00curl")
+	_, ruleErr, err := reg.ApproveSeenAlways(ctx, closed, nil, "")
+	require.NoError(t, err)
+	require.Error(t, ruleErr)
+	ok, err := reg.ExpireSessionCall(closed, sessionToken, "session ended before approval")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	swept := proposeBuiltinWithKey(t, reg, "Bash\x00curl")
+	_, _, err = reg.ApproveSeenAlways(ctx, swept, nil, "")
+	require.NoError(t, err)
+	interrupted := proposeBuiltinWithKey(t, reg, "Bash\x00wget")
+	_, _, err = reg.ApproveSeenAlways(ctx, interrupted, nil, "")
+	require.NoError(t, err)
+	_, ok, err = reg.ClaimSessionCall(interrupted, sessionToken)
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = reg.ExpireSessionCalls(7, time.Now().Add(-20*time.Minute), nil)
+	require.NoError(t, err)
+
+	row, err := database.GetAgentAction(closed)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.ResultJSON, `"rule_error"`)
+	for _, id := range []int64{swept, interrupted} {
+		row, err := database.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, "failed", row.Status, id)
+		assert.JSONEq(t, `{"rule":"saved"}`, row.ResultJSON, id)
+	}
+}
+
+// The sweep asks each row's lease: a live token's rows stay (a concurrent
+// run of the same conversation), a dead token's go whatever their age, and
+// a row the lease cannot vouch for keeps the age rules.
+func TestExpireSessionCalls_AsksTheLease(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	propose := func(token string, conv int64) int64 {
+		rc, err := reg.ProposeSessionCall(context.Background(), BuiltinToolCallTool, json.RawMessage(builtinCallArgsJSON),
+			Binding{Surface: "main", ConversationID: conv, SessionToken: token, TurnID: "t1"})
+		require.NoError(t, err)
+		return rc.ActionID
+	}
+	liveOwn := propose("live", 7)
+	deadOther := propose("dead", 8)
+	unknownOwn := propose("unknown", 7)
+	unknownOther := propose("unknown", 8)
+	live := func(token string) SessionState {
+		return map[string]SessionState{"live": SessionLive, "dead": SessionDead}[token]
+	}
+	n, err := reg.ExpireSessionCalls(7, time.Now().Add(-20*time.Minute), live)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	for id, want := range map[int64]string{liveOwn: "pending", deadOther: "failed", unknownOwn: "failed", unknownOther: "pending"} {
+		status, _ := rowStatus(t, database, id)
+		assert.Equal(t, want, status, id)
+	}
 }

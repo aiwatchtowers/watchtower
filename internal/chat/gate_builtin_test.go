@@ -1,8 +1,10 @@
 package chat
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -270,4 +272,29 @@ func TestGate_ProviderSwitchClosesBuiltinCard(t *testing.T) {
 			assert.Equal(t, "deny", behavior(t, a), "never an allow")
 		}
 	})
+}
+
+// With claude.ai mode off and only the built-in branch on, the warm
+// session's Start still sweeps the conversation's orphans before its first
+// child spawns (review r0 item 11).
+func TestBuiltinGate_StartSweepsOrphansWithoutClaudeAI(t *testing.T) {
+	fx := builtinGateFake(t, nil)
+	require.False(t, fx.opts.ClaudeAI.On)
+	orphan, err := fx.sink.ProposeBuiltinCall(context.Background(), BuiltinCall{TurnID: "t0", Tool: "Bash",
+		Input: json.RawMessage(curlInput), Reason: "runs a command"})
+	require.NoError(t, err)
+	sweeps, spawnedBefore := 0, true
+	fx.sink.onExpireOrphans = func() {
+		sweeps++
+		_, statErr := os.Stat(fx.files.argv)
+		spawnedBefore = statErr == nil
+	}
+	b := NewClaudeBackend(fx.opts)
+	t.Cleanup(func() { _ = b.Close() })
+	_, err = b.Start(context.Background())
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+	assert.Equal(t, 1, sweeps)
+	assert.False(t, spawnedBefore, "the sweep runs before the first spawn")
+	assert.Equal(t, "failed", fx.sink.row(orphan).status)
 }

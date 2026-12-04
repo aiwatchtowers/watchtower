@@ -270,6 +270,12 @@ func TestChatBuiltins_DenyListCoversSnapshot(t *testing.T) {
 		for run, r := range chatBuiltinRuns(t, on) {
 			hidden := strings.Split(r.deny, ",")
 			for _, n := range known {
+				if on && slices.Contains(chatToolAliases, n) {
+					// Another name of an approved tool: denying it hides
+					// the approved one.
+					assert.NotContains(t, hidden, n, "on=%v %s: %q names an approved tool", on, run, n)
+					continue
+				}
 				if !slices.Contains(approved[run], n) {
 					assert.Contains(t, hidden, n, "on=%v %s: built-in %q is neither approved nor in the deny list", on, run, n)
 				}

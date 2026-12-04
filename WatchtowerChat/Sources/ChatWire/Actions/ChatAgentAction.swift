@@ -155,7 +155,15 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// apply` is refused, and once failed it waits on nobody — except an
     /// unknown outcome, which waits for the owner's Dismiss
     /// (`ConnectorCallProposal.awaitsDismissal`, `AgentActionQueries`).
-    public var isSessionApplied: Bool { tool == ConnectorCallProposal.tool }
+    public var isSessionApplied: Bool { Self.sessionAppliedTools.contains(tool) }
+
+    /// Go's `Tool.AppliedBySession` tools: a claude.ai connector call and a chat's built-in call
+    /// (`builtin_tool_call`, #2595) — only the chat whose CLI request waits runs them, so they are out of Approve all
+    /// and an approved one waiting for its session offers no Retry.
+    public static let sessionAppliedTools: Set<String> = [ConnectorCallProposal.tool, builtinToolCallTool]
+
+    /// Go's `tools.BuiltinToolCallTool`.
+    public static let builtinToolCallTool = "builtin_tool_call"
 
     /// Decodes `argsJSON` — which for `edit_confluence_page` holds the whole
     /// new page storage (up to 4 MiB) — on every access: never call it from a

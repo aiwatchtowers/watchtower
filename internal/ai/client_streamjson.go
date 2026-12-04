@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/fsutil"
@@ -21,6 +23,30 @@ import (
 // streamDrainGrace bounds how long a stream-json child may keep its output
 // open after its result event and the end of its input; a var for tests.
 var streamDrainGrace = 5 * time.Second
+
+// errOversizedProtocolLine ends a gated stream-json run whose reader
+// skipped a line over its limit that may carry the protocol (a control
+// request, a result): the child would wait for an answer nobody sends, so
+// it is cancelled instead (the warm reader's rule, internal/chat).
+var errOversizedProtocolLine = errors.New("a claude protocol line over the reader's limit")
+
+// skippableStreamLine matches the start of a line a gated run may skip: a
+// message or stream event (a huge tool result or its echo). Any other
+// line — a result, a control request, one whose type does not lead — ends
+// the run (errOversizedProtocolLine).
+var skippableStreamLine = regexp.MustCompile(`^\s*\{\s*"type"\s*:\s*"(?:user|assistant|stream_event)"`)
+
+// cancelOnProtocolSkip has lines cancel the run (cancel) when it skips a
+// line that may carry the protocol; the returned flag reports it.
+func cancelOnProtocolSkip(lines *streamline.Reader, cancel func()) *atomic.Bool {
+	lost := &atomic.Bool{}
+	lines.OnSkip(func(head []byte) {
+		if !skippableStreamLine.Match(head) && !lost.Swap(true) {
+			cancel()
+		}
+	})
+	return lost
+}
 
 // StreamJSONHooks drive a stream-json run (SetStreamJSONInput). The caller
 // owns the protocol answers, so this package needs no chat or connector code.
@@ -275,6 +301,10 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 	lines := make(chan string)
 	done := make(chan struct{})
 	reader := streamline.NewWithLimit(stdout, maxStreamLine)
+	var protocolLost *atomic.Bool
+	if h.Gate != nil {
+		protocolLost = cancelOnProtocolSkip(reader, cancelRun)
+	}
 	var readWG sync.WaitGroup
 	readWG.Add(1)
 	go func() {
@@ -349,6 +379,8 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 	readWG.Wait()
 
 	switch {
+	case protocolLost != nil && protocolLost.Load() && result == nil:
+		return "", nil, errOversizedProtocolLine
 	case result != nil && result.IsError:
 		return "", nil, providers.ClaudeResultFailure(result.Type, result.Subtype, result.IsError, result.Error, result.Result, result.limit,
 			withCause(logredact.Errorf("claude returned error (subtype=%s): %s", result.Subtype, envelopeMessage(result.Result)), waitErr))

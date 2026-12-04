@@ -636,6 +636,15 @@ func (r *Registry) Approve(ctx context.Context, id int64, patch json.RawMessage)
 // holds the args this call read — a no-patch approve never approves args
 // rewritten in between.
 func (r *Registry) ApproveSeen(ctx context.Context, id int64, patch json.RawMessage, seenArgsSHA256 string) (bool, error) {
+	return r.approveSeen(ctx, id, patch, seenArgsSHA256, func(row *db.AgentAction, args json.RawMessage) (bool, error) {
+		return r.db.ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
+	})
+}
+
+// approveSeen is ApproveSeen with the final write (land) given: every
+// check runs first, so a refused approve writes nothing.
+func (r *Registry) approveSeen(ctx context.Context, id int64, patch json.RawMessage, seenArgsSHA256 string,
+	land func(*db.AgentAction, json.RawMessage) (bool, error)) (bool, error) {
 	row, err := r.db.GetAgentAction(id)
 	if err != nil {
 		return false, err
@@ -664,7 +673,8 @@ func (r *Registry) ApproveSeen(ctx context.Context, id int64, patch json.RawMess
 			return false, err
 		}
 	}
-	return r.approveWithArgs(row, args)
+	ok, err := land(row, args)
+	return r.approveWithArgs(row, ok, err)
 }
 
 // revisedArgs is a pending row's args after the owner's patch (unchanged
@@ -700,8 +710,7 @@ func (r *Registry) Reject(id int64) (bool, error) {
 // landed after this one read the row — refused rather than approving what the
 // owner did not see. Without a patch args are the row's own, so the update
 // only pins them.
-func (r *Registry) approveWithArgs(row *db.AgentAction, args json.RawMessage) (bool, error) {
-	ok, err := r.db.ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
+func (r *Registry) approveWithArgs(row *db.AgentAction, ok bool, err error) (bool, error) {
 	if err != nil || ok {
 		return ok, err
 	}

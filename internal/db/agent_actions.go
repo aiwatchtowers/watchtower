@@ -255,7 +255,7 @@ func (db *DB) ApproveAgentActionWithArgs(id int64, oldArgs, newArgs string) (boo
 
 // ClaimSessionAgentAction moves an approved session call to executing and
 // keeps its result_json: a builtin_tool_call row carries the outcome of the
-// owner's Allow always there (SetPendingAgentActionResult), which the call's
+// owner's Allow always there (ApproveAgentActionWithRule), which the call's
 // finish keeps beside its result. False means the row was not approved.
 func (db *DB) ClaimSessionAgentAction(id int64) (bool, error) {
 	res, err := db.Exec(`UPDATE agent_actions SET status = 'executing', error = ''
@@ -267,16 +267,65 @@ func (db *DB) ClaimSessionAgentAction(id int64) (bool, error) {
 	return db.actionChangedIf(id, res, false)
 }
 
-// SetPendingAgentActionResult stores resultJSON on a row that is still
-// pending (the outcome of an Allow always press, written before the
-// approve so the session's claim and finish see it). False means the row
-// is no longer pending.
-func (db *DB) SetPendingAgentActionResult(id int64, resultJSON string) (bool, error) {
-	res, err := db.Exec(`UPDATE agent_actions SET result_json = ? WHERE id = ? AND status = 'pending'`, resultJSON, id)
+// ErrMalformedRule is the rule error of an Allow always card whose rule
+// names no tool or no pattern.
+var ErrMalformedRule = errors.New("the card's rule is malformed")
+
+// ApproveAgentActionWithRule is ApproveAgentActionWithArgs for an Allow
+// always press (#2595): in one transaction the row is approved (still
+// pending, still holding oldArgs) and only then is the rule (ruleTool,
+// rulePattern) added to chat_tool_rules and its outcome — outcome(nil) or
+// outcome(the rule's error) — stored in the row's result_json. A refused
+// approve (the row moved on, an edit landed) writes no rule. A rule that
+// cannot be saved still approves: its error is returned as ruleErr and kept
+// on the row; nothing else is undone. ok false means nothing was written.
+func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs, ruleTool, rulePattern string,
+	outcome func(error) string) (ok bool, ruleErr error, err error) {
+	tx, err := db.Begin()
 	if err != nil {
-		return false, fmt.Errorf("recording agent action %d's result: %w", id, err)
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
 	}
-	return db.actionChangedIf(id, res, false)
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	res, err := tx.Exec(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
+		WHERE id = ? AND status = 'pending' AND args_json = ?`, newArgs, now, id, oldArgs)
+	if err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, nil, err
+	}
+	ruleErr = addChatToolRuleTx(tx, ruleTool, rulePattern)
+	if _, err := tx.Exec(`UPDATE agent_actions SET result_json = ? WHERE id = ?`, outcome(ruleErr), id); err != nil {
+		return false, nil, fmt.Errorf("recording agent action %d's rule outcome: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
+	db.approvalChanged(ActionRef(id))
+	return true, ruleErr, nil
+}
+
+// addChatToolRuleTx is AddChatToolRule inside tx, behind a savepoint: a
+// refused rule (an unknown tool) is undone alone and returned, the
+// transaction goes on.
+func addChatToolRuleTx(tx *sql.Tx, tool, pattern string) error {
+	if strings.TrimSpace(tool) == "" || strings.TrimSpace(pattern) == "" {
+		return ErrMalformedRule
+	}
+	if _, err := tx.Exec(`SAVEPOINT chat_tool_rule`); err != nil {
+		return fmt.Errorf("adding chat tool rule: %w", err)
+	}
+	_, err := tx.Exec(`INSERT INTO chat_tool_rules (tool, pattern, created_at) VALUES (?, ?, ?)
+		ON CONFLICT(tool, pattern) DO NOTHING`, tool, pattern, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		_, _ = tx.Exec(`ROLLBACK TO chat_tool_rule`)
+		err = fmt.Errorf("adding chat tool rule: %w", err)
+	}
+	if _, relErr := tx.Exec(`RELEASE chat_tool_rule`); relErr != nil && err == nil {
+		err = fmt.Errorf("adding chat tool rule: %w", relErr)
+	}
+	return err
 }
 
 // SettleSaveAutomationFromDraft marks a pending save_automation row applied

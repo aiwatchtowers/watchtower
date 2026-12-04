@@ -370,8 +370,8 @@ func buttonStateExit(err error) error {
 
 // decideOrExplain moves a pending row to to; a row in another state is an
 // error naming its status.
-func decideOrExplain(reg *tools.Registry, database *db.DB, id int64, to string) error {
-	ok, err := decide(reg, id, to)
+func decideOrExplain(reg *tools.Registry, database *db.DB, id int64, to string, warn io.Writer) error {
+	ok, err := decide(reg, id, to, warn)
 	if err != nil || ok {
 		return err
 	}
@@ -409,7 +409,7 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 	env := actionEnvelope{OK: true}
 	switch {
 	case to != "":
-		if err := decideOrExplain(reg, database, id, to); err != nil {
+		if err := decideOrExplain(reg, database, id, to, cmd.ErrOrStderr()); err != nil {
 			return err
 		}
 	case execute:
@@ -519,11 +519,24 @@ func refuseUnderAgent(verb string) error {
 // decide records the owner's decision through the registry: an approval
 // merges --patch and checks the tool is ready to run; a rejection is
 // Registry.Reject, pending → rejected (the only other decision).
-func decide(reg *tools.Registry, id int64, to string) (bool, error) {
+func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, error) {
 	if to != "approved" {
 		return reg.Reject(id)
 	}
-	ok, err := reg.ApproveSeen(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+	var ok bool
+	var err error
+	if actionsFlagAlways {
+		// Allow always (#2595): the approve lands first, the rule with it in
+		// one transaction; a refused approve saves no rule, and a rule that
+		// cannot be saved still allows the call once (exit 0).
+		var ruleErr error
+		ok, ruleErr, err = reg.ApproveSeenAlways(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+		if ruleErr != nil {
+			fmt.Fprintf(warn, "rule not saved: %v\n", ruleErr)
+		}
+	} else {
+		ok, err = reg.ApproveSeen(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+	}
 	if errors.Is(err, tools.ErrNotFound) {
 		return false, nil // reported below as "no action #N", like any other miss
 	}
@@ -538,23 +551,17 @@ func runActionsApprove(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if actionsFlagAlways {
-		if err := saveAlwaysRule(cmd, args[0]); err != nil {
+		if err := checkAlwaysRule(args[0]); err != nil {
 			return err
 		}
 	}
 	return decideAndMaybeApply(cmd, args[0], "approved", true)
 }
 
-// saveAlwaysRule is `approve --always`'s first half (#2595): on a pending
-// builtin_tool_call row whose card offers an Allow always rule, it writes
-// the rule (chat_tool_rules, idempotent) and then stores the outcome on the
-// row while it is still pending — {"rule": "saved"} or {"rule_error": …} —
-// so the chat process that claims and finishes the call keeps it
-// (Registry.FinishSessionCall). A rule that cannot be saved is said on
-// stderr ("rule not saved: …") and the approve goes on: the press was
-// Allow, so the call runs once (exit 0). A row that is no longer pending
-// gets no rule; the approve then reports why it cannot be approved.
-func saveAlwaysRule(cmd *cobra.Command, idArg string) error {
+// checkAlwaysRule refuses `approve --always` (#2595) up front, writing
+// nothing, on a row whose card offers no Allow always rule: only a
+// builtin_tool_call card with a rule takes it.
+func checkAlwaysRule(idArg string) error {
 	id, err := parseActionID(idArg)
 	if err != nil {
 		return err
@@ -571,29 +578,8 @@ func saveAlwaysRule(cmd *cobra.Command, idArg string) error {
 	if row == nil {
 		return fmt.Errorf("no action #%d", id)
 	}
-	var call tools.StoredBuiltinCall
-	if row.Tool == tools.BuiltinToolCallTool {
-		if err := json.Unmarshal([]byte(row.ArgsJSON), &call); err != nil {
-			return fmt.Errorf("reading action #%d: %w", id, err)
-		}
-	}
-	if call.AlwaysKey == "" {
+	if !tools.AlwaysRuleOffered(row) {
 		return usageError("--always: action #%d offers no Allow always rule", id)
-	}
-	if row.Status != "pending" {
-		return nil
-	}
-	var ruleErr error
-	if tool, pattern, ok := strings.Cut(call.AlwaysKey, "\x00"); ok {
-		ruleErr = database.AddChatToolRule(tool, pattern)
-	} else {
-		ruleErr = errors.New("the card's rule is malformed")
-	}
-	if _, err := database.SetPendingAgentActionResult(id, tools.RuleOutcomeJSON(ruleErr)); err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "rule outcome not recorded on action #%d: %v\n", id, err)
-	}
-	if ruleErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "rule not saved: %v\n", ruleErr)
 	}
 	return nil
 }

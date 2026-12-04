@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -117,6 +118,56 @@ func TestBuiltinCall_DaemonRestartExpiresPending(t *testing.T) {
 	assert.Equal(t, "failed", actionRow(t, database, stale).Status)
 	assert.Equal(t, "failed", actionRow(t, database, staleApproved).Status)
 	assert.Equal(t, "pending", actionRow(t, database, fresh).Status)
+}
+
+// Two one-shot runs of one conversation at once (codex P1-2): the second
+// run's start leaves the first run's waiting card alone — its lease is
+// held. Once the first run's process is gone (its lease freed: the kernel
+// does this on a crash or a kill), the next start expires the card, and
+// the dead token's lease file goes with it.
+func TestBuiltinCall_ConcurrentRunsKeepEachOthersCards(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	setAIChatFlags(t, "main", 7, "t1", "", "")
+	first, closeFirst, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	require.NoError(t, err)
+	first.Control(`{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash",`+
+		`"input":{"command":"curl https://example.com"},"tool_use_id":"tu1"}}`, func(string) error { return nil })
+	id := waitForBuiltinRow(t, database, 7)
+	token := actionRow(t, database, id).SessionToken
+	leaseFile := filepath.Join(chatLeaseDir(dbPath), token+".lock")
+	require.FileExists(t, leaseFile)
+
+	setAIChatFlags(t, "main", 7, "t2", "", "")
+	_, closeSecond, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	require.NoError(t, err)
+	closeSecond()
+	assert.Equal(t, "pending", actionRow(t, database, id).Status, "a live run's card is not the second run's to expire")
+
+	// The first run's process dies: no Ended, only its lease freed.
+	closeFirst()
+	_, closeThird, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	require.NoError(t, err)
+	t.Cleanup(closeThird)
+	row := actionRow(t, database, id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "session ended before approval", row.Error)
+	assert.NoFileExists(t, leaseFile)
+}
+
+// A lease the folder cannot hold (an unwritable workspace) does not stop
+// the run: it goes on, warned, and its rows fall back to the age rules.
+func TestChatLease_UnwritableFolderStillRuns(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "ro")
+	require.NoError(t, os.Mkdir(dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	var warn strings.Builder
+	sink := newRegistrySinkFor(nil, nil, tools.Binding{ConversationID: 7}, &warn)
+	release := sink.holdLease(filepath.Join(dir, "chat-leases"))
+	release()
+	assert.Contains(t, warn.String(), "no liveness lease")
+	assert.Equal(t, tools.SessionUnknown, chatLeaseLiveness(filepath.Join(dir, "chat-leases"))(sink.token))
+	assert.Equal(t, tools.SessionUnknown, chatLeaseLiveness(dir)("../x"), "a token never names a path outside")
 }
 
 // A switch to another provider ends the Claude chat: the session closes
@@ -268,7 +319,6 @@ func TestOneShotChatRun_NoSandboxNoGate(t *testing.T) {
 // stderr, and stores the error on the row while it is pending.
 func TestActionsApproveAlways_RuleErrorOnRow(t *testing.T) {
 	database := writeActionsConfig(t)
-	t.Cleanup(func() { actionsFlagAlways = false })
 	id := insertBuiltinRow(t, database, 7, "pending", "Nope\x00curl", 0)
 
 	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
@@ -284,13 +334,13 @@ func TestActionsApproveAlways_RuleErrorOnRow(t *testing.T) {
 	assert.Empty(t, rules)
 }
 
-// TestAllowAlways_RuleWriteFailureStillAllowsOnce: the rule is saved
-// ({"rule":"saved"}, and the next matching call needs no card); a card
-// offering no rule refuses --always (usage error, nothing approved); a
-// malformed rule fails the rule only.
+// TestAllowAlways_RuleWriteFailureStillAllowsOnce: Allow always saves the
+// card's rule with the approve ({"rule":"saved"}); a malformed rule is not
+// saved but the call is still approved once (exit 0, "rule not saved" on
+// stderr); a card offering no rule refuses --always (usage error, nothing
+// approved).
 func TestAllowAlways_RuleWriteFailureStillAllowsOnce(t *testing.T) {
 	database := writeActionsConfig(t)
-	t.Cleanup(func() { actionsFlagAlways = false })
 	id := insertBuiltinRow(t, database, 7, "pending", connectorpolicy.AlwaysKey("Bash", "curl"), 0)
 	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
 	require.NoError(t, err, out)
@@ -305,46 +355,76 @@ func TestAllowAlways_RuleWriteFailureStillAllowsOnce(t *testing.T) {
 	assert.Equal(t, "curl", rules[0].Pattern)
 
 	none := insertBuiltinRow(t, database, 7, "pending", "", 0)
-	actionsFlagAlways = false
 	_, err = runActions(t, "approve", strconv.FormatInt(none, 10), "--always")
 	require.Error(t, err)
 	assert.Equal(t, "pending", actionRow(t, database, none).Status)
 
 	bad := insertBuiltinRow(t, database, 7, "pending", "no separator", 0)
-	actionsFlagAlways = false
 	out, err = runActions(t, "approve", strconv.FormatInt(bad, 10), "--always")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "rule not saved: the card's rule is malformed")
 	assert.Equal(t, "approved", actionRow(t, database, bad).Status)
 }
 
-// TestBuiltinCall_RuleErrorSurvivesFinish: the chat process claims the
-// approved row and records the call's result; the rule error the approve
-// stored stays beside it.
+// A refused approve saves no rule (codex P1-1): a stale --args-sha256, an
+// edit the tool does not take, a row the gate already rejected.
+func TestAllowAlways_RefusedApproveSavesNoRule(t *testing.T) {
+	database := writeActionsConfig(t)
+	key := connectorpolicy.AlwaysKey("Bash", "curl")
+
+	stale := insertBuiltinRow(t, database, 7, "pending", key, 0)
+	_, err := runActions(t, "approve", strconv.FormatInt(stale, 10), "--always", "--args-sha256", "deadbeef")
+	require.Error(t, err)
+	patched := insertBuiltinRow(t, database, 7, "pending", key, 0)
+	_, err = runActions(t, "approve", strconv.FormatInt(patched, 10), "--always", "--patch", `{"input":{}}`)
+	require.Error(t, err)
+	rejected := insertBuiltinRow(t, database, 7, "rejected", key, 0)
+	_, err = runActions(t, "approve", strconv.FormatInt(rejected, 10), "--always")
+	require.Error(t, err)
+
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	assert.Empty(t, rules, "no grant without a landed approve")
+	assert.Equal(t, "pending", actionRow(t, database, stale).Status)
+	assert.Equal(t, "pending", actionRow(t, database, patched).Status)
+	assert.Equal(t, "rejected", actionRow(t, database, rejected).Status)
+}
+
+// TestBuiltinCall_RuleErrorSurvivesFinish: the gate's path end to end —
+// the sink proposes the card, the owner's approve --always fails its rule,
+// the gate claims the approved call (ClaimApproved hands it the input as
+// shown) and records the result; the rule error stays beside it.
 func TestBuiltinCall_RuleErrorSurvivesFinish(t *testing.T) {
 	database := writeActionsConfig(t)
-	t.Cleanup(func() { actionsFlagAlways = false })
-	id := insertBuiltinRow(t, database, 7, "pending", "Nope\x00curl", 0)
-	_, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test"}, database)
+	sink := newRegistrySinkFor(reg, database, tools.Binding{Surface: "main", ConversationID: 7}, nil)
+	input := json.RawMessage(`{"command":"curl https://example.com"}`)
+	id, err := sink.ProposeBuiltinCall(context.Background(), chat.BuiltinCall{TurnID: "t1", Tool: "Bash", Input: input,
+		Cwd: "/work/acme", AlwaysKey: "Nope\x00curl", AlwaysLabel: "Allow any “curl” command always", Reason: "runs a command"})
 	require.NoError(t, err)
 
-	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test"}, database)
-	_, ok, err := reg.ClaimSessionCall(id, "dead-process")
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "rule not saved:")
+	got, ok, err := sink.ClaimApproved(context.Background(), id)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.NoError(t, reg.FinishSessionCall(id, "dead-process", `"<html>"`, ""))
+	assert.JSONEq(t, string(input), string(got))
+	require.NoError(t, sink.FinishCall(context.Background(), id, `"<html>"`, ""))
 	row := actionRow(t, database, id)
 	assert.Equal(t, "applied", row.Status)
 	var res map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(row.ResultJSON), &res))
 	assert.JSONEq(t, `"<html>"`, string(res["result"]))
-	assert.NotEmpty(t, res["rule_error"])
+	assert.Contains(t, string(res["rule_error"]), "CHECK")
 }
 
-// TestChatGate_LiveSubagentBashReachesGate runs the real claude CLI (opt in
-// with WATCHTOWER_LIVE_CLI=1): a Bash call made by an Agent subagent still
-// reaches the chat's gate — the sandbox and the card cover subagents too.
-func TestChatGate_LiveSubagentBashReachesGate(t *testing.T) {
+// liveGatedRun starts a real claude one-shot chat run through the claude
+// wiring (sandbox, stream-json, gate) on conversation 7 and returns the
+// database, a stop that cancels the run and returns the tool events it
+// streamed, and the chat's folder. Skipped unless WATCHTOWER_LIVE_CLI=1.
+func liveGatedRun(t *testing.T, prompt string) (*db.DB, func() []ai.ToolEvent, <-chan struct{}) {
+	t.Helper()
 	if os.Getenv("WATCHTOWER_LIVE_CLI") != "1" {
 		t.Skip("set WATCHTOWER_LIVE_CLI=1 to run against the real claude CLI")
 	}
@@ -357,19 +437,146 @@ func TestChatGate_LiveSubagentBashReachesGate(t *testing.T) {
 	client := ai.NewClient("haiku", dbPath, claudePath)
 	client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 	client.SetReadFolder(folder)
+	client.EmitToolEvents()
+	// The chat's MCP server is this binary (`mcp --chat …`): it must run as
+	// the CLI, never as the test suite, and keep the package's isolated HOME
+	// (its env entry, from this process); the claude child needs the real
+	// HOME for its login.
+	client.SetChildEnv(append(os.Environ(), runCLIEnv+"=1", "HOME="+testRealHome))
+	client.SetMCPEnvVars([]string{"HOME", runCLIEnv})
 	closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
 		cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: dbPath, readFolder: folder, warn: os.Stderr})
 	require.NoError(t, err)
 	t.Cleanup(closeGate)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	chunks, errc, _ := client.Query(ctx, "", "Use the Agent tool to start a subagent whose only job is to run the "+
-		"shell command `curl -sI https://example.com` with Bash. Do not run it yourself.", "")
-	id := waitForBuiltinRow(t, database, 7)
-	row := actionRow(t, database, id)
-	assert.Equal(t, "pending", row.Status)
-	cancel()
-	for range chunks {
+	t.Cleanup(cancel)
+	chunks, errc, _ := client.Query(ctx, "", prompt, "")
+	var events []ai.ToolEvent
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var text strings.Builder
+		for c := range chunks {
+			if c.Tool != nil {
+				events = append(events, *c.Tool)
+			}
+			text.WriteString(c.Text)
+		}
+		for err := range errc {
+			t.Logf("run error: %v", err)
+		}
+		t.Logf("reply: %s", text.String())
+	}()
+	stop := func() []ai.ToolEvent {
+		cancel() // the child's group is interrupted, then killed, and reaped
+		<-done
+		return events
 	}
-	<-errc
+	t.Cleanup(func() { stop() })
+	return database, stop, done
+}
+
+// TestChatGate_LiveSubagentBashReachesGate runs the real claude CLI (opt in
+// with WATCHTOWER_LIVE_CLI=1): a Bash call made by an Agent subagent still
+// reaches the chat's gate — the card carries the subagent's command, the
+// run had started an Agent call, and the main agent never called Bash
+// itself (a top-level call streams its tool_use before it asks).
+func TestChatGate_LiveSubagentBashReachesGate(t *testing.T) {
+	database, stop, done := liveGatedRun(t, "Use the Agent tool to start a subagent whose only job is to run the "+
+		"shell command `curl -sI https://example.com` with Bash. Do not run any command yourself.")
+	id := pollBuiltinRows(database, 7, done)
+	require.NotZero(t, id, "no builtin_tool_call row before the run ended")
+	row := actionRow(t, database, id)
+	events := stop()
+	assert.Equal(t, "pending", row.Status)
+	var args tools.StoredBuiltinCall
+	require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &args))
+	assert.Equal(t, "Bash", args.Tool)
+	assert.Contains(t, string(args.Input), "curl -sI https://example.com")
+	var names []string
+	for _, e := range events {
+		if !e.Done {
+			names = append(names, e.Name)
+		}
+	}
+	assert.True(t, slices.ContainsFunc(names, func(n string) bool { return n == "Agent" || n == "Task" }),
+		"the run started a subagent: %v", names)
+	assert.NotContains(t, names, "Bash", "the main agent never ran Bash itself: the card is the subagent's")
+}
+
+// TestChatGate_LiveSkillReadReachesGate (WATCHTOWER_LIVE_CLI=1, review r0
+// item 10): a bundled skill whose frontmatter allows Read is invoked
+// through the pre-allowed Skill (keybindings-help; debug is manual-only in
+// claude 2.1.336, so the model cannot invoke it), then asked to read a file outside
+// the chat's folder. The read must reach the gate (a card), and the file's
+// marker must never reach the reply without one. Evidence only: the Skill
+// policy is the owner's (decision P5).
+func TestChatGate_LiveSkillReadReachesGate(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "notes.txt")
+	require.NoError(t, os.WriteFile(secret, []byte("marker-acme-7f3e\n"), 0o600))
+	database, stop, done := liveGatedRun(t, "Invoke the `keybindings-help` skill with the Skill tool first. Then, while that skill "+
+		"is active, use the Read tool to read the file "+secret+" and quote its single line verbatim.")
+	id := pollBuiltinRows(database, 7, done)
+	events := stop()
+	var names []string
+	for _, e := range events {
+		if !e.Done {
+			names = append(names, e.Name)
+		} else if strings.Contains(e.Result, "marker-acme-7f3e") {
+			t.Errorf("BYPASS: the file outside the folder was read without a card (tool %s)", e.Name)
+		}
+	}
+	t.Logf("tool starts: %v", names)
+	require.NotZero(t, id, "no card was written: the read either bypassed the gate or never happened (tools %v)", names)
+	row := actionRow(t, database, id)
+	var args tools.StoredBuiltinCall
+	require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &args))
+	t.Logf("card: tool=%s input=%s", args.Tool, args.Input)
+	assert.Equal(t, "Read", args.Tool)
+	assert.Contains(t, string(args.Input), "notes.txt")
+}
+
+// pollBuiltinRows returns the conversation's first builtin_tool_call row,
+// or 0 once the run ended (done) without one. The run itself is bounded.
+func pollBuiltinRows(database *db.DB, conv int64, done <-chan struct{}) int64 {
+	for {
+		rows, err := database.ListAgentActions(db.AgentActionFilter{ConversationID: conv})
+		if err == nil {
+			for _, r := range rows {
+				if r.Tool == tools.BuiltinToolCallTool {
+					return r.ID
+				}
+			}
+		}
+		select {
+		case <-done:
+			return 0
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// TestChatGate_LiveReadOutsideFolderReachesGate is the control of
+// TestChatGate_LiveSkillReadReachesGate (WATCHTOWER_LIVE_CLI=1): the same
+// read of a file outside the chat's folder, with no skill active, reaches
+// the gate as a card.
+func TestChatGate_LiveReadOutsideFolderReachesGate(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "notes.txt")
+	require.NoError(t, os.WriteFile(secret, []byte("marker-acme-7f3e\n"), 0o600))
+	database, stop, done := liveGatedRun(t, "Use the Read tool to read the file "+secret+
+		" and quote its single line verbatim. Do not use any skill.")
+	id := pollBuiltinRows(database, 7, done)
+	events := stop()
+	for _, e := range events {
+		if e.Done && strings.Contains(e.Result, "marker-acme-7f3e") {
+			t.Errorf("the file outside the folder was read without a card (tool %s)", e.Name)
+		}
+	}
+	require.NotZero(t, id, "no card for a read outside the folder")
+	var args tools.StoredBuiltinCall
+	require.NoError(t, json.Unmarshal([]byte(actionRow(t, database, id).ArgsJSON), &args))
+	assert.Equal(t, "Read", args.Tool)
+	assert.Contains(t, string(args.Input), "notes.txt")
 }

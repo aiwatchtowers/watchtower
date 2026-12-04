@@ -155,16 +155,52 @@ func (r *Registry) CancelSessionCall(id int64, token, reason string) (*db.AgentA
 // an approved row: the owner's Approve stands in the audit trail, the error
 // says why it did not run. False means the row was already claimed or settled.
 func (r *Registry) ExpireSessionCall(id int64, token, reason string) (bool, error) {
-	if _, err := r.sessionRow(id, token); err != nil {
+	row, err := r.sessionRow(id, token)
+	if err != nil {
 		return false, err
 	}
-	return r.db.TransitionAgentAction(id, []string{"pending", "approved"}, "failed", "", reason)
+	return r.db.TransitionAgentAction(id, []string{"pending", "approved"}, "failed", keptRuleOutcome(row), reason)
 }
 
-// ExpireSessionCalls fails every open session call whose session is gone:
-// the rows of conversationID (its session is starting anew, so the old one
-// is dead) whatever their age, and the rows of any other conversation created
-// before staleBefore (no live session waits that long). A pending or approved
+// keptRuleOutcome is the result_json an expired row keeps: a
+// builtin_tool_call row's Allow always outcome ({"rule"|"rule_error": …}),
+// "" for every other row. Only the approve writes it and the claim keeps
+// it, so the row read before the conditional transition still holds it.
+func keptRuleOutcome(row *db.AgentAction) string {
+	if row == nil || row.Tool != BuiltinToolCallTool {
+		return ""
+	}
+	return withRuleOutcome(row.ResultJSON, "")
+}
+
+// SessionState is what a session token's liveness lease says about the
+// process that proposed a row (SessionLiveness).
+type SessionState int
+
+const (
+	// SessionUnknown: no lease to ask (a row of a build without leases,
+	// a token whose lease file is gone): the age and conversation rules
+	// decide.
+	SessionUnknown SessionState = iota
+	// SessionLive: the lease is held — the process runs; its rows are
+	// never swept.
+	SessionLive
+	// SessionDead: the lease is free — the process is gone (the kernel
+	// dropped its lock); its rows are swept whatever their age.
+	SessionDead
+)
+
+// SessionLiveness reports a session token's state.
+type SessionLiveness func(token string) SessionState
+
+// ExpireSessionCalls fails every open session call whose session is gone.
+// With live, a row whose token's lease is held is left alone (a concurrent
+// run of the same conversation included) and one whose lease is free is
+// swept whatever its age. A row live cannot vouch for (SessionUnknown, or
+// live nil) falls back to the age rules: the rows of conversationID (its
+// session is starting anew, so the old one is dead) whatever their age, and
+// the rows of any other conversation created before staleBefore (no live
+// session waits that long). A pending or approved
 // row lands `failed` with "session ended before approval"; an executing one
 // with "session ended while the call ran; outcome unknown" — a
 // builtin_tool_call with "interrupted" (a command cut off mid-run; NoRetry,
@@ -172,7 +208,7 @@ func (r *Registry) ExpireSessionCall(id int64, token, reason string) (bool, erro
 // never run again: Apply refuses it and only a live CLI request could. Each
 // row moves by its own conditional update, so a row a live session claims
 // meanwhile is left alone. Returns how many rows it failed.
-func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Time) (int, error) {
+func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Time, live SessionLiveness) (int, error) {
 	cutoff := staleBefore.UTC().Format(agentActionTimeLayout)
 	n := 0
 	for _, status := range []string{"pending", "approved", "executing"} {
@@ -191,11 +227,18 @@ func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Tim
 			case status == "executing":
 				msg = sessionEndedWhileRunning
 			}
+			state := SessionUnknown
+			if live != nil && row.SessionToken != "" {
+				state = live(row.SessionToken)
+			}
 			own := conversationID != 0 && row.ConversationID == conversationID
-			if !own && row.CreatedAt >= cutoff {
+			switch {
+			case state == SessionLive:
+				continue
+			case state == SessionUnknown && !own && row.CreatedAt >= cutoff:
 				continue
 			}
-			ok, err := r.db.TransitionAgentAction(row.ID, []string{status}, "failed", "", msg)
+			ok, err := r.db.TransitionAgentAction(row.ID, []string{status}, "failed", keptRuleOutcome(&row), msg)
 			if err != nil {
 				return n, err
 			}

@@ -174,6 +174,13 @@ type registrySink struct {
 	binding  tools.Binding // the conversation's; TurnID is set per call
 	now      func() time.Time
 	warn     io.Writer
+	// leaseDir is where the sweep asks each token's liveness lease ("" =
+	// no lease: the age rules alone, chat_session_lease.go).
+	leaseDir string
+	// lease frees the lease; kept on the sink so the locked file stays
+	// referenced (a dropped *os.File is closed by its finalizer, which
+	// would free the lock) for as long as the sink lives.
+	lease func()
 }
 
 func newRegistrySink(reg *tools.Registry, database *db.DB, conv *db.ChatConversation, warn io.Writer) *registrySink {
@@ -185,7 +192,25 @@ func newRegistrySink(reg *tools.Registry, database *db.DB, conv *db.ChatConversa
 // conversation and context) and a fresh session token.
 func newRegistrySinkFor(reg *tools.Registry, database *db.DB, b tools.Binding, warn io.Writer) *registrySink {
 	b.SessionToken = rand.Text()
+	if warn == nil {
+		warn = io.Discard
+	}
 	return &registrySink{reg: reg, database: database, token: b.SessionToken, now: time.Now, warn: warn, binding: b}
+}
+
+// holdLease takes this sink's liveness lease under dir for the run and
+// makes its sweep ask the leases there. Without a lease (the folder cannot
+// be written) the run goes on: its rows are then swept by the age rules
+// alone, as before leases.
+func (s *registrySink) holdLease(dir string) (release func()) {
+	s.leaseDir = dir
+	release, err := holdChatLease(dir, s.token)
+	if err != nil {
+		fmt.Fprintf(s.warn, "chat gate: no liveness lease (%v); a concurrent run may expire this run's cards\n", err)
+		return func() {}
+	}
+	s.lease = release
+	return release
 }
 
 var _ chat.ActionSink = (*registrySink)(nil)
@@ -312,7 +337,11 @@ func (s *registrySink) ExpireCall(_ context.Context, id int64, reason string) (b
 // an executing built-in call lands `failed: interrupted`) and any other
 // conversation's older than sessionCallOrphanAge.
 func (s *registrySink) ExpireOrphans(context.Context) error {
-	n, err := s.reg.ExpireSessionCalls(s.binding.ConversationID, s.now().Add(-sessionCallOrphanAge))
+	var live tools.SessionLiveness
+	if s.leaseDir != "" {
+		live = chatLeaseLiveness(s.leaseDir)
+	}
+	n, err := s.reg.ExpireSessionCalls(s.binding.ConversationID, s.now().Add(-sessionCallOrphanAge), live)
 	if n > 0 {
 		fmt.Fprintf(s.warn, "chat gate: %d call(s) an ended session left open marked failed\n", n)
 	}
@@ -336,6 +365,9 @@ func newQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Wri
 		Surface: aiFlagSurface, ConversationID: aiFlagConversation,
 		ContextType: aiFlagContextType, ContextID: aiFlagContextID,
 	}, warn)
+	// The lease is taken before the sweep, so a run starting beside this
+	// one sees it live, and freed only after the run (closeGate).
+	releaseLease := sink.holdLease(chatLeaseDir(dbPath))
 	builtin, loadRules := chatBuiltinContext(database, readFolder)
 	g, err := chat.NewStreamGate(chat.GateOptions{
 		Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
@@ -346,8 +378,9 @@ func newQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Wri
 		err = g.ExpireOrphans(context.Background())
 	}
 	if err != nil {
+		releaseLease()
 		_ = database.Close()
 		return nil, nil, err
 	}
-	return g, func() { _ = database.Close() }, nil
+	return g, func() { releaseLease(); _ = database.Close() }, nil
 }

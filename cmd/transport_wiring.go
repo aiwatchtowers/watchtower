@@ -145,6 +145,9 @@ func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 			Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 			ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		}, w.warn)
+		// Held for the life of this `ai session` process (one token per
+		// process); the kernel frees it when the process ends.
+		sink.holdLease(chatLeaseDir(w.dbPath))
 		if w.claudeAI.mode.On {
 			opts = withClaudeAI(opts, w, ext, sink)
 		}

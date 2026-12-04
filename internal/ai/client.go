@@ -623,7 +623,13 @@ const chatPreAllowed = "ToolSearch,WebSearch,TodoWrite,Agent,Skill"
 // on: every known built-in outside ChatBuiltinTools (defence in depth behind
 // --tools, kept in step with the snapshot by
 // TestChatBuiltins_DenyListCoversSnapshot).
-var ChatDisallowedTools = withoutTools(DisallowedTools, strings.Split(ChatBuiltinTools, ","))
+var ChatDisallowedTools = withoutTools(DisallowedTools, append(strings.Split(ChatBuiltinTools, ","), chatToolAliases...))
+
+// chatToolAliases are other names of tools in ChatBuiltinTools the deny
+// list must not carry: Task is Agent's former name, and the CLI matches a
+// --disallowedTools entry against both — denying Task hides Agent (seen
+// live with claude 2.1.336: the chat had no Agent tool).
+var chatToolAliases = []string{"Task"}
 
 // claudeAIChatDisallowedTools is ChatDisallowedTools minus Artifact: the
 // warm session's deny list in claude.ai mode with the chat built-ins on.
@@ -997,6 +1003,22 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		// megabytes); a longer one is skipped and counted (L1).
 		lines := streamline.NewWithLimit(stdout, maxStreamLine)
 		defer logSkippedLines(lines)
+		// A gated run skipping a protocol line would leave a request
+		// unanswered and the child waiting: it is cancelled instead.
+		var protocolLost *atomic.Bool
+		if in != nil && c.streamHooks.Gate != nil {
+			protocolLost = cancelOnProtocolSkip(lines, cancelRun)
+		}
+		// After a stream-json run's result its input is closed; a child that
+		// does not end within streamDrainGrace is cancelled, and the result
+		// it already gave stands.
+		var drainCut atomic.Bool
+		var drain *time.Timer
+		defer func() {
+			if drain != nil {
+				drain.Stop()
+			}
+		}()
 
 		// lastResult (declared above) remembers the most recent "result"
 		// event: its usage for the ledger, and its is_error/result fields —
@@ -1010,6 +1032,11 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		chatEvents := newChatEventState()
 		for {
 			line, readErr := lines.Next()
+			if protocolLost != nil && protocolLost.Load() {
+				_ = cmd.Wait()
+				fail(errOversizedProtocolLine)
+				return
+			}
 			if errors.Is(readErr, io.EOF) {
 				break
 			}
@@ -1036,6 +1063,12 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 			if event.Type == "result" {
 				// The turn is over: ending the input ends the child.
 				in.close()
+				if in != nil && drain == nil {
+					drain = time.AfterFunc(streamDrainGrace, func() {
+						drainCut.Store(true)
+						cancelRun()
+					})
+				}
 				event.limit = hint
 				captured := event
 				lastResult = &captured
@@ -1103,6 +1136,9 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		}
 
 		waitErr := cmd.Wait()
+		if drainCut.Load() && lastResult != nil {
+			waitErr = nil // cut after its result: the turn is complete
+		}
 
 		// The CLI can flag is_error in its own envelope regardless of exit
 		// code (a failure surfaced this way, or one that exits 0 anyway) —

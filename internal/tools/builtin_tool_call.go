@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -95,9 +96,58 @@ func validateBuiltinCall(_ context.Context, _ *db.DB, raw json.RawMessage) error
 	return nil
 }
 
+// ApproveSeenAlways is ApproveSeen for the owner's Allow always on a
+// builtin_tool_call card (`actions approve --always`, #2595): every check of
+// ApproveSeen runs first; then, in one transaction, the row is approved and
+// only then the card's rule saved and its outcome stored on the row
+// ({"rule":"saved"} / {"rule_error":…}), which the chat's claim and finish
+// keep. A refused approve saves no rule. A rule that cannot be saved still
+// approves the call once; its error is ruleErr. A row that is not a
+// builtin_tool_call offering a rule is ErrNoAlwaysRule, nothing written.
+func (r *Registry) ApproveSeenAlways(ctx context.Context, id int64, patch json.RawMessage,
+	seenArgsSHA256 string) (ok bool, ruleErr error, err error) {
+	ok, err = r.approveSeen(ctx, id, patch, seenArgsSHA256, func(row *db.AgentAction, args json.RawMessage) (bool, error) {
+		tool, pattern, err := alwaysRuleOf(row)
+		if err != nil {
+			return false, err
+		}
+		landed, rErr, err := r.db.ApproveAgentActionWithRule(row.ID, row.ArgsJSON, string(args), tool, pattern, RuleOutcomeJSON)
+		ruleErr = rErr
+		return landed, err
+	})
+	return ok, ruleErr, err
+}
+
+// ErrNoAlwaysRule refuses an Allow always on a row whose card offers none.
+var ErrNoAlwaysRule = errors.New("offers no Allow always rule")
+
+// AlwaysRuleOffered reports whether row is a builtin_tool_call whose card
+// offers an Allow always rule.
+func AlwaysRuleOffered(row *db.AgentAction) bool {
+	_, _, err := alwaysRuleOf(row)
+	return err == nil
+}
+
+// alwaysRuleOf is the (tool, pattern) of the card's rule; a key without its
+// separator is ("", "") — saved as a malformed rule, the approve still lands.
+func alwaysRuleOf(row *db.AgentAction) (string, string, error) {
+	if row.Tool != BuiltinToolCallTool {
+		return "", "", ErrNoAlwaysRule
+	}
+	var call StoredBuiltinCall
+	if err := json.Unmarshal([]byte(row.ArgsJSON), &call); err != nil || call.AlwaysKey == "" {
+		return "", "", ErrNoAlwaysRule
+	}
+	tool, pattern, _ := strings.Cut(call.AlwaysKey, "\x00")
+	if pattern == "" {
+		return "", "", nil
+	}
+	return tool, pattern, nil
+}
+
 // Rule outcome keys of a builtin_tool_call row's result_json: `actions
 // approve --always` stores {"rule": "saved"} or {"rule_error": "<err>"}
-// while the row is pending, and FinishSessionCall keeps them beside the
+// with the approval (ApproveSeenAlways), and FinishSessionCall keeps them beside the
 // call's own result ({"rule_error": …, "result": <call result>}).
 const (
 	RuleOutcomeSaved = "saved"

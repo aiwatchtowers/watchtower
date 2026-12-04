@@ -3,10 +3,12 @@ package ai
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -75,24 +77,14 @@ func TestQuery_StreamJSONGateAnswersAndHearsResults(t *testing.T) {
 		g := &recordingGate{}
 		cl.SetStreamJSONHooks(StreamJSONHooks{Gate: g, Wrap: unwrapped})
 		cl.SetChildEnv(append(os.Environ(), "DIR="+dir))
-		cl.claudeCmd = writeMockClaude(t, gateMockScript)
+		cl.claudeCmd = writeReapedMockClaude(t, gateMockScript)
 		if events {
 			cl.EmitToolEvents()
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		t.Cleanup(cancel) // a hung stub's group is killed (ConfigureChild)
-		textCh, errCh, sidCh := cl.Query(ctx, "sys", "run echo hi", "")
-		var text strings.Builder
-		for chunk := range textCh {
-			text.WriteString(chunk.Text)
-		}
-		for err := range errCh {
-			require.NoError(t, err)
-		}
-		for range sidCh {
-		}
+		text, err := runGatedQuery(t, cl, "run echo hi")
+		require.NoError(t, err)
 		g.answered.Wait()
-		assert.Contains(t, text.String(), "done", "events=%v", events)
+		assert.Contains(t, text, "done", "events=%v", events)
 		msg, err := os.ReadFile(filepath.Join(dir, "message"))
 		require.NoError(t, err)
 		assert.Contains(t, string(msg), `"type":"user"`)
@@ -125,4 +117,104 @@ func TestQuery_StreamJSONWithoutSandboxRefused(t *testing.T) {
 	for range sidCh {
 	}
 	assert.ErrorIs(t, got, ErrStreamJSONNoSandbox)
+}
+
+// writeReapedMockClaude is writeMockClaude whose every process (the stub
+// and anything it started) is killed when the test ends, and waited for:
+// a stub left blocked on its input never outlives its test.
+func writeReapedMockClaude(t *testing.T, script string) string {
+	t.Helper()
+	path := writeMockClaude(t, script)
+	dir := filepath.Dir(path)
+	t.Cleanup(func() {
+		for {
+			_ = exec.Command("pkill", "-KILL", "-f", dir).Run()
+			out, _ := exec.Command("pgrep", "-f", dir).Output()
+			if strings.TrimSpace(string(out)) == "" {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	})
+	return path
+}
+
+// runGatedQuery runs cl.Query to its end under a deadline (a hung stub
+// fails the test instead of hanging it) and returns its text and error.
+func runGatedQuery(t *testing.T, cl *Client, message string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	textCh, errCh, sidCh := cl.Query(ctx, "sys", message, "")
+	var text strings.Builder
+	for chunk := range textCh {
+		text.WriteString(chunk.Text)
+	}
+	var got error
+	for err := range errCh {
+		got = err
+	}
+	for range sidCh {
+	}
+	return text.String(), got
+}
+
+// A gated run whose reader skips a control request over its line limit
+// cancels the child — which would otherwise wait forever for an answer
+// nobody sends — and fails with errOversizedProtocolLine. A skipped huge
+// tool result (a user line) does not.
+func TestQuery_GatedSkippedControlLineCancelsTheChild(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	old := maxStreamLine
+	maxStreamLine = 256
+	t.Cleanup(func() { maxStreamLine = old })
+	big := strings.Repeat("x", 1024)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
+printf '%s\n' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu0","content":"`+big+`"}]}}'
+printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"`+big+`"},"tool_use_id":"tu1"}}'
+read -r answer
+`)
+	_, err := runGatedQuery(t, cl, "hi")
+	assert.ErrorIs(t, err, errOversizedProtocolLine)
+}
+
+// After its result a gated child that keeps its output open is cut after
+// streamDrainGrace; the turn's result stands.
+func TestQuery_GatedDrainIsBounded(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	old := streamDrainGrace
+	streamDrainGrace = 50 * time.Millisecond
+	t.Cleanup(func() { streamDrainGrace = old })
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","result":"done","session_id":"s1"}'
+cat > /dev/null
+sleep 60
+`)
+	text, err := runGatedQuery(t, cl, "hi")
+	require.NoError(t, err)
+	assert.Contains(t, text, "done")
+}
+
+// The same on the synchronous gated path (QuerySync's stream-json run).
+func TestQuerySync_GatedSkippedControlLineCancelsTheChild(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	old := maxStreamLine
+	maxStreamLine = 256
+	t.Cleanup(func() { maxStreamLine = old })
+	big := strings.Repeat("x", 1024)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
+printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"`+big+`"},"tool_use_id":"tu1"}}'
+read -r answer
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, _, err := cl.QuerySync(ctx, "sys", "hi", "")
+	assert.ErrorIs(t, err, errOversizedProtocolLine)
 }
