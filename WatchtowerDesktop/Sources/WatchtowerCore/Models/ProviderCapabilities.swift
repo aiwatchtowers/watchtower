@@ -81,7 +81,7 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
         quota: Bool = false,
         connect: String = ConnectCapability.none.rawValue,
         chatGate: Bool = false,
-        chatGateKnown: Bool = true
+        chatGateKnown: Bool = false
     ) {
         self.tools = tools; self.toolEvents = toolEvents; self.textStream = textStream; self.usage = usage
         self.costReported = costReported; self.images = images; self.pdfs = pdfs; self.webSearch = webSearch
@@ -117,7 +117,8 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
     }
 
     /// A row that offers nothing: what an unknown provider, or a catalog not
-    /// read yet, takes — the honest default.
+    /// read yet, takes — the honest default. It never declared the chat gate
+    /// (`chatGateKnown` false), so the footer asserts nothing from it.
     package static let none = Self()
 
     /// The transport runs the watchtower tools.
