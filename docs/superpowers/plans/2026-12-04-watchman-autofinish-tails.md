@@ -27,6 +27,8 @@
   - Drive place card = `Watchman could not make a place for <branch>: <error>`
   - Folder-drift park = `the target moved to another folder after the merge call`
   - Merged-elsewhere prefix = `the PR merged into `
+  - `reasonEarlierMergeCall` = `Watchman already called merge on this PR before it was retargeted; merge it by hand`
+  - Fix-path place park = `the PR could not be fixed: ` (`fixParkPrefix`) + `Watchman could not make a place for <branch>: <error>`
 - Standard git-lfs values kept under D4:
   - `filter.lfs.clean` = `git-lfs clean -- %f`
   - `filter.lfs.smudge` = `git-lfs smudge -- %f`
@@ -55,6 +57,8 @@
 
 Wave 1 (parallel lanes): 1, 2, 3, 4, 5. Wave 2: 6, 7.
 
+Shared files inside wave 1: `internal/watchmanact/merge.go` (Task 2; Task 3 touches only `BranchWorktreeIn`) and `docs/features/watchman.md` (Tasks 1, 2, 4, each in its own paragraph). These are textual conflicts; the controller resolves them when it merges the wave into the umbrella and runs the touched packages' tests after the merge. `docs/features/README.md` summary lines are written once, by Task 7, after every doc edit has landed.
+
 ---
 
 ### Task 1: Cap and live session per armed target (spec §1)
@@ -74,6 +78,7 @@ Wave 1 (parallel lanes): 1, 2, 3, 4, 5. Wave 2: 6, 7.
   - `watchman_starts.target_id` stays the leaf.
 
 - [ ] **Step 1: Write the failing db tests.**
+  - `TestWatchmanArmedAncestor_Nearest`: L1 under armed R → R; armed L1 → L1; R and child C both armed, leaf under C → C; nothing armed → 0.
   - `TestCountWatchmanStartsUnder_CountsSubtree`: R with leaves L1, L2; starts on R, L1, L2 → 3; a start on an unrelated target is not counted.
   - `TestClaimWatchmanStart_CapAcrossLeaves`: 10 starts split over R and L1 → claim on L2 with `RootID=R` refused as cap.
   - `TestClaimWatchmanStart_DisarmedAfterResolve`: disarm R, then claim with `RootID=R` → refused, no row.
@@ -104,7 +109,7 @@ Wave 1 (parallel lanes): 1, 2, 3, 4, 5. Wave 2: 6, 7.
   - `func mergedElsewhereReason(base, want string) string`, used at :981.
   - `WatchmanClosedMergeCalls` is renamed `WatchmanReleasedMergeCalls(ctx, itemID) ([]WatchmanItem, error)`. It returns marked items parked `the PR was closed` **or** with the prefix `the PR targets `.
   - `closedCallOn` is renamed `releasedCallOn`.
-  - New park reason `reasonEarlierMergeCall` for a refusal on a PR that is not closed. The implementer writes its copy in the style of the existing reasons.
+  - New park reason `reasonEarlierMergeCall` (copy in Global Constraints) for a refusal on a PR that is not closed.
 
 - [ ] **Step 1: Write the failing tests.**
   - Extend `TestWatchmanUnsettledMergeCalls` with rows for both prefixes; both are excluded.
@@ -133,7 +138,12 @@ Wave 1 (parallel lanes): 1, 2, 3, 4, 5. Wave 2: 6, 7.
 - Produces:
   - `func WithUnattendedCheckout(ctx context.Context) context.Context` in workbenchgit (exported, so watchmanact and sessionstart can set it). It is separate from `withSpareWork`.
   - Under it, `execRunner` builds a `worktree add` argv with `gitbin.UnattendedCheckoutArgsIn(ctx, bin, dir, args...)`. That is `BackgroundWriteArgsIn`'s readConfig plus filter overrides that keep the standard LFS values (Global Constraints), and it keeps a leading `-c k=v` pair in front.
-  - If the ctx does not survive to the placement (for example a start that crosses a process or a queued request), add `Unattended bool` to the start request instead, set it from Watchman's starts, and say which in the report.
+  - Also `func IsUnattendedCheckout(ctx context.Context) bool`, for tests.
+  - The ctx reaches placement: `sessionstart.Port.Start` → `Start` → `placement.go:125` `CreateWorktree(ctx, …)`. Start detaches with `context.WithoutCancel`, which keeps values. No start-request field.
+  - Watchman sets the marker at every start it makes, in one place each:
+    - `startForTarget` (`starts.go:~230-240`), before both `StartSessionIn` and `StartSession`. That covers drive, umbrella, fix and stall-restart starts, because they all go through it.
+    - The handover start (`twin_ask.go:477`).
+    - `BranchWorktreeIn`.
   - `placeWorktree`, `BranchWorktree` and `EnsureWorktree` call `realFolderUnder(p.topLevel, worktreesDir)` under `LockWorktrees`, before `worktree add`. An error refuses the add.
 
 - [ ] **Step 1: Write the failing gitbin unit test** `TestOverridesKeepStandardLFS`. Fields `local filter.lfs.smudge` with value `git-lfs smudge -- %f` → no override for it. The same key with `sh -c evil` → blanked. `filter.x.process` → blanked. A `-c` pair in the args → kept first.
@@ -144,8 +154,11 @@ Wave 1 (parallel lanes): 1, 2, 3, 4, 5. Wave 2: 6, 7.
   - `Test{Place,Branch,Ensure}Worktree_RefusesSymlinkedWorktreesFolder`: copy `TestSpareBuildRefusesASymlinkedWorktreesFolder` (`spare_owner_test.go:406`). The add is refused and nothing is created outside.
   - `TestBranchWorktree_NoClaudeFolderYet`: a repository without `.claude` → created under `.claude/worktrees`.
   - `TestBranchWorktree_UnreadableClaudeRefused`: `.claude` with mode 000 → refused. Restore the mode in `t.Cleanup`.
-- [ ] **Step 3: Run them.** `go test ./internal/gitbin ./internal/workbenchgit -run 'StandardLFS|PlantedFilter|FilterStillRuns|HooksOnlyForTheOwnersWrites|SymlinkedWorktreesFolder|NoClaudeFolder|UnreadableClaude'` → FAIL.
-- [ ] **Step 4: Implement** the Interfaces above. Set the marker in `BranchWorktreeIn` and in Watchman's session-start placement path.
+- [ ] **Step 2b: Write the failing marker-reach tests.**
+  - watchmanact `TestStarts_EveryWatchmanStartIsUnattended`: fake `StartSession`/`StartSessionIn` record `workbenchgit.IsUnattendedCheckout(ctx)`. Drive, umbrella, fix, stall-restart and handover starts → all true. Also a fake `BranchWorktree` → true.
+  - sessionstart `TestPlacement_UnattendedCtxBlanksPlantedFilter`: `Start` with a marked ctx in a repository with a planted filter → the worktree is placed and the filter never runs. The same start without the marker → the filter runs (owner start unchanged).
+- [ ] **Step 3: Run them.** `go test ./internal/gitbin ./internal/workbenchgit ./internal/watchmanact ./internal/sessionstart -run 'StandardLFS|PlantedFilter|FilterStillRuns|HooksOnlyForTheOwnersWrites|SymlinkedWorktreesFolder|NoClaudeFolder|UnreadableClaude|EveryWatchmanStartIsUnattended|UnattendedCtxBlanks'` → FAIL.
+- [ ] **Step 4: Implement** the Interfaces above.
 - [ ] **Step 5: Run the touched packages in full.** `go test ./internal/gitbin ./internal/workbenchgit ./internal/watchmanact ./internal/sessionstart` → PASS, including `TestProj10_*`, the SPARE tests and the REVIEW-05 tests, all unchanged.
 - [ ] **Step 6: Update the docs.** workbench.md: the unattended-checkout rule, the standard-LFS exception, the symlinked folder refusal, and the session's own git commands as out of scope.
 - [ ] **Step 7: Commit** `fix(workbench): no repository filter driver and no symlinked worktrees folder in unattended worktree adds (#2568)`.
@@ -189,7 +202,8 @@ Wave 1 (parallel lanes): 1, 2, 3, 4, 5. Wave 2: 6, 7.
   - Add a rolled-up case to the inboxfeed golden `screen_writes.json` (regenerate per that test's `-update` flag).
 - [ ] **Step 2: Write the failing Swift tests.**
   - `testUndoNotAppliedShowsNothingToUndo`: the fake undo returns false → `actionError == WatchmanJournalCopy.undoNothing`.
-  - `testUndoAppliedReportsOwnerWrites`: the fake returns rolledUp `[parent]` → the report holds `[leaf, parent]` and `boardReloads[wb]` is incremented.
+  - `testUndoAppliedReportsOwnerWrites`: the fake returns rolledUp `[parent]` → the report holds `[leaf, parent]`, `boardReloads[wb]` is incremented, and `actionError == nil`.
+  - `testUndoUsesStablePressKey`: the AppState undo closure, over a fake tower `perform`, passes `key: "watchman.undo_relevance:<itemID>"`; two presses for the same item use the same key.
   - `WatchmanJournalCopyTests` gets the new line.
   - A DesignShot of the journal with the line.
 - [ ] **Step 3: Run them.** `go test ./internal/db ./internal/inboxfeed -run 'UndoWatchmanRelevance|SetTargetStatusOn'` and `make test-swift FILTER='WatchmanJournalViewModelTests|WatchmanJournalCopyTests'` → FAIL.
@@ -222,6 +236,7 @@ Depends on Tasks 1 and 2 (same files).
 - [ ] **Step 2: Write the failing 6b tests.**
   - `TestDrive_PlaceFailureCardsAfterMaxFailures`: a fake `BranchWorktree` always errors → no card for the first `driveMaxFailures-1` passes, then exactly one drive card `Watchman could not make a place for <branch>: <error>`, advancing the clock by `driveLookEvery`.
   - `TestDrive_PlaceSuccessResetsFailures`.
+  - `TestMerge_FixPlaceFailureCardNamesPlace`: the fix start's `branchCheckout` keeps failing (fake `BranchWorktree`), so `DeferFixStartWatchmanItem` records the place error as the item's reason. Past `fixWaitMax` → the park reason is `the PR could not be fixed: Watchman could not make a place for <branch>: <error>`. A non-place refusal keeps today's text.
   - Unarmed → no card. Check that `TestWATCHMAN04_NothingActsOnUnarmedSession` stays unchanged.
 - [ ] **Step 3: Write the failing 6c tests.**
   - `TestMerge_PurgedSessionParksWithCard`: armed target, a round item, the `terminal_sessions` row deleted (FK SET NULL on `review_rounds`) → parked `reasonSessionDeleted` with a card.
@@ -232,36 +247,46 @@ Depends on Tasks 1 and 2 (same files).
 - [ ] **Step 5: Run them.** `go test ./internal/db ./internal/watchmanact -run 'WaitFixFailure|FixNote|FixNoted|PlaceFailure|PlaceSuccess|PurgedSession|FolderDrift'` → FAIL.
 - [ ] **Step 6: Implement.**
   - 6a: note before `DeliverLine`. On re-entry with `FixHead == head` inside `fixWaitMax`, skip delivery and go to the wait.
-  - 6b: count the place failures and card them.
+  - 6b: count the place failures and card them on the drive path. On the fix path, `fixStartReady` passes the place error as the defer reason, and the 6 h park uses it.
   - 6c: check for a gone or deleting session after the arming check, at both `mergeOwed` sites.
   - 6d: compare the stored folder with the current one right after `mergeOwed`.
 - [ ] **Step 7: Run the touched packages in full.** `go test ./internal/db ./internal/watchmanact ./internal/watchman` → PASS, including `TestWATCHMAN03_GitSourceSkipsWatchmanMerges`, `TestWATCHMAN04_*` and `TestWatchmanMergeItem_FolderSurvivesSessionDelete`, all unchanged.
 - [ ] **Step 8: Update the docs.** watchman.md: the place card and folder drift.
 - [ ] **Step 9: Commit** `fix(watchman): one fix line per head, cards for place failures, purged sessions and folder drift (#2568)`.
 
-### Task 7: Small items (spec §7)
+### Task 7: Small items and the README (spec §7, Docs)
 
-Depends on Task 2 (`merge_test.go`).
+Depends on Task 2 (`merge_test.go`). Runs after the wave-1 doc edits have landed.
 
 **Files:**
-- Modify: `internal/daemon/watchman_twin.go` (:51-92), `cmd/sync.go` (:1358-1380, only if wiring moves)
+- Modify: `cmd/sync.go` (`wireWatchmanTwin` :1358-1380)
+- Modify: `internal/daemon/watchman_twin.go` (`SetWatchmanTwin` :51-92)
 - Modify: `internal/watchmanact/ghpr.go` (:320-326 body cap; delete `FetchRef` :348-354), `internal/watchmanact/ghpr_test.go` (delete `FetchRef`'s test :297)
 - Modify: `internal/watchmanact/protection.go` (:40-44 → `DefaultBranch`)
 - Modify: `internal/db/watchman_starts.go` (delete `WatchmanCapParkSince` :37-49)
 - Modify: `internal/watchmanact/starts_test.go` (:65-69), `internal/watchmanact/drive_test.go` (:43)
-- Test: `internal/daemon/watchman_twin_test.go` (new)
+- Modify: `docs/features/README.md` (the Watchman and Workbench summary lines: cap per armed target, the retarget-back park, the place card, unattended-checkout filters with the standard-LFS exception, the `br-` removal by the repository pass)
+- Test: `cmd/sync_watchman_test.go` (new), `internal/daemon/watchman_twin_test.go` (new)
 
 **Interfaces:**
-- Produces: `func (d *Daemon) watchmanTwinDeps(/* the params SetWatchmanTwin takes today */) watchmanact.TwinDeps`. `SetWatchmanTwin` calls it.
+- Produces:
+  - In cmd: `type watchmanPort interface { Start(context.Context, handlers.StartRequest) (handlers.StartResult, error); StopLaunch(context.Context, int64, uint64) error }`.
+  - `func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64, string) (int64, error), stop func(context.Context, int64, uint64) error, startIn func(context.Context, watchmanact.StartPlace) (int64, error))`: today's three closures, moved out of `wireWatchmanTwin` unchanged.
+  - In daemon: `func (d *Daemon) watchmanTwinDeps(/* SetWatchmanTwin's params */) watchmanact.TwinDeps`, which `SetWatchmanTwin` calls.
 
-- [ ] **Step 1: Write the failing test** `TestWatchmanTwinDeps_Wired`. These fields are non-nil: ReadRun, BranchWorktree, PRBase, ReviewPlace, Live, LiveForTarget, Relevance, WakeRelevance, Wake, StartSession, StartSessionIn, StopSession, Feed, AIAllowed. `StartSession` maps sessionstart's `ErrRunChanged` to watchmanact's (fake starter). `StartSessionIn` passes Dir, Agent and FolderID through (fake starter records them).
-- [ ] **Step 2: Write the failing test** `TestPRText_BodyCappedByRunes`. A body of 65 537 Cyrillic runes → 65 536 runes, valid UTF-8.
-- [ ] **Step 3: Run them.** `go test ./internal/daemon -run WatchmanTwinDeps` and `go test ./internal/watchmanact -run PRText` → FAIL.
-- [ ] **Step 4: Implement.**
-  - The extraction, and the rune cap.
+- [ ] **Step 1: Write the failing cmd tests** (fake `watchmanPort`):
+  - `TestWatchmanStarts_StopMapsRunChanged`: StopLaunch returns `sessionstart.ErrRunChanged` → `stop` returns `watchmanact.ErrRunChanged`; another error passes through as is.
+  - `TestWatchmanStarts_StartInPassesPlace`: `startIn` with Dir, Agent and FolderID → the port's request carries all three plus Workbench, Target and Brief.
+  - `TestWatchmanStarts_StartPassesTargetAndBrief`.
+- [ ] **Step 2: Write the failing daemon test** `TestWatchmanTwinDeps_Wired`. These fields are non-nil: ReadRun, BranchWorktree, PRBase, ReviewPlace, Live, LiveForTarget, Relevance, WakeRelevance, Wake, StartSession, StartSessionIn, StopSession, Feed, AIAllowed.
+- [ ] **Step 3: Write the failing test** `TestPRText_BodyCappedByRunes`. A body of 65 537 Cyrillic runes → 65 536 runes, valid UTF-8.
+- [ ] **Step 4: Run them.** `go test ./cmd -run WatchmanStarts`, `go test ./internal/daemon -run WatchmanTwinDeps` and `go test ./internal/watchmanact -run PRText` → FAIL.
+- [ ] **Step 5: Implement.**
+  - Both extractions, and the rune cap.
   - Delete `FetchRef` (and its test) and `WatchmanCapParkSince`.
   - `CheckProtection` calls `DefaultBranch`.
   - `starts_test.go` helper returns `(bool, error)`; its callers check the error.
   - `drive_test.go:43`: the clock starts at `time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)`.
-- [ ] **Step 5: Run everything touched.** `go test ./internal/daemon ./internal/watchmanact ./internal/db` and `go test ./cmd/... -run 'Watchman|Sync'` → PASS. Then `make lint-diff` → clean.
-- [ ] **Step 6: Commit** `chore(watchman): test the daemon's twin wiring; drop dead code (#2568)`.
+  - README summary lines.
+- [ ] **Step 6: Run everything touched.** `go test ./internal/daemon ./internal/watchmanact ./internal/db` and `go test ./cmd -run 'Watchman|Sync'` → PASS. Then `make lint-diff` → clean.
+- [ ] **Step 7: Commit** `chore(watchman): test the twin wiring; drop dead code; feature summaries (#2568)`.
