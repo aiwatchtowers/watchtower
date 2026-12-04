@@ -239,6 +239,8 @@ func Check(ctx context.Context, workbenchID int64, board []db.BoardNode, o Optio
 		rep.Skipped = append(rep.Skipped, sk)
 	}
 	c := &checker{o: o, folders: map[string]*folderState{o.Folder: home}}
+	c.wanted = c.wantedOf(board)
+	home.g.wanted = c.wantedIn(o.Folder)
 	switch {
 	case o.Network && home.g.noGit:
 		// gh reads the repository by running git from its own PATH, which
@@ -337,6 +339,35 @@ type checker struct {
 	opened   []*folderState          // the other folders, in the order probed
 	openRefs map[string]bool
 	gh       *ghSession // nil without Network or without git
+	// wanted is, per folder, the branches the walk will read: those of the
+	// targets it checks (open ones only under OpenOnly) that are still on
+	// the bench. Each folder's ref read asks for these alone.
+	wanted map[string][]string
+}
+
+// wantedOf collects wanted: every branch a target the walk checks carries,
+// per folder, each once.
+func (c *checker) wantedOf(board []db.BoardNode) map[string][]string {
+	wanted := map[string][]string{}
+	walkBoard(board, func(n db.BoardNode) {
+		b := trimBranch(n.Target.Branch)
+		if b == "" || skipped(n, c.o.Now) || (c.o.OpenOnly && isClosed(n.Target.Status)) {
+			return
+		}
+		if path, removed := c.folderOf(n); !removed && !slices.Contains(wanted[path], b) {
+			wanted[path] = append(wanted[path], b)
+		}
+	})
+	return wanted
+}
+
+// wantedIn is path's wanted branches, never nil: a folder no checked target
+// names reads no refs at all.
+func (c *checker) wantedIn(path string) []string {
+	if w := c.wanted[path]; w != nil {
+		return w
+	}
+	return []string{}
 }
 
 // folderOf is the path of the folder n's work is in and whether that
@@ -359,6 +390,7 @@ func (c *checker) folder(ctx context.Context, path string, rep *Report) *folderS
 		return f
 	}
 	f := openFolder(ctx, c.o, path, false)
+	f.g.wanted = c.wantedIn(path)
 	c.folders[path] = f
 	c.opened = append(c.opened, f)
 	rep.Notes = append(rep.Notes, f.notes...)

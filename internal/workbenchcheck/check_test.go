@@ -1106,3 +1106,216 @@ func TestCheck_TargetBranchKeepsUnicodeWhitespace(t *testing.T) {
 		}
 	}
 }
+
+// loggedGit makes ExecRunner's git a wrapper that appends each argv to a
+// log and runs the real git: it sees the calls gitbin makes on its own (the
+// filter-guard listing), which never pass through a Runner.
+func loggedGit(t *testing.T) (log string) {
+	t.Helper()
+	gitPath, ok := gitbin.Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	fake, log := filepath.Join(dir, "git"), filepath.Join(dir, "calls")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log + "'\nexec '" + gitPath + "' \"$@\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prev := locateGit
+	t.Cleanup(func() { locateGit = prev })
+	locateGit = func() (string, bool) { return fake, true }
+	return log
+}
+
+// TestFilterGuardReadOncePerRun: three unmerged branches on the squash path
+// each run a diff, and the folder's filter overrides are listed once per run
+// (#2553), with findings unchanged.
+func TestFilterGuardReadOncePerRun(t *testing.T) {
+	dir := newRepo(t)
+	log := loggedGit(t)
+	board := []db.BoardNode{node(1, "in_progress", "open", time.Hour), node(2, "in_review", "squash", time.Hour),
+		node(3, "in_progress", "nearsquash", time.Hour)}
+	for run := 1; run <= 2; run++ {
+		r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow})
+		if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{2: {KindMergedOpen}, 3: {KindMergedOpen}}) {
+			t.Fatalf("run %d: findings %v", run, got)
+		}
+		b, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var diffs, listings int
+		for line := range strings.Lines(string(b)) {
+			switch {
+			case strings.Contains(line, "--get-regexp"):
+				listings++
+			case strings.Contains(line, " diff --no-color"):
+				diffs++
+			}
+		}
+		if diffs != 3*run || listings != run {
+			t.Fatalf("after run %d: %d diffs, %d filter listings; want %d and %d", run, diffs, listings, 3*run, run)
+		}
+	}
+}
+
+// forEachRefs records the for-each-ref calls a Check runs (ExecRunner
+// otherwise); refuse, when set, refuses a call it matches.
+func forEachRefs(calls *[][]string, refuse func(args []string) bool) Runner {
+	return func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		if name == "git" && len(args) > 0 && args[0] == "for-each-ref" {
+			*calls = append(*calls, args)
+			if refuse != nil && refuse(args) {
+				return nil, 128, os.ErrPermission
+			}
+		}
+		return ExecRunner(ctx, d, in, name, args...)
+	}
+}
+
+// refPatterns is a for-each-ref call's patterns (its non-option arguments),
+// sorted.
+func refPatterns(args []string) []string {
+	var out []string
+	for _, a := range args[1:] {
+		if !strings.HasPrefix(a, "--") {
+			out = append(out, a)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// boardPatterns is refs/heads/<b> and refs/remotes/origin/<b> for each
+// distinct branch of board, sorted.
+func boardPatterns(board []db.BoardNode) []string {
+	var out []string
+	walkBoard(board, func(n db.BoardNode) {
+		for _, ref := range []string{"refs/heads/" + n.Target.Branch, "refs/remotes/origin/" + n.Target.Branch} {
+			if !slices.Contains(out, ref) {
+				out = append(out, ref)
+			}
+		}
+	})
+	slices.Sort(out)
+	return out
+}
+
+// TestNarrowRefReadAsksBoardBranches: the one for-each-ref asks, case-
+// insensitively, only for the board's branches, and the findings are the
+// full read's (#2553).
+func TestNarrowRefReadAsksBoardBranches(t *testing.T) {
+	dir := newRepo(t)
+	board, want := gitRulesBoard()
+	var calls [][]string
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: forEachRefs(&calls, nil)})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+	if len(calls) != 1 {
+		t.Fatalf("want one for-each-ref, got %q", calls)
+	}
+	if !slices.Contains(calls[0], "--ignore-case") {
+		t.Fatalf("the narrow read must fold case: %q", calls[0])
+	}
+	if got, want := refPatterns(calls[0]), boardPatterns(board); !slices.Equal(got, want) {
+		t.Fatalf("patterns %q, want %q", got, want)
+	}
+}
+
+// TestNarrowRefReadOldGit: on a git before 2.41 (the ahead-behind atom
+// refused) the fallback read and the --merged listings ask for the same
+// branches, and the findings are unchanged.
+func TestNarrowRefReadOldGit(t *testing.T) {
+	dir := newRepo(t)
+	board, want := gitRulesBoard()
+	var calls [][]string
+	refuse := func(args []string) bool { return strings.Contains(strings.Join(args, " "), "%(ahead-behind") }
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: forEachRefs(&calls, refuse)})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+	var merged int
+	for _, c := range calls {
+		if !slices.Contains(c, "--ignore-case") || !slices.Equal(refPatterns(c), boardPatterns(board)) {
+			t.Fatalf("every read is narrowed: %q", c)
+		}
+		if slices.ContainsFunc(c, func(a string) bool { return strings.HasPrefix(a, "--merged=") }) {
+			merged++
+		}
+	}
+	if len(calls) != 3 || merged != 1 {
+		t.Fatalf("want the refused read, the fallback and one --merged listing (one base), got %q", calls)
+	}
+}
+
+// TestNarrowRefReadCaseFolded: a board branch Feature/X whose ref is
+// feature/x comes back from the narrow read in its own case, and gets the
+// verdict the board's own spelling gets — with no config read added.
+func TestNarrowRefReadCaseFolded(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "checkout", "-q", "-b", "feature/x")
+	commitFile(t, dir, "x.txt", "x\n", "x")
+	gitRun(t, dir, "checkout", "-q", "main")
+	if _, err := os.Stat(filepath.Join(dir, ".git", "refs", "heads", "Feature", "X")); err != nil {
+		t.Skip("case-sensitive file system: git resolves refs by exact case")
+	}
+	var names []string
+	run := func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		names = append(names, name+" "+strings.Join(args, " "))
+		out, code, err := ExecRunner(ctx, d, in, name, args...)
+		if len(args) > 0 && args[0] == "for-each-ref" && !strings.Contains(string(out), " refs/heads/feature/x ") {
+			t.Errorf("the narrow read did not return the ref in its own case: %q", out)
+		}
+		return out, code, err
+	}
+	folded := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Feature/X", time.Hour)}, Options{Folder: dir, Now: testNow, Run: run})
+	exact := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "feature/x", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if got, want := kinds(folded), kinds(exact); fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(want) != fmt.Sprint(map[int][]string{1: {KindDoneUnmerged}}) {
+		t.Fatalf("Feature/X %v, feature/x %v", got, want)
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n, "git config") {
+			t.Fatalf("no config read: %q", n)
+		}
+	}
+}
+
+// TestNoBranchesNoRefRead: a board whose checked targets carry no branch —
+// none at all, or only a closed one under OpenOnly — runs no for-each-ref.
+func TestNoBranchesNoRefRead(t *testing.T) {
+	dir := newRepo(t)
+	for name, c := range map[string]struct {
+		board []db.BoardNode
+		o     Options
+	}{
+		"no branch":         {[]db.BoardNode{node(1, "in_progress", "", time.Hour), node(2, "done", "", time.Hour)}, Options{}},
+		"closed, open only": {[]db.BoardNode{node(1, "in_progress", "", time.Hour), node(2, "done", "open", time.Hour)}, Options{OpenOnly: true}},
+		"done long ago":     {[]db.BoardNode{node(1, "done", "open", 30*24*time.Hour)}, Options{}},
+	} {
+		var calls [][]string
+		o := c.o
+		o.Folder, o.Now, o.Run = dir, testNow, forEachRefs(&calls, nil)
+		r := Check(context.Background(), 1, c.board, o)
+		if len(calls) != 0 || !r.Git {
+			t.Fatalf("%s: want a git check with no for-each-ref, got git=%v %q", name, r.Git, calls)
+		}
+	}
+}
+
+// A git that refuses the narrow read (--ignore-case: before 2.12) reads
+// every branch as before, with the same findings.
+func TestNarrowRefReadFailureReadsAll(t *testing.T) {
+	dir := newRepo(t)
+	board, want := gitRulesBoard()
+	var calls [][]string
+	refuse := func(args []string) bool { return slices.Contains(args, "--ignore-case") }
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: forEachRefs(&calls, refuse)})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+	if last := calls[len(calls)-1]; !slices.Equal(refPatterns(last), []string{"refs/heads", "refs/remotes/origin"}) {
+		t.Fatalf("want the full read after the refused narrow ones, got %q", calls)
+	}
+}

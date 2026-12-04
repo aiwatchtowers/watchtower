@@ -82,11 +82,24 @@ type gitState struct {
 	// the folder's filter drivers could not be switched off
 	// (gitbin.ErrFilterGuard): Check names it instead of degrading silently.
 	guardNote string
-	// refs is every local and origin branch read by one for-each-ref
+	// refs is the local and origin branches read by one for-each-ref
 	// (refsRead: tried once); nil when that read failed, and each branch is
-	// then resolved on its own.
+	// then resolved on its own. With wanted set it holds every asked ref
+	// that exists, under the name git returned (another case included, and
+	// nested refs such as <b>/x the patterns also match).
 	refs     map[string]refInfo
 	refsRead bool
+	// wanted is the board's branch names in this folder, set by Check
+	// before the walk: the ref read asks only for refs/heads/<b> and
+	// refs/remotes/origin/<b> of each (case-insensitively). nil (a
+	// Repository) reads every local and origin branch; empty reads none.
+	wanted []string
+	// asked is the refs the narrow read asked for (exact names, before
+	// git's case folding); nil when every branch was read.
+	asked map[string]bool
+	// filters keeps the folder's filter overrides for this state's content
+	// reads (gitbin.WithFilterMemo): one config read per run, not per diff.
+	filters *gitbin.FilterMemo
 	// tips memoises branchState: plan tasks share their feature's branch, so
 	// a board names far fewer branches than it has targets.
 	tips map[string]branchTip
@@ -120,7 +133,7 @@ func newGitState(ctx context.Context, o Options) *gitState { return newGitStateA
 // newGitStateAgainst is newGitState with base (a branch name) in place of the
 // default branch; "" = the default branch.
 func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
-	g := &gitState{o: o}
+	g := &gitState{o: o, filters: gitbin.NewFilterMemo()}
 	// No git call at all unless the folder is inside a repository, so a
 	// plain folder never spawns git; inside one, ExecRunner runs the git
 	// gitbin located, never the /usr/bin/git shim's install dialog.
@@ -274,6 +287,9 @@ func (r *Repository) OriginOnlyContained(ctx context.Context, branch string) boo
 func (g *gitState) baseName() string { return g.baseLabel }
 
 func (g *gitState) git(ctx context.Context, args ...string) (string, int, error) {
+	if g.filters != nil {
+		ctx = gitbin.WithFilterMemo(ctx, g.filters)
+	}
 	out, code, err := g.o.Run(ctx, g.o.Folder, nil, "git", args...)
 	if errors.Is(err, gitbin.ErrFilterGuard) && g.guardNote == "" {
 		g.guardNote = "squash-merge checks skipped: " + err.Error()
@@ -369,24 +385,69 @@ func (g *gitState) tipOf(ctx context.Context, ref string) (sha string, known boo
 	return "", false
 }
 
-// branchRefs reads every local and origin branch — its commit, commit time
-// and, where git has %(ahead-behind), its distance from each base — in one
-// for-each-ref, at most once per check. nil when the read failed.
+// allBranches is the for-each-ref patterns of every local and origin branch.
+var allBranches = []string{"refs/heads", "refs/remotes/origin"}
+
+// branchRefs reads the branches — each one's commit, commit time and, where
+// git has %(ahead-behind), its distance from each base — in one
+// for-each-ref, at most once per check: the wanted ones when Check named
+// them (--ignore-case, so a ref in another case comes back and lookup's
+// folded test still sees it), else every local and origin branch, which is
+// also the fallback when the narrow read fails. nil when the read failed.
 func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 	if g.refsRead {
 		return g.refs
 	}
 	g.refsRead = true
+	if g.wanted != nil {
+		asked, patterns := g.askedRefs()
+		if len(patterns) == 0 {
+			g.asked, g.refs = asked, map[string]refInfo{}
+			return g.refs
+		}
+		if refs := g.readRefs(ctx, append([]string{"--ignore-case"}, patterns...)); refs != nil || ctx.Err() != nil {
+			g.asked, g.refs = asked, refs
+			return refs
+		}
+	}
+	g.refs = g.readRefs(ctx, allBranches)
+	return g.refs
+}
+
+// askedRefs is the refs the narrow read asks for, as a set and as
+// for-each-ref patterns: refs/heads/<b> and refs/remotes/origin/<b> per
+// wanted branch other than the default branch, each once.
+func (g *gitState) askedRefs() (map[string]bool, []string) {
+	asked := map[string]bool{}
+	var patterns []string
+	for _, b := range g.wanted {
+		if b == "" || b == g.defaultName {
+			continue
+		}
+		for _, ref := range []string{"refs/heads/" + b, "refs/remotes/origin/" + b} {
+			if !asked[ref] {
+				asked[ref] = true
+				patterns = append(patterns, ref)
+			}
+		}
+	}
+	return asked, patterns
+}
+
+// readRefs is branchRefs' read over patterns (flags first): with
+// %(ahead-behind), else — a git before 2.41 refuses that atom — without it
+// and one --merged listing per base over the same patterns. nil when the
+// read failed.
+func (g *gitState) readRefs(ctx context.Context, patterns []string) map[string]refInfo {
 	format := "%(objecttype) %(refname) %(objectname) %(committerdate:unix)"
 	for _, base := range g.bases {
 		format += " %(ahead-behind:" + base + ")"
 	}
-	out, _, err := g.git(ctx, "for-each-ref", "--format="+format, "refs/heads", "refs/remotes/origin")
+	out, _, err := g.git(ctx, append([]string{"for-each-ref", "--format=" + format}, patterns...)...)
 	counts := err == nil
 	if err != nil && ctx.Err() == nil {
-		// A git before 2.41 refuses the ahead-behind atom.
-		out, _, err = g.git(ctx, "for-each-ref", "--format=%(objecttype) %(refname) %(objectname) %(committerdate:unix)",
-			"refs/heads", "refs/remotes/origin")
+		out, _, err = g.git(ctx, append([]string{"for-each-ref",
+			"--format=%(objecttype) %(refname) %(objectname) %(committerdate:unix)"}, patterns...)...)
 	}
 	if err != nil {
 		return nil
@@ -423,9 +484,8 @@ func (g *gitState) branchRefs(ctx context.Context) map[string]refInfo {
 		refs[f[1]] = info
 	}
 	if !counts {
-		g.markMerged(ctx, refs)
+		g.markMerged(ctx, refs, patterns)
 	}
-	g.refs = refs
 	return refs
 }
 
@@ -438,10 +498,11 @@ func unknownCounts(n int) []int {
 }
 
 // markMerged sets ahead 0 for every ref a base contains, one for-each-ref
-// --merged per base; a failed listing leaves that base's counts unknown.
-func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo) {
+// --merged per base over patterns (readRefs'); a failed listing leaves that
+// base's counts unknown.
+func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo, patterns []string) {
 	for i, base := range g.bases {
-		out, _, err := g.git(ctx, "for-each-ref", "--merged="+base, "--format=%(refname)", "refs/heads", "refs/remotes/origin")
+		out, _, err := g.git(ctx, append([]string{"for-each-ref", "--merged=" + base, "--format=%(refname)"}, patterns...)...)
 		if err != nil {
 			continue
 		}
@@ -457,14 +518,15 @@ func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo) {
 // lookup is ref from the batch read, else resolved on its own (tipOf):
 // info.sha "" with known=true when ref does not exist. A name the batch read
 // lists only in another case is resolved on its own too: on a
-// case-insensitive file system git resolves a loose ref by any case.
+// case-insensitive file system git resolves a loose ref by any case. So is
+// a ref a narrow read did not ask for: its absence says nothing.
 func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known bool) {
 	if refs := g.branchRefs(ctx); refs != nil {
 		info, ok := refs[ref]
 		if ok && info.sha != "" {
 			return info, true
 		}
-		if !ok && !hasFoldedKey(refs, ref) {
+		if !ok && (g.asked == nil || g.asked[ref]) && !hasFoldedKey(refs, ref) {
 			return refInfo{}, true
 		}
 	}
