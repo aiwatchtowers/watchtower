@@ -88,13 +88,9 @@ func BranchWorktree(ctx context.Context, o Options, branch string) (res Worktree
 		res.Error = gitError(err)
 		return res
 	}
-	newBranch := ""
-	if code == 1 {
-		newBranch = branch
-	}
 	err = realWorktreesFolder(p.topLevel)
 	if err == nil {
-		err = r.addWorktree(ctx, p, res.Path, newBranch, args)
+		_, err = r.git(ctx, args...)
 	}
 	unlock()
 	if err != nil {

@@ -52,7 +52,6 @@ func TestExecRunner_HooksOnlyForTheOwnersWrites(t *testing.T) {
 	const read = "-c core.fsmonitor=false -c core.hooksPath=/dev/null -c log.showSignature=false "
 	const owner = "-c core.fsmonitor=false "
 	const lead = "-c branch.autoSetupMerge=true "
-	const fetch = "-c credential.helper= -c core.alternateRefsCommand=true -c http.lowSpeedLimit=1 -c http.lowSpeedTime=10 "
 	for _, tc := range []struct {
 		args, want string
 		unattended bool
@@ -65,15 +64,12 @@ func TestExecRunner_HooksOnlyForTheOwnersWrites(t *testing.T) {
 		{args: "stash push --include-untracked -m m", want: owner},
 		{args: "stash apply --index abc", want: owner},
 		// A worktree add runs no hook whoever asked for it; an unattended
-		// one (spec 2026-12-02 §2a) runs no credential helper either and
-		// keeps its caller's -c pair in front of the guard (this fake git
-		// lists no filter driver to blank).
+		// one (spec 2026-12-02 §2a) keeps its caller's -c pair in front of
+		// the guard (this fake git lists no filter driver to blank).
 		{args: "worktree add -b wt/x p HEAD", want: read},
-		{args: "worktree add --no-checkout -b wt/x p HEAD", want: read + fetch, unattended: true},
+		{args: "worktree add -b wt/x p HEAD", want: read, unattended: true},
 		{args: lead + "worktree add -b b p origin/b", want: read},
-		{args: "worktree add --no-checkout -b b p origin/b", want: lead + read + fetch, unattended: true},
-		{args: "--git-dir=/a --work-tree=/w read-tree -m -u HEAD", want: read},
-		{args: "read-tree -m -u HEAD", want: read + fetch + "--git-dir=/a --work-tree=/w ", unattended: true},
+		{args: "worktree add -b b p origin/b", want: lead + read, unattended: true},
 	} {
 		ctx := context.Background()
 		args := tc.args
@@ -82,19 +78,11 @@ func TestExecRunner_HooksOnlyForTheOwnersWrites(t *testing.T) {
 			if strings.HasPrefix(tc.want, lead) {
 				args = lead + args
 			}
-			if strings.HasSuffix(tc.want, "--work-tree=/w ") {
-				args = "--git-dir=/a --work-tree=/w " + args
-			}
 		}
 		out, _, err := execRunner(ctx, t.TempDir(), nil, bin, strings.Fields(args)...)
 		require.NoError(t, err)
 		assert.Equal(t, tc.want+tc.args, strings.TrimSpace(string(out)), args)
 	}
-	// An unattended worktree add that would check out (listed from the
-	// folder, not from the new worktree) is refused before git runs.
-	_, _, err := execRunner(WithUnattendedCheckout(context.Background()), t.TempDir(), nil, bin, strings.Fields("worktree add -b wt/x p HEAD")...)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "pinned populate")
 }
 
 // plantCheckoutFilter names a filter driver in dir's own config (the shared
@@ -226,11 +214,12 @@ func plantIncludedFilter(t *testing.T, dir, cond string) string {
 	return marker
 }
 
-// A filter an includeIf of the shared config brings in only inside the new
-// worktree (onbranch:<its branch>, gitdir:**/worktrees/**) never runs in an
-// unattended add: the populate's listing reads the new worktree's own admin
-// dir. CreateWorktree and BranchWorktree, files written.
-func TestUnattendedAdd_IncludedFilterNeverRuns(t *testing.T) {
+// An includeIf in the repository's own config may bring a filter driver in
+// only inside the new worktree (onbranch:<its branch>,
+// gitdir:**/worktrees/**), where the listing from the folder cannot see
+// it: an unattended add is refused before git adds anything — no worktree
+// registered, no branch made, the filter never run.
+func TestUnattendedAdd_LocalIncludeIfRefused(t *testing.T) {
 	ctx := WithUnattendedCheckout(context.Background())
 	for _, tc := range []struct{ name, cond string }{
 		{"create onbranch", "onbranch:wt/x"},
@@ -239,54 +228,42 @@ func TestUnattendedAdd_IncludedFilterNeverRuns(t *testing.T) {
 		{"branch gitdir", "gitdir:**/worktrees/**"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := newRepo(t)
+			origin := newRepo(t)
+			dir := filepath.Join(t.TempDir(), "clone")
+			gitIn(t, filepath.Dir(dir), "clone", "-q", origin, dir)
+			dir = top(t, dir)
 			marker := plantIncludedFilter(t, dir, tc.cond)
+			before := gitIn(t, dir, "for-each-ref", "refs/heads/")
 			var res WorktreeResult
 			if strings.HasPrefix(tc.name, "create") {
 				res = CreateWorktree(ctx, options(dir, &recorder{}), WorktreeRequest{Slug: "x"})
 			} else {
+				// feature is only origin's: the add would make the branch.
 				res = BranchWorktree(ctx, options(dir, &recorder{}), "feature")
-				assert.Equal(t, "feature\n", readFile(t, res.Path, "feature.txt"))
 			}
-			require.True(t, res.Created, "%+v", res)
-			assert.Equal(t, "hello\n", readFile(t, res.Path, "README.md"))
-			assert.Empty(t, gitIn(t, res.Path, "-c", "filter.planted.clean=", "-c", "filter.planted.process=",
-				"-c", "filter.planted.required=false", "status", "--porcelain"), "the checkout is complete")
+			assert.False(t, res.Created, "%+v", res)
+			assert.Contains(t, res.Error, "conditional include")
+			assert.NoDirExists(t, res.Path)
+			assert.NotContains(t, gitIn(t, dir, "worktree", "list", "--porcelain"), res.Path)
+			assert.Equal(t, before, gitIn(t, dir, "for-each-ref", "refs/heads/"), "no branch made")
 			assert.NoFileExists(t, marker, "the included filter driver ran")
 		})
 	}
 }
 
-// An unattended populate that fails takes its half-made worktree back:
-// nothing stays registered, on disk or as a branch, and the error reaches
-// the caller.
-func TestUnattendedAdd_PopulateFailureLeavesNoWorktree(t *testing.T) {
+// An includeIf in the owner's global config is the owner's, as their global
+// filters are: the unattended add goes ahead.
+func TestUnattendedAdd_GlobalIncludeIfAllowed(t *testing.T) {
+	dir := newRepo(t)
+	inc := filepath.Join(t.TempDir(), "owner.inc")
+	require.NoError(t, os.WriteFile(inc, []byte("[user]\n\tname = Owner\n"), 0o644))
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	require.NoError(t, os.WriteFile(global, []byte("[includeIf \"gitdir:**/worktrees/**\"]\n\tpath = "+inc+"\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	ctx := WithUnattendedCheckout(context.Background())
-	t.Run("create", func(t *testing.T) {
-		dir := newRepo(t)
-		rec := &recorder{fail: "--git-dir="}
-		res := CreateWorktree(ctx, options(dir, rec), WorktreeRequest{Slug: "x"})
-		assert.False(t, res.Created, "%+v", res)
-		assert.Contains(t, res.Error, "writing the worktree's files")
-		assert.NoDirExists(t, res.Path)
-		assert.NotContains(t, gitIn(t, dir, "worktree", "list", "--porcelain"), res.Path)
-		assert.Empty(t, gitIn(t, dir, "branch", "--list", "wt/x"), "the branch the add made is gone")
-	})
-	t.Run("branch from origin", func(t *testing.T) {
-		origin := newRepo(t)
-		clone := filepath.Join(t.TempDir(), "clone")
-		gitIn(t, filepath.Dir(clone), "clone", "-q", origin, clone)
-		res := BranchWorktree(ctx, options(clone, &recorder{fail: "--git-dir="}), "feature")
-		assert.False(t, res.Created, "%+v", res)
-		assert.NoDirExists(t, res.Path)
-		assert.NotContains(t, gitIn(t, clone, "worktree", "list", "--porcelain"), res.Path)
-		assert.Empty(t, gitIn(t, clone, "branch", "--list", "feature"), "the local branch the add made is gone")
-	})
-	t.Run("existing branch kept", func(t *testing.T) {
-		dir := newRepo(t)
-		res := BranchWorktree(ctx, options(dir, &recorder{fail: "--git-dir="}), "feature")
-		assert.False(t, res.Created, "%+v", res)
-		assert.NoDirExists(t, res.Path)
-		assert.Equal(t, "feature", gitIn(t, dir, "branch", "--list", "--format=%(refname:short)", "feature"), "the owner's branch stays")
-	})
+	res := CreateWorktree(ctx, options(dir, &recorder{}), WorktreeRequest{Slug: "x"})
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, "hello\n", readFile(t, res.Path, "README.md"))
+	res = BranchWorktree(ctx, options(dir, &recorder{}), "feature")
+	require.True(t, res.Created, "%+v", res)
 }

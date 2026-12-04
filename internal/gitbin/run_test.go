@@ -743,9 +743,8 @@ func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
 // TestOverridesKeepStandardLFS (spec 2026-12-02 §2a, D4): an unattended
 // checkout blanks every filter driver outside the owner's global and system
 // config, except a filter.lfs driver key whose winning value is git-lfs's
-// exact standard one; git-lfs's transfer agents of the folder's are blanked
-// and no credential helper runs; a leading `-c k=v` pair of the caller's
-// stays in front of the guard.
+// exact standard one; the folder's git-lfs transfer agents are blanked; a
+// leading `-c k=v` pair of the caller's stays in front of the guard.
 func TestOverridesKeepStandardLFS(t *testing.T) {
 	fields := []string{
 		"local", "filter.lfs.smudge\ngit-lfs smudge -- %f",
@@ -759,7 +758,7 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 		"worktree", "lfs.standalonetransferagent\nt",
 		"global", "lfs.customtransfer.o.path\nowners-agent",
 	}
-	got, err := overridesKeepingLFS(fields)
+	got, err := unattendedOverrides(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -773,32 +772,28 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("overrides\n got %q\nwant %q", got, want)
 	}
-	// Standard values only: nothing to blank, required left as configured.
-	got, err = overridesKeepingLFS([]string{"local", "filter.lfs.clean\ngit-lfs clean -- %f", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"})
-	if err != nil || len(got) != 0 {
-		t.Fatalf("standard LFS: got %q, %v; want none", got, err)
-	}
-	// The winning (last) definition decides: an odd one a later standard
-	// one overrides keeps LFS; a later odd one blanks it.
-	got, err = overridesKeepingLFS([]string{"local", "filter.lfs.smudge\nsh -c evil", "worktree", "filter.lfs.smudge\ngit-lfs smudge -- %f"})
-	if err != nil || len(got) != 0 {
-		t.Fatalf("odd then standard: got %q, %v; want none", got, err)
-	}
-	got, err = overridesKeepingLFS([]string{"local", "filter.lfs.smudge\ngit-lfs smudge -- %f", "worktree", "filter.lfs.smudge\nsh -c evil"})
-	if want := []string{"-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false"}; err != nil || !slices.Equal(got, want) {
-		t.Fatalf("standard then odd: got %q, %v; want %q", got, err, want)
-	}
-	// An owner's global odd value a local standard one overrides: kept.
-	got, err = overridesKeepingLFS([]string{"global", "filter.lfs.smudge\nowner", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"})
-	if err != nil || len(got) != 0 {
-		t.Fatalf("global then local standard: got %q, %v; want none", got, err)
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		want   []string
+	}{
+		{"standard values only", []string{"local", "filter.lfs.clean\ngit-lfs clean -- %f", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"}, nil},
+		// The winning (last) definition decides.
+		{"odd then standard", []string{"local", "filter.lfs.smudge\nsh -c evil", "worktree", "filter.lfs.smudge\ngit-lfs smudge -- %f"}, nil},
+		{"standard then odd", []string{"local", "filter.lfs.smudge\ngit-lfs smudge -- %f", "worktree", "filter.lfs.smudge\nsh -c evil"},
+			[]string{"-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false"}},
+		{"global odd then local standard", []string{"global", "filter.lfs.smudge\nowner", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"}, nil},
+	} {
+		got, err := unattendedOverrides(tc.fields)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
 	}
 	// A key -c cannot override still refuses, as for spare work.
-	if _, err := overridesKeepingLFS([]string{"local", "filter.a=b.clean\nx"}); !errors.Is(err, ErrFilterGuard) {
-		t.Fatalf("an unoverridable key: err %v, want ErrFilterGuard", err)
-	}
-	if _, err := overridesKeepingLFS([]string{"local", "lfs.customtransfer.a=b.path\nx"}); !errors.Is(err, ErrFilterGuard) {
-		t.Fatalf("an unoverridable agent key: err %v, want ErrFilterGuard", err)
+	for _, key := range []string{"filter.a=b.clean", "lfs.customtransfer.a=b.path", "credential.https://a=b.helper"} {
+		if _, err := unattendedOverrides([]string{"local", key + "\nx"}); !errors.Is(err, ErrFilterGuard) {
+			t.Errorf("%s: err %v, want ErrFilterGuard", key, err)
+		}
 	}
 
 	bin, ok := Locate()
@@ -809,9 +804,8 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 	mustGit(t, bin, dir, "config", "filter.lfs.smudge", "git-lfs smudge -- %f")
 	mustGit(t, bin, dir, "config", "filter.lfs.clean", "sh -c evil")
 	mustGit(t, bin, dir, "config", "lfs.customtransfer.t.path", "/tmp/agent")
-	mustGit(t, bin, dir, "config", "credential.helper", "/tmp/helper")
 	args := []string{"-c", "branch.autoSetupMerge=true", "worktree", "add", "-b", "b", "wt", "origin/b"}
-	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "", args...)
+	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -822,7 +816,7 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 	if !strings.HasSuffix(joined, " "+strings.Join(args[2:], " ")) {
 		t.Errorf("argv %q does not end with the subcommand", joined)
 	}
-	for _, want := range []string{"-c core.hooksPath=/dev/null", "-c core.fsmonitor=false", "-c credential.helper=", "-c filter.lfs.clean=",
+	for _, want := range []string{"-c core.hooksPath=/dev/null", "-c core.fsmonitor=false", "-c filter.lfs.clean=",
 		"-c filter.planted.clean=", "-c filter.planted.process=", "-c lfs.extension.planted.clean=", "-c lfs.customtransfer.t.path="} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv %q lacks %q", joined, want)
@@ -831,13 +825,91 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 	if strings.Contains(joined, "filter.lfs.smudge=") {
 		t.Errorf("argv %q blanks the standard lfs smudge", joined)
 	}
-	// Pinned: the listing reads that git dir and git runs on it.
-	argv, err = UnattendedCheckoutArgsIn(context.Background(), bin, dir, filepath.Join(dir, ".git"), "read-tree", "-m", "-u", "HEAD")
+}
+
+// TestUnattendedCheckout_LocalNetworkHelpersBlanked (round 2 of #2568's
+// review): the folder's own credential helpers, ssh command and askpass
+// program never run from an unattended checkout (a kept git-lfs may go to
+// the network); the owner's global ones stay in effect.
+func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
+	got, err := unattendedOverrides([]string{
+		"global", "credential.helper\nosxkeychain",
+		"global", "core.sshcommand\nssh -i owner",
+		"local", "credential.helper\n!evil",
+		"local", "credential.https://example.com.helper\n!evil2",
+		"local", "core.sshcommand\nevil-ssh",
+		"local", "core.askpass\nevil-askpass",
+		"global", "core.askpass\nowner-askpass", // listed later, still the owner's
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined = strings.Join(argv, " ")
-	if !strings.HasSuffix(joined, " --git-dir="+filepath.Join(dir, ".git")+" read-tree -m -u HEAD") || !strings.Contains(joined, "-c filter.planted.clean=") {
-		t.Errorf("pinned argv %q", joined)
+	want := []string{
+		"-c", "credential.helper=", "-c", "credential.helper=osxkeychain",
+		"-c", "core.sshcommand=ssh -i owner",
+		"-c", "credential.https://example.com.helper=",
+		"-c", "core.askpass=owner-askpass",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("overrides\n got %q\nwant %q", got, want)
+	}
+	// The owner's own helpers alone: nothing to override.
+	got, err = unattendedOverrides([]string{"global", "credential.helper\nosxkeychain", "system", "core.sshcommand\nssh"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("owner's helpers only: got %q, %v; want none", got, err)
+	}
+
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	mustNoErr(t, os.WriteFile(global, []byte("[credential]\n\thelper = owner-helper\n[core]\n\tsshCommand = owner-ssh\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	mustGit(t, bin, dir, "init", "-q")
+	mustGit(t, bin, dir, "config", "credential.helper", "!evil")
+	mustGit(t, bin, dir, "config", "core.sshCommand", "evil-ssh")
+	mustGit(t, bin, dir, "config", "core.askPass", "evil-askpass")
+	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	for _, want := range []string{"-c credential.helper= -c credential.helper=owner-helper", "-c core.sshcommand=owner-ssh", "-c core.askpass= "} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q lacks %q", joined, want)
+		}
+	}
+	for _, bad := range []string{"evil"} {
+		if strings.Contains(joined, bad) {
+			t.Errorf("argv %q names the folder's %q", joined, bad)
+		}
+	}
+}
+
+// TestUnattendedCheckout_LocalIncludeIfRefused: an includeIf in the
+// folder's own config (its condition may hold only inside the new
+// worktree) refuses the checkout; one in the owner's global config does
+// not.
+func TestUnattendedCheckout_LocalIncludeIfRefused(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	mustNoErr(t, os.WriteFile(global, []byte("[includeIf \"onbranch:wt/x\"]\n\tpath = /nonexistent/owner.inc\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	mustGit(t, bin, dir, "init", "-q")
+	if _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD"); err != nil {
+		t.Fatalf("the owner's global includeIf: %v", err)
+	}
+	mustGit(t, bin, dir, "config", "includeIf.gitdir:**/worktrees/**.path", "/nonexistent/planted.inc")
+	_, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
+	if !errors.Is(err, ErrConditionalInclude) || !errors.Is(err, ErrFilterGuard) {
+		t.Fatalf("a local includeIf: err %v, want ErrConditionalInclude", err)
 	}
 }
