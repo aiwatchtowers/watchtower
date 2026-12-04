@@ -440,9 +440,8 @@ enum TerminalHostAttachment {
             // A new host's container is still 0×0 here: an empty frame would
             // hide every Metal redraw until the next resize (#2554).
             // `TerminalContainerView.resizeSubviews` sizes it once laid out.
-            if !container.bounds.isEmpty {
-                terminal.frame = contentFrame(in: container.bounds)
-            }
+            let frame = contentFrame(in: container.bounds)
+            if !frame.isEmpty { terminal.frame = frame }
             container.addSubview(terminal)
         }
         return true
@@ -592,11 +591,13 @@ final class TerminalContainerView: NSView {
         wantsLayer = true
     }
 
-    /// An emptied container (SwiftUI, for a moment, on a quick switch)
-    /// leaves the terminal's frame as it was (#2554).
+    /// A container with no room inside its margins (emptied by SwiftUI for
+    /// a moment on a quick switch) leaves the terminal's frame as it was
+    /// (#2554).
     override func resizeSubviews(withOldSize oldSize: NSSize) {
-        guard !bounds.isEmpty else { return }
-        subviews.forEach { $0.frame = TerminalHostAttachment.contentFrame(in: bounds) }
+        let frame = TerminalHostAttachment.contentFrame(in: bounds)
+        guard !frame.isEmpty else { return }
+        subviews.forEach { $0.frame = frame }
     }
 
     /// Moves the keyboard into `terminal` on the next main-queue turn

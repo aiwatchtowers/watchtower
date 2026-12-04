@@ -1555,9 +1555,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// SwiftTerm's `sizeChanged(source:newCols:newRows:)` is public, not
     /// open: the grid's new size is read here, after SwiftTerm resized it.
     override func setFrameSize(_ newSize: NSSize) {
-        let wasEmpty = bounds.isEmpty
+        let oldSize = bounds.size
         super.setFrameSize(newSize)
-        requestMetalFrameAfterResize(wasEmpty: wasEmpty)
+        requestMetalFrameAfterResize(from: oldSize)
         guard hostResize != nil else { return }
         let terminal = getTerminal()
         if let hostSize, hostSize.cols == terminal.cols, hostSize.rows == terminal.rows { return }

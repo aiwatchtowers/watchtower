@@ -207,11 +207,13 @@ final class TerminalMetalTests: XCTestCase {
 
     // MARK: Owed Metal frame (#2554)
 
-    /// Every Metal redraw through the seam, with the Metal view's bounds
-    /// at that moment.
-    private func recordRedraws() -> () -> [NSRect] {
+    /// Every redraw of `view`'s own Metal views through the seam (the seam
+    /// is process-wide), with the Metal view's bounds at that moment.
+    private func recordRedraws(of view: NSView) -> () -> [NSRect] {
         var bounds: [NSRect] = []
-        PalettedTerminalView.redrawMetal = { bounds.append($0.bounds) }
+        PalettedTerminalView.redrawMetal = { [weak view] metal in
+            if let view, metal.superview === view { bounds.append(metal.bounds) }
+        }
         return { bounds }
     }
 
@@ -228,7 +230,7 @@ final class TerminalMetalTests: XCTestCase {
         let view = try metalTerminalInAWindow()
         view.setFrameSize(.zero)
         drainMainQueue()
-        let redraws = recordRedraws()
+        let redraws = recordRedraws(of: view)
         view.setFrameSize(NSSize(width: 400, height: 300))
         drainMainQueue()
         XCTAssertTrue(redraws().contains { !$0.isEmpty }, "\(redraws())")
@@ -240,16 +242,20 @@ final class TerminalMetalTests: XCTestCase {
     func testReplayedTextDrawsOnceLaidOut() throws {
         let view = terminal()
         view.feedOutput(Array("replayed".utf8)[...])
-        let redraws = recordRedraws()
         let container = TerminalContainerView(frame: .zero)
         let host = window()
         host.contentView?.addSubview(container)
         TerminalHostAttachment.attach(view, to: container)
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
-        container.setFrameSize(NSSize(width: 400, height: 300))
+        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
         drainMainQueue()
-        XCTAssertFalse(view.bounds.isEmpty)
-        XCTAssertEqual(redraws().last.map { !$0.isEmpty }, true, "\(redraws())")
+        let before = metal.bounds
+        let redraws = recordRedraws(of: view)
+        container.setFrameSize(NSSize(width: 600, height: 450))
+        drainMainQueue()
+        XCTAssertEqual(view.frame, TerminalHostAttachment.contentFrame(in: container.bounds))
+        XCTAssertNotEqual(metal.bounds, before, "laid out at a new size")
+        XCTAssertTrue(redraws().contains(metal.bounds), "a frame at the laid-out size: \(redraws())")
         XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "replayed")
     }
 
@@ -259,7 +265,7 @@ final class TerminalMetalTests: XCTestCase {
         let view = try metalTerminalInAWindow()
         view.setFrameSize(.zero)
         drainMainQueue()
-        let redraws = recordRedraws()
+        let redraws = recordRedraws(of: view)
         view.syncFocusWithWindow()
         XCTAssertTrue(view.metalFrameOwed)
         XCTAssertTrue(redraws().isEmpty, "an empty view draws nothing")
@@ -276,16 +282,30 @@ final class TerminalMetalTests: XCTestCase {
         let view = try metalTerminalInAWindow()
         view.setFrameSize(.zero)
         drainMainQueue()
-        let redraws = recordRedraws()
+        let redraws = recordRedraws(of: view)
         view.requestMetalFrame()
         XCTAssertTrue(view.metalFrameOwed)
         view.setFrameSize(NSSize(width: 400, height: 300))
         drainMainQueue()
         XCTAssertFalse(view.metalFrameOwed)
         XCTAssertEqual(redraws().count, 2, "now and on the next turn")
-        view.setFrameSize(NSSize(width: 300, height: 200))
+        view.setFrameSize(NSSize(width: 400, height: 300))
         drainMainQueue()
         XCTAssertEqual(redraws().count, 2, "paid already")
+    }
+
+    /// The next-turn half of a frame finds the view emptied meanwhile: it
+    /// owes the frame again rather than drawing into nothing.
+    func testNextTurnRedrawOfAnEmptiedViewIsOwedAgain() throws {
+        let view = try metalTerminalInAWindow()
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        view.requestMetalFrame()
+        XCTAssertEqual(redraws().count, 1)
+        view.setFrameSize(.zero)
+        drainMainQueue()
+        XCTAssertEqual(redraws().count, 1, "nothing drawn at zero size")
+        XCTAssertTrue(view.metalFrameOwed)
     }
 
     /// An app unhide (a terminal opened while the app was hidden) and a
@@ -293,7 +313,7 @@ final class TerminalMetalTests: XCTestCase {
     func testUnhideAndBackingChangeRedraw() throws {
         let view = try metalTerminalInAWindow()
         drainMainQueue()
-        let redraws = recordRedraws()
+        let redraws = recordRedraws(of: view)
         NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: NSApp)
         XCTAssertEqual(redraws().count, 1, "app unhide")
         view.viewDidChangeBackingProperties()
@@ -317,7 +337,7 @@ final class TerminalMetalTests: XCTestCase {
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
         let laidOut = view.frame
         XCTAssertFalse(laidOut.isEmpty)
-        let redraws = recordRedraws()
+        let redraws = recordRedraws(of: view)
 
         container.setFrameSize(.zero)
         XCTAssertEqual(view.frame, laidOut, "an empty container leaves the frame as it was")

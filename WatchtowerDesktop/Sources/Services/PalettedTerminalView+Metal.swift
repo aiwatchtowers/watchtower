@@ -71,14 +71,26 @@ extension PalettedTerminalView {
         metalFrameOwed = false
         guard isUsingMetalRenderer else { return }
         redrawMetalViews()
-        DispatchQueue.main.async { [weak self] in self?.redrawMetalViews() }
+        DispatchQueue.main.async { [weak self] in self?.payNextTurnMetalFrame() }
     }
 
-    /// From `setFrameSize`: a size from empty to non-empty asks for a frame
-    /// even with nothing owed (text replayed before the view had a size
-    /// gets no more output to draw it); any non-empty size pays an owed one.
-    func requestMetalFrameAfterResize(wasEmpty: Bool) {
-        guard !bounds.isEmpty, metalFrameOwed || (wasEmpty && isUsingMetalRenderer) else { return }
+    /// The next-turn half of `requestMetalFrame`: a view that left its
+    /// window or lost its size since owes the frame again.
+    private func payNextTurnMetalFrame() {
+        guard window != nil, !bounds.isEmpty else {
+            metalFrameOwed = true
+            return
+        }
+        redrawMetalViews()
+    }
+
+    /// From `setFrameSize`: under Metal any real size change asks for a
+    /// frame even with nothing owed — a host keeps the terminal's earlier
+    /// frame until it is laid out, and text replayed before that gets no
+    /// more output to draw it at the new size; any non-empty size pays an
+    /// owed one.
+    func requestMetalFrameAfterResize(from oldSize: NSSize) {
+        guard !bounds.isEmpty, metalFrameOwed || (oldSize != bounds.size && isUsingMetalRenderer) else { return }
         requestMetalFrame()
     }
 
