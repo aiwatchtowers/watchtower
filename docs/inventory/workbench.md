@@ -2788,6 +2788,35 @@ owner never saw.
 
 **Locked since:** 2026-12-02
 
+## SDEC-01 — a decision's `decided_by` is derived by Go, never from the agent's words
+
+**Status:** Enforced from the `record_decision` task of the session decisions plan (`docs/superpowers/plans/2026-12-04-session-decisions.md`); the column, its CHECK and the insert are in place with migration `00219` (#2640, owner approved in ask #2123)
+
+**Observable:** `session_decisions.decided_by` is `owner`, `watchman` or `agent` (a CHECK), and is set by Go at write time, never taken from tool arguments (`record_decision` has no such argument). `owner` = the decision's `ask_id` names an ask filed by this session, answered and not answered by the twin, or an `owner_quote` verified against an owner turn of the session's transcripts (a substring of one owner turn with at least 3 words, or equal to a whole owner turn); `watchman` = this session's ask answered by the twin; `agent` = neither. An unverified quote, an open ask, another session's or workbench's ask, or both sources at once are refused, never stored.
+
+**Why locked:** the journal is how the owner audits what was decided on their behalf; if the agent could write `owner`, a decision the agent made alone would read as approved.
+
+**Test guards:**
+- `internal/db/session_decisions_test.go::TestInsertSessionDecision_CheckRejectsUnknownDecidedBy` (the column's domain)
+- the `record_decision` derivation guard is added with that tool (`internal/tools/workbench_decisions_test.go`)
+
+**Locked since:** 2026-12-04
+
+## SDEC-02 — the session decisions journal is append-only
+
+**Status:** Enforced (Go and Swift source scan; migration `00219`, #2640, owner approved in ask #2123)
+
+**Observable:** no source — Go under `internal/` and `cmd/`, SQL outside the migrations, Swift under the Desktop, the Kit and the phone — names an `UPDATE`, `DELETE FROM`, `REPLACE INTO` or `INSERT OR REPLACE INTO` of `session_decisions`. A retried `record_decision` hits `UNIQUE (session_id, decision)` and returns the existing row (`InsertSessionDecision`, `ON CONFLICT DO NOTHING`). A row leaves the table only with its workbench (`ON DELETE CASCADE`); a deleted session, target or ask only nulls its link. The folder merge re-keys `workbench_id` through the plain `opMove` entry in `mergeTables` and never drops or dedupes.
+
+**Why locked:** an edited or removed decision rewrites the record of what the owner and the agent agreed.
+
+**Test guards:**
+- `internal/db/session_decisions_guard_test.go::TestSDEC02_SessionDecisionsAreAppendOnly` (and `TestSDEC02_GuardPatternCatchesEveryWriteForm`, which pins the scan's pattern)
+- `internal/workbenchfolders/merge_test.go::TestSDEC02_MergeRekeysSessionDecisions`
+- supporting: `internal/db/session_decisions_test.go` (`TestInsertSessionDecision_DuplicateReturnsExisting`, `TestSessionDecisions_SessionDeleteKeepsRow`, `TestSessionDecisions_WorkbenchDeleteCascades`), `internal/workbenchfolders/merge_test.go::TestMergeMovesSessionDecisions`
+
+**Locked since:** 2026-12-04
+
 ## v1 limits and notes (accepted)
 
 - **Status rollup bounds (PROJ-05).** The ancestor walk stops after 256
@@ -3082,6 +3111,7 @@ owner never saw.
   "~" figure; the sweep never signals processes; the one-time sweep hint plans in the background only after the Workbench page stayed on screen 30 s, one hint plan app-wide at a time, stopped after 5 minutes or when the page is left; when the worktrees take 1 GB or less it is snoozed for 7 days (`projects.cleanupHintCheckedAt.<id>`), and only when every worktree was measured — otherwise it checks again at the next launch; a future stamp counts as due, a failed or timed-out plan waits for the next launch, and once the banner went up or the sweep sheet was opened (`projects.cleanupHintShown.<id>`) it never runs for that workbench again.
 
 ## Changelog
+- 2026-12-04 (session decisions journal, #2640, ask #2123): **SDEC-01 and SDEC-02 added** with migration `00219` (`session_decisions`); guards `TestSDEC02_SessionDecisionsAreAppendOnly`, `TestSDEC02_MergeRekeysSessionDecisions`. The folder merge gains a plain re-key entry. No existing contract changed.
 - 2026-12-03 (workbench automations in git or only on this Mac, board #2596, spec `docs/superpowers/specs/2026-12-03-workbench-automations-local-design.md`): **PROJ-25 added** — a bench folder's `.watchtower/automations/` exclude line survives `workbench folder remove`, `integrate remove` and workbench delete; guard `TestProj25_FolderRemoveKeepsAutomationsExclude`. No other contract changed.
 - 2026-12-02 (Inbox redesign Task 21, docs for Tasks 20a and 20b, #2427, owner decision ask #1997): extension only — **PROJ-22 unchanged, no guard relaxed or renamed**. **PROJ-22(b)** gains a second ledger: `instruction_chat_outcomes` (migration 00217, one row per owner message: `added`, `already_present`, `too_long`, `empty`, `not_owner_text` or `failed`; `db.RecordRememberOutcome`, an upsert by `message_id`) records what each `remember:` line of an Inbox Tune turn did, written by the composed `ai query --compose inbox_tuning` child in-process before `started`, so no client guesses the outcome from the text. The (b) rule itself holds: the line is the owner's own words, verbatim, written once by that child (`chatstore.Store.RememberOwnerLine`, `TestQueryCompose_RememberWritesTheLineOnce`, `TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat`), and the Mac's Tune panel shows the recorded outcome (falling back to the ledger line, read as added) with Undo and Open in Settings, making no remember call of its own (`InboxTuningPanelComposeTests`: `testRememberUndoAfterAMacSend`, `testRememberFullStoreLabel`, `testPhoneTurnRememberMarkShows`). The phone shows the outcome without Undo. PROJ-22(a) is unchanged: the composed turn's owner instructions are appended once (`TestQueryCompose_OwnerInstructionsAppearOnce`).
 - 2026-12-02 (instant session start, #2544, spec `docs/superpowers/specs/2026-12-01-instant-session-start-design.md`, **owner approved in ask #2028**): **PROJ-02 amended** — a workbench delete also removes the workbench's own spare worktree (order: spare under the placement lock, held through the row delete, then the folder removal, then the row; `workbenchgit.DeleteSpare`) (and a dirty or held one is kept and listed in `kept_worktrees`); it is still no sweep of the repository. **PROJ-18 unchanged**: the spare is a locked worktree with no commit of its own, so every catch keeps it (`locked`), the sweep names it with origin `spare`, and the Clean Up screen shows it as "Spare worktree for new sessions", never tickable. No guard relaxed or renamed; `TestSPARE06` is added to PROJ-02's guards.

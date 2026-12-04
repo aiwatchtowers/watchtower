@@ -556,3 +556,42 @@ func TestMergeOfAMissingBench(t *testing.T) {
 	_, err = d.GetWorkbench(a)
 	require.NoError(t, err)
 }
+
+// The decisions journal (00219) follows its sessions: a decision recorded on
+// the merged-away bench ends on the survivor, row and id intact.
+func TestMergeMovesSessionDecisions(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	session, err := d.CreateTerminalSession(ctx, db.NewTerminalSession{WorkbenchID: b, Kind: "shell", Title: "Work", FolderPath: "/tmp"})
+	require.NoError(t, err)
+	id, _, err := d.InsertSessionDecision(ctx, db.SessionDecisionInsert{
+		WorkbenchID: b, SessionID: session, DecidedBy: "agent", Decision: "Use the queue"})
+	require.NoError(t, err)
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	got, err := d.GetSessionDecision(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, a, got.WorkbenchID)
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM session_decisions`))
+}
+
+// SDEC-02: the merge re-keys the decisions journal and never deletes from it,
+// so its mergeTables entry must be the plain re-key (opDrop and opDedupe
+// delete rows). The db-side guard scans SQL text, which the generic UPDATE
+// loop never names; this pins the op.
+func TestSDEC02_MergeRekeysSessionDecisions(t *testing.T) {
+	found := false
+	for _, m := range mergeTables {
+		if m.table != "session_decisions" {
+			continue
+		}
+		found = true
+		assert.Equal(t, "workbench_id", m.column)
+		assert.Equal(t, opMove, m.op, "a decision is re-keyed, never dropped or deduped (SDEC-02)")
+	}
+	assert.True(t, found, "mergeTables has a session_decisions entry")
+}
