@@ -232,12 +232,15 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 		return
 	}
 	if !started {
-		why := "it was not started"
+		// The card keeps the error whole; the log line its Error() form,
+		// which fingerprints git's words (FILES-01).
+		why, logged := "it was not started", "it was not started"
 		if err != nil {
-			why = logredact.Full(err)
+			why, logged = logredact.Full(err), err.Error()
 		}
 		st.LastDelivery = ""
-		t.parkStall(s, st, "The agent stalled and the restart failed: "+why, now)
+		const failed = "The agent stalled and the restart failed: "
+		t.parkStallLogged(s, st, failed+why, failed+logged, now)
 		return
 	}
 	if err != nil { // started, only its record failed: the replacement runs

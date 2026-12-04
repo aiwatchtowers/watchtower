@@ -1,9 +1,11 @@
 package watchmanact
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -580,8 +582,13 @@ func TestStall_OtherTargetsSessionDoesNotBlock(t *testing.T) {
 func TestStall_StartFailureParkKeepsTheFullReason(t *testing.T) {
 	e := newRestartEnv(t)
 	e.startErr = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	e.decide(e.stalledAfterThreePings())
 	require.Contains(t, e.parkedReason(), "/planted-dir/planted-file")
+	require.Contains(t, logged.String(), "parked for the owner", "the park is logged")
+	require.NotContains(t, logged.String(), "planted", "FILES-01: the daemon log names no path")
 }
 
 func TestStall_StartFailsAfterStopParks(t *testing.T) {

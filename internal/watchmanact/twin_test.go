@@ -16,8 +16,8 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
-	"watchtower/internal/logredact"
 	"watchtower/internal/digest"
+	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
 )
