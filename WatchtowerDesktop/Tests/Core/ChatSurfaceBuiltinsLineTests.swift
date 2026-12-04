@@ -34,4 +34,22 @@ final class ChatSurfaceBuiltinsLineTests: XCTestCase {
         let unread = AIModelCatalog(providers: [])
         XCTAssertNil(spec(.actions(surface: "s"), catalog: unread).builtinsNeedClaudeLine(provider: "codex"))
     }
+
+    /// Only a known row with an explicit false gate says it: an unknown id, an empty one and a row that does not carry
+    /// `chat_gate` (an older CLI) show nothing.
+    func testUnknownEmptyAndUndeclaredRowsShowNothing() throws {
+        var rows = ProviderCatalogFixture.providers()
+        let index = try XCTUnwrap(rows.firstIndex { $0.id == "codex" })
+        let old = try XCTUnwrap(rows[index].capabilities)
+        rows[index].capabilities = ProviderCapabilities(
+            tools: old.tools, toolEvents: old.toolEvents, textStream: old.textStream, usage: old.usage,
+            costReported: old.costReported, images: old.images, pdfs: old.pdfs, webSearch: old.webSearch,
+            readFolder: old.readFolder, turnCap: old.turnCap, interrupt: old.interrupt, warmSession: old.warmSession,
+            claudeAITools: old.claudeAITools, reservePeer: old.reservePeer, quota: old.quota, chatGateKnown: false)
+        let surface = spec(.actions(surface: "s"), catalog: AIModelCatalog(providers: rows))
+        XCTAssertNil(surface.builtinsNeedClaudeLine(provider: "codex"), "a row without chat_gate")
+        XCTAssertNil(surface.builtinsNeedClaudeLine(provider: "no-such-provider"))
+        XCTAssertNil(surface.builtinsNeedClaudeLine(provider: ""))
+        XCTAssertEqual(surface.builtinsNeedClaudeLine(provider: "ollama"), copy)
+    }
 }

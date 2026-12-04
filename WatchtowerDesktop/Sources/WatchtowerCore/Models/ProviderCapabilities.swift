@@ -40,6 +40,9 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
     /// `caps.ChatGate`; `ai query` refuses the pair otherwise). False when
     /// the row has no key (an older CLI, or a chat's `session_ready`).
     package let chatGate: Bool
+    /// The row said `chat_gate` (an older CLI's row does not): the footer line asserts a missing gate only from a row that
+    /// said so. Execution still fails closed on `chatGate`.
+    package let chatGateKnown: Bool
 
     enum CodingKeys: String, CodingKey {
         case tools
@@ -77,13 +80,14 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
         reservePeer: String = "",
         quota: Bool = false,
         connect: String = ConnectCapability.none.rawValue,
-        chatGate: Bool = false
+        chatGate: Bool = false,
+        chatGateKnown: Bool = true
     ) {
         self.tools = tools; self.toolEvents = toolEvents; self.textStream = textStream; self.usage = usage
         self.costReported = costReported; self.images = images; self.pdfs = pdfs; self.webSearch = webSearch
         self.readFolder = readFolder; self.turnCap = turnCap; self.interrupt = interrupt
         self.warmSession = warmSession; self.claudeAITools = claudeAITools; self.reservePeer = reservePeer
-        self.quota = quota; self.connect = connect; self.chatGate = chatGate
+        self.quota = quota; self.connect = connect; self.chatGate = chatGate; self.chatGateKnown = chatGateKnown
     }
 
     /// Every key is required but `connect` and `chat_gate`, which a row
@@ -107,7 +111,8 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
             reservePeer: row.decode(String.self, forKey: .reservePeer),
             quota: row.decode(Bool.self, forKey: .quota),
             connect: row.decodeIfPresent(String.self, forKey: .connect) ?? ConnectCapability.none.rawValue,
-            chatGate: row.decodeIfPresent(Bool.self, forKey: .chatGate) ?? false
+            chatGate: row.decodeIfPresent(Bool.self, forKey: .chatGate) ?? false,
+            chatGateKnown: row.contains(.chatGate)
         )
     }
 

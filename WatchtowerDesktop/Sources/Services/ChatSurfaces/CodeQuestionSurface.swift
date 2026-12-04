@@ -142,6 +142,7 @@ enum CodeQuestionSurface {
                                   model: choice.model.isEmpty ? nil : choice.model,
                                   readFolder: capabilities(choice).readsFolder ? workbench.folderPath : nil)
         }
+        let proposedProvider = { @MainActor () -> String? in currentChoice().provider.rawValue }
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: origin.contextID(workbenchID: workbench.id),
                                  conversationID: conversationID),
@@ -165,7 +166,8 @@ enum CodeQuestionSurface {
                 return result
             },
             emptyHint: "Ask about this code. The assistant reads the workbench folder and never changes it.",
-            runOptions: runOptions
+            runOptions: runOptions,
+            proposedProvider: proposedProvider
         )
     }
 

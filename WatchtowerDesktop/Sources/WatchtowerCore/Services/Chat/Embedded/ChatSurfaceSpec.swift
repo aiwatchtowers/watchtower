@@ -305,7 +305,7 @@ package struct ChatSurfaceSpec {
         case .actions, .actionsIfChatGate, .actionsWithoutContext: break
         }
         let catalog = catalog ?? .shared
-        guard catalog.isLoaded, !catalog.capabilities(for: provider).chatGate else { return nil }
+        guard let row = catalog.provider(provider)?.capabilities, row.chatGateKnown, !row.chatGate else { return nil }
         return ChatRoutingPresentation.builtinsNeedClaude
     }
     /// The catalog the surface reads provider rows from; nil = the app's
@@ -372,6 +372,9 @@ package struct ChatSurfaceSpec {
     /// Read when each turn starts, so a choice stored between turns (the
     /// code question's model picker) applies to the next one.
     package let runOptions: @MainActor () -> ChatRunOptions
+    /// The provider the next turn is proposed to run on, read with no side effects (the footer reads it on every
+    /// render, never `runOptions`, which a surface runs only at a turn's start); nil = the configured one.
+    package let proposedProvider: @MainActor () -> String?
     /// Entries merged over the `ai query` child's environment, for that
     /// child only: the connect run's socket and token, which never go in
     /// argv. Read when each turn starts; empty on every other surface.
@@ -395,6 +398,7 @@ package struct ChatSurfaceSpec {
         emptyHint: String,
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
+        proposedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] }
     ) {
         self.key = key
@@ -414,6 +418,7 @@ package struct ChatSurfaceSpec {
         self.emptyHint = emptyHint
         self.starterPrompts = starterPrompts
         self.runOptions = runOptions
+        self.proposedProvider = proposedProvider
         self.extraEnvironment = extraEnvironment
     }
 }
