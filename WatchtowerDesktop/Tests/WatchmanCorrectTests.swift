@@ -1,5 +1,7 @@
 import XCTest
 import WatchtowerCore
+import WatchtowerInterface
+import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
 /// The journal's OK, Correct… and Open session (spec §10, D26): the
@@ -408,7 +410,7 @@ final class WatchmanCorrectTests: XCTestCase {
         let reads = Recorder()
         let nightDate = date("2026-11-16T12:00:00Z")
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.undo = { recorder.calls.append("undo \($0)"); return true }
+        actions.undo = { recorder.calls.append("undo \($0.id)"); return true }
         let vm = WatchmanJournalViewModel(read: {
             reads.calls.append("read")
             let night = WatchmanNight(date: nightDate, decided: [reads.calls.count > 1 ? undone : closed])
@@ -436,6 +438,86 @@ final class WatchmanCorrectTests: XCTestCase {
         await vm.undo(1840)
         XCTAssertEqual(reads.calls.count, 1)
         XCTAssertEqual(vm.actionError?.contains("Watchtower isn't running."), true)
+    }
+
+    /// Undo on a close that no longer stands (Go answered applied=false):
+    /// the action line says there was nothing to undo, and the journal rereads.
+    func testUndoNotAppliedShowsNothingToUndo() async {
+        let reads = Recorder()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in false }
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item(1840)])
+        let vm = WatchmanJournalViewModel(read: { reads.calls.append("read"); return .init(nights: [night], deciding: []) },
+                                          actions: actions)
+        await vm.load()
+        await vm.undo(1840)
+        XCTAssertEqual(reads.calls.count, 2)
+        XCTAssertEqual(vm.actionError, WatchmanJournalCopy.undoNothing)
+    }
+
+    /// An applied Undo (the app's `AppState.watchmanUndo` over the tower)
+    /// reports the task and the parent the rollup moved as the owner's
+    /// writes, and that workbench's Board reloads at once.
+    func testUndoAppliedReportsOwnerWrites() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let suite = "WatchmanCorrectTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workbenches = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        var reported: [(Int64, WorkbenchSubject)] = []
+        workbenches.onOwnerWrite = { reported.append(($0, $1)) }
+        let tower = FakeScreenTower()
+        tower.next(.watchmanUndoRelevance, .ok(#"{"applied": true, "rolled_up": [1700]}"#))
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = AppState.watchmanUndo(tower: tower) { workbenchID, targetIDs in
+            workbenches.reportOwnerWrites(workbenchID: workbenchID, targetIDs: targetIDs)
+        }
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item(1840, target: 1801)])
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
+        await vm.load()
+
+        await vm.undo(1840)
+
+        XCTAssertEqual(reported.map(\.0), [1, 1])
+        XCTAssertEqual(reported.map(\.1), [.target(1801), .target(1700)])
+        XCTAssertEqual(workbenches.boardReloads[1], 1)
+        XCTAssertNil(vm.actionError)
+        XCTAssertEqual(tower.calls(.watchmanUndoRelevance).first?.params["id"] as? Int, 1840)
+    }
+
+    /// Undo is one press per item: every send for an item goes under
+    /// `watchman.undo_relevance:<id>`, so a press re-sent after a lost answer
+    /// keeps its request_id; a not-applied Undo reports nothing.
+    func testUndoUsesStablePressKey() async throws {
+        let tower = KeyRecordingTower()
+        var reports = 0
+        let undo = AppState.watchmanUndo(tower: tower) { _, _ in reports += 1 }
+        let closed = item(1840)
+
+        let first = try await undo(closed)
+        let second = try await undo(closed)
+
+        XCTAssertFalse(first)
+        XCTAssertFalse(second)
+        XCTAssertEqual(tower.keys, ["watchman.undo_relevance:1840", "watchman.undo_relevance:1840"])
+        XCTAssertEqual(reports, 0)
+    }
+
+    /// A tower that records each press's key and answers Undo not applied.
+    private final class KeyRecordingTower: TowerSending, @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [String] = []
+        var keys: [String] { lock.withLock { recorded } }
+
+        func act<Resp: Decodable & Sendable, Params: Encodable & Sendable>(
+            _ command: TowerCommand, key: String, params: (String) -> Params
+        ) async -> TowerActOutcome<Resp> {
+            lock.withLock { recorded.append(key) }
+            guard let value = try? JSONDecoder().decode(Resp.self, from: Data(#"{"applied": false, "rolled_up": []}"#.utf8))
+            else { return .unknown }
+            return .ok(value)
+        }
     }
 
     /// Fix 2: a correction stored but never delivered (the app quit) is Not

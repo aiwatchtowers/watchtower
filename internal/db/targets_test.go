@@ -2,7 +2,9 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -792,4 +794,62 @@ func TestUpdateTargetStatus_CascadeFailureSurfaces(t *testing.T) {
 	var status string
 	require.NoError(t, db.QueryRow(`SELECT status FROM inbox_items WHERE target_id = ?`, id).Scan(&status))
 	assert.Equal(t, "pending", status)
+}
+
+// failingQuerier runs every statement on q except the one whose text holds
+// fail: that UPDATE answers err, that read a row whose Scan fails.
+type failingQuerier struct {
+	q    targetsQuerier
+	fail string
+	err  error
+}
+
+func (f failingQuerier) QueryRow(query string, args ...any) *sql.Row {
+	if strings.Contains(query, f.fail) {
+		return f.q.QueryRow(`SELECT parent_id FROM no_such_table WHERE id = ?`, args...)
+	}
+	return f.q.QueryRow(query, args...)
+}
+
+func (f failingQuerier) Exec(query string, args ...any) (sql.Result, error) {
+	if strings.Contains(query, f.fail) {
+		return nil, f.err
+	}
+	return f.q.Exec(query, args...)
+}
+
+// A failed own-progress UPDATE is returned (the status persisted), not dropped.
+func TestSetTargetStatusOn_ReturnsProgressError(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	leaf := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "leaf")
+	boom := errors.New("disk said no")
+
+	err := setTargetStatusOn(failingQuerier{q: d, fail: "SET progress = ?", err: boom}, int(leaf), "done", ActorOwner, nil)
+
+	require.ErrorIs(t, err, boom)
+	assert.Contains(t, err.Error(), "status change persisted")
+	assert.Equal(t, "done", targetStatus(t, d, leaf))
+}
+
+// A failed parent_id read is returned (the parent's progress is not
+// recomputed, so it is stale), not dropped.
+func TestSetTargetStatusOn_ReturnsParentReadError(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	parent := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "parent")
+	leaf := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{Int64: parent, Valid: true}, "leaf")
+
+	err := setTargetStatusOn(failingQuerier{q: d, fail: "SELECT parent_id FROM targets"}, int(leaf), "done", ActorOwner, nil)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no_such_table")
+	assert.Contains(t, err.Error(), "status change persisted")
+	assert.Equal(t, "done", targetStatus(t, d, leaf))
+}
+
+// A target with no row reads no parent: still no error, as before.
+func TestSetTargetStatusOn_MissingTargetIsNoParentReadError(t *testing.T) {
+	d := openTestDB(t)
+	require.NoError(t, setTargetStatusOn(d, 987654, "done", ActorOwner, nil))
 }

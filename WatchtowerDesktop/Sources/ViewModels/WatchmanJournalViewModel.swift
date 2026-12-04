@@ -112,14 +112,15 @@ final class WatchmanJournalViewModel {
     /// What the journal's actions reach beyond its own reads. `write` runs
     /// one feedback write and says whether it wrote; `undo` sends Undo on a
     /// relevance close to Go (`watchman.undo_relevance`: the task's status is
-    /// Go's to write) and says whether it applied; `deliver` types a line
+    /// Go's to write), reports the task and the parents it rolled up as the
+    /// owner's writes when it applied, and says whether it applied; `deliver` types a line
     /// into a session (`SessionLineDelivery`, PROJ-12) and reports a held
     /// line's later tries; `startSession` starts a new session with the
     /// line as its first instruction (the target's start path, never armed)
     /// and returns its id; `open` puts a workbench pane on screen.
     struct Actions {
         var write: @Sendable (WatchmanFeedbackWrite) async throws -> Bool
-        var undo: @Sendable (_ itemID: Int64) async throws -> Bool
+        var undo: @Sendable (_ item: WatchmanItem) async throws -> Bool
         var isLive: @MainActor (_ sessionID: Int64) -> Bool
         var deliver: @MainActor (_ line: String, _ itemID: Int64, _ sessionID: Int64,
                                  _ onHeld: @escaping (SessionLineDelivery.HeldEvent) -> Void) async -> SessionLineDelivery.Delivery
@@ -411,11 +412,12 @@ final class WatchmanJournalViewModel {
     }
 
     /// Undo: reopens a task Watchman closed, through Go. A close that no
-    /// longer stands (the task moved since) writes nothing; the reload then
-    /// drops its Undo.
+    /// longer stands (the task moved since) writes nothing and says so on the
+    /// action line (`undoNothing`); the reload then drops its Undo.
     func undo(_ itemID: Int64) async {
+        guard let item = item(itemID) else { return }
         let undo = actions.undo
-        await save { try await undo(itemID) }
+        await save(notWritten: WatchmanJournalCopy.undoNothing) { try await undo(item) }
     }
 
     /// Opens the Correct… sheet on a decision.
@@ -493,11 +495,12 @@ final class WatchmanJournalViewModel {
         await save { try await write(change) }
     }
 
-    /// Runs one write, then rereads; a failure is the action line.
-    private func save(_ write: () async throws -> Bool) async {
+    /// Runs one write, then rereads; a failure is the action line, and so is
+    /// `notWritten` when the write wrote nothing.
+    private func save(notWritten: String? = nil, _ write: () async throws -> Bool) async {
         actionError = nil
         do {
-            _ = try await write()
+            if try await write() == false, let notWritten { actionError = notWritten }
         } catch {
             NSLog("WatchmanJournal: saving feedback: %@", error.localizedDescription)
             actionError = WatchmanJournalCopy.saveFailed(Self.reason(error))
