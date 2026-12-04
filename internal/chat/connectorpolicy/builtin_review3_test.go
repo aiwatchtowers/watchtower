@@ -180,6 +180,11 @@ func TestReview4_RP_WorktreeSkipOwnOnly(t *testing.T) {
 	if d := q.Decide(call("Edit", map[string]any{"file_path": filepath.Join(wt, "y", "a.go")})); d.Verdict != Ask {
 		t.Errorf("edit in a sibling worktree = %+v; want the card", d)
 	}
+	// The skip opens no config inside the chat's own worktree, even under
+	// a covering Edit rule.
+	for _, rel := range []string{".git/config", ".claude/settings.json"} {
+		wantCardNoAlways(t, "own worktree "+rel, q.Decide(call("Edit", map[string]any{"file_path": filepath.Join(own, rel)})))
+	}
 }
 
 // Round 4, R-Q: a secret whose folder links to a protected folder is still

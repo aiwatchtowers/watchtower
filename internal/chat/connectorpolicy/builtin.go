@@ -497,13 +497,6 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 	return d
 }
 
-// sensitive reports whether an edit target has a component that can make
-// code run when edited (sensitiveNames, case folded) anywhere in the whole
-// path, whatever the trusted folder (a workbench at ~/.claude still cards
-// its settings.json). The only part skipped is a session worktree's own
-// .claude/worktrees/<name> prefix when that worktree is a trusted root, so
-// files in the chat's worktree checkout are not all "assistant settings"
-// (R-K, R-P).
 // isTrustedRoot reports dir is exactly one of the chat's trusted folders,
 // as written or walked (case-sensitive: it grants a skip).
 func (b *BuiltinContext) isTrustedRoot(dir string) bool {
@@ -515,6 +508,13 @@ func (b *BuiltinContext) isTrustedRoot(dir string) bool {
 	return false
 }
 
+// sensitive reports whether an edit target has a component that can make
+// code run when edited (sensitiveNames, case folded) anywhere in the whole
+// path, whatever the trusted folder (a workbench at ~/.claude still cards
+// its settings.json). The only part skipped is a session worktree's own
+// .claude/worktrees/<name> prefix when that worktree is a trusted root, so
+// files in the chat's worktree checkout are not all "assistant settings"
+// (R-K, R-P).
 func (b *BuiltinContext) sensitive(s spot) bool {
 	for _, p := range []string{s.lexical, s.resolved} {
 		if p == "" {
