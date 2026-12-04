@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
@@ -61,6 +63,8 @@ type fakeGH struct {
 	listErrAfterMerge error
 	// onList runs on each PR read (a hook for races).
 	onList func()
+	// onMerge runs on gh pr merge, before it answers (a hook for races).
+	onMerge func()
 	// worktrees answers git worktree list --porcelain ("" = only the main
 	// checkout on main); worktreesErr fails it.
 	worktrees    string
@@ -137,13 +141,28 @@ func (f *fakeGH) fetch(ctx context.Context, dir, branch string) error {
 }
 
 func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte, error) {
+	// A PR body travels in a file (`--body-file <path>`); the call is recorded
+	// with the file's text as `--body=<text>`, so a test reads what was sent.
+	for i, a := range args {
+		if a == "--body-file" && i+1 < len(args) {
+			b, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return nil, err
+			}
+			args = append(append([]string{}, args[:i]...), "--body="+string(b))
+			break
+		}
+	}
 	f.mu.Lock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
 	f.calls = append(f.calls, cmd)
-	hook := f.onList
+	hook, mergeHook := f.onList, f.onMerge
 	f.mu.Unlock()
 	if strings.HasPrefix(cmd, "gh pr list") && hook != nil {
 		hook()
+	}
+	if strings.HasPrefix(cmd, "gh pr merge") && mergeHook != nil {
+		mergeHook()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -716,9 +735,22 @@ func TestMerge_TwoSessionsOneBranchMergesOnce(t *testing.T) {
 	}
 }
 
+// secondSessionMerge queues an approved merge item of a second armed session
+// on the same target and branch (task/export at h1).
+func (e *mergeEnv) secondSessionMerge() int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
+	e.must(err)
+	second, _ := res.LastInsertId()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: second, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	return e.queueMerge(second, e.target, e.approvedRound(second, "h1"), "task/export", "h1")
+}
+
 // A marked item whose PR was retargeted and merged into another base parks
-// on a wrong base; a second item on the branch takes that call as settled:
-// it neither records the first as merged nor calls a merge.
+// "merged into"; a second item on the branch takes that call as settled:
+// it neither records the first as merged nor calls a merge, and parks on the
+// same merged PR itself.
 func TestMerge_MarkedMergedIntoAnotherBaseStaysParked(t *testing.T) {
 	e := newMergeEnv(t)
 	e.gh.pr.State, e.gh.pr.BaseRef = "MERGED", "release"
@@ -727,24 +759,119 @@ func TestMerge_MarkedMergedIntoAnotherBaseStaysParked(t *testing.T) {
 	e.run()
 	first := e.item(e.itemID)
 	wantOutcome(t, first, OutcomeParked)
-	if first.ParkReason != wrongBaseReason("release", "main") {
+	if !strings.HasPrefix(first.ParkReason, "the PR merged into ") || first.ParkReason != mergedElsewhereReason("release", "main") {
 		t.Fatalf("park reason = %q", first.ParkReason)
 	}
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
-	e.must(err)
-	second, _ := res.LastInsertId()
-	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: second, ArmedAt: time.Now(), ArmedBy: "cli"}))
-	other := e.queueMerge(second, e.target, e.approvedRound(second, "h1"), "task/export", "h1")
+	other := e.secondSessionMerge()
 	e.run()
 	e.wantNoMerge()
 	again := e.item(e.itemID)
 	wantOutcome(t, again, OutcomeParked)
 	if again.ParkReason != first.ParkReason || !isMergeMark(e.full(e.itemID).Error) {
-		t.Fatalf("first item = %+v, want its wrong-base park and mark kept", again)
+		t.Fatalf("first item = %+v, want its merged-elsewhere park and mark kept", again)
 	}
-	if o := e.item(other); o.Outcome == OutcomeMerged {
-		t.Fatalf("second item = %+v, want not merged", o)
+	o := e.item(other)
+	wantOutcome(t, o, OutcomeParked)
+	if o.ParkReason != mergedElsewhereReason("release", "main") {
+		t.Fatalf("second item park reason = %q", o.ParkReason)
+	}
+}
+
+// D5: a PR retargeted away from main after Watchman's merge call and then
+// pointed back is never merged by Watchman again: the later approved item on
+// it parks for the owner to merge by hand.
+func TestMerge_RetargetedBackToMainNeverMergedAgain(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.BaseRef = "release"
+	_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), e.itemID)
+	e.must(err)
+	e.run()
+	first := e.item(e.itemID)
+	wantOutcome(t, first, OutcomeParked)
+	if first.ParkReason != wrongBaseReason("release", "main") {
+		t.Fatalf("park reason = %q", first.ParkReason)
+	}
+	e.gh.mu.Lock()
+	e.gh.pr.BaseRef = "main" // the owner points #7 back at main
+	e.gh.mu.Unlock()
+	other := e.secondSessionMerge()
+	for range 3 {
+		e.run()
+		e.advance(ciDefer)
+	}
+	e.wantNoMerge()
+	o := e.item(other)
+	wantOutcome(t, o, OutcomeParked)
+	if o.ParkReason != reasonEarlierMergeCall {
+		t.Fatalf("second item park reason = %q, want %q", o.ParkReason, reasonEarlierMergeCall)
+	}
+	if again := e.item(e.itemID); again.ParkReason != first.ParkReason {
+		t.Fatalf("first item = %+v, want its park kept", again)
+	}
+}
+
+// D5, the close branch of releasedCallOn: an earlier item's merge call on
+// #7 was released when #7 was closed; reopened, green and approved again, #7
+// is still never merged by Watchman — the item parks with the closed-PR
+// reason.
+func TestMerge_ReopenedAfterReleasedCallParksClosed(t *testing.T) {
+	e := newMergeEnv(t)
+	prev, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+		RefKind: "round", RefID: e.round + 1000, Question: "task/export"}, e.now())
+	e.must(err)
+	if !ok {
+		t.Fatal("earlier item not queued")
+	}
+	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, error = ?, approved_head = 'h1' WHERE id = ?`,
+		reasonPRClosed, mergeMark(7, e.now()), prev)
+	e.must(err)
+	for range 3 {
+		e.run()
+		e.advance(ciDefer)
+	}
+	e.wantNoMerge()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonPRClosed {
+		t.Fatalf("park reason = %q, want %q", it.ParkReason, reasonPRClosed)
+	}
+}
+
+// A PR whose earlier merge call was released on a retarget, pointed back at
+// main, parks before any work that could never end in a merge: no fix
+// request on red CI (no line typed, no fix session) and no draft readied.
+func TestMerge_ReleasedCallParksBeforeFixRequest(t *testing.T) {
+	for name, set := range map[string]func(e *mergeEnv){
+		"red CI": func(e *mergeEnv) {
+			e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "COMPLETED",
+				Conclusion: "FAILURE", StartedAt: "2026-12-01T10:00:00Z"}}
+		},
+		"conflicting": func(e *mergeEnv) { e.gh.pr.Mergeable = "CONFLICTING" },
+		"draft":       func(e *mergeEnv) { e.gh.pr.IsDraft = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			_, _, other := e.umbrellaSession()
+			_, prev := e.peerCall(other, "done", true) // marked on #7, other leaf done: the umbrella's final case
+			_, err := e.db.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, wrongBaseReason("release", "main"), prev)
+			e.must(err)
+			set(e) // gh.pr is #7 OPEN into main again
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != reasonEarlierMergeCall {
+				t.Fatalf("park reason = %q, want %q", it.ParkReason, reasonEarlierMergeCall)
+			}
+			var starts int
+			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&starts))
+			if l := e.lines(); len(l) != 0 || starts != 0 {
+				t.Fatalf("lines %q, %d fix starts, want none", l, starts)
+			}
+			if e.gh.called("gh pr ready") != 0 {
+				t.Fatal("readied a PR that can never merge")
+			}
+			e.wantNoMerge()
+		})
 	}
 }
 
@@ -1156,6 +1283,19 @@ func TestWATCHMAN01_MergeOnlyThroughGate(t *testing.T) {
 		"unarmed":       func(e *mergeEnv) { e.disarm() },
 		"draft":         func(e *mergeEnv) { e.gh.pr.IsDraft = true },
 		"conflicting":   func(e *mergeEnv) { e.gh.pr.Mergeable = "CONFLICTING" },
+		"retargeted back after an earlier merge call": func(e *mergeEnv) {
+			// An earlier item's merge call on #7 was released when #7 was
+			// retargeted away from main; #7 now targets main again.
+			prev, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+				RefKind: "round", RefID: e.round + 1000, Question: "task/export"}, e.now())
+			e.must(err)
+			if !ok {
+				e.t.Fatal("earlier item not queued")
+			}
+			_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, error = ?, approved_head = 'h1' WHERE id = ?`,
+				wrongBaseReason("release", "main"), mergeMark(7, e.now()), prev)
+			e.must(err)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newMergeEnv(t)
@@ -2299,8 +2439,8 @@ func TestMerge_GateHonoursWatchmansOwnDismissal(t *testing.T) {
 // (F7).
 func TestMerge_NoUmbrellaWaitsForAnotherItemsMergeCall(t *testing.T) {
 	e := newMergeEnv(t)
-	peer, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
-		RefKind: "round", RefID: 4242, Question: "task/export"})
+	peer, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+		RefKind: "round", RefID: 4242, Question: "task/export"}, e.now())
 	e.must(err)
 	require.True(t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, error = ?, approved_head = 'h1' WHERE id = ?`,
@@ -2329,4 +2469,242 @@ func TestMerge_UmbrellaLeafReopenedDuringThePassDefers(t *testing.T) {
 	wantOutcome(t, e.item(e.itemID), OutcomeDeferredToEnd)
 	e.wantNoMerge()
 	assert.NotContains(t, e.full(e.itemID).Error, db.WatchmanMergeCallPrefix, "no merge-call mark")
+}
+
+// --- silent spots (spec 2026-12-02-watchman-autofinish-tails §6) --------
+
+// leaseExpired moves the fake clock past the lease of a pass that left its
+// item deciding, so the next pass leases it again.
+func (e *mergeEnv) leaseExpired() { e.advance(LeaseFor + time.Second) }
+
+// The wait's write fails after the fix line was typed: the item stays
+// deciding with its note, and the pass that leases it again waits without
+// typing the line a second time (§6a).
+func TestMerge_WaitFixFailureTypesLineOnce(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	_, err := e.db.Exec(`CREATE TRIGGER wait_fails BEFORE UPDATE ON watchman_items
+		WHEN NEW.state = 'waiting_fix' BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.run()
+	require.Len(t, e.lines(), 1)
+	it := e.full(e.itemID)
+	require.Equal(t, "deciding", it.State, "the wait was not written")
+	assert.Equal(t, "h1", it.FixHead, "the note holds the head")
+	assert.Equal(t, 1, it.FixRequests)
+
+	_, err = e.db.Exec(`DROP TRIGGER wait_fails`)
+	e.must(err)
+	e.leaseExpired()
+	e.run()
+	assert.Len(t, e.lines(), 1, "no second fix line for the same head")
+	it = e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", it.State)
+	assert.Equal(t, 1, it.FixRequests, "one request counted")
+	e.wantNoMerge()
+}
+
+// A note that cannot be written types nothing; the item stays deciding and
+// the next lease asks again (§6a).
+func TestMerge_FixNoteFailureDeliversNothing(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	_, err := e.db.Exec(`CREATE TRIGGER note_fails BEFORE UPDATE ON watchman_items
+		WHEN NEW.fix_head <> OLD.fix_head AND NEW.state = 'deciding' BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.run()
+	assert.Empty(t, e.lines())
+	it := e.full(e.itemID)
+	assert.Equal(t, "deciding", it.State)
+	assert.Empty(t, it.FixHead)
+	assert.Zero(t, it.FixRequests)
+
+	_, err = e.db.Exec(`DROP TRIGGER note_fails`)
+	e.must(err)
+	e.leaseExpired()
+	e.run()
+	assert.Len(t, e.lines(), 1, "asked on the next lease")
+	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+}
+
+// A stale lease at the note (another holder owns the item) types nothing.
+func TestMerge_FixNoteStaleLeaseDeliversNothing(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	// RAISE(IGNORE) skips the note's row: the update matches nothing, as a
+	// lease another holder took over would.
+	_, err := e.db.Exec(`CREATE TRIGGER note_stale BEFORE UPDATE ON watchman_items
+		WHEN NEW.fix_head <> OLD.fix_head AND NEW.state = 'deciding' BEGIN SELECT RAISE(IGNORE); END`)
+	e.must(err)
+	e.run()
+	assert.Empty(t, e.lines())
+	it := e.full(e.itemID)
+	assert.Equal(t, "deciding", it.State)
+	assert.Empty(t, it.FixHead)
+	e.wantNoMerge()
+}
+
+// The daemon died after the note and before the line was typed: the next
+// passes wait on the noted head, type nothing, and the 6 h park tells the
+// owner (§6a).
+func TestMerge_FixNotedNotDeliveredParksWithoutTyping(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	lease := e.now().Add(LeaseFor)
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`,
+		lease.UTC().Format(time.RFC3339), e.itemID)
+	e.must(err)
+	ok, err := e.db.NoteFixRequestWatchmanItem(e.itemID, lease, conflictLine("main"), "h1", e.now())
+	require.NoError(t, err)
+	require.True(t, ok)
+	// The crash: no delivery, the lease runs out.
+	e.leaseExpired()
+	e.run()
+	assert.Empty(t, e.lines(), "the noted request is not typed again")
+	require.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	e.advance(fixWaitMax)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	assert.Equal(t, fixParkPrefix+conflictLine("main"), it.ParkReason)
+	assert.Empty(t, e.lines())
+	e.wantNoMerge()
+}
+
+// purgeSession arms the item's target alone and then deletes the item's
+// session (purge: the row gone, its rounds' session_id set NULL) or marks
+// it being deleted.
+func (e *mergeEnv) purgeSession(purge bool) {
+	e.t.Helper()
+	e.disarm()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: e.now(), ArmedBy: "cli"}))
+	q := `DELETE FROM terminal_sessions WHERE id = ?`
+	if !purge {
+		q = `UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?`
+	}
+	_, err := e.db.Exec(q, e.session)
+	e.must(err)
+}
+
+// A purged or deleting session whose merge item is still queued on an armed
+// target parks with the "session deleted" card instead of a silent
+// supersede (§6c, D6).
+func TestMerge_PurgedSessionParksWithCard(t *testing.T) {
+	for name, purge := range map[string]bool{"purged": true, "being deleted": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.purgeSession(purge)
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			assert.Equal(t, reasonSessionDeleted, it.ParkReason)
+			e.wantNoMerge()
+			assert.Zero(t, e.gh.called("gh"), "decided before any GitHub read")
+		})
+	}
+}
+
+// The same with the target taken back after the item was leased: the
+// arming check comes first, so the item is superseded and no card is
+// written (WATCHMAN-04).
+func TestMerge_PurgedSessionDisarmedSupersedes(t *testing.T) {
+	e := newMergeEnv(t)
+	lease := e.now().Add(LeaseFor)
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`,
+		lease.UTC().Format(time.RFC3339), e.itemID)
+	e.must(err)
+	e.purgeSession(true)
+	_, err = e.db.DeleteWatchmanArming("target", e.target)
+	e.must(err)
+	e.twin.handleMerge(context.Background(), e.full(e.itemID))
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeSuperseded)
+	assert.Empty(t, it.ParkReason)
+	e.wantNoMerge()
+}
+
+// The session is purged between mergeOwed's session read and its round
+// read: the purge clears the round's session id, so the round is no longer
+// owed, and the item still parks with the deletion card instead of a
+// silent supersede.
+func TestMerge_PurgedBetweenOwedReadsParks(t *testing.T) {
+	e := newMergeEnv(t)
+	purged := false
+	beforeRoundOwed = func() {
+		if !purged {
+			purged = true
+			e.purgeSession(true)
+		}
+	}
+	t.Cleanup(func() { beforeRoundOwed = func() {} })
+	e.run()
+	require.True(t, purged, "the hook ran")
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	assert.Equal(t, reasonSessionDeleted, it.ParkReason)
+	e.wantNoMerge()
+}
+
+// --- fix round 1 (task 6) ------------------------------------------------
+
+// An owed item whose session is being deleted goes on: a merge Watchman
+// already called is reconciled and recorded merged, not parked (§6c
+// applies only when the item is not owed).
+func TestMerge_DeletingSessionMarkedItemReconciles(t *testing.T) {
+	e := newMergeEnv(t)
+	e.board()
+	_, err := e.db.Exec(`UPDATE targets SET status = 'in_review' WHERE id = ?`, e.target)
+	e.must(err)
+	e.gh.pr.State = "MERGED"
+	_, err = e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), e.itemID)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?`, e.session)
+	e.must(err)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	assert.Equal(t, "PR #7 into main", it.Choice)
+	// A session being deleted has no leaves of its own to close
+	// (WatchmanSessionLeaves skips it, as every session read does).
+	assert.Equal(t, "in_review", e.targetStatus(e.target))
+	e.wantNoMerge()
+}
+
+// The host failed mid-delivery, or the PTY refused the Return after the
+// paste went in (no_session with return_lost): the line may be in the
+// session, so the note stays and the line is never typed again; the wait
+// parks after 6 h.
+func TestMerge_FixDeliveryErrorKeepsNote(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(*twinSessions)
+	}{
+		{name: "host failed", set: func(p *twinSessions) { p.deliverErr = errors.New("host closed") }},
+		{name: "return refused", set: func(p *twinSessions) {
+			p.outcome, p.reason = askanswer.DeliverNoSession, askanswer.DeliverReturnLost
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) { fixDeliveryKeepsNote(t, c.set) })
+	}
+}
+
+func fixDeliveryKeepsNote(t *testing.T, set func(*twinSessions)) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.port.mu.Lock()
+	set(e.port)
+	e.port.mu.Unlock()
+	e.run()
+	require.Len(t, e.lines(), 1)
+	it := e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", it.State)
+	assert.Equal(t, "h1", it.FixHead)
+	assert.Equal(t, 1, it.FixRequests)
+	e.advance(mergeDefer)
+	e.run()
+	assert.Len(t, e.lines(), 1, "never typed twice")
+	e.advance(fixWaitMax)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeParked)
+	assert.Equal(t, fixParkPrefix+conflictLine("main"), e.item(e.itemID).ParkReason)
 }

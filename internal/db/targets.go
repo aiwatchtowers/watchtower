@@ -514,9 +514,14 @@ func updateTargetStatusOn(q targetsQuerier, id int, newStatus, actor string) err
 // column in the same statement — SetTargetColumnTx, PROJ-19), then runs the
 // status follow-ups.
 func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column *sql.NullInt64) error {
-	// Fetch parent_id before updating.
+	// Fetch parent_id before updating. A failed read is reported after the
+	// status write (the parent's progress is then not recomputed); no row
+	// reads as no parent.
 	var parentID sql.NullInt64
-	_ = q.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
+	parentErr := q.QueryRow(`SELECT parent_id FROM targets WHERE id = ?`, id).Scan(&parentID)
+	if errors.Is(parentErr, sql.ErrNoRows) {
+		parentErr = nil
+	}
 
 	var err error
 	if column == nil {
@@ -532,26 +537,37 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 		return fmt.Errorf("updating target %d status: %w", id, err)
 	}
 
+	// A follow-up failure (the parent read, the own-progress recompute, the
+	// cascades below) is returned with the status write's outcome left to the
+	// caller: the auto-commit form keeps it, a caller's transaction rolls it
+	// back.
+	var cascadeErr error
+	if parentErr != nil {
+		cascadeErr = fmt.Errorf("looking up target %d parent failed, so its progress was not recomputed: %w",
+			id, parentErr)
+	}
+
 	// Recompute own progress from status (leaf target with no children).
 	progress := statusToProgress(newStatus)
-	_, _ = q.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
+	if _, err := q.Exec(`UPDATE targets SET progress = ? WHERE id = ? AND
 		NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = targets.id AND c.status != 'dismissed')`,
-		progress, id)
+		progress, id); err != nil {
+		cascadeErr = errors.Join(cascadeErr, fmt.Errorf(
+			"updating target %d progress after the status change: %w", id, err))
+	}
 
 	// BEHAVIOR INBOX-02 — closing a target resolves its target_due inbox item
 	// so the user never has to close the same thing twice (mirrors how
 	// auto-resolve works for slack/jira/calendar). See
 	// docs/inventory/inbox-pulse.md.
-	// The status update above already persisted, so a cascade failure is
-	// reported to the caller rather than rolling anything back.
-	var cascadeErr error
 	if newStatus == "done" || newStatus == "dismissed" {
 		if _, err := q.Exec(`UPDATE inbox_items
 			SET status = 'resolved',
 			    resolved_reason = 'target_closed',
 			    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
 			WHERE target_id = ? AND trigger_type = 'target_due' AND status = 'pending'`, id); err != nil {
-			cascadeErr = fmt.Errorf("resolving target_due inbox items for target %d (status change persisted): %w", id, err)
+			cascadeErr = errors.Join(cascadeErr, fmt.Errorf(
+				"resolving target_due inbox items for target %d (status change persisted): %w", id, err))
 		}
 	}
 

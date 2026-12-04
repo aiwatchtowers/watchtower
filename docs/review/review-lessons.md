@@ -3566,4 +3566,21 @@ Entry format:
 - miss: the final-wave items the ledger parked (launch key, symbol ToLower, pane `.id`, tearDown unwrap, learn card) were still open at the final review. This is the same miss as the 2026-12-02 watchman-autofinish entry. [process]
 - weak-dimension: 6. When an evidence check reads a display classifier (`KindOwner`), every producer of that kind needs an inventory, not only the one the lane was asked about (launch prompts).
 - rule-gap (candidate, dim 6/9): *an authorship check that reuses a display classification (`sessionfeed.KindOwner`) gets a table test that feeds every line template Watchtower types into a session (`asks.*Line`, Watchman, review, handoff, the Desktop's typed lines) and asserts none of them counts as owner evidence.* This extends the 2026-12-02 candidate "a typed line carries a KindWatchtower prefix".
+## 2026-12-04 — fix/2632-prune-recent-owner-builds — verdict: changes-needed
+
+- contested: codex P1 (the prune's final `liveClear` vetoes a live ledger owner before it looks at where that session works). Upheld as a blocker after a judge-run probe: the new positive fixture with owner 41 added to the host's live set keeps the build. The spec's motivating case is a controller that is live for days, and the positive test only covered a recent owner that is not live. [6]
+- contested: F3 (sweep order puts `catchRecentOwner` before the locked/uncommitted/unlock-pending/check-error catches, so a session_recent item never becomes check_failed). Held as minor: only gitignored build output is at stake, `pruneBuildDir` keeps a folder that git tracks a file in, and nested repos are still guarded. It is accepted as a residual or the prune re-runs the skipped catches. [8]
+- false-positive: none dismissed outright. Codex P2 (live-install measurements in the spec) is counts and sizes with no ids or names, so it was cut to minor and not treated as a leak-check blocker. [9]
+- miss: codex alone caught the `liveClear` ledger veto. The prosecutor mutation-tested `pruneCatches` but not the delete-time callback in `pruneBuildDir`, which is a second, independent gate. [6/7]
+- weak-dimension: 7. Two of the five new guards (F1, F2) never reach the prune, because `passCandidates` already filters in-use and non-idle trees. A guard named for a prune-time hold must show the plan admitted the tree.
+- rule-gap (candidate, dim 6/7): *when a change removes one veto from a multi-stage destructive path (plan catches → re-check catches → final act-time callback), list every stage that can still veto and give the positive test the motivating state at each stage (here: the owner live in the host, not only recent in the DB).*
+- outcome: TBD
+
+## 2026-12-04 — fix/inbox-tab-hosted-flake (fb6968aeb, test-only: `InboxTabHostedTests` waits for `env.inbox.fetched` with `pollBounded`; `HostedStack` turns UIKit animations off in `init` and back in `close()`; 2 files +8; panel: prosecutor (4) + codex (none); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: approve
+
+- contested: F2 (`pollBounded` counts main-actor yields, so waiting on an off-main publish is still a speed race). Rejected as a finding: 100 000 yields is a wide bound, no wall clock is involved (tests-no-real-time), and the same helper is used across the phone suite. A real fix would be a signal from `InboxCenter`, which is out of scope for a test-only flake fix. [7]
+- false-positive: none dismissed outright. F4 (UIRefreshControl with animations off) is low-risk because the test drives `sendActions(for: .valueChanged)` and asserts on fetches, not on the control's animation. It is covered by running the full phone suite before merge. [7]
+- miss: none. The prosecutor's F1 (`viewControllers.count == 1` already holds when a pop starts) is the only real gap, and it was fixed in the working tree with `transitionCoordinator == nil`. [6]
+- weak-dimension: none.
+- rule-gap (candidate, dim 7): *a test helper that changes process-wide UIKit state (`UIView.setAnimationsEnabled`, accessibility automation) says so in its doc comment and restores the state in the same teardown every caller already defers.* HostedStack's doc comment now says this.
 - outcome: TBD

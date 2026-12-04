@@ -1096,6 +1096,19 @@ func (s *newStart) place(ctx context.Context, c *sessionhost.Client) (dir string
 		prep := Prepare(ctx, o, Place(occupied, s.choice, st), Slug(targetID, targetText, working+1), "",
 			s.d.DB.HeldWorktreeBranches, spareOf)
 		dir, notice = prep.Dir, prep.Notice
+		if prep.Worktree == nil && prep.Unplaced != "" && workbenchgit.IsUnattendedCheckout(ctx) {
+			// Watchman's start never runs in a folder another agent works
+			// in: it fails with the reason, and Watchman's start-failure
+			// path cards it (#2568 X1). The reason may carry git's words
+			// (paths, file names): whole on the row (start_notice; agent_error
+			// is clipped) and in logredact.Full for the card, fingerprinted
+			// in Error() for a log line (FILES-01).
+			err = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text(prep.Unplaced))
+			bg := context.WithoutCancel(ctx)
+			_ = s.d.DB.SetTerminalSessionStartNotice(bg, s.id, logredact.Full(err))
+			s.markFailed(ctx, logredact.Full(err))
+			return
+		}
 		if prep.Worktree == nil {
 			return
 		}

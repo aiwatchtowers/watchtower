@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -52,6 +53,19 @@ func SeedTestJiraAccount(t *testing.T, d *DB) int64 {
 		t.Fatalf("seeding test jira account: %v", err)
 	}
 	return id
+}
+
+// CountWatchmanStarts counts the starts claimed on targetID itself at or
+// after since (test support: the start path counts per armed target,
+// CountWatchmanStartsUnder).
+func (db *DB) CountWatchmanStarts(targetID int64, since time.Time) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE target_id = ? AND started_at >= ?`,
+		targetID, wmTime(since)).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting watchman starts on target %d: %w", targetID, err)
+	}
+	return n, nil
 }
 
 // SeedTestWorkbenchTarget creates one target on workbench workbenchID's board (the

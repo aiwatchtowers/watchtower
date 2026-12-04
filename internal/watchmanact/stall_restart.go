@@ -11,7 +11,9 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/sessionstate"
+	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -59,6 +61,10 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 	req := StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart, Replacing: s.SessionID,
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}
 	ok, carded, err := t.canStartCarded(ctx, req)
+	if errors.Is(err, errStartStale) { // nothing settled: the next tick decides again
+		log.Printf("watchman stall: session %d: restart deferred: %v", s.SessionID, err)
+		return
+	}
 	if err != nil {
 		log.Printf("watchman stall: session %d: %v", s.SessionID, err)
 		return
@@ -222,13 +228,20 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, now time.Time, req StartReq) {
 	req.Brief = t.restartBrief(ctx, s, req.Dir)
 	started, sid, err := t.startForTarget(ctx, req)
+	if errors.Is(err, errStartStale) { // the marker stays: reconcileRestart starts it next tick
+		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
+		return
+	}
 	if !started {
-		why := "it was not started"
+		// The card keeps the error whole; the log line its Error() form,
+		// which fingerprints git's words (FILES-01).
+		why, logged := "it was not started", "it was not started"
 		if err != nil {
-			why = err.Error()
+			why, logged = logredact.Full(err), err.Error()
 		}
 		st.LastDelivery = ""
-		t.parkStall(s, st, "The agent stalled and the restart failed: "+why, now)
+		const failed = "The agent stalled and the restart failed: "
+		t.parkStallLogged(s, st, watchman.Clip(failed+why, errorTextLimit), failed+logged, now)
 		return
 	}
 	if err != nil { // started, only its record failed: the replacement runs

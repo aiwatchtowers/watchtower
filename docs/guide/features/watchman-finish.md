@@ -30,13 +30,13 @@ A conflict, red checks or a branch missing from its umbrella is sent to the sess
 <!-- learn
 id: watchman-closes-done-tasks
 title: Undo a task Watchman closed
-text: Watchman closes a handed task main already covers; press **Undo** on its card in **Inbox → Watchman** to reopen it.
+text: Watchman closes a task main already covers; **Undo** in **Inbox → Watchman** reopens it unless its status changed since.
 area: development
 level: power
 kind: tip
 since: 0.29.11
 -->
-Watchman checks a task against what landed on main when a task moves to in progress under a handed-over target, when Watchman starts a session, after a merge and before merging (and once at startup). A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; the card shows the reason and **Undo**, which reopens the task. A task you reopened after Watchman closed it, or brought back with **Undo**, is never checked again.
+Watchman checks a task against what landed on main when a task moves to in progress under a handed-over target, when Watchman starts a session, after a merge and before merging (and once at startup). A session handed over alone checks no other tasks. This needs background AI and costs tokens: at most 10 checks per pass. It closes a task only when it can name a commit that did the work; the card shows the reason and **Undo**, which reopens the task. If the task's status changed after Watchman closed it, **Undo** changes nothing and the journal says so. A task you reopened after Watchman closed it, or brought back with **Undo**, is never checked again.
 
 If a task looks obsolete, or you put it back to todo or dismissed it after the review, its merge waits for you instead.
 
@@ -50,7 +50,7 @@ level: power
 kind: feature
 since: 0.29.11
 -->
-For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per target in any 24 hours, fix sessions and restarts included, one at a time; a failed start is tried again after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
+For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 10). Only one session runs at a time under a handed target, but a sub-target you handed over on its own starts its session even while one runs elsewhere under its parent; a failed start is tried again after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
 
 Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails it waits for you.
 

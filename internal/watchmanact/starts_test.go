@@ -2,7 +2,9 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -10,7 +12,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // startEnv is a twinEnv whose target is armed itself, with a fake clock and
@@ -62,9 +66,27 @@ func (e *startEnv) req(item int64) StartReq {
 	return StartReq{WorkbenchID: e.wb, TargetID: e.target, ItemID: item, Cause: db.WatchmanStartDrive, Brief: "go", CapCause: "next leaf"}
 }
 
-func (e *startEnv) start(r StartReq) bool {
+// start runs the start path and returns whether it started and its error.
+func (e *startEnv) start(r StartReq) (bool, error) {
 	e.t.Helper()
-	ok, _, _ := e.twin.startForTarget(context.Background(), r)
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
+	return ok, err
+}
+
+// failStart is start for a path whose session start is made to fail: the
+// request is not started and the failure is reported.
+func (e *startEnv) failStart(r StartReq) {
+	e.t.Helper()
+	ok, err := e.start(r)
+	assert.False(e.t, ok)
+	assert.Error(e.t, err)
+}
+
+// mustStart is start for a path that does not fail: an error fails the test.
+func (e *startEnv) mustStart(r StartReq) bool {
+	e.t.Helper()
+	ok, err := e.start(r)
+	require.NoError(e.t, err)
 	return ok
 }
 
@@ -107,24 +129,24 @@ func (e *startEnv) driveCards(category string) []db.WatchmanItem {
 func TestStart_OneLivePerTarget(t *testing.T) {
 	e := newStartEnv(t)
 	e.live[77] = true
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Zero(t, e.calls)
 	// A restart replaces its own session: that one does not count.
 	r := e.req(0)
 	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
-	assert.True(t, e.start(r))
+	assert.True(t, e.mustStart(r))
 	assert.Equal(t, 1, e.calls)
 }
 
 func TestDrive_CapHitParksOnceWithCause(t *testing.T) {
 	e := newStartEnv(t)
 	for i := 0; i < MaxStartsPerDay; i++ {
-		require.True(t, e.start(e.req(0)), "start %d", i)
+		require.True(t, e.mustStart(e.req(0)), "start %d", i)
 	}
 	item := e.mergeItem(1)
 	r := e.req(item)
 	r.CapCause = "the next leaf"
-	assert.False(t, e.start(r), "the 11th start is refused")
+	assert.False(t, e.mustStart(r), "the 11th start is refused")
 	assert.Equal(t, MaxStartsPerDay, e.calls)
 	cards := e.driveCards(db.WatchmanCardCap)
 	require.Len(t, cards, 1)
@@ -133,7 +155,7 @@ func TestDrive_CapHitParksOnceWithCause(t *testing.T) {
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 
 	second := e.mergeItem(2)
-	assert.False(t, e.start(e.req(second)))
+	assert.False(t, e.mustStart(e.req(second)))
 	assert.Len(t, e.driveCards(db.WatchmanCardCap), 1, "a second cap hit the same day adds no card")
 	assert.Equal(t, "superseded", e.item(second).Outcome)
 }
@@ -142,7 +164,7 @@ func TestStart_DisarmedTargetNoStart(t *testing.T) {
 	e := newStartEnv(t)
 	_, err := e.db.DeleteWatchmanArming("target", e.target)
 	e.must(err)
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Zero(t, e.calls)
 	n, err := e.db.CountWatchmanStarts(e.target, e.now.Add(-startWindow))
 	e.must(err)
@@ -158,7 +180,7 @@ func TestStart_DisarmedAfterCanStartNoStart(t *testing.T) {
 	require.True(t, ok)
 	_, err = e.db.DeleteWatchmanArming("target", e.target)
 	e.must(err)
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Zero(t, e.calls)
 }
 
@@ -168,7 +190,7 @@ func TestStart_SecondLiveSessionBlocksARestart(t *testing.T) {
 	e.live[77], e.live[78] = true, true
 	r := e.req(0)
 	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	assert.Zero(t, e.calls)
 }
 
@@ -181,7 +203,7 @@ func TestStart_DisarmBetweenCanStartAndClaim(t *testing.T) {
 		e.must(err)
 	}
 	item := e.mergeItem(1)
-	assert.False(t, e.start(e.req(item)))
+	assert.False(t, e.mustStart(e.req(item)))
 	assert.Zero(t, e.calls)
 	n, err := e.db.CountWatchmanStarts(e.target, e.now.Add(-startWindow))
 	e.must(err)
@@ -199,7 +221,7 @@ func TestStart_DisarmedAtCapWritesNoCard(t *testing.T) {
 		_, err := e.db.DeleteWatchmanArming("target", e.target)
 		e.must(err)
 	}
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Empty(t, e.driveCards(db.WatchmanCardCap))
 }
 
@@ -216,7 +238,7 @@ func TestStart_RetriesCountOverTheRequestsLifetime(t *testing.T) {
 		require.True(t, ok)
 	}
 	e.startErr = errors.New("boom")
-	e.start(e.req(item))
+	e.mustStart(e.req(item))
 	assert.Equal(t, 1, e.calls)
 	require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1, "the third failure writes the card")
 }
@@ -233,13 +255,13 @@ func TestStart_CrashBeforeFinalCardWritesItNextPass(t *testing.T) {
 		e.must(err)
 		require.True(t, ok)
 	}
-	assert.False(t, e.start(e.req(item)))
+	assert.False(t, e.mustStart(e.req(item)))
 	assert.Zero(t, e.calls)
 	cards := e.driveCards(db.WatchmanCardStartFailed)
 	require.Len(t, cards, 1)
 	assert.Equal(t, "starting the next session: "+unconfirmedStart, cards[0].ParkReason)
 	assert.Equal(t, "superseded", e.item(item).Outcome)
-	assert.False(t, e.start(e.req(item)))
+	assert.False(t, e.mustStart(e.req(item)))
 	assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1, "once")
 }
 
@@ -275,11 +297,11 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	assert.Equal(t, 1, e.calls)
 
 	e.now = e.now.Add(StartRetryAfter - time.Second)
-	assert.False(t, e.start(r), "no retry before 10 minutes")
+	assert.False(t, e.mustStart(r), "no retry before 10 minutes")
 	assert.Equal(t, 1, e.calls)
 
 	e.now = e.now.Add(time.Second)
-	assert.False(t, e.start(r))
+	e.failStart(r)
 	assert.Equal(t, 2, e.calls)
 	assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
 
@@ -295,7 +317,7 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 
 	e.now = e.now.Add(time.Hour)
-	assert.False(t, e.start(r), "retries are spent")
+	assert.False(t, e.mustStart(r), "retries are spent")
 	assert.Equal(t, 3, e.calls)
 	assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
 }
@@ -307,11 +329,11 @@ func TestStart_CapCheckedBeforeRetryPark(t *testing.T) {
 	e.startErr = errors.New("boom")
 	r := e.req(item)
 	r.Cause = db.WatchmanStartFix
-	e.start(r) // the 9th start fails
+	e.failStart(r) // the 9th start fails
 	e.now = e.now.Add(StartRetryAfter)
-	e.start(r) // the 10th fails: the cap is reached before a third try
+	e.failStart(r) // the 10th fails: the cap is reached before a third try
 	e.now = e.now.Add(StartRetryAfter)
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	assert.Equal(t, 2, e.calls)
 	assert.Len(t, e.driveCards(db.WatchmanCardCap), 1)
 	assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed), "a target at the cap never gets a start-failure card for the same cause")
@@ -325,7 +347,12 @@ func TestStart_FailParkParksRequestingItemOnly(t *testing.T) {
 	r := e.req(item)
 	r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
 	for i := 0; i < MaxAttempts; i++ {
-		e.start(r)
+		_, err := e.start(r)
+		if i < MaxAttempts-1 {
+			assert.Error(t, err)
+		} else {
+			assert.NoError(t, err, "the last try gives up and parks instead of reporting")
+		}
 		e.now = e.now.Add(StartRetryAfter)
 	}
 	assert.Equal(t, MaxAttempts, e.calls)
@@ -341,7 +368,12 @@ func TestStart_CapCardAfterStartFailureSameDay(t *testing.T) {
 	e.startErr = errors.New("boom")
 	failing := e.req(0)
 	for i := 0; i < MaxAttempts; i++ {
-		e.start(failing)
+		_, err := e.start(failing)
+		if i < MaxAttempts-1 {
+			assert.Error(t, err)
+		} else {
+			assert.NoError(t, err, "the last try gives up and cards instead of reporting")
+		}
 		e.now = e.now.Add(StartRetryAfter)
 	}
 	require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
@@ -350,7 +382,7 @@ func TestStart_CapCardAfterStartFailureSameDay(t *testing.T) {
 	item := e.mergeItem(1)
 	r := e.req(item)
 	r.Cause = db.WatchmanStartFix
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	require.Len(t, e.driveCards(db.WatchmanCardCap), 1, "the failure card does not suppress the cap card")
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 }
@@ -363,7 +395,7 @@ func TestStart_CardsAreSeparateRows(t *testing.T) {
 	_, err := e.db.ParkWatchmanStartCard(context.Background(), db.WatchmanStartCard{WorkbenchID: e.wb, TargetID: e.target, RefID: -1,
 		Category: db.WatchmanCardCap, ParkReason: "the target keeps restarting — last cause: old"}, yesterday)
 	e.must(err)
-	assert.False(t, e.start(e.req(0)), "today's cap hit")
+	assert.False(t, e.mustStart(e.req(0)), "today's cap hit")
 	// The "Target finished" entry: ref ('target', T).
 	_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, category, created_at)
 		VALUES (?, ?, 'drive', 'target', ?, 'done', 'parked', 'finished', ?)`, e.wb, e.target, e.target, e.now.Format(time.RFC3339))
@@ -382,15 +414,15 @@ func TestStart_ClaimWithoutStartCountsAfterRestart(t *testing.T) {
 		db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive, StartedAt: e.now}, MaxStartsPerDay, e.now.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	assert.False(t, e.start(e.req(0)), "the retry rule applies to the orphan claim")
+	assert.False(t, e.mustStart(e.req(0)), "the retry rule applies to the orphan claim")
 	assert.Zero(t, e.calls)
 	e.now = e.now.Add(StartRetryAfter)
-	assert.True(t, e.start(e.req(0)))
+	assert.True(t, e.mustStart(e.req(0)))
 }
 
 func TestStart_SuccessMarksTheStartMade(t *testing.T) {
 	e := newStartEnv(t)
-	require.True(t, e.start(e.req(0)))
+	require.True(t, e.mustStart(e.req(0)))
 	var ok int
 	var sid int64
 	e.must(e.db.QueryRow(`SELECT ok, session_id FROM watchman_starts WHERE target_id = ?`, e.target).Scan(&ok, &sid))
@@ -418,7 +450,7 @@ func TestStart_DisarmBeforeRecoveryWritesNothing(t *testing.T) {
 		}
 		r := e.req(item)
 		r.FailPark = failPark
-		assert.False(t, e.start(r))
+		assert.False(t, e.mustStart(r))
 		assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed), "failPark %q", failPark)
 		assert.Equal(t, "", e.item(item).Outcome, "the item is untouched (failPark %q)", failPark)
 	}
@@ -436,8 +468,313 @@ func TestStart_FailParkRecoveryUsesUnconfirmedWording(t *testing.T) {
 	}
 	r := e.req(item)
 	r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	got := e.item(item)
 	assert.Equal(t, "parked", got.Outcome)
 	assert.Equal(t, "the PR could not be fixed: lint ("+unconfirmedStart+")", got.ParkReason)
+}
+
+// leafUnder makes a sub-target of parent on the env's workbench.
+func (e *startEnv) leafUnder(parent int64, title string) int64 {
+	e.t.Helper()
+	return db.SeedTestWorkbenchTarget(e.t, e.db, e.wb, sql.NullInt64{Int64: parent, Valid: true}, title)
+}
+
+// seedStarts writes n starts claimed now, spread over targets in turn.
+func (e *startEnv) seedStarts(n int, targets ...int64) {
+	e.t.Helper()
+	for i := 0; i < n; i++ {
+		_, err := e.db.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'restart', ?)`,
+			targets[i%len(targets)], e.now.UTC().Format(time.RFC3339))
+		e.must(err)
+	}
+}
+
+func (e *startEnv) capCardTargets() []int64 {
+	e.t.Helper()
+	rows, err := e.db.Query(`SELECT target_id FROM watchman_items WHERE kind = 'drive' AND category = ? ORDER BY id`, db.WatchmanCardCap)
+	e.must(err)
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		e.must(rows.Scan(&id))
+		out = append(out, id)
+	}
+	e.must(rows.Err())
+	return out
+}
+
+// A restart on leaf L1 of armed R while a session lives on its sibling L2:
+// the live check asks about R's subtree, so nothing starts.
+func TestStart_SiblingLeafLiveBlocksRestart(t *testing.T) {
+	e := newStartEnv(t)
+	l1, l2 := e.leafUnder(e.target, "leaf 1"), e.leafUnder(e.target, "leaf 2")
+	var asked []int64
+	e.twin.d.LiveForTarget = func(_ context.Context, target, _ int64) (int64, bool, error) {
+		asked = append(asked, target)
+		// The one live session is on L2: visible from L2 and from R.
+		return 600, target == l2 || target == e.target, nil
+	}
+	r := e.req(0)
+	r.TargetID, r.Cause, r.Replacing = l1, db.WatchmanStartRestart, 77
+	ok, err := e.twin.canStart(context.Background(), r)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.False(t, e.mustStart(r))
+	assert.Zero(t, e.calls)
+	assert.Equal(t, []int64{e.target, e.target}, asked, "the live check runs on the armed root")
+}
+
+// 10 starts split over R and L1 cap a fix start on L2, with one cap card on R.
+func TestStart_CapSharedAcrossLeaves(t *testing.T) {
+	e := newStartEnv(t)
+	l1, l2 := e.leafUnder(e.target, "leaf 1"), e.leafUnder(e.target, "leaf 2")
+	e.seedStarts(MaxStartsPerDay, e.target, l1)
+	item := e.mergeItem(1)
+	r := e.req(item)
+	r.TargetID, r.Cause = l2, db.WatchmanStartFix
+	assert.False(t, e.mustStart(r))
+	assert.Zero(t, e.calls)
+	assert.Equal(t, []int64{e.target}, e.capCardTargets(), "one cap card, keyed on the armed root")
+	assert.Equal(t, "superseded", e.item(item).Outcome)
+
+	r2 := e.req(e.mergeItem(2))
+	r2.TargetID, r2.Cause = l1, db.WatchmanStartRestart
+	assert.False(t, e.mustStart(r2))
+	assert.Len(t, e.capCardTargets(), 1, "a cap hit on a sibling leaf the same day adds no card")
+}
+
+// D3: R and its child C both armed; R's spent budget does not block C's leaf.
+func TestStart_NestedArmedKeepsOwnBudget(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	e.seedStarts(MaxStartsPerDay, e.target, l1)
+	r := e.req(0)
+	r.TargetID = cl
+	assert.True(t, e.mustStart(r))
+	assert.Equal(t, 1, e.calls)
+	assert.Empty(t, e.capCardTargets())
+}
+
+// The armed-ancestor read fails: no start, no card, the error is returned.
+func TestStart_ArmedAncestorReadErrorNoStart(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	e.seedStarts(MaxStartsPerDay, e.target)
+	_, err := e.db.Exec(`DROP TABLE watchman_arming`)
+	e.must(err)
+	r := e.req(e.mergeItem(1))
+	r.TargetID = l1
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
+	require.Error(t, err)
+	assert.False(t, ok)
+	assert.Zero(t, e.calls)
+	assert.Empty(t, e.capCardTargets())
+}
+
+// L1 moves under another armed root between the resolve and the claim: the
+// claim refuses ("moved"), nothing starts, no card; the next pass counts
+// under the new root.
+func TestStart_MovedBetweenResolveAndClaimNoStart(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	r2 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 2")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: r2, ArmedAt: e.now, ArmedBy: "cli"}))
+	e.beforeLive = func() {
+		_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r2, l1)
+		e.must(err)
+		e.beforeLive = nil
+	}
+	r := e.req(0)
+	r.TargetID = l1
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
+	require.ErrorIs(t, err, errStartStale, "a retryable deferral, not a refusal")
+	assert.False(t, ok)
+	assert.Zero(t, e.calls)
+	assert.Empty(t, e.capCardTargets())
+	n, err := e.db.CountWatchmanStartsUnder(r2, e.now.Add(-startWindow))
+	require.NoError(t, err)
+	assert.Zero(t, n, "R2 is not charged")
+
+	assert.True(t, e.mustStart(r), "the next pass resolves R2")
+	n, err = e.db.CountWatchmanStartsUnder(r2, e.now.Add(-startWindow))
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+}
+
+// D3: the live check reads the nearest armed target's whole subtree. A
+// session live under armed child C defers a start on R's other leaf (C is
+// in R's subtree) and one on C's own leaf (same nearest armed target, C);
+// nothing launches.
+func TestStart_LiveInArmedChildBlocksParent(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid-c', ?)`, e.wb, cl)
+	e.must(err)
+	onC, _ := res.LastInsertId()
+	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
+			return askanswer.LiveRun{}, sid == onC, nil
+		}, target, except)
+	}
+	r := e.req(0)
+	r.TargetID = l1
+	assert.False(t, e.mustStart(r), "R's leaf waits for the session under armed C")
+	r.TargetID = cl
+	assert.False(t, e.mustStart(r), "C's own leaf waits too")
+	assert.Zero(t, e.calls)
+	assert.Empty(t, e.capCardTargets())
+}
+
+// D3 the other way: 10 starts under armed child C do not spend R's budget.
+func TestStart_ArmedChildBudgetIsNotParents(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	e.seedStarts(MaxStartsPerDay, cl)
+	r := e.req(0)
+	r.TargetID = l1
+	assert.True(t, e.mustStart(r))
+	assert.Equal(t, 1, e.calls)
+	assert.Empty(t, e.capCardTargets())
+}
+
+// A leaf moved under another armed target while its start is launching: a
+// second start for it waits for the first (the leaf's own lock).
+func TestStart_LeafMovedDuringLaunchNoDuplicate(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	r2 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 2")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: r2, ArmedAt: e.now, ArmedBy: "cli"}))
+	r := e.req(0)
+	r.TargetID = l1
+	var second bool
+	launches := 0
+	e.twin.d.StartSession = func(context.Context, int64, int64, string) (int64, error) {
+		launches++
+		if launches == 1 {
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r2, l1)
+			e.must(err)
+			fix := r
+			fix.Cause = db.WatchmanStartFix // its own retry key: only the lock can refuse it
+			second = e.mustStart(fix)
+		}
+		return 500 + int64(launches), nil
+	}
+	assert.True(t, e.mustStart(r))
+	assert.False(t, second, "the second start for the leaf waits for the first")
+	assert.Equal(t, 1, launches)
+}
+
+// D3: a nested armed target checks its own nearest armed target only. Armed
+// parent R's session is live on R itself and on its leaf L1 (outside C's
+// subtree): a start on a leaf of armed child C does not wait for them,
+// while a start on R's other leaf L2 does.
+func TestStart_LiveInArmedParentDoesNotBlockChild(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	l2 := e.leafUnder(e.target, "leaf 2")
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid-l1', ?)`, e.wb, l1)
+	e.must(err)
+	onL1, _ := res.LastInsertId()
+	onR := e.session // bound to R itself
+	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
+			return askanswer.LiveRun{}, sid == onR || sid == onL1, nil
+		}, target, except)
+	}
+	r := e.req(0)
+	r.TargetID = l2
+	assert.False(t, e.mustStart(r), "R's other leaf waits for R's live sessions")
+	assert.Zero(t, e.calls)
+	r.TargetID, r.Cause = cl, db.WatchmanStartFix
+	assert.True(t, e.mustStart(r), "C's leaf starts beside them")
+	assert.Equal(t, 1, e.calls)
+	assert.Empty(t, e.capCardTargets())
+}
+
+// D3: armed C is moved under another armed target (R3) between the live
+// check and the claim. Its nearest armed target is still C, so the claim is
+// made and the start launches; only C was checked.
+func TestStart_NewArmedParentAboveNearestStillStarts(t *testing.T) {
+	e := newStartEnv(t)
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	r3 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 3")
+	for _, id := range []int64{c, r3} {
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: e.now, ArmedBy: "cli"}))
+	}
+	var asked []int64
+	e.twin.d.LiveForTarget = func(_ context.Context, target, _ int64) (int64, bool, error) {
+		asked = append(asked, target)
+		if len(asked) == 1 { // the gap between the live check and the claim
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, c)
+			e.must(err)
+		}
+		return 700, target == r3, nil // a session is live on R3
+	}
+	r := e.req(0)
+	r.TargetID, r.Cause = cl, db.WatchmanStartFix
+	assert.True(t, e.mustStart(r))
+	assert.Equal(t, 1, e.calls)
+	assert.Equal(t, []int64{c}, asked)
+	n, err := e.db.CountWatchmanStartsUnder(c, e.now.Add(-startWindow))
+	e.must(err)
+	assert.Equal(t, 1, n, "charged to C")
+}
+
+// M2: an armed parent cycle gets no automatic start.
+func TestStart_CyclicAncestryNoStart(t *testing.T) {
+	e := newStartEnv(t)
+	x := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "A")
+	y := e.leafUnder(x, "B")
+	_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, y, x)
+	e.must(err)
+	for _, id := range []int64{x, y} {
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: e.now, ArmedBy: "cli"}))
+	}
+	for _, id := range []int64{x, y} {
+		r := e.req(0)
+		r.TargetID = id
+		ok, err := e.twin.canStart(context.Background(), r)
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.False(t, e.mustStart(r))
+	}
+	assert.Zero(t, e.calls)
+}
+
+// A start error with git's words in it (sessionstart's unattended worktree
+// refusal, a logredact.DetailError) reaches the owner's card whole, while
+// the error the caller logs fingerprints them (FILES-01, #2568).
+func TestStart_FailedStartCardKeepsTheFullReason(t *testing.T) {
+	e := newStartEnv(t)
+	item := e.mergeItem(1)
+	e.startErr = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	r := e.req(item)
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
+	assert.False(t, ok)
+	require.Error(t, err)
+	assert.NotContains(t, fmt.Sprintf("%v", err), "planted", "the logged form")
+	for i := 1; i < MaxAttempts; i++ {
+		e.now = e.now.Add(StartRetryAfter)
+		_, _, _ = e.twin.startForTarget(context.Background(), r)
+	}
+	cards := e.driveCards(db.WatchmanCardStartFailed)
+	require.Len(t, cards, 1)
+	assert.Contains(t, cards[0].ParkReason, "/planted-dir/planted-file")
 }
