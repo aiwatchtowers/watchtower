@@ -12,6 +12,7 @@ struct FolderAutomationsRow: Equatable {
     static let untrackedWarning = "Recipes will show up in git status"
     static let trackedHeader = "These recipes are still in git:"
     static let footer = "Only on This Mac writes one line into .git/info/exclude; nothing is written into the repository."
+    static let readingCaption = "Reading…"
 
     let folderID: Int64
     let name: String
@@ -29,6 +30,8 @@ struct FolderAutomationsRow: Equatable {
     var removeEnabled = true
     /// Tracked recipes the row offers **Remove from Git…** for.
     var stillInGit: [String] = []
+    /// No answer yet: neither a state nor an error.
+    var isLoading = false
 
     var offersRemove: Bool { !stillInGit.isEmpty }
 
@@ -57,6 +60,7 @@ struct FolderAutomationsRow: Equatable {
         case nil: break
         }
         if let error { self.error = error }
+        isLoading = state == nil && self.error == nil
     }
 
     private mutating func describe(_ info: FolderAutomations) {
@@ -232,6 +236,9 @@ final class FolderAutomationsViewModel {
             rows[folderID] = answer
             readErrors[folderID] = nil
         }
+        // A good read after the write is done replaces that write's error;
+        // the write's own refresh keeps it.
+        if case .success = answer, writing == nil { writeErrors[folderID] = nil }
     }
 
     /// Runs one write while no other runs, then reads every live folder

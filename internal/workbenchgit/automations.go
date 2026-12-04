@@ -193,8 +193,22 @@ func (r *repo) checkIgnore(ctx context.Context, paths []string) ([]ignoreVerdict
 // `!dir/release.md`): an untracked one git status shows, or a tracked one
 // the probe finds un-ignored. Both lists are probed (git's own spelling), so
 // a re-including negation is named.
+//
+// A link or a file at the directory's place is one entry to git: it never
+// descends into a link (and refuses the slash probe as "beyond a symbolic
+// link"), and the slash probe would judge a file as the directory it is not.
+// So only the entry itself is judged, and a directory-only pattern such as
+// our line does not ignore it.
 func (r *repo) automationsVerdict(ctx context.Context, tracked, untracked []string) (source string, ignoring bool, err error) {
-	v, err := r.checkIgnore(ctx, []string{automationsDir, strings.TrimSuffix(automationsDir, "/")})
+	bare := strings.TrimSuffix(automationsDir, "/")
+	if st, err := os.Lstat(filepath.Join(r.o.Folder, filepath.FromSlash(bare))); err == nil && !st.IsDir() {
+		v, err := r.checkIgnore(ctx, []string{bare})
+		if err != nil || !v[0].matched() {
+			return "", false, err
+		}
+		return v[0].String(), !v[0].negation(), nil
+	}
+	v, err := r.checkIgnore(ctx, []string{automationsDir, bare})
 	if err != nil {
 		return "", false, err
 	}
@@ -230,13 +244,22 @@ func (r *repo) automationsVerdict(ctx context.Context, tracked, untracked []stri
 	return dir.String(), true, nil
 }
 
-// readableDir: dir is absent (a parent may be a file) or its entries can be
+// readableDir: dir is absent (a parent may be a file), is not a real
+// directory (a link or a file: git does not descend into a link, so there is
+// nothing to read and nothing is read through it), or its entries can be
 // listed.
 func readableDir(dir string) error {
-	f, err := os.Open(dir)
+	st, err := os.Lstat(dir)
 	if gone(err) {
 		return nil
 	}
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		return nil
+	}
+	f, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

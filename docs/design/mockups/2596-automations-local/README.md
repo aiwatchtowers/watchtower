@@ -11,7 +11,7 @@ Automations
 │   Applies to every checkout of this repository on this Mac,          │
 │   session worktrees included.                                        │
 │   These recipes are still in git:                                    │
-│     .watchtower/automations/release.md                               │
+│     .watchtower/automations/deploy.md                               │
 │     .watchtower/automations/triage.md                                │
 │                                            [ Remove from Git… ]      │
 │                                                                      │

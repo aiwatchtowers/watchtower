@@ -19,7 +19,9 @@ struct AgentSettingsAutomationsSection: View {
     @State private var confirming: Int64?
 
     static let dialogTitle = "Remove these recipes from git?"
-    static let dialogMessage = "Watchtower stages their removal with `git rm --cached`. The files stay on this Mac. Commit the change yourself."
+    static let dialogMessage = "Watchtower stages their removal with `git rm --cached`. The files stay in this folder; "
+        + "another checkout that pulls the commit loses its copies, so copy them somewhere outside that checkout first. "
+        + "Commit the change yourself."
 
     /// Reads again when the bench's folders change — a folder moved by
     /// `workbench folder locate` keeps its id, so its path is in the key.
@@ -67,6 +69,12 @@ struct AgentSettingsAutomationsSection: View {
                 if row.showsPicker {
                     picker(row)
                         .disabled(!row.pickerEnabled)
+                }
+            }
+            if row.isLoading {
+                HStack(spacing: Spacing.small) {
+                    ProgressView().controlSize(.mini)
+                    caption(FolderAutomationsRow.readingCaption)
                 }
             }
             ForEach(row.captions, id: \.self) { caption($0) }

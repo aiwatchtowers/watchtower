@@ -469,6 +469,11 @@ func TestFolderAutomations_UntrackOverriddenNamesTheRule(t *testing.T) {
 	assert.Contains(t, res.Error, ".gitignore:1:!.watchtower/automations/")
 	assert.Contains(t, res.Error, "Change that rule first")
 	assert.NotContains(t, res.Error, "Only on This Mac")
+
+	// --set git from overridden drops our now-useless line.
+	got = f.readAutomations(t, id, "--set", "git")
+	assert.Equal(t, string(workbenchgit.AutomationsGit), got.State)
+	assert.False(t, ourAutomationsLine(t, repo))
 }
 
 // A bare relative alias in the working directory reaches B through a link:
@@ -521,5 +526,40 @@ func TestFolderAutomations_WriteByIDNameAndCaseVariant(t *testing.T) {
 		t.Skip("the temp volume is case-sensitive; no case variant to try")
 	}
 	assert.Equal(t, string(workbenchgit.AutomationsLocal), f.readAutomations(t, upper, "--set", "local").State)
+	assert.True(t, ourAutomationsLine(t, b))
+}
+
+// sameEntry matches one directory entry, never a link to it; on a
+// case-sensitive volume two folders whose names differ by case are two.
+func TestFolderAutomations_SameEntry(t *testing.T) {
+	root := t.TempDir()
+	lower := filepath.Join(root, "repo")
+	require.NoError(t, os.Mkdir(lower, 0o755))
+	link := filepath.Join(root, "alias")
+	require.NoError(t, os.Symlink(lower, link))
+
+	assert.True(t, sameEntry(lower, lower))
+	assert.False(t, sameEntry(link, lower), "a link is its own entry")
+	assert.False(t, sameEntry(filepath.Join(root, "absent"), lower))
+
+	upper := filepath.Join(root, "REPO")
+	if err := os.Mkdir(upper, 0o755); err != nil {
+		require.ErrorIs(t, err, os.ErrExist)
+		assert.True(t, sameEntry(upper, lower), "a case variant on a case-insensitive volume is the same folder")
+		t.Skip("the temp volume is case-insensitive; no second folder differing by case only")
+	}
+	assert.False(t, sameEntry(upper, lower), "two folders differing by case are two on a case-sensitive volume")
+}
+
+// A link in a parent directory reaches the very folder stored on the row:
+// the write is allowed and lands in that folder.
+func TestFolderAutomations_ParentDirectoryAliasAllowed(t *testing.T) {
+	f := newFolderFixture(t)
+	b, _ := f.gitRepoOnBench(t)
+	link := filepath.Join(plainDir(t, "aliases"), "parent")
+	require.NoError(t, os.Symlink(filepath.Dir(b), link))
+	ref := filepath.Join(link, filepath.Base(b))
+
+	assert.Equal(t, string(workbenchgit.AutomationsLocal), f.readAutomations(t, ref, "--set", "local").State)
 	assert.True(t, ourAutomationsLine(t, b))
 }

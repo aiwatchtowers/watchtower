@@ -131,11 +131,6 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 		if fa, warning, err = readFolderAutomations(cmd, o); err != nil {
 			return err
 		}
-		if folderFlagSet == string(workbenchgit.AutomationsLocal) &&
-			fa.State != workbenchgit.AutomationsLocal && fa.State != workbenchgit.AutomationsOverridden {
-			return folderRefused(cmd, fc.database, &workbenchfolders.Refusal{Code: folderCodeNotApplied,
-				Detail: fmt.Sprintf("%s's automations are still %s after the line was written; the state did not change.", f.Name, fa.State)})
-		}
 	}
 	out := folderAutomationsJSON{FolderID: f.ID, State: string(fa.State), IgnoredBy: fa.IgnoredBy,
 		Tracked: fa.Tracked, StagedRemoval: fa.StagedRemoval, Untracked: fa.Untracked, Warning: warning}
@@ -148,11 +143,13 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 
 // resolveAutomationsFolder is the bench folder --folder names
 // (workbenchfolders.Resolve). A write goes on only when ref named that row
-// itself: its id, its name, or its stored path as written (expanded as
-// Resolve expands it, case ignored as APFS ignores it, links not followed).
-// A ref that reaches the row only through a link — an alias, a link at
-// another folder's old path — is refused, so a write never lands in a folder
-// the owner did not name.
+// itself: its id, its name, or a path to the same directory entry (sameEntry
+// on the ref expanded as Resolve expands it). What is guaranteed: a ref whose
+// last component is a link — a link at the folder's own path, a relative or
+// `~/` alias, a link at another folder's old path — is refused, so a write
+// never lands through a link the owner did not name as the folder. Links in
+// parent directories pass (os.Lstat follows them), as does a case variant on
+// a case-insensitive volume: both reach the very directory stored on the row.
 func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int64, ref string, write bool) (db.WorkbenchFolder, error) {
 	f, err := workbenchfolders.Resolve(ctx, database, benchID, ref)
 	if err != nil || !write {
@@ -160,11 +157,27 @@ func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int6
 	}
 	ref = strings.TrimSpace(ref)
 	if ref == strconv.FormatInt(f.ID, 10) || strings.EqualFold(ref, f.Name) ||
-		strings.EqualFold(workbenchfolders.ExpandedForm(ref), f.FolderPath) {
+		sameEntry(workbenchfolders.ExpandedForm(ref), f.FolderPath) {
 		return f, nil
 	}
 	return db.WorkbenchFolder{}, &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound,
 		Detail: fmt.Sprintf("%s reaches this folder through a link; pass the folder's id or its path as stored (%s).", ref, f.FolderPath)}
+}
+
+// sameEntry: a and b are one string, or name one directory entry
+// (os.Lstat + os.SameFile). The last component is never followed, so a link
+// there is its own inode and never matches what it points at; links in the
+// parent directories are followed.
+func sameEntry(a, b string) bool {
+	if a == b {
+		return true
+	}
+	sa, err := os.Lstat(a)
+	if err != nil {
+		return false
+	}
+	sb, err := os.Lstat(b)
+	return err == nil && os.SameFile(sa, sb)
 }
 
 // folderGone refuses (not_found) a folder no longer at its stored path:

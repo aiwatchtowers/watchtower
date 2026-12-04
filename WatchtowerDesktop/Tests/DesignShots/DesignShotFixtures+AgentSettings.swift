@@ -93,7 +93,7 @@ enum AgentSettingsShotFixtures {
     }
 
     nonisolated private static func automationsJSON(_ folderID: Int64, _ state: String, tracked: Bool) -> String {
-        let recipes = tracked ? #"".watchtower/automations/release.md",".watchtower/automations/triage.md""# : ""
+        let recipes = tracked ? #"".watchtower/automations/deploy.md",".watchtower/automations/triage.md""# : ""
         return #"{"folder_id":\#(folderID),"state":"\#(state)","tracked":[\#(recipes)],"staged_removal":[],"untracked":[]}"#
     }
 

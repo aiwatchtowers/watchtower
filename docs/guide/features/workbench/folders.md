@@ -94,7 +94,7 @@ Recipes in a folder's `.watchtower/automations/` go to git by default. To keep t
 
 **Only on This Mac** writes one line into `.git/info/exclude`; nothing is written into the repository. Every checkout of the repository on this Mac shares that file, so the choice applies to all of them. A session worktree checks out the recipes its starting commit still tracks; once that commit no longer tracks them, a new session worktree has none. To change one by hand, edit the bench folder's file.
 
-Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
+Recipes already committed stay in git, listed under **These recipes are still in git:**. **Remove from Git…** stages their removal and keeps the files; you commit it yourself. Another checkout that pulls that commit loses its copies, so copy them somewhere outside that checkout first. The line stays when the folder leaves the bench: put it back and choose **In Git**, or delete the line by hand.
 
 ## When it's empty or wrong
 

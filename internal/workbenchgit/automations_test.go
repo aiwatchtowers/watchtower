@@ -395,6 +395,9 @@ func TestAutomationsState_UnreadableRecipeDirFails(t *testing.T) {
 	dir := newRepo(t)
 	writeRecipe(t, dir)
 	writeFile(t, dir, ".gitignore", ".watchtower/automations/*\n!.watchtower/automations/release.md\n")
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0311 directory")
+	}
 	rd := filepath.Join(dir, ".watchtower", "automations")
 	if err := os.Chmod(rd, 0o311); err != nil {
 		t.Fatal(err)
@@ -403,5 +406,61 @@ func TestAutomationsState_UnreadableRecipeDirFails(t *testing.T) {
 	fa, err := ReadFolderAutomations(t.Context(), Options{Folder: dir})
 	if err == nil {
 		t.Fatalf("got %+v with no error, want the unreadable directory reported", fa)
+	}
+}
+
+// A recipe directory that is a link is never listed: git does not descend
+// into a link, so there is nothing to read, and the state comes from git
+// (the unreadable target would fail any read through the link).
+func TestAutomationsState_LinkedRecipeDirIsNotRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a 0o000 directory")
+	}
+	dir := newRepo(t)
+	target := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".watchtower"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, ".watchtower", "automations")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(target, 0o755) })
+	fa, err := ReadFolderAutomations(t.Context(), Options{Folder: dir})
+	if err != nil {
+		t.Fatalf("got %v, want the link left unread", err)
+	}
+	if fa.State != AutomationsGit || len(fa.Tracked) != 0 || len(fa.Untracked) != 0 {
+		t.Fatalf("got %+v, want git with nothing listed", fa)
+	}
+}
+
+// A file (not a directory) at the recipe path is not ignored by our
+// directory-only line: git status still shows it, so the state is never
+// local, tracked or untracked.
+func TestAutomationsState_FileAtTheRecipePathIsNotLocal(t *testing.T) {
+	for _, tracked := range []bool{true, false} {
+		dir := newRepo(t)
+		if err := os.MkdirAll(filepath.Join(dir, ".watchtower"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if tracked {
+			commit(t, dir, ".watchtower/automations", "not a folder\n", "a file")
+		} else {
+			writeFile(t, dir, ".watchtower/automations", "not a folder\n")
+		}
+		setLocal(t, dir)
+		fa, err := ReadFolderAutomations(t.Context(), Options{Folder: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fa.State != AutomationsOverridden {
+			t.Fatalf("tracked=%v: got %+v, want overridden (our line does not ignore a file)", tracked, fa)
+		}
+		if st := gitIn(t, dir, "status", "--porcelain", "--", ".watchtower/automations"); !tracked && st == "" {
+			t.Fatal("git status should show the untracked file")
+		}
 	}
 }

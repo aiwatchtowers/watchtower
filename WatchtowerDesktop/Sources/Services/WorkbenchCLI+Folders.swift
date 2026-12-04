@@ -253,7 +253,8 @@ struct FolderAutomations: Decodable, Equatable, Sendable {
 
 /// `workbench folder automations` refused the call (`ok: false`, exit 0).
 struct FolderAutomationsRefusal: LocalizedError, Equatable {
-    /// The raw code: `not_found`, `not_git`, `ignored_elsewhere`, `not_ignored`.
+    /// The raw code, e.g. `not_found`, `not_git`, `ignored_elsewhere`,
+    /// `not_ignored`, `not_applied`; the full list is in docs/features/workbench.md.
     let code: String
     let error: String
 
