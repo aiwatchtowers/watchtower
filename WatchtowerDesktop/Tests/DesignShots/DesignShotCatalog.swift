@@ -703,6 +703,7 @@ enum DesignShotCatalog {
             + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
             + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
             + SessionDecisionsMockShotFixtures.shots // Session decisions journal (#2640), design only.
+            + SessionDecisionsBuiltShotFixtures.shots // The same list as built (#2640 T6), against the mockups.
             + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.
             + WorkchatPolishMockShotFixtures.shots // Workchat polish spec (#2201), design only.
             + WorkchatHighlightShotFixtures.shots // The agent text's highlights on the built feed (#2201 T2).

@@ -357,6 +357,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(SessionDecisionsMockShotFixtures.shots)
     }
 
+    /// The same list as built (#2640 T6), on the mockups' rows.
+    func testSessionDecisionsBuiltShotsRender() throws {
+        try renderShots(SessionDecisionsBuiltShotFixtures.shots)
+    }
+
     /// The same states from the built views (#2412): an entry on each
     /// question and step, each item's chat with its card, plus the question
     /// view scrolled to question 3, that question's chat opened and closed
