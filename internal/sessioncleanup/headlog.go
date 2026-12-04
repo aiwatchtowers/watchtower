@@ -175,7 +175,8 @@ func (r *repoState) usedElsewhere(skip string, created map[string]headEntry) (us
 // created in is gone, its HEAD log with it: the plan saw the creation
 // there, which stands in for that log only. Everything else is read now:
 // name's ref log must still open with its creation (unreadable → unknown,
-// none → not owned) and no listed worktree may name it since.
+// none → not owned) and record no rename, and no listed worktree may name
+// it since.
 func (r *repoState) recheckCreated(name string) (owned, unknown bool) {
 	birth, ok, err := branchCreation(r.commonDir, name)
 	switch {
@@ -183,6 +184,9 @@ func (r *repoState) recheckCreated(name string) (owned, unknown bool) {
 		return false, true
 	case !ok:
 		return false, false
+	}
+	if renamedSinceBirth(r.commonDir, name) {
+		return false, false // renamed since: not followed, kept as in the plan
 	}
 	used, unk := r.usedElsewhere("", map[string]headEntry{name: birth})
 	return !used[name] && !unk, !used[name] && unk
@@ -340,7 +344,7 @@ func startEffect(msg string) (unsure, void bool) {
 	switch {
 	case strings.HasPrefix(op, "commit"):
 		return false, false
-	case strings.HasPrefix(op, "rebase") || strings.HasPrefix(op, "pull --rebase (") || strings.HasPrefix(op, "pull -r ("):
+	case strings.HasPrefix(op, "rebase") || strings.HasPrefix(op, "pull ") && strings.HasSuffix(op, " (finish)"):
 		return true, false
 	default:
 		return false, strings.Contains(msg, "refs/heads/")

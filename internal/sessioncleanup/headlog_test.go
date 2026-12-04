@@ -494,6 +494,10 @@ func TestApplyRecheckOfHeadLogBranchRunsTheExclusionFresh(t *testing.T) {
 		{"its ref log became unreadable", ReasonCreatedUnknown, func(f *fixture, _ string) {
 			unreadable(f.t, filepath.Join(f.repo, ".git", "logs", "refs", "heads", "feat", "x"))
 		}},
+		{"it was renamed away and back", ReasonNotThisSession, func(f *fixture, _ string) {
+			gitIn(f.t, f.repo, "branch", "-m", "feat/x", "feat/x-tmp")
+			gitIn(f.t, f.repo, "branch", "-m", "feat/x-tmp", "feat/x")
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -635,18 +639,19 @@ func TestHeadLogStartEffectReadsTheOperationOnly(t *testing.T) {
 	t.Parallel()
 	type effect struct{ unsure, void bool }
 	for msg, want := range map[string]effect{
-		"rebase (finish): returning to refs/heads/x":        {unsure: true},
-		"rebase -i (finish): returning to refs/heads/x":     {unsure: true},
-		"rebase: checkout x":                                {unsure: true},
-		"pull --rebase (finish): returning to refs/heads/x": {unsure: true},
-		"returning to refs/heads/owner":                     {void: true},
-		"Branch: renamed refs/heads/a to refs/heads/b":      {void: true},
-		"switch to refs/heads/owner":                        {void: true},
-		"commit: Document refs/heads/main":                  {},
-		"commit: returning to refs/heads/main":              {},
-		"commit (amend): returning to refs/heads/main":      {},
-		"reset: moving to HEAD":                             {},
-		"merge feat/x: Fast-forward":                        {},
+		"rebase (finish): returning to refs/heads/x":                    {unsure: true},
+		"rebase -i (finish): returning to refs/heads/x":                 {unsure: true},
+		"rebase: checkout x":                                            {unsure: true},
+		"pull --rebase (finish): returning to refs/heads/x":             {unsure: true},
+		"pull --rebase origin main (finish): returning to refs/heads/x": {unsure: true},
+		"returning to refs/heads/owner":                                 {void: true},
+		"Branch: renamed refs/heads/a to refs/heads/b":                  {void: true},
+		"switch to refs/heads/owner":                                    {void: true},
+		"commit: Document refs/heads/main":                              {},
+		"commit: returning to refs/heads/main":                          {},
+		"commit (amend): returning to refs/heads/main":                  {},
+		"reset: moving to HEAD":                                         {},
+		"merge feat/x: Fast-forward":                                    {},
 	} {
 		if u, v := startEffect(msg); u != want.unsure || v != want.void {
 			t.Errorf("startEffect(%q) = %v, %v, want %+v", msg, u, v, want)
