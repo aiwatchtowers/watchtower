@@ -39,6 +39,16 @@ type BuiltinContext struct {
 	// the secret list; nil means chatsandbox.SecretPaths. Tests set both.
 	Home    string
 	Secrets []chatsandbox.SecretPath
+
+	// memo holds what one decision looks up more than once (the homes, the
+	// trusted folders walked); decideBuiltin sets it on its per-decision
+	// copy, so nothing outlives the decision (R-L).
+	memo *decisionMemo
+}
+
+type decisionMemo struct {
+	homes []string
+	dirs  map[string]string
 }
 
 // noCardTools need no card (P5): they name no path and run nothing on the
@@ -99,27 +109,32 @@ func credentialsReason(what string) Decision {
 // the secret lists, Bash and WebFetch ask unless an owner rule matches, and
 // anything outside the chat set is denied.
 func (p Policy) decideBuiltin(c Call) Decision {
-	// A copy per decision, its secret list carrying where each secret's
-	// symlinks lead now (a link made after start is seen).
-	bc := *p.Builtin
-	bc.Secrets = chatsandbox.WithAliases(bc.secrets(), bc.homes())
-	b := &bc
 	if noCardTools[c.Tool] {
 		return Decision{Verdict: Allow, Reason: "needs no card"}
 	}
+	switch c.Tool {
+	case "BashOutput", "KillShell":
+		return Decision{Verdict: Ask, Reason: c.Tool + " acts on a running command"}
+	case "WebFetch":
+		return p.Builtin.decideFetch(c)
+	case "Read", "Grep", "Glob", "LS", "Edit", "Write", "NotebookEdit", "Bash":
+	default:
+		return deny("%s is not available in this chat", c.Tool)
+	}
+	// A path tool: a copy per decision, its secret list carrying where each
+	// secret's symlinks lead now (a link made after start is seen), walked
+	// with the same scoped permission the decision uses (R-I).
+	bc := *p.Builtin
+	bc.memo = &decisionMemo{homes: bc.homes(), dirs: map[string]string{}}
+	bc.Secrets = chatsandbox.WithAliases(bc.secrets(), bc.homes(), bc.trusted()...)
+	b := &bc
 	switch c.Tool {
 	case "Read", "Grep", "Glob", "LS":
 		return b.decideRead(c)
 	case "Edit", "Write", "NotebookEdit":
 		return b.decideEdit(c)
-	case "Bash":
-		return b.decideBash(c)
-	case "BashOutput", "KillShell":
-		return Decision{Verdict: Ask, Reason: c.Tool + " acts on a running command"}
-	case "WebFetch":
-		return b.decideFetch(c)
 	}
-	return deny("%s is not available in this chat", c.Tool)
+	return b.decideBash(c)
 }
 
 func (b *BuiltinContext) home() string {
@@ -132,6 +147,9 @@ func (b *BuiltinContext) home() string {
 
 // homes are the folders whose protected places are never touched.
 func (b *BuiltinContext) homes() []string {
+	if b.memo != nil && b.memo.homes != nil {
+		return b.memo.homes
+	}
 	homes := chatsandbox.AccountHomes()
 	if h := b.home(); h != "" && !slices.Contains(homes, h) {
 		homes = append(homes, h)
@@ -185,14 +203,16 @@ func (b *BuiltinContext) locate(raw string) spot {
 		p = strings.TrimSuffix(b.Cwd, "/") + "/" + p
 	}
 	s := spot{lexical: chatsandbox.Lexical(p)}
-	trusted := b.trusted()
-	if chatsandbox.Protected(s.lexical, b.homes()) && !slices.ContainsFunc(trusted, func(t string) bool {
+	// Only a trusted folder lying inside a protected folder opens it; a
+	// home or "/" as the chat's folder opens nothing (R-I).
+	exempt := chatsandbox.Exempt(b.trusted(), b.homes())
+	if chatsandbox.Protected(s.lexical, b.homes()) && !slices.ContainsFunc(exempt, func(t string) bool {
 		return chatsandbox.Within(s.lexical, t, false)
 	}) {
 		s.err = chatsandbox.ErrProtected
 		return s
 	}
-	s.resolved, s.err = chatsandbox.Walk(p, b.homes(), trusted...)
+	s.resolved, s.err = chatsandbox.Walk(p, b.homes(), b.trusted()...)
 	return s
 }
 
@@ -214,7 +234,16 @@ func (b *BuiltinContext) resolveDir(dir string) string {
 	if dir == "" {
 		return ""
 	}
-	return chatsandbox.Resolve(dir, b.homes(), dir)
+	if b.memo != nil {
+		if r, ok := b.memo.dirs[dir]; ok {
+			return r
+		}
+	}
+	r := chatsandbox.Resolve(dir, b.homes(), dir)
+	if b.memo != nil {
+		b.memo.dirs[dir] = r
+	}
+	return r
 }
 
 // within reports whether the resolved p lies in a trusted folder (either
@@ -270,8 +299,12 @@ func (b *BuiltinContext) alwaysOffered(dir string) bool {
 	if d == "/" || filepath.Dir(d) == "/" {
 		return false
 	}
-	if chatsandbox.Protected(d, b.homes()) && !slices.ContainsFunc(b.trusted(), func(t string) bool {
-		return chatsandbox.Within(d, t, false) || chatsandbox.Within(d, b.resolveDir(t), false)
+	var trusted []string
+	for _, t := range b.trusted() {
+		trusted = append(trusted, t, b.resolveDir(t))
+	}
+	if chatsandbox.Protected(d, b.homes()) && !slices.ContainsFunc(chatsandbox.Exempt(trusted, b.homes()), func(t string) bool {
+		return chatsandbox.Within(d, t, false)
 	}) {
 		return false
 	}
@@ -465,28 +498,26 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 }
 
 // sensitive reports whether an edit target has a component that can make
-// code run when edited (sensitiveNames, case folded), counted from the
-// chat's trusted folder the path lies in — so a workbench that is itself
-// a worktree under <repo>/.claude/worktrees is not all "assistant
-// settings" — or over the whole path when it lies in none.
+// code run when edited (sensitiveNames, case folded) anywhere in the whole
+// path, whatever the trusted folder (a workbench at ~/.claude still cards
+// its settings.json). The only part skipped is a session worktree's own
+// .claude/worktrees/<name> prefix, so files in a worktree checkout are not
+// all "assistant settings" (R-K).
 func (b *BuiltinContext) sensitive(s spot) bool {
 	for _, p := range []string{s.lexical, s.resolved} {
 		if p == "" {
 			continue
 		}
-		rel := p
-		best := ""
-		for _, t := range b.trusted() {
-			for _, root := range []string{t, b.resolveDir(t)} {
-				if chatsandbox.Within(p, root, false) && len(root) > len(best) {
-					best = root
-				}
+		parts := strings.Split(p, "/")
+		for i := 0; i < len(parts); i++ {
+			part := parts[i]
+			// A session worktree's own prefix (.claude/worktrees/<name>/)
+			// is a checkout, not assistant config; everything inside it is
+			// checked as any other folder (R-K).
+			if strings.EqualFold(part, ".claude") && i+3 < len(parts) && parts[i+1] == "worktrees" {
+				i += 2
+				continue
 			}
-		}
-		if best != "" {
-			rel = strings.TrimPrefix(strings.TrimPrefix(p, best), "/")
-		}
-		for _, part := range strings.Split(rel, "/") {
 			for _, name := range sensitiveNames {
 				if strings.EqualFold(part, name) {
 					return true
@@ -549,15 +580,20 @@ func localHost(host string) bool {
 // numericHost reports a host the resolver may read as an address although
 // net.ParseIP does not (inet_aton forms: 127.1, 2130706433, 0x7f.0.0.1).
 func numericHost(host string) bool {
-	if strings.Trim(host, "0123456789.") == "" {
-		return true
-	}
-	for _, part := range strings.Split(host, ".") {
-		if strings.HasPrefix(part, "0x") {
-			return true
+	// inet_aton's forms: every label decimal, octal (leading 0) or hex
+	// (0x…). One named label makes it a name (0xdocs.example.com) (R-M).
+	for _, part := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		digits := "0123456789"
+		if hex, ok := strings.CutPrefix(part, "0x"); ok {
+			part, digits = hex, "0123456789abcdef"
+		} else if part == "" {
+			return false
+		}
+		if strings.Trim(part, digits) != "" {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func (b *BuiltinContext) decideFetch(c Call) Decision {
@@ -661,17 +697,17 @@ func bashRule(line string) (pattern, label string, words []string, ok bool) {
 // text after its letter and the tail from its first "/".
 func pathCandidates(w string) []string {
 	out := []string{w}
-	if _, v, ok := strings.Cut(w, "="); ok {
-		if v != "" {
-			out = append(out, v)
-		}
-		return out
-	}
+	// A short option may glue its value whatever that value holds, an "="
+	// included (-o/abs/evil=.plist), so it always gives its glued value and
+	// the tail from its first slash (R-H).
 	if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 2 {
 		out = append(out, w[2:])
 		if i := strings.Index(w, "/"); i > 2 {
 			out = append(out, w[i:])
 		}
+	}
+	if _, v, ok := strings.Cut(w, "="); ok && v != "" {
+		out = append(out, v)
 	}
 	return out
 }

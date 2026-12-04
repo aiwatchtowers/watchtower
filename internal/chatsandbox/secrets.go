@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // SecretKind says who refuses a secret path.
@@ -168,10 +169,36 @@ func ExpandSecrets(homes []string) []SecretPath {
 // WithAliases is list plus, for each entry, the spelling its symlinks
 // lead to now (when different): call it per decision, so a credential
 // folder linked elsewhere after start is still a secret where it lands.
-func WithAliases(list []SecretPath, homes []string) []SecretPath {
+//
+// allowed are the caller's trusted folders, with the same scoped
+// permission Walk gives them (Exempt): a secret linked into a workbench
+// under ~/Documents is found where it lands, nothing else protected is
+// touched.
+func WithAliases(list []SecretPath, homes []string, allowed ...string) []SecretPath {
 	out := slices.Clone(list)
+	homes = homeSpellings(homes)
+	allowed = exempt(allowed, homes)
+	// Entries share their folders (~/.config, ~/Library): each folder is
+	// walked once, then each entry's last component from there (R-L).
+	dirs := map[string]string{}
 	for _, s := range list {
-		if r := Resolve(s.Path, homes); r != filepath.Clean(s.Path) {
+		clean := filepath.Clean(s.Path)
+		if !filepath.IsAbs(clean) {
+			continue
+		}
+		dir, base := filepath.Split(clean)
+		d, seen := dirs[dir]
+		if !seen {
+			var err error
+			if d, err = walk(dir, homes, allowed); err != nil {
+				d = ""
+			}
+			dirs[dir] = d
+		}
+		if d == "" {
+			continue
+		}
+		if r, err := walkFrom(d, base, homes, allowed); err == nil && r != clean {
 			out = append(out, SecretPath{Path: r, Kind: s.Kind})
 		}
 	}
@@ -311,11 +338,25 @@ func evalOr(p string) string {
 	return Lexical(p)
 }
 
+// rootSpellings are ProtectedRoots as written and symlink-resolved,
+// read once: system mount points (/home is an autofs link).
+var rootSpellings = sync.OnceValue(func() []string {
+	var out []string
+	for _, r := range ProtectedRoots {
+		for _, sp := range []string{r, evalOr(r)} {
+			if !slices.Contains(out, sp) {
+				out = append(out, sp)
+			}
+		}
+	}
+	return out
+})
+
 // protectedIn is Protected against homes already spelled both ways.
 func protectedIn(path string, homes []string) bool {
 	p := Lexical(path)
-	for _, r := range ProtectedRoots {
-		if Within(p, r, true) || Within(p, evalOr(r), true) {
+	for _, r := range rootSpellings() {
+		if Within(p, r, true) {
 			return true
 		}
 	}
@@ -329,6 +370,44 @@ func protectedIn(path string, homes []string) bool {
 	return false
 }
 
+// Exempt are the trusted folders that may open a protected folder: only
+// one lying strictly inside a protected folder (a workbench at
+// ~/Documents/acme). A trusted folder that is a protected folder, or an
+// ancestor of one (a home, "/", ~/Library), exempts nothing. Each is also
+// given in its spelling under the other spelling of its home (a home that
+// is a symlink), never widened to its siblings.
+func Exempt(trusted, homes []string) []string {
+	return exempt(trusted, homeSpellings(homes))
+}
+
+// exempt is Exempt against homes already spelled both ways.
+func exempt(trusted, homes []string) []string {
+	var out []string
+	add := func(p string) {
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	for _, t := range trusted {
+		if !filepath.IsAbs(t) {
+			continue
+		}
+		t = Lexical(t)
+		if !protectedIn(filepath.Dir(t), homes) {
+			continue
+		}
+		add(t)
+		for _, h := range homes {
+			if rest, ok := strings.CutPrefix(t, strings.TrimSuffix(h, "/")+"/"); ok {
+				for _, other := range homes {
+					add(filepath.Join(other, rest))
+				}
+			}
+		}
+	}
+	return out
+}
+
 // Walk resolves an absolute path the way the system walks it, one
 // component at a time: a ".." climbs from where the walk physically is, a
 // symlink is read and followed. Before each component is looked at,
@@ -338,31 +417,54 @@ func protectedIn(path string, homes []string) bool {
 // ErrDangling. The data volume's firmlink spelling is folded when the disk
 // confirms both name the same folder. A relative path is only cleaned.
 //
-// allowed are trusted folders the walk may enter although they lie in a
+// allowed are trusted folders, scoped by Exempt: only one lying inside a
 // protected folder (a workbench under ~/Documents, where the chat already
-// works): a component that is one of them, inside one, or on the way to
-// one is not refused. Where the walk lands is still the caller's to check.
+// works) opens anything. A component inside one is not refused, nor a
+// protected ancestor the walk passes on the way to one; but a walk that
+// ends on a protected path outside every allowed folder (a link in the
+// workbench pointing at ~/Documents) is ErrProtected (R-J).
 func Walk(path string, homes []string, allowed ...string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return filepath.Clean(path), nil
 	}
 	homes = homeSpellings(homes)
+	return walk(path, homes, exempt(allowed, homes))
+}
+
+// walk is Walk against homes spelled both ways and allowed already scoped
+// by exempt.
+func walk(path string, homes, allowed []string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
+	}
+	return walkFrom("/", path, homes, allowed)
+}
+
+// walkFrom walks path's components starting at cur, a folder already
+// walked (physical, absolute).
+func walkFrom(cur, path string, homes, allowed []string) (string, error) {
+	// inside reports a protected p within an allowed folder: it may be
+	// touched and may be where the walk ends.
+	inside := func(p string) bool {
+		return slices.ContainsFunc(allowed, func(a string) bool { return Within(Lexical(p), a, false) })
+	}
+	// refused: a protected component neither inside an allowed folder nor
+	// on the way to one.
 	refused := func(p string) bool {
-		if !protectedIn(p, homes) {
+		if !protectedIn(p, homes) || inside(p) {
 			return false
 		}
-		for _, a := range allowed {
-			if a == "" {
-				continue
-			}
-			a = Lexical(a)
-			if Within(Lexical(p), a, false) || Within(a, Lexical(p), false) {
-				return false
-			}
-		}
-		return true
+		return !slices.ContainsFunc(allowed, func(a string) bool { return Within(a, Lexical(p), false) })
 	}
-	if refused(path) {
+	// landed is Walk's result checked: passing a protected ancestor of an
+	// allowed folder is fine, ending on it is not (R-J).
+	landed := func(r string) (string, error) {
+		if protectedIn(r, homes) && !inside(r) {
+			return "", ErrProtected
+		}
+		return r, nil
+	}
+	if refused(filepath.Join(cur, path)) {
 		return "", ErrProtected
 	}
 	type comp struct {
@@ -377,7 +479,6 @@ func Walk(path string, homes []string, allowed ...string) (string, error) {
 		return out
 	}
 	queue := split(path, false)
-	cur := "/"
 	hops := 0
 	for len(queue) > 0 {
 		c := queue[0]
@@ -405,7 +506,7 @@ func Walk(path string, homes []string, allowed ...string) (string, error) {
 			if c.fromLink {
 				return "", ErrDangling
 			}
-			return foldFirmlink(filepath.Join(rest...), homes), nil
+			return landed(foldFirmlink(filepath.Join(rest...), homes))
 		}
 		if err != nil {
 			return "", err
@@ -426,7 +527,7 @@ func Walk(path string, homes []string, allowed ...string) (string, error) {
 		}
 		queue = append(split(target, true), queue...)
 	}
-	return foldFirmlink(cur, homes), nil
+	return landed(foldFirmlink(cur, homes))
 }
 
 // foldFirmlink maps a /System/Volumes/Data/X spelling to /X when the

@@ -255,3 +255,36 @@ func TestSecrets_WithAliasesSeesLaterLinks(t *testing.T) {
 		t.Errorf("WithAliases: %v, %v", k, ok)
 	}
 }
+
+// Round 3, R-I: only a trusted folder inside a protected folder opens it;
+// a home, "/" or ~/Library opens nothing.
+func TestSecrets_ExemptScoped(t *testing.T) {
+	home, _ := fakeHome(t)
+	wb := filepath.Join(home, "Documents", "acme")
+	got := Exempt([]string{home, "/", filepath.Join(home, "Library"), filepath.Join(home, "Documents"), wb}, []string{home})
+	if len(got) != 1 || got[0] != wb {
+		t.Errorf("Exempt = %v; want only %s", got, wb)
+	}
+	if _, err := Walk(filepath.Join(home, "Documents", "x"), []string{home}, home); !errors.Is(err, ErrProtected) {
+		t.Errorf("Walk with the home allowed = %v; want ErrProtected", err)
+	}
+}
+
+// Round 3, R-J: a walk may pass a protected ancestor of an allowed folder,
+// never end on it.
+func TestSecrets_WalkEndOnProtectedAncestor(t *testing.T) {
+	home, _ := fakeHome(t)
+	wb := filepath.Join(home, "Documents", "acme")
+	if err := os.MkdirAll(wb, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "Documents"), filepath.Join(wb, "up")); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Walk(filepath.Join(wb, "main.go"), []string{home}, wb); err != nil || r != filepath.Join(wb, "main.go") {
+		t.Errorf("Walk in the workbench = %q, %v", r, err)
+	}
+	if _, err := Walk(filepath.Join(wb, "up"), []string{home}, wb); !errors.Is(err, ErrProtected) {
+		t.Errorf("Walk onto ~/Documents = %v; want ErrProtected", err)
+	}
+}
