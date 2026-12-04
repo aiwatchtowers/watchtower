@@ -14,7 +14,7 @@ You remember a thing was discussed, but not where. Ask the assistant "what did w
 - Slack threads and channel days, Gmail and IMAP threads, Jira and Linear issues with their comments;
 - calendar events, meeting transcripts and recaps, digest topics, ideas and decisions;
 - artifacts from your AI chats that you added with **Add to Knowledge** (see [Artifacts in Chats](ai-chat-artifacts.md));
-- the text files (`.md`, `.markdown`, `.txt`) of a workbench folder, visible only to that workbench's own sessions;
+- the text files (`.md`, `.markdown`, `.txt`) of a workbench folder, visible only to that workbench's own sessions and to chats tied to it (a chat about one of its targets, automations or asks);
 - the Confluence spaces you select (pages, blog posts, comments and the text of attachments).
 
 Memory is not part of this index; the assistant reads it separately. A deleted source row leaves the index within one cycle, a Slack message deleted today within a sync cycle or two, an older one when the day-by-day check reaches its day (see [Privacy](../concepts/privacy.md#when-something-is-deleted-at-the-source)).

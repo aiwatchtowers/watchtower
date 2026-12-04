@@ -30,8 +30,9 @@ type getTargetArgs struct {
 func NewListTargets() *Tool {
 	return &Tool{
 		Name: "list_targets",
-		Description: "List the user's personal action items (targets), optionally filtered by status, priority, level, or ownership; " +
-			"in a workbench session archived targets are left out unless include_archived.",
+		Description: "List targets, optionally filtered by status, priority, level, or ownership: the owner's personal action " +
+			"items, or — in a workbench session or a chat bound to a workbench (a target's, an automation's or an " +
+			"ask's chat) — that workbench's board targets only, archived ones left out unless include_archived.",
 		InputSchema:       mustSchema[listTargetsArgs]("list_targets"),
 		Access:            AccessRead,
 		seesChatWorkbench: true,

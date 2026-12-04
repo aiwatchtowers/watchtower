@@ -149,7 +149,8 @@ func TestSearchKnowledge_WorkbenchScopeErrors(t *testing.T) {
 
 	_, err := searchIn(t, reg, 0, `{"queries":["стейдж"],"workbench_scope":"only"}`)
 	require.ErrorAs(t, err, &ve)
-	assert.Equal(t, "workbench_scope works only in a workbench session (watchtower mcp --workbench N) or a chat project's chat", ve.Msg)
+	assert.Equal(t, "workbench_scope works only in a workbench session (watchtower mcp --workbench N), "+
+		"a chat bound to a workbench or a chat project's chat", ve.Msg)
 
 	_, err = searchIn(t, reg, p, `{"queries":["стейдж"],"workbench_scope":"all"}`)
 	require.ErrorAs(t, err, &ve)

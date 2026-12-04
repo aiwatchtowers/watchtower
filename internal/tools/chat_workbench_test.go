@@ -177,6 +177,11 @@ func TestChatBinding_TargetReadsSeeOnlyTheBoundWorkbench(t *testing.T) {
 	require.NoError(t, get(bound, fx.aTarget), "its own workbench's target")
 	assert.EqualError(t, get(bound, fx.bTarget), fmt.Sprintf("no target with id %d", fx.bTarget))
 	assert.EqualError(t, get(bound, fx.plain), fmt.Sprintf("no target with id %d", fx.plain))
+	board, err := reg.CallRead(ctx, "workbench_board", json.RawMessage(`{}`), bound)
+	require.NoError(t, err, "the bound chat reads its workbench's board")
+	shown, err := json.Marshal(board)
+	require.NoError(t, err)
+	assert.Contains(t, string(shown), "Alpha feature")
 
 	unbound := chatBinding("main", 0)
 	plain := list(unbound)
@@ -243,4 +248,26 @@ func TestChatBinding_ResolveErrorFailsClosed(t *testing.T) {
 	listed, err := reg.ListFor(b)
 	require.ErrorIs(t, err, readErr, "the read error reaches the caller to log")
 	assert.NotEmpty(t, listed, "the tool list is still served; each call fails")
+}
+
+// The model is told what a chat sees (ask #2118): list_targets and
+// search_knowledge name the bound chat's workbench scope, and an unbound
+// chat asking for workbench files is told it is bound to none.
+func TestChatBinding_ReadDescriptionsNameTheBoundChat(t *testing.T) {
+	for _, tc := range []struct{ tool *Tool }{{NewListTargets()}, {NewSearchKnowledge()}} {
+		assert.Contains(t, tc.tool.Description, "a chat bound to a workbench", tc.tool.Name)
+	}
+	schema, err := json.Marshal(NewSearchKnowledge().InputSchema)
+	require.NoError(t, err)
+	assert.Contains(t, string(schema), "only in a workbench session or a chat bound to a workbench")
+	assert.Contains(t, string(schema), "chats bound to a workbench")
+
+	d := openDB(t)
+	reg := New(d)
+	require.NoError(t, reg.Register(NewSearchKnowledge()))
+	_, err = reg.CallRead(context.Background(), "search_knowledge",
+		json.RawMessage(`{"queries":["x"],"sources":["project_doc"]}`), Binding{Surface: "main", ConversationID: 3})
+	var ve *ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, ve.Msg, "this chat is bound to no workbench")
 }
