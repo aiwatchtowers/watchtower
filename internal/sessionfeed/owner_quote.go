@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Refusals of MatchOwnerQuote.
@@ -28,13 +29,13 @@ const (
 )
 
 // quoteWords is s case-folded and split on whitespace, each word stripped
-// of the prose punctuation around it ("да," is "да"); a word that was only
-// such punctuation is dropped.
+// of the prose punctuation around it ("да," is "да"); a token with no
+// letter or digit left ("—", "…") is no word.
 func quoteWords(s string) []string {
 	var out []string
 	for _, w := range strings.Fields(strings.ToLower(s)) {
 		w = strings.TrimRight(strings.TrimLeft(w, quoteLeadingPunct), quoteTrailingPunct)
-		if w != "" {
+		if strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
 			out = append(out, w)
 		}
 	}

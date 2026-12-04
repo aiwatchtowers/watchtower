@@ -41,7 +41,8 @@ func TestRecordDecisionWiring_MissingTranscriptNamed(t *testing.T) {
 
 func TestRecordDecisionWiring_QuoteInLiveTranscriptDespiteMissingOld(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-old", "conv-live")
-	fx.transcript(t, "conv-live", feedUser("u1", "ok, keep the old schema for now"), feedAgent("a1", "m1", "will do"))
+	fx.transcript(t, "conv-live", feedUser("u0", "go on"), feedAgent("a0", "m0", "continuing"),
+		feedUser("u1", "ok, keep the old schema for now"), feedAgent("a1", "m1", "will do"))
 	rc, err := fx.recordDecision(t, "Keep the old schema")
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, "receipt: %+v", rc)
@@ -80,16 +81,24 @@ func TestOwnerTurns_LaunchPromptIsNeverOwnerWords(t *testing.T) {
 	}
 }
 
-// After a resume or /clear the tab's earlier conversation keeps its launch
-// prompt first: only that one turn is dropped, the later conversation's
-// first message is the owner's.
-func TestOwnerTurns_LaunchPromptDroppedOnlyInTheEarliestConversation(t *testing.T) {
-	fx := newSessionFeedFx(t, "conv-1", "conv-2")
-	fx.transcript(t, "conv-1", feedUser("u1", "launch says keep the old schema"), feedUser("u2", "then use the cache layer"))
-	fx.transcript(t, "conv-2", feedUser("u3", "ship the small fix first"))
+// Every conversation of the ledger may start with a launch prompt: a
+// resumed conversation another tab started, a fork or a replayed history
+// carries one at its start, and a replay may repeat it later. Each
+// conversation's first owner message, and any later turn with exactly its
+// text, is dropped; the owner's later messages stay (SDEC-01).
+func TestOwnerTurns_LaunchPromptDroppedInEveryConversation(t *testing.T) {
+	brief := sessionmsg.SubSessionHeader(7, "Parent", "acme") + "\n\nkeep the old schema everywhere"
+	fx := newSessionFeedFx(t, "conv-1", "conv-foreign")
+	fx.transcript(t, "conv-1", feedUser("u1", "start here please"), feedUser("u2", "then use the cache layer"))
+	fx.transcript(t, "conv-foreign", feedUser("u3", brief), feedAgent("a3", "m3", "on it"),
+		feedUser("u4", "ship the small fix first"), feedUser("u5", brief))
 	turns, missing, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
 	assert.Equal(t, []string{"then use the cache layer", "ship the small fix first"}, turns)
-	fx.quoteRefused(t, "keep the old schema")
+
+	fx.quoteRefused(t, "keep the old schema everywhere")
+	rc, err := fx.recordDecision(t, "ship the small fix first")
+	require.NoError(t, err)
+	assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"], "index 1 of a later conversation is the owner's")
 }

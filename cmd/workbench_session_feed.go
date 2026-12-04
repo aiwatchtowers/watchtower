@@ -348,7 +348,7 @@ func sessionFeedDirs() sessionfeed.Dirs {
 // sessionOwnerTurns is record_decision's owner_quote reader: the owner's
 // messages from every transcript the tab had (its whole ledger, resolved like
 // the feed's conversations), naming the ids whose transcript is gone, less
-// the tab's launch prompt (launchTurnDropped).
+// its launch prompts (launchTurnDropped).
 func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 	return func(ctx context.Context, sess *db.TerminalSession) ([]string, []string, error) {
 		a, ok := sessionagent.Of(sess.Kind)
@@ -371,25 +371,32 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading session %d's transcripts: %w", sess.ID, err)
 		}
-		return launchTurnDropped(convs, turns), missing, nil
+		return launchTurnDropped(turns), missing, nil
 	}
 }
 
-// launchTurnDropped is the turns' texts less the tab's launch prompt: the
-// first owner message of its earliest conversation. Whoever launched the tab
-// — the owner's start sheet, a work-on prompt, a parent agent's sub-session
-// brief, Watchman's next start — wrote it through the first-prompt env, so it
-// is never taken as the owner's words; the row does not record whether there
-// was one, so that turn is always dropped (a refusal at worst, never a
-// forged owner). Later conversations (resume, /clear) start with no launch
-// prompt.
-func launchTurnDropped(convs []sessionfeed.Conversation, turns []sessionfeed.OwnerTurn) []string {
+// launchTurnDropped is the turns' texts less every launch prompt: the
+// first owner message of each conversation of the tab's ledger, and any
+// later turn with exactly that text. Whoever launched the tab — the owner's
+// start sheet, a work-on prompt, a parent agent's sub-session brief,
+// Watchman's next start — wrote it through the first-prompt env, and a
+// resumed conversation another tab started, a fork or a replayed history
+// carries that prompt at the start of a conversation that is not the tab's
+// first, or later in it. The row does not record whether there was one, so
+// each first turn is always dropped: the owner's first message after a
+// /clear cannot be quoted (a refusal at worst, never a forged owner).
+func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
+	launch := map[string]bool{}
+	for _, t := range turns {
+		if t.Index == 0 {
+			launch[t.Text] = true
+		}
+	}
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		if len(convs) > 0 && t.Conversation == convs[0].AgentSessionID && t.Index == 0 {
-			continue
+		if !launch[t.Text] {
+			out = append(out, t.Text)
 		}
-		out = append(out, t.Text)
 	}
 	return out
 }

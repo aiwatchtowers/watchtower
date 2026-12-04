@@ -55,6 +55,14 @@ func TestMatchOwnerQuote_SignsAreKeptProsePunctuationIsNot(t *testing.T) {
 	assert.NoError(t, MatchOwnerQuote("«keep the schema»", []string{"(keep the schema)."}))
 }
 
+// A dash or an ellipsis between words is no word: it neither counts toward
+// the 3-word minimum nor breaks a run.
+func TestMatchOwnerQuote_DashesAreNoWords(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("нет — да", []string{"нет — да, бери свою таблицу"}), ErrQuoteTooShort)
+	assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema — then ship"}))
+	assert.ErrorIs(t, MatchOwnerQuote("set retries to -1", []string{"set retries to 1"}), ErrQuoteNotFound, "a signed token stays a word")
+}
+
 func TestMatchOwnerQuote_NotFound(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("бери чужую таблицу", []string{takeTableTurn}), ErrQuoteNotFound)
 	assert.ErrorIs(t, MatchOwnerQuote("бери свою таблицу", nil), ErrQuoteNotFound)
