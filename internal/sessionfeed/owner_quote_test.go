@@ -251,6 +251,9 @@ func TestOwnerTurns_HarnessContentNeverEvidence(t *testing.T) {
 		userStr("u2", slash),
 		userStr("u3", "drop the legacy cache now, then <task-notification> keep going"),
 		userStr("u4", "keep the plain owner words"),
+		// A tag cut across a paste boundary is whole only once unwrapped.
+		userStr("u5", "drop the legacy cache now <system-"+pasted("p1", "reminder>x")),
+		userStr("u6", "drop the legacy cache now <agent-message from=\"x\">hi</agent-message>"),
 	))
 	indented := "  <system-reminder>x</system-reminder>\ndrop the legacy cache now"
 	itemLine := func(text string) string {

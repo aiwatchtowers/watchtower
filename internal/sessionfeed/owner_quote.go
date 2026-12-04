@@ -194,7 +194,8 @@ const (
 // its last marker. False refusals are the accepted cost.
 func ownerEvidence(text string) (string, bool) {
 	flat := unwrapPasted(text)
-	if typedByOthers(flat) || strings.Contains(flat, mateEnvelopeLead) ||
+	// A harness tag cut across a paste boundary is whole only once unwrapped.
+	if hasHarnessContent(flat) || typedByOthers(flat) || strings.Contains(flat, mateEnvelopeLead) ||
 		strings.Contains(flat, bashStdout) || strings.Contains(flat, bashStderr) {
 		return "", false
 	}

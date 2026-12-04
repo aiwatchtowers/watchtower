@@ -513,8 +513,9 @@ func userText(content json.RawMessage) (string, bool) {
 }
 
 // harnessMarkers are the pieces of a harness block: a system reminder (either
-// tag), a task notification, a teammate message or its envelope's lead.
-var harnessMarkers = []string{"<system-reminder", "</system-reminder>", "<task-notification", mateOpen, mateEnvelopeLead}
+// tag), a task notification, a teammate or peer-session message, or a
+// teammate envelope's lead.
+var harnessMarkers = []string{"<system-reminder", "</system-reminder>", "<task-notification", mateOpen, "<agent-message", mateEnvelopeLead}
 
 // hasHarnessContent reports whether raw record text carries any harness
 // marker, anywhere.
