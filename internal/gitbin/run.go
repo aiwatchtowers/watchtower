@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -199,10 +198,7 @@ func isCredentialHelper(key string) bool {
 //     listed without a value, a bare boolean, is never standard);
 //   - any credential helper of the folder's (either form) clears git's
 //     helper list once (`credential.helper=`), and every helper of the
-//     owner's, of either form, is set again after it in listing order —
-//     these pairs are returned apart (helpers: key, value, …) and travel
-//     in the environment (configEnv), never in argv, where ps would show
-//     an inline helper and any secret it carries (#2568 X6);
+//     owner's, of either form, is set again after it in listing order;
 //   - core.sshCommand gets the owner's winning value back, or git's
 //     default `ssh`; core.askPass the owner's, or empty (git then runs no
 //     askpass program at all);
@@ -211,7 +207,7 @@ func isCredentialHelper(key string) bool {
 //     overridesFor blanks it.
 //
 // A key `-c` cannot express refuses (ErrFilterGuard).
-func unattendedOverrides(fields []string) (args, helpers []string, err error) {
+func unattendedOverrides(fields []string) ([]string, error) {
 	type def struct {
 		key      string
 		owner    bool // global or system
@@ -247,14 +243,14 @@ func unattendedOverrides(fields []string) (args, helpers []string, err error) {
 			continue // the owner's alone
 		}
 		if key == "include.path" || strings.HasPrefix(key, "includeif.") {
-			return nil, nil, fmt.Errorf("%w (%s; %w)", ErrRepositoryInclude, key, ErrFilterGuard)
+			return nil, fmt.Errorf("%w (%s; %w)", ErrRepositoryInclude, key, ErrFilterGuard)
 		}
 		last := ds[len(ds)-1]
 		if want, ok := standardLFS[key]; ok && last.hasValue && last.value == want {
 			continue
 		}
 		if !strings.HasPrefix(key, "filter.") && !strings.HasPrefix(key, "lfs.extension.") && strings.ContainsAny(key, "=\n") {
-			return nil, nil, fmt.Errorf("%w: the folder's git config names a key git -c cannot override: %q", ErrFilterGuard, key)
+			return nil, fmt.Errorf("%w: the folder's git config names a key git -c cannot override: %q", ErrFilterGuard, key)
 		}
 		switch {
 		case isCredentialHelper(key):
@@ -275,53 +271,21 @@ func unattendedOverrides(fields []string) (args, helpers []string, err error) {
 		}
 	}
 	if clearHelpers {
-		helpers = []string{"credential.helper", ""}
+		out = append(out, "-c", "credential.helper=")
 		for _, d := range all {
 			if d.owner && d.hasValue && isCredentialHelper(d.key) {
 				if strings.ContainsAny(d.key, "=\n") {
-					return nil, nil, fmt.Errorf("%w: the owner's credential helper key cannot be set again: %q", ErrFilterGuard, d.key)
+					return nil, fmt.Errorf("%w: the owner's credential helper key cannot be set again with git -c: %q", ErrFilterGuard, d.key)
 				}
-				helpers = append(helpers, d.key, d.value)
+				out = append(out, "-c", d.key+"="+d.value)
 			}
 		}
 	}
 	blanks, err := overridesFor(drivers)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return append(blanks, out...), helpers, nil
-}
-
-// configEnv appends git config pairs (key, value, …) to environ as
-// GIT_CONFIG_COUNT entries, numbered after the ones environ already sets, so
-// an inherited GIT_CONFIG_COUNT keeps its own entries first and ours apply
-// after them, in order. git reads these before any `-c` of the command
-// line. An inherited count that is not a number refuses (git itself would).
-// nil pairs: nil.
-func configEnv(environ, pairs []string) ([]string, error) {
-	if len(pairs) == 0 {
-		return nil, nil
-	}
-	base := 0
-	for _, kv := range environ {
-		if v, ok := strings.CutPrefix(kv, "GIT_CONFIG_COUNT="); ok {
-			if v == "" {
-				base = 0
-				continue
-			}
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 {
-				return nil, fmt.Errorf("%w: GIT_CONFIG_COUNT %q is not a count", ErrFilterGuard, v)
-			}
-			base = n
-		}
-	}
-	env := make([]string, 0, len(pairs)+1)
-	for i := 0; i+1 < len(pairs); i += 2 {
-		n := strconv.Itoa(base + i/2)
-		env = append(env, "GIT_CONFIG_KEY_"+n+"="+pairs[i], "GIT_CONFIG_VALUE_"+n+"="+pairs[i+1])
-	}
-	return append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(base+len(pairs)/2)), nil
+	return append(blanks, out...), nil
 }
 
 // UnattendedCheckoutArgsIn is the argv of a worktree add (and the checkout
@@ -337,28 +301,26 @@ func configEnv(environ, pairs []string) ([]string, error) {
 // own credential helpers, ssh command and askpass program replaced by the
 // owner's (a kept git-lfs may fetch an uncached object with them); and a
 // folder whose own config includes another file refused
-// (ErrRepositoryInclude). Run it with ExecUnattendedCheckout, passing the
-// config pairs returned with it (the credential helper reset and the
-// owner's helpers, set through the environment, never argv). A leading
+// (ErrRepositoryInclude). Run it with ExecUnattendedCheckout. A leading
 // `-c k=v` pair of the caller's stays first, so the guard's pairs win over
 // it. An error refuses the checkout rather than run it unprotected.
-func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...string) (argv, config []string, err error) {
+func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
 	var lead []string
 	for len(args) > 1 && args[0] == "-c" {
 		lead, args = append(lead, args[0], args[1]), args[2:]
 	}
 	fields, err := listConfig(ctx, bin, dir, "", unattendedCheckoutKeys)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	overrides, config, err := unattendedOverrides(fields)
+	overrides, err := unattendedOverrides(fields)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	argv = append(lead, readConfig...)
+	argv := append(lead, readConfig...)
 	argv = append(argv, noAlternateRefsCommand...)
 	argv = append(argv, overrides...)
-	return append(argv, args...), config, nil
+	return append(argv, args...), nil
 }
 
 // ExecUnattendedCheckout runs an UnattendedCheckoutArgsIn argv like Exec,
@@ -371,16 +333,10 @@ func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...stri
 // helpers, ssh agent and Keychain stay reachable. GIT_ALLOW_PROTOCOL binds
 // git's transports only: a kept standard git-lfs downloads over its own
 // HTTP client from its normal endpoint with the owner's credentials (the
-// standard-LFS exception, D4). config is UnattendedCheckoutArgsIn's config
-// pairs, set through GIT_CONFIG_COUNT after any the environment already
-// carries (configEnv).
-func ExecUnattendedCheckout(ctx context.Context, dir string, config []string, name string, args ...string) (stdout, stderr []byte, err error) {
+// standard-LFS exception, D4).
+func ExecUnattendedCheckout(ctx context.Context, dir, name string, args ...string) (stdout, stderr []byte, err error) {
 	inherited, set := os.LookupEnv("GIT_ALLOW_PROTOCOL")
-	env, err := configEnv(os.Environ(), config)
-	if err != nil {
-		return nil, nil, err
-	}
-	return run(ctx, dir, append(env, unattendedProtocols(inherited, set)), nil, true, name, args...)
+	return run(ctx, dir, []string{unattendedProtocols(inherited, set)}, nil, true, name, args...)
 }
 
 // unattendedProtocols is the GIT_ALLOW_PROTOCOL of an unattended checkout:

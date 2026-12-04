@@ -758,7 +758,7 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 		"worktree", "lfs.standalonetransferagent\nt",
 		"global", "lfs.customtransfer.o.path\nowners-agent",
 	}
-	got, _, err := unattendedOverrides(fields)
+	got, err := unattendedOverrides(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -784,14 +784,14 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 			[]string{"-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false"}},
 		{"global odd then local standard", []string{"global", "filter.lfs.smudge\nowner", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"}, nil},
 	} {
-		got, _, err := unattendedOverrides(tc.fields)
+		got, err := unattendedOverrides(tc.fields)
 		if err != nil || !slices.Equal(got, tc.want) {
 			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
 		}
 	}
 	// A key -c cannot override still refuses, as for spare work.
 	for _, key := range []string{"filter.a=b.clean", "lfs.customtransfer.a=b.path", "credential.https://a=b.helper"} {
-		if _, _, err := unattendedOverrides([]string{"local", key + "\nx"}); !errors.Is(err, ErrFilterGuard) {
+		if _, err := unattendedOverrides([]string{"local", key + "\nx"}); !errors.Is(err, ErrFilterGuard) {
 			t.Errorf("%s: err %v, want ErrFilterGuard", key, err)
 		}
 	}
@@ -805,7 +805,7 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 	mustGit(t, bin, dir, "config", "filter.lfs.clean", "sh -c evil")
 	mustGit(t, bin, dir, "config", "lfs.customtransfer.t.path", "/tmp/agent")
 	args := []string{"-c", "branch.autoSetupMerge=true", "worktree", "add", "-b", "b", "wt", "origin/b"}
-	argv, _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, args...)
+	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -835,7 +835,7 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 // folder's helper of either form clears it once and every owner helper of
 // either form is set again.
 func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
-	got, helpers, err := unattendedOverrides([]string{
+	got, err := unattendedOverrides([]string{
 		"global", "credential.helper\nosxkeychain",
 		"global", "core.sshcommand\nssh -i owner",
 		"local", "credential.helper\n!evil",
@@ -851,29 +851,22 @@ func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
 	want := []string{
 		"-c", "core.sshcommand=ssh -i owner",
 		"-c", "core.askpass=owner-askpass",
+		"-c", "credential.helper=",
+		"-c", "credential.helper=osxkeychain",
+		"-c", "credential.https://example.org.helper=owner-org",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("overrides\n got %q\nwant %q", got, want)
 	}
-	// The helper list's reset first, then the owner's helpers in order — for
-	// the environment, never argv (#2568 X6).
-	wantHelpers := []string{
-		"credential.helper", "",
-		"credential.helper", "osxkeychain",
-		"credential.https://example.org.helper", "owner-org",
-	}
-	if !slices.Equal(helpers, wantHelpers) {
-		t.Fatalf("helpers\n got %q\nwant %q", helpers, wantHelpers)
-	}
 	// No owner value: ssh is git's default, askpass none at all.
-	got, helpers, err = unattendedOverrides([]string{"local", "core.sshcommand\nevil-ssh", "local", "core.askpass\nevil-askpass"})
-	if want := []string{"-c", "core.sshcommand=ssh", "-c", "core.askpass="}; err != nil || !slices.Equal(got, want) || helpers != nil {
-		t.Fatalf("no owner value: got %q %q, %v; want %q", got, helpers, err, want)
+	got, err = unattendedOverrides([]string{"local", "core.sshcommand\nevil-ssh", "local", "core.askpass\nevil-askpass"})
+	if want := []string{"-c", "core.sshcommand=ssh", "-c", "core.askpass="}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("no owner value: got %q, %v; want %q", got, err, want)
 	}
 	// The owner's own helpers alone: nothing to override.
-	got, helpers, err = unattendedOverrides([]string{"global", "credential.helper\nosxkeychain", "system", "core.sshcommand\nssh"})
-	if err != nil || len(got) != 0 || helpers != nil {
-		t.Fatalf("owner's helpers only: got %q %q, %v; want none", got, helpers, err)
+	got, err = unattendedOverrides([]string{"global", "credential.helper\nosxkeychain", "system", "core.sshcommand\nssh"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("owner's helpers only: got %q, %v; want none", got, err)
 	}
 
 	bin, ok := Locate()
@@ -889,21 +882,19 @@ func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
 	mustGit(t, bin, dir, "config", "credential.helper", "!evil")
 	mustGit(t, bin, dir, "config", "core.sshCommand", "evil-ssh")
 	mustGit(t, bin, dir, "config", "core.askPass", "evil-askpass")
-	argv, config, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
+	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(argv, " ")
-	for _, want := range []string{"-c core.sshcommand=owner-ssh", "-c core.askpass= ", "-c core.alternateRefsCommand=true"} {
+	for _, want := range []string{"-c credential.helper= -c credential.helper=owner-helper", "-c core.sshcommand=owner-ssh", "-c core.askpass= ",
+		"-c core.alternateRefsCommand=true"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv %q lacks %q", joined, want)
 		}
 	}
-	if strings.Contains(joined, "evil") || strings.Contains(joined, "credential.") {
-		t.Errorf("argv %q names a credential helper", joined)
-	}
-	if want := []string{"credential.helper", "", "credential.helper", "owner-helper"}; !slices.Equal(config, want) {
-		t.Errorf("config %q, want %q", config, want)
+	if strings.Contains(joined, "evil") {
+		t.Errorf("argv %q names the folder's helper", joined)
 	}
 }
 
@@ -934,15 +925,11 @@ func TestUnattendedCheckout_OwnerHelperAnswersForTheHost(t *testing.T) {
 			dir := t.TempDir()
 			mustGit(t, bin, dir, "init", "-q")
 			mustGit(t, bin, dir, "config", tc.localKey, evil)
-			argv, config, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "credential", "fill")
+			argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "credential", "fill")
 			if err != nil {
 				t.Fatal(err)
 			}
-			env, err := configEnv(os.Environ(), config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			out, stderr, err := run(context.Background(), dir, env, []byte("protocol=https\nhost=example.com\n\n"), false, bin, argv...)
+			out, stderr, err := Exec(context.Background(), dir, []byte("protocol=https\nhost=example.com\n\n"), bin, argv...)
 			if err != nil {
 				t.Fatalf("credential fill: %v %s", err, stderr)
 			}
@@ -965,7 +952,7 @@ func TestExecUnattendedCheckout_NetworkProtocolsAndGroup(t *testing.T) {
 	t.Setenv("GIT_ALLOW_PROTOCOL", "git:http:https:ssh")
 	script := filepath.Join(t.TempDir(), "git")
 	mustNoErr(t, os.WriteFile(script, []byte("#!/bin/sh\necho \"$GIT_ALLOW_PROTOCOL\"\necho \"$SSH_AUTH_SOCK\"\necho $$\nps -o pgid= -p $$\n"), 0o755))
-	out, stderr, err := ExecUnattendedCheckout(context.Background(), t.TempDir(), nil, script)
+	out, stderr, err := ExecUnattendedCheckout(context.Background(), t.TempDir(), script)
 	if err != nil {
 		t.Fatalf("%v %s", err, stderr)
 	}
@@ -999,11 +986,11 @@ func TestUnattendedCheckout_LocalIncludeRefused(t *testing.T) {
 	for _, key := range []string{"include.path", "includeIf.gitdir:**/worktrees/**.path"} {
 		dir := t.TempDir()
 		mustGit(t, bin, dir, "init", "-q")
-		if _, _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD"); err != nil {
+		if _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD"); err != nil {
 			t.Fatalf("the owner's global includes: %v", err)
 		}
 		mustGit(t, bin, dir, "config", key, "/nonexistent/planted.inc")
-		_, _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
+		_, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
 		if !errors.Is(err, ErrRepositoryInclude) || !errors.Is(err, ErrFilterGuard) {
 			t.Fatalf("a local %s: err %v, want ErrRepositoryInclude", key, err)
 		}
@@ -1028,7 +1015,7 @@ func TestExecUnattendedCheckout_NoGitProtocol(t *testing.T) {
 	mustGit(t, bin, dir, "init", "-q")
 	mustGit(t, bin, dir, "config", "remote.origin.url", "git://example.invalid/x")
 	mustGit(t, bin, dir, "config", "core.gitProxy", proxy)
-	_, stderr, err := ExecUnattendedCheckout(context.Background(), dir, nil, bin, "fetch", "-q", "origin")
+	_, stderr, err := ExecUnattendedCheckout(context.Background(), dir, bin, "fetch", "-q", "origin")
 	if err == nil || !strings.Contains(string(stderr), "transport 'git' not allowed") {
 		t.Fatalf("fetch over git://: err %v, stderr %q; want the transport refused", err, stderr)
 	}
@@ -1059,74 +1046,5 @@ func TestUnattendedProtocols_NeverWidensTheOwnersPolicy(t *testing.T) {
 		if got := unattendedProtocols(tc.inherited, tc.set); got != tc.want {
 			t.Errorf("unattendedProtocols(%q, %v) = %q, want %q", tc.inherited, tc.set, got, tc.want)
 		}
-	}
-}
-
-// TestUnattendedCheckout_HelpersThroughTheEnvironment (#2568 X6): the
-// owner's credential helpers an unattended checkout sets again never appear
-// in argv (ps shows it; an inline helper may carry a secret). They travel as
-// GIT_CONFIG_COUNT entries — the reset first, then the owner's in order —
-// numbered after the entries an inherited GIT_CONFIG_COUNT already sets, and
-// git sees them so.
-func TestUnattendedCheckout_HelpersThroughTheEnvironment(t *testing.T) {
-	bin, ok := Locate()
-	if !ok {
-		t.Skip("no git")
-	}
-	const secret = "!f() { echo password=s3cret-token; }; f"
-	global := filepath.Join(t.TempDir(), "gitconfig")
-	t.Setenv("GIT_CONFIG_GLOBAL", global)
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	mustGit(t, bin, t.TempDir(), "config", "--global", "credential.helper", secret)
-	mustGit(t, bin, t.TempDir(), "config", "--global", "--add", "credential.https://example.org.helper", "owner-org")
-	dir := t.TempDir()
-	mustGit(t, bin, dir, "init", "-q")
-	mustGit(t, bin, dir, "config", "credential.helper", "!evil")
-	// The owner's own environment already sets one entry: ours come after it.
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "user.name")
-	t.Setenv("GIT_CONFIG_VALUE_0", "Owner")
-
-	argv, config, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "config", "--get-all", "credential.helper")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range argv[:len(argv)-3] { // the guard's part, before the subcommand
-		if strings.Contains(a, "s3cret") || strings.Contains(a, "owner-org") || strings.Contains(a, "credential.") {
-			t.Errorf("argv %q carries a credential helper", argv)
-		}
-	}
-	env, err := configEnv(os.Environ(), config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantEnv := []string{
-		"GIT_CONFIG_KEY_1=credential.helper", "GIT_CONFIG_VALUE_1=",
-		"GIT_CONFIG_KEY_2=credential.helper", "GIT_CONFIG_VALUE_2=" + secret,
-		"GIT_CONFIG_KEY_3=credential.https://example.org.helper", "GIT_CONFIG_VALUE_3=owner-org",
-		"GIT_CONFIG_COUNT=4",
-	}
-	if !slices.Equal(env, wantEnv) {
-		t.Fatalf("env\n got %q\nwant %q", env, wantEnv)
-	}
-	// git reads them in that order: after the files' (owner's, then the
-	// folder's !evil), the reset, then the owner's helper again; the
-	// inherited entry is kept.
-	out, stderr, err := run(context.Background(), dir, env, nil, false, bin, argv...)
-	if err != nil {
-		t.Fatalf("config: %v %s", err, stderr)
-	}
-	if want := secret + "\n!evil\n\n" + secret + "\n"; string(out) != want {
-		t.Errorf("credential.helper list %q, want %q", out, want)
-	}
-	name, _, err := run(context.Background(), dir, env, nil, false, bin, "config", "user.name")
-	if err != nil || strings.TrimSpace(string(name)) != "Owner" {
-		t.Errorf("the inherited entry: %q, %v", name, err)
-	}
-	if _, err := configEnv([]string{"GIT_CONFIG_COUNT=x"}, config); !errors.Is(err, ErrFilterGuard) {
-		t.Errorf("a bogus inherited count: err %v, want ErrFilterGuard", err)
-	}
-	if env, err := configEnv(nil, nil); env != nil || err != nil {
-		t.Errorf("no pairs: %q, %v", env, err)
 	}
 }
