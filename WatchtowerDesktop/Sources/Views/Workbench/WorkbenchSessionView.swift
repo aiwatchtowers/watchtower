@@ -583,21 +583,41 @@ final class TerminalContainerView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
+        setUpLayer()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        setUpLayer()
+    }
+
+    /// Clips: a container collapsed below its margins keeps the terminal's
+    /// earlier, larger frame (`resizeSubviews`), which must not paint over
+    /// the workbench around it (`clipsToBounds` is off by default since
+    /// macOS 14).
+    private func setUpLayer() {
         wantsLayer = true
+        clipsToBounds = true
     }
 
     /// A container with no room inside its margins (emptied by SwiftUI for
     /// a moment on a quick switch) leaves the terminal's frame as it was
-    /// (#2554).
+    /// (#2554). Once it has room again, the terminal is asked for a frame
+    /// even at an unchanged size: one that already had the size its host
+    /// now gives it drew its last frame while the host was still 0×0, and a
+    /// stopped session sends no output to draw another.
     override func resizeSubviews(withOldSize oldSize: NSSize) {
         let frame = TerminalHostAttachment.contentFrame(in: bounds)
         guard !frame.isEmpty else { return }
-        subviews.forEach { $0.frame = frame }
+        let hadRoom = !TerminalHostAttachment.contentFrame(in: NSRect(origin: .zero, size: oldSize)).isEmpty
+        for subview in subviews {
+            let sizeBefore = subview.frame.size
+            subview.frame = frame
+            // A size change asks for its own frame (`setFrameSize`).
+            if !hadRoom, sizeBefore == frame.size, let terminal = subview as? PalettedTerminalView {
+                terminal.requestMetalFrame()
+            }
+        }
     }
 
     /// Moves the keyboard into `terminal` on the next main-queue turn

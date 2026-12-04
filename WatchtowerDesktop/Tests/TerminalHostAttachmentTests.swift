@@ -89,6 +89,12 @@ final class TerminalHostAttachmentTests: XCTestCase {
         XCTAssertEqual(terminal.frame, laidOut, "resize")
     }
 
+    /// A container collapsed below its margins keeps the terminal's larger
+    /// frame; it clips it, so the terminal never paints over its neighbours.
+    func testTheContainerClipsToItsBounds() {
+        XCTAssertTrue(TerminalContainerView(frame: .zero).clipsToBounds)
+    }
+
     /// The margin is the terminal's own background, following it when the
     /// terminal repaints its layer (OSC 11, reverse video) and cleared when
     /// no terminal is shown.

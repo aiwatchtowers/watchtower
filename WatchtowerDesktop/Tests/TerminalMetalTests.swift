@@ -263,6 +263,30 @@ final class TerminalMetalTests: XCTestCase {
         XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "replayed")
     }
 
+    /// The same replay where the terminal already has exactly the size its
+    /// host later gives it: its attach-time frame was drawn while the host
+    /// was 0×0, and laying the host out changes no size — a frame is still
+    /// asked for, at the final bounds.
+    func testReplayedTextAtTheHostsSizeDrawsOnceLaidOut() throws {
+        let hostSize = NSSize(width: 600, height: 450)
+        let inset = TerminalHostAttachment.contentFrame(in: NSRect(origin: .zero, size: hostSize))
+        let view = PalettedTerminalView(frame: inset)
+        view.feedOutput(Array("replayed".utf8)[...])
+        let container = TerminalContainerView(frame: .zero)
+        window().contentView?.addSubview(container)
+        TerminalHostAttachment.attach(view, to: container)
+        try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
+        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        drainMainQueue()
+        XCTAssertFalse(view.metalFrameOwed, "the attach-time frame was paid")
+        let redraws = recordRedraws(of: view)
+        container.setFrameSize(hostSize)
+        drainMainQueue()
+        XCTAssertEqual(view.frame, inset, "laid out at the size it had")
+        XCTAssertFalse(metal.bounds.isEmpty)
+        XCTAssertTrue(redraws().contains(metal.bounds), "a frame at the final bounds: \(redraws())")
+    }
+
     /// A redraw asked for while the view has no size is kept, not dropped,
     /// and paid on its first size.
     func testRedrawWhileEmptyIsOwedNotDropped() throws {
