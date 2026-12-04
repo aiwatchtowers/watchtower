@@ -1056,7 +1056,7 @@ final class TargetChatViewModel {
             - list_targets / get_target — other targets and their links (resolve ids for link_target here).
             - get_person / list_people — people cards; list_tracks / list_digests / list_jira_issues — work context.
             - list_transcripts / get_transcript — recorded meeting transcripts.
-            \(ChatPromptRules.noLiveSourcesRule)
+            \(ChatPromptRules.toolModeSourcesRule)
             """
             : AgentToolsContract.noToolsBlock
         let linkSourceRule = toolsAvailable

@@ -208,7 +208,8 @@ final class AskExplainSurfaceTests: XCTestCase {
         XCTAssertTrue(spec.systemPrompt(hasToolMode: false).contains("- Never change anything.\n"))
         let withTools = spec.systemPrompt(hasToolMode: true)
         XCTAssertFalse(withTools.contains("- Never change anything.\n"))
-        XCTAssertTrue(withTools.contains("a write tool only records a proposal the owner approves"))
+        XCTAssertTrue(withTools.contains("A write tool records a proposal the owner approves; "
+            + "a tool the owner has pre-approved runs at once"), "no 'never changes anything' claim under trust")
         XCTAssertTrue(spec.catalog === fx.catalog, "the chat gate is read from the catalog the folder access is")
         XCTAssertEqual(spec.emptyHint, AskExplainCopy.emptyHint)
     }

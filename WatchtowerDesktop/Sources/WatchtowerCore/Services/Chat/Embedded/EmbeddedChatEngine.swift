@@ -725,21 +725,37 @@ package final class EmbeddedChatEngine {
         )
     }
 
-    /// The reply of a turn that only proposed changes (its write tools
-    /// recorded `count` proposals and it wrote no prose).
-    static func proposedOnlyText(_ count: Int) -> String {
-        "(proposed \(count) change(s) — approve or reject them in Inbox › Needs approval)"
+    /// The reply of a turn whose tool calls recorded `actions` and that
+    /// wrote no prose, one line per outcome: what ran (a tool the owner
+    /// pre-approved), what failed, what waits for the owner in Needs
+    /// approval, what is being applied and what was rejected.
+    static func actionsOnlyText(_ actions: [AgentAction]) -> String {
+        func named(_ list: [AgentAction], detail: (AgentAction) -> String) -> String {
+            let parts = list.map { action in
+                let more = detail(action).trimmingCharacters(in: .whitespacesAndNewlines)
+                return more.isEmpty ? action.tool : "\(action.tool) (\(more))"
+            }
+            return parts.joined(separator: ", ")
+        }
+        let applied = actions.filter { $0.status == "applied" }
+        let failed = actions.filter { $0.status == "failed" }
+        let pending = actions.filter(\.isPending)
+        let running = actions.filter { $0.status == "approved" || $0.status == "executing" }
+        let rejected = actions.filter { $0.status == "rejected" }
+        var lines: [String] = []
+        if !applied.isEmpty { lines.append("Done: \(named(applied) { $0.reason }).") }
+        if !failed.isEmpty { lines.append("Failed: \(named(failed) { $0.error }).") }
+        if !pending.isEmpty {
+            lines.append("Proposed \(pending.count) change(s) — approve or reject them in Inbox › Needs approval.")
+        }
+        if !running.isEmpty { lines.append("Applying \(running.count) change(s).") }
+        if !rejected.isEmpty { lines.append("Rejected: \(named(rejected) { _ in "" }).") }
+        return lines.joined(separator: "\n")
     }
 
-    /// The proposals this turn's tool calls recorded; 0 when none, or when
-    /// they cannot be read (logged: the turn then fails as an empty reply).
-    private func recordedProposals(turnID: String) -> Int {
-        do {
-            return try store.actions(turnID: turnID).count
-        } catch {
-            log("reading the turn's proposals: \(error)")
-            return 0
-        }
+    /// Failure text of a turn whose recorded tool calls could not be read.
+    static func actionsUnreadableMessage(_ error: Error) -> String {
+        "Couldn't read what this reply's tools did: \(error.localizedDescription)"
     }
 
     /// Whether the replay's omitted-count hint names the chat-history reads:
@@ -1038,12 +1054,20 @@ package final class EmbeddedChatEngine {
         // placeholder; a reply that still has nothing to show is an error.
         // A turn whose tool calls recorded proposals is not empty: failing it
         // would offer a Retry that proposes them again under a new turn id.
+        // A lookup that fails withholds Retry: the tools may have run.
         if result.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let proposed = recordedProposals(turnID: turn.turnID)
-            guard proposed > 0 else {
+            let actions: [AgentAction]
+            do {
+                actions = try store.actions(turnID: turn.turnID)
+            } catch {
+                log("reading the turn's actions: \(error)")
+                return await failTurn(turn, text: text, failure: .init(
+                    code: .internalError, message: Self.actionsUnreadableMessage(error), retryable: false))
+            }
+            guard !actions.isEmpty else {
                 return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
             }
-            result.displayText = Self.proposedOnlyText(proposed)
+            result.displayText = Self.actionsOnlyText(actions)
         }
         guard await persistFinal(turn, text: result.displayText, status: "complete", failure: nil) else {
             // The reply is not on disk: not a successful turn. What postTurn

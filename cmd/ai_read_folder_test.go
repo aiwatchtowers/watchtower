@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -155,8 +156,12 @@ func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
 	dbPath := cfg.DBPath()
 	database, err := db.Open(dbPath)
 	require.NoError(t, err)
-	_, err = database.InsertExternalConnection(db.ExternalConnection{Name: "trello", Kind: "stdio", Command: "npx", Enabled: true})
+	connID, err := database.InsertExternalConnection(db.ExternalConnection{Name: "trello", Kind: "stdio", Command: "npx", Enabled: true})
 	require.NoError(t, err)
+	// A listed read tool, so the loader mounts the connection without a
+	// real discovery run.
+	require.NoError(t, database.SetExternalConnectionTools(connID,
+		[]db.ExternalTool{{Name: "list_boards"}}, time.Now().UTC().Format(time.RFC3339)))
 	require.NoError(t, database.Close())
 	oldTools, oldSurface, oldModel := aiFlagTools, aiFlagSurface, aiFlagModel
 	t.Cleanup(func() { aiFlagTools, aiFlagSurface, aiFlagModel = oldTools, oldSurface, oldModel })
@@ -166,17 +171,30 @@ func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
 	leaf, cleanup, err := routedQueryLeaf(cfg, dbPath, transport.Options{ReadFolder: folder}, "chat")
 	require.NoError(t, err)
 	cleanup()
-	args := strings.Join(leaf.(*codex.Client).ArgsForTest("sys", "user"), " ")
+	dropped, ok := leaf.(toolsDroppedLeaf)
+	require.True(t, ok, "the folder leaf on codex carries the no-tools note: %T", leaf)
+	args := strings.Join(dropped.Provider.(*codex.Client).ArgsForTest("sys", "user"), " ")
 	assert.Contains(t, args, folder, "codex still reads the folder")
 	assert.NotContains(t, args, "--chat", "no chat tools on codex")
 	assert.NotContains(t, args, "trello", "no Quick Connection on codex")
+	assert.NotContains(t, args, "list_boards")
 	require.NoError(t, (&toolRouteProvider{readFolder: folder}).checkLeaf("codex"))
+	// The system prompt the turn sends ends with the no-tools note.
+	rec := &promptRecorder{}
+	_, _, err = toolsDroppedLeaf{rec}.QuerySync(context.Background(), "SYSTEM", "q", "")
+	require.NoError(t, err)
+	assert.Equal(t, "SYSTEM"+toolsDroppedNote, rec.system)
+	_, _, _ = toolsDroppedLeaf{rec}.Query(context.Background(), "SYSTEM2", "q", "")
+	assert.Equal(t, "SYSTEM2"+toolsDroppedNote, rec.system)
 
-	// Without a folder the codex leaf keeps the chat tools.
+	// Without a folder the codex leaf keeps the chat tools and the
+	// connection's listed tool, and no note.
 	leaf, cleanup, err = routedQueryLeaf(cfg, dbPath, transport.Options{}, "chat")
 	require.NoError(t, err)
 	cleanup()
-	assert.Contains(t, strings.Join(leaf.(*codex.Client).ArgsForTest("sys", "user"), " "), "--chat")
+	control := strings.Join(leaf.(*codex.Client).ArgsForTest("sys", "user"), " ")
+	assert.Contains(t, control, "--chat")
+	assert.Contains(t, control, `enabled_tools=["list_boards"]`, "the control leaf mounts the connection")
 
 	// On claude (the chat gate) the folder leaf keeps the chat tools.
 	cfg.AI.Provider = "claude"
@@ -184,6 +202,19 @@ func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
 	require.NoError(t, err)
 	cleanup()
 	assert.Contains(t, strings.Join(leaf.(*ai.Client).ArgsForTest("sys", "user"), " "), "--chat")
+}
+
+// promptRecorder is a leaf that keeps the system prompt it was asked with.
+type promptRecorder struct{ system string }
+
+func (r *promptRecorder) Query(_ context.Context, systemPrompt, _, _ string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	r.system = systemPrompt
+	return nil, nil, nil
+}
+
+func (r *promptRecorder) QuerySync(_ context.Context, systemPrompt, _, _ string) (string, *ai.Usage, error) {
+	r.system = systemPrompt
+	return "", nil, nil
 }
 
 // TestAIQueryReadFolder_RunsClaudeInTheFolder: a workbench folder, named

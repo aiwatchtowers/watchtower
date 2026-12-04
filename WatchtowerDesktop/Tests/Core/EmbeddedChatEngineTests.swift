@@ -333,18 +333,67 @@ final class EmbeddedChatEngineTests: XCTestCase {
     /// prose is not an empty reply: it completes with a line naming the
     /// proposals, and offers no Retry that would propose them again.
     func testProposalOnlyTurnCompletesWithoutRetry() async throws {
+        let reply = try await actionsOnlyReply([("pending", "", "")])
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Proposed 1 change(s) — approve or reject them in Inbox › Needs approval.")
+    }
+
+    /// A tool the owner pre-approved ran at once: the line says what was
+    /// done, not that it waits for approval.
+    func testActionsOnlyTurnNamesWhatRanUnderTrust() async throws {
+        let reply = try await actionsOnlyReply([("applied", "Call Vasya", "")])
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Done: create_target (Call Vasya).")
+        XCTAssertFalse(reply.text.contains("Needs approval"))
+    }
+
+    /// A tool call that failed says so.
+    func testActionsOnlyTurnNamesWhatFailed() async throws {
+        let reply = try await actionsOnlyReply([("failed", "r", "jira refused"), ("pending", "r", "")])
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, """
+            Failed: create_target (jira refused).
+            Proposed 1 change(s) — approve or reject them in Inbox › Needs approval.
+            """)
+    }
+
+    /// One tool-mode turn that wrote no prose while its tool calls recorded
+    /// `actions` (status, reason, error); returns its stored reply, and
+    /// checks no Retry is offered (it would repeat the calls).
+    private func actionsOnlyReply(_ actions: [(String, String, String)]) async throws -> ChatMessageRecord {
         let engine = makeEngine(spec: spec(toolAccess: .actions(surface: "main")))
         engine.send("make a task of it")
         await engine.finished()
         let turnID = try XCTUnwrap(ai.calls.first?.toolMode?.turnID)
-        try TestDatabase.insertAgentActionSync(pool, conversationID: conversationID, turnID: turnID)
+        let conv = conversationID
+        try await pool.write { db in
+            for (status, reason, error) in actions {
+                _ = try TestDatabase.insertAgentAction(db, reason: reason, conversationID: conv, turnID: turnID,
+                                                       status: status, error: error)
+            }
+        }
         ai.emit(.done)
         ai.finish()
         expectTrue(await waitIdle(engine))
-        let reply = try XCTUnwrap(try rows().last)
-        XCTAssertEqual(reply.status, "complete")
-        XCTAssertEqual(reply.text, EmbeddedChatEngine.proposedOnlyText(1))
-        XCTAssertFalse(engine.canRetry, "a Retry would propose it again under a new turn id")
+        XCTAssertFalse(engine.canRetry, "a Retry would run the tool calls again under a new turn id")
+        return try XCTUnwrap(try rows().last)
+    }
+
+    /// A turn with no prose whose recorded tool calls cannot be read fails
+    /// with that error and no Retry: its tools may have run.
+    func testUnreadableActionsFailTheTurnWithoutRetry() async throws {
+        let store = FlakyStore()
+        store.failActions = true
+        let engine = makeEngine(store: store)
+        engine.send("q")
+        await engine.finished()
+        ai.emit(.done)
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+        let reply = try XCTUnwrap(engine.messages.last?.message)
+        XCTAssertEqual(reply.status, "error")
+        XCTAssertEqual(reply.errorMessage, EmbeddedChatEngine.actionsUnreadableMessage(FlakyStore.Failure()))
+        XCTAssertFalse(engine.canRetry)
     }
 
     /// The configured provider is read at each turn's start, not when the
@@ -1211,8 +1260,14 @@ private final class FlakyStore: EmbeddedChatStore {
     var failFinalizeOnce = false
     var failAppend = false
     var failSteps = false
+    var failActions = false
 
     var dbPath: String? { nil }
+
+    func actions(turnID: String) throws -> [AgentAction] {
+        if failActions { throw Failure() }
+        return []
+    }
 
     func stepStarted(messageID: Int64, seq: Int, start: ChatToolStart, at date: Date) async throws {
         if failSteps { throw Failure() }

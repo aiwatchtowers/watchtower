@@ -298,10 +298,33 @@ func folderDropsChatTools(readFolder, toolSet, provider string) bool {
 // a provider that drops them for this folder run (a quota fallback from
 // claude to codex): the turn still runs, as a plain read-folder run.
 func routedQueryLeaf(actual *config.Config, dbPath string, opts transport.Options, toolSet string) (ai.Provider, func(), error) {
-	if folderDropsChatTools(opts.ReadFolder, toolSet, actual.AI.Provider) {
-		toolSet = ""
+	if !folderDropsChatTools(opts.ReadFolder, toolSet, actual.AI.Provider) {
+		return newQueryClientWith(actual, dbPath, opts, toolSet)
 	}
-	return newQueryClientWith(actual, dbPath, opts, toolSet)
+	leaf, cleanup, err := newQueryClientWith(actual, dbPath, opts, "")
+	if err != nil {
+		return nil, cleanup, err
+	}
+	return toolsDroppedLeaf{leaf}, cleanup, nil
+}
+
+// toolsDroppedNote ends the system prompt of a folder turn whose chat tools
+// were dropped (routedQueryLeaf): the prompt the Desktop built still
+// describes the write tools and Quick Connections the turn was asked with.
+const toolsDroppedNote = "\n\n=== THIS TURN RUNS WITHOUT TOOLS ===\n" +
+	"The provider answering this turn only reads the folder: no Watchtower tool, no write or proposal and " +
+	"no Quick Connection is available, whatever the text above says. Answer from the folder and this conversation."
+
+// toolsDroppedLeaf is a leaf built without the run's chat tools: every
+// query's system prompt gets toolsDroppedNote.
+type toolsDroppedLeaf struct{ ai.Provider }
+
+func (l toolsDroppedLeaf) Query(ctx context.Context, systemPrompt, userMessage, sessionID string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	return l.Provider.Query(ctx, systemPrompt+toolsDroppedNote, userMessage, sessionID)
+}
+
+func (l toolsDroppedLeaf) QuerySync(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *ai.Usage, error) {
+	return l.Provider.QuerySync(ctx, systemPrompt+toolsDroppedNote, userMessage, sessionID)
 }
 
 // queryReserveCapable is a routed query's reserve check: only a chat-tools

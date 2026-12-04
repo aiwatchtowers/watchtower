@@ -453,6 +453,10 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertTrue(prompt.contains("list_messages"))
         XCTAssertTrue(prompt.contains("search_knowledge"))
         XCTAssertTrue(prompt.contains(ChatPromptRules.knowledgeLinkRule), "search hits link via permalink or chunk_anchor")
+        // The target chat has write tools and Quick Connections: its rule
+        // does not call them unavailable.
+        XCTAssertTrue(prompt.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertFalse(prompt.contains(ChatPromptRules.noLiveSourcesRule))
         XCTAssertTrue(prompt.contains("Slack, mail, Jira, Confluence, calendar"), "Confluence is an indexed source")
         // Same wording as the Go link rule (internal/chat/blocks, pinned by
         // TestBuildSystemPrompt_NamesConfluenceSource).
@@ -463,7 +467,10 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertFalse(prompt.contains("same anchor fields"), "the old rule built links from namespaced ids")
         XCTAssertTrue(prompt.contains("list_targets"))
         XCTAssertTrue(prompt.contains("never ask the user to approve tool permissions"))
-        XCTAssertTrue(prompt.contains("NO live access to Slack, Jira"))
+        // Task 3 fix round 2: the tool-mode rule replaced "NO live access"
+        // (the target chat mounts Quick Connections); it still sends the
+        // model to the local mirror first.
+        XCTAssertTrue(prompt.contains("already mirrors Slack, Jira and Calendar"))
         XCTAssertFalse(prompt.contains("SELECT "), "SQL recipes imply a SQL tool that does not exist")
         XCTAssertFalse(prompt.contains(manager.dbPool.path), "the database path must stay out of the prompt")
     }

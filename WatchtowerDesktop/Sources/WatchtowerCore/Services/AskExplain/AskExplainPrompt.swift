@@ -35,7 +35,8 @@ package enum AskExplainPrompt {
     /// proposals the owner approves.
     static func changeRule(hasToolMode: Bool) -> String {
         hasToolMode
-            ? "- Never change anything yourself: a write tool only records a proposal the owner approves, and only when the owner asks for it."
+            ? "- Change nothing unless the owner asks for it. A write tool records a proposal the owner approves; "
+                + "a tool the owner has pre-approved runs at once (see AGENT ACTIONS)."
             : "- Never change anything."
     }
 

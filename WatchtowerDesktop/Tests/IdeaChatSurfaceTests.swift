@@ -101,6 +101,8 @@ final class IdeaChatSurfaceTests: XCTestCase {
         // claim the tools are read-only sources only (no live access).
         let system = try XCTUnwrap(mock.systemPrompts.first.flatMap { $0 })
         XCTAssertTrue(system.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertTrue(system.contains("A write tool records a proposal the owner approves; a tool the owner has pre-approved runs at once"),
+                      "the rule matches AGENT ACTIONS under trust")
         XCTAssertFalse(system.contains(ChatPromptRules.noLiveSourcesRule))
         XCTAssertTrue(system.contains("=== AGENT ACTIONS ==="))
     }
