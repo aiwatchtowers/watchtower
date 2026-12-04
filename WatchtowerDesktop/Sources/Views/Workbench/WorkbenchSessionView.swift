@@ -437,7 +437,12 @@ enum TerminalHostAttachment {
         others.forEach { $0.removeFromSuperview() }
         if terminal.superview !== container {
             terminal.removeFromSuperview()
-            terminal.frame = contentFrame(in: container.bounds)
+            // A new host's container is still 0×0 here: an empty frame would
+            // hide every Metal redraw until the next resize (#2554).
+            // `TerminalContainerView.resizeSubviews` sizes it once laid out.
+            if !container.bounds.isEmpty {
+                terminal.frame = contentFrame(in: container.bounds)
+            }
             container.addSubview(terminal)
         }
         return true
@@ -587,7 +592,10 @@ final class TerminalContainerView: NSView {
         wantsLayer = true
     }
 
+    /// An emptied container (SwiftUI, for a moment, on a quick switch)
+    /// leaves the terminal's frame as it was (#2554).
     override func resizeSubviews(withOldSize oldSize: NSSize) {
+        guard !bounds.isEmpty else { return }
         subviews.forEach { $0.frame = TerminalHostAttachment.contentFrame(in: bounds) }
     }
 

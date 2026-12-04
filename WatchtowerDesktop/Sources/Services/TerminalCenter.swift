@@ -1467,6 +1467,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
 
     /// Its window's key and occlusion observers; `viewDidMoveToWindow` (Metal and focus) is in PalettedTerminalView+Metal.swift.
     var windowFocusObservers: NotificationObservers?
+    /// A Metal frame was asked for while the view could not draw one (no
+    /// window, empty bounds); paid by `requestMetalFrame` when it can (#2554).
+    var metalFrameOwed = false
 
     // MARK: Selection under streaming output
 
@@ -1552,7 +1555,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     /// SwiftTerm's `sizeChanged(source:newCols:newRows:)` is public, not
     /// open: the grid's new size is read here, after SwiftTerm resized it.
     override func setFrameSize(_ newSize: NSSize) {
+        let wasEmpty = bounds.isEmpty
         super.setFrameSize(newSize)
+        requestMetalFrameAfterResize(wasEmpty: wasEmpty)
         guard hostResize != nil else { return }
         let terminal = getTerminal()
         if let hostSize, hostSize.cols == terminal.cols, hostSize.rows == terminal.rows { return }

@@ -51,6 +51,38 @@ extension PalettedTerminalView {
     func syncFocusWithWindow() {
         guard let window else { return }
         hasFocus = window.firstResponder === self
+        requestMetalFrame()
+    }
+
+    /// The one entry every Metal redraw request goes through (#2554). A
+    /// paused `MTKView` draws only on `setNeedsDisplay` with a non-empty
+    /// rect while it is in a window and has a size; a request made before
+    /// that (a new host's container still 0×0) would be lost, and a draw at
+    /// zero size gets no drawable and no retry from SwiftTerm. So such a
+    /// request is owed instead and paid on the first moment the view can
+    /// draw: now, and once more on the next main-queue turn, after
+    /// SwiftUI's layout of that turn. Core Graphics draws through
+    /// `draw(_:)` and needs none of it.
+    func requestMetalFrame() {
+        guard window != nil, !bounds.isEmpty else {
+            metalFrameOwed = true
+            return
+        }
+        metalFrameOwed = false
+        guard isUsingMetalRenderer else { return }
+        redrawMetalViews()
+        DispatchQueue.main.async { [weak self] in self?.redrawMetalViews() }
+    }
+
+    /// From `setFrameSize`: a size from empty to non-empty asks for a frame
+    /// even with nothing owed (text replayed before the view had a size
+    /// gets no more output to draw it); any non-empty size pays an owed one.
+    func requestMetalFrameAfterResize(wasEmpty: Bool) {
+        guard !bounds.isEmpty, metalFrameOwed || (wasEmpty && isUsingMetalRenderer) else { return }
+        requestMetalFrame()
+    }
+
+    private func redrawMetalViews() {
         guard isUsingMetalRenderer else { return }
         for case let metal as MTKView in subviews {
             Self.redrawMetal(metal)
@@ -64,18 +96,34 @@ extension PalettedTerminalView {
         syncFocusWithWindow()
     }
 
-    /// Observes this view's own window for `syncFocusWithWindow`, dropping
-    /// the previous window's observers; none outside a window.
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        requestMetalFrame()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        requestMetalFrame()
+    }
+
+    /// Observes this view's own window for `syncFocusWithWindow`, and the
+    /// app's unhide for a frame, dropping the previous window's observers;
+    /// none outside a window.
     private func observeWindowFocus() {
         windowFocusObservers = nil
         guard let window else { return }
         let names = [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
                      NSWindow.didChangeOcclusionStateNotification]
+        let center = NotificationCenter.default
         windowFocusObservers = NotificationObservers(names.map { name in
-            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.syncFocusWithWindow() }
             }
-        })
+        } + [
+            center.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.requestMetalFrame() }
+            }
+        ])
     }
 
     /// SwiftTerm's Metal renderer clears the view's layer and paints the

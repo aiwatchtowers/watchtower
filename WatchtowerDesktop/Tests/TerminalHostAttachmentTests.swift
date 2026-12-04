@@ -61,6 +61,20 @@ final class TerminalHostAttachmentTests: XCTestCase {
     /// The margin is the terminal's own background, following it when the
     /// terminal repaints its layer (OSC 11, reverse video) and cleared when
     /// no terminal is shown.
+    /// A new host's container is still 0×0 when the terminal goes in: the
+    /// terminal keeps its frame (an empty one hides every Metal redraw,
+    /// #2554) until the container is laid out.
+    func testAttachToEmptyContainerKeepsFrame() {
+        let container = TerminalContainerView(frame: .zero)
+        let frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        let terminal = NSView(frame: frame)
+        XCTAssertTrue(TerminalHostAttachment.attach(terminal, to: container))
+        XCTAssertEqual(terminal.frame, frame)
+
+        container.setFrameSize(NSSize(width: 600, height: 400))
+        XCTAssertEqual(terminal.frame, container.bounds.insetBy(dx: margin, dy: margin))
+    }
+
     func testContainerMirrorsTheTerminalLayerBackground() {
         let container = TerminalContainerView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
         let terminal = NSView()
