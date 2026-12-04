@@ -85,27 +85,43 @@ package struct ChatToolRulesService {
 package final class ChatToolRulesModel {
     package private(set) var rules: [ChatToolRule] = []
     package private(set) var isLoading = false
+    /// True once a read has finished: "Nothing yet" shows only then, after a
+    /// successful empty read, never before the first answer.
+    package private(set) var hasLoaded = false
     /// The list could not be read (CLI missing or failed): shown in place of
     /// the list; the rows from the last good read stay hidden meanwhile.
     package private(set) var loadError: String?
-    /// A failed Remove, by rule id: shown in place of that row's button.
-    package private(set) var removeErrors: [Int64: String] = [:]
+    /// A failed Remove, by rule id: shown on that row beside a Retry button.
+    package var removeErrors: [Int64: String] { removeFailures.mapValues(\.message) }
     package private(set) var removing: Set<Int64> = []
+    private var removeFailures: [Int64: (message: String, generation: Int)] = [:]
     private let service: ChatToolRulesService
+    /// Counts reads: only the latest read writes the list, so a slow older
+    /// one can never bring back a removed rule or clear a newer result.
+    private var generation = 0
 
     package init(service: ChatToolRulesService) {
         self.service = service
     }
 
     package func load() async {
+        generation += 1
+        let mine = generation
         isLoading = true
-        defer { isLoading = false }
-        do {
-            rules = try await service.list()
+        let result: Result<[ChatToolRule], Error>
+        do { result = .success(try await service.list()) } catch { result = .failure(error) }
+        guard mine == generation else { return }
+        isLoading = false
+        hasLoaded = true
+        switch result {
+        case let .success(list):
+            rules = list
             loadError = nil
-            let live = Set(rules.map(\.id))
-            removeErrors = removeErrors.filter { live.contains($0.key) }
-        } catch {
+            // A failure recorded before this read began is stale for a rule
+            // it re-lists; one recorded during the read stays.
+            let live = Set(list.map(\.id))
+            removeFailures = removeFailures.filter { live.contains($0.key) && $0.value.generation >= mine }
+        case let .failure(error):
             rules = []
             loadError = error.localizedDescription
         }
@@ -114,12 +130,12 @@ package final class ChatToolRulesModel {
     package func remove(_ rule: ChatToolRule) async {
         guard !removing.contains(rule.id) else { return }
         removing.insert(rule.id)
-        removeErrors[rule.id] = nil
+        removeFailures[rule.id] = nil
         defer { removing.remove(rule.id) }
         do {
             try await service.remove(id: rule.id)
         } catch {
-            removeErrors[rule.id] = error.localizedDescription
+            removeFailures[rule.id] = (error.localizedDescription, generation)
             return
         }
         await load()

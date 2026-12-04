@@ -27,14 +27,14 @@ final class ChatToolRulesServiceTests: XCTestCase {
         XCTAssertEqual(runner.invocations, [["chat-rules", "remove", "4"]])
     }
 
-    /// CLI missing: both verbs throw binaryNotFound.
+    /// CLI missing: both verbs throw exactly binaryNotFound.
     func testMissingCLIThrows() async {
         let service = ChatToolRulesService(runner: nil)
-        do { _ = try await service.list(); XCTFail("expected a throw") } catch {
-            XCTAssertTrue("\(error)".contains("binaryNotFound") || error.localizedDescription.contains("not found"))
+        do { _ = try await service.list(); XCTFail("expected a throw") } catch CLIRunnerError.binaryNotFound {} catch {
+            XCTFail("wrong error \(error)")
         }
-        do { try await service.remove(id: 1); XCTFail("expected a throw") } catch {
-            XCTAssertTrue(error.localizedDescription.contains("not found"))
+        do { try await service.remove(id: 1); XCTFail("expected a throw") } catch CLIRunnerError.binaryNotFound {} catch {
+            XCTFail("wrong error \(error)")
         }
     }
 

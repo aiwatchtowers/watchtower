@@ -16,7 +16,9 @@ struct ChatToolRulesSection: View {
         Section {
             if let loadError = model.loadError {
                 Text(loadError).font(.caption).foregroundStyle(.red)
-            } else if model.rules.isEmpty && !model.isLoading {
+            } else if !model.hasLoaded {
+                Text("Loading…").foregroundStyle(.secondary)
+            } else if model.rules.isEmpty {
                 Text(ChatToolRulesCopy.empty).foregroundStyle(.secondary)
             }
             ForEach(model.rules) { rule in
@@ -33,16 +35,19 @@ struct ChatToolRulesSection: View {
     private func row(_ rule: ChatToolRule) -> some View {
         HStack(spacing: Spacing.medium) {
             Text(rule.kindLabel).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
-            Text(rule.pattern).font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
+            Text(rule.pattern)
+                .font(.body.monospaced())
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(rule.pattern)
             Spacer()
             Text(rule.createdLabel()).font(.caption).foregroundStyle(.secondary)
             if let error = model.removeErrors[rule.id] {
                 Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
-            } else {
-                Button("Remove") { Task { await model.remove(rule) } }
-                    .buttonStyle(.kitSecondary)
-                    .disabled(model.removing.contains(rule.id))
             }
+            Button(model.removeErrors[rule.id] == nil ? "Remove" : "Retry") { Task { await model.remove(rule) } }
+                .buttonStyle(.kitSecondary)
+                .disabled(model.removing.contains(rule.id))
         }
     }
 }
