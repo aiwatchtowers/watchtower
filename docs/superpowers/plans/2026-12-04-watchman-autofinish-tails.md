@@ -170,7 +170,7 @@ Shared files inside wave 1: `internal/watchmanact/merge.go` (Task 2; Task 3 touc
 - Docs: `docs/features/watchman.md` (:196)
 
 - [ ] **Step 1: Write the tests.** They should pass with no code change, because they lock existing behaviour.
-  - `TestRepoPass_RemovesIdleWatchmanBranchWorktree`: `.claude/worktrees/br-task-x` with branch `task/x`, clean, pushed, last activity older than `idleFor` (fake clock), no session → removed; the branch `task/x` is kept (it predates the worktree).
+  - `TestRepoPass_RemovesIdleWatchmanBranchWorktree`: `.claude/worktrees/br-task-x` with branch `task/x`, clean, pushed, last activity older than `idleFor` (fake clock), no session → removed; the pushed local branch `task/x` goes with it (PROJ-18 B1–B4), and `origin/task/x` stays.
   - `TestRepoPass_KeepsBranchWorktreeWithLiveSession`: the same with a live session whose cwd is inside it → kept.
 - [ ] **Step 2: Run them.** `go test ./internal/sessioncleanup -run 'BranchWorktree'` → PASS. If either fails, stop and report: the spec's §4 premise is wrong.
 - [ ] **Step 3: Run the package.** `go test ./internal/sessioncleanup` → PASS (`TestProj18_*` unchanged).

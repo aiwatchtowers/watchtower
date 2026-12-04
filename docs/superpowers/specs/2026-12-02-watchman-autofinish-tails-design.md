@@ -146,7 +146,7 @@ Checked on b77e74591. Items that are not real are dropped.
 The final review's follow-up was written against the per-session cleanup only. No code change and no PROJ-18 amendment.
 
 **Test.** A sessioncleanup repository-pass test locks this in:
-- a `br-<branch>` worktree, clean, pushed and idle past `idleFor` → removed, its branch kept;
+- a `br-<branch>` worktree, clean, pushed and idle past `idleFor` → removed; its local branch goes with it under the pass's existing branch rules (B1–B4: never a branch with unpushed commits or one checked out elsewhere), so the branch stays on origin and a later Watchman start re-creates it from there (corrected during Task 4: the first draft said the branch is kept);
 - the same worktree with a live session in it → kept.
 
 **Docs.** docs/features/watchman.md (:196) says a `br-` worktree is kept "so a session cleanup never removes it". It gains "the repository pass removes it once idle for 72 h, clean and pushed".
