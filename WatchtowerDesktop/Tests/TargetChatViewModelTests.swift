@@ -94,6 +94,12 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertTrue(prompt.contains("task's vertical line"))
         XCTAssertFalse(prompt.contains("task's subtree"))
         XCTAssertTrue(prompt.contains("NEVER into actions"))
+        // TASK ACTIONS scopes the blocks to the vertical line and sends other work to the write tools (ask #2094),
+        // and still bans the provider's own to-do/task tools.
+        XCTAssertTrue(prompt.contains("Changes to THIS task and its vertical line"))
+        XCTAssertTrue(prompt.contains("Any other work item goes\nthrough the write tools under AGENT ACTIONS"))
+        XCTAssertFalse(prompt.contains("Creating or changing tasks works ONLY through the blocks"))
+        XCTAssertTrue(prompt.contains("never use any built-in\nto-do/task/sub-agent tool"))
     }
 
     /// A reply carrying an execute-mode action block is applied immediately —
@@ -1368,7 +1374,9 @@ final class TargetChatViewModelTests: XCTestCase {
         let prompt = TargetChatViewModel.buildSystemPrompt(target: target, dbPool: manager.dbPool)
         XCTAssertTrue(prompt.contains("=== AGENT ACTIONS ==="))
         XCTAssertTrue(prompt.contains("create_jira_issue"))
-        XCTAssertFalse(prompt.contains("- create_target"), "TGT-BRIEF-01: no top-level task creation from a target chat")
+        XCTAssertTrue(prompt.contains("Anything else the owner asks for — another task, a Jira or Linear issue, a Slack "
+                                      + "message, a track or an idea — goes through the write tools above"),
+                      "TGT-BRIEF-01 axis 3 lifted (ask #2094): other work items through a card, the block grammar kept")
         XCTAssertTrue(prompt.contains("=== TASK ACTIONS ==="), "the block grammar is unchanged")
         let ollama = TargetChatViewModel.buildSystemPrompt(target: target, dbPool: manager.dbPool, toolsAvailable: false)
         XCTAssertFalse(ollama.contains("=== AGENT ACTIONS ==="))

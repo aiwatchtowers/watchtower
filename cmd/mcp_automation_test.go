@@ -303,7 +303,7 @@ func TestMCP_MainAndTargetUnchanged(t *testing.T) {
 	require.ErrorContains(t, err, "require --chat")
 
 	mcpFlagChat, mcpFlagAutomationRun = true, 0
-	for surface, want := range map[string]bool{"main": true, "target": false} {
+	for surface, want := range map[string]bool{"main": true, "target": true} {
 		mcpFlagSurface = surface
 		opts, err := mcpModeOptions(cfg, database, "t1", nil)
 		require.NoError(t, err, surface)

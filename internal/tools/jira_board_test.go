@@ -58,7 +58,7 @@ func TestConnectJiraBoard_Registration(t *testing.T) {
 	assert.Equal(t, "connect_jira_board", tool.Name)
 	assert.True(t, tool.External)
 	assert.Equal(t, AccessWrite, tool.Access)
-	assert.Equal(t, []string{"main"}, tool.Surfaces)
+	assert.Equal(t, AllChatSurfaces(), tool.Surfaces)
 }
 
 func TestConnectJiraBoard_ValidateRequiresProjectKeyAndAccount(t *testing.T) {

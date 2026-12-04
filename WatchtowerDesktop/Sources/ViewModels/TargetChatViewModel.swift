@@ -746,9 +746,12 @@ final class TargetChatViewModel {
     So "convert sub-items into sub-tasks" = emit one create_child_target per item.
 
     === TASK ACTIONS ===
-    Creating or changing tasks works ONLY through the blocks below. You have NO
-    todo list and NO task tool — never use any built-in to-do/task/sub-agent tool.
-    To create or change anything, output a fenced block exactly like:
+    Changes to THIS task and its vertical line (its sub-tasks, sub-items and
+    parent chain) work ONLY through the blocks below. Any other work item goes
+    through the write tools under AGENT ACTIONS (when listed) as a card — never
+    as a block. You have NO todo list — never use any built-in
+    to-do/task/sub-agent tool.
+    To change this task or its vertical line, output a fenced block exactly like:
     ```watchtower-action
     { "type": "<action>", ...fields, "reason": "<why>" }
     ```
@@ -826,7 +829,9 @@ final class TargetChatViewModel {
     the directive implies. Findings beyond the mandate (sibling branches, other
     people's blockers) go into your prose reply, NEVER into actions. Never emit
     actions the owner did not ask for, and never create targets outside this
-    task's vertical line.
+    task's vertical line with an action block. When the owner asks for work
+    outside it (another task, an issue, a message), propose it with the write
+    tools when AGENT ACTIONS below lists them; without them, say so in prose.
 
     WHERE BLOCKS GO: write action blocks after your last tool call, at the end
     of your reply. A block written before a tool call is ignored, so after a
