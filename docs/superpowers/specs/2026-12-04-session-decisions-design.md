@@ -9,15 +9,15 @@ A workbench session makes many small calls on the owner's behalf (what to defer,
 ## Goals
 
 - G1. A session records each decision the moment it makes it, in one short line: what, why, what happens if it is wrong.
-- G2. Every decision carries who decided: **owner** (an answered ask), **Watchman** (an ask the twin answered), **agent** (no ask).
-- G3. The owner sees a session's decisions live and at the session's end, and all decisions of a workbench in one list; both filter by who decided.
+- G2. Every decision carries who decided: **owner** (an answered ask, or the owner's own words in the session's terminal), **Watchman** (an ask the twin answered), **agent** (neither).
+- G3. The owner sees a session's decisions live and at the session's end, a target's decisions on its card, and all decisions of a workbench in one list; every list filters by who decided.
 - G4. Any decision opens a **Discuss** chat that explains it and talks it through.
 
 ## Non-goals (v1)
 
 - **Reverse** (send a verdict back to the session / create a target) — owner: "переиграть пока не надо".
 - Editing or deleting a decision; a decision is append-only.
-- The iPhone; the session chat feed (FEED-02 stays as is); a CLI or an MCP read tool over decisions; mining decisions out of existing SDD ledgers or transcripts.
+- The iPhone; rows in the session chat feed (FEED-02 stays as is — the live Decisions list in the Session tab is the "while it runs" view; feed rows would need a FEED-02 amendment for no extra information); a CLI or an MCP read tool over decisions; mining decisions out of existing SDD ledgers or transcripts.
 - The `ideas` registry: company decisions stay there; session decisions never enter it, knowledge or search.
 
 ## Anti-goals
@@ -33,7 +33,7 @@ A workbench session makes many small calls on the owner's behalf (what to defer,
 
 ## Design
 
-### Data — migration 00218 `session_decisions`
+### Data — migration `session_decisions` (next free number at implementation; 00219 today — 00218 is `coach_signal`)
 
 | column | |
 |---|---|
@@ -42,6 +42,7 @@ A workbench session makes many small calls on the owner's behalf (what to defer,
 | `session_id` | → `terminal_sessions(id)` ON DELETE SET NULL (the journal outlives the session row) |
 | `target_id` | → `targets(id)` ON DELETE SET NULL, nullable |
 | `ask_id` | → `owner_asks(id)` ON DELETE SET NULL, nullable |
+| `owner_quote` | TEXT, ≤ 300 runes, may be empty — the owner's terminal words that settled it |
 | `decided_by` | TEXT CHECK IN (`owner`,`watchman`,`agent`) — set by Go at write |
 | `decision` | TEXT, 1–200 runes, one line |
 | `why` | TEXT, ≤ 300 runes, may be empty |
@@ -52,10 +53,15 @@ Indexes: `(workbench_id, created_at DESC)`, `(session_id, created_at)`. UNIQUE `
 
 ### Writer — MCP tool `record_decision` (`internal/tools/workbench_decisions.go`)
 
-- Args: `decision` (required), `why`, `if_wrong`, `ask_id`, `target_id`. Surface `project`, `AccessWrite`, applied immediately, one `agent_actions` row like every write tool.
+- Args: `decision` (required), `why`, `if_wrong`, `ask_id`, `owner_quote`, `target_id`. Surface `project`, `AccessWrite`, applied immediately, one `agent_actions` row like every write tool.
 - Session: `terminalSessionOf(...)`; a call with no session of this workbench is refused ("record_decision works only inside a workbench session").
 - `target_id` absent → the session's bound target (`terminal_sessions.target_id`), may stay NULL. Present → `targetInWorkbench`.
-- `decided_by`: no `ask_id` → `agent`. With `ask_id`: `askInWorkbench` (refuses another workbench's and an automation's ask); the ask must be answered, else refused ("ask #N is not answered yet — record it after the answer"); `db.WatchmanAskAnsweredByTwin(ask)` → `watchman`, else `owner`. Computed once at write: an answered ask's answerer never changes, so the stored value stays true.
+- `decided_by` (SDEC-01: never taken from the agent's word):
+  - `ask_id` given: `askInWorkbench` (refuses another workbench's and an automation's ask), **and** the ask was filed by this session (`owner_asks.session_id` = the caller's session) — an agent cannot borrow another session's answer; the ask must be answered, else refused ("ask #N is not answered yet — record it after the answer"); `db.WatchmanAskAnsweredByTwin(ask)` → `watchman`, else `owner`.
+  - `owner_quote` given: Go reads this session's transcript (the `sessionfeed` parser, owner entries only — never agent, Watchtower, brief or peer lines) and requires the quote, whitespace-normalized and case-folded, to be a substring of one owner turn; found → `owner`, not found → refused ("owner_quote is not in the owner's messages of this session"). The owner's messages reach the transcript before the agent's turn that follows them, so a quote from the message being answered is always there.
+  - Neither → `agent`. Both given → refused (one source per decision).
+  - Computed once at write: an answered ask's answerer and a written transcript line never change, so the stored value stays true.
+  - Residual: an agent can attach its own session's answered ask or a real owner quote to a decision they did not settle. The list shows the ask link / the quote next to the decision, so the owner sees the claimed source; Discuss can question it.
 - Text: trimmed, newlines collapsed to spaces, over-cap refused with the cap in the error (no silent truncation).
 - Duplicate `(session_id, decision)` → no new row, returns the existing id with `duplicate: true`.
 - Result: `{id, decided_by}`.
@@ -66,21 +72,24 @@ Indexes: `(workbench_id, created_at DESC)`, `(session_id, created_at)`. UNIQUE `
 - Host closes / the MCP process dies mid-call: one autocommit INSERT — either the row exists or not. A retry is safe through the UNIQUE key.
 - The session is deleted later: `session_id` → NULL; the row stays in the workbench list as "session removed".
 - The ask is deleted later: `ask_id` → NULL, `decided_by` keeps the truth.
+- The transcript file is missing or unreadable at write: a call with `owner_quote` is refused with the reason; the agent records without it (`agent`) or with the ask.
+- An ask still open: refused, not stored as pending — a decision an ask settles does not exist before the answer; the skill rule says to record it after the answer, and the zero-decision hint at finish (below) is the safety net.
 - The workbench is deleted: rows and their Discuss chats go with it.
 
 ### Rule — the skill (pack v24 → v25)
 
-`watchtower-workbench/SKILL.md` gains a short **Decisions** rule: "When you choose something the owner did not spell out — a trade-off, a deferral, a scope cut, a default — call `record_decision` right away, one line: what, why, what happens if you are wrong. After an answered ask, record what it settled with `ask_id`. Not for routine steps." `watchtower-flow/SKILL.md` (v15): an SDD ledger decision is also recorded with `record_decision`. Pack bump follows the earlier pattern (testdata snapshot of v24, core SHA, fixture lists, marker, a v25 text test).
+`watchtower-workbench/SKILL.md` gains a short **Decisions** rule: "When you choose something the owner did not spell out — a trade-off, a deferral, a scope cut, a default — call `record_decision` right away, one line: what, why, what happens if you are wrong. After an answered ask, record what it settled with `ask_id`; when the owner settled it in the terminal, pass his words as `owner_quote`. Not for routine steps." `watchtower-flow/SKILL.md` (v15): an SDD ledger decision is also recorded with `record_decision`. Pack bump follows the earlier pattern (testdata snapshot of v24, core SHA, fixture lists, marker, a v25 text test).
 
 ### `finish_session`
 
-The result gains `decisions: {total, owner, watchman, agent}` for the session. The session report (Session tab) shows a line "Decisions: N — agent M" above "On you" that opens the session's list. `finish_summary` itself is untouched.
+The result gains `decisions: {total, owner, watchman, agent}` for the session; with `total = 0` it also carries `decisions_hint`: "No decisions recorded in this session — if you chose anything for the owner, record it with record_decision." (finish is not blocked: a session may truly decide nothing). The session report (Session tab) shows a line "Decisions: N — agent M" above "On you" that opens the session's list. `finish_summary` itself is untouched.
 
 ### Desktop
 
 - One view `SessionDecisionsList` (scope: a session or the whole workbench), observed through GRDB `ValueObservation` — live while the session runs. A row: who-decided chip (You / Watchman / Agent), the decision, a muted "why · if wrong" line, time, the target chip, **Discuss**.
 - Filter chips: All · With you · Watchman · Agent itself; in workbench scope also a session picker.
-- Where: a **Decisions** section in the session's Session tab (report), and a **Decisions** entry on the workbench page next to the sessions panel. Built from the DesignKit; mockups in `docs/design/mockups/session-decisions/` before the plan.
+- Where: a **Decisions** section in the session's Session tab (report); a **Decisions** section on the target card/panel (`WorkbenchTargetPanel`, scope: target); a **Decisions** entry on the workbench page next to the sessions panel. A row whose session was deleted shows "session removed" instead of the session name.
+- The source shows on the row: "ask #N" (opens the ask) or the owner quote in quotes. Built from the DesignKit; mockups in `docs/design/mockups/session-decisions/` before the plan.
 
 ```
 Decisions  [All] [With you 3] [Watchman 1] [Agent 9]
@@ -117,21 +126,24 @@ Inventory: DEV-06 tool count + changelog (`docs/inventory/dev-surface.md`), `doc
 | promise | task | test |
 |---|---|---|
 | G1 write, caps, idempotent retry, refused outside a session | T1 migration + T2 tool | tool tests: caps, duplicate, no session |
-| G2 who decided derived, unanswered ask refused, Watchman via twin | T2 | owner / watchman / agent / open-ask / foreign-ask cases; SDEC-01 |
+| G2 who decided derived, unanswered ask refused, Watchman via twin | T2 | owner / watchman / agent / open-ask / foreign-workbench ask / other-session ask / both-sources cases; SDEC-01 |
 | append-only | T1 | SDEC-02 SQL guard |
 | merge + delete keep/clean rows and chats | T1, T5 | merge coverage + delete tests |
 | G1 sessions actually call it | T3 skill v25 | v25 text test |
 | finish counts | T4 | `finish_session` result test |
-| G3 live list + filter | T6 Desktop | `SessionDecisionQueries` tests (scope, filter, observation), shot |
+| G3 screens agreed before code | T0 mockups (`docs/design/mockups/session-decisions/`, DesignShotCatalog fixtures; owner review ask) | shots render |
+| G3 live list + filter (session, target, workbench scopes) | T6 Desktop | `SessionDecisionQueries` tests (scope, filter, observation), "session removed" row test, shot |
+| owner quote verified against the transcript | T2 | quote found / missing / only in an agent line / transcript missing |
+| zero-decision hint | T4 | `finish_session` result test with 0 and with 1 |
 | G4 Discuss | T5 Go surface wiring, T7 Swift chat | exclusion guards, prompt test, surface test |
 | docs | T8 | feature note `session-decisions.md`, README summary, guide page |
 
 ## Decisions
 
-- D1. Own table, not the `ideas` registry and not SDD files — conversation.
+- D1. Own table, not the `ideas` registry and not SDD files — my call, argued in the conversation; the owner proposed the SDD viewer, did not object to the counter-argument, and confirms or overturns it in this review.
 - D2. A Watchtower skill rule makes every session record decisions — conversation (owner's proposal).
-- D3. Who decided = owner / Watchman / agent, filterable — conversation ("со мной или ты сам", filter); the Watchman value is my call from recon (the twin answers asks in phase 2).
+- D3. Who decided = with the owner / by the agent, filterable — conversation ("со мной или ты сам", filter). "With the owner" covers terminal conversation too (verified quote) — my call from the review. The third value **Watchman** is my call from recon: in phase 2 the twin answers asks, which is not "with the owner"; it is a separate filter chip, not hidden inside "With you".
 - D4. View live and at session end — conversation.
 - D5. No "Reverse" in v1 — conversation ("переиграть пока не надо").
 - D6. Discuss = the standard embedded chat — conversation.
-- My calls: append-only; caps 200/300/300; unanswered ask refused; feed untouched (Decisions list instead of feed rows); no phone in v1.
+- My calls: append-only; caps 200/300/300; unanswered ask refused; ask must be this session's; terminal agreement proven by a transcript quote; zero-decision hint at finish; feed untouched (Decisions list instead of feed rows); target card shows its decisions; no phone in v1.
