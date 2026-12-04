@@ -324,10 +324,9 @@ func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, err
 // §6d) for a final item whose merge was called before its target moved to
 // another folder (reasonFolderMoved; moved before any call it is superseded
 // and the drive queues it again in the new folder), and for a round's item
-// that is not owed because its session is gone or being deleted
-// (reasonSessionDeleted, one card where a silent supersede would be). An
-// owed item whose session is being deleted goes on, so a merge already
-// called is still reconciled.
+// whose session is gone or being deleted (reasonSessionDeleted, one card
+// where a silent supersede would be). The one exception: an item carrying a
+// merge-call mark that is still owed goes on, so that merge is reconciled.
 func (j *job) mergeOwed(ctx context.Context) (owed bool, park string, err error) {
 	armed, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
 	if err != nil || !armed {
@@ -342,16 +341,23 @@ func (j *job) mergeOwed(ctx context.Context) (owed bool, park string, err error)
 			return false, parkIf(moved && isMergeMark(j.it.Error), reasonFolderMoved), err
 		}
 	}
+	// A round's session that was purged (its rounds' session emptied) or is
+	// being deleted is the owner's to hear about: parked at once — no PR
+	// opened, no fix asked for — unless a merge was already called, which is
+	// reconciled while the item is still owed.
+	gone := false
+	if j.it.RefKind == "round" && j.it.SessionID != 0 {
+		if gone, err = j.t.sessionGone(ctx, j.it.SessionID); err != nil {
+			return false, "", err
+		}
+	}
+	if gone && !isMergeMark(j.it.Error) {
+		return false, reasonSessionDeleted, nil
+	}
 	if owed, err = j.roundOwed(); err != nil || owed {
 		return owed, "", err
 	}
-	// Not owed: a round's session that was purged (its rounds' session
-	// emptied) or is being deleted is the owner's to hear about.
-	if j.it.RefKind == "round" && j.it.SessionID != 0 {
-		gone, err := j.t.sessionGone(ctx, j.it.SessionID)
-		return false, parkIf(gone, reasonSessionDeleted), err
-	}
-	return false, "", nil
+	return false, parkIf(gone, reasonSessionDeleted), nil
 }
 
 // roundOwed reports whether the round the item rests on — a round's item its
@@ -1505,8 +1511,9 @@ type leafMove struct {
 // into main → them to Done and, for the umbrella's own merge, its Complete
 // leaves to Done. Each move is a compare-and-set on the status read, so a
 // leaf the owner moved meanwhile is left alone. into "" moves nothing. A
-// final item merged after its target moved to another folder is parked
-// reasonFolderMoved instead, in the same transaction, with no move.
+// final item found merged after its target moved to another folder moves
+// nothing: parked reasonFolderMoved when Watchman called the merge, else
+// superseded (rationaleFolderMoved), in the same transaction.
 func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcome, into string) {
 	var moves []leafMove
 	if into != "" {
@@ -1529,10 +1536,17 @@ func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcom
 				return err
 			}
 			if moved {
+				// Watchman's own call parks; a PR merged by someone else
+				// supersedes, so an Approve in the new folder can queue it
+				// again (mergeOwed's rule).
 				movedAway = true
-				parked := j.outcome(OutcomeParked)
-				parked.ParkReason = reasonFolderMoved
-				return j.finishTx(tx, parked)
+				o2 := j.outcome(OutcomeSuperseded)
+				o2.Rationale = rationaleFolderMoved
+				if isMergeMark(j.it.Error) {
+					o2 = j.outcome(OutcomeParked)
+					o2.ParkReason = reasonFolderMoved
+				}
+				return j.finishTx(tx, o2)
 			}
 		}
 		if err := j.finishTx(tx, o); err != nil {
@@ -1553,7 +1567,7 @@ func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcom
 	case err != nil:
 		j.fail(ctx, err)
 	case movedAway:
-		log.Printf("watchman twin: item %d: the target moved to another folder during the merge; parked", j.it.ID)
+		log.Printf("watchman twin: item %d: the target moved to another folder before the merge was recorded; nothing moved", j.it.ID)
 	case o.Outcome == OutcomeMerged:
 		j.t.afterMerge(ctx, j.it, into)
 	}

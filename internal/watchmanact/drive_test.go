@@ -1903,3 +1903,26 @@ func TestMerge_FolderMovedDuringMergeParksNoMoves(t *testing.T) {
 	assert.Equal(t, before, after, "no leaf moved")
 	assert.Empty(t, e.finishedEntries())
 }
+
+// Found merged by someone else after the target moved (Watchman never called
+// the merge): superseded, not parked, so an Approve in the new folder can
+// queue it again; no leaf moved.
+func TestMerge_FolderMovedOwnerMergedSupersedes(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	e.gh.pr.State = "MERGED"
+	var once sync.Once
+	e.gh.onList = func() { once.Do(func() { e.moveTarget() }) }
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeSuperseded)
+	assert.Equal(t, rationaleFolderMoved, got.Rationale)
+	assert.Empty(t, got.ParkReason)
+	assert.Empty(t, e.gh.mergeCalls())
+	assert.Empty(t, e.finishedEntries())
+}

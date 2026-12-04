@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 )
@@ -149,10 +150,12 @@ func (p *Port) Runs(ctx context.Context) (map[int64]time.Time, error) {
 // the request's SubmitIf: no Return unless the hooks reported and no dialog
 // shows) and again after the pause. A launch other than r.Run, or none, is
 // no_session; a text that cleans to nothing comes back as the host's error.
+// An error from before the request went to the host (the session not read,
+// no connection) wraps askanswer.ErrDeliverNotSent: nothing was pasted.
 func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers.DeliverResult, error) {
 	info, ok, err := p.find(ctx, r.SessionID)
 	if err != nil {
-		return handlers.DeliverResult{}, err
+		return handlers.DeliverResult{}, fmt.Errorf("%w: %w", askanswer.ErrDeliverNotSent, err)
 	}
 	if !ok || info.Exited || info.Launch != r.Run {
 		return handlers.DeliverResult{Outcome: handlers.DeliverNoSession}, nil
@@ -169,7 +172,7 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 	cancel()
 	c, err := p.deliver.get(ctx)
 	if err != nil {
-		return handlers.DeliverResult{}, err
+		return handlers.DeliverResult{}, fmt.Errorf("%w: %w", askanswer.ErrDeliverNotSent, err)
 	}
 	out, err := c.Deliver(ctx, sessionhost.DeliverReq{
 		Row: info.Row, Run: info.Run, Launch: info.Launch, Text: r.Text,

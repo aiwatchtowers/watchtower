@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -48,6 +49,15 @@ const (
 	DeliverNoSession   = "no_session"
 	DeliverNoPasteMode = "no_paste_mode"
 )
+
+// DeliverLostAfterPaste is a no_session's reason when the run ended or
+// changed after the paste went out (sessionhost.LostAfterPaste): the line
+// may be in the session.
+const DeliverLostAfterPaste = "lost_after_paste"
+
+// ErrDeliverNotSent marks a Deliver error from before anything went to the
+// session host (the session not read, no connection): nothing was pasted.
+var ErrDeliverNotSent = errors.New("the line was not sent to the session host")
 
 // SubmitSettle is the pause between a line's paste and its Return (both
 // agent profiles, PROJ-12).
@@ -283,10 +293,12 @@ func (a *Answerer) DeliverLine(ctx context.Context, sessionID int64, line string
 	return d
 }
 
-// DeliverLineUnsure is DeliverLine that also reports unsure: the session
-// host's Deliver failed, so the DeliveryNoSession it returns may follow a
-// paste that went through (a caller that must never type a line twice
-// treats the line as delivered).
+// DeliverLineUnsure is DeliverLine that also reports unsure: the
+// DeliveryNoSession it returns may follow a paste that went through — the
+// session host's Deliver failed after the line was sent (any error but
+// ErrDeliverNotSent), or the run was lost after the paste
+// (DeliverLostAfterPaste). A caller that must never type a line twice treats
+// such a line as delivered.
 func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line string) (delivery string, unsure bool) {
 	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
 }
@@ -302,8 +314,8 @@ func (a *Answerer) deliver(ctx context.Context, line heldLine) string {
 	return d
 }
 
-// deliverUnsure is deliver, unsure when the host's Deliver failed (the line
-// may have been pasted before the failure).
+// deliverUnsure is deliver, unsure when the line may have been pasted
+// before a no_session (DeliverLineUnsure).
 func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bool) {
 	live, ok, err := a.d.Sessions.Live(ctx, line.sessionID)
 	if err != nil {
@@ -326,7 +338,7 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 	})
 	if err != nil {
 		log.Printf("askanswer: ask %d: session %d did not take the line", line.askID, line.sessionID)
-		return DeliveryNoSession, true
+		return DeliveryNoSession, !errors.Is(err, ErrDeliverNotSent)
 	}
 	hooks := a.currentHooks()
 	switch res.Outcome {
@@ -346,7 +358,7 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		}
 		return DeliveryCannotType, false
 	}
-	return DeliveryNoSession, false
+	return DeliveryNoSession, res.Outcome == DeliverNoSession && res.Reason == DeliverLostAfterPaste
 }
 
 // lineCheck is the re-check after a line's paste (PROJ-12): the Return

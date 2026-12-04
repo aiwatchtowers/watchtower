@@ -546,3 +546,16 @@ func TestMerge_FixRetryPlaceFailureNamedInPark(t *testing.T) {
 	e.run()
 	e.wantParked(fixParkPrefix + card)
 }
+
+// An unmarked item whose session is being deleted parks at once: no PR read
+// or opened, no fix line, no fix session (fix round 2, D3).
+func TestMerge_DeletingSessionUnmarkedParksAtOnce(t *testing.T) {
+	e := newFixStartEnv(t)
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?`, e.session)
+	e.must(err)
+	e.run()
+	e.wantParked(reasonSessionDeleted)
+	assert.Empty(t, e.briefs, "no fix session")
+	assert.Empty(t, e.lines(), "no fix line")
+	assert.Zero(t, e.gh.called("gh"), "no PR read or opened")
+}

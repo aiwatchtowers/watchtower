@@ -283,6 +283,14 @@ func TestQueueWatchmanFinalMerge_RoundOnlyOnInsertOrRequeue(t *testing.T) {
 		require.NoError(t, d.QueryRow(`SELECT round_id FROM watchman_items WHERE ref_kind = 'target' AND ref_id = ? AND kind = 'merge'`, root).Scan(&r))
 		return r.Int64
 	}
+	// The approving rounds' merge items, in the target's folder (the queue
+	// checks the approval is that folder's).
+	for _, r := range []int64{5, 9} {
+		require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+			_, _, err := QueueWatchmanMergeTx(tx, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: r, Question: "feature/x"})
+			return err
+		}))
+	}
 	it := WatchmanItem{WorkbenchID: wb, TargetID: root, Question: "feature/x", ApprovedHead: "h1", RoundID: 5}
 	_, res, err := d.QueueWatchmanFinalMerge(ctx, it, now, nil)
 	require.NoError(t, err)

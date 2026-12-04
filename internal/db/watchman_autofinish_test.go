@@ -1150,3 +1150,41 @@ func TestWatchmanItem_FolderReadAndRequeued(t *testing.T) {
 	assert.Equal(t, "queued", it.State)
 	assert.Equal(t, folder, it.WorkbenchFolderID, "requeued for the target's current folder")
 }
+
+// The final item is queued only when its approving round's merge item is the
+// target's current folder's (the caller read its merges and its target
+// apart): another folder's approval writes nothing.
+func TestQueueWatchmanFinalMerge_RoundItemFolderMustMatch(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	tg := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "umbrella")
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: tg, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	ctx := context.Background()
+	var round int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		round, _, err = QueueWatchmanMergeTx(tx, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 77, Question: "feature/x"})
+		return err
+	}))
+	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, wb)
+	require.NoError(t, err)
+	folder, _ := res.LastInsertId()
+	_, err = d.Exec(`UPDATE watchman_items SET workbench_folder_id = ? WHERE id = ?`, folder, round)
+	require.NoError(t, err)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	final := WatchmanItem{WorkbenchID: wb, TargetID: tg, Question: "feature/x", ApprovedHead: "h1", RoundID: 77}
+	_, got, err := d.QueueWatchmanFinalMerge(ctx, final, now, nil)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalKept, got)
+	it, err := d.WatchmanItemByRef("target", tg, "merge")
+	require.NoError(t, err)
+	assert.Nil(t, it, "nothing written")
+
+	home, err := d.HomeFolderID(ctx, wb)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE watchman_items SET workbench_folder_id = ? WHERE id = ?`, home, round)
+	require.NoError(t, err)
+	_, got, err = d.QueueWatchmanFinalMerge(ctx, final, now, nil)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalQueued, got, "the home folder by id matches a target with none")
+}

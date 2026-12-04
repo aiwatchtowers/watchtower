@@ -2558,12 +2558,7 @@ func TestMerge_PurgedSessionParksWithCard(t *testing.T) {
 			wantOutcome(t, it, OutcomeParked)
 			assert.Equal(t, reasonSessionDeleted, it.ParkReason)
 			e.wantNoMerge()
-			if purge {
-				// Not owed (the purge emptied its rounds' session): parked before
-				// any GitHub read. A session being deleted is still owed and
-				// parks at the owner's-word check right before the merge.
-				assert.Zero(t, e.gh.called("gh"), "decided before any GitHub read")
-			}
+			assert.Zero(t, e.gh.called("gh"), "decided before any GitHub read")
 		})
 	}
 }
