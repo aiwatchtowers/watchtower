@@ -41,6 +41,8 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        // No engine may still write when the database goes.
+        await chats.finishAllAsPartialForQuit()
         TestDatabase.cleanup(path: path)
     }
 
@@ -321,13 +323,19 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         }
         let opener = SessionDecisionDiscussOpener()
         opener.open(decision.id, in: center)
-        var waiting = reached.makeAsyncIterator()
-        _ = await waiting.next()
         let task = try XCTUnwrap(opener.task)
+        // An open that ends without reaching chat.new ends the wait too.
+        let watcher = Task { await task.value; reach.finish() }
+        var waiting = reached.makeAsyncIterator()
+        guard await waiting.next() != nil else {
+            XCTFail("the open ended before chat.new: \(center.errors[decision.id] ?? "no error")")
+            return
+        }
         opener.cancel()  // Back: the pane's onDisappear
         center.close(decision.id)
         release.finish()
         await task.value
+        await watcher.value
         XCTAssertNil(center.engine(for: decision.id))
         XCTAssertEqual(chats.count, 0)
         XCTAssertTrue(ai.calls.isEmpty)
@@ -345,6 +353,30 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         XCTAssertTrue(chats.loaded(engine.spec.key) === engine)
         await center.open(decision.id)
         XCTAssertTrue(center.engine(for: decision.id) === engine)
+    }
+
+    /// Two panes on one decision (the Decisions page over a session report
+    /// still mounted under it): Back in one leaves the other its chat.
+    func testBackInOnePaneKeepsTheOthersChat() async throws {
+        let decision = try insertDecision()
+        center.retain(decision.id)  // the report's pane
+        await center.open(decision.id)
+        center.retain(decision.id)  // the page's pane
+        await center.open(decision.id)
+        let engine = try XCTUnwrap(center.engine(for: decision.id))
+        await engine.started()
+
+        center.close(decision.id)  // Back on the page
+        XCTAssertTrue(center.engine(for: decision.id) === engine, "the report's pane keeps the live chat")
+        ai.emit(.text("Private to you."), .done)
+        ai.finish()
+        _ = await waitForCondition { !engine.isBusy }
+        await engine.finished()
+        XCTAssertEqual(engine.messages.last?.message.text, "Private to you.")
+        XCTAssertEqual(ai.calls.count, 1)
+
+        center.close(decision.id)  // the report's pane goes too
+        XCTAssertNil(center.engine(for: decision.id))
     }
 
     /// Back while the explanation streams, then back to the chat: the same

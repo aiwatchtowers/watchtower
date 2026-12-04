@@ -67,6 +67,7 @@ struct SessionDecisionDiscussPane: View {
             if let engine { chat(engine) }
         }
         .task(id: decision.id) { await center.open(decision.id) }
+        .onAppear { center.retain(decision.id) }
         .onDisappear {
             opener.cancel()
             center.close(decision.id)

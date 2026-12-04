@@ -39,6 +39,9 @@ final class SessionDecisionDiscussCenter {
     /// a whole review document) lives no longer than its engine. Dropped by
     /// `close`.
     private var keys: [Int64: EmbeddedChatKey] = [:]
+    /// How many panes show each decision's chat (`retain` / `close`): the
+    /// Decisions page covers a still-mounted session report, so two can.
+    @ObservationIgnored private var panes: [Int64: Int] = [:]
     /// Bumped as an engine is made: what `engine(for:)` observes.
     private var builds: [Int64: Int] = [:]
 
@@ -79,10 +82,22 @@ final class SessionDecisionDiscussCenter {
         }
     }
 
-    /// The chat left the screen (Back, or its place went): its key and
-    /// error are forgotten; the engine, and a turn it runs, stay in the chat
-    /// center by key until the next open finds them again.
+    /// A pane showing decision `id`'s chat appeared; `close` when it goes.
+    func retain(_ id: Int64) {
+        panes[id, default: 0] += 1
+    }
+
+    /// A pane of the chat left the screen (Back, or its place went). Once
+    /// the last one is gone its key and error are forgotten; the engine,
+    /// and a turn it runs, stay in the chat center by key until the next
+    /// open finds them again.
     func close(_ id: Int64) {
+        let left = (panes[id] ?? 0) - 1
+        if left > 0 {
+            panes[id] = left
+            return
+        }
+        panes[id] = nil
         keys[id] = nil
         errors[id] = nil
         final.remove(id)
