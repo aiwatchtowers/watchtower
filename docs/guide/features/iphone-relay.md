@@ -32,7 +32,7 @@ On the Mac, Settings → **Mobile** lists each phone as **iCloud**, **Relay** or
 ### Subscribe
 <!-- learn: none -->
 
-1. On the phone, open Settings → **Towers** and tap **Relay** on the Relay card.
+1. On the phone, open **Apps → Towers** and tap **Relay** on the Relay card.
 2. Press **Subscribe — <price> / month** and confirm in the App Store sheet.
 3. When the screen says "Relay is on. Choose it for each tower in Towers.", press **Done**.
 
@@ -41,7 +41,7 @@ Your Macs stay where they are until you choose. A subscription whose payment has
 ### Choose Relay or iCloud for a Mac
 <!-- learn: none -->
 
-Open Settings → **Towers**, tap one, and pick **Relay** or **iCloud** under **Connection**. The row reads "Switching to Relay…" while it runs, and "Waiting for Work Mac. It switches when it's back." if that Mac is closed.
+Open **Apps → Towers**, tap one, and pick **Relay** or **iCloud** under **Connection**. The row reads "Switching to Relay…" while it runs, and "Waiting for Work Mac. It switches when it's back." if that Mac is closed.
 
 A Mac can go to Relay only 5 minutes after its last switch: "Switching to Relay is possible again in 4 min". "Your subscription already has 3 towers." means one has to leave first: **Manage towers**. A Mac that gives no answer for a day says "Work Mac didn't answer for a day, so nothing changed. Try again when it's back."
 
@@ -50,7 +50,7 @@ A hub with no iCloud path (a Linux box) says "This hub works over Relay only" an
 ### Move Relay to a new iPhone
 <!-- learn: none -->
 
-1. On the new iPhone, open Settings → **Towers**, tap **Relay** and press **Restore Purchases**.
+1. On the new iPhone, open **Apps → Towers**, tap **Relay** and press **Restore Purchases**.
 2. Link each again with **Add tower** and a new code; links don't move with the subscription.
 
 The old iPhone says the subscription moved and goes back to iCloud. A subscription can move 3 times in 30 days; past that, the phone says "This subscription moved too many times this month. Try again later."
@@ -76,7 +76,7 @@ The old iPhone says the subscription moved and goes back to iCloud. A subscripti
 ### "Relay unavailable" and Switch to iCloud
 <!-- learn: none -->
 
-**Now** shows "Relay unavailable for 3 min. Your changes wait on this iPhone." after a minute without an answer. After 10 minutes it adds **Switch Work Mac to iCloud**.
+**Inbox** shows "Relay unavailable for 3 min. Your changes wait on this iPhone." after a minute without an answer. After 10 minutes it adds **Switch Work Mac to iCloud**.
 
 It moves that Mac and all its phones to iCloud once the Mac reads the request; the banner says "Switching to iCloud…". A relay-only hub gets no such button.
 

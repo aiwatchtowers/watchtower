@@ -51,8 +51,7 @@ struct ChatConversationView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             screen(inputs: ChatsGateInputs.current(env, shot: shot, center: center, now: context.date))
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle(title)
         .sheet(item: $artifact) { artifact in
             NavigationStack {
                 ScrollView {

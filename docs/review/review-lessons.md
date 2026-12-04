@@ -3405,6 +3405,16 @@ Entry format:
 - rule-gap (candidate, dim 6): *a comment that sums up a retry budget ("N s in all") is checked against attempts × delay. The total is (attempts − 1) × delay, since there is no sleep after the last try.*
 - outcome: TBD
 
+## 2026-11-30 — feature/phone-three-tabs (umbrella → main: iPhone Now merged into the Inbox root, Apps as the fourth tab with a today-only meeting card and four tiles, compact tab-root header rows, guide + tour frames; panel: prosecutor (10) + codex (8); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: the "Nothing is waiting for you" gate (codex C1 major, prosecutor F2 minor). One defect seen from two sides: the gate keys off the tab badge, while spec §2.3 keys it off what the section lists (Now cards and the Needs approval row). So the text shows above a Needs approval row whose waiting is 0 but whose count is not, and hides under a count that only other folders make. Held as major, fix before the PR. The controller's "header count = tab badge" ruling covers the count, not the empty text. [6]
+- false-positive: C3, the 1 s Working timeline rebuilding `NowModel.live`. main's NowView rebuilt the whole model and the whole view every second, so the branch narrows the work rather than adding to it. C2, the Settings tile's "Relay, diagnostics": this is the spec's literal text. [4/6]
+- miss: none late. Only the prosecutor read the guide diff line by line against the app. The 8 KB cap cuts quietly turned true sentences ("a comment or a note") into false ones. [6]
+- weak-dimension: 7. The route tests assert an identifier derived from the requested route, not from the view drawn, the pull-to-refresh test calls the refresh directly, and the tour frames read the wall clock. None of the three would go red if the wiring broke.
+- rule-gap (candidate, dim 6): *an empty-state line is gated on the same data its section lists, never on a sibling aggregate (a badge, a total). A test feeds a list that is present but has zero "waiting" items.*
+- rule-gap (candidate, docs): *a guide edit made to fit a size cap is diffed sentence by sentence against the old text. Removing a clause is fine; changing what a sentence claims is not.*
+- outcome: TBD
+
 ## 2026-11-30 — feature/workbench-shell-session (890e7dad5..8c132190f: New Terminal in the New session menus and Workbench → ⇧⌘T inserts a `kind = shell` row with the workbench's `project_id` via `newShell` → `createAndStart`; `NewShellPlace` (context session's folder, else the bench folder root); strip/`sessionViewTarget`/⌃` skip shells; guide page `terminal.md`; 37 files +1546/−22; panel: prosecutor (11) + codex (4) + code-reviewer (2) + pr-test-analyzer (9) + silent-failure-hunter (4); judge verified by reading, no runs; the run cited is the prosecutor's, `KeyboardShortcutCatalogTests` red) — verdict: changes-needed
 
 - contested: whether ⌃` routing to the focused pane (prosecutor F5 minor, codex major) is in scope. Held as major. The owner's decision says "while a shell pane is *focused*", and in [agent focused | shell] the guard leaves the agent's ⌃` dead. The fix is scoped to shell cases so the agent|agent behaviour of #711 does not move. [6]
