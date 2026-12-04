@@ -628,27 +628,45 @@ func TestHeadLogRenamedSessionBranchIsKept(t *testing.T) {
 	}
 }
 
-// A commit whose subject names a ref is no branch move: the start read
-// from the first checkout stays evidence.
-func TestHeadLogMovesBranchReadsTheOperationOnly(t *testing.T) {
+// What an entry before the first checkout does to the start read from it:
+// a rebase leaves it unsure, any other operation naming a branch ref voids
+// it, a commit's subject is not read.
+func TestHeadLogStartEffectReadsTheOperationOnly(t *testing.T) {
 	t.Parallel()
-	for msg, want := range map[string]bool{
-		"rebase (finish): returning to refs/heads/x":        true,
-		"rebase -i (finish): returning to refs/heads/x":     true,
-		"rebase: checkout x":                                true,
-		"pull --rebase (finish): returning to refs/heads/x": true,
-		"Branch: renamed refs/heads/a to refs/heads/b":      true,
-		"commit: Document refs/heads/main":                  false,
-		"commit: returning to refs/heads/main":              false,
-		"switch to refs/heads/owner":                        true,
-		"commit (amend): returning to refs/heads/main":      false,
-		"reset: moving to HEAD":                             false,
-		"merge feat/x: Fast-forward":                        false,
+	type effect struct{ unsure, void bool }
+	for msg, want := range map[string]effect{
+		"rebase (finish): returning to refs/heads/x":        {unsure: true},
+		"rebase -i (finish): returning to refs/heads/x":     {unsure: true},
+		"rebase: checkout x":                                {unsure: true},
+		"pull --rebase (finish): returning to refs/heads/x": {unsure: true},
+		"Branch: renamed refs/heads/a to refs/heads/b":      {void: true},
+		"switch to refs/heads/owner":                        {void: true},
+		"commit: Document refs/heads/main":                  {},
+		"commit: returning to refs/heads/main":              {},
+		"commit (amend): returning to refs/heads/main":      {},
+		"reset: moving to HEAD":                             {},
+		"merge feat/x: Fast-forward":                        {},
 	} {
-		if got := movesBranch(msg); got != want {
-			t.Errorf("movesBranch(%q) = %v, want %v", msg, got, want)
+		if u, v := startEffect(msg); u != want.unsure || v != want.void {
+			t.Errorf("startEffect(%q) = %v, %v, want %+v", msg, u, v, want)
 		}
 	}
+}
+
+// A branch renamed in the session's worktree and switched back to in the
+// second of its birth is still not followed: the renamed name is kept.
+func TestHeadLogRenamedThenSwitchedBackInTheSameSecondIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "checkout", "-q", "-b", "draft")
+	gitAt(t, wt, t1, "branch", "-m", "draft", "final")
+	gitAt(t, wt, t1, "checkout", "-q", "feat/wt")
+	gitAt(t, wt, t1, "checkout", "-q", "final")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f.plan(Request{}), "branch:final", ActionKeep, ReasonNotThisSession)
 }
 
 // The worktree's own branch renamed before its first checkout: the start

@@ -33,19 +33,22 @@ type headEntry struct {
 // headLog is a worktree's HEAD log. candidates are the §2c candidates it
 // gives: the <a> and <b> of its checkout entries. bad counts the lines that
 // did not parse. start is the index of the creation entry (-1 when the log
-// has none); startUnsure is true when an entry between it and the first
-// checkout (or the end, with no checkout) may have moved HEAD to another
-// branch without a checkout entry — a rebase, a rename — so the branch
-// read as the start (that checkout's <a>, or the current branch) may not
-// be the one the worktree started on. startRenamed is true when that
-// branch was renamed before the first checkout: the start is no evidence.
+// has none). The branch read as the start (the first checkout's <a>, or
+// the current branch with no checkout) may not be the one the worktree
+// started on when an entry between them moved HEAD without a checkout
+// entry: startUnsure after a rebase, which returns to a branch it names;
+// startVoid after anything else naming a branch ref (a rename, a
+// `symbolic-ref -m`) or a checkout entry that does not parse — then the
+// start is no evidence. renamed are the new names of the renames of the
+// checked-out branch: such a branch is not followed and is kept.
 type headLog struct {
-	entries      []headEntry
-	candidates   []string
-	bad          int
-	start        int
-	startUnsure  bool
-	startRenamed bool // the branch the worktree started on was renamed: no evidence
+	entries     []headEntry
+	candidates  []string
+	bad         int
+	start       int
+	startUnsure bool
+	startVoid   bool
+	renamed     map[string]bool
 }
 
 // headLogBranches is source §2c of the auto cleanup spec (2026-11-10): the
@@ -100,12 +103,16 @@ func headLogBranches(ctx context.Context, r *repoState, wt worktree) (named, swi
 	if err != nil || !found {
 		return named, switchedTo, false, false, err
 	}
-	if own.startRenamed || own.startUnsure && !r.onlyBornWith(own.entries[own.start]) {
+	if own.startVoid || own.startUnsure && !r.onlyBornWith(own.entries[own.start]) {
 		own.entries[own.start].to = "" // the start is a guess: no evidence for any branch
 	}
 	created := map[string]headEntry{}
 	for _, c := range append(append([]string(nil), own.candidates...), wt.Branch) {
 		if _, ok := r.branchTip(c); !ok || named[c] || created[c].sha != "" || switchedTo[c] {
+			continue
+		}
+		if own.renamed[c] {
+			switchedTo[c] = true // renamed here: its birth may match a later switch
 			continue
 		}
 		birth, ok, err := branchCreation(r.commonDir, c)
@@ -273,36 +280,43 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 			continue
 		}
 		e := headEntry{sha: sha, at: at}
-		if n == 0 && strings.Trim(old, "0") == "" {
+		isFirst := n == 0 && strings.Trim(old, "0") == ""
+		if isFirst {
 			first = len(log.entries)
 			log.start = first
-		} else if first >= 0 && movesBranch(msg) {
-			log.startUnsure = true
 		}
 		if rest, ok := strings.CutPrefix(msg, "checkout: moving from "); ok {
 			if from, to, ok := strings.Cut(rest, " to "); ok && !strings.ContainsRune(from, ' ') &&
 				!strings.ContainsRune(to, ' ') {
 				e.names, e.to = []string{from, to}, to
 				log.candidates = append(log.candidates, from, to)
-				if first >= 0 {
+				if first >= 0 && !isFirst {
 					log.entries[first].names, log.entries[first].to = []string{from}, from
 					first = -1
 				}
+			} else if first >= 0 {
+				log.startVoid = true
 			}
 		} else {
 			e.names = refNames(msg)
-			if from, ok := renamedFrom(msg); ok {
+			if first >= 0 && !isFirst {
+				unsure, void := startEffect(msg)
+				log.startUnsure = log.startUnsure || unsure
+				log.startVoid = log.startVoid || void
+			}
+			if from, to, ok := renamed(msg); ok {
 				// The switches to the old name are no evidence any more:
 				// a branch made later under that name was never switched
-				// to here, and the renamed one is not followed (kept).
+				// to here; the new name is not followed (kept).
 				for i := range log.entries {
 					if log.entries[i].to == from {
 						log.entries[i].to = ""
 					}
 				}
-				if first >= 0 {
-					log.startRenamed = true
+				if log.renamed == nil {
+					log.renamed = map[string]bool{}
 				}
+				log.renamed[to] = true
 			}
 		}
 		log.entries = append(log.entries, e)
@@ -317,26 +331,34 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 	return log, true, nil
 }
 
-// movesBranch: msg is a HEAD log entry that may leave HEAD on another
-// branch without a `checkout: moving` entry — a rebase (`rebase (finish):
-// returning to refs/heads/<name>`, `rebase: checkout <name>`), a rename of
-// the checked-out branch, any other operation naming a full branch ref
-// (`symbolic-ref -m`). A commit's subject is not read.
-func movesBranch(msg string) bool {
+// startEffect: how a HEAD log entry other than a checkout, met before
+// the first checkout, bears on the branch read as the worktree's start.
+// unsure: a rebase (`rebase (finish): returning to refs/heads/<name>`,
+// `rebase: checkout <name>`, `pull --rebase (finish): returning to …`),
+// which may end on another branch. void: any other operation naming a full
+// branch ref — a rename of the checked-out branch, `symbolic-ref -m`. A
+// commit's subject is not read.
+func startEffect(msg string) (unsure, void bool) {
 	op, _, _ := strings.Cut(msg, ":")
-	return strings.HasPrefix(op, "rebase") ||
-		(!strings.HasPrefix(op, "commit") && strings.Contains(msg, "refs/heads/"))
+	switch {
+	case strings.HasPrefix(op, "commit"):
+		return false, false
+	case strings.HasPrefix(op, "rebase") || strings.Contains(msg, "returning to refs/heads/"):
+		return true, false
+	default:
+		return false, strings.Contains(msg, "refs/heads/")
+	}
 }
 
-// renamedFrom is the old name of git's log of a rename of the checked-out
-// branch, `Branch: renamed refs/heads/<from> to refs/heads/<to>`.
-func renamedFrom(msg string) (string, bool) {
+// renamed reads git's log of a rename of the checked-out branch,
+// `Branch: renamed refs/heads/<from> to refs/heads/<to>`.
+func renamed(msg string) (from, to string, ok bool) {
 	rest, ok := strings.CutPrefix(msg, "Branch: renamed refs/heads/")
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	from, _, ok := strings.Cut(rest, " to refs/heads/")
-	return from, ok && from != ""
+	from, to, ok = strings.Cut(rest, " to refs/heads/")
+	return from, to, ok && from != "" && to != ""
 }
 
 // refNames are the branches a reflog message names by full ref
