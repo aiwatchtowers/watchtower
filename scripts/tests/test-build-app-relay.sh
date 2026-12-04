@@ -171,12 +171,6 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "dmg: signed at line '$dmgsign_line', not before its notarization (line '$notary_line')"
         return
     fi
-    # create-dmg's tolerated exit 2 must survive `set -e`: the code is caught
-    # with `||`, not read from `$?` on the next line.
-    if ! grep -qE '^        "\$DMG_STAGING" \|\| dmg_rc=\$\?$' "$BUILD_APP" || grep -qE '^    dmg_rc=\$\?$' "$BUILD_APP"; then
-        note_fail "dmg: create-dmg's exit code is not caught with || (set -e would end the script on exit 2)"
-        return
-    fi
     # The app ZIP (auto-update) is made from the stapled app.
     local staple_line appzip_line
     staple_line=$(grep -n 'xcrun stapler staple "\$APP_BUNDLE"' "$BUILD_APP" | cut -d: -f1)
@@ -198,8 +192,46 @@ test_cli_carries_the_keychain_build_flag() {
     echo "ok: test_cli_carries_the_keychain_build_flag"
 }
 
+# A create-dmg stub: exits $DMG_STUB_RC, writes its image argument (the one
+# before the last) when DMG_STUB_WRITE=1.
+cat > "$STUB_DIR/create-dmg" <<'EOF'
+#!/bin/bash
+if [ "$DMG_STUB_WRITE" = 1 ]; then : > "${@: -2:1}"; fi
+exit "$DMG_STUB_RC"
+EOF
+chmod +x "$STUB_DIR/create-dmg"
+
+# run_dmg <create-dmg exit> <writes image 0|1>: runs the make-dmg block under
+# `set -euo pipefail` in a fresh stage dir; sets DMG_RC.
+run_dmg() {
+    local dir="$WORK_DIR/dmg-$RANDOM"
+    mkdir -p "$dir/staging"
+    DMG_RC=0
+    (cd "$dir" && PATH="$STUB_DIR:$PATH" DMG_STUB_RC="$1" DMG_STUB_WRITE="$2" \
+        APP_BUNDLE="$dir/Watchtower.app" APP_NAME=Watchtower \
+        DMG_PATH="$dir/Watchtower-arm64.dmg" DMG_STAGING="$dir/staging" \
+        bash -c 'set -euo pipefail; . "$0"' "$WORK_DIR/make-dmg.sh" >/dev/null 2>&1) || DMG_RC=$?
+}
+
+# create-dmg's exit 2 (image written with warnings) must get through `set -e`;
+# any other failure, or no image at all, stops the build.
+test_create_dmg_exit_codes() {
+    extract make-dmg
+    local c rc write want
+    for c in "0 1 ok" "2 1 ok" "0 0 fail" "2 0 fail" "3 1 fail"; do
+        read -r rc write want <<<"$c"
+        run_dmg "$rc" "$write"
+        if { [ "$want" = ok ] && [ "$DMG_RC" -ne 0 ]; } || { [ "$want" = fail ] && [ "$DMG_RC" -eq 0 ]; }; then
+            note_fail "dmg: create-dmg exit $rc, image written=$write: want $want, block exited $DMG_RC"
+            return
+        fi
+    done
+    echo "ok: test_create_dmg_exit_codes"
+}
+
 test_cli_carries_the_relay_origin_ldflag
 test_cli_carries_the_keychain_build_flag
+test_create_dmg_exit_codes
 test_release_build_refuses_an_empty_relay_origin
 test_cli_zip_only_on_the_signed_branch
 

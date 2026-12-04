@@ -924,6 +924,7 @@ cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 # No manual Applications symlink here: create-dmg's --app-drop-link creates it
 # inside the image itself and errors ("File exists") on a pre-existing one.
 
+# BEGIN make-dmg (extracted verbatim by scripts/tests/test-build-app-relay.sh)
 if command -v create-dmg &>/dev/null; then
     # Pretty DMG with window layout (brew install create-dmg). Exit 2 still
     # writes the image, so it is tolerated; the `||` keeps `set -e` from
@@ -961,6 +962,7 @@ else
         -format UDZO \
         "$DMG_PATH"
 fi
+# END make-dmg
 
 rm -rf "$DMG_STAGING"
 
