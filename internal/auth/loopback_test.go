@@ -32,7 +32,7 @@ type loopbackFixture struct {
 	t        *testing.T
 	ctx      context.Context
 	cancel   context.CancelFunc
-	listener net.Listener
+	listener *closeNotifyListener
 	base     string
 	out      bytes.Buffer
 	browser  sync.WaitGroup
@@ -43,13 +43,33 @@ func newLoopbackFixture(t *testing.T) *loopbackFixture {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
-	f := &loopbackFixture{t: t, ctx: ctx, cancel: cancel, listener: ln, base: "http://" + ln.Addr().String() + "/callback"}
+	f := &loopbackFixture{t: t, ctx: ctx, cancel: cancel, listener: newCloseNotifyListener(ln), base: "http://" + ln.Addr().String() + "/callback"}
 	t.Cleanup(func() {
 		cancel()
 		f.browser.Wait()
-		ln.Close()
+		_ = f.listener.Close()
 	})
 	return f
+}
+
+// closeNotifyListener closes closed once the server closes it. Serve closes
+// its listener on its own goroutine, possibly just after RunLoopback returns
+// when shutdown wins the race with Serve's start, so a test waits on closed
+// rather than dialing straight away.
+type closeNotifyListener struct {
+	net.Listener
+	once   sync.Once
+	closed chan struct{}
+}
+
+func newCloseNotifyListener(ln net.Listener) *closeNotifyListener {
+	return &closeNotifyListener{Listener: ln, closed: make(chan struct{})}
+}
+
+func (l *closeNotifyListener) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() { close(l.closed) })
+	return err
 }
 
 func (f *loopbackFixture) spec(onOpen func(authorizeURL string)) LoopbackSpec {
@@ -83,10 +103,11 @@ func (f *loopbackFixture) get(query url.Values) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// assertListenerClosed checks the callback server stopped accepting
-// connections once RunLoopback returned.
+// assertListenerClosed checks the callback server closed its listener and
+// no longer accepts connections.
 func assertListenerClosed(t *testing.T, f *loopbackFixture) {
 	t.Helper()
+	<-f.listener.closed
 	conn, err := net.Dial("tcp", f.listener.Addr().String())
 	if err == nil {
 		_ = conn.Close()
