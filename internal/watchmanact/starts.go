@@ -87,6 +87,18 @@ var beforeCapPark = func() {}
 // the start is asked again after StartRetryAfter, no attempt spent.
 var errPlaceDeferred = errors.New("the start's place could not be made")
 
+// placeCardPrefix leads placeCard's text.
+const placeCardPrefix = "Watchman could not make a place for "
+
+// placeCard is the owner's card text for a place branchCheckout could not
+// make on branch (spec 2026-12-02 §6b): the drive's card, and the reason a
+// fix request's 6 h park shows when its last refusal was a place error. err
+// is branchCheckout's, its errPlaceDeferred lead dropped.
+func placeCard(branch string, err error) string {
+	detail := strings.TrimPrefix(err.Error(), errPlaceDeferred.Error()+": ")
+	return watchman.Clip(placeCardPrefix+branch+": "+detail, errorTextLimit)
+}
+
 // branchCheckout is the checkout of folder's repository that has branch
 // checked out (git worktree list, from folder). When none does, it fetches
 // the branch and makes a worktree with that branch checked out

@@ -2424,3 +2424,155 @@ func TestMerge_UmbrellaLeafReopenedDuringThePassDefers(t *testing.T) {
 	e.wantNoMerge()
 	assert.NotContains(t, e.full(e.itemID).Error, db.WatchmanMergeCallPrefix, "no merge-call mark")
 }
+
+// --- silent spots (spec 2026-12-02-watchman-autofinish-tails §6) --------
+
+// leaseExpired moves the fake clock past the lease of a pass that left its
+// item deciding, so the next pass leases it again.
+func (e *mergeEnv) leaseExpired() { e.advance(LeaseFor + time.Second) }
+
+// The wait's write fails after the fix line was typed: the item stays
+// deciding with its note, and the pass that leases it again waits without
+// typing the line a second time (§6a).
+func TestMerge_WaitFixFailureTypesLineOnce(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	_, err := e.db.Exec(`CREATE TRIGGER wait_fails BEFORE UPDATE ON watchman_items
+		WHEN NEW.state = 'waiting_fix' BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.run()
+	require.Len(t, e.lines(), 1)
+	it := e.full(e.itemID)
+	require.Equal(t, "deciding", it.State, "the wait was not written")
+	assert.Equal(t, "h1", it.FixHead, "the note holds the head")
+	assert.Equal(t, 1, it.FixRequests)
+
+	_, err = e.db.Exec(`DROP TRIGGER wait_fails`)
+	e.must(err)
+	e.leaseExpired()
+	e.run()
+	assert.Len(t, e.lines(), 1, "no second fix line for the same head")
+	it = e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", it.State)
+	assert.Equal(t, 1, it.FixRequests, "one request counted")
+	e.wantNoMerge()
+}
+
+// A note that cannot be written types nothing; the item stays deciding and
+// the next lease asks again (§6a).
+func TestMerge_FixNoteFailureDeliversNothing(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	_, err := e.db.Exec(`CREATE TRIGGER note_fails BEFORE UPDATE ON watchman_items
+		WHEN NEW.fix_head <> OLD.fix_head AND NEW.state = 'deciding' BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.run()
+	assert.Empty(t, e.lines())
+	it := e.full(e.itemID)
+	assert.Equal(t, "deciding", it.State)
+	assert.Empty(t, it.FixHead)
+	assert.Zero(t, it.FixRequests)
+
+	_, err = e.db.Exec(`DROP TRIGGER note_fails`)
+	e.must(err)
+	e.leaseExpired()
+	e.run()
+	assert.Len(t, e.lines(), 1, "asked on the next lease")
+	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+}
+
+// A stale lease at the note (another holder owns the item) types nothing.
+func TestMerge_FixNoteStaleLeaseDeliversNothing(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	// RAISE(IGNORE) skips the note's row: the update matches nothing, as a
+	// lease another holder took over would.
+	_, err := e.db.Exec(`CREATE TRIGGER note_stale BEFORE UPDATE ON watchman_items
+		WHEN NEW.fix_head <> OLD.fix_head AND NEW.state = 'deciding' BEGIN SELECT RAISE(IGNORE); END`)
+	e.must(err)
+	e.run()
+	assert.Empty(t, e.lines())
+	it := e.full(e.itemID)
+	assert.Equal(t, "deciding", it.State)
+	assert.Empty(t, it.FixHead)
+	e.wantNoMerge()
+}
+
+// The daemon died after the note and before the line was typed: the next
+// passes wait on the noted head, type nothing, and the 6 h park tells the
+// owner (§6a).
+func TestMerge_FixNotedNotDeliveredParksWithoutTyping(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	lease := e.now().Add(LeaseFor)
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`,
+		lease.UTC().Format(time.RFC3339), e.itemID)
+	e.must(err)
+	ok, err := e.db.NoteFixRequestWatchmanItem(e.itemID, lease, conflictLine("main"), "h1", e.now())
+	require.NoError(t, err)
+	require.True(t, ok)
+	// The crash: no delivery, the lease runs out.
+	e.leaseExpired()
+	e.run()
+	assert.Empty(t, e.lines(), "the noted request is not typed again")
+	require.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	e.advance(fixWaitMax)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	assert.Equal(t, fixParkPrefix+conflictLine("main"), it.ParkReason)
+	assert.Empty(t, e.lines())
+	e.wantNoMerge()
+}
+
+// purgeSession arms the item's target alone and then deletes the item's
+// session (purge: the row gone, its rounds' session_id set NULL) or marks
+// it being deleted.
+func (e *mergeEnv) purgeSession(purge bool) {
+	e.t.Helper()
+	e.disarm()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: e.now(), ArmedBy: "cli"}))
+	q := `DELETE FROM terminal_sessions WHERE id = ?`
+	if !purge {
+		q = `UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?`
+	}
+	_, err := e.db.Exec(q, e.session)
+	e.must(err)
+}
+
+// A purged or deleting session whose merge item is still queued on an armed
+// target parks with the "session deleted" card instead of a silent
+// supersede (§6c, D6).
+func TestMerge_PurgedSessionParksWithCard(t *testing.T) {
+	for name, purge := range map[string]bool{"purged": true, "being deleted": false} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			e.purgeSession(purge)
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			assert.Equal(t, reasonSessionDeleted, it.ParkReason)
+			e.wantNoMerge()
+			assert.Zero(t, e.gh.called("gh"), "decided before any GitHub read")
+		})
+	}
+}
+
+// The same with the target taken back after the item was leased: the
+// arming check comes first, so the item is superseded and no card is
+// written (WATCHMAN-04).
+func TestMerge_PurgedSessionDisarmedSupersedes(t *testing.T) {
+	e := newMergeEnv(t)
+	lease := e.now().Add(LeaseFor)
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ? WHERE id = ?`,
+		lease.UTC().Format(time.RFC3339), e.itemID)
+	e.must(err)
+	e.purgeSession(true)
+	_, err = e.db.DeleteWatchmanArming("target", e.target)
+	e.must(err)
+	e.twin.handleMerge(context.Background(), e.full(e.itemID))
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeSuperseded)
+	assert.Empty(t, it.ParkReason)
+	e.wantNoMerge()
+}

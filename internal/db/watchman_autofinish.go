@@ -76,6 +76,37 @@ func (db *DB) WaitFixWatchmanItem(id int64, lease, notBefore time.Time, reason, 
 	return n > 0, err
 }
 
+// NoteFixRequestWatchmanItem records, under the caller's lease and before
+// the fix line is typed, that a fix of reason was asked for at head: the
+// fix's reason, head and fix_requested_at set, one more fix request counted,
+// the state left deciding. A pass that leases the item again finds fix_head
+// set and goes to the wait (spec 2026-12-02 §6a), so the line is typed at
+// most once per head. False when the lease is stale.
+func (db *DB) NoteFixRequestWatchmanItem(id int64, lease time.Time, reason, head string, at time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET fix_reason = ?, fix_head = ?, fix_requests = fix_requests + 1, fix_requested_at = ?
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, reason, head, wmTime(at), id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("noting the fix request of watchman item %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// UnnoteFixRequestWatchmanItem takes back NoteFixRequestWatchmanItem's note
+// when nothing was typed (no live session took the line): fix_head emptied,
+// the request uncounted and fix_requested_at put back to prev (nil = NULL),
+// so the item is decided again as a fresh request. False when the lease is
+// stale.
+func (db *DB) UnnoteFixRequestWatchmanItem(id int64, lease time.Time, prev *time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET fix_head = '', fix_requests = MAX(fix_requests - 1, 0), fix_requested_at = ?
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmNullTime(prev), id, wmTime(lease))
+	if err != nil {
+		return false, fmt.Errorf("taking back the fix request of watchman item %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
 // DeferFixStartWatchmanItem hands a deciding merge item whose fix session
 // could not be started now (another live session on the target, a start
 // already under way) back to the queue until notBefore, the attempt not
@@ -127,10 +158,11 @@ func (db *DB) NoteDecidingWatchmanItemError(id int64, lease time.Time, errText s
 	return n > 0, err
 }
 
-// RewaitFixWatchmanItem puts a deciding merge item that looked at its PR
-// during a fix wait back to waiting_fix until notBefore, the attempt not
-// spent; the fix's reason, head, count and fix_requested_at stay as they
-// are. False when the lease is stale.
+// RewaitFixWatchmanItem puts a deciding merge item back to waiting_fix until
+// notBefore, the attempt not spent — one that looked at its PR during a fix
+// wait, or one whose fix request NoteFixRequestWatchmanItem recorded before
+// its line was typed; the fix's reason, head, count and fix_requested_at
+// stay as they are. False when the lease is stale.
 func (db *DB) RewaitFixWatchmanItem(id int64, lease, notBefore time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0), not_before = ?
 		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), id, wmTime(lease))

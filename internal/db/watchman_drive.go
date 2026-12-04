@@ -192,8 +192,9 @@ const (
 // item can exist per target (the ref), so an existing one is reused: put
 // back in the queue when it is done, carries no merge-call mark (WATCHMAN-03;
 // never merged twice) and requeue accepts it as read in this transaction;
-// else kept. The fix-request count stays with the item, so the branch's fix
-// budget holds across a requeue. One exception: an item that finished merged
+// else kept; a requeued item takes its target's current folder. The
+// fix-request count stays with the item, so the branch's fix budget holds
+// across a requeue. One exception: an item that finished merged
 // on another head (the umbrella landed, then newer work was approved on it)
 // is moved off the ref as history — ref_id -<its id>, everything else kept,
 // its merge-call mark and its PR included, so that PR is never merged again —
@@ -231,11 +232,17 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		if len(q) > watchmanQuestionMax {
 			q = q[:watchmanQuestionMax]
 		}
+		// The target's folder is read again: an item superseded because
+		// its target moved to another folder resumes in the new one.
+		folder, err := watchmanMergeFolderTx(tx, it)
+		if err != nil {
+			return 0, WatchmanFinalKept, err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'queued', outcome = '', attempts = 0,
 				lease_until = NULL, not_before = NULL, question = ?, approved_head = ?, choice = '', rationale = '',
 				park_reason = '', delivery = '', error = '', fix_reason = '', fix_head = '', fix_requested_at = NULL,
-				decided_at = NULL, owner_done_at = NULL, created_at = ?, round_id = ?
-			WHERE id = ? AND state = 'done'`, string(q), it.ApprovedHead, wmTime(now), wmNullID(it.RoundID), id); err != nil {
+				decided_at = NULL, owner_done_at = NULL, created_at = ?, round_id = ?, workbench_folder_id = ?
+			WHERE id = ? AND state = 'done'`, string(q), it.ApprovedHead, wmTime(now), wmNullID(it.RoundID), folder, id); err != nil {
 			return 0, WatchmanFinalKept, fmt.Errorf("requeueing the final merge item %d: %w", id, err)
 		}
 	} else if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
