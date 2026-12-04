@@ -925,7 +925,10 @@ cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 # inside the image itself and errors ("File exists") on a pre-existing one.
 
 if command -v create-dmg &>/dev/null; then
-    # Pretty DMG with window layout (brew install create-dmg)
+    # Pretty DMG with window layout (brew install create-dmg). Exit 2 still
+    # writes the image, so it is tolerated; the `||` keeps `set -e` from
+    # ending the script before the code is read.
+    dmg_rc=0
     create-dmg \
         --volname "Watchtower" \
         --volicon "$APP_BUNDLE/Contents/Resources/AppIcon.icns" \
@@ -938,10 +941,13 @@ if command -v create-dmg &>/dev/null; then
         --app-drop-link 450 185 \
         --no-internet-enable \
         "$DMG_PATH" \
-        "$DMG_STAGING"
-    dmg_rc=$?
+        "$DMG_STAGING" || dmg_rc=$?
     if [ "$dmg_rc" -ne 0 ] && [ "$dmg_rc" -ne 2 ]; then
         echo "ERROR: create-dmg failed with exit code $dmg_rc"
+        exit 1
+    fi
+    if [ ! -f "$DMG_PATH" ]; then
+        echo "ERROR: create-dmg exited $dmg_rc but wrote no $DMG_PATH"
         exit 1
     fi
 else

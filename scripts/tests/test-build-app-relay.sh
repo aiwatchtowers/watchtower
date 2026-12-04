@@ -171,6 +171,12 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "dmg: signed at line '$dmgsign_line', not before its notarization (line '$notary_line')"
         return
     fi
+    # create-dmg's tolerated exit 2 must survive `set -e`: the code is caught
+    # with `||`, not read from `$?` on the next line.
+    if ! grep -qE '^        "\$DMG_STAGING" \|\| dmg_rc=\$\?$' "$BUILD_APP" || grep -qE '^    dmg_rc=\$\?$' "$BUILD_APP"; then
+        note_fail "dmg: create-dmg's exit code is not caught with || (set -e would end the script on exit 2)"
+        return
+    fi
     # The app ZIP (auto-update) is made from the stapled app.
     local staple_line appzip_line
     staple_line=$(grep -n 'xcrun stapler staple "\$APP_BUNDLE"' "$BUILD_APP" | cut -d: -f1)
