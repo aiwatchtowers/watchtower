@@ -51,3 +51,14 @@ func TestVersionFlavorRendered(t *testing.T) {
 
 	assert.Contains(t, buf.String(), ", flavor: b2)")
 }
+
+// Only the flavorless build is the public one; dev (the one flavor left,
+// #1988) and any hand-set flavor are not.
+func TestPublicBuildIsTheFlavorlessBuild(t *testing.T) {
+	orig := BuildFlavor
+	t.Cleanup(func() { BuildFlavor = orig })
+	for flavor, want := range map[string]bool{"": true, "dev": false, "corp": false} {
+		BuildFlavor = flavor
+		assert.Equal(t, want, publicBuild(), "flavor %q", flavor)
+	}
+}
