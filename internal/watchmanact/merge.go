@@ -1469,9 +1469,11 @@ func UnattendedFetch(ctx context.Context, folder, branch string) error {
 
 // BranchWorktreeIn is TwinDeps.BranchWorktree in the daemon: a worktree of
 // folder's repository with branch checked out (workbenchgit.BranchWorktree),
-// its session directory returned.
+// its session directory returned. The checkout is unattended: it runs no
+// filter driver of the repository's but git-lfs's standard one (spec
+// 2026-12-02 §2a).
 func BranchWorktreeIn(ctx context.Context, folder, branch string) (string, error) {
-	res := workbenchgit.BranchWorktree(ctx, workbenchgit.Options{Folder: folder}, branch)
+	res := workbenchgit.BranchWorktree(workbenchgit.WithUnattendedCheckout(ctx), workbenchgit.Options{Folder: folder}, branch)
 	if !res.Created {
 		why := res.Error
 		if why == "" {

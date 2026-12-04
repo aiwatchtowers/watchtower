@@ -88,7 +88,10 @@ func BranchWorktree(ctx context.Context, o Options, branch string) (res Worktree
 		res.Error = gitError(err)
 		return res
 	}
-	_, err = r.git(ctx, args...)
+	err = realWorktreesFolder(p.topLevel)
+	if err == nil {
+		_, err = r.git(ctx, args...)
+	}
 	unlock()
 	if err != nil {
 		res.Error = gitError(err)
