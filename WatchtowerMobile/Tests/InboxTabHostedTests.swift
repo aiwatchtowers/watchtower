@@ -91,7 +91,12 @@ final class InboxTabHostedTests: XCTestCase {
             }, "\(route) did not push \(screen): \(Set(pushed)); \(host.navigationState); labels "
                 + "\(host.navigationController?.topViewController?.viewIfLoaded.map(HostedStack.accessibilityLabels) ?? [])")
             root.env.navigation.inboxPath = NavigationPath()
-            XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 1 }, "\(route) popped")
+            // `viewControllers` drops the screen when the pop starts: wait for the transition to end too, so the next
+            // route's push never meets a pop still running.
+            XCTAssertTrue(host.pump {
+                host.navigationController?.viewControllers.count == 1
+                    && host.navigationController?.transitionCoordinator == nil
+            }, "\(route) popped: \(host.navigationState)")
         }
     }
 
