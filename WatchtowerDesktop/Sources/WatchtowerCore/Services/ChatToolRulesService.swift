@@ -92,6 +92,7 @@ package final class ChatToolRulesModel {
     /// the list; the rows from the last good read stay hidden meanwhile.
     package private(set) var loadError: String?
     /// A failed Remove, by rule id: shown on that row beside a Retry button.
+    package func removeError(for id: Int64) -> String? { removeFailures[id]?.message }
     package var removeErrors: [Int64: String] { removeFailures.mapValues(\.message) }
     package private(set) var removing: Set<Int64> = []
     private var removeFailures: [Int64: (message: String, generation: Int)] = [:]

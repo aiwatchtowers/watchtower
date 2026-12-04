@@ -42,10 +42,11 @@ struct ChatToolRulesSection: View {
                 .help(rule.pattern)
             Spacer()
             Text(rule.createdLabel()).font(.caption).foregroundStyle(.secondary)
-            if let error = model.removeErrors[rule.id] {
+            let failure = model.removeError(for: rule.id)
+            if let error = failure {
                 Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
             }
-            Button(model.removeErrors[rule.id] == nil ? "Remove" : "Retry") { Task { await model.remove(rule) } }
+            Button(failure == nil ? "Remove" : "Retry") { Task { await model.remove(rule) } }
                 .buttonStyle(.kitSecondary)
                 .disabled(model.removing.contains(rule.id))
         }

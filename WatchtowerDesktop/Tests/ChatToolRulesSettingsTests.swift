@@ -128,7 +128,7 @@ final class ChatToolRulesSettingsTests: XCTestCase {
         let runner = GatedRunner()
         let m = ChatToolRulesModel(service: ChatToolRulesService(runner: runner))
         let older = Task { await m.load() }
-        while runner.calls < 1 { await Task.yield() }
+        while !runner.gateInstalled { await Task.yield() }
         await m.load()  // newer: answers at once with [2]
         XCTAssertEqual(m.rules.map(\.id), [2])
         runner.releaseFirst(with: [1, 2])  // the older read now returns the stale list
@@ -140,13 +140,17 @@ final class ChatToolRulesSettingsTests: XCTestCase {
     /// First list call waits for `releaseFirst`; later calls answer [2] at once.
     private final class GatedRunner: CLIRunnerProtocol, @unchecked Sendable {
         private let lock = NSLock()
-        private var count = 0
+        private var firstTaken = false
         private var gate: CheckedContinuation<[Int64], Never>?
-        var calls: Int { lock.withLock { count } }
+        /// The first call is parked: only then may the test release it.
+        var gateInstalled: Bool { lock.withLock { gate != nil } }
 
         func run(args: [String]) async throws -> Data {
-            let n = lock.withLock { count += 1; return count }
-            let ids: [Int64] = n == 1 ? await withCheckedContinuation { c in lock.withLock { gate = c } } : [2]
+            let isFirst = lock.withLock { () -> Bool in
+                defer { firstTaken = true }
+                return !firstTaken
+            }
+            let ids: [Int64] = isFirst ? await withCheckedContinuation { c in lock.withLock { gate = c } } : [2]
             let rows = ids.map { #"{"id":\#($0),"tool":"Bash","pattern":"c","created_at":"2026-12-03T10:00:00Z"}"# }
             return Data(#"{"ok":true,"rules":[\#(rows.joined(separator: ","))]}"#.utf8)
         }
