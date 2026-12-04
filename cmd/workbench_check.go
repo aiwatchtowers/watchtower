@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/agentkind"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/sessionagent"
@@ -111,7 +113,7 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	if workbenchCheckFlagStaleDays <= 0 {
 		return errors.New("--stale-days must be positive")
 	}
-	_, database, err := openJiraCmdDB()
+	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		return err
 	}
@@ -119,6 +121,7 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	rep, err := checkWorkbench(ctx, database, id, workbenchcheck.Options{
 		StaleAfter: time.Duration(workbenchCheckFlagStaleDays) * 24 * time.Hour,
 		Network:    !workbenchCheckFlagNoNetwork,
+		CacheDir:   driftCacheDir(cfg),
 	})
 	if err != nil {
 		return err
@@ -128,6 +131,25 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	}
 	printCheckReport(cmd.OutOrStdout(), rep)
 	return nil
+}
+
+// driftCacheDir is where the drift check keeps its verdict cache: inside the
+// workspace, never inside a repository (PROJ-07).
+func driftCacheDir(cfg *config.Config) string {
+	return filepath.Join(cfg.WorkspaceDir(), "cache", "drift")
+}
+
+// driftCacheDirFromFlags is driftCacheDir for the hooks, which hold a database
+// but not the config; "" (no cache, every check in full) when it cannot load.
+func driftCacheDirFromFlags() string {
+	cfg, err := config.Load(flagConfig)
+	if err != nil {
+		return ""
+	}
+	if flagWorkspace != "" {
+		cfg.ActiveWorkspace = flagWorkspace
+	}
+	return driftCacheDir(cfg)
 }
 
 // checkWorkbench loads workbench id's board and checks each target in its
@@ -599,7 +621,7 @@ var stopHookCheck = checkWorkbench
 func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.DB, id int64) bool {
 	ctx, cancel := context.WithTimeout(ctx, stopHookBudget)
 	defer cancel()
-	rep, err := stopHookCheck(ctx, database, id, workbenchcheck.Options{OpenOnly: true})
+	rep, err := stopHookCheck(ctx, database, id, workbenchcheck.Options{OpenOnly: true, CacheDir: driftCacheDirFromFlags()})
 	switch {
 	case errors.Is(err, db.ErrWorkbenchNotFound):
 		return false // a deleted workbench's leftover hook: nothing to say

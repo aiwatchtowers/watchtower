@@ -173,6 +173,10 @@ Guard tests (none is weakened; the cache is off unless `CacheDir` is set):
 - Desktop: `WorkbenchesViewModelDriftTests`, `Tests/Core/WorkbenchDriftReportTests`,
   `WorkbenchCLITests.testMissingStopHookNeedsRepair` — JSON shape unchanged, untouched.
 
+### Implementation notes (2026-12-04)
+
+What was built differs from the design above in these points: **A3 (one filter-guard read per run) was dropped for security** — every content read lists the folder's filter config again, and a cached squash answer is reused only after one `diff --quiet <base> <base>` probe shows the guard still allows content reads (a refusal makes it unknown, as a cold run). The cache file is keyed by sha256(git common dir, NUL, the folder's resolved absolute path), one file per bench folder rather than per repository (`<CacheDir>/<first 16 hex>.json`). `for-each-ref` reads only the board's branches (`refs/heads/<b>`, `refs/remotes/origin/<b>`, `--ignore-case`) with a full read as fallback; a narrow miss counts as absent only for an ASCII name, non-ASCII names go through `rev-parse --verify --symbolic-full-name`, and a tag never counts as the branch. Git subcommands beyond the old whitelist: `merge-base --is-ancestor`, and `rev-parse --git-common-dir` / `--symbolic-full-name`. The PROJ-07 sentence about reading all branches with one `for-each-ref` changed accordingly.
+
 ## Part B — terminal redraw (#2554)
 
 ### What the code shows (read, not reproduced)

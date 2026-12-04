@@ -625,3 +625,60 @@ func TestStopHookRecordsTheCwd(t *testing.T) {
 	hookStep(t, database, pid, row, at, 3, withCwd(t, stopPayload("/tmp/x.jsonl"), "acme"))
 	assert.Equal(t, "/tmp/acme", storedCwd(t, database, row).Path, "a relative cwd is ignored")
 }
+
+// The CLI keeps the drift verdict cache inside the workspace (PROJ-07, #2553):
+// the first run creates it, a second run reports exactly what the first did.
+func TestWorkbenchCheck_WritesCacheUnderWorkspace(t *testing.T) {
+	database := writeActionsConfig(t)
+	folder := driftRepo(t)
+	pid, _ := driftWorkbench(t, database, folder, "merged")
+	dir := driftCacheDirFromFlags()
+	require.NotEmpty(t, dir)
+	require.NoDirExists(t, filepath.Dir(dir), "the workspace starts without a cache directory")
+
+	first, _, err := runWorkbenchCheckCmd(t, strings.NewReader(""), "check", "--workbench", strconv.FormatInt(pid, 10), "--json", "--no-network")
+	require.NoError(t, err)
+	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	require.NoError(t, err)
+	require.Len(t, files, 1, "one cache file per bench folder")
+
+	second, _, err := runWorkbenchCheckCmd(t, strings.NewReader(""), "check", "--workbench", strconv.FormatInt(pid, 10), "--json", "--no-network")
+	require.NoError(t, err)
+	assert.Equal(t, first, second, "a cached run reports what a cold run reports")
+	assert.Contains(t, first, "merged_but_open")
+}
+
+// A cache that cannot be written never changes the Stop hook's output.
+func TestStopHook_CacheWriteFailureSilent(t *testing.T) {
+	database := writeActionsConfig(t)
+	folder := driftRepo(t)
+	pid, _ := driftWorkbench(t, database, folder, "merged")
+	input := `{"hook_event_name":"Stop","stop_hook_active":false}`
+	want, wantErr := stopHookIO(t, strconv.FormatInt(pid, 10), input)
+	require.Contains(t, want, `"decision":"block"`)
+
+	// The cache directory's parent is a file: nothing can be created there.
+	cacheParent := filepath.Dir(driftCacheDirFromFlags())
+	require.NoError(t, os.RemoveAll(cacheParent))
+	require.NoError(t, os.WriteFile(cacheParent, []byte("x"), 0o600))
+	got, gotErr := stopHookIO(t, strconv.FormatInt(pid, 10), input)
+	assert.Equal(t, want, got)
+	assert.Equal(t, wantErr, gotErr)
+	assert.NotContains(t, got+gotErr, "drift cache")
+}
+
+// The note reaches `workbench check --json` when the cache cannot be saved.
+func TestWorkbenchCheck_CacheFailureNote(t *testing.T) {
+	database := writeActionsConfig(t)
+	folder := driftRepo(t)
+	pid, _ := driftWorkbench(t, database, folder, "merged")
+	cacheParent := filepath.Dir(driftCacheDirFromFlags())
+	require.NoError(t, os.MkdirAll(filepath.Dir(cacheParent), 0o700))
+	require.NoError(t, os.WriteFile(cacheParent, []byte("x"), 0o600))
+
+	out, _, err := runWorkbenchCheckCmd(t, strings.NewReader(""), "check", "--workbench", strconv.FormatInt(pid, 10), "--json", "--no-network")
+	require.NoError(t, err)
+	assert.Contains(t, out, "drift cache not saved: ")
+	assert.Contains(t, out, "every check runs in full")
+	assert.Contains(t, out, "merged_but_open", "the findings are the same without the cache")
+}

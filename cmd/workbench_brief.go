@@ -216,7 +216,7 @@ func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Write
 		drift = workbenchcheck.Report{WorkbenchID: p.ID, Git: true, Findings: []workbenchcheck.Finding{}, Skipped: []workbenchcheck.FolderSkip{},
 			Notes: []string{workbenchcheck.ClipNote(err.Error())}}
 	} else {
-		drift = workbenchcheck.Check(ctx, p.ID, board, workbenchcheck.Options{Folder: p.FolderPath, FolderOf: folderOf, OpenOnly: true})
+		drift = workbenchcheck.Check(ctx, p.ID, board, workbenchcheck.Options{Folder: p.FolderPath, FolderOf: folderOf, OpenOnly: true, CacheDir: driftCacheDirFromFlags()})
 	}
 	now := time.Now()
 	// The mismatch check reads the workbench folder, which resync updates; a
