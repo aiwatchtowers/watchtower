@@ -291,6 +291,16 @@ const maxProjectFailures = 2
 // may be spawned, or it would outlive the session unreaped.
 var errBackendClosed = errors.New("the chat session is closed")
 
+// ClaudeOptionsForTest is the options b runs with when b is a warm Claude
+// backend (tests outside this package: cmd's session wiring).
+func ClaudeOptionsForTest(b Backend) (ClaudeOptions, bool) {
+	c, ok := b.(*claudeBackend)
+	if !ok {
+		return ClaudeOptions{}, false
+	}
+	return c.opts, true
+}
+
 // NewClaudeBackend returns a backend that keeps one warm claude process for
 // the conversation: turns go to its stdin as stream-json user messages, its
 // stream-json stdout is translated to protocol v2.

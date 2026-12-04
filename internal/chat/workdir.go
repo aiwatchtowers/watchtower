@@ -68,7 +68,17 @@ var (
 	// chatWorkDirOpenedHook runs between a hold's or a removal's open and
 	// its lock, with the folder's path.
 	chatWorkDirOpenedHook func(dir string)
+	// chatWorkDirStepHook runs at a removal's steps: "open" before it opens
+	// the chat-work levels, "opened" after, "lstat" between its look at the
+	// conversation's entry and its open.
+	chatWorkDirStepHook func(step string)
 )
+
+func chatWorkDirStep(step string) {
+	if chatWorkDirStepHook != nil {
+		chatWorkDirStepHook(step)
+	}
+}
 
 // chatWorkDirHoldWait bounds a run's wait to take its folder's shared lock
 // while a delete or a sweep holds it exclusively (they hold it only to
@@ -335,34 +345,28 @@ func RemoveFreeChatWorkDirs(d *db.DB, convs []int64) error {
 // removeIfFree removes conv's own folder under dbPath's chat-work when no
 // run holds it, under its exclusive lock (so no run can take it
 // meanwhile). removed is true when the folder is gone — removed now or
-// already missing; false while a run holds it. Every step after the
-// chat-work levels' check works from the checked folder's descriptor
-// (os.Root), never through the path again: a level swapped for a link
-// after the check cannot send the removal outside the tree.
+// already missing; false while a run holds it. The chat-work levels are
+// opened one by one, each relative to its parent's open folder and checked
+// on the opened descriptor (openChatWorkRoot), and every later step works
+// from that descriptor: a level swapped for a link at any moment cannot
+// send the removal outside the tree. A conversation entry that changes
+// between its look and its open is an error, never waited on.
 func removeIfFree(dbPath string, conv int64) (removed bool, err error) {
 	if ok, err := rootChecked(dbPath); !ok {
 		return err == nil, err // missing: gone; a link: refused
 	}
-	rootDir := chatWorkRoot(dbPath)
-	root, err := os.OpenRoot(rootDir)
+	chatWorkDirStep("open")
+	root, err := openChatWorkRoot(dbPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("opening the chats' work folder: %w", err)
+		return false, err
 	}
 	defer func() { _ = root.Close() }()
-	// The levels are checked again after the open, and the folder open is
-	// the one the checked path names: so the descriptor is the real, own
-	// folder, whatever is swapped in later.
-	if ok, err := rootChecked(dbPath); !ok {
-		return err == nil, err
-	}
-	if !samePath(root, ".", rootDir) {
-		return false, &WorkDirError{Dir: rootDir, Reason: "it changed while it was checked"}
-	}
+	chatWorkDirStep("opened")
 	name := strconv.FormatInt(conv, 10)
-	dir := filepath.Join(rootDir, name)
+	dir := filepath.Join(chatWorkRoot(dbPath), name)
 	info, err := root.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
@@ -371,22 +375,26 @@ func removeIfFree(dbPath string, conv int64) (removed bool, err error) {
 		return false, fmt.Errorf("reading the chat's work folder: %w", err)
 	}
 	if !info.IsDir() {
-		// Not a folder (a link, a file): nothing can hold it.
+		// Not a folder (a link, a file, a FIFO): nothing can hold it, and it
+		// is removed as an entry, never opened.
 		if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("removing the chat's work folder: %w", err)
 		}
 		return true, nil
 	}
-	f, err := root.Open(name)
+	chatWorkDirStep("lstat")
+	// A folder only, never through a link, never blocking (a FIFO swapped
+	// in is refused at once).
+	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("opening the chat's work folder: %w", err)
+		return false, &WorkDirError{Dir: dir, Reason: "it changed while it was opened"}
 	}
 	defer func() { _ = f.Close() }()
 	if open, err := f.Stat(); err != nil || !os.SameFile(open, info) {
-		return false, nil // swapped meanwhile: the next try looks again
+		return false, &WorkDirError{Dir: dir, Reason: "it changed while it was opened"}
 	}
 	if chatWorkDirOpenedHook != nil {
 		chatWorkDirOpenedHook(dir)
@@ -408,20 +416,62 @@ func removeIfFree(dbPath string, conv int64) (removed bool, err error) {
 	return true, nil
 }
 
-// samePath reports whether name under root is the folder path names now
-// (never through a link at path's last level).
-func samePath(root *os.Root, name, path string) bool {
-	open, err := root.Stat(name)
+// openChatWorkRoot opens dbPath's chat-work/<db file> level by level: each
+// level is looked at (never followed) and opened relative to its parent's
+// open folder, then checked on the opened descriptor — the folder looked
+// at, a folder, this user's. The caller closes the root.
+func openChatWorkRoot(dbPath string) (*os.Root, error) {
+	level, err := os.OpenRoot(filepath.Dir(dbPath))
 	if err != nil {
-		return false
+		return nil, err
 	}
-	now, err := os.Lstat(path)
-	return err == nil && os.SameFile(open, now)
+	path := filepath.Dir(dbPath)
+	for _, name := range []string{ChatWorkDirName, filepath.Base(dbPath)} {
+		path = filepath.Join(path, name)
+		next, err := openLevel(level, name, path)
+		_ = level.Close()
+		if err != nil {
+			return nil, err
+		}
+		level = next
+	}
+	return level, nil
+}
+
+// openLevel opens name under parent as a root, refusing (*WorkDirError) a
+// link, a non-folder, another user's folder, or a swap between the look
+// and the open.
+func openLevel(parent *os.Root, name, path string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, &WorkDirError{Dir: path, Reason: "it is not a folder"}
+	}
+	next, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, fmt.Errorf("opening the chats' work folder: %w", err)
+	}
+	open, err := next.Stat(".")
+	switch {
+	case err != nil:
+		_ = next.Close()
+		return nil, fmt.Errorf("reading the chats' work folder: %w", err)
+	case !os.SameFile(open, info):
+		_ = next.Close()
+		return nil, &WorkDirError{Dir: path, Reason: "it changed while it was opened"}
+	}
+	if st, ok := open.Sys().(*syscall.Stat_t); ok && int(st.Uid) != os.Getuid() {
+		_ = next.Close()
+		return nil, &WorkDirError{Dir: path, Reason: "another user owns it"}
+	}
+	return next, nil
 }
 
 // openWorkDir opens dir itself (never through a link) for its lock.
 func openWorkDir(dir string) (int, error) {
-	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	switch {
 	case err == nil:
 		return fd, nil

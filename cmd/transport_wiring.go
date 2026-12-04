@@ -152,6 +152,9 @@ func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 		// A relative publish path resolves where the child runs.
 		w.claudeAI.publish.SetCwd(place.cwd)
 	}
+	// The child runs in the chat's folder: its MCP server gets the file the
+	// handle has open, never a relative path.
+	w.mcpDBPath = place.dbFile
 	opts := claudeSessionOptions(w, ext)
 	opts.WorkDir, opts.WorkbenchWorkDir = place.cwd, place.folder
 	sandbox, err := chatSandboxFor(place.cwd)

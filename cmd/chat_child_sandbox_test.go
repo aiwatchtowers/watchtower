@@ -580,22 +580,32 @@ func TestChatChild_RelativeDBPathReachesMCPAbsolute(t *testing.T) {
 		assert.Contains(t, string(mcp), `"--db-path","`+filepath.Join(home, "watchtower.db")+`"`)
 	})
 	t.Run("warm", func(t *testing.T) {
-		writeActionsConfig(t)
+		// watchtower.db is a link to a file in another folder: the MCP child
+		// gets that file, while the claude.ai sidecar the Desktop reads stays
+		// beside the configured path (#2595 fix round 3, codex P2).
+		claudeAILoginEnv(t)
 		home := physical(t, t.TempDir())
+		other := physical(t, t.TempDir())
+		require.NoError(t, os.Symlink(filepath.Join(other, "real.db"), filepath.Join(home, "watchtower.db")))
 		t.Chdir(home)
-		seed, err := db.Open("watchtower.db")
-		require.NoError(t, err)
-		res, err := seed.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
-		require.NoError(t, err)
-		conv, err := res.LastInsertId()
-		require.NoError(t, err)
-		require.NoError(t, seed.Close())
-		cfg, database, dbPath, c, err := openAISessionConversation(conv, "watchtower.db")
+		database, err := db.Open("watchtower.db")
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = database.Close() })
-		assert.Equal(t, filepath.Join(home, "watchtower.db"), dbPath)
-		opts := claudeSessionOptions(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, conv: c, warn: io.Discard}, nil)
-		assert.Contains(t, opts.MCPConfig, `"--db-path","`+filepath.Join(home, "watchtower.db")+`"`)
+		cfg := &config.Config{}
+		cfg.AI.Provider = "claude"
+		cfg.AI.ClaudeAI.Connectors = true
+		conv := &db.ChatConversation{ID: 3}
+		b, err := newSessionBackend(sessionWiring{cfg: cfg, database: database, dbPath: "watchtower.db", conv: conv,
+			model: "m", prompt: "p", turnFile: filepath.Join(t.TempDir(), "turn"), warn: io.Discard,
+			claudeAI: resolveClaudeAI(cfg, "main", conv.ID, os.Environ(), io.Discard)})
+		require.NoError(t, err)
+		lb, ok := b.(*leasedBackend)
+		require.True(t, ok, "%T", b)
+		t.Cleanup(lb.release)
+		opts, ok := chat.ClaudeOptionsForTest(lb.Backend)
+		require.True(t, ok)
+		assert.Contains(t, opts.MCPConfig, `"--db-path","`+filepath.Join(other, "real.db")+`"`)
+		assert.Equal(t, filepath.Join(".", chat.ConnectorsFileName), opts.ConnectorsFile, "beside the configured path")
 	})
 }
 

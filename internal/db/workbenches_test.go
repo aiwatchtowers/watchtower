@@ -639,8 +639,16 @@ func TestDeleteWorkbenchChatsNamesWhatWent(t *testing.T) {
 	explain := insert(AskExplainContextType, fmt.Sprintf("%d:5", pid))
 	insert("code_question", fmt.Sprintf("%d1:a.go:1", pid))
 	insert("target", fmt.Sprintf("%d", pid))
+	// A reviewer thread's chat goes by cascade (#2595 fix round 3, codex P2).
+	reviewer := insertReviewerThread(t, d, pid, "feature/a")
+	other, err := d.CreateWorkbench("other", t.TempDir())
+	require.NoError(t, err)
+	insertReviewerThread(t, d, other, "feature/a")
 
 	chats, err := d.DeleteWorkbenchChats(pid)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []int64{q, thread, explain}, chats)
+	assert.ElementsMatch(t, []int64{q, thread, explain, reviewer}, chats)
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, reviewer).Scan(&n))
+	assert.Zero(t, n, "the cascade took it")
 }
