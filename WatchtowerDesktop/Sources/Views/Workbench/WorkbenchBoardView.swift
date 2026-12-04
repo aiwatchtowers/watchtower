@@ -411,7 +411,8 @@ struct WorkbenchBoardView: View {
             onOpenGroup: { id in enterScopeAndFocus(vm, id) { vm.enterScope($0) } },
             onClose: { closePanel(vm) },
             watchman: appState.watchmanCenter,
-            workbenchName: workbenchName
+            workbenchName: workbenchName,
+            decisionDiscuss: appState.workbenchesViewModel?.decisionDiscuss
         )
         .frame(maxWidth: dragPanelWidth ?? clampedPanelWidth, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))

@@ -106,6 +106,7 @@ package enum LLMPurposeNames {
             ("workbench.review_lessons", "Review lessons"),
             ("workbench.ask_guard", "Ask guard"),
             ("ask.explain", "Ask explanations"),
+            ("decision.discuss", "Decision discussions"),
             ("review.overview", "Review overviews"),
             ("review.chapters", "Review chapter descriptions"),
             ("review.summary", "Review summaries"),

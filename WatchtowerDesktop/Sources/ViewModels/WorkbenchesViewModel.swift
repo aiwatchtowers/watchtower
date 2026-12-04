@@ -18,6 +18,9 @@ final class WorkbenchesViewModel {
     let codeFiles: CodeFilesCenter
     /// The owner asks: open lists, drafts and answers (spec 2026-10-03 Part 8).
     let asks: OwnerAsksViewModel
+    /// The session decisions' Discuss chats (board #2640); AppState gives
+    /// it the chat center where a CLI can run the assistant.
+    let decisionDiscuss: SessionDecisionDiscussCenter
     /// Every line the app types into a session's prompt — an ask's answer,
     /// later the phone's input — one queue per session (PROJ-12). AppState
     /// passes its own; nil = one of the VM's own over `terminalCenter`.
@@ -802,6 +805,7 @@ final class WorkbenchesViewModel {
         self.lineDelivery = lineDelivery
         self.sessionControl = sessionControl
         asks = OwnerAsksViewModel(dbPool: dbPool, terminalCenter: terminalCenter, lineDelivery: lineDelivery, defaults: defaults)
+        decisionDiscuss = SessionDecisionDiscussCenter(dbPool: dbPool, defaults: defaults)
         if let cli {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
@@ -837,6 +841,7 @@ final class WorkbenchesViewModel {
         asks.isTabOnScreen = { [weak self] in self?.isTabOnScreen() ?? false }
         // A session in its delete's Undo window is gone for the explain chat's folder.
         asks.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
+        decisionDiscuss.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in

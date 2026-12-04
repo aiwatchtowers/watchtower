@@ -116,21 +116,52 @@ final class SessionDecisionsViewModelTests: XCTestCase {
     }
 
     /// The picked session is deleted: the pick goes back to All sessions
-    /// and its decisions stay, as "session removed" rows.
+    /// and its decisions stay, as "session removed" rows. The pick is seen
+    /// to apply (2 rows narrow to 1) before the delete, so the reset is
+    /// the delete's.
     func testDeletedPickedSessionResetsThePick() async throws {
         let (pool, workbench, session) = try makePool()
+        let other = try await pool.write { db -> Int64 in
+            try db.execute(sql: """
+                INSERT INTO terminal_sessions (project_id, kind, title, folder_path)
+                VALUES (?, 'shell', 'Session 4', '/tmp/acme')
+                """, arguments: [workbench])
+            return db.lastInsertedRowID
+        }
         try insert(pool, workbench: workbench, session: session, by: "agent", decision: "Cache the list")
+        try insert(pool, workbench: workbench, session: other, by: "owner", decision: "Skip the Linux build")
         let vm = makeModel(pool, scope: .workbench(workbench))
         vm.start()
-        await waitUntil { vm.rows.count == 1 }
+        await waitUntil { vm.rows.count == 2 }
         vm.sessionFilter = session
-        await waitUntil { vm.loaded && vm.rows.count == 1 }
+        await waitUntil { vm.rows.count == 1 }
+        XCTAssertEqual(vm.rows.map(\.decision), ["Cache the list"])
 
         try await pool.write { try $0.execute(sql: "DELETE FROM terminal_sessions WHERE id = ?", arguments: [session]) }
-        await waitUntil { vm.sessionFilter == nil && vm.rows.first?.sessionID == nil && vm.rows.count == 1 }
-        XCTAssertNil(vm.rows.first?.sessionTitle)
-        XCTAssertEqual(vm.sessions, [])
+        await waitUntil { vm.rows.count == 2 }
+        XCTAssertNil(vm.sessionFilter)
+        let removed = vm.rows.first { $0.decision == "Cache the list" }
+        XCTAssertNotNil(removed)
+        XCTAssertNil(removed?.sessionID)
+        XCTAssertNil(removed?.sessionTitle)
+        XCTAssertEqual(vm.sessions.map(\.id), [other])
         vm.stop()
+    }
+
+    /// Another session or target in the same place: a Discuss chat open
+    /// on the old one's decision closes.
+    func testNewScopeClosesTheDiscussion() throws {
+        let (pool, workbench, session) = try makePool()
+        try insert(pool, workbench: workbench, session: session, by: "agent", decision: "Cache the list")
+        let decision = try XCTUnwrap(try pool.read {
+            try SessionDecisionQueries.fetch($0, scope: .session(session), decidedBy: nil, sessionID: nil).first
+        })
+        let vm = makeModel(pool, scope: .session(session))
+        vm.discussing = decision
+        vm.show(.session(session))
+        XCTAssertEqual(vm.discussing, decision, "the same scope keeps it")
+        vm.show(.session(session + 1))
+        XCTAssertNil(vm.discussing)
     }
 
     /// A first read that fails leaves the model not loaded, with its error.

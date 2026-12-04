@@ -102,6 +102,15 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
                             throw Refusal(sentence: Self.workbenchGone)
                         }
                     }
+                    // Go: a decision's Discuss chat likewise (`db.SessionDecisionDiscussWorkbenchID`).
+                    if context.type == SessionDecisionDiscussKey.contextType {
+                        guard let bench = Self.decisionDiscussWorkbenchID(context.id) else {
+                            throw Refusal(sentence: Self.badRequest, code: .unsupported)
+                        }
+                        guard try Bool.fetchOne(db, sql: "SELECT 1 FROM projects WHERE id = ?", arguments: [bench]) != nil else {
+                            throw Refusal(sentence: Self.workbenchGone)
+                        }
+                    }
                     if context.reuse == true,
                        let existing = try ChatConversationQueries.fetchByContext(db, type: context.type, id: context.id) {
                         return existing.id
@@ -258,6 +267,15 @@ package final class FakeChatTower: ChatTowerSending, @unchecked Sendable {
             let item = parts[2]
             guard let kind = item.first, kind == "q" || kind == "s", canonical(item.dropFirst()) != nil else { return nil }
         }
+        return bench
+    }
+
+    /// Go's `db.SessionDecisionDiscussWorkbenchID`: exactly
+    /// `<workbench>:<decision>`, both canonical positive; nil otherwise.
+    package static func decisionDiscussWorkbenchID(_ contextID: String) -> Int64? {
+        let parts = contextID.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, let bench = Int64(parts[0]), bench > 0, String(bench) == parts[0],
+              let decision = Int64(parts[1]), decision > 0, String(decision) == parts[1] else { return nil }
         return bench
     }
 

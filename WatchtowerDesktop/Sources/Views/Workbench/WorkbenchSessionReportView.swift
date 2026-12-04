@@ -59,28 +59,34 @@ struct WorkbenchSessionReportView: View {
             // The session's decisions (board #2640): the line above On you
             // and the section after Done share one live list.
             SessionDecisionsHost(dbPool: vm.dbPool, scope: .session(sessionID)) { decisions in
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        SessionReportContent(
-                            report: report,
-                            state: vm.sessionState(session),
-                            staleError: staleError,
-                            cleanupSection: SessionReportCleanupSection(vm: vm, sessionID: sessionID),
-                            analyticsLine: analyticsLine(session),
-                            decisionsLine: SessionDecisionsLine(total: decisions.total, agent: decisions.agentCount) {
-                                withAnimation(Motion.panel) {
-                                    proxy.scrollTo(SessionDecisionsList.anchorID, anchor: .top)
-                                }
-                            },
-                            decisionsSection: SessionDecisionsList(
-                                vm: decisions, actions: decisionActions(actions), hidesWhenEmpty: true
-                            ),
-                            pullRequestURL: { vm.pullRequestURL($0, projectID: project.id) },
-                            actions: actions
-                        )
-                        .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
-                        .padding(Spacing.large)
-                        .frame(maxWidth: .infinity)
+                // Discuss shows its chat in the report's place (board #2640).
+                SessionDecisionDiscussLayer(decisions: decisions, center: vm.decisionDiscuss,
+                                            actions: decisionActions(actions)) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            SessionReportContent(
+                                report: report,
+                                state: vm.sessionState(session),
+                                staleError: staleError,
+                                cleanupSection: SessionReportCleanupSection(vm: vm, sessionID: sessionID),
+                                analyticsLine: analyticsLine(session),
+                                decisionsLine: SessionDecisionsLine(total: decisions.total, agent: decisions.agentCount) {
+                                    withAnimation(Motion.panel) {
+                                        proxy.scrollTo(SessionDecisionsList.anchorID, anchor: .top)
+                                    }
+                                },
+                                decisionsSection: SessionDecisionsList(
+                                    vm: decisions,
+                                    actions: decisionActions(actions).discussing(in: decisions, center: vm.decisionDiscuss),
+                                    hidesWhenEmpty: true
+                                ),
+                                pullRequestURL: { vm.pullRequestURL($0, projectID: project.id) },
+                                actions: actions
+                            )
+                            .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
+                            .padding(Spacing.large)
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }

@@ -212,20 +212,31 @@ struct SessionDecisionsScreen: View {
 
     var body: some View {
         SessionDecisionsHost(dbPool: vm.dbPool, scope: .workbench(project.id)) { decisions in
-            ScrollView {
-                SessionDecisionsList(vm: decisions, actions: actions)
-                    .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
-                    .padding(.horizontal, Spacing.page)
-                    .padding(.vertical, Spacing.large)
-                    .frame(maxWidth: .infinity)
+            // Discuss shows its chat in the page's place (board #2640).
+            SessionDecisionDiscussLayer(decisions: decisions, center: vm.decisionDiscuss, actions: actions) {
+                ScrollView {
+                    SessionDecisionsList(vm: decisions,
+                                         actions: actions.discussing(in: decisions, center: vm.decisionDiscuss))
+                        .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
+                        .padding(.horizontal, Spacing.page)
+                        .padding(.vertical, Spacing.large)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .background(Surface.detail)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
+            .onAppear { focused = true }
+            // Esc leaves an open chat first, then the screen.
+            .onExitCommand {
+                if decisions.discussing != nil {
+                    decisions.discussing = nil
+                } else {
+                    vm.closePageScreen(projectID: project.id)
+                }
             }
         }
-        .background(Surface.detail)
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focused)
-        .onAppear { focused = true }
-        .onExitCommand { vm.closePageScreen(projectID: project.id) }
     }
 
     private var actions: SessionDecisionActions {

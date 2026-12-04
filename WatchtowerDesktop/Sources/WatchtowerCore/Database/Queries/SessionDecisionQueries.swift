@@ -26,16 +26,26 @@ package enum SessionDecisionQueries {
             arguments.append(sessionID)
         }
         return try SessionDecision.fetchAll(db, sql: """
-            SELECT d.id, d.workbench_id, d.session_id, d.target_id, d.ask_id, d.decided_by, d.decision,
-                   d.why, d.if_wrong, d.owner_quote, d.created_at,
-                   ts.title AS session_title, t.text AS target_title
-            FROM session_decisions d
-            LEFT JOIN terminal_sessions ts ON ts.id = d.session_id AND ts.delete_requested_at IS NULL
-            LEFT JOIN targets t ON t.id = d.target_id
+            \(selectSQL)
             WHERE \(conditions.joined(separator: " AND "))
             ORDER BY d.created_at DESC, d.id DESC
             """, arguments: StatementArguments(arguments))
     }
+
+    /// One decision by id, joined as the list reads it; nil once it is gone
+    /// (its workbench was deleted).
+    package static func decision(_ db: Database, id: Int64) throws -> SessionDecision? {
+        try SessionDecision.fetchOne(db, sql: "\(selectSQL) WHERE d.id = ?", arguments: [id])
+    }
+
+    private static let selectSQL = """
+        SELECT d.id, d.workbench_id, d.session_id, d.target_id, d.ask_id, d.decided_by, d.decision,
+               d.why, d.if_wrong, d.owner_quote, d.created_at,
+               ts.title AS session_title, t.text AS target_title
+        FROM session_decisions d
+        LEFT JOIN terminal_sessions ts ON ts.id = d.session_id AND ts.delete_requested_at IS NULL
+        LEFT JOIN targets t ON t.id = d.target_id
+        """
 
     // MARK: - Counts
 
