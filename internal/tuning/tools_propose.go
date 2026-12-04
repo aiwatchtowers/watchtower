@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 
+	"watchtower/internal/agentreport"
 	"watchtower/internal/coach"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
@@ -32,6 +33,7 @@ func ProposalTools(deps Deps) []*tools.Tool {
 	if err != nil {
 		panic(proposeToolName + " schema: " + err.Error())
 	}
+	schema.Properties["signal"].Enum = signalEnum
 	return []*tools.Tool{{
 		Name: proposeToolName,
 		Description: "Propose one edit of the owner's LLM setup — a prompt addition, a skill, an instruction file, " +
@@ -68,6 +70,11 @@ func ProposalTools(deps Deps) []*tools.Tool {
 	}}
 }
 
+// signalEnum is the signal argument's enum: agentreport's catalogue.
+var signalEnum = []any{agentreport.SignalRepeatRuns, agentreport.SignalFailStreaks, agentreport.SignalSerialSubagents,
+	agentreport.SignalOwnerWait, agentreport.SignalCompactions, agentreport.SignalRepeatReads, agentreport.SignalDenied,
+	agentreport.SignalInterrupts, agentreport.SignalSpecFindings, agentreport.SignalNone}
+
 type proposeArgs struct {
 	Destination string   `json:"destination" jsonschema:"where the edit goes: prompt_addition, chat, session, procedure, claude_md_user, claude_settings_allow, claude_skill_user, codex_skill_user, codex_agents_md_user, codex_rules_allow, pack_overlay, repo_claude_md, repo_agents_md, repo_claude_skill, repo_codex_skill or repo_workflow"`
 	WorkbenchID int64    `json:"workbench_id,omitempty" jsonschema:"the workbench of a per-workbench destination; a repo_* destination defaults to this workbench"`
@@ -79,7 +86,9 @@ type proposeArgs struct {
 	After       string   `json:"after,omitempty" jsonschema:"lines to insert after find (or append when find is empty); use replace or after, not both"`
 	Title       string   `json:"title" jsonschema:"one line naming the change, shown on the card"`
 	Why         string   `json:"why" jsonschema:"why the owner's setup needs it, shown on the card"`
-	Metric      string   `json:"metric" jsonschema:"what the coach measures after Accept: corrections, task_cost, owner_loop or review_findings"`
+	Metric      string   `json:"metric" jsonschema:"the workbench-wide metric shown next to the signal as context: corrections, task_cost, owner_loop or review_findings"`
+	Signal      string   `json:"signal" jsonschema:"the counter the edit should lower; a hint's Signal names it; none only when no counter can move with the edit"`
+	SignalArg   string   `json:"signal_arg,omitempty" jsonschema:"denied only: the shell verb or tool name whose denials the edit should lower (for example git); empty for every other signal"`
 	Refs        []string `json:"refs,omitempty" jsonschema:"evidence you cite: session refs s<id>, ask:<id>, round:<id>, hint:<id>@wb<id>; this terminal session is cited already"`
 }
 
@@ -159,7 +168,7 @@ func validateProposal(ctx context.Context, d *db.DB, deps Deps, raw json.RawMess
 func chatEditOf(a proposeArgs, sessionID int64) coach.ChatEdit {
 	e := coach.ChatEdit{Destination: a.Destination, WorkbenchID: a.WorkbenchID, PromptID: a.PromptID,
 		Skill: a.Skill, Kind: a.Kind, Find: a.Find, Replace: a.Replace, Title: a.Title, Why: a.Why,
-		Metric: a.Metric}
+		Metric: a.Metric, Signal: a.Signal, SignalArg: a.SignalArg}
 	if a.After != "" {
 		e.Replace = insertAfter(a.Find, a.After)
 	}

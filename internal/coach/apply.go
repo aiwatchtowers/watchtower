@@ -133,7 +133,10 @@ func (a *Applier) accept(p db.CoachProposal, edited string) (AcceptResult, error
 	if p.Status != "open" {
 		return AcceptResult{}, fmt.Errorf("coach proposal %d is %s, not open: %w", id, p.Status, db.ErrCoachStateChanged)
 	}
-	now := a.now()
+	// decided_at is stored to the second, so the baseline window ends at
+	// the same second: an event later in that second counts after Accept
+	// only, never on both sides.
+	now := a.now().UTC().Truncate(time.Second)
 	folder, pr := "", false
 	if repoDestinations[p.Destination] {
 		var err error
@@ -143,20 +146,20 @@ func (a *Applier) accept(p db.CoachProposal, edited string) (AcceptResult, error
 	}
 	// The slow measure runs before the destination is read, so the read and
 	// the write stay adjacent.
-	baseline, n, err := a.baseline(p, now)
+	baseline, err := a.baseline(p, now)
 	if err != nil {
 		return AcceptResult{}, fmt.Errorf("coach proposal %d: measuring the baseline: %w", id, err)
 	}
 	if pr {
-		return a.acceptPR(p, folder, edited, baseline, n, now)
+		return a.acceptPR(p, folder, edited, baseline, now)
 	}
-	branch, err := a.acceptLocal(p, edited, baseline, n, now)
+	branch, err := a.acceptLocal(p, edited, baseline, now)
 	return AcceptResult{WrittenBranch: branch}, err
 }
 
 // acceptLocal is accept's working-copy route: every destination but a
 // repository file of a pull-request folder.
-func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline *float64, n int, now time.Time) (string, error) {
+func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline db.CoachBaseline, now time.Time) (string, error) {
 	id := p.ID
 	if repoDestinations[p.Destination] {
 		// The git check is not repeated after the write, which makes the path
@@ -178,7 +181,7 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline *float
 		if cur.Text == p.AfterText {
 			// The branch now, which may not be the one of the earlier write.
 			branch := a.writtenBranch(p)
-			if err := a.DB.MarkCoachAccepted(id, cur.Text, branch, "", baseline, n, now); err != nil {
+			if err := a.DB.MarkCoachAccepted(id, cur.Text, branch, "", baseline, now); err != nil {
 				return "", fmt.Errorf("accepting coach proposal %d: %w", id, err)
 			}
 			return branch, nil
@@ -197,7 +200,7 @@ func (a *Applier) acceptLocal(p db.CoachProposal, edited string, baseline *float
 		return "", fmt.Errorf("coach proposal %d (%s): %w", id, p.Destination, err)
 	}
 	branch := a.writtenBranch(p)
-	if err := a.DB.MarkCoachAccepted(id, w.result, branch, "", baseline, n, now); err != nil {
+	if err := a.DB.MarkCoachAccepted(id, w.result, branch, "", baseline, now); err != nil {
 		err = fmt.Errorf("accepting coach proposal %d: %w", id, err)
 		if uerr := w.undo(); uerr != nil {
 			return "", errors.Join(err, fmt.Errorf("restoring %s of coach proposal %d: %w", p.Destination, id, uerr))
@@ -324,19 +327,23 @@ func linesAdded(before, after string) []string {
 	return out
 }
 
-func (a *Applier) baseline(p db.CoachProposal, now time.Time) (*float64, int, error) {
+// baseline measures what Accept stores over the baselineWindow before now:
+// for a v2 row the signal's value and its N (none: nothing) with the metric
+// as context; for a pre-v2 row (no signal) the metric, with no context.
+func (a *Applier) baseline(p db.CoachProposal, now time.Time) (db.CoachBaseline, error) {
 	if a.AgentLog == nil {
-		return nil, 0, errors.New("no agent log database")
+		return db.CoachBaseline{}, errors.New("no agent log database")
 	}
 	m, err := Measure(a.DB, a.AgentLog, p.WorkbenchID, now.Add(-baselineWindow), now, AgentFor(p.Destination))
 	if err != nil {
-		return nil, 0, err
+		return db.CoachBaseline{}, err
 	}
-	v := m.Of(p.Metric)
-	if !v.Known {
-		return nil, 0, nil
+	metric := m.Of(p.Metric)
+	if p.Signal == "" {
+		return db.CoachBaseline{Value: metric.ptr(), N: metric.n()}, nil
 	}
-	return &v.V, v.N, nil
+	sig := m.OfSignal(p.Signal, p.SignalArg)
+	return db.CoachBaseline{Value: sig.ptr(), N: sig.n(), Context: metric.ptr()}, nil
 }
 
 func instructionField(dest string) db.InstructionField {

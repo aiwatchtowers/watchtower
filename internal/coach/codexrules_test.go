@@ -211,7 +211,7 @@ func TestWriteCut_CodexRulesMissingIsNotCut(t *testing.T) {
 	t.Setenv("CODEX_HOME", t.TempDir())
 	p := rulesProposal("", ruleCat)
 	p.ID, p.Title, p.Metric = 1, "t", "corrections"
-	wrote, err := writeCut(d.DB, d.al, t.TempDir(), p, applyNow)
+	wrote, err := writeCut(d.DB, d.al, t.TempDir(), p, 0, applyNow)
 	require.NoError(t, err, "a missing rules file is not an error for the judge")
 	assert.False(t, wrote)
 }
