@@ -121,6 +121,8 @@ final class AgentActionCardModelTests: XCTestCase {
         XCTAssertNil(ApproveAllRow.turn(of: [action()]))
         XCTAssertEqual(ApproveAllRow.turn(of: [action(), action(tool: "create_jira_issue")]), "t1")
         XCTAssertNil(ApproveAllRow.turn(of: [action(), action(tool: ConnectorCallProposal.tool, args: Self.connectorArgs)]))
+        XCTAssertNil(ApproveAllRow.turn(of: [action(), action(tool: ChatAgentAction.builtinToolCallTool)]),
+                     "a chat's built-in call is approved on its own card (#2595)")
         XCTAssertNil(ApproveAllRow.turn(of: [action(), action(status: "applied")]))
         XCTAssertNil(ApproveAllRow.turn(of: [action(), action(tool: SlackSendProposal.tool)]),
                      "a Slack send is approved on its own card, with the owner's edits")

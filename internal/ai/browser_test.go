@@ -98,7 +98,7 @@ func TestClaudeArgs_BrowserKeepsStrictMCP(t *testing.T) {
 	assert.Equal(t, 1, count(args, "--strict-mcp-config"))
 	assert.Empty(t, flagValue(t, args, "--tools"), "S3.argv: no built-in, ToolSearch included")
 	words, _, _ := connectClient(false).buildArgs("sys", "hi", "stream-json")
-	assert.Equal(t, ChatBuiltinTools, flagValue(t, words, "--tools"), "a run without the browser keeps today's built-ins")
+	assert.Equal(t, legacyChatBuiltinTools, flagValue(t, words, "--tools"), "a run without the browser keeps today's built-ins")
 	assert.NotContains(t, strings.Split(flagValue(t, args, "--allowedTools"), ","), "Bash")
 	assert.True(t, slices.Contains(strings.Split(flagValue(t, args, "--disallowedTools"), ","), "Bash"))
 }

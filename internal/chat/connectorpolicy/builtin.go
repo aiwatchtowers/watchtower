@@ -54,9 +54,14 @@ type decisionMemo struct {
 }
 
 // noCardTools need no card (P5): they name no path and run nothing on the
-// Mac by themselves. Sub-agent and skill calls of the gated tools still
-// reach the gate.
-var noCardTools = map[string]bool{"ToolSearch": true, "WebSearch": true, "TodoWrite": true, "Agent": true, "Skill": true}
+// Mac by themselves. Sub-agent calls of the gated tools still reach the
+// gate. Skill is not one of them (P5 amended by the owner, ask #2119): a
+// skill's own allowed-tools run without a card once it is active, so the
+// Skill call itself gets the card (decideSkill).
+var noCardTools = map[string]bool{"ToolSearch": true, "WebSearch": true, "TodoWrite": true, "Agent": true}
+
+// SkillCardWarning is the card's line under a Skill call's name (ask #2119).
+const SkillCardWarning = "This skill can run its own allowed tools without asking again."
 
 // The Bash programs a rule may cover (ruling R-A, Task 6 review round 2):
 // an allowlist matched exactly as written, lowercase, so "Git" or
@@ -119,6 +124,8 @@ func (p Policy) decideBuiltin(c Call) Decision {
 		return Decision{Verdict: Ask, Reason: c.Tool + " acts on a running command"}
 	case "WebFetch":
 		return p.Builtin.decideFetch(c)
+	case "Skill":
+		return p.Builtin.decideSkill(c)
 	case "Read", "Grep", "Glob", "LS", "Edit", "Write", "NotebookEdit", "Bash":
 	default:
 		return deny("%s is not available in this chat", c.Tool)
@@ -647,6 +654,30 @@ func (b *BuiltinContext) decideFetch(c Call) Decision {
 		d.AlwaysLabel = "Allow " + host + " always"
 	}
 	return d
+}
+
+// decideSkill asks before a skill becomes active: the card names the skill
+// and warns that its own allowed tools then run without a card. An owner
+// rule keys on the skill name exactly as the model sent it, so Allow always
+// for one skill never covers another (ask #2119).
+func (b *BuiltinContext) decideSkill(c Call) Decision {
+	in, err := parseObject(c.Input)
+	if err != nil {
+		return deny("Skill input: %v", err)
+	}
+	name, ok, err := in.str("skill")
+	if err != nil || !ok || strings.TrimSpace(name) == "" {
+		return deny("Skill has no skill name")
+	}
+	if b.hasRule("Skill", name) {
+		return Decision{Verdict: Allow, Reason: "the owner allowed skill " + name + " always"}
+	}
+	return Decision{
+		Verdict:     Ask,
+		Reason:      "runs the skill “" + name + "”. " + SkillCardWarning,
+		AlwaysKey:   AlwaysKey("Skill", name),
+		AlwaysLabel: "Allow skill “" + name + "” always",
+	}
 }
 
 func (b *BuiltinContext) decideBash(c Call) Decision {

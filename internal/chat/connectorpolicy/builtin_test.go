@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"watchtower/internal/chatsandbox"
@@ -263,7 +264,7 @@ func TestGate_SecretPathsNeverAllowed(t *testing.T) {
 func TestBuiltin_NoCardSet(t *testing.T) {
 	h := newBuiltinHome(t)
 	p := h.policy(h.repo)
-	for _, tool := range []string{"ToolSearch", "WebSearch", "TodoWrite", "Agent", "Skill"} {
+	for _, tool := range []string{"ToolSearch", "WebSearch", "TodoWrite", "Agent"} {
 		if d := p.Decide(call(tool, map[string]any{})); d.Verdict != Allow {
 			t.Errorf("%s = %+v", tool, d)
 		}
@@ -411,5 +412,32 @@ func TestBuiltin_PublishDirStillFree(t *testing.T) {
 	}
 	if d := p.Decide(call("Artifact", map[string]any{"action": "list"})); d.Verdict != Allow {
 		t.Errorf("Artifact list = %+v", d)
+	}
+}
+
+// A Skill call gets the card (P5 amended, ask #2119): it names the skill and
+// warns that the skill's own allowed tools run without another card; Allow
+// always keys on the exact skill name, so a rule for one skill covers no
+// other.
+func TestBuiltin_SkillGetsTheCard(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo)
+	d := p.Decide(call("Skill", map[string]any{"skill": "keybindings-help"}))
+	if d.Verdict != Ask || d.AlwaysKey != AlwaysKey("Skill", "keybindings-help") ||
+		!strings.Contains(d.Reason, "keybindings-help") ||
+		!strings.Contains(d.Reason, "This skill can run its own allowed tools without asking again.") {
+		t.Fatalf("Skill = %+v", d)
+	}
+	if d := p.Decide(call("Skill", map[string]any{})); d.Verdict != Deny {
+		t.Errorf("Skill without a name = %+v", d)
+	}
+	p.Builtin.Rules = []db.ChatToolRule{{Tool: "Skill", Pattern: "keybindings-help"}}
+	if d := p.Decide(call("Skill", map[string]any{"skill": "keybindings-help"})); d.Verdict != Allow {
+		t.Errorf("ruled skill = %+v", d)
+	}
+	for _, other := range []string{"keybindings-help2", "Keybindings-help", "superpowers:keybindings-help", "keybindings"} {
+		if d := p.Decide(call("Skill", map[string]any{"skill": other})); d.Verdict != Ask {
+			t.Errorf("a rule for keybindings-help covered %q: %+v", other, d)
+		}
 	}
 }

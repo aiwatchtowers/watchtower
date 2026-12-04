@@ -248,14 +248,15 @@ func sessionToolBinding(w sessionWiring) tools.Binding {
 // servers ext: the same per-tool QC-02 allowlist as the one-shot client (plus
 // web search), and every external tool QC-02 denies hidden outright.
 func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.ClaudeOptions {
+	builtins := ai.SessionBuiltins(false)
 	return chat.ClaudeOptions{
 		Binary:          claude.FindBinary(w.cfg.ClaudePath),
 		Model:           w.model,
 		SystemPrompt:    ai.WithExternalDataRule(w.prompt, ext),
 		MCPConfig:       ai.ChatMCPConfig(w.dbPath, w.mcpArgs, ext),
-		Tools:           ai.SessionBuiltinTools,
-		AllowedTools:    ai.AllowedTools(ext) + "," + ai.WebSearchTool,
-		DisallowedTools: ai.WithExternalDisallowed(ai.SessionDisallowedTools, ext),
+		Tools:           builtins.Tools,
+		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
+		DisallowedTools: ai.WithExternalDisallowed(builtins.Disallowed, ext),
 		// Claude only: codex/ollama would reject an image/PDF as
 		// attachment_unsupported; their prompt still lists the files.
 		ProjectAttachments: chat.ProjectAttachments(w.project, w.warn),

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -41,6 +42,19 @@ type transportWiring struct {
 	// slackLive is the transport's Slack Live half (#1709); nil = the
 	// transport reaches no Slack connector of the owner's.
 	slackLive *slackLiveWiring
+	// queryChatGate puts a one-shot chat run's built-ins behind the chat's
+	// permission gate (#2595, with ai.ChatBuiltinsOn) and returns the
+	// gate's cleanup; nil = the transport has no gate (its chat runs keep
+	// their own flags).
+	queryChatGate func(q ai.Provider, w queryGateWiring) (func(), error)
+}
+
+// queryGateWiring is what a one-shot chat run's gate is built from.
+type queryGateWiring struct {
+	cfg        *config.Config
+	dbPath     string
+	readFolder string
+	warn       io.Writer
 }
 
 // slackLiveWiring is a transport's Slack Live half: how `slack live probe`
@@ -68,7 +82,8 @@ var (
 // registry exactly (TestLLMTRANSPORT01_WiringCoversRegistry), so wiringFor
 // never meets a registered provider it cannot wire.
 var wirings = map[string]transportWiring{
-	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring},
+	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring,
+		queryChatGate: newClaudeQueryChatGate},
 	"codex":  {newChatBackend: newCodexChatBackend, newAgentClient: newCodexAgentClient, slackLive: codexSlackLiveWiring},
 	"ollama": {newChatBackend: newRuntimeBChatBackend},
 }
@@ -125,11 +140,47 @@ func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 		w.onMounted(ext)
 	}
 	opts := claudeSessionOptions(w, ext)
-	if w.claudeAI.mode.On {
-		sink := newRegistrySink(buildToolRegistry(w.cfg, w.database), w.database, w.conv, w.warn)
-		opts = withClaudeAI(opts, w, ext, sink)
+	release := func() {}
+	if w.claudeAI.mode.On || ai.ChatBuiltinsOn() {
+		sink := newRegistrySinkFor(buildToolRegistry(w.cfg, w.database), w.database, tools.Binding{
+			Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
+			ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
+		}, w.warn)
+		// Held until the backend closes (a provider switch, the session's
+		// end); the kernel frees it if the process dies first.
+		release = sink.holdLease(chatLeaseDir(w.dbPath))
+		if w.claudeAI.mode.On {
+			opts = withClaudeAI(opts, w, ext, sink)
+		}
+		if ai.ChatBuiltinsOn() {
+			opts = withChatBuiltins(opts, w.database, sink)
+		}
 	}
-	return chat.NewClaudeBackend(opts), nil
+	return &leasedBackend{Backend: chat.NewClaudeBackend(opts), release: release}, nil
+}
+
+// newClaudeQueryChatGate switches a one-shot Claude chat run onto the
+// stream-json input with the chat's permission gate answering every
+// can_use_tool: the CLI child runs inside the chat's file sandbox (CHAT-05),
+// keeps --strict-mcp-config and sees the chat built-ins. Without the sandbox
+// the run keeps the earlier flags (no built-ins at all).
+func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (func(), error) {
+	c, ok := q.(*ai.Client)
+	if !ok {
+		return nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
+	}
+	sandbox, err := aiSessionSandbox()
+	if err != nil {
+		fmt.Fprintf(w.warn, "chat built-ins are off: the file sandbox is not available: %v\n", err)
+		return func() {}, nil
+	}
+	g, closeGate, err := newQueryChatGate(w.cfg, w.dbPath, w.readFolder, w.warn)
+	if err != nil {
+		return nil, err
+	}
+	c.SetStreamJSONInput(true)
+	c.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: g, Wrap: sandbox.Command})
+	return closeGate, nil
 }
 
 // newCodexChatBackend is stateless per turn: the backend replays the

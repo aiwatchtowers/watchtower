@@ -281,7 +281,16 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 			opts.ExternalMCP = loadExternalMCPServersWith(cfg, dbPath, quickConnectionEnv(cfg.AI.Provider))
 		}
 	}
-	return buildQuerier(cfg, opts), noop, nil
+	q := buildQuerier(cfg, opts)
+	if gate := wiringFor(cfg.AI.Provider).queryChatGate; aiFlagTools == "chat" && gate != nil && ai.ChatBuiltinsOn() {
+		// The chat's built-ins behind the owner's card (#2595).
+		closeGate, err := gate(q, queryGateWiring{cfg: cfg, dbPath: dbPath, readFolder: opts.ReadFolder, warn: os.Stderr})
+		if err != nil {
+			return nil, noop, err
+		}
+		return q, closeGate, nil
+	}
+	return q, noop, nil
 }
 
 // folderDropsChatTools reports whether a read-folder run's chat tools are

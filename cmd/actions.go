@@ -27,6 +27,7 @@ var (
 	actionsFlagForce        bool
 	actionsFlagPatch        string
 	actionsFlagArgsSHA256   string
+	actionsFlagAlways       bool
 
 	actionsProposeFlagTool        string
 	actionsProposeFlagSurface     string
@@ -133,6 +134,9 @@ func init() {
 		"the owner's edits as a JSON object, merged into the pending row before it is approved (e.g. a Slack message's text)")
 	actionsApproveCmd.Flags().StringVar(&actionsFlagArgsSHA256, "args-sha256", "",
 		"sha256 (hex) of the args_json the owner was shown; the approve is refused if the stored args differ")
+	actionsApproveCmd.Flags().BoolVar(&actionsFlagAlways, "always", false,
+		"a chat's built-in call (builtin_tool_call): also save the Allow always rule its card offers; "+
+			"a rule that cannot be saved still lets the call run once")
 	actionsProposeCmd.Flags().StringVar(&actionsProposeFlagTool, "tool", "", "the tool (an inbox-surface tool)")
 	actionsProposeCmd.Flags().StringVar(&actionsProposeFlagSurface, "surface", "", "the surface: inbox")
 	actionsProposeCmd.Flags().StringVar(&actionsProposeFlagContextType, "context-type", "",
@@ -366,8 +370,8 @@ func buttonStateExit(err error) error {
 
 // decideOrExplain moves a pending row to to; a row in another state is an
 // error naming its status.
-func decideOrExplain(reg *tools.Registry, database *db.DB, id int64, to string) error {
-	ok, err := decide(reg, id, to)
+func decideOrExplain(reg *tools.Registry, database *db.DB, id int64, to string, warn io.Writer) error {
+	ok, err := decide(reg, id, to, warn)
 	if err != nil || ok {
 		return err
 	}
@@ -405,7 +409,7 @@ func decideAndMaybeApply(cmd *cobra.Command, idArg, to string, execute bool) err
 	env := actionEnvelope{OK: true}
 	switch {
 	case to != "":
-		if err := decideOrExplain(reg, database, id, to); err != nil {
+		if err := decideOrExplain(reg, database, id, to, cmd.ErrOrStderr()); err != nil {
 			return err
 		}
 	case execute:
@@ -515,11 +519,24 @@ func refuseUnderAgent(verb string) error {
 // decide records the owner's decision through the registry: an approval
 // merges --patch and checks the tool is ready to run; a rejection is
 // Registry.Reject, pending → rejected (the only other decision).
-func decide(reg *tools.Registry, id int64, to string) (bool, error) {
+func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, error) {
 	if to != "approved" {
 		return reg.Reject(id)
 	}
-	ok, err := reg.ApproveSeen(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+	var ok bool
+	var err error
+	if actionsFlagAlways {
+		// Allow always (#2595): the approve lands first, the rule with it in
+		// one transaction; a refused approve saves no rule, and a rule that
+		// cannot be saved still allows the call once (exit 0).
+		var ruleErr error
+		ok, ruleErr, err = reg.ApproveSeenAlways(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+		if ruleErr != nil {
+			fmt.Fprintf(warn, "rule not saved: %v\n", ruleErr)
+		}
+	} else {
+		ok, err = reg.ApproveSeen(context.Background(), id, json.RawMessage(actionsFlagPatch), actionsFlagArgsSHA256)
+	}
 	if errors.Is(err, tools.ErrNotFound) {
 		return false, nil // reported below as "no action #N", like any other miss
 	}
@@ -533,7 +550,38 @@ func runActionsApprove(cmd *cobra.Command, args []string) error {
 	if err := confirmWithOwner("approve an action", actionConfirmDetail(args[0])); err != nil {
 		return err
 	}
+	if actionsFlagAlways {
+		if err := checkAlwaysRule(args[0]); err != nil {
+			return err
+		}
+	}
 	return decideAndMaybeApply(cmd, args[0], "approved", true)
+}
+
+// checkAlwaysRule refuses `approve --always` (#2595) up front, writing
+// nothing, on a row whose card offers no Allow always rule: only a
+// builtin_tool_call card with a rule takes it.
+func checkAlwaysRule(idArg string) error {
+	id, err := parseActionID(idArg)
+	if err != nil {
+		return err
+	}
+	database, _, err := openActionsCmd()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	row, err := database.GetAgentAction(id)
+	if err != nil {
+		return fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row == nil {
+		return fmt.Errorf("no action #%d", id)
+	}
+	if !tools.AlwaysRuleOffered(row) {
+		return usageError("--always: action #%d offers no Allow always rule", id)
+	}
+	return nil
 }
 
 func runActionsReject(cmd *cobra.Command, args []string) error {

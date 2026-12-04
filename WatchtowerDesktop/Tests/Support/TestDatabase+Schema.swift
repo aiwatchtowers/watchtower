@@ -2745,7 +2745,7 @@ CREATE TABLE IF NOT EXISTS instruction_chat_outcomes (
 );
 CREATE TABLE IF NOT EXISTS chat_tool_rules (
     id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a stale Remove cannot hit a newer rule
-    tool       TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch')),
+    tool       TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch','Skill')),
     pattern    TEXT NOT NULL,
     created_at TEXT NOT NULL,
     UNIQUE (tool, pattern)

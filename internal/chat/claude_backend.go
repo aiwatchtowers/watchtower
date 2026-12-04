@@ -42,9 +42,9 @@ type ClaudeOptions struct {
 	// caller pairs it with ai.ClaudeAISessionBuiltinTools and
 	// ai.ClaudeAISessionDisallowedTools.
 	ClaudeAI ClaudeAIMode
-	// Gate answers the child's permission requests in claude.ai mode (#737);
-	// nil denies every request ("not available in this chat"), so a child
-	// that asks is never left waiting.
+	// Gate answers the child's permission requests: claude.ai mode's (#737)
+	// and the chat built-ins' (#2595); nil denies every request ("not
+	// available in this chat"), so a child that asks is never left waiting.
 	Gate *GateOptions
 	// ConnectorsFile is the claude.ai connectors sidecar (ConnectorsFileName
 	// beside the database) a claude.ai-mode session rewrites from each
@@ -299,7 +299,11 @@ func NewClaudeBackend(opts ClaudeOptions) Backend {
 	turnID := func() string { s, _ := b.curTurn.Load().(string); return s }
 	b.tr = NewClaudeTranslator(turnID)
 	if opts.Gate != nil {
-		b.gate, b.gateErr = newGate(*opts.Gate, turnID, opts.Warn)
+		gopts := *opts.Gate
+		if gopts.WorkDir == "" {
+			gopts.WorkDir = opts.WorkDir // the child's cwd (defaulted above), recorded on built-in cards
+		}
+		b.gate, b.gateErr = newGate(gopts, turnID, opts.Warn)
 	}
 	if opts.ClaudeAI.On {
 		b.statusWaits = map[string]chan mcpStatusAnswer{}
@@ -331,16 +335,16 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 		// ~/Documents at startup and trigger TCC prompts (see internal/ai).
 		// claude.ai mode keeps this: the connectors come from the account,
 		// not from user settings.
-		"--setting-sources", "project,local"}
-	if o.ClaudeAI.On {
-		// The owner's claude.ai connectors load (no --strict-mcp-config),
-		// and every call not pre-allowed by --allowedTools reaches the
-		// session's permission gate as a can_use_tool control request
-		// instead of being denied silently.
-		args = append(args, "--permission-prompt-tool", "stdio")
-	} else {
+		"--setting-sources", "project,local",
+		// Every call not pre-allowed by --allowedTools reaches the session's
+		// permission gate as a can_use_tool control request instead of being
+		// denied silently (#2595: every Claude chat child; a session without
+		// a gate denies each request, routeControl).
+		"--permission-prompt-tool", "stdio"}
+	if !o.ClaudeAI.On {
 		// Only the servers in --mcp-config (watchtower + Quick Connections):
 		// never the owner's claude.ai connectors or other auto-loaded servers.
+		// claude.ai mode loads the account's connectors.
 		args = append(args, "--strict-mcp-config")
 	}
 	if o.Model != "" {

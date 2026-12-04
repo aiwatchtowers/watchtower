@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"watchtower/internal/fsutil"
@@ -21,6 +23,30 @@ import (
 // streamDrainGrace bounds how long a stream-json child may keep its output
 // open after its result event and the end of its input; a var for tests.
 var streamDrainGrace = 5 * time.Second
+
+// errOversizedProtocolLine ends a gated stream-json run whose reader
+// skipped a line over its limit that may carry the protocol (a control
+// request, a result): the child would wait for an answer nobody sends, so
+// it is cancelled instead (the warm reader's rule, internal/chat).
+var errOversizedProtocolLine = errors.New("a claude protocol line over the reader's limit")
+
+// skippableStreamLine matches the start of a line a gated run may skip: a
+// message or stream event (a huge tool result or its echo). Any other
+// line — a result, a control request, one whose type does not lead — ends
+// the run (errOversizedProtocolLine).
+var skippableStreamLine = regexp.MustCompile(`^\s*\{\s*"type"\s*:\s*"(?:user|assistant|stream_event)"`)
+
+// cancelOnProtocolSkip has lines cancel the run (cancel) when it skips a
+// line that may carry the protocol; the returned flag reports it.
+func cancelOnProtocolSkip(lines *streamline.Reader, cancel func()) *atomic.Bool {
+	lost := &atomic.Bool{}
+	lines.OnSkip(func(head []byte) {
+		if !skippableStreamLine.Match(head) && !lost.Swap(true) {
+			cancel()
+		}
+	})
+	return lost
+}
 
 // StreamJSONHooks drive a stream-json run (SetStreamJSONInput). The caller
 // owns the protocol answers, so this package needs no chat or connector code.
@@ -43,6 +69,14 @@ type StreamJSONHooks struct {
 	// OnToolResult observes each finished tool call: its name as the model
 	// called it, whether it failed, and its result text. nil = none.
 	OnToolResult func(name string, isError bool, text string)
+	// Gate, when set, is a chat run's permission gate (#2595) and takes
+	// every control line in place of OnControl: it answers through write
+	// itself, now or — after the owner's Allow — later, from its own
+	// goroutine. It hears each tool result by id and the child's end. A run
+	// with a gate keeps --strict-mcp-config (only Watchtower's servers load)
+	// and, with the chat built-ins on (ChatBuiltinsOn), sees the chat set
+	// (ChatBuiltinTools). Query and QuerySync both drive it.
+	Gate StreamGate
 	// Wrap turns the CLI and its argv into the program to start: the file
 	// sandbox the claude.ai connectors' children run in (CHAT-05,
 	// chat.ChildSandbox.Command). Required: nil = the run is refused and no
@@ -50,17 +84,37 @@ type StreamJSONHooks struct {
 	Wrap func(bin string, args []string) (string, []string)
 }
 
+// StreamGate answers one stream-json child's permission requests
+// (StreamJSONHooks.Gate; chat.StreamGate).
+type StreamGate interface {
+	// Control gets every control line of the child (control_request,
+	// control_cancel_request); write sends one line to its stdin and fails
+	// once the input is closed.
+	Control(line string, write func(string) error)
+	// ToolResult reports one finished tool call by its tool_use id.
+	ToolResult(toolUseID string, isError bool, text string)
+	// Ended runs once the child is gone (reaped), however the run ended.
+	Ended()
+}
+
+// chatGated reports whether the run is a gated chat run with the chat
+// built-ins on: the chat set, its deny list and its pre-allowed names.
+func (c *Client) chatGated() bool {
+	return c.streamJSON && c.streamHooks.Gate != nil && ChatBuiltinsOn() && !c.browser && !c.browserProbe
+}
+
 // ErrStreamJSONNoSandbox refuses a stream-json run without its file sandbox
 // (StreamJSONHooks.Wrap).
 var ErrStreamJSONNoSandbox = errors.New("the claude.ai connectors run only inside the file sandbox, and none is set")
 
-// SetStreamJSONInput turns the stream-json input mode on for QuerySync (an
-// automation agent() child with slack:live, #1709): the CLI starts with
-// --input-format stream-json --output-format stream-json --verbose
-// --permission-prompt-tool stdio and without --strict-mcp-config, so the
-// account's claude.ai connectors load; the hooks (SetStreamJSONHooks) wait
-// for the connector and answer every permission prompt. Off (the default)
-// keeps every argv byte-for-byte as before.
+// SetStreamJSONInput turns the stream-json input mode on for QuerySync and
+// Query (an automation agent() child with slack:live, #1709; a chat run
+// with its permission gate, #2595): the CLI starts with --input-format
+// stream-json --output-format stream-json --verbose --permission-prompt-tool
+// stdio — without --strict-mcp-config unless the hooks carry a Gate, so the
+// account's claude.ai connectors load for a Live run; the hooks
+// (SetStreamJSONHooks) wait for the connector and answer every permission
+// prompt. Off (the default) keeps every argv byte-for-byte as before.
 func (c *Client) SetStreamJSONInput(on bool) { c.streamJSON = on }
 
 // SetStreamJSONHooks sets the stream-json run's hooks (SetStreamJSONInput).
@@ -78,13 +132,106 @@ func (c *Client) withStreamTools(list string, extra []string) string {
 	return list + "," + strings.Join(extra, ",")
 }
 
-// streamJSONArgs turns the batch argv into the stream-json one: no
-// --strict-mcp-config (the claude.ai connectors load), the stream-json input
-// and the permission prompts on stdio. --output-format stream-json and
-// --verbose come from the caller's output format.
+// streamJSONArgs turns the batch argv into the stream-json one: the
+// stream-json input and the permission prompts on stdio, and no
+// --strict-mcp-config (the claude.ai connectors load) unless the run is a
+// chat run with its gate (only Watchtower's servers). --output-format
+// stream-json and --verbose come from the caller's output format.
 func (c *Client) streamJSONArgs(args []string) []string {
-	args = slices.DeleteFunc(args, func(a string) bool { return a == "--strict-mcp-config" })
+	if c.streamHooks.Gate == nil {
+		args = slices.DeleteFunc(args, func(a string) bool { return a == "--strict-mcp-config" })
+	}
 	return append(args, "--input-format", "stream-json", "--permission-prompt-tool", "stdio")
+}
+
+// streamInput is a stream-json child's stdin: one line per write,
+// serialised, and refused once closed (the run's result came, or it ended).
+type streamInput struct {
+	mu     sync.Mutex // one line at a time
+	w      io.WriteCloser
+	closed atomic.Bool
+	once   sync.Once
+}
+
+func newStreamInput(cmd *exec.Cmd) (*streamInput, error) {
+	w, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("creating stdin pipe: %w", err)
+	}
+	return &streamInput{w: w}, nil
+}
+
+// write sends one line (its newline added).
+func (in *streamInput) write(line string) error {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.closed.Load() {
+		return errors.New("claude input is closed")
+	}
+	_, err := io.WriteString(in.w, line+"\n")
+	return err
+}
+
+// close ends the input once; nil (a run without stream-json input) is a
+// no-op. It never waits for a write: a write blocked on a child that
+// stopped reading its input is interrupted (the pipe's close fails it).
+func (in *streamInput) close() {
+	if in == nil {
+		return
+	}
+	in.once.Do(func() {
+		in.closed.Store(true)
+		_ = in.w.Close()
+	})
+}
+
+// queryProgram is the program Query starts for args: the CLI itself, or on
+// a stream-json run the CLI inside its file sandbox (StreamJSONHooks.Wrap,
+// required there: none refuses the run).
+func (c *Client) queryProgram(args []string) (string, []string, error) {
+	if !c.streamJSON {
+		return c.claudeCmd, args, nil
+	}
+	if c.streamHooks.Wrap == nil {
+		return "", nil, ErrStreamJSONNoSandbox
+	}
+	// Resolved first: under the sandbox the program started is its wrapper,
+	// so a missing CLI would not fail the start.
+	bin, err := exec.LookPath(c.claudeCmd)
+	if err != nil {
+		return "", nil, classifyError(err, "")
+	}
+	name, argv := c.streamHooks.Wrap(bin, args)
+	return name, argv, nil
+}
+
+// streamControl is Query's half of the stream-json protocol for one decoded
+// line: a control line goes to the gate (or OnControl's answer is written)
+// and is consumed (true); a tool result is reported to the gate and the
+// line is read on as usual (false).
+func (c *Client) streamControl(ev *streamEvent, line string, in *streamInput) bool {
+	h := c.streamHooks
+	switch ev.Type {
+	case "control_request", "control_cancel_request":
+		switch {
+		case h.Gate != nil:
+			h.Gate.Control(line, in.write)
+		case ev.Type == "control_request" && h.OnControl != nil:
+			if reply := h.OnControl(line); reply != "" {
+				_ = in.write(reply)
+			}
+		}
+		return true
+	case "user":
+		if h.Gate != nil && ev.Message != nil {
+			for _, b := range ev.Message.Content {
+				if b.Type == "tool_result" {
+					h.Gate.ToolResult(b.ToolUseID, b.IsError, ToolResultText(b.Content))
+				}
+			}
+		}
+	}
+	return false
 }
 
 // streamUserLine is one user message in the stream-json input protocol.
@@ -122,9 +269,13 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 	defer reap()
 	cmd.Dir = c.workDir()
 	cmd.Env = c.childEnviron()
-	stdin, err := cmd.StdinPipe()
+	in, err := newStreamInput(cmd)
 	if err != nil {
-		return "", nil, fmt.Errorf("creating stdin pipe: %w", err)
+		return "", nil, err
+	}
+	if h.Gate != nil {
+		// Every return after the start follows the child's Wait.
+		defer h.Gate.Ended()
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -150,6 +301,10 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 	lines := make(chan string)
 	done := make(chan struct{})
 	reader := streamline.NewWithLimit(stdout, maxStreamLine)
+	var protocolLost *atomic.Bool
+	if h.Gate != nil {
+		protocolLost = cancelOnProtocolSkip(reader, cancelRun)
+	}
 	var readWG sync.WaitGroup
 	readWG.Add(1)
 	go func() {
@@ -157,7 +312,9 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 		defer close(lines)
 		for {
 			line, err := reader.Next()
-			if err != nil {
+			// Nothing after a lost protocol line is forwarded: a result
+			// read past it must not end the run as a success.
+			if err != nil || (protocolLost != nil && protocolLost.Load()) {
 				return
 			}
 			if len(line) == 0 {
@@ -170,25 +327,7 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 			}
 		}
 	}()
-	var stdinMu sync.Mutex
-	stdinOpen := true
-	write := func(line string) error {
-		stdinMu.Lock()
-		defer stdinMu.Unlock()
-		if !stdinOpen {
-			return errors.New("claude input is closed")
-		}
-		_, err := io.WriteString(stdin, line+"\n")
-		return err
-	}
-	closeInput := func() {
-		stdinMu.Lock()
-		defer stdinMu.Unlock()
-		if stdinOpen {
-			stdinOpen = false
-			_ = stdin.Close()
-		}
-	}
+	write, closeInput := in.write, in.close
 	// stop ends the child and reaps the reader before returning.
 	stop := func() {
 		closeInput()
@@ -242,6 +381,9 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 	readWG.Wait()
 
 	switch {
+	case protocolLost != nil && protocolLost.Load() && result == nil:
+		// A result handled before the loss stands; none after it is read.
+		return "", nil, errOversizedProtocolLine
 	case result != nil && result.IsError:
 		return "", nil, providers.ClaudeResultFailure(result.Type, result.Subtype, result.IsError, result.Error, result.Result, result.limit,
 			withCause(logredact.Errorf("claude returned error (subtype=%s): %s", result.Subtype, envelopeMessage(result.Result)), waitErr))
@@ -262,8 +404,12 @@ func (c *Client) handleStreamLine(line string, names map[string]string, write fu
 		return nil
 	}
 	switch ev.Type {
-	case "control_request":
-		if h.OnControl != nil {
+	case "control_request", "control_cancel_request":
+		if h.Gate != nil {
+			h.Gate.Control(line, write)
+			return nil
+		}
+		if ev.Type == "control_request" && h.OnControl != nil {
 			if reply := h.OnControl(line); reply != "" {
 				_ = write(reply)
 			}
@@ -279,6 +425,9 @@ func (c *Client) handleStreamLine(line string, names map[string]string, write fu
 			case "tool_result":
 				if h.OnToolResult != nil {
 					h.OnToolResult(names[b.ToolUseID], b.IsError, ToolResultText(b.Content))
+				}
+				if h.Gate != nil {
+					h.Gate.ToolResult(b.ToolUseID, b.IsError, ToolResultText(b.Content))
 				}
 				delete(names, b.ToolUseID)
 			}

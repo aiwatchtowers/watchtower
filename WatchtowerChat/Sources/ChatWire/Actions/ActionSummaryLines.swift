@@ -28,7 +28,8 @@ public enum ActionSummaryLines {
         default:
             // The Confluence edit first: its args carry the whole new page
             // storage, and every other branch would decode them per render.
-            return confluenceEditSummaryLines(for: action) ?? waveTwoSummaryLines(for: action)
+            return BuiltinCallSummary.lines(for: action) ?? confluenceEditSummaryLines(for: action)
+                ?? waveTwoSummaryLines(for: action)
                 ?? jiraIssueWriteSummaryLines(for: action) ?? linearSummaryLines(for: action)
                 ?? slackSummaryLines(for: action) ?? [action.argsJSON]
         }

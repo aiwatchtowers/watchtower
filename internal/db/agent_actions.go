@@ -295,6 +295,81 @@ func (db *DB) ApproveAgentActionWithArgs(id int64, oldArgs, newArgs string) (boo
 	return db.actionChanged(id, res)
 }
 
+// ClaimSessionAgentAction moves an approved session call to executing and
+// keeps its result_json: a builtin_tool_call row carries the outcome of the
+// owner's Allow always there (ApproveAgentActionWithRule), which the call's
+// finish keeps beside its result. False means the row was not approved.
+func (db *DB) ClaimSessionAgentAction(id int64) (bool, error) {
+	res, err := db.Exec(`UPDATE agent_actions SET status = 'executing', error = ''
+		WHERE id = ? AND status = 'approved'`, id)
+	if err != nil {
+		return false, fmt.Errorf("claiming agent action %d: %w", id, err)
+	}
+	// approved → executing touches no open approval (TransitionAgentAction).
+	return db.actionChangedIf(id, res, false)
+}
+
+// ErrMalformedRule is the rule error of an Allow always card whose rule
+// names no tool or no pattern.
+var ErrMalformedRule = errors.New("the card's rule is malformed")
+
+// ApproveAgentActionWithRule is ApproveAgentActionWithArgs for an Allow
+// always press (#2595): in one transaction the row is approved (still
+// pending, still holding oldArgs) and only then is the rule (ruleTool,
+// rulePattern) added to chat_tool_rules and its outcome — outcome(nil) or
+// outcome(the rule's error) — stored in the row's result_json. A refused
+// approve (the row moved on, an edit landed) writes no rule. A rule that
+// cannot be saved still approves: its error is returned as ruleErr and kept
+// on the row; nothing else is undone. ok false means nothing was written.
+func (db *DB) ApproveAgentActionWithRule(id int64, oldArgs, newArgs, ruleTool, rulePattern string,
+	outcome func(error) string) (ok bool, ruleErr error, err error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	res, err := tx.Exec(`UPDATE agent_actions SET status = 'approved', args_json = ?, decided_at = ?
+		WHERE id = ? AND status = 'pending' AND args_json = ?`, newArgs, now, id, oldArgs)
+	if err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, nil, err
+	}
+	ruleErr = addChatToolRuleTx(tx, ruleTool, rulePattern)
+	if _, err := tx.Exec(`UPDATE agent_actions SET result_json = ? WHERE id = ?`, outcome(ruleErr), id); err != nil {
+		return false, nil, fmt.Errorf("recording agent action %d's rule outcome: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, nil, fmt.Errorf("approving agent action %d: %w", id, err)
+	}
+	db.approvalChanged(ActionRef(id))
+	return true, ruleErr, nil
+}
+
+// addChatToolRuleTx is AddChatToolRule inside tx, behind a savepoint: a
+// refused rule (an unknown tool) is undone alone and returned, the
+// transaction goes on.
+func addChatToolRuleTx(tx *sql.Tx, tool, pattern string) error {
+	if strings.TrimSpace(tool) == "" || strings.TrimSpace(pattern) == "" {
+		return ErrMalformedRule
+	}
+	if _, err := tx.Exec(`SAVEPOINT chat_tool_rule`); err != nil {
+		return fmt.Errorf("adding chat tool rule: %w", err)
+	}
+	_, err := tx.Exec(`INSERT INTO chat_tool_rules (tool, pattern, created_at) VALUES (?, ?, ?)
+		ON CONFLICT(tool, pattern) DO NOTHING`, tool, pattern, time.Now().UTC().Format(time.RFC3339))
+	if err != nil {
+		_, _ = tx.Exec(`ROLLBACK TO chat_tool_rule`)
+		err = fmt.Errorf("adding chat tool rule: %w", err)
+	}
+	if _, relErr := tx.Exec(`RELEASE chat_tool_rule`); relErr != nil && err == nil {
+		err = fmt.Errorf("adding chat tool rule: %w", relErr)
+	}
+	return err
+}
+
 // SettleSaveAutomationFromDraft marks a pending save_automation row applied
 // because the owner saved its recipe from the editor's draft (the proposal's
 // Open Draft, ask #1985) instead of approving it: decided_at and applied_at
@@ -367,4 +442,49 @@ func (db *DB) SetToolTrust(tool, surface, trust string) error {
 		return fmt.Errorf("setting trust for %s on %s: %w", tool, surface, err)
 	}
 	return nil
+}
+
+// CountOpenSessionActions counts the rows a session token left open
+// (pending, approved or executing): its liveness lease file is removed only
+// when there are none (cmd/chat_session_lease.go).
+func (db *DB) CountOpenSessionActions(token string) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE session_token = ?
+		AND status IN ('pending', 'approved', 'executing')`, token).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting open session actions: %w", err)
+	}
+	return n, nil
+}
+
+// keptRuleOutcomeSQL is a builtin_tool_call row's result_json after an
+// expiry: its Allow always outcome (the rule/rule_error keys the approve
+// stored) read from the row's current value inside the UPDATE itself, so
+// an approve landing just before the expiry is never overwritten; the
+// empty string for a row holding none.
+const keptRuleOutcomeSQL = `CASE
+		WHEN NOT json_valid(result_json) THEN ''
+		WHEN json_type(result_json) != 'object' THEN ''
+		WHEN json_type(result_json, '$.rule') IS NULL AND json_type(result_json, '$.rule_error') IS NULL THEN ''
+		ELSE json_remove(result_json, '$.result') END`
+
+// ExpireAgentActionKeepingRule fails a session call whose session will
+// never run it (from one of from) with errMsg, keeping its Allow always
+// outcome (keptRuleOutcomeSQL). False means the row was in another state.
+func (db *DB) ExpireAgentActionKeepingRule(id int64, from []string, errMsg string) (bool, error) {
+	if len(from) == 0 {
+		return false, fmt.Errorf("expiring agent action %d: no source statuses", id)
+	}
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(from)), ",")
+	args := []any{errMsg, now, id}
+	for _, s := range from {
+		args = append(args, s)
+	}
+	res, err := db.Exec(`UPDATE agent_actions SET status = 'failed', result_json = `+keptRuleOutcomeSQL+`,
+		error = ?, applied_at = ? WHERE id = ? AND status IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return false, fmt.Errorf("expiring agent action %d: %w", id, err)
+	}
+	return db.actionChanged(id, res)
 }

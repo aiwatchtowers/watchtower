@@ -162,7 +162,7 @@ func TestSessionCall_ClaimFinishRecordsTheOutcome(t *testing.T) {
 	_, ok, err = reg.ClaimSessionCall(expired, sessionToken)
 	require.NoError(t, err)
 	require.True(t, ok)
-	_, err = reg.ExpireSessionCalls(7, time.Now())
+	_, err = reg.ExpireSessionCalls(7, time.Now(), nil)
 	require.NoError(t, err)
 	err = reg.FinishSessionCall(expired, sessionToken, "Message sent.", "")
 	require.ErrorIs(t, err, ErrBadTransition)
@@ -344,7 +344,7 @@ func TestSessionCall_ExpireLandsFailed(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	n, err := reg.ExpireSessionCalls(own, cutoff)
+	n, err := reg.ExpireSessionCalls(own, cutoff, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 4, n)
 
@@ -382,7 +382,7 @@ func TestSessionCall_ExpireLeavesOtherToolsAlone(t *testing.T) {
 		Binding{Surface: "main", ConversationID: 7})
 	require.NoError(t, err)
 
-	n, err := reg.ExpireSessionCalls(7, time.Now().Add(time.Hour))
+	n, err := reg.ExpireSessionCalls(7, time.Now().Add(time.Hour), nil)
 	require.NoError(t, err)
 	assert.Zero(t, n)
 	status, _ := rowStatus(t, database, rc.ActionID)
@@ -467,7 +467,7 @@ func TestSessionCall_DismissOnlyAnUnknownOutcome(t *testing.T) {
 	open := proposeConnectorCall(t, reg, conv+1)
 
 	require.ErrorIs(t, reg.DismissSessionCall(running), ErrBadTransition, "still executing")
-	_, err = reg.ExpireSessionCalls(conv, time.Now().Add(-20*time.Minute))
+	_, err = reg.ExpireSessionCalls(conv, time.Now().Add(-20*time.Minute), nil)
 	require.NoError(t, err)
 
 	require.NoError(t, reg.DismissSessionCall(running))

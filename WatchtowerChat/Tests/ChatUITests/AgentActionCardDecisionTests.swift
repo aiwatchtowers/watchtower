@@ -120,6 +120,15 @@ final class AgentActionCardDecisionTests: XCTestCase {
         XCTAssertNil(AgentActionCard.shownLine(for: action(), services: wired, offersRetry: true, state: nil))
         XCTAssertEqual(AgentActionCard.availability(busy), .disabled, "a press on its way turns the settled row off too")
     }
+
+    /// A chat's built-in call (#2595) keeps its own digest-pinned Approve; only a connector call waits on its session.
+    func testBuiltinCallHasAnIndividualApprove() {
+        let builtin = action(tool: ChatAgentAction.builtinToolCallTool, status: "pending", error: "")
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: builtin, editsSlack: false), .plain)
+        XCTAssertEqual(AgentActionCard.statusLabel(for: builtin, sessionHolds: false), "Awaiting your approval")
+        let connector = action(tool: ConnectorCallProposal.tool, status: "pending", error: "")
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: connector, editsSlack: false), .session)
+    }
 }
 
 /// The state the screens hand the card (mobile Inbox spec §12.4): every new field defaults off, so the Mac and the

@@ -64,8 +64,9 @@ public struct InboxApprovalModel: Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`; ChatWire's `ChatAgentAction.noRetryTools`):
     /// a failed row of these tools offers no Retry and the tower refuses one; it offers Dismiss with "Ask Tune to
-    /// propose it again." (propose_inbox_route, FOLDER-02).
-    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
+    /// propose it again." (propose_inbox_route, FOLDER-02). builtin_tool_call (a chat's built-in call, #2595) is
+    /// never re-run either: the chat that held it is gone.
+    public static let noRetryTools: Set<String> = ["builtin_tool_call", "propose_inbox_route"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
     public static func target(of card: Card) -> String? {

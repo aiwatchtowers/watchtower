@@ -153,3 +153,14 @@ func TestChatToolRules_IDsNeverReused(t *testing.T) {
 		t.Fatalf("rules = %+v", rules)
 	}
 }
+
+// A Skill rule is one exact skill name (ask #2119).
+func TestChatToolRules_AcceptsASkillRule(t *testing.T) {
+	d := openTestDB(t)
+	if err := d.AddChatToolRule("Skill", "keybindings-help"); err != nil {
+		t.Fatalf("a Skill rule: %v", err)
+	}
+	if rules, _ := d.ListChatToolRules(); len(rules) != 1 || rules[0].Tool != "Skill" {
+		t.Fatalf("rules = %+v", rules)
+	}
+}

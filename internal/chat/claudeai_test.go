@@ -18,11 +18,13 @@ func claudeAITestOptions(mode ClaudeAIMode) ClaudeOptions {
 }
 
 // Off, the warm child's argv is byte-identical to the one before claude.ai
-// mode existed (plus #604's --no-session-persistence; no resume since).
+// mode existed (plus #604's --no-session-persistence; no resume since; plus
+// #2595's --permission-prompt-tool stdio: every Claude chat child asks its
+// gate — a session without one denies each request).
 func TestClaudeArgs_OffIsUnchanged(t *testing.T) {
 	head := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--include-partial-messages", "--verbose", "--no-session-persistence",
-		"--setting-sources", "project,local", "--strict-mcp-config",
+		"--setting-sources", "project,local", "--permission-prompt-tool", "stdio", "--strict-mcp-config",
 		"--model", "sonnet", "--mcp-config", "/tmp/m", "--tools", "ToolSearch,WebSearch",
 		"--allowedTools", "mcp__watchtower", "--disallowedTools", "Bash"}
 	o := claudeAITestOptions(ClaudeAIMode{})
@@ -51,8 +53,9 @@ func TestClaudeArgs_ClaudeAIModeDropsStrictAndAddsGate(t *testing.T) {
 		require.GreaterOrEqual(t, j, 0, "the TCC guard stays")
 		assert.Equal(t, "project,local", args[j+1])
 
-		// Apart from the swapped flag, the argv is the off one.
-		assert.Equal(t, without(off, "--strict-mcp-config"), without(args, "--permission-prompt-tool", "stdio"))
+		// Apart from the dropped flag, the argv is the off one (which asks
+		// its gate too, #2595).
+		assert.Equal(t, without(off, "--strict-mcp-config"), args)
 	}
 }
 
