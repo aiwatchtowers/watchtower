@@ -112,12 +112,13 @@ type Entry struct {
 	Peer         *PeerRef     `json:"peer,omitempty"`
 	Task         *TaskRef     `json:"task,omitempty"`
 	Conversation string       `json:"conversation,omitempty"`
-	// midLineReminder: the record held a system reminder that did not start
-	// a line. The feed strips it like Claude Code's own, but it may be typed
-	// or pasted text (an agent's ask question opening one to swallow the
-	// owner's words up to a later closer), so the record is no owner-quote
-	// evidence (ownerEvidence). Never serialized.
-	midLineReminder bool
+	// harnessContent: the record's raw text, before any strip, trim, unwrap
+	// or rewrite, carries a harness block (harnessMarkers: a system
+	// reminder, a task notification, a teammate message). The feed shows
+	// the record as before, but it is never owner-quote evidence: a quoted
+	// body can close a reminder early and reopen it, so no strip can tell
+	// the owner's words from the harness's (SDEC-01). Never serialized.
+	harnessContent bool
 }
 
 // Result is what Parse returns. Offset is the byte offset after the last

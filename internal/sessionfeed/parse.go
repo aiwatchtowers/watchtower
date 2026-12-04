@@ -49,9 +49,7 @@ const (
 )
 
 var (
-	reminderRe = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
-	// midReminderRe is a reminder opening tag that does not start a line.
-	midReminderRe = regexp.MustCompile(`[^\n]<system-reminder>`)
+	reminderRe    = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
 	askRe         = regexp.MustCompile(`^` + askAnswerPattern)
 	cmdNameRe     = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
 	mateOpenRe    = regexp.MustCompile(`(?s)^<teammate-message\b([^>]*)>`)
@@ -361,6 +359,10 @@ func userEntries(rec record) []Entry {
 // text as dropping them from the joined message) and every notice is complete
 // in its own block; otherwise it is the one notice read from the joined text.
 func contentEntries(uuid string, c userContent) []Entry {
+	// Tainted before the envelope is unwrapped (it drops the lead). Block by
+	// block: no marker holds a line break, so this is the joined text's
+	// answer without another join.
+	harness := slices.ContainsFunc(c.texts, hasHarnessContent)
 	c = unwrapMateEnvelope(c)
 	joined := strings.Join(c.texts, "\n")
 	if strings.Contains(joined, taskOpen) || strings.Contains(joined, mateOpen) {
@@ -382,6 +384,7 @@ func contentEntries(uuid string, c userContent) []Entry {
 		}
 	}
 	if e, ok := classifyUserText(uuid, c.marked(joined)); ok {
+		e.harnessContent = e.harnessContent || harness
 		return []Entry{e}
 	}
 	return nil
@@ -509,10 +512,27 @@ func userText(content json.RawMessage) (string, bool) {
 	return c.marked(strings.Join(c.texts, "\n")), true
 }
 
+// harnessMarkers are the pieces of a harness block: a system reminder (either
+// tag), a task notification, a teammate message or its envelope's lead.
+var harnessMarkers = []string{"<system-reminder", "</system-reminder>", "<task-notification", mateOpen, mateEnvelopeLead}
+
+// hasHarnessContent reports whether raw record text carries any harness
+// marker, anywhere.
+func hasHarnessContent(raw string) bool {
+	for _, m := range harnessMarkers {
+		if strings.Contains(raw, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyUserText classifies a user record's raw text (every dialect comes
+// through here), tainting it first (Entry.harnessContent).
 func classifyUserText(uuid, text string) (Entry, bool) {
-	midLine := midReminderRe.MatchString(text)
+	harness := hasHarnessContent(text)
 	e, ok := classifyStripped(uuid, strings.TrimSpace(reminderRe.ReplaceAllString(text, "")))
-	e.midLineReminder = midLine
+	e.harnessContent = harness
 	return e, ok
 }
 
