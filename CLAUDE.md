@@ -95,6 +95,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Owner identity — `owner-identity.md`
 - Tower interface — `tower-interface.md`
 - Inbox core — `inbox-core.md`
+- Session decisions journal — `session-decisions.md`
 
 ---
 

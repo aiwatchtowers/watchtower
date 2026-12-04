@@ -68,6 +68,14 @@ While the session is **Ready to check**, **Review Branch** next to its analytics
 
 It refreshes every 30 seconds while on screen, and when the session's state changes. With nothing to show it says "Pick a session".
 
+### See what a session decided
+
+When the agent picks something you did not spell out (a trade-off, a deferral, a scope cut), it records it with its `record_decision` tool: one line, why, and what happens if it is wrong. The Report view shows the line "Decisions: 3 — agent 2" above **On you**; click it for the session's list. A target's panel lists its own decisions, and the **Decisions** button on the sessions panel opens every decision of the workbench, with a session picker.
+
+Each row says who decided. **You** means an ask you answered or words you typed in the session's terminal, shown next to the decision. **Watchman** means an ask your twin answered. **Agent** means the agent alone. Use **All**, **With you**, **Watchman** and **Agent itself** to filter. Press **Discuss** on a row to talk it through with the assistant, which explains it in plain words.
+
+A decision is never edited or removed. The "You" label comes from the session's own records, not from the agent's word, but it is no lock against an agent that can write files on your machine, so read the quoted words.
+
 ### Read the Analytics view
 
 The **Analytics** icon in the title row shows where this folder's Claude Code and Codex sessions spent their time and money:
