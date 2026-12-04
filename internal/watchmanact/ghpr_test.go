@@ -354,8 +354,8 @@ func TestPRText_BodyCappedByRunes(t *testing.T) {
 	}
 }
 
-// The body travels in a 0600 file, not in argv, and the file is gone after
-// the call, whether gh succeeded or not.
+// The --body-file path is absolute even when TMPDIR is relative (gh runs in
+// the checkout, not here).
 func TestCreatePR_BodyFilePathIsAbsolute(t *testing.T) {
 	root := t.TempDir()
 	t.Chdir(root)
@@ -372,6 +372,8 @@ func TestCreatePR_BodyFilePathIsAbsolute(t *testing.T) {
 	}
 }
 
+// The body travels in a 0600 file, not in argv, and the file is gone after
+// the call, whether gh succeeded or not.
 func TestCreatePR_BodyThroughFile(t *testing.T) {
 	body := strings.Repeat("я", 65536)
 	for _, failure := range []error{nil, errors.New("gh failed")} {

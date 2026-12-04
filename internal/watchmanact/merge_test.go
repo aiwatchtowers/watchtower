@@ -810,6 +810,33 @@ func TestMerge_RetargetedBackToMainNeverMergedAgain(t *testing.T) {
 	}
 }
 
+// D5, the close branch of releasedCallOn: an earlier item's merge call on
+// #7 was released when #7 was closed; reopened, green and approved again, #7
+// is still never merged by Watchman — the item parks with the closed-PR
+// reason.
+func TestMerge_ReopenedAfterReleasedCallParksClosed(t *testing.T) {
+	e := newMergeEnv(t)
+	prev, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+		RefKind: "round", RefID: e.round + 1000, Question: "task/export"}, e.now())
+	e.must(err)
+	if !ok {
+		t.Fatal("earlier item not queued")
+	}
+	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, error = ?, approved_head = 'h1' WHERE id = ?`,
+		reasonPRClosed, mergeMark(7, e.now()), prev)
+	e.must(err)
+	for range 3 {
+		e.run()
+		e.advance(ciDefer)
+	}
+	e.wantNoMerge()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonPRClosed {
+		t.Fatalf("park reason = %q, want %q", it.ParkReason, reasonPRClosed)
+	}
+}
+
 // A PR whose earlier merge call was released on a retarget, pointed back at
 // main, parks before any work that could never end in a merge: no fix
 // request on red CI (no line typed, no fix session) and no draft readied.
