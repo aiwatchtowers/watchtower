@@ -111,9 +111,11 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
 - Consumes: `db.InsertSessionDecision`, `db.SessionDecisionInsert` (Task 1); `askInWorkbench`, `terminalSessionRow`, `targetInWorkbench`, `db.WatchmanAskAnsweredByTwin`.
 - Produces:
   - `func NewRecordDecision(sessionEnv func() string, ownerTurns OwnerTurnsFunc) *Tool` — name `record_decision`, `AccessWrite`, `Surfaces: workbenchSurfaces`.
-  - `type OwnerTurnsFunc func(ctx context.Context, sess *db.TerminalSession) ([]string, error)` in `internal/tools`.
+  - `type OwnerTurnsFunc func(ctx context.Context, sess *db.TerminalSession) (turns []string, missing []string, err error)` in `internal/tools`.
   - `func MatchOwnerQuote(quote string, ownerTurns []string) error` in `internal/sessionfeed` — nil when matched; `ErrQuoteNotFound`, `ErrQuoteTooShort`.
-  - `func OwnerTurns(convs []Conversation) ([]string, error)` in `internal/sessionfeed` — opens each conversation's main transcript (`Conversation.Path`) and runs `Parse` / `ParseCodex` on it, keeping `KindOwner` entries only; it never reads subagent transcripts and never calls `Build`. A conversation whose `Path` is empty or does not exist → `ErrTranscriptMissing` naming the agent session id (no silent skip).
+  - `func OwnerTurns(convs []Conversation) (turns []string, missing []string, err error)` in `internal/sessionfeed` — opens each conversation's main transcript (`Conversation.Path`) and runs `Parse` / `ParseCodex` on it, keeping `KindOwner` entries only; it never reads subagent transcripts and never calls `Build`. A conversation whose `Path` is empty or does not exist goes to `missing` (its agent session id) and is skipped; `err` only for a read/parse failure of a file that exists.
+  - `func SessionConversationsAll(ctx context.Context, d *db.DB, id int64, codex bool, folder, storedPath string, dirs Dirs) ([]Conversation, error)` in `internal/sessionfeed/session.go` — the same resolution as `SessionConversations` (ledger from `ListTerminalAgentSessions`, `LocateCodex` / `LocateAll`), but an id that does not resolve is kept as `Conversation{AgentSessionID: id, Codex: codex}` with an empty `Path` instead of being dropped. `SessionConversations` is left unchanged (the feed's contract).
+  - Order in the tool: match the quote against `turns` first; found → `owner` (missing files do not matter). Not found and `missing` non-empty → refused `owner_quote not found; transcripts missing for <ids> (Claude Code may have deleted old transcripts)`. Not found and nothing missing → refused `owner_quote is not in the owner's messages of this session`.
   - Tool result JSON: `{"id": <int>, "decided_by": "<owner|watchman|agent>", "duplicate": <bool>}`.
 
 - [ ] **Step 1: matcher tests** (`owner_quote_test.go`):
@@ -124,7 +126,8 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
   - `TestOwnerTurns_SkipsAgentAndAskAnswerLines` — fixture JSONL where the quote is only in an assistant line and in an ask-answer line → not in the result.
   - `TestOwnerTurns_TornLastLine` — fixture whose last line is cut mid-JSON → no error, earlier owner turns returned.
   - `TestOwnerTurns_StitchesClearedAndCodex` — two conversations (pre-`/clear` Claude + Codex) → turns from both.
-  - `TestOwnerTurns_MissingTranscriptIsAnError` — one conversation path absent → `ErrTranscriptMissing`, not an empty result.
+  - `TestOwnerTurns_MissingTranscriptReported` — one conversation path absent, another present → turns of the present one, the absent id in `missing`, `err == nil`.
+  - `TestSessionConversationsAll_KeepsUnresolvedIDs` — a ledger with one locatable and one unknown id → two conversations, the unknown one with empty `Path`.
   - `TestOwnerTurns_DoesNotReadSubagents` — the fixture's subagent directory is replaced by a file with mode 000; `OwnerTurns` still succeeds.
 - [ ] **Step 2:** `go test ./internal/sessionfeed -run 'OwnerQuote|OwnerTurns'` → FAIL; implement; → PASS.
 - [ ] **Step 3: tool tests** (`workbench_decisions_test.go`, fake `OwnerTurnsFunc`):
@@ -132,6 +135,8 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
   - `TestRecordDecision_AnsweredOwnAskIsOwner`, `…_TwinAnsweredAskIsWatchman` (a `watchman_items` row `ref_kind='ask', state='done', outcome='answered'`).
   - `TestRecordDecision_OpenAskRefused` (error contains `is not answered yet`), `…_OtherSessionAskRefused`, `…_OtherWorkbenchAskRefused`, `…_AutomationAskRefused`.
   - `TestRecordDecision_QuoteMatchedIsOwner`, `…_QuoteMissingRefused`, `…_QuoteTooShortRefused`, `…_TranscriptErrorRefused` (fake returns error → refused with reason).
+  - `TestRecordDecision_QuoteFoundDespiteMissingTranscript` (fake: turns contain the quote, `missing` = one old id → `owner`).
+  - `TestRecordDecision_QuoteNotFoundWithMissingTranscriptNamesIt` (not found + `missing` → error names the id and `transcripts missing`).
   - `TestRecordDecision_AskAndQuoteTogetherRefused`.
   - `TestRecordDecision_NoSessionRefused` (error `record_decision works only inside a workbench session`).
   - `TestRecordDecision_CapsRefused` (201-rune decision; error names `200`), `…_NewlinesCollapsed`.
@@ -139,7 +144,7 @@ Parallel lanes: {T0, T1} first; then {T2, T4, T5, T6}; then {T3, T7}; then T8.
   - `TestRecordDecision_ForeignTargetRefused`.
   - `TestRecordDecision_DecidedByArgRejected` (SDEC-01: a call carrying `decided_by` is **refused** as an unknown argument — the args schema has no such field and unknown fields are rejected; no row is written). If the tool layer does not already refuse unknown args, the tool's `Validate` checks the raw arg keys against the struct's fields.
 - [ ] **Step 4:** `go test ./internal/tools -run RecordDecision` → FAIL; implement `NewRecordDecision` (copy the `NewAskOwner` shape; validation order: session → caps → sources → target → insert); → PASS.
-- [ ] **Step 5:** Register in `workbenchTools` after `NewFinishSession`; wire `OwnerTurns` in `cmd` from `sessionFeedConversations` + `sessionfeed.OwnerTurns`. Update the four guard lists and DEV-06. Add `TestRecordDecisionWiring_MissingTranscriptRefused` in `cmd` (a real session row whose stored transcript path does not exist → the tool refuses with `transcript` in the error, not `not in the owner's messages`); note `sessionFeedConversations` may drop absent files, so the `cmd` wiring passes every agent session id of `terminal_session_agent_sessions` to `OwnerTurns`, absent ones included. Run `go test ./internal/tools ./internal/mcp ./internal/agentlog ./internal/sessionfeed` and `go test ./cmd -run 'Registry|Surface'` → PASS; `make lint-diff` clean.
+- [ ] **Step 5:** Register in `workbenchTools` after `NewFinishSession`; wire `OwnerTurns` in `cmd` from `sessionFeedConversations` + `sessionfeed.OwnerTurns`. Update the four guard lists and DEV-06. The `cmd` wiring is `sessionfeed.SessionConversationsAll` (same `sessionagent` kind check and `Dirs` as `sessionFeedConversations`, but **not** `sessionFeedConversations` itself, which drops unresolved ids) followed by `sessionfeed.OwnerTurns`. Add `TestRecordDecisionWiring_MissingTranscriptNamed` in `cmd` (a real session with two ledger ids, one transcript on disk without the quote, one absent → the error names the absent id) and `TestRecordDecisionWiring_QuoteInLiveTranscriptDespiteMissingOld` (quote in the present file → `owner`). Run `go test ./internal/tools ./internal/mcp ./internal/agentlog ./internal/sessionfeed` and `go test ./cmd -run 'Registry|Surface'` → PASS; `make lint-diff` clean.
 - [ ] **Step 6:** Commit `feat(workbench): record_decision tool (#2640)`.
 
 ### Task 3: Skill pack v25 / flow v15
