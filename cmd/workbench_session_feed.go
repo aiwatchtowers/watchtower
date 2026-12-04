@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
 
@@ -336,8 +337,69 @@ func sessionFeedConversations(ctx context.Context, database *db.DB, sess *db.Ter
 	if !ok {
 		return nil, fmt.Errorf("session %d is not an agent session", sess.ID)
 	}
-	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String,
-		sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()})
+	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+}
+
+// sessionFeedDirs are where this process finds the agents' transcripts.
+func sessionFeedDirs() sessionfeed.Dirs {
+	return sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()}
+}
+
+// sessionOwnerTurns is record_decision's owner_quote reader: the owner's
+// messages from every transcript the tab had (its whole ledger, resolved like
+// the feed's conversations), naming the ids whose transcript is gone, less
+// its launch prompts (launchTurnDropped).
+func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
+	return func(ctx context.Context, sess *db.TerminalSession) ([]string, []string, error) {
+		a, ok := sessionagent.Of(sess.Kind)
+		if !ok {
+			return nil, nil, fmt.Errorf("session %d is not an agent session", sess.ID)
+		}
+		// The tool's row leaves the stored transcript path unread.
+		loaded, err := sessionagent.LoadSession(database, sess.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("loading session %d: %w", sess.ID, err)
+		}
+		convs, err := a.AllConversations(ctx, database, sess.ID, loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
+		if err != nil {
+			return nil, nil, fmt.Errorf("listing session %d's transcripts: %w", sess.ID, err)
+		}
+		turns, missing, err := sessionfeed.OwnerTurns(convs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading session %d's transcripts: %w", sess.ID, err)
+		}
+		return launchTurnDropped(turns), missing, nil
+	}
+}
+
+// launchTurnDropped is the turns' texts less every launch prompt: the
+// first owner message of each conversation of the tab's ledger, and any
+// other turn whose text, normalized as the quote matcher sees it
+// (sessionfeed.NormalizeQuote), equals one of them — in any order. Whoever
+// launched the tab — the owner's start sheet, a work-on prompt, a parent
+// agent's sub-session brief, Watchman's next start — wrote it through the
+// first-prompt env, and a resumed conversation another tab started, a fork
+// or a replayed history carries that prompt anywhere in any conversation
+// (A→B→A: B's launch replayed into resumed A comes before B in turns),
+// maybe with drifted case, spacing or quotes. The accepted cost is a false
+// refusal: an owner message equal to any launch prompt, even an earlier
+// one, and the owner's first message after a /clear (the row does not
+// record whether there was one) cannot be quoted — a refusal at worst,
+// never a forged owner.
+func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
+	launch := map[string]bool{}
+	for _, t := range turns {
+		if t.Index == 0 {
+			launch[sessionfeed.NormalizeQuote(t.Text)] = true
+		}
+	}
+	out := make([]string, 0, len(turns))
+	for _, t := range turns {
+		if !launch[sessionfeed.NormalizeQuote(t.Text)] {
+			out = append(out, t.Text)
+		}
+	}
+	return out
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only
