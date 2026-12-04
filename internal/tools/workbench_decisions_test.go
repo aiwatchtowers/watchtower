@@ -359,3 +359,28 @@ func TestRecordDecision_DecidedByArgRejected(t *testing.T) {
 	assert.Zero(t, decisionCount(t, fx.d))
 	assert.Zero(t, countActions(t, fx.d))
 }
+
+// A retry answers the stored row without checking its evidence again: the
+// quote's transcript may be gone since the first call.
+func TestRecordDecision_RetryAfterTranscriptGoneIsDuplicate(t *testing.T) {
+	fx := newDecisionFixture(t)
+	fx.turns.turns = []string{"keep the old schema"}
+	first := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(`,"owner_quote":"keep the old schema"`))
+	require.Equal(t, "owner", first["decided_by"])
+	fx.turns.turns, fx.turns.missing, fx.turns.asked = nil, []string{"conv-1"}, 0
+	again := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(`,"owner_quote":"keep the old schema"`))
+	assert.Equal(t, map[string]any{"id": first["id"], "decided_by": "owner", "duplicate": true}, again)
+	assert.Zero(t, fx.turns.asked, "no transcript read for a retry")
+}
+
+// The park text counts only where the twin writes it (the note's or a free
+// answer's start); an owner's answer that mentions it is the owner's.
+func TestRecordDecision_OwnerAnswerMentioningAParkIsOwner(t *testing.T) {
+	fx := newDecisionFixture(t)
+	ask := fx.answeredSessionAsk(t, "Which store?")
+	setAskColumn(t, fx.d, ask, "answer", `{"answers":[{"id":"1","labels":["Files"],"other":""}],`+
+		`"comments":[{"body":"`+db.WatchmanParkedPrefix+`no, I decide this"}],"note":"see `+db.WatchmanHandedPrefix+`"}`)
+	fx.twinItem(t, ask, "ask", "parked")
+	out := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(fmt.Sprintf(`,"ask_id":%d`, ask)))
+	assert.Equal(t, "owner", out["decided_by"])
+}

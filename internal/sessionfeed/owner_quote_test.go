@@ -46,9 +46,26 @@ func TestMatchOwnerQuote_ContiguousWordRunMatches(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("keep old schema", turns), ErrQuoteNotFound, "words must be contiguous")
 }
 
+// Only prose punctuation around a word is ignored: a sign that changes the
+// word's meaning is part of it.
+func TestMatchOwnerQuote_SignsAreKeptProsePunctuationIsNot(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("set retries to -1", []string{"set retries to 1"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("!enabled flag now", []string{"enabled flag now"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("ну да,", []string{"ну да"}))
+	assert.NoError(t, MatchOwnerQuote("«keep the schema»", []string{"(keep the schema)."}))
+}
+
 func TestMatchOwnerQuote_NotFound(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("бери чужую таблицу", []string{takeTableTurn}), ErrQuoteNotFound)
 	assert.ErrorIs(t, MatchOwnerQuote("бери свою таблицу", nil), ErrQuoteNotFound)
+}
+
+func turnTexts(turns []OwnerTurn) []string {
+	out := make([]string, 0, len(turns))
+	for _, t := range turns {
+		out = append(out, t.Text)
+	}
+	return out
 }
 
 func writeTranscript(t *testing.T, dir, name, content string) string {
@@ -67,7 +84,7 @@ func TestOwnerTurns_SkipsAgentAndAskAnswerLines(t *testing.T) {
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"please add a flag"}, turns)
+	assert.Equal(t, []string{"please add a flag"}, turnTexts(turns))
 }
 
 func TestOwnerTurns_TornLastLine(t *testing.T) {
@@ -76,7 +93,7 @@ func TestOwnerTurns_TornLastLine(t *testing.T) {
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"keep the old schema"}, turns)
+	assert.Equal(t, []string{"keep the old schema"}, turnTexts(turns))
 }
 
 func TestOwnerTurns_StitchesClearedAndCodex(t *testing.T) {
@@ -90,7 +107,10 @@ func TestOwnerTurns_StitchesClearedAndCodex(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"before the clear", "after the clear in codex"}, turns)
+	assert.Equal(t, []OwnerTurn{
+		{Conversation: "c1", Index: 0, Text: "before the clear"},
+		{Conversation: "x", Index: 0, Text: "after the clear in codex"},
+	}, turns, "each turn names its conversation and its place in it")
 }
 
 func TestOwnerTurns_MissingTranscriptReported(t *testing.T) {
@@ -102,7 +122,7 @@ func TestOwnerTurns_MissingTranscriptReported(t *testing.T) {
 		{AgentSessionID: "live", Path: present},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"the live one"}, turns)
+	assert.Equal(t, []string{"the live one"}, turnTexts(turns))
 	assert.Equal(t, []string{"old", "unresolved"}, missing)
 }
 
@@ -118,7 +138,7 @@ func TestOwnerTurns_DoesNotReadSubagents(t *testing.T) {
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"only the main one"}, turns)
+	assert.Equal(t, []string{"only the main one"}, turnTexts(turns))
 }
 
 func TestSessionConversationsAll_KeepsUnresolvedIDs(t *testing.T) {

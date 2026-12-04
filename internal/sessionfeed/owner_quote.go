@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 )
 
 // Refusals of MatchOwnerQuote.
@@ -19,12 +18,23 @@ var (
 // longer owner message; a shorter one counts only as a whole message.
 const minQuoteWords = 3
 
+// Prose punctuation around a word that a quote may drop or keep: opening
+// quotes and brackets before it, closing ones and sentence marks after it.
+// A sign that changes a word's meaning (- + ! / ` …) before it is kept, so
+// "-1" is never "1".
+const (
+	quoteLeadingPunct  = "\"'«»“”„‘’([{"
+	quoteTrailingPunct = ".,;:?!…\"'«»“”„‘’)]}"
+)
+
 // quoteWords is s case-folded and split on whitespace, each word stripped
-// of the punctuation around it ("да," is "да"); a bare dash is no word.
+// of the prose punctuation around it ("да," is "да"); a word that was only
+// such punctuation is dropped.
 func quoteWords(s string) []string {
 	var out []string
 	for _, w := range strings.Fields(strings.ToLower(s)) {
-		if w = strings.TrimFunc(w, unicode.IsPunct); w != "" {
+		w = strings.TrimRight(strings.TrimLeft(w, quoteLeadingPunct), quoteTrailingPunct)
+		if w != "" {
 			out = append(out, w)
 		}
 	}
@@ -69,13 +79,22 @@ func MatchOwnerQuote(quote string, ownerTurns []string) error {
 	return ErrQuoteNotFound
 }
 
+// OwnerTurn is one owner message of a transcript: its conversation (agent
+// session id), its position among that conversation's owner messages, and
+// its text.
+type OwnerTurn struct {
+	Conversation string
+	Index        int
+	Text         string
+}
+
 // OwnerTurns reads the owner's messages from the main transcript of every
 // conversation, in order, with Parse / ParseCodex: owner entries only, never
 // agent, Watchtower, brief, peer, event or ask-answer lines, and never a
 // subagent transcript. A conversation with no path, or whose file is gone or
 // not a regular file, is listed in missing by its agent session id; err is
 // only a read or decode failure of a file that exists.
-func OwnerTurns(convs []Conversation) (turns []string, missing []string, err error) {
+func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err error) {
 	for _, c := range convs {
 		if c.Path == "" {
 			missing = append(missing, c.AgentSessionID)
@@ -92,9 +111,11 @@ func OwnerTurns(convs []Conversation) (turns []string, missing []string, err err
 		if res.Unknown["<zstd>"] > 0 || res.Unknown["<zstd-too-large>"] > 0 {
 			return nil, nil, fmt.Errorf("transcript %s: the compressed rollout could not be read", filepath.Base(c.Path))
 		}
+		n := 0
 		for _, e := range res.Entries {
 			if e.Kind == KindOwner {
-				turns = append(turns, e.Text)
+				turns = append(turns, OwnerTurn{Conversation: c.AgentSessionID, Index: n, Text: e.Text})
+				n++
 			}
 		}
 	}

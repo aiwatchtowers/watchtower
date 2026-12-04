@@ -12,7 +12,6 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionmsg"
-	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 )
 
@@ -51,28 +50,46 @@ func TestRecordDecisionWiring_QuoteInLiveTranscriptDespiteMissingOld(t *testing.
 	assert.Equal(t, "owner", out["decided_by"])
 }
 
-// Some owner lines of a transcript were written by Watchtower or another
-// agent: a sub-session's first prompt (the header and its parent agent's
-// brief) and a work-on prompt are never the owner's words, and the
-// plan-first suffix is cut from a brief the owner typed (SDEC-01).
-func TestOwnerTurns_SkipsSubSessionBriefAndWorkOnPrompt(t *testing.T) {
-	fx := newSessionFeedFx(t, "conv-1")
-	fx.transcript(t, "conv-1",
-		feedUser("u1", sessionmsg.SubSessionHeader(7, "Parent", "acme")+"\n\nuse the parent's cache layer everywhere"),
-		feedUser("u2", sessionstart.WorkOnPrompt(42, false, true)+" "+sessionstart.PlanFirstSuffix),
-		feedUser("u3", "ship the small fix first "+sessionstart.PlanFirstSuffix))
+// quoteRefused asserts record_decision refuses quote as not the owner's.
+func (fx sessionFeedFx) quoteRefused(t *testing.T, quote string) {
+	t.Helper()
+	_, err := fx.recordDecision(t, quote)
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr, quote)
+	assert.Equal(t, "owner_quote is not in the owner's messages of this session", verr.Msg, quote)
+}
+
+// The tab's launch prompt — whoever launched it: a parent agent's
+// sub-session brief, a work-on prompt, Watchman's handover brief — is never
+// the owner's words (SDEC-01); a later owner message that reads like one is.
+func TestOwnerTurns_LaunchPromptIsNeverOwnerWords(t *testing.T) {
+	for name, launch := range map[string]string{
+		"sub-session brief": sessionmsg.SubSessionHeader(7, "Parent", "acme") + "\n\nkeep the old schema everywhere",
+		"work on group":     "Work on group #5 using the watchtower-workbench skill. Keep the old schema.",
+		"watchman handover": "Continue the ticket: keep the old schema, the migration is left for later.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newSessionFeedFx(t, "conv-1")
+			fx.transcript(t, "conv-1", feedUser("u1", launch), feedAgent("a1", "m1", "on it"),
+				feedUser("u2", "Work on target #3 first, then ship"))
+			fx.quoteRefused(t, "keep the old schema")
+			rc, err := fx.recordDecision(t, "Work on target #3 first")
+			require.NoError(t, err)
+			assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"], "a later turn that reads like a template is the owner's")
+		})
+	}
+}
+
+// After a resume or /clear the tab's earlier conversation keeps its launch
+// prompt first: only that one turn is dropped, the later conversation's
+// first message is the owner's.
+func TestOwnerTurns_LaunchPromptDroppedOnlyInTheEarliestConversation(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "launch says keep the old schema"), feedUser("u2", "then use the cache layer"))
+	fx.transcript(t, "conv-2", feedUser("u3", "ship the small fix first"))
 	turns, missing, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"ship the small fix first"}, turns)
-
-	for _, quote := range []string{"use the parent's cache layer", "Work on target #42", "put the plan on the board"} {
-		_, err := fx.recordDecision(t, quote)
-		var verr *tools.ValidationError
-		require.ErrorAs(t, err, &verr, quote)
-		assert.Equal(t, "owner_quote is not in the owner's messages of this session", verr.Msg, quote)
-	}
-	rc, err := fx.recordDecision(t, "ship the small fix first")
-	require.NoError(t, err)
-	assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"])
+	assert.Equal(t, []string{"then use the cache layer", "ship the small fix first"}, turns)
+	fx.quoteRefused(t, "keep the old schema")
 }

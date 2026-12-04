@@ -18,8 +18,6 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
-	"watchtower/internal/sessionmsg"
-	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
@@ -349,10 +347,8 @@ func sessionFeedDirs() sessionfeed.Dirs {
 
 // sessionOwnerTurns is record_decision's owner_quote reader: the owner's
 // messages from every transcript the tab had (its whole ledger, resolved like
-// the feed's conversations), naming the ids whose transcript is gone. The
-// feed shows a first prompt as an owner line, but Watchtower or another agent
-// wrote some of them: a sub-session's brief and a work-on prompt are dropped,
-// and the plan-first suffix is cut (ownerWritten).
+// the feed's conversations), naming the ids whose transcript is gone, less
+// the tab's launch prompt (launchTurnDropped).
 func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 	return func(ctx context.Context, sess *db.TerminalSession) ([]string, []string, error) {
 		a, ok := sessionagent.Of(sess.Kind)
@@ -375,22 +371,25 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading session %d's transcripts: %w", sess.ID, err)
 		}
-		return ownerWritten(turns), missing, nil
+		return launchTurnDropped(convs, turns), missing, nil
 	}
 }
 
-// ownerWritten is turns less the words Watchtower or another agent wrote
-// into an owner line: a sub-session's first prompt (its parent agent's
-// brief) and a work-on prompt are dropped, a plan-first suffix is cut.
-func ownerWritten(turns []string) []string {
-	out := turns[:0:0]
+// launchTurnDropped is the turns' texts less the tab's launch prompt: the
+// first owner message of its earliest conversation. Whoever launched the tab
+// — the owner's start sheet, a work-on prompt, a parent agent's sub-session
+// brief, Watchman's next start — wrote it through the first-prompt env, so it
+// is never taken as the owner's words; the row does not record whether there
+// was one, so that turn is always dropped (a refusal at worst, never a
+// forged owner). Later conversations (resume, /clear) start with no launch
+// prompt.
+func launchTurnDropped(convs []sessionfeed.Conversation, turns []sessionfeed.OwnerTurn) []string {
+	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		if strings.HasPrefix(t, sessionmsg.SubSessionPrefix) {
+		if len(convs) > 0 && t.Conversation == convs[0].AgentSessionID && t.Index == 0 {
 			continue
 		}
-		if w := sessionstart.OwnerWords(t); w != "" {
-			out = append(out, w)
-		}
+		out = append(out, t.Text)
 	}
 	return out
 }

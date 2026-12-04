@@ -104,7 +104,7 @@ func NewRecordDecision(sessionEnv func() string, ownerTurns OwnerTurnsFunc) *Too
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return &ValidationError{Msg: "invalid arguments"}
 			}
-			_, err := resolveDecision(ctx, d, b, a.normalized(), sessionEnv, ownerTurns)
+			_, _, err := resolveDecision(ctx, d, b, a.normalized(), sessionEnv, ownerTurns)
 			return err
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
@@ -112,10 +112,15 @@ func NewRecordDecision(sessionEnv func() string, ownerTurns OwnerTurnsFunc) *Too
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding record_decision args: %w", err)
 			}
-			row, err := resolveDecision(ctx, d, call.Binding, a.normalized(), sessionEnv, ownerTurns)
+			row, existing, err := resolveDecision(ctx, d, call.Binding, a.normalized(), sessionEnv, ownerTurns)
 			if err != nil {
 				return nil, err
 			}
+			if existing != nil {
+				return recordDecisionResult{ID: existing.ID, DecidedBy: existing.DecidedBy, Duplicate: true}, nil
+			}
+			// A first call racing another inserts once; the loser reads the
+			// winner's row back.
 			id, dup, err := d.InsertSessionDecision(ctx, row)
 			if err != nil {
 				return nil, err
@@ -143,23 +148,29 @@ type recordDecisionResult struct {
 }
 
 // resolveDecision is the row a (normalized) is stored as: the caller's
-// session, the target (a's, else the session's) and who decided. Every
-// refusal is a *ValidationError.
-func resolveDecision(ctx context.Context, d *db.DB, b Binding, a recordDecisionArgs, sessionEnv func() string, ownerTurns OwnerTurnsFunc) (db.SessionDecisionInsert, error) {
+// session, the target (a's, else the session's) and who decided. When the
+// session already recorded this decision, that row comes back as existing
+// and nothing is checked again: its evidence was checked at its write (a
+// transcript may be gone since). Every refusal is a *ValidationError.
+func resolveDecision(ctx context.Context, d *db.DB, b Binding, a recordDecisionArgs, sessionEnv func() string, ownerTurns OwnerTurnsFunc) (db.SessionDecisionInsert, *db.SessionDecision, error) {
 	var row db.SessionDecisionInsert
 	p, err := workbenchOf(ctx, d, b)
 	if err != nil {
-		return row, err
+		return row, nil, err
 	}
 	sess, err := terminalSessionRow(d, p.ID, sessionEnv)
 	if err != nil {
-		return row, err
+		return row, nil, err
 	}
 	if sess == nil {
-		return row, &ValidationError{Msg: "record_decision works only inside a workbench session"}
+		return row, nil, &ValidationError{Msg: "record_decision works only inside a workbench session"}
 	}
 	if err := validateDecisionArgs(a); err != nil {
-		return row, err
+		return row, nil, err
+	}
+	existing, err := d.FindSessionDecision(ctx, sess.ID, a.Decision)
+	if err != nil || existing != nil {
+		return row, existing, err
 	}
 	row = db.SessionDecisionInsert{WorkbenchID: p.ID, SessionID: sess.ID,
 		Decision: a.Decision, Why: a.Why, IfWrong: a.IfWrong, OwnerQuote: a.OwnerQuote}
@@ -173,21 +184,21 @@ func resolveDecision(ctx context.Context, d *db.DB, b Binding, a recordDecisionA
 		row.DecidedBy = decidedByAgent
 	}
 	if err != nil {
-		return row, err
+		return row, nil, err
 	}
 	if a.TargetID != 0 {
 		if _, err := targetInWorkbench(d, p.ID, a.TargetID); err != nil {
-			return row, fieldRefusal("target_id", err)
+			return row, nil, fieldRefusal("target_id", err)
 		}
 		row.TargetID = sql.NullInt64{Int64: a.TargetID, Valid: true}
 	} else {
 		ticket, err := d.SessionTicket(sess.ID)
 		if err != nil {
-			return row, err
+			return row, nil, err
 		}
 		row.TargetID = sql.NullInt64{Int64: ticket, Valid: ticket != 0}
 	}
-	return row, nil
+	return row, nil, nil
 }
 
 // askDecider is who settled ask askID: it must be an answered, not

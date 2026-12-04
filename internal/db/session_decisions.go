@@ -90,3 +90,20 @@ func (db *DB) GetSessionDecision(ctx context.Context, id int64) (*SessionDecisio
 	}
 	return &d, nil
 }
+
+// FindSessionDecision returns session sessionID's decision with exactly this
+// text, or (nil, nil) when it has none — the row a retry of record_decision
+// answers.
+func (db *DB) FindSessionDecision(ctx context.Context, sessionID int64, decision string) (*SessionDecision, error) {
+	var d SessionDecision
+	err := db.QueryRowContext(ctx, `SELECT `+sessionDecisionColumns+` FROM session_decisions WHERE session_id = ? AND decision = ?`,
+		sessionID, decision).
+		Scan(&d.ID, &d.WorkbenchID, &d.SessionID, &d.TargetID, &d.AskID, &d.DecidedBy, &d.Decision, &d.Why, &d.IfWrong, &d.OwnerQuote, &d.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("finding session %d's decision: %w", sessionID, err)
+	}
+	return &d, nil
+}

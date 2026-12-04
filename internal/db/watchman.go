@@ -402,8 +402,19 @@ func wmTwinDecided(id string) string {
 // not be written).
 func wmTwinAnswered(a string) string {
 	return `EXISTS (SELECT 1 FROM watchman_items w WHERE w.ref_kind = 'ask' AND w.ref_id = ` + a + `.id
-		AND (w.outcome IN ` + wmTwinWrote + ` OR (w.outcome IN ('parked','handed')
-			AND (instr(` + a + `.answer, '` + WatchmanParkedPrefix + `') > 0 OR instr(` + a + `.answer, '` + WatchmanHandedPrefix + `') > 0))))`
+		AND (w.outcome IN ` + wmTwinWrote + ` OR (w.outcome IN ('parked','handed') AND ` + wmTwinNoteAnswer(a) + `)))`
+}
+
+// wmTwinNoteAnswer is true when ask a's answer is a park or hand-back text
+// where the twin writes one (watchmanact.textAnswer): it starts the note
+// (a check, or an ask without questions) or the first question's free
+// answer. The same words elsewhere in an owner's answer do not count.
+func wmTwinNoteAnswer(a string) string {
+	starts := func(path string) string {
+		v := `COALESCE(json_extract(` + a + `.answer, '` + path + `'), '')`
+		return `(instr(` + v + `, '` + WatchmanParkedPrefix + `') = 1 OR instr(` + v + `, '` + WatchmanHandedPrefix + `') = 1)`
+	}
+	return `(json_valid(` + a + `.answer) AND (` + starts("$.note") + ` OR ` + starts("$.answers[0].other") + `))`
 }
 
 // WatchmanWroteAskAnswer reports whether the twin wrote ask askID's answer
