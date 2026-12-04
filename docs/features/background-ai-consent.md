@@ -57,7 +57,7 @@ A unit already admitted when the owner pauses finishes within its budget (D12); 
 - **Readiness, Home, empty states:** `Readiness.backgroundAIPaused(managed:)` for `ReadinessFeature.usesBackgroundAI` features; Home's `HomeBackgroundAICard` above Getting ready; see `first-run.md`.
 - **Automations:** `AutomationsBackgroundAINotice` and the row chip **Waiting** (`AutomationRowPresentation.isHeld`: runnable, trigger `schedule|event|sync`, AI); see `automations.md`.
 - **Model launches carry an origin** (plan Decision 11, Task 18). Model commands launch only through `CLIRunnerProtocol.runModel(args:origin:…)` (`CLIOrigin.owner|background`, no default); every generic `CLIRunner` entry refuses a final argv that matches the model-command list, however it was built. `TerminalTitleService` takes the origin from the session: owner, unless an automation run started it. Guards: `DesktopModelLaunchSitesTests` (every Process launch of the CLI listed with a reason, no stale entries, model-argv literals only beside `runModel`), `ModelCommandsTests`.
-- **Phone (D19):** the hub heartbeat's optional `background_ai` key (`allowed|paused|organization`, see `go-hub.md`) drives one line on the phone's Now tab; the phone cannot allow.
+- **Phone (D19):** the hub heartbeat's optional `background_ai` key (`allowed|paused|organization`, see `go-hub.md`) drives one line atop the phone's Inbox; the phone cannot allow.
 
 ## The model-command list
 

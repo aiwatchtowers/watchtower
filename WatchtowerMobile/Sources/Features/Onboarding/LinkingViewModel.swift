@@ -358,12 +358,12 @@ final class LinkingViewModel {
         }
     }
 
-    /// "Linked to <Mac name>" → the notification prompt → Now.
+    /// "Linked to <Mac name>" → the notification prompt → the Inbox.
     func finish() async {
         guard case .linked = phase else { return }
         phase = .idle
         await host?.requestNotificationPermission()
-        host?.openNow()
+        host?.openInbox()
     }
 
     /// Steps 3–5 for a valid code.

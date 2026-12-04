@@ -472,10 +472,10 @@ func RegisterSpare(ctx context.Context, o Options, workbenchID int64, held []str
 	}
 	res.Branch = spareBranch(workbenchID)
 	res.Path = filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), SpareName(workbenchID))
-	if err := ensureExcludeLine(p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
+	if err := ensureExcludeLine(ctx, p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
 		res.Warning = clip("adding the exclude line: " + err.Error())
 	}
-	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+	if err := ensureExcludeLine(ctx, p.commonDir, "include staging", includeStageExcludeLine); err != nil {
 		res.Warning = joinWarning(res.Warning, "adding the exclude line: "+err.Error())
 	}
 	unlock, err := LockWorktrees(ctx, p.commonDir)

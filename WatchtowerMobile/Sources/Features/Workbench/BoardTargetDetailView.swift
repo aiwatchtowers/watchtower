@@ -38,8 +38,7 @@ struct BoardTargetDetailView: View {
                 )
             }
         }
-        .navigationTitle("#\(targetID)")
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle("#\(targetID)")
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: Spacing.small) {

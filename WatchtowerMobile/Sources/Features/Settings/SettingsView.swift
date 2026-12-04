@@ -27,7 +27,7 @@ struct SettingsView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
         }
-        .navigationTitle("Settings")
+        .pushedTitle("Settings")
         // A new device id or a new environment (the link flow swaps it)
         // restarts the observation.
         .task(id: ObservationKey(store: ObjectIdentifier(env.store), deviceID: env.linkedDevice?.deviceID)) {
@@ -87,7 +87,7 @@ struct SettingsView: View {
                 } label: {
                     SettingsRow(title: "Towers") {
                         HStack(spacing: Spacing.regular) {
-                            Text("\(linking.links.count + linking.unreadableHubIDs.count)")
+                            Text("\(AppsModel.towersCount(links: linking.links, unreadable: linking.unreadableHubIDs))")
                             Image(systemName: "chevron.right").font(TypeScale.badge)
                         }
                     }
