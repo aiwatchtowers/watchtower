@@ -5,8 +5,10 @@ import WatchtowerCore
 // MARK: - Surface
 
 /// The assistant chat docked under a track (`chat_conversations.context_type
-/// = "track"`), on the shared embedded chat component. A draft-only surface
-/// (review-rules "The assistant & chat contracts"): no tool mode.
+/// = "track"`), on the shared embedded chat component. A tool-mode chat on
+/// the `main` surface (chat workbench parity, spec 2026-12-03 §1, D2): the
+/// main chat's tool set with the track as its context, every write a
+/// proposal the owner approves.
 enum TrackChatSurface {
     static let contextType = "track"
 
@@ -37,7 +39,7 @@ enum TrackChatSurface {
         ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(track.id), conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(track: track, dbPool: dbPool) },
             emptyHint: "Ask about this track, who's involved, or related discussions.",

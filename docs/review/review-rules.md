@@ -125,13 +125,11 @@ the user guide (`docs/guide/`) may use for it ("secretary" survives only in stab
 used to be encoded as two personas is now encoded as per-surface capability contracts, and those
 contracts did NOT move:
 
-- **Draft-only surfaces** (the meeting Discuss chat, memory surfaces; the track and idea Discuss
-  chats sit here too until someone deliberately builds them an action path): the assistant
-  discusses and drafts but never acts on the world. On the meeting chat the intent-draft contract
-  applies — the owner states WHAT to say, the assistant renders it in the owner's voice, adds
-  nothing unstated, never posts anywhere (Copy only); track/idea chats are plain discussion with
-  the same no-actions rule. The only writes are learning side-effects (belief evidence, learned
-  rules), never actions.
+- **Draft-only surfaces** (the Setup assistant and other memory surfaces; since the chat
+  workbench parity spec, 2026-12-03 D2, the meeting, track, idea, "Not clear?", spec review
+  thread, reviewer and code question chats are action surfaces on `main`, AGENT-04): the assistant
+  discusses and drafts but never acts on the world. The only writes are learning side-effects
+  (belief evidence, learned rules), never actions.
 - **Action surfaces** (target/task chat, setup panels): the assistant acts on local state, but
   ONLY through the proposal→Approve gate — nothing is written until the owner approves
   (execute-mode directives ride the same single-writer executor, per TGT-BRIEF-03), or through

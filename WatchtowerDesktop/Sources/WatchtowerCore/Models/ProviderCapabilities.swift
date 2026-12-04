@@ -34,6 +34,12 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
     /// connection (agent connect); "none" when the row has no key (an older
     /// CLI, or a chat's `session_ready`).
     package let connect: String
+    /// Every tool call of the provider's chat run can be held for the
+    /// owner's answer (chat workbench parity, 2026-12-03): only such a
+    /// provider runs a read-folder turn with the chat tool mode (Go's
+    /// `caps.ChatGate`; `ai query` refuses the pair otherwise). False when
+    /// the row has no key (an older CLI, or a chat's `session_ready`).
+    package let chatGate: Bool
 
     enum CodingKeys: String, CodingKey {
         case tools
@@ -51,6 +57,7 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
         case reservePeer = "reserve_peer"
         case quota
         case connect
+        case chatGate = "chat_gate"
     }
 
     package init(
@@ -69,17 +76,18 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
         claudeAITools: Bool = false,
         reservePeer: String = "",
         quota: Bool = false,
-        connect: String = ConnectCapability.none.rawValue
+        connect: String = ConnectCapability.none.rawValue,
+        chatGate: Bool = false
     ) {
         self.tools = tools; self.toolEvents = toolEvents; self.textStream = textStream; self.usage = usage
         self.costReported = costReported; self.images = images; self.pdfs = pdfs; self.webSearch = webSearch
         self.readFolder = readFolder; self.turnCap = turnCap; self.interrupt = interrupt
         self.warmSession = warmSession; self.claudeAITools = claudeAITools; self.reservePeer = reservePeer
-        self.quota = quota; self.connect = connect
+        self.quota = quota; self.connect = connect; self.chatGate = chatGate
     }
 
-    /// Every key is required but `connect`, which a row from an older CLI
-    /// or a chat's `session_ready` may not carry.
+    /// Every key is required but `connect` and `chat_gate`, which a row
+    /// from an older CLI or a chat's `session_ready` may not carry.
     package init(from decoder: any Decoder) throws {
         let row = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(
@@ -98,13 +106,21 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
             claudeAITools: row.decode(Bool.self, forKey: .claudeAITools),
             reservePeer: row.decode(String.self, forKey: .reservePeer),
             quota: row.decode(Bool.self, forKey: .quota),
-            connect: row.decodeIfPresent(String.self, forKey: .connect) ?? ConnectCapability.none.rawValue
+            connect: row.decodeIfPresent(String.self, forKey: .connect) ?? ConnectCapability.none.rawValue,
+            chatGate: row.decodeIfPresent(Bool.self, forKey: .chatGate) ?? false
         )
     }
 
     /// A row that offers nothing: what an unknown provider, or a catalog not
     /// read yet, takes — the honest default.
     package static let none = Self()
+
+    /// Provider id's row in the app's one catalog (`AIModelCatalog.shared`);
+    /// `.none` for an unknown id or before the catalog is read.
+    @MainActor
+    package static func of(_ provider: String) -> Self {
+        AIModelCatalog.shared.capabilities(for: provider)
+    }
 
     /// The transport runs the watchtower tools.
     package var hasTools: Bool { !tools.isEmpty && tools != "none" }

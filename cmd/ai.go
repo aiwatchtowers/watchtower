@@ -394,7 +394,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		dbPath = cfg.DBPath()
 	}
 
-	readFolder, err := resolveReadFolder(cmd, dbPath)
+	readFolder, err := resolveReadFolder(cmd, dbPath, cfg.AI.Provider)
 	if err != nil {
 		return err
 	}
@@ -784,12 +784,13 @@ func refuseQuery(enc *json.Encoder, err error) error {
 // resolveReadFolder resolves --read-folder to the folder of a workbench in
 // the database at dbPath: absolute, symlinks resolved, an existing directory
 // bound to a workbench (a subfolder is not). "" without the flag. Any
-// refusal is a usage error (exit 2), as is combining it with --tools: a
-// read-folder run mounts no write tool. --read-folder-ask N instead names the
-// folder by a spec/plan review ask (resolveReviewReadFolder), and
-// --read-folder-round N by a diff review round (resolveRoundReadFolder);
-// each excludes the other two and --tools the same way.
-func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
+// refusal is a usage error (exit 2), as is combining it with --tools other
+// than `--tools chat` on a provider with the chat gate (readFolderToolsErr).
+// --read-folder-ask N instead names the folder by a spec/plan review ask
+// (resolveReviewReadFolder), and --read-folder-round N by a diff review
+// round (resolveRoundReadFolder); each excludes the other two, and takes
+// --tools the same way.
+func resolveReadFolder(cmd *cobra.Command, dbPath, provider string) (string, error) {
 	// An explicit id flag is a request even at 0: refused, never ignored.
 	roundGiven := cmd.Flags().Changed("read-folder-round")
 	askGiven := cmd.Flags().Changed("read-folder-ask")
@@ -797,8 +798,8 @@ func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
 		if aiFlagReadFolder != "" || askGiven {
 			return "", usageError("give one of --read-folder, --read-folder-ask or --read-folder-round")
 		}
-		if aiFlagTools != "" {
-			return "", usageError("--read-folder-round runs without --tools")
+		if err := readFolderToolsErr("--read-folder-round", provider); err != nil {
+			return "", err
 		}
 		return resolveRoundReadFolder(dbPath, aiFlagReadFolderRound)
 	}
@@ -806,16 +807,16 @@ func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
 		if aiFlagReadFolder != "" {
 			return "", usageError("give --read-folder or --read-folder-ask, not both")
 		}
-		if aiFlagTools != "" {
-			return "", usageError("--read-folder-ask runs without --tools")
+		if err := readFolderToolsErr("--read-folder-ask", provider); err != nil {
+			return "", err
 		}
 		return resolveReviewReadFolder(dbPath, aiFlagReadFolderAsk)
 	}
 	if aiFlagReadFolder == "" {
 		return "", nil
 	}
-	if aiFlagTools != "" {
-		return "", usageError("--read-folder runs without --tools")
+	if err := readFolderToolsErr("--read-folder", provider); err != nil {
+		return "", err
 	}
 	abs, err := filepath.Abs(aiFlagReadFolder)
 	if err != nil {
@@ -843,6 +844,27 @@ func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
 		return "", usageError("--read-folder %s: %v", aiFlagReadFolder, err)
 	}
 	return f.FolderPath, nil
+}
+
+// readFolderToolsErr refuses --tools on a read-folder run (flag names the
+// folder flag), except `--tools chat` on a provider whose capability row has
+// the chat gate (chat workbench parity spec 2026-12-03, §1): there every
+// tool call of the run can be held for the owner. A provider without it
+// (codex, whose shell reads anything under its read-only sandbox) keeps the
+// folder run tool-free, so no write tool or Quick Connection is a way out
+// for what it read. A routed run checks the provider it selects
+// (toolRouteProvider.checkLeaf).
+func readFolderToolsErr(flag, provider string) error {
+	switch {
+	case aiFlagTools == "":
+		return nil
+	case aiFlagTools == "chat" && providers.CapsOf(provider).ChatGate:
+		return nil
+	case aiFlagTools == "chat":
+		return usageError("%s with --tools chat needs a provider with the chat gate; the %s provider runs it without --tools", flag, provider)
+	default:
+		return usageError("%s runs without --tools (or with --tools chat on a provider with the chat gate)", flag)
+	}
 }
 
 // resolveReviewReadFolder is --read-folder-ask's folder: the one the reviewer

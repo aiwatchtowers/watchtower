@@ -20,7 +20,8 @@
         "claude_ai_tools": true,
         "reserve_peer": "codex",
         "quota": true,
-        "connect": "browser"
+        "connect": "browser",
+        "chat_gate": true
       },
       "subscription": {
         "agent_name": "Claude Code",
@@ -49,7 +50,8 @@
         "claude_ai_tools": false,
         "reserve_peer": "claude",
         "quota": true,
-        "connect": "words"
+        "connect": "words",
+        "chat_gate": false
       },
       "subscription": {
         "agent_name": "Codex",
@@ -78,7 +80,8 @@
         "claude_ai_tools": false,
         "reserve_peer": "",
         "quota": false,
-        "connect": "none"
+        "connect": "none",
+        "chat_gate": false
       }
     }
   ]

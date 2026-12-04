@@ -113,13 +113,47 @@ func TestAIQueryReadFolder_RefusesAFolderThatIsNoWorkbench(t *testing.T) {
 	}
 }
 
-// A read-folder run never mounts the chat write tools.
-func TestAIQueryReadFolder_RefusesToolsChat(t *testing.T) {
+// A read-folder run on a provider with no chat gate (codex: its shell reads
+// under the sandbox with no press) never mounts the chat tools: refused
+// before any provider runs (chat workbench parity spec 2026-12-03, §1).
+func TestAIQueryReadFolder_CodexRefusesToolsChat(t *testing.T) {
 	f := newReadFolderFixture(t)
-	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--tools", "chat")
+	code, stdout, stderr := f.run(t, "--provider", "codex", "--read-folder", f.folder, "--tools", "chat")
 	assert.Equal(t, 2, code)
-	assert.Contains(t, stderr, "--tools")
-	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "--tools chat needs a provider with the chat gate")
+	assert.Empty(t, stdout, "no provider ran")
+}
+
+// On claude (the chat gate) a read-folder run takes the chat tools: it runs
+// in the folder with the folder's reads, as a code question's turn does.
+func TestAIQueryReadFolder_ClaudeAcceptsToolsChat(t *testing.T) {
+	f := newReadFolderFixture(t)
+	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--tools", "chat", "--surface", "main",
+		"--conversation", "1", "--turn", "t1", "--context-type", "code_question", "--context-id", "1:a.go:1")
+	require.Equal(t, 0, code, stderr)
+	parts := strings.Split(firstText(t, stdout), "|")
+	require.Len(t, parts, 4)
+	assert.Equal(t, f.folder, parts[0], "cwd is the folder")
+	assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "the folder's reads, as without the tools")
+}
+
+// With fallback routing on, a reserve without the chat gate is refused for a
+// read-folder run with the chat tools: the switch never hands codex the
+// folder and the tools together. Without the tools it still reads.
+func TestAIQuery_ReadFolderToolsChatRoutedLeafWithoutChatGateIsRefused(t *testing.T) {
+	p := &toolRouteProvider{readFolder: t.TempDir(), toolsChat: true}
+	err := p.checkLeaf("codex")
+	var failure *providers.Failure
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, providers.Capability, failure.Category)
+	assert.Equal(t, "codex", failure.Provider)
+	_, reason, retry := queryErrorClass(err)
+	assert.Equal(t, "required_capability_missing", reason)
+	assert.False(t, retry)
+
+	require.NoError(t, p.checkLeaf("claude"), "claude has the gate")
+	p.toolsChat = false
+	require.NoError(t, p.checkLeaf("codex"), "a tool-free folder run reads on codex as before")
 }
 
 // TestAIQueryReadFolder_RunsClaudeInTheFolder: a workbench folder, named
@@ -395,7 +429,7 @@ func TestAIQueryReadFolderAsk_Refusals(t *testing.T) {
 		"unknown ask":      {[]string{"--read-folder-ask", "999999"}, "--read-folder-ask 999999"},
 		"zero id":          {[]string{"--read-folder-ask", "0"}, "--read-folder-ask 0: not an ask id"},
 		"with read-folder": {[]string{"--read-folder-ask", review, "--read-folder", f.folder}, "not both"},
-		"with tools":       {[]string{"--read-folder-ask", review, "--tools", "chat"}, "without --tools"},
+		"with tools":       {[]string{"--read-folder-ask", review, "--provider", "codex", "--tools", "chat"}, "needs a provider with the chat gate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := f.run(t, tc.args...)
@@ -562,7 +596,7 @@ func TestAIQueryReadFolderRound_Refusals(t *testing.T) {
 		"with read-folder":  {[]string{"--read-folder-round", ok, "--read-folder", f.folder}, "give one of"},
 		"with ask":          {[]string{"--read-folder-round", ok, "--read-folder-ask", ask}, "give one of"},
 		"with ask zero":     {[]string{"--read-folder-round", ok, "--read-folder-ask", "0"}, "give one of"},
-		"with tools":        {[]string{"--read-folder-round", ok, "--tools", "chat"}, "--read-folder-round runs without --tools"},
+		"with tools":        {[]string{"--read-folder-round", ok, "--provider", "codex", "--tools", "chat"}, "--read-folder-round with --tools chat needs a provider with the chat gate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := f.run(t, tc.args...)

@@ -24,6 +24,7 @@ type toolRouteProvider struct {
 	router          *providerrouting.Router
 	build           func(*config.Config) (ai.Provider, func(), error)
 	readFolder      string // the leaves are built with it (newQueryClient); checked per selected provider
+	toolsChat       bool   // the run mounts the chat tools (--tools chat); with readFolder, checked per selected provider
 	capable         func(string) (bool, error)
 	mu              sync.Mutex
 	nativeProviders map[string]toolNativeSession
@@ -44,11 +45,23 @@ func newToolRouteProvider(cfg *config.Config, build func(*config.Config) (ai.Pro
 
 // checkLeaf refuses a read-folder query on a selected provider with no
 // file tools as a capability error; the leaf itself was built with the
-// folder and the chat events (newQueryClient's options).
+// folder and the chat events (newQueryClient's options). A read-folder query
+// with the chat tools is refused the same way on a selected provider with
+// no chat gate (resolveReadFolder checked only the preferred one): a reserve
+// switch never hands the folder and the tools to a shell that reads with no
+// press.
 func (p *toolRouteProvider) checkLeaf(selected string) error {
-	if p.readFolder != "" && !providers.ByID(selected).Caps.ReadsFolder() {
+	if p.readFolder == "" {
+		return nil
+	}
+	c := providers.ByID(selected).Caps
+	if !c.ReadsFolder() {
 		return providers.CapabilityError(selected, providers.ReviewReadonly,
 			errors.New("--read-folder: the selected provider has no file tools, so it cannot read the folder"))
+	}
+	if p.toolsChat && !c.ChatGate {
+		return providers.CapabilityError(selected, providers.ReviewReadonly,
+			errors.New("--read-folder with --tools chat: the selected provider has no chat gate"))
 	}
 	return nil
 }

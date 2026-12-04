@@ -690,9 +690,12 @@ package final class EmbeddedChatEngine {
                                     model: options.model, provider: options.provider, connectArgs: connectArgs,
                                     extraEnvironment: spec.extraEnvironment())
         }
-        let toolMode = spec.toolAccess.toolMode(key: spec.key, turnID: turnID)
+        // The turn's provider, as `ai query` resolves it: the run's pick,
+        // else the configured one ("" when neither is known: no chat gate).
+        let toolMode = spec.turnToolMode(turnID: turnID, options: options, provider: options.provider ?? provider ?? "")
+        let systemPrompt = Self.systemPrompt(spec.systemPrompt(), toolMode: toolMode)
         if let persist {
-            return aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
+            return aiService.stream(prompt: prompt, systemPrompt: systemPrompt, dbPath: store.dbPath,
                                     model: options.model, provider: options.provider, toolMode: toolMode,
                                     readFolder: options.readFolder, ownerInstructions: spec.ownerInstructions,
                                     purpose: options.purpose, readFolderAskID: options.readFolderAskID,
@@ -700,7 +703,7 @@ package final class EmbeddedChatEngine {
         }
         return aiService.stream(
             prompt: prompt,
-            systemPrompt: spec.systemPrompt(),
+            systemPrompt: systemPrompt,
             sessionID: nil,
             dbPath: store.dbPath,
             model: options.model,  // nil = the provider's resolved strong-tier model
@@ -712,6 +715,17 @@ package final class EmbeddedChatEngine {
             readFolderAskID: options.readFolderAskID,
             readFolderRoundID: options.readFolderRoundID
         )
+    }
+
+    /// A turn with the `main` tool mode — a chat that took the main chat's
+    /// tool set (the former draft-only chats, spec 2026-12-03 §1) — is
+    /// taught how its write tools work: the main chat's AGENT ACTIONS block
+    /// (`chat.ActionsContract("main")`, which the Go main chat appends) after
+    /// the surface's own prompt. A turn without it (no tool mode, or a
+    /// surface whose prompt carries its own block) sends the prompt as is.
+    static func systemPrompt(_ surfacePrompt: String, toolMode: ChatToolMode?) -> String {
+        guard toolMode?.surface == AgentSurface.main.rawValue, !surfacePrompt.isEmpty else { return surfacePrompt }
+        return surfacePrompt + "\n\n" + AgentToolsContract.promptBlock(surface: .main)
     }
 
     private func startStream(_ request: TurnRequest, turn: LiveTurn, options: ChatRunOptions, cursor: StreamCursor?) {

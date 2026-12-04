@@ -91,8 +91,12 @@ final class IdeaChatSurfaceTests: XCTestCase {
         XCTAssertEqual(mock.prompts.first, "what's the risk here?")
         XCTAssertEqual(engine.messages.last?.message.text, "Draft reply")
         XCTAssertEqual(engine.messages.first?.message.text, "what's the risk here?")
-        // AGENT-04: draft-only surfaces never send a tool mode.
-        XCTAssertEqual(mock.toolModes, [nil])
+        // A `main` tool-mode chat (spec 2026-12-03 §1, D2; AGENT-04
+        // rewritten): the main tool mode with the idea as its context.
+        XCTAssertEqual(engine.spec.toolAccess, .actions(surface: "main"))
+        XCTAssertEqual(mock.toolModes.count, 1)
+        let mode = try XCTUnwrap(mock.toolModes.first.flatMap { $0 })
+        XCTAssertEqual([mode.surface, mode.contextType, mode.contextID], ["main", "idea", String(idea.id)])
     }
 
     /// A stored session id is never resumed (#604 G11): the turn sends the

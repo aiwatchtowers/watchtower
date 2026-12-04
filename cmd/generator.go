@@ -195,7 +195,7 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 	// error, which the Desktop offers to retry.
 	if aiFlagTools != toolsConnect && toolRoutingEnabled(cfg, aiFlagModel) {
 		routed := newToolRouteProvider(cfg, func(actual *config.Config) (ai.Provider, func(), error) { return newQueryClient(actual, dbPath, opts) })
-		routed.readFolder = opts.ReadFolder
+		routed.readFolder, routed.toolsChat = opts.ReadFolder, aiFlagTools == "chat"
 		routed.capable = queryReserveCapable(cfg, dbPath, aiFlagTools, aiFlagSurface)
 		return routed, func() {}, nil
 	}

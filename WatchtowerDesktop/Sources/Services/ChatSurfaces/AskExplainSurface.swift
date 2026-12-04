@@ -7,8 +7,11 @@ import WatchtowerCore
 /// The "Not clear?" chat about an owner ask (spec 2026-11-24 "The
 /// assistant"), on the shared embedded chat component.
 ///
-/// - Draft-only (review-rules "The assistant & chat contracts", AGENT-04):
-///   no tool mode; the assistant explains and never changes anything.
+/// - A tool-mode chat on the `main` surface (chat workbench parity, spec
+///   2026-12-03 §1, D2): the main chat's tool set with the ask item as its
+///   context, every write a proposal the owner approves. A turn that reads
+///   the folder on a provider without the chat gate (codex) sends no tool
+///   mode (`ChatSurfaceSpec.turnToolMode`).
 /// - One conversation per ask item (spec 2026-11-27 D3),
 ///   `context_type = 'owner_ask_explain'` and
 ///   `context_id = '<workbench>:<ask>:<item>'` (`AskExplainKey`), found or
@@ -90,7 +93,7 @@ enum AskExplainSurface {
             key: EmbeddedChatKey(contextType: AskExplainKey.contextType, contextID: contextID,
                                  conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { AskExplainPrompt.system(ask: ask, item: item, target: target) },
             emptyHint: AskExplainCopy.emptyHint,

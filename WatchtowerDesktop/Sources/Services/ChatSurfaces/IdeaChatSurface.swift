@@ -6,8 +6,9 @@ import WatchtowerCore
 
 /// The "Discuss with assistant" chat of one idea, decision or note
 /// (`chat_conversations.context_type = "idea"`), on the shared embedded chat
-/// component. A draft-only surface (review-rules "The assistant & chat
-/// contracts"): no tool mode. Kept lean — no MEMORY block: the idea's own
+/// component. A tool-mode chat on the `main` surface (chat workbench parity,
+/// spec 2026-12-03 §1, D2): the main chat's tool set with the idea as its
+/// context, every write a proposal the owner approves. Kept lean — no MEMORY block: the idea's own
 /// context (kind/status/title/essence/mentions) plus the owner's assistant
 /// brief and style are enough for a discussion about one registry entry.
 enum IdeaChatSurface {
@@ -40,7 +41,7 @@ enum IdeaChatSurface {
         ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(idea.id), conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(idea: idea, mentions: mentions, dbPool: dbPool) },
             // Every turn carries the system prompt (no session is resumed,

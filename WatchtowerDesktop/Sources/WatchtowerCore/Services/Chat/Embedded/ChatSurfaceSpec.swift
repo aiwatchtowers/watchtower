@@ -190,6 +190,10 @@ package struct ChatRunOptions: Equatable, Sendable {
         self.readFolderAskID = readFolderAskID
         self.readFolderRoundID = readFolderRoundID
     }
+
+    /// The turn reads a folder: `--read-folder`, `--read-folder-ask` or
+    /// `--read-folder-round`.
+    package var readsFolder: Bool { readFolder != nil || readFolderAskID != nil || readFolderRoundID != nil }
 }
 
 /// One embedded chat, as a value: how its prompts are built, what it may do
@@ -204,10 +208,18 @@ package struct ChatSurfaceSpec {
 
     /// The per-surface capability contract (review-rules "The assistant &
     /// chat contracts"): a draft-only surface never sends a tool mode
-    /// (AGENT-04). Chosen explicitly by every surface — there is no default.
+    /// (AGENT-04; since the chat workbench parity spec, 2026-12-03, only the
+    /// Setup assistant is one). Chosen explicitly by every surface — there is
+    /// no default.
     package enum ToolAccess: Equatable, Sendable {
         case draftOnly
         case actions(surface: String)
+        /// `.actions(surface:)` only for a turn whose provider's capability
+        /// row has the chat gate, decided per turn (the code question picks
+        /// its provider per turn): a codex, ollama or unknown provider's turn
+        /// sends no tool mode and runs as a plain read-folder run (spec
+        /// 2026-12-03 §1, P2).
+        case actionsIfChatGate(surface: String)
         /// An action surface whose conversation names no context to the CLI
         /// (no `--context-type`/`--context-id`): the "New automation" chat,
         /// which has no automation yet.
@@ -225,7 +237,7 @@ package struct ChatSurfaceSpec {
             switch self {
             case .draftOnly, .connect:
                 return false
-            case .actions(let surface), .actionsWithoutContext(let surface):
+            case .actions(let surface), .actionsWithoutContext(let surface), .actionsIfChatGate(let surface):
                 return ["main", "target", "automation_editor"].contains(surface)
             }
         }
@@ -237,11 +249,19 @@ package struct ChatSurfaceSpec {
             return ["--tools", "connect", "--connect-service", service, "--connect-mode", mode.rawValue]
         }
 
-        package func toolMode(key: EmbeddedChatKey, turnID: String) -> ChatToolMode? {
+        /// The tool mode of one turn run by `provider` (the turn's
+        /// `--provider`, else the configured one); only
+        /// `.actionsIfChatGate` reads it.
+        @MainActor
+        package func toolMode(key: EmbeddedChatKey, turnID: String, provider: String) -> ChatToolMode? {
             guard let conversationID = key.conversationID else { return nil }
             switch self {
             case .draftOnly, .connect:
                 return nil
+            case .actionsIfChatGate(let surface):
+                guard ProviderCapabilities.of(provider).chatGate else { return nil }
+                return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
+                                    contextType: key.contextType, contextID: key.contextID)
             case .actions(let surface):
                 return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
                                     contextType: key.contextType, contextID: key.contextID)
@@ -254,6 +274,19 @@ package struct ChatSurfaceSpec {
     package let key: EmbeddedChatKey
     package let persistence: Persistence
     package let toolAccess: ToolAccess
+
+    /// One turn's tool mode: the access's for `provider` (the turn's
+    /// `--provider`, else the configured one), except that a turn reading a
+    /// folder on a provider without the chat gate sends none and runs as a
+    /// plain read-folder run. `ai query` refuses that pair (spec 2026-12-03
+    /// §1, P2): codex's shell reads under its sandbox with no press, so it
+    /// never gets the chat tools beside a folder. An unknown provider, or a
+    /// catalog not read yet, has no gate: such a turn reads without tools.
+    @MainActor
+    package func turnToolMode(turnID: String, options: ChatRunOptions, provider: String) -> ChatToolMode? {
+        if options.readsFolder, !ProviderCapabilities.of(provider).chatGate { return nil }
+        return toolAccess.toolMode(key: key, turnID: turnID, provider: provider)
+    }
     /// The turn runs with `ai query --owner-instructions`: the owner's chat
     /// instructions join the system prompt and a "remember:" message is
     /// stored. Explicit on every surface; false for setup assistants.

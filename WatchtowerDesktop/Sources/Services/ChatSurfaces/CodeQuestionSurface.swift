@@ -8,8 +8,12 @@ import WatchtowerInterface
 /// A question about the code of a workbench (spec 2026-10-02 §9.1, §9.4),
 /// on the shared embedded chat component.
 ///
-/// - Draft-only (review-rules "The assistant & chat contracts", AGENT-04):
-///   no tool mode; the answer only reads.
+/// - The main chat's tool set only on a provider with the chat gate (spec
+///   2026-12-03 §1): `.actionsIfChatGate(surface: "main")` decides per turn,
+///   as the provider is picked per turn. A codex turn stays a plain
+///   read-folder run — its shell reads under the sandbox with no press, so
+///   it gets no chat tool mode and no Quick Connections; ollama and an
+///   unknown provider get none either.
 /// - Reading more of the folder (owner decision 1, confirmed 2026-10-03 —
 ///   ruling R55): the provider's own read-only file tools, run in the
 ///   workbench folder by `ai query --read-folder` when its capability row
@@ -141,7 +145,7 @@ enum CodeQuestionSurface {
             key: EmbeddedChatKey(contextType: contextType, contextID: origin.contextID(workbenchID: workbench.id),
                                  conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actionsIfChatGate(surface: "main"),
             ownerInstructions: true,
             systemPrompt: {
                 buildSystemPrompt(workbench: workbench, origin: origin, context: context(),

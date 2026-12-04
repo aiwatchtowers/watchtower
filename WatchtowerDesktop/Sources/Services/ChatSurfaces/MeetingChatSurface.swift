@@ -7,8 +7,9 @@ import WatchtowerCore
 /// chat component. The context is the transcript + recap; the full
 /// transcript text is reachable via the get_transcript MCP tool instead of
 /// being inlined wholesale (hour-long transcripts would blow the interactive
-/// CLI's ARG_MAX). A draft-only surface: the intent-draft contract applies
-/// (review-rules "The assistant & chat contracts") — no tool mode.
+/// CLI's ARG_MAX). A tool-mode chat on the `main` surface (chat workbench
+/// parity, spec 2026-12-03 §1, D2): the main chat's tool set with the
+/// meeting as its context, every write a proposal the owner approves.
 enum MeetingChatSurface {
     static let contextType = "meeting"
 
@@ -66,7 +67,7 @@ enum MeetingChatSurface {
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(transcriptID), conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(transcript: transcript, recapContent: recapContent, dbPool: dbPool) },
             // Every turn carries the system prompt (no session is resumed,
