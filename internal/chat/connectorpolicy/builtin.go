@@ -501,8 +501,20 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 // code run when edited (sensitiveNames, case folded) anywhere in the whole
 // path, whatever the trusted folder (a workbench at ~/.claude still cards
 // its settings.json). The only part skipped is a session worktree's own
-// .claude/worktrees/<name> prefix, so files in a worktree checkout are not
-// all "assistant settings" (R-K).
+// .claude/worktrees/<name> prefix when that worktree is a trusted root, so
+// files in the chat's worktree checkout are not all "assistant settings"
+// (R-K, R-P).
+// isTrustedRoot reports dir is exactly one of the chat's trusted folders,
+// as written or walked (case-sensitive: it grants a skip).
+func (b *BuiltinContext) isTrustedRoot(dir string) bool {
+	for _, t := range b.trusted() {
+		if dir == t || dir == b.resolveDir(t) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *BuiltinContext) sensitive(s spot) bool {
 	for _, p := range []string{s.lexical, s.resolved} {
 		if p == "" {
@@ -511,11 +523,14 @@ func (b *BuiltinContext) sensitive(s spot) bool {
 		parts := strings.Split(p, "/")
 		for i := 0; i < len(parts); i++ {
 			part := parts[i]
-			// A session worktree's own prefix (.claude/worktrees/<name>/)
-			// is a checkout, not assistant config; everything inside it is
-			// checked as any other folder (R-K).
-			if strings.EqualFold(part, ".claude") && i+3 < len(parts) && parts[i+1] == "worktrees" {
-				i += 2
+			// A session worktree the chat works in (.claude/worktrees/<name>
+			// is one of its trusted roots) is a checkout, not assistant
+			// config: its ".claude" and "worktrees" are skipped, <name> and
+			// everything below still checked (R-K, R-P). A sibling worktree
+			// gets no skip.
+			if strings.EqualFold(part, ".claude") && i+2 < len(parts) && strings.EqualFold(parts[i+1], "worktrees") &&
+				b.isTrustedRoot(strings.Join(parts[:i+3], "/")) {
+				i++
 				continue
 			}
 			for _, name := range sensitiveNames {

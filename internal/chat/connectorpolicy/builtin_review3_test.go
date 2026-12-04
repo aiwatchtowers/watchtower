@@ -1,6 +1,7 @@
 package connectorpolicy
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,8 +9,9 @@ import (
 	"watchtower/internal/chatsandbox"
 )
 
-// Regression tests for the Task 6 review, round 3: controller rulings R-H
-// to R-M of task-6-findings-r3.md.
+// Regression tests for the Task 6 review, rounds 3 and 4: controller
+// rulings R-H to R-M (task-6-findings-r3.md) and R-N to R-R
+// (task-6-findings-r4.md).
 
 // R-H: a short option glues its value even when that value holds "=", so
 // the value is still placed and must stay in scope.
@@ -138,5 +140,81 @@ func TestReview3_RM_NumericHostWhole(t *testing.T) {
 	}
 	for _, host := range []string{"0x7f.1", "0x7f000001", "127.1", "0177.0.0.1", "1.2.3.4."} {
 		wantCardNoAlways(t, host, p.Decide(call("WebFetch", map[string]any{"url": "http://" + host + "/"})))
+	}
+}
+
+// Round 4, R-N: a home on a protected root (/Volumes) as the chat's folder
+// opens nothing protected.
+func TestReview4_RN_HomeOnVolumeExemptsNothing(t *testing.T) {
+	h := newBuiltinHome(t)
+	vh := "/Volumes/ExtDisk/Users/u"
+	p := Policy{Builtin: &BuiltinContext{Cwd: vh, WorkbenchFolder: vh, Home: vh, OwnWorkDir: h.work}}
+	if d := p.Decide(call("Read", map[string]any{"file_path": vh + "/Documents/x.txt"})); d.Verdict != Deny {
+		t.Errorf("read of Documents with the home on a volume as cwd = %+v; want Deny", d)
+	}
+}
+
+// Round 4, R-P: the worktree skip is for the chat's own worktree only, and
+// never skips a sensitive <name> or what lies below it.
+func TestReview4_RP_WorktreeSkipOwnOnly(t *testing.T) {
+	h := newBuiltinHome(t)
+	wt := filepath.Join(h.repo, ".claude", "worktrees")
+	mkdirs(t, filepath.Join(wt, ".git"), filepath.Join(wt, "x"), filepath.Join(wt, "y"))
+	p := h.policy(h.repo, rule("Edit", h.repo))
+	for _, f := range []string{
+		filepath.Join(wt, ".git", "config"),
+		filepath.Join(wt, ".claude", "settings.json"),
+		filepath.Join(h.repo, ".claude", "WORKTREES", ".git", "config"),
+		filepath.Join(wt, "x", "a.go"), // not the chat's worktree
+	} {
+		if d := p.Decide(call("Edit", map[string]any{"file_path": f})); d.Verdict != Ask {
+			t.Errorf("edit %s = %+v; want the card", f, d)
+		}
+	}
+	own := filepath.Join(wt, "x")
+	q := h.policy(own, rule("Edit", h.repo))
+	q.Builtin.WorkbenchFolder = own
+	if d := q.Decide(call("Edit", map[string]any{"file_path": filepath.Join(own, "a.go")})); d.Verdict != Allow {
+		t.Errorf("edit in the chat's own worktree = %+v; want Allow", d)
+	}
+	if d := q.Decide(call("Edit", map[string]any{"file_path": filepath.Join(wt, "y", "a.go")})); d.Verdict != Ask {
+		t.Errorf("edit in a sibling worktree = %+v; want the card", d)
+	}
+}
+
+// Round 4, R-Q: a secret whose folder links to a protected folder is still
+// found where it lands (~/.config -> ~/Documents, workbench
+// ~/Documents/watchtower).
+func TestReview4_RQ_ParentWalkFailsKeepsLeaf(t *testing.T) {
+	h := newBuiltinHome(t)
+	if err := os.RemoveAll(filepath.Join(h.home, ".config")); err != nil {
+		t.Fatal(err)
+	}
+	wb := filepath.Join(h.home, "Documents", "watchtower")
+	mkdirs(t, wb)
+	symlink(t, filepath.Join(h.home, "Documents"), filepath.Join(h.home, ".config"))
+	p := h.policy(wb)
+	p.Builtin.WorkbenchFolder = wb
+	if d := p.Decide(call("Read", map[string]any{"file_path": filepath.Join(wb, "config.yaml")})); d.Verdict != Deny {
+		t.Errorf("read of the linked Watchtower config = %+v; want Deny", d)
+	}
+}
+
+// Round 4, R-R: a secret linked through a differently-cased spelling of
+// the workbench is still a secret (alias discovery folds case; denial
+// only).
+func TestReview4_RR_CaseFoldedAlias(t *testing.T) {
+	h := newBuiltinHome(t)
+	repo := filepath.Join(h.home, "Documents", "acme")
+	keys := filepath.Join(repo, "keys")
+	mkdirs(t, keys)
+	if _, err := os.Stat(filepath.Join(h.home, "DOCUMENTS")); err != nil {
+		t.Skip("case-sensitive volume")
+	}
+	symlink(t, filepath.Join(h.home, "documents", "acme", "keys"), filepath.Join(h.home, ".config", "gh"))
+	p := h.policy(repo)
+	p.Builtin.WorkbenchFolder = repo
+	if d := p.Decide(call("Read", map[string]any{"file_path": filepath.Join(keys, "hosts.yml")})); d.Verdict != Deny {
+		t.Errorf("read of credentials linked by another case = %+v; want Deny", d)
 	}
 }

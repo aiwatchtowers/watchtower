@@ -288,3 +288,35 @@ func TestSecrets_WalkEndOnProtectedAncestor(t *testing.T) {
 		t.Errorf("Walk onto ~/Documents = %v; want ErrProtected", err)
 	}
 }
+
+// Round 4, R-N: a trusted folder exempts only as a strict descendant of a
+// protected folder that holds no protected folder, root or home itself —
+// also when the home sits under /Volumes, or $HOME lies in ~/Documents.
+func TestSecrets_ExemptStrictDescendantOnly(t *testing.T) {
+	vh := "/Volumes/ExtDisk/Users/u"
+	for _, tr := range []string{vh, vh + "/Library", "/Volumes/ExtDisk"} {
+		if got := Exempt([]string{tr}, []string{vh}); len(got) != 0 {
+			t.Errorf("Exempt(%s) with the home on a volume = %v; want none", tr, got)
+		}
+	}
+	home, _ := fakeHome(t)
+	wb := filepath.Join(home, "Documents", "acme")
+	if got := Exempt([]string{wb}, []string{home, wb}); len(got) != 0 {
+		t.Errorf("Exempt of an overridden $HOME under Documents = %v; want none", got)
+	}
+	if got := Exempt([]string{wb}, []string{home}); len(got) != 1 || got[0] != wb {
+		t.Errorf("Exempt of a workbench under Documents = %v; want [%s]", got, wb)
+	}
+}
+
+// Round 4, R-O: a workbench is never copied onto another, unrelated home.
+func TestSecrets_ExemptOwnHomeSpellingOnly(t *testing.T) {
+	a, _ := fakeHome(t)
+	b, _ := fakeHome(t)
+	wb := filepath.Join(a, "Documents", "acme")
+	for _, e := range Exempt([]string{wb}, []string{a, b}) {
+		if Within(e, b, false) {
+			t.Errorf("Exempt moved the workbench onto another home: %s", e)
+		}
+	}
+}
