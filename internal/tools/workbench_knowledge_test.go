@@ -221,7 +221,21 @@ func TestProj08_KnowledgeToolsShowFolderFilesOnlyToTheirWorkbench(t *testing.T) 
 		require.NoError(t, err)
 	}
 
-	for _, b := range []Binding{{}, {Surface: "main", ConversationID: 3}, {ContextType: "target", ContextID: "9"}, {WorkbenchID: other}} {
+	// A chat bound to the workbench sees its files as its session does (ask
+	// #2118); a chat bound to another workbench sees none of them.
+	for _, surface := range AllChatSurfaces() {
+		out, err := reg.CallRead(ctx, "search_knowledge", json.RawMessage(`{"queries":["канареечн*"]}`),
+			Binding{Surface: surface, ConversationID: 3, WorkbenchID: p})
+		require.NoError(t, err)
+		assert.Len(t, out.(kb.Result).Hits, 2, surface)
+		for _, ref := range refs {
+			_, err = reg.CallRead(ctx, "get_knowledge_document", json.RawMessage(`{"ref":"`+ref+`"}`),
+				Binding{Surface: surface, ConversationID: 3, WorkbenchID: p})
+			require.NoError(t, err, surface)
+		}
+	}
+	for _, b := range []Binding{{}, {Surface: "main", ConversationID: 3}, {ContextType: "target", ContextID: "9"}, {WorkbenchID: other},
+		{Surface: "target", ConversationID: 3, WorkbenchID: other}} {
 		out, err := reg.CallRead(ctx, "search_knowledge", json.RawMessage(`{"queries":["канареечн*"]}`), b)
 		require.NoError(t, err)
 		assert.Empty(t, out.(kb.Result).Hits, "binding %+v", b)

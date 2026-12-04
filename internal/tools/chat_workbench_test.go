@@ -148,28 +148,70 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	assert.NotEmpty(t, listed, "the tool list is still served")
 }
 
-// A chat's workbench is the workbench tools' alone: in a chat bound to a
-// workbench, list_targets and get_target keep the non-session scope (PROJ-01:
-// a workbench target reaches only its workbench's own session), while
-// workbench_board reads the bound board.
-func TestChatBinding_OtherToolsKeepTheUnboundScope(t *testing.T) {
+// A chat bound to workbench A reads targets as A's own session (owner
+// decision, ask #2118): list_targets and get_target see A's targets only —
+// another workbench's and a personal target read "no target with id N", as
+// in A's session — and an unbound chat keeps the non-session scope.
+func TestChatBinding_TargetReadsSeeOnlyTheBoundWorkbench(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	reg := workbenchRegistry(t, fx.d)
 	ctx := context.Background()
-	b := chatBinding("target", fx.a)
-	out, err := reg.CallRead(ctx, "list_targets", json.RawMessage(`{}`), b)
+	list := func(b Binding) string {
+		t.Helper()
+		out, err := reg.CallRead(ctx, "list_targets", json.RawMessage(`{}`), b)
+		require.NoError(t, err)
+		listed, err := json.Marshal(out)
+		require.NoError(t, err)
+		return string(listed)
+	}
+	get := func(b Binding, id int64) error {
+		_, err := reg.CallRead(ctx, "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, id)), b)
+		return err
+	}
+
+	bound := chatBinding("target", fx.a)
+	inA := list(bound)
+	assert.Contains(t, inA, "Alpha feature")
+	assert.NotContains(t, inA, "Beta feature")
+	assert.NotContains(t, inA, "Personal task")
+	require.NoError(t, get(bound, fx.aTarget), "its own workbench's target")
+	assert.EqualError(t, get(bound, fx.bTarget), fmt.Sprintf("no target with id %d", fx.bTarget))
+	assert.EqualError(t, get(bound, fx.plain), fmt.Sprintf("no target with id %d", fx.plain))
+
+	unbound := chatBinding("main", 0)
+	plain := list(unbound)
+	assert.Contains(t, plain, "Personal task")
+	assert.NotContains(t, plain, "Alpha feature")
+	assert.EqualError(t, get(unbound, fx.aTarget), fmt.Sprintf("no target with id %d", fx.aTarget))
+	require.NoError(t, get(unbound, fx.plain))
+}
+
+// The binding is re-resolved per call: a target chat follows its target when
+// a merge moves it to another workbench (targets.project_id rewritten), and
+// a resolver error fails the read instead of widening it.
+func TestChatBinding_TargetReadsFollowTheResolverAndFailClosed(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := workbenchRegistry(t, fx.d)
+	ctx := context.Background()
+	b := Binding{Surface: "target", ConversationID: 7, ContextType: "target", ContextID: strconv.FormatInt(fx.aTarget, 10),
+		WorkbenchIDFunc: func() (int64, error) {
+			return ResolveChatWorkbench(ctx, fx.d, "target", strconv.FormatInt(fx.aTarget, 10), 0)
+		}}
+	read := func(id int64) error {
+		_, err := reg.CallRead(ctx, "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, id)), b)
+		return err
+	}
+	require.NoError(t, read(fx.aTarget))
+	require.Error(t, read(fx.bTarget))
+	_, err := fx.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, fx.b, fx.aTarget) // the merge's re-key
 	require.NoError(t, err)
-	listed, err := json.Marshal(out)
-	require.NoError(t, err)
-	assert.Contains(t, string(listed), "Personal task")
-	assert.NotContains(t, string(listed), "Alpha feature")
-	_, err = reg.CallRead(ctx, "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, fx.aTarget)), b)
-	assert.ErrorContains(t, err, fmt.Sprintf("no target with id %d", fx.aTarget))
-	board, err := reg.CallRead(ctx, "workbench_board", json.RawMessage(`{}`), b)
-	require.NoError(t, err)
-	shown, err := json.Marshal(board)
-	require.NoError(t, err)
-	assert.Contains(t, string(shown), "Alpha feature")
+	require.NoError(t, read(fx.bTarget), "bound to the target's new workbench")
+
+	readErr := errors.New("database is locked")
+	b.WorkbenchIDFunc = func() (int64, error) { return 0, readErr }
+	_, err = reg.CallRead(ctx, "list_targets", json.RawMessage(`{}`), b)
+	require.ErrorIs(t, err, readErr)
+	require.ErrorIs(t, read(fx.plain), readErr, "never the unbound scope")
 }
 
 // liveWorkbenchID is the workbench b binds one call to.

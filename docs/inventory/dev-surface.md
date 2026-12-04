@@ -400,9 +400,12 @@ workbench: the registry resolves it (`workbenchArgOf`), checks it exists, and
 the tool's own `Scope` then refuses every row outside it; a chat row keeps the
 chat's context and pins the resolved id into its stored args, so `Apply`
 re-checks it ("workbench N no longer exists" lands the row `failed`, nothing
-executes). A chat's workbench is the workbench tools' alone: every other
-tool runs as in a chat with none, so `list_targets`/`get_target` and
-`search_knowledge` keep their non-session scope (PROJ-01, PROJ-08 unchanged).
+executes). Beyond the workbench tools, a bound chat's workbench reaches only
+`list_targets`, `get_target`, `search_knowledge` and `get_knowledge_document`,
+which read as that workbench's session would — its own targets and folder
+files, never another workbench's (owner decision ask #2118, 2026-12-04; see
+PROJ-01 and PROJ-08 in `docs/inventory/workbench.md`); every other tool runs
+as in a chat with none, and an unbound chat keeps the non-session scope.
 A chat whose workbench is deleted keeps its other tools (the binding falls
 back to none). `get_action` in a chat still shows only its own conversation's
 rows.

@@ -390,6 +390,26 @@ func TestProj01_TargetReadsFollowTheSessionScope(t *testing.T) {
 	assert.ErrorContains(t, err, "no target with id")
 	_, err = reg.CallRead(context.Background(), "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, fx.aTarget)), Binding{})
 	assert.ErrorContains(t, err, "no target with id")
+
+	// A chat bound to a workbench reads as that workbench's session (ask
+	// #2118): its own targets only; an unbound chat as any non-workbench
+	// caller.
+	for _, surface := range AllChatSurfaces() {
+		bound := Binding{Surface: surface, ConversationID: 7, WorkbenchID: fx.a}
+		out, err := reg.CallRead(context.Background(), "list_targets", json.RawMessage(`{}`), bound)
+		require.NoError(t, err)
+		listed, err := json.Marshal(out)
+		require.NoError(t, err)
+		assert.Contains(t, string(listed), "Alpha feature", surface)
+		assert.NotContains(t, string(listed), "Beta feature", surface)
+		assert.NotContains(t, string(listed), "Personal task", surface)
+		_, err = reg.CallRead(context.Background(), "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, fx.bTarget)), bound)
+		assert.ErrorContains(t, err, "no target with id", surface)
+
+		unbound := Binding{Surface: surface, ConversationID: 7}
+		_, err = reg.CallRead(context.Background(), "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, fx.aTarget)), unbound)
+		assert.ErrorContains(t, err, "no target with id", surface)
+	}
 }
 
 // outsideWorkbenchCall is one write aimed at data outside the bound project.

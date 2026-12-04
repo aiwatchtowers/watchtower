@@ -43,9 +43,10 @@ func NewSearchKnowledge() *Tool {
 			"anchor and permalink for links. In a workbench session or a chat project's chat, hits from its own " +
 			"Slack/Jira/Confluence sources rank first and carry in_scope (workbench_scope: only or off to change " +
 			"that); a workbench folder's text files (source project_doc) are searchable too. " + kb.MediaReaderLine,
-		InputSchema: mustSchema[searchKnowledgeArgs]("search_knowledge"),
-		Access:      AccessRead,
-		CompanyData: true,
+		InputSchema:       mustSchema[searchKnowledgeArgs]("search_knowledge"),
+		Access:            AccessRead,
+		seesChatWorkbench: true,
+		CompanyData:       true,
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a searchKnowledgeArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
@@ -130,9 +131,8 @@ type scopeOwner struct{ noun, addHint string }
 
 // sessionKnowledgeScope resolves the bound session's scope and names whose
 // it is: the workbench's (a workbench session) or the chat project's (a
-// project chat). A chat's workbench never reaches it: on a chat surface the
-// registry clears WorkbenchID for every tool but the workbench tools
-// (workbenchArgOf), so a project chat keeps its project's scope (PROJ-08).
+// project chat). A chat bound to a workbench searches as that workbench's
+// session (ask #2118, PROJ-08): its scope wins over a chat project's.
 func sessionKnowledgeScope(ctx context.Context, d *db.DB, b Binding) (kb.Scope, []string, scopeOwner, error) {
 	if b.WorkbenchID != 0 {
 		scope, unresolved, err := WorkbenchKnowledgeScope(ctx, d, b.WorkbenchID)
@@ -165,11 +165,12 @@ func parseDay(s string, endOfDay bool) (time.Time, error) {
 // NewGetKnowledgeDocument opens one search hit in full.
 func NewGetKnowledgeDocument() *Tool {
 	return &Tool{
-		Name:        "get_knowledge_document",
-		Description: "Open one search_knowledge hit by its ref: the document text (capped; from_chunk starts it at a hit's chunk), title, time, link and source anchor.",
-		InputSchema: mustSchema[getKnowledgeDocumentArgs]("get_knowledge_document"),
-		Access:      AccessRead,
-		CompanyData: true,
+		Name:              "get_knowledge_document",
+		Description:       "Open one search_knowledge hit by its ref: the document text (capped; from_chunk starts it at a hit's chunk), title, time, link and source anchor.",
+		InputSchema:       mustSchema[getKnowledgeDocumentArgs]("get_knowledge_document"),
+		Access:            AccessRead,
+		seesChatWorkbench: true,
+		CompanyData:       true,
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a getKnowledgeDocumentArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil || strings.TrimSpace(a.Ref) == "" {
