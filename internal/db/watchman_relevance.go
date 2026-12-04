@@ -23,13 +23,18 @@ func (db *DB) WatchmanArmedAncestor(targetID int64) (int64, error) {
 // transaction re-reads it in its own snapshot).
 func watchmanArmedAncestorOn(ctx context.Context, q Querier, targetID int64) (int64, error) {
 	var id sql.NullInt64
-	err := q.QueryRowContext(ctx, `WITH RECURSIVE up(id, depth) AS (
-			SELECT ?, 0 WHERE ? > 0
+	// The walk climbs only from a target that is not armed itself, so it
+	// stops at the nearest armed one (the only armed row it reaches) and
+	// needs no depth; UNION on the id alone ends it on a cycle.
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (
+			SELECT ? WHERE ? > 0
 			UNION
-			SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL AND up.depth < 64
+			SELECT t.parent_id FROM targets t JOIN up ON t.id = up.id
+			WHERE t.parent_id IS NOT NULL
+			  AND NOT EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = up.id)
 		)
 		SELECT up.id FROM up JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = up.id
-		ORDER BY up.depth LIMIT 1`, targetID, targetID).Scan(&id)
+		LIMIT 1`, targetID, targetID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

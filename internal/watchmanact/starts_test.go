@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 )
 
@@ -573,4 +574,71 @@ func TestStart_MovedBetweenResolveAndClaimNoStart(t *testing.T) {
 	n, err = e.db.CountWatchmanStartsUnder(r2, e.now.Add(-startWindow))
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+}
+
+// D3 for the live check: a session live under armed child C does not block a
+// start on R's other leaf, and does block one on C's own leaf.
+func TestStart_LiveInArmedChildDoesNotBlockParent(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 's', '/tmp/acme', 'uuid-c', ?)`, e.wb, cl)
+	e.must(err)
+	onC, _ := res.LastInsertId()
+	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
+			return askanswer.LiveRun{}, sid == onC, nil
+		}, target, except)
+	}
+	r := e.req(0)
+	r.TargetID = cl
+	assert.False(t, e.start(r), "C's own leaf waits for C's live session")
+	r.TargetID = l1
+	assert.True(t, e.start(r), "R's leaf is not blocked by a session under armed C")
+	assert.Equal(t, 1, e.calls)
+}
+
+// D3 the other way: 10 starts under armed child C do not spend R's budget.
+func TestStart_ArmedChildBudgetIsNotParents(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	e.seedStarts(MaxStartsPerDay, cl)
+	r := e.req(0)
+	r.TargetID = l1
+	assert.True(t, e.start(r))
+	assert.Equal(t, 1, e.calls)
+	assert.Empty(t, e.capCardTargets())
+}
+
+// A leaf moved under another armed target while its start is launching: a
+// second start for it waits for the first (the leaf's own lock).
+func TestStart_LeafMovedDuringLaunchNoDuplicate(t *testing.T) {
+	e := newStartEnv(t)
+	l1 := e.leafUnder(e.target, "leaf 1")
+	r2 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 2")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: r2, ArmedAt: e.now, ArmedBy: "cli"}))
+	r := e.req(0)
+	r.TargetID = l1
+	var second bool
+	launches := 0
+	e.twin.d.StartSession = func(context.Context, int64, int64, string) (int64, error) {
+		launches++
+		if launches == 1 {
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r2, l1)
+			e.must(err)
+			fix := r
+			fix.Cause = db.WatchmanStartFix // its own retry key: only the lock can refuse it
+			second = e.start(fix)
+		}
+		return 500 + int64(launches), nil
+	}
+	assert.True(t, e.start(r))
+	assert.False(t, second, "the second start for the leaf waits for the first")
+	assert.Equal(t, 1, launches)
 }

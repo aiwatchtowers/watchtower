@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,6 +51,9 @@ type StartReq struct {
 	// FolderID is the workbench folder the session is started for (0 = the
 	// home folder): the replaced or fixed session's, the target's.
 	FolderID int64
+	// root is the armed target canStart resolved for TargetID (0 =
+	// TargetID): the cap a cap card settles.
+	root int64
 }
 
 // placed reports whether r asks for a placed start (StartSessionIn).
@@ -170,6 +174,7 @@ func (t *Twin) armedRoot(r StartReq) (int64, error) {
 // canStartUnder is canStartCarded with r's armed target already resolved:
 // the live check and the cap key on root, the retry rule on r's own target.
 func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root int64) (ok, carded bool, err error) {
+	r.root = root
 	if t.d.LiveForTarget != nil {
 		if _, live, err := t.d.LiveForTarget(ctx, root, r.Replacing); err != nil {
 			return false, false, fmt.Errorf("watchman start on target %d: reading the live session of target %d: %w", r.TargetID, root, err)
@@ -203,12 +208,37 @@ func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root int64) (ok, c
 	return true, false, nil
 }
 
-// parkCap settles a cap hit (db.ParkWatchmanCap): one cap card a day on the
-// armed target (re-read there), the requesting item superseded, nothing when
-// the target was disarmed meanwhile.
+// parkCap settles a cap hit on r.root (db.ParkWatchmanCap): one cap card a
+// day on that armed target, the requesting item superseded. Nothing is
+// written, and carded is false, when the target was disarmed or moved under
+// another armed target meanwhile, or the count there is below the cap: the
+// item stays open and the next pass decides again.
 func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded bool, err error) {
-	return t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, ItemID: r.ItemID,
-		ParkReason: "the target keeps restarting — last cause: " + r.CapCause}, now.Add(-startWindow), now)
+	return t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RootID: r.root, ItemID: r.ItemID,
+		ParkReason: "the target keeps restarting — last cause: " + r.CapCause}, MaxStartsPerDay, now.Add(-startWindow), now)
+}
+
+// lockStarts takes the in-process start lock of every key (a target id; a
+// repeat is taken once) or none: false when any is held by a start under
+// way. release frees what was taken.
+func (t *Twin) lockStarts(keys ...int64) (release func(), ok bool) {
+	var held []int64
+	release = func() {
+		for _, k := range held {
+			t.targetStarts.Delete(k)
+		}
+	}
+	for _, k := range keys {
+		if slices.Contains(held, k) {
+			continue
+		}
+		if _, busy := t.targetStarts.LoadOrStore(k, true); busy {
+			release()
+			return nil, false
+		}
+		held = append(held, k)
+	}
+	return release, true
 }
 
 // startForTarget makes one automatic start on r.TargetID through StartSession
@@ -231,12 +261,15 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	if err != nil || root == 0 {
 		return false, 0, err
 	}
-	// One start at a time per armed target: sibling leaves share its live
-	// session and its cap.
-	if _, busy := t.targetStarts.LoadOrStore(root, true); busy {
-		return false, 0, nil // a start under this armed target is under way in this process
+	// One start at a time per armed target (sibling leaves share its live
+	// session and its cap) and per leaf (a leaf moved under another armed
+	// target during a launch still waits for it). Both are held through the
+	// launch; a held one refuses at once, so the order cannot deadlock.
+	release, free := t.lockStarts(r.TargetID, root)
+	if !free {
+		return false, 0, nil // a start for this leaf or under this armed target is under way in this process
 	}
-	defer t.targetStarts.Delete(root)
+	defer release()
 	// The target's open tasks are checked against main by the relevance
 	// pass (only enqueued here: nothing runs between the claim and the
 	// launch, and nothing it finds stops the start).
@@ -257,6 +290,7 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	case db.WatchmanClaimMoved: // under another armed target since the resolve: the next pass resolves again
 		return false, 0, nil
 	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
+		r.root = root
 		_, err := t.parkCap(ctx, r, now)
 		return false, 0, err
 	default: // an outcome this path does not know never launches

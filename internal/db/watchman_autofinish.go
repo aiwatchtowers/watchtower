@@ -339,40 +339,32 @@ func (db *DB) FailWatchmanStart(id, sessionID int64) error {
 }
 
 // CountWatchmanStartsUnder counts the starts claimed on rootID or anywhere in
-// its subtree at or after since (made or not: a failed start still spends the
-// cap) — the daily cap of an armed target, its sub-targets included.
+// its own subtree (watchmanOwnSubtreeCTE: a nested target armed itself keeps
+// its own budget, D3) at or after since (made or not: a failed start still
+// spends the cap) — the daily cap of an armed target, its sub-targets
+// included.
 func (db *DB) CountWatchmanStartsUnder(rootID int64, since time.Time) (int, error) {
 	return countWatchmanStartsUnder(context.Background(), db, rootID, since)
 }
 
-// watchmanStartsUnderCTE is target ?1 and its descendants. It follows
-// parent_id with no workbench filter, as the armed-ancestor walk does, so the
-// count reads the tree the arming is read from; UNION ends the walk on a row
-// already seen.
-const watchmanStartsUnderCTE = `WITH RECURSIVE down(id) AS (
+// watchmanOwnSubtreeCTE is target ?1 and its descendants, except the subtree
+// of any descendant armed itself (a nested armed target is a root of its
+// own: its budget and its live session are its own, D3). It follows
+// parent_id with no workbench filter, as the armed-ancestor walk does, so
+// the two read the same tree; UNION ends the walk on a row already seen.
+const watchmanOwnSubtreeCTE = `WITH RECURSIVE down(id) AS (
 		SELECT ?1
 		UNION
 		SELECT t.id FROM targets t JOIN down ON t.parent_id = down.id
+		WHERE NOT EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = t.id)
 	)`
 
 func countWatchmanStartsUnder(ctx context.Context, q Querier, rootID int64, since time.Time) (int, error) {
 	var n int
-	if err := q.QueryRowContext(ctx, watchmanStartsUnderCTE+`
+	if err := q.QueryRowContext(ctx, watchmanOwnSubtreeCTE+`
 		SELECT COUNT(*) FROM watchman_starts WHERE target_id IN (SELECT id FROM down) AND started_at >= ?2`,
 		rootID, wmTime(since)).Scan(&n); err != nil {
 		return 0, fmt.Errorf("counting watchman starts under target %d: %w", rootID, err)
-	}
-	return n, nil
-}
-
-// CountWatchmanStarts counts the starts claimed on targetID itself at or
-// after since (made or not: a failed start still spends the cap).
-func (db *DB) CountWatchmanStarts(targetID int64, since time.Time) (int, error) {
-	var n int
-	err := db.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE target_id = ? AND started_at >= ?`,
-		targetID, wmTime(since)).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("counting watchman starts on target %d: %w", targetID, err)
 	}
 	return n, nil
 }

@@ -114,17 +114,14 @@ func (db *DB) WatchmanTargetBusy(targetID int64) (bool, error) {
 }
 
 // WatchmanTargetSessions are the unfinished agent sessions bound to
-// targetID or anywhere in its subtree, by id, armed or not (whether their
-// run is live is the session host's to say): the start path keeps one live
-// session per target subtree.
+// targetID or anywhere in its own subtree (watchmanOwnSubtreeCTE: not under
+// a nested target armed itself, which keeps its own live session, D3), by
+// id, armed or not (whether their run is live is the session host's to
+// say): the start path keeps one live session per armed target.
 func (db *DB) WatchmanTargetSessions(targetID int64) ([]int64, error) {
-	project, err := db.targetWorkbench(targetID)
-	if err != nil {
-		return nil, err
-	}
-	rows, err := db.Query(ticketSubtreeCTE+` SELECT ts.id FROM terminal_sessions ts
+	rows, err := db.Query(watchmanOwnSubtreeCTE+` SELECT ts.id FROM terminal_sessions ts
 		WHERE ts.target_id IN (SELECT id FROM down) AND ts.finished_at IS NULL AND ts.`+NotDeletingSQL+` AND ts.kind <> 'shell'
-		ORDER BY ts.id`, targetID, project)
+		ORDER BY ts.id`, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("reading the sessions of target %d: %w", targetID, err)
 	}
