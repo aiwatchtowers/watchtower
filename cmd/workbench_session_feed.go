@@ -377,27 +377,28 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 
 // launchTurnDropped is the turns' texts less every launch prompt: the
 // first owner message of each conversation of the tab's ledger, and any
-// later turn whose text, normalized as the quote matcher sees it
-// (sessionfeed.NormalizeQuote), equals one seen at or before it. Whoever
+// other turn whose text, normalized as the quote matcher sees it
+// (sessionfeed.NormalizeQuote), equals one of them — in any order. Whoever
 // launched the tab — the owner's start sheet, a work-on prompt, a parent
 // agent's sub-session brief, Watchman's next start — wrote it through the
 // first-prompt env, and a resumed conversation another tab started, a fork
-// or a replayed history carries that prompt at the start of a conversation
-// that is not the tab's first, or later in it, maybe with drifted case,
-// spacing or quotes. turns come in ledger order, so a launch prompt never
-// drops an earlier owner message with the same text. The row does not
-// record whether there was one, so each first turn is always dropped: the
-// owner's first message after a /clear cannot be quoted (a refusal at
-// worst, never a forged owner).
+// or a replayed history carries that prompt anywhere in any conversation
+// (A→B→A: B's launch replayed into resumed A comes before B in turns),
+// maybe with drifted case, spacing or quotes. The accepted cost is a false
+// refusal: an owner message equal to any launch prompt, even an earlier
+// one, and the owner's first message after a /clear (the row does not
+// record whether there was one) cannot be quoted — a refusal at worst,
+// never a forged owner.
 func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
 	launch := map[string]bool{}
+	for _, t := range turns {
+		if t.Index == 0 {
+			launch[sessionfeed.NormalizeQuote(t.Text)] = true
+		}
+	}
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		key := sessionfeed.NormalizeQuote(t.Text)
-		if t.Index == 0 {
-			launch[key] = true
-		}
-		if !launch[key] {
+		if !launch[sessionfeed.NormalizeQuote(t.Text)] {
 			out = append(out, t.Text)
 		}
 	}

@@ -78,6 +78,21 @@ func TestMatchOwnerQuote_OperatorsAreKept(t *testing.T) {
 	assert.NoError(t, MatchOwnerQuote("a < b", []string{"a < b"}), "a whole turn")
 }
 
+// A token with no letter or digit is kept verbatim — no prose trim — so
+// "*?" is never "*"; only a dash-only token (every rune Unicode Pd, or "…")
+// is dropped. U+2212 "−" is a math sign (Sm), not a dash (SDEC-01).
+func TestMatchOwnerQuote_SymbolTokensVerbatimAndUnicodeDashes(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("*", []string{"*?"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("match files by *", []string{"match files by *?"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("ну да,", []string{"ну да"}))
+	assert.ErrorIs(t, MatchOwnerQuote("-1", []string{"1"}), ErrQuoteNotFound)
+	for _, dash := range []string{"\u2010", "\u2011", "\uff0d", "\ufe63", "\u2e3a", "\u2014\u2010"} {
+		assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema " + dash + " then ship"}), "%U", []rune(dash))
+	}
+	assert.ErrorIs(t, MatchOwnerQuote("\u22121", []string{"1"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("set retries to \u22121", []string{"set retries to 1"}), ErrQuoteNotFound)
+}
+
 func TestNormalizeQuote(t *testing.T) {
 	assert.Equal(t, "keep the schema", NormalizeQuote("  «Keep the  SCHEMA» — "))
 	assert.Equal(t, "retries < 3", NormalizeQuote("retries < 3."))

@@ -28,23 +28,32 @@ const (
 	quoteTrailingPunct = ".,;:?!…\"'«»“”„‘’)]}"
 )
 
-// quoteDashes are the characters of a prose dash or ellipsis token.
-const quoteDashes = "—–‒―-…"
-
-// quoteWords is s case-folded and split on whitespace, each token stripped
-// of the prose punctuation around it ("да," is "да"). A token left empty or
-// made only of dashes and ellipses ("—", "--", "…") is prose and dropped;
-// any other token is kept, an operator such as "<" or "=" included, so
-// "retries > 3" is never "retries < 3".
+// quoteWords is s case-folded and split on whitespace. A token that holds a
+// letter or digit is stripped of the prose punctuation around it ("да," is
+// "да"). Any other token is kept verbatim — "*?" is never "*", "<"
+// never ">" — except a dash-only token (isDashToken: "—", "--", "‐", "…"),
+// which is prose and dropped.
 func quoteWords(s string) []string {
 	var out []string
 	for _, w := range strings.Fields(strings.ToLower(s)) {
-		w = strings.TrimRight(strings.TrimLeft(w, quoteLeadingPunct), quoteTrailingPunct)
-		if strings.Trim(w, quoteDashes) != "" {
+		switch {
+		case hasWordRune(w):
+			out = append(out, strings.TrimRight(strings.TrimLeft(w, quoteLeadingPunct), quoteTrailingPunct))
+		case !isDashToken(w):
 			out = append(out, w)
 		}
 	}
 	return out
+}
+
+// isDashToken reports whether every rune of w is a Unicode dash (category
+// Pd) or an ellipsis. U+2212 "−" is a math sign (Sm), so "−1" stays a word.
+func isDashToken(w string) bool {
+	return !strings.ContainsFunc(w, func(r rune) bool { return r != '…' && !unicode.Is(unicode.Pd, r) })
+}
+
+func hasWordRune(w string) bool {
+	return strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // wordCount is how many of tokens hold a letter or a digit: an operator
@@ -52,7 +61,7 @@ func quoteWords(s string) []string {
 func wordCount(tokens []string) int {
 	n := 0
 	for _, w := range tokens {
-		if strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+		if hasWordRune(w) {
 			n++
 		}
 	}

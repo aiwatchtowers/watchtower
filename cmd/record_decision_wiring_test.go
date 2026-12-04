@@ -116,17 +116,30 @@ func TestOwnerTurns_DriftedLaunchReplayDropped(t *testing.T) {
 	fx.quoteRefused(t, "keep the old schema everywhere")
 }
 
-// A launch prompt drops only its own and later turns: an earlier owner
-// message whose text a later conversation's first turn repeats stays the
-// owner's (SDEC-01).
-func TestOwnerTurns_LaterLaunchDoesNotReachBack(t *testing.T) {
+// A launch prompt is dropped wherever it appears, in any order: an earlier
+// owner message whose text a later conversation's first turn repeats is
+// dropped too. That is the accepted cost — a false refusal, never a forged
+// owner (SDEC-01).
+func TestOwnerTurns_LaterLaunchDropsEarlierEqualTurn(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-1", "conv-2")
 	fx.transcript(t, "conv-1", feedUser("u1", "start here please"), feedUser("u2", "keep the old schema"))
-	fx.transcript(t, "conv-2", feedUser("u3", "Keep the old schema."), feedUser("u4", "keep the old schema"))
+	fx.transcript(t, "conv-2", feedUser("u3", "Keep the old schema."), feedUser("u4", "ship the small fix first"))
 	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"keep the old schema"}, turns, "conv-1's turn stays, conv-2's repeat after its launch is dropped")
-	rc, err := fx.recordDecision(t, "keep the old schema")
+	assert.Equal(t, []string{"ship the small fix first"}, turns, "conv-1's turn equal to conv-2's launch is dropped")
+	fx.quoteRefused(t, "keep the old schema")
+}
+
+// A→B→A: the tab opens conversation A, switches to B, then resumes A. A
+// replay of B's launch prompt appended to the resumed A comes before B's
+// turns in OwnerTurns' order, and is still dropped (SDEC-01).
+func TestOwnerTurns_ResumedConversationReplayOfLaterLaunchDropped(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-a", "conv-b", "conv-a")
+	fx.transcript(t, "conv-a", feedUser("u1", "start here please"), feedUser("u2", "ship the small fix first"),
+		feedUser("u5", "Keep the old schema everywhere."))
+	fx.transcript(t, "conv-b", feedUser("u3", "keep the old schema everywhere"), feedUser("u4", "on to the next step"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
 	require.NoError(t, err)
-	assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"])
+	assert.Equal(t, []string{"ship the small fix first", "on to the next step"}, turns)
+	fx.quoteRefused(t, "keep the old schema everywhere")
 }
