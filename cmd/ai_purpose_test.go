@@ -11,7 +11,7 @@ import (
 )
 
 func TestAIQueryPurpose_TagsContext(t *testing.T) {
-	for _, purpose := range []string{"spec_review.discuss", "review.reviewer", "ask.explain"} {
+	for _, purpose := range []string{"spec_review.discuss", "review.reviewer", "ask.explain", "decision.discuss"} {
 		ctx, err := queryContext(context.Background(), purpose)
 		if err != nil {
 			t.Fatalf("queryContext(%s): %v", purpose, err)

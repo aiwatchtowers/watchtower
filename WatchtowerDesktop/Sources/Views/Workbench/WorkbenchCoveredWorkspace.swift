@@ -31,6 +31,7 @@ struct WorkbenchCoveredWorkspace: View {
             switch screen {
             case .cleanUp: CleanupScreenView(vm: vm, project: project)
             case .agentSettings: AgentSettingsScreen(vm: vm, project: project)
+            case .decisions: SessionDecisionsScreen(vm: vm, project: project)
             case nil: EmptyView()
             }
         }

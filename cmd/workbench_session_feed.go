@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -18,6 +19,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
 
@@ -336,8 +338,115 @@ func sessionFeedConversations(ctx context.Context, database *db.DB, sess *db.Ter
 	if !ok {
 		return nil, fmt.Errorf("session %d is not an agent session", sess.ID)
 	}
-	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String,
-		sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()})
+	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+}
+
+// sessionFeedDirs are where this process finds the agents' transcripts.
+func sessionFeedDirs() sessionfeed.Dirs {
+	return sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()}
+}
+
+// sessionOwnerTurns is record_decision's owner_quote reader: the owner's
+// messages from every transcript the tab had (its whole ledger, resolved like
+// the feed's conversations), naming the ids whose transcript is gone, less
+// its launch prompts (launchTurnDropped).
+func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
+	return func(ctx context.Context, sess *db.TerminalSession) ([]string, []string, error) {
+		a, ok := sessionagent.Of(sess.Kind)
+		if !ok {
+			return nil, nil, fmt.Errorf("session %d is not an agent session", sess.ID)
+		}
+		// The tool's row leaves the stored transcript path unread.
+		loaded, err := sessionagent.LoadSession(database, sess.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("loading session %d: %w", sess.ID, err)
+		}
+		convs, err := a.AllConversations(ctx, database, sess.ID, loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
+		if err != nil {
+			return nil, nil, fmt.Errorf("listing session %d's transcripts: %w", sess.ID, err)
+		}
+		turns, missing, err := sessionfeed.OwnerTurns(convs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading session %d's transcripts: %w", sess.ID, err)
+		}
+		return launchTurnDropped(turns), missing, nil
+	}
+}
+
+// launchTurnDropped is the turns' evidence (sessionfeed.OwnerTurn.Evidence;
+// a turn without any is left out) less every launch prompt: the first owner
+// message of each conversation of the tab's ledger, and any other turn whose
+// launchKey equals one of theirs — in any order. Launch prompts are keyed on
+// the whole text, before any cut to the owner's words (a Watchman correction
+// that started the tab is a launch prompt as a whole). Whoever
+// launched the tab — the owner's start sheet, a work-on prompt, a parent
+// agent's sub-session brief, Watchman's next start — wrote it through the
+// first-prompt env, and a resumed conversation another tab started, a fork
+// or a replayed history carries that prompt anywhere in any conversation
+// (A→B→A: B's launch replayed into resumed A comes before B in turns),
+// maybe with drifted case, spacing, quotes or symbols. The accepted cost is a false
+// refusal: an owner message equal to any launch prompt, even an earlier
+// one, and the owner's first message after a /clear (the row does not
+// record whether there was one) cannot be quoted — a refusal at worst,
+// never a forged owner.
+func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
+	var launch [3]map[string]bool
+	for k := range launch {
+		launch[k] = map[string]bool{}
+	}
+	for _, t := range turns {
+		if t.Index == 0 {
+			for k, key := range launchKeys(t.Text) {
+				launch[k][key] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(turns))
+	for _, t := range turns {
+		if t.Evidence == "" {
+			continue
+		}
+		keys := launchKeys(t.Text)
+		if !launch[0][keys[0]] && !launch[1][keys[1]] && !launch[2][keys[2]] {
+			out = append(out, t.Evidence)
+		}
+	}
+	return out
+}
+
+// launchKeys are a text's three launch fingerprints, letters and digits only,
+// words case-folded as the quote matcher folds them
+// (sessionfeed.NormalizeQuote) and joined by single spaces. A replay is a
+// launch when either matches the same fingerprint of a launch prompt:
+//   - [0] drops every other rune inside a word ("Don't" is "dont", "schema."
+//     is "schema") and every token with no letter or digit ("schema ." is
+//     "schema");
+//   - [1] turns every other rune into a space before the split ("A->B" and
+//     "A -> B" are both "a b");
+//   - [2] is all of them run together, no spaces, so a replay that drifted
+//     both ways at once ("Don't … A->B" vs "Dont … A -> B") still matches.
+//
+// Each is looser than the matcher, so they only drop more.
+func launchKeys(s string) [3]string {
+	alnum := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	var words []string
+	for _, w := range strings.Fields(sessionfeed.NormalizeQuote(s)) {
+		if w = strings.Map(func(r rune) rune {
+			if alnum(r) {
+				return r
+			}
+			return -1
+		}, w); w != "" {
+			words = append(words, w)
+		}
+	}
+	spaced := strings.Map(func(r rune) rune {
+		if alnum(r) {
+			return r
+		}
+		return ' '
+	}, s)
+	return [3]string{strings.Join(words, " "), sessionfeed.NormalizeQuote(spaced), strings.Join(words, "")}
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

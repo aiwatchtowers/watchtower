@@ -18,6 +18,9 @@ final class WorkbenchesViewModel {
     let codeFiles: CodeFilesCenter
     /// The owner asks: open lists, drafts and answers (spec 2026-10-03 Part 8).
     let asks: OwnerAsksViewModel
+    /// The session decisions' Discuss chats (board #2640); AppState gives
+    /// it the chat center where a CLI can run the assistant.
+    let decisionDiscuss: SessionDecisionDiscussCenter
     /// Every line the app types into a session's prompt — an ask's answer,
     /// later the phone's input — one queue per session (PROJ-12). AppState
     /// passes its own; nil = one of the VM's own over `terminalCenter`.
@@ -285,6 +288,9 @@ final class WorkbenchesViewModel {
     /// The workbenches whose Agent Settings screen is open (board #1150):
     /// in memory only, like `cleanupScreens`; one page screen at a time.
     var agentSettingsScreens: Set<Int64> = []
+    /// The workbenches whose Decisions screen is open (board #2640): in
+    /// memory only, like `agentSettingsScreens`.
+    var decisionsScreens: Set<Int64> = []
     /// Agent Settings' unsaved instruction text per workbench and field: it
     /// outlives the screen (a workbench switch, Esc, ✕) until Save stores
     /// it, and never shows in another workbench's field.
@@ -500,8 +506,16 @@ final class WorkbenchesViewModel {
     /// Sessions whose batch left `pendingDeletes` and whose delete write
     /// (`delete_requested_at`, or the standalone DELETE) has not settled:
     /// still deleted as far as the owner can tell, so the ask explain chat's
-    /// folder treats them as gone (`deletingSessionIDs`).
-    @ObservationIgnored var committingDeletes: Set<Int64> = []
+    /// folder treats them as gone (`deletingSessionIDs`). Observed: a view
+    /// that hides them (the decisions lists) shows them again the moment a
+    /// failed write settles, without waiting for another change.
+    var committingDeletes: Set<Int64> = []
+    /// Sessions whose delete write succeeded in this run (left on a new
+    /// delete of the same row). Observed: a view that hid them while they
+    /// were deleting keeps them hidden until its own read shows the delete
+    /// (`SessionDecisionsViewModel.deletedSessions`), rather than show its
+    /// older read of them alive.
+    var committedDeletes: Set<Int64> = []
     /// The window ran out while a row of the batch was still closing: the
     /// last close to finish commits the batch.
     @ObservationIgnored var deleteCommitDue = false
@@ -799,6 +813,7 @@ final class WorkbenchesViewModel {
         self.lineDelivery = lineDelivery
         self.sessionControl = sessionControl
         asks = OwnerAsksViewModel(dbPool: dbPool, terminalCenter: terminalCenter, lineDelivery: lineDelivery, defaults: defaults)
+        decisionDiscuss = SessionDecisionDiscussCenter(dbPool: dbPool, defaults: defaults)
         if let cli {
             let service = TerminalTitleService(runner: cli.runner)
             titleService = { try await service.title(session: $0) }
@@ -834,6 +849,7 @@ final class WorkbenchesViewModel {
         asks.isTabOnScreen = { [weak self] in self?.isTabOnScreen() ?? false }
         // A session in its delete's Undo window is gone for the explain chat's folder.
         asks.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
+        decisionDiscuss.hiddenSessions = { [weak self] in self?.deletingSessionIDs ?? [] }
         asks.watchedProjectID = { [weak self] in self?.selectedWorkbenchID }
         asks.onLoaded = { [weak self] projectID in self?.openNewAsk(projectID: projectID) }
         asks.onDelivered = { [weak self] projectID, sessionID, delivery in
