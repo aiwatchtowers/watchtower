@@ -82,6 +82,10 @@ func (codexAdapter) Conversations(ctx context.Context, d *db.DB, rowID int64, fo
 	return sessionfeed.SessionConversations(ctx, d, rowID, true, folder, storedPath, dirs)
 }
 
+func (codexAdapter) AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error) {
+	return sessionfeed.SessionConversationsAll(ctx, d, rowID, true, folder, storedPath, dirs)
+}
+
 // Probe is a codex row's verdict from its rollout's subagent lifecycle (S6;
 // Codex keeps no session registry): busy while a subagent still runs, idle
 // when every one the rollout knows has finished, and unknown — which ends
