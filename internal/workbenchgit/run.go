@@ -119,6 +119,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 	} else {
 		argv := gitbin.OwnerArgs(args...)
 		unattended := false
+		var config []string // an unattended checkout's helper pairs, set through the environment
 		if !ownerWrite(args) {
 			guard := gitbin.ReadArgsIn
 			if gitDir, workTree, sub, ok := pinnedArgs(args); ok && isSpareWork(ctx) && spareContentWrite(sub) {
@@ -137,7 +138,12 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
 				}
 			} else if IsUnattendedCheckout(ctx) && checkoutWrite(args) {
-				guard, unattended = gitbin.UnattendedCheckoutArgsIn, true
+				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
+					argv, c, err := gitbin.UnattendedCheckoutArgsIn(ctx, bin, dir, args...)
+					config = c
+					return argv, err
+				}
+				unattended = true
 			}
 			read, readErr := guard(ctx, name, dir, args...)
 			if errors.Is(readErr, gitbin.ErrRepositoryInclude) {
@@ -150,7 +156,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 			argv = read
 		}
 		if unattended { // network protocols only, its own process group
-			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, name, argv...)
+			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, config, name, argv...)
 		} else {
 			stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
 		}
