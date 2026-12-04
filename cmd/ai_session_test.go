@@ -248,10 +248,19 @@ func TestClaudeSessionOptions_QC02PerToolAllowlist(t *testing.T) {
 
 	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,"+ai.WebSearchTool, opts.AllowedTools)
 	assert.Equal(t, ai.SessionDisallowedTools+",mcp__acme__createIssue", opts.DisallowedTools)
-	assert.Equal(t, ai.SessionBuiltinTools, opts.Tools, "built-in allowlist: ToolSearch + WebSearch only")
+	assert.Equal(t, "ToolSearch,WebSearch", opts.Tools, "built-in allowlist: ToolSearch + WebSearch only")
 	for tok := range strings.SplitSeq(opts.AllowedTools, ",") {
 		assert.NotEqual(t, "mcp__acme", tok, "the whole server must never be granted")
 	}
+
+	// With the chat built-ins on (#2595) the external tools are still
+	// granted one by one; the built-ins behind the gate are never pre-allowed.
+	ai.SetChatBuiltinsForTest(t, true)
+	opts = claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db",
+		conv: &db.ChatConversation{}}, ext)
+	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent,Skill", opts.AllowedTools)
+	assert.Equal(t, ai.ChatDisallowedTools+",mcp__acme__createIssue", opts.DisallowedTools)
+	assert.Equal(t, ai.SessionBuiltinTools, opts.Tools)
 }
 
 // The warm claude session fences its Quick Connections in the system prompt

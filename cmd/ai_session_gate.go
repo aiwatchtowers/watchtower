@@ -22,8 +22,9 @@ import (
 )
 
 // sessionCallOrphanAge is how old another conversation's open
-// claude_ai_connector_call row must be before a starting session fails it:
-// no live session waits longer than the 15-minute approval window.
+// claude_ai_connector_call or builtin_tool_call row must be before a
+// starting gate fails it: no live session waits longer than the 15-minute
+// approval window.
 const sessionCallOrphanAge = 20 * time.Minute
 
 // Test seams for the gate's timing (zero = the gate's defaults).
@@ -117,14 +118,14 @@ func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCP
 	c := w.claudeAI
 	disabled := w.cfg.AI.ClaudeAI.DisabledConnectors
 	opts.ClaudeAI = c.mode
-	opts.Tools = ai.ClaudeAISessionBuiltinTools
+	opts.Tools = ai.SessionBuiltins(true).Tools
 	opts.ConnectorsFile = connectorsFilePath(w.dbPath)
 	last, err := chat.ReadConnectorsFile(opts.ConnectorsFile)
 	if err != nil {
 		// Hiding is a convenience; the gate's rules are the enforcement.
 		fmt.Fprintf(w.warn, "claude.ai connectors: %v\n", err)
 	}
-	hidden := ai.ClaudeAISessionDisallowedTools
+	hidden := ai.SessionBuiltins(true).Disallowed
 	if extra := chat.DisabledToolTokens(disabled, last); len(extra) > 0 {
 		hidden += "," + strings.Join(extra, ",")
 	}
@@ -137,7 +138,31 @@ func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCP
 	return opts
 }
 
-// registrySink is the claude.ai permission gate's chat.ActionSink over the
+// withChatBuiltins puts the session's Claude Code built-ins behind its
+// permission gate (#2595; only with ai.ChatBuiltinsOn): the gate claude.ai
+// mode built, or a new one over sink, decides each built-in call against the
+// chat's folders, the secrets and the owner's Allow always rules (read
+// afresh per call), and asks with a builtin_tool_call card.
+func withChatBuiltins(opts chat.ClaudeOptions, database *db.DB, sink chat.ActionSink) chat.ClaudeOptions {
+	if opts.Gate == nil {
+		opts.Gate = &chat.GateOptions{
+			Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
+			ApprovalTimeout: aiSessionApprovalTimeout, PollInterval: aiSessionGatePoll, Now: aiSessionGateNow,
+		}
+	}
+	opts.Gate.Builtin, opts.Gate.LoadRules = chatBuiltinContext(database, "")
+	return opts
+}
+
+// chatBuiltinContext is a chat's built-in branch: folder is the chat's
+// folder (a read-folder run's workbench folder, "" when it has none yet —
+// the work folder comes with the sandbox, Task 8), and the rules loader
+// reads the owner's Allow always rules.
+func chatBuiltinContext(database *db.DB, folder string) (*connectorpolicy.BuiltinContext, func() ([]db.ChatToolRule, error)) {
+	return &connectorpolicy.BuiltinContext{Cwd: folder, WorkbenchFolder: folder}, database.ListChatToolRules
+}
+
+// registrySink is the chat permission gate's chat.ActionSink over the
 // tool registry. Every row it proposes carries this `ai session` process's
 // random session token, and every per-row call passes it, so no other
 // process — a respawn, a resumed or replayed session of the same
@@ -152,13 +177,15 @@ type registrySink struct {
 }
 
 func newRegistrySink(reg *tools.Registry, database *db.DB, conv *db.ChatConversation, warn io.Writer) *registrySink {
-	token := rand.Text()
-	return &registrySink{reg: reg, database: database, token: token, now: time.Now, warn: warn,
-		binding: tools.Binding{
-			Surface: "main", ConversationID: conv.ID,
-			ContextType: conv.ContextType, ContextID: conv.ContextID,
-			SessionToken: token,
-		}}
+	return newRegistrySinkFor(reg, database, tools.Binding{Surface: "main", ConversationID: conv.ID,
+		ContextType: conv.ContextType, ContextID: conv.ContextID}, warn)
+}
+
+// newRegistrySinkFor is a sink whose rows carry b (the chat's surface,
+// conversation and context) and a fresh session token.
+func newRegistrySinkFor(reg *tools.Registry, database *db.DB, b tools.Binding, warn io.Writer) *registrySink {
+	b.SessionToken = rand.Text()
+	return &registrySink{reg: reg, database: database, token: b.SessionToken, now: time.Now, warn: warn, binding: b}
 }
 
 var _ chat.ActionSink = (*registrySink)(nil)
@@ -181,16 +208,35 @@ func (s *registrySink) ProposeConnectorCall(ctx context.Context, c chat.Connecto
 	if err := enc.Encode(connectorCallRecord{Server: c.Server, Tool: c.Tool, Input: c.Input, Reason: c.Reason}); err != nil {
 		return 0, fmt.Errorf("encoding the connector call: %w", err)
 	}
+	return s.proposePending(ctx, tools.ClaudeAIConnectorCallTool, buf.Bytes(), c.TurnID, "connector call")
+}
+
+// ProposeBuiltinCall records a built-in call as a pending session-applied
+// builtin_tool_call row on the turn (#2595).
+func (s *registrySink) ProposeBuiltinCall(ctx context.Context, c chat.BuiltinCall) (int64, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // the card shows the input as the model sent it
+	if err := enc.Encode(tools.StoredBuiltinCall{Tool: c.Tool, Input: c.Input, Cwd: c.Cwd, TurnID: c.TurnID,
+		AlwaysKey: c.AlwaysKey, AlwaysLabel: c.AlwaysLabel, TouchesCredentials: c.TouchesCredentials,
+		Reason: c.Reason}); err != nil {
+		return 0, fmt.Errorf("encoding the built-in call: %w", err)
+	}
+	return s.proposePending(ctx, tools.BuiltinToolCallTool, buf.Bytes(), c.TurnID, "built-in call")
+}
+
+// proposePending records a session call and checks it is pending.
+func (s *registrySink) proposePending(ctx context.Context, tool string, args []byte, turnID, what string) (int64, error) {
 	b := s.binding
-	b.TurnID = c.TurnID
-	rc, err := s.reg.ProposeSessionCall(ctx, tools.ClaudeAIConnectorCallTool, bytes.TrimSpace(buf.Bytes()), b)
+	b.TurnID = turnID
+	rc, err := s.reg.ProposeSessionCall(ctx, tool, bytes.TrimSpace(args), b)
 	if err != nil {
 		return 0, err
 	}
 	if rc.Status != "pending" {
 		// Unreachable while the tool is AlwaysAsk; a call no owner approved
 		// must never look approved to the gate.
-		return 0, fmt.Errorf("connector call #%d was recorded %s, not pending", rc.ActionID, rc.Status)
+		return 0, fmt.Errorf("%s #%d was recorded %s, not pending", what, rc.ActionID, rc.Status)
 	}
 	return rc.ActionID, nil
 }
@@ -235,7 +281,8 @@ func (s *registrySink) ClaimApproved(_ context.Context, id int64) (json.RawMessa
 	return input, true, nil
 }
 
-// approvedInput is the input of a stored claude_ai_connector_call row.
+// approvedInput is the input of a stored claude_ai_connector_call or
+// builtin_tool_call row (both keep it under "input").
 func approvedInput(args string) (json.RawMessage, error) {
 	var rec connectorCallRecord
 	if err := json.Unmarshal([]byte(args), &rec); err != nil {
@@ -260,13 +307,47 @@ func (s *registrySink) ExpireCall(_ context.Context, id int64, reason string) (b
 	return s.reg.ExpireSessionCall(id, s.token, reason)
 }
 
-// ExpireOrphans fails every open row of this conversation (its previous
-// session is gone: this one is starting) and any other conversation's older
-// than sessionCallOrphanAge.
+// ExpireOrphans fails every open connector or built-in call of this
+// conversation (its previous session or run is gone: this one is starting;
+// an executing built-in call lands `failed: interrupted`) and any other
+// conversation's older than sessionCallOrphanAge.
 func (s *registrySink) ExpireOrphans(context.Context) error {
 	n, err := s.reg.ExpireSessionCalls(s.binding.ConversationID, s.now().Add(-sessionCallOrphanAge))
 	if n > 0 {
-		fmt.Fprintf(s.warn, "claude.ai gate: %d connector call(s) an ended session left open marked failed\n", n)
+		fmt.Fprintf(s.warn, "chat gate: %d call(s) an ended session left open marked failed\n", n)
 	}
 	return err
+}
+
+// newQueryChatGate is a one-shot chat run's permission gate (`ai query
+// --tools chat` on a transport with a stream-json child, #2595): the rows
+// carry the run's surface, conversation, context and turn; the run's open
+// rows of a dead earlier run are expired first. readFolder is the chat's
+// folder ("" for none). The returned close releases the database.
+func newQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Writer) (*chat.StreamGate, func(), error) {
+	if warn == nil {
+		warn = io.Discard
+	}
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("opening the database for the chat gate: %w", err)
+	}
+	sink := newRegistrySinkFor(buildToolRegistry(cfg, database), database, tools.Binding{
+		Surface: aiFlagSurface, ConversationID: aiFlagConversation,
+		ContextType: aiFlagContextType, ContextID: aiFlagContextID,
+	}, warn)
+	builtin, loadRules := chatBuiltinContext(database, readFolder)
+	g, err := chat.NewStreamGate(chat.GateOptions{
+		Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
+		Builtin: builtin, LoadRules: loadRules,
+		ApprovalTimeout: aiSessionApprovalTimeout, PollInterval: aiSessionGatePoll, Now: aiSessionGateNow,
+	}, aiFlagTurn, warn)
+	if err == nil {
+		err = g.ExpireOrphans(context.Background())
+	}
+	if err != nil {
+		_ = database.Close()
+		return nil, nil, err
+	}
+	return g, func() { _ = database.Close() }, nil
 }

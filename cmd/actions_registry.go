@@ -238,6 +238,10 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	// (#737): recorded and run only by that chat session, never listed on any
 	// surface (Tool.AppliedBySession).
 	regTools = append(regTools, tools.NewClaudeAIConnectorCall())
+	// A Claude Code built-in call (a command, an edit, a fetch) held by a
+	// chat's permission gate (#2595): recorded and run only by that chat
+	// process, never listed on any surface (Tool.AppliedBySession).
+	regTools = append(regTools, tools.NewBuiltinToolCall())
 	// The Inbox's track-action press (spec 2026-10-22 §6.2, gap 17): the
 	// inbox surface only, which no MCP server or chat mounts; `actions
 	// propose --approve` is its one way in.

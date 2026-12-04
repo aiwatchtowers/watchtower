@@ -15,7 +15,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -496,9 +498,13 @@ func (c *Client) buildArgs(systemPrompt, userMessage, outputFormat string) (args
 	return args, stdin, payloads
 }
 
-// builtinTools is the --tools allowlist: ReadFolderBuiltinTools for a
-// read-folder run, ChatBuiltinTools otherwise.
+// builtinTools is the --tools allowlist: ChatBuiltinTools for a gated chat
+// run (chatGated, read folder or not), ReadFolderBuiltinTools for another
+// read-folder run, ToolSearch alone otherwise.
 func (c *Client) builtinTools() string {
+	if c.chatGated() {
+		return ChatBuiltinTools
+	}
 	if c.readFolder != "" {
 		return ReadFolderBuiltinTools
 	}
@@ -507,12 +513,16 @@ func (c *Client) builtinTools() string {
 		// spec §10): the MCP tools are listed without ToolSearch.
 		return ""
 	}
-	return ChatBuiltinTools
+	return legacyChatBuiltinTools
 }
 
-// disallowedTools is the --disallowedTools base: ReadOnlyFolderDisallowedTools
-// for a read-folder run, DisallowedTools otherwise.
+// disallowedTools is the --disallowedTools base: ChatDisallowedTools for a
+// gated chat run, ReadOnlyFolderDisallowedTools for another read-folder run,
+// DisallowedTools otherwise.
 func (c *Client) disallowedTools() string {
+	if c.chatGated() {
+		return ChatDisallowedTools
+	}
 	if c.readFolder != "" {
 		return ReadOnlyFolderDisallowedTools
 	}
@@ -551,41 +561,126 @@ func (c *Client) hasSecret() bool {
 	return false
 }
 
-// ChatBuiltinTools is the --tools value of every chat run on the one-shot
-// client: the only Claude Code built-in it may see is ToolSearch, which loads
-// the deferred watchtower tool schemas. --tools is an allowlist over the
-// CLI's built-in set (MCP tools are not affected), so a built-in added by a
-// later CLI release is hidden by default — the deny list alone went stale
-// with every release (DesignSync, ReportFindings, ShareOnboardingGuide in
-// 2.1.288). Adding a name here exposes it to every chat: it must be approved
-// in TestChatBuiltins_OnlyApprovedNamesExposed first.
-const ChatBuiltinTools = ToolSearchTool
+// chatBuiltinsOn turns on the chat built-ins (#2595): every Claude chat run
+// — the warm `ai session`, the one-shot `ai query --tools chat` — sees
+// ChatBuiltinTools behind its permission gate, which asks the owner before
+// a command, an edit, a fetch or a read outside the chat's folder. Off,
+// every chat keeps the earlier set (ToolSearch; WebSearch on the warm
+// session; Artifact and Write in claude.ai mode; the reads on a read-folder
+// run) and the gate serves claude.ai mode only. Task 8 of the plan turns it
+// on in the same commit that gives every chat child its own folder and the
+// file sandbox, so no built-in ever runs outside the sandbox.
+const chatBuiltinsOn = false
 
-// SessionBuiltinTools is the warm `ai session` (main chat, Claude backend)
-// --tools value: ChatBuiltinTools plus WebSearch, which that session alone
-// may use (see SessionDisallowedTools).
-const SessionBuiltinTools = ChatBuiltinTools + "," + WebSearchTool
+// chatBuiltinsForTest turns the chat built-ins on for a test
+// (SetChatBuiltinsForTest).
+var chatBuiltinsForTest atomic.Bool
+
+// ChatBuiltinsOn reports whether chat runs get the chat built-ins.
+func ChatBuiltinsOn() bool { return chatBuiltinsOn || chatBuiltinsForTest.Load() }
+
+// SetChatBuiltinsForTest sets ChatBuiltinsOn for t (restored at its
+// cleanup). Outside a test binary it panics (testing.Testing).
+func SetChatBuiltinsForTest(t testing.TB, on bool) {
+	if !testing.Testing() {
+		panic("ai.SetChatBuiltinsForTest called outside a test binary")
+	}
+	prev := chatBuiltinsForTest.Swap(on)
+	t.Cleanup(func() { chatBuiltinsForTest.Store(prev) })
+}
+
+// ChatBuiltinTools is the --tools value of every Claude chat run with the
+// chat built-ins on (ChatBuiltinsOn), one-shot and warm alike. --tools is an
+// allowlist over the CLI's built-in set (MCP tools are not affected), so a
+// built-in a later CLI release adds stays hidden by default. Still hidden,
+// on purpose: AskUserQuestion, plan mode, cron, RemoteTrigger,
+// ScheduleWakeup, Monitor, Workflow, the worktree and team tools and
+// PushNotification belong to an interactive terminal session that outlives
+// a turn; PowerShell is not a Mac shell; the Artifact family is claude.ai
+// mode's alone. Every name here but chatPreAllowed reaches the chat's
+// permission gate (connectorpolicy's built-in branch). Adding a name exposes
+// it to every chat: it must be approved in
+// TestChatBuiltins_OnlyApprovedNamesExposed first.
+const ChatBuiltinTools = "ToolSearch,Bash,BashOutput,KillShell,Read,Grep,Glob,LS,Edit,Write,NotebookEdit," +
+	"WebFetch,WebSearch,TodoWrite,Agent,Skill"
+
+// SessionBuiltinTools is the warm `ai session` --tools value with the chat
+// built-ins on: the one chat set (ChatBuiltinTools).
+const SessionBuiltinTools = ChatBuiltinTools
 
 // ClaudeAISessionBuiltinTools is the warm `ai session` --tools value in
-// claude.ai mode (main chat, Claude provider, a claude.ai login — see
-// chat.ClaudeAIAvailability): SessionBuiltinTools plus Artifact, which
-// publishes to the owner's claude.ai account, and Write, which writes the
-// page's source file. The session's permission gate confines both to the
+// claude.ai mode with the chat built-ins on: the chat set plus Artifact,
+// which publishes to the owner's claude.ai account.
+const ClaudeAISessionBuiltinTools = ChatBuiltinTools + ",Artifact"
+
+// chatPreAllowed are the chat built-ins in --allowedTools (P5): they name no
+// path and run nothing on the Mac by themselves. No gated built-in is ever
+// pre-allowed (TestAllowedTools_NeverPreAllowsGatedTools): a sub-agent's or
+// a skill's call of Bash or Edit then reaches the gate like the parent's.
+const chatPreAllowed = "ToolSearch,WebSearch,TodoWrite,Agent,Skill"
+
+// ChatDisallowedTools is the deny list of a chat run with the chat built-ins
+// on: every known built-in outside ChatBuiltinTools (defence in depth behind
+// --tools, kept in step with the snapshot by
+// TestChatBuiltins_DenyListCoversSnapshot).
+var ChatDisallowedTools = withoutTools(DisallowedTools, strings.Split(ChatBuiltinTools, ","))
+
+// claudeAIChatDisallowedTools is ChatDisallowedTools minus Artifact: the
+// warm session's deny list in claude.ai mode with the chat built-ins on.
+var claudeAIChatDisallowedTools = withoutTools(ChatDisallowedTools, []string{"Artifact"})
+
+// BuiltinLists are one chat run's built-in flags: Tools is --tools,
+// PreAllowed what --allowedTools adds after the MCP tokens, Disallowed the
+// --disallowedTools base (before the Quick Connections' denied tools).
+type BuiltinLists struct {
+	Tools, PreAllowed, Disallowed string
+}
+
+// SessionBuiltins is the warm `ai session`'s built-in flags (claudeAI: in
+// claude.ai mode, whose PreAllowed the session keeps from the plain one):
+// the chat set with the chat built-ins on, the earlier set otherwise.
+func SessionBuiltins(claudeAI bool) BuiltinLists {
+	switch {
+	case ChatBuiltinsOn() && claudeAI:
+		return BuiltinLists{ClaudeAISessionBuiltinTools, chatPreAllowed, claudeAIChatDisallowedTools}
+	case ChatBuiltinsOn():
+		return BuiltinLists{SessionBuiltinTools, chatPreAllowed, ChatDisallowedTools}
+	case claudeAI:
+		return BuiltinLists{legacyClaudeAISessionBuiltinTools, WebSearchTool, ClaudeAISessionDisallowedTools}
+	}
+	return BuiltinLists{legacySessionBuiltinTools, WebSearchTool, SessionDisallowedTools}
+}
+
+// legacyChatBuiltinTools is the one-shot client's --tools value with the
+// chat built-ins off, and on any run that is not a gated chat run (a
+// pipeline, an automation agent(), a chat without its gate): ToolSearch
+// alone, which loads the deferred watchtower tool schemas.
+const legacyChatBuiltinTools = ToolSearchTool
+
+// legacySessionBuiltinTools is the warm session's --tools value with the
+// chat built-ins off: ToolSearch plus WebSearch (see SessionDisallowedTools).
+const legacySessionBuiltinTools = legacyChatBuiltinTools + "," + WebSearchTool
+
+// legacyClaudeAISessionBuiltinTools is the warm session's --tools value in
+// claude.ai mode with the chat built-ins off: plus Artifact, which publishes
+// to the owner's claude.ai account, and Write, which writes the page's
+// source file. The session's permission gate confines both to the
 // conversation's publish dir. Read and Edit stay hidden: Claude Code may run
 // a read-only built-in without asking, so the gate could not confine a Read.
-var ClaudeAISessionBuiltinTools = SessionBuiltinTools + "," + strings.Join(claudeAITools, ",")
+var legacyClaudeAISessionBuiltinTools = legacySessionBuiltinTools + "," + strings.Join(claudeAITools, ",")
 
 // claudeAITools are the built-ins claude.ai mode adds to the session and
-// unhides.
+// unhides with the chat built-ins off.
 var claudeAITools = []string{"Artifact", "Write"}
 
 // fileReadTools are the built-ins a read-folder run allows and unhides.
 var fileReadTools = []string{"Read", "Grep", "Glob", "LS"}
 
 // ReadFolderBuiltinTools is the --tools value of a read-folder run (a
-// workbench code question, Client.SetReadFolder): ChatBuiltinTools plus the
-// four file reads.
-var ReadFolderBuiltinTools = ChatBuiltinTools + "," + strings.Join(fileReadTools, ",")
+// workbench code question, Client.SetReadFolder) without the chat gate:
+// ToolSearch plus the four file reads. A gated read-folder run sees the chat
+// set, its reads inside the folder allowed by the gate.
+var ReadFolderBuiltinTools = legacyChatBuiltinTools + "," + strings.Join(fileReadTools, ",")
 
 // ReadOnlyFolderDisallowedTools is DisallowedTools minus Read, Grep, Glob
 // and LS: the hidden set of a read-folder run (Client.SetReadFolder).
@@ -603,9 +698,9 @@ func withoutTools(list string, drop []string) string {
 const ToolSearchTool = "ToolSearch"
 
 // DisallowedTools hides every built-in Claude Code tool from the chat model
-// (see buildArgs for why each group is hidden). Shared by the one-shot client
-// and the warm `ai session` backend. It is defence in depth behind the
-// ChatBuiltinTools/SessionBuiltinTools allowlist: the lines after the first
+// (see buildArgs for why each group is hidden) on a run without the chat
+// built-ins. Shared by the one-shot client and the warm `ai session`
+// backend. It is defence in depth behind the --tools allowlist: the lines after the first
 // three are the newer CLI built-ins (scheduling/remote triggers, workflows,
 // agent/task plumbing, MCP resource readers that would bypass the Quick
 // Connections allowlist, host-UI tools) — an unknown name is ignored by older
@@ -622,10 +717,10 @@ const DisallowedTools = sessionDisallowedTools + "," + WebSearchTool
 const SessionDisallowedTools = sessionDisallowedTools
 
 // ClaudeAISessionDisallowedTools is SessionDisallowedTools minus Artifact and
-// Write: the hidden set of the warm session in claude.ai mode. Every other
-// run — the one-shot client and the session outside claude.ai mode — keeps
-// both hidden, and ArtifactCheck, ArtifactComments and ArtifactData stay
-// hidden here too.
+// Write: the hidden set of the warm session in claude.ai mode with the chat
+// built-ins off. Every other such run — the one-shot client and the session
+// outside claude.ai mode — keeps both hidden, and ArtifactCheck,
+// ArtifactComments and ArtifactData stay hidden here too.
 var ClaudeAISessionDisallowedTools = withoutTools(SessionDisallowedTools, claudeAITools)
 
 // WebSearchTool is Claude Code's built-in web search tool.
@@ -722,8 +817,12 @@ func chatMCPConfig(dbPath string, mcpArgs []string, env map[string]string, ext [
 }
 
 // allowedToolsFlag builds the --allowedTools value (see AllowedTools; no
-// external servers means byte-identical to the pre-feature value).
+// external servers means byte-identical to the pre-feature value); a gated
+// chat run adds the path-free built-ins (chatPreAllowed).
 func (c *Client) allowedToolsFlag() string {
+	if c.chatGated() {
+		return AllowedTools(c.externalServers) + "," + chatPreAllowed
+	}
 	if c.watchtowerToolsSet {
 		tokens := make([]string, len(c.watchtowerTools))
 		for i, n := range c.watchtowerTools {
@@ -810,11 +909,16 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		defer close(sidCh)
 
 		args, promptStdin, payloads := c.buildArgs(systemPrompt, userMessage, "stream-json")
+		name, argv, err := c.queryProgram(args)
+		if err != nil {
+			errCh <- err
+			return
+		}
 		// runCtx ends the child when the read below fails, so the run never
 		// waits on a claude blocked writing into a pipe nobody reads.
 		runCtx, cancelRun := context.WithCancel(ctx)
 		defer cancelRun()
-		cmd := exec.CommandContext(runCtx, c.claudeCmd, args...)
+		cmd := exec.CommandContext(runCtx, name, argv...)
 		_, closePayloads, err := fsutil.AttachPayloads(cmd, payloads...)
 		if err != nil {
 			errCh <- err
@@ -851,6 +955,17 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 		defer reap()
 		cmd.Dir = c.workDir()
 		cmd.Env = c.childEnviron()
+		var in *streamInput
+		if c.streamJSON {
+			if in, err = newStreamInput(cmd); err != nil {
+				fail(err)
+				return
+			}
+			if g := c.streamHooks.Gate; g != nil {
+				// Every return after the start follows the child's Wait.
+				defer g.Ended()
+			}
+		}
 
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -867,6 +982,16 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 			return
 		}
 		closePayloads()
+		if in != nil {
+			// The message goes as a stream-json line; the input stays open
+			// for the permission answers until the result event.
+			if err := in.write(streamUserLine(userMessage)); err != nil {
+				cancelRun()
+				_ = cmd.Wait()
+				fail(classifyError(err, stderrBuf.String()))
+				return
+			}
+		}
 
 		// Lines up to maxStreamLine are read (a tool result can carry
 		// megabytes); a longer one is skipped and counted (L1).
@@ -903,9 +1028,14 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 				lines.MarkUndecodable()
 				continue
 			}
+			if in != nil && c.streamControl(&event, string(line), in) {
+				continue
+			}
 
 			hint := limits.Observe(line)
 			if event.Type == "result" {
+				// The turn is over: ending the input ends the child.
+				in.close()
 				event.limit = hint
 				captured := event
 				lastResult = &captured

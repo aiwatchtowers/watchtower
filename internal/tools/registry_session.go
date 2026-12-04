@@ -69,7 +69,9 @@ func (r *Registry) ClaimSessionCall(id int64, token string) (*db.AgentAction, bo
 	if err != nil {
 		return nil, false, err
 	}
-	ok, err := r.db.TransitionAgentAction(id, []string{"approved"}, "executing", "", "")
+	// The claim keeps result_json: a builtin_tool_call row carries its
+	// Allow always outcome there (FinishSessionCall keeps it).
+	ok, err := r.db.ClaimSessionAgentAction(id)
 	if err != nil {
 		return nil, false, err
 	}
@@ -92,14 +94,24 @@ func (r *Registry) ClaimSessionCall(id int64, token string) (*db.AgentAction, bo
 // gave none. A result that is not JSON (a tool result's text) is stored as a
 // JSON string, so result_json always decodes. A row no longer executing
 // (expired meanwhile) is ErrBadTransition, and the error carries the outcome
-// the row could not record, for the caller to log.
+// the row could not record, for the caller to log. A builtin_tool_call row
+// that carries the outcome of an Allow always press keeps it: the stored
+// result is {"rule"|"rule_error": …, "result": <call result>}. Nothing else
+// writes result_json while the row is executing, so the row read here is
+// the one the conditional update below lands on.
 func (r *Registry) FinishSessionCall(id int64, token, resultJSON, callErr string) error {
-	if _, err := r.sessionRow(id, token); err != nil {
+	row, err := r.sessionRow(id, token)
+	if err != nil {
 		return err
 	}
 	if resultJSON != "" && !json.Valid([]byte(resultJSON)) {
 		quoted, _ := json.Marshal(resultJSON) // a Go string always marshals
 		resultJSON = string(quoted)
+	}
+	if row.Tool == BuiltinToolCallTool {
+		if merged := withRuleOutcome(row.ResultJSON, resultJSON); merged != "" {
+			resultJSON = merged
+		}
 	}
 	to := "applied"
 	if callErr != "" {
@@ -154,7 +166,9 @@ func (r *Registry) ExpireSessionCall(id int64, token, reason string) (bool, erro
 // is dead) whatever their age, and the rows of any other conversation created
 // before staleBefore (no live session waits that long). A pending or approved
 // row lands `failed` with "session ended before approval"; an executing one
-// with "session ended while the call ran; outcome unknown". Such a row can
+// with "session ended while the call ran; outcome unknown" — a
+// builtin_tool_call with "interrupted" (a command cut off mid-run; NoRetry,
+// so it is never run again). Such a row can
 // never run again: Apply refuses it and only a live CLI request could. Each
 // row moves by its own conditional update, so a row a live session claims
 // meanwhile is left alone. Returns how many rows it failed.
@@ -166,13 +180,16 @@ func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Tim
 		if err != nil {
 			return n, err
 		}
-		msg := sessionEndedBeforeApproval
-		if status == "executing" {
-			msg = sessionEndedWhileRunning
-		}
 		for _, row := range rows {
 			if !r.sessionApplied(row.Tool) {
 				continue
+			}
+			msg := sessionEndedBeforeApproval
+			switch {
+			case status == "executing" && row.Tool == BuiltinToolCallTool:
+				msg = builtinCallInterrupted
+			case status == "executing":
+				msg = sessionEndedWhileRunning
 			}
 			own := conversationID != 0 && row.ConversationID == conversationID
 			if !own && row.CreatedAt >= cutoff {

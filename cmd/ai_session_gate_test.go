@@ -142,7 +142,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	opts := withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink)
 
 	assert.Equal(t, w.claudeAI.mode, opts.ClaudeAI)
-	assert.Equal(t, ai.ClaudeAISessionBuiltinTools, opts.Tools)
+	assert.Equal(t, "ToolSearch,WebSearch,Artifact,Write", opts.Tools, "the chat built-ins off: today's claude.ai set")
 	assert.Equal(t, filepath.Join(filepath.Dir(dbPath), chat.ConnectorsFileName), opts.ConnectorsFile)
 	hidden := strings.Split(opts.DisallowedTools, ",")
 	for _, tok := range strings.Split(ai.ClaudeAISessionDisallowedTools, ",") {
@@ -161,11 +161,45 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	assert.Same(t, w.claudeAI.publish, opts.Gate.Publish)
 	assert.Equal(t, map[string]bool{"claude_ai_Gmail": true}, opts.Gate.Policy.Disabled)
 
+	assert.Nil(t, opts.Gate.Builtin, "the chat built-ins off: the gate keeps the claude.ai-only table")
+
 	// Nothing switched off is an empty map, never nil (nil refuses to start).
 	cfg.AI.ClaudeAI.DisabledConnectors = nil
 	opts = withClaudeAI(claudeSessionOptions(w, nil), w, nil, sink)
 	require.NotNil(t, opts.Gate.Policy.Disabled)
 	assert.Empty(t, opts.Gate.Policy.Disabled)
+
+	// The chat built-ins on (#2595): the chat set plus Artifact, the
+	// path-free built-ins pre-allowed and nothing gated, and the same gate
+	// deciding the built-ins with the owner's rules read per call.
+	ai.SetChatBuiltinsForTest(t, true)
+	cfg.AI.ClaudeAI.DisabledConnectors = []string{"Gmail"}
+	opts = withChatBuiltins(withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink), w.database, sink)
+	assert.Equal(t, ai.ClaudeAISessionBuiltinTools, opts.Tools)
+	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent,Skill", opts.AllowedTools)
+	hidden = strings.Split(opts.DisallowedTools, ",")
+	for _, n := range []string{"Bash", "Edit", "Write", "Read", "WebFetch", "Artifact"} {
+		assert.NotContains(t, hidden, n)
+	}
+	for _, n := range []string{"ArtifactCheck", "AskUserQuestion", "mcp__claude_ai_Gmail", "mcp__acme__createIssue"} {
+		assert.Contains(t, hidden, n)
+	}
+	require.NotNil(t, opts.Gate)
+	assert.Same(t, sink, opts.Gate.Sink)
+	assert.Same(t, w.claudeAI.publish, opts.Gate.Publish, "claude.ai mode's gate, with the built-in branch on")
+	require.NotNil(t, opts.Gate.Builtin)
+	require.NotNil(t, opts.Gate.LoadRules)
+	require.NoError(t, w.database.AddChatToolRule("Bash", "git status"))
+	rules, err := opts.Gate.LoadRules()
+	require.NoError(t, err)
+	require.Len(t, rules, 1)
+
+	// Outside claude.ai mode the session gets a gate of its own.
+	plain := withChatBuiltins(claudeSessionOptions(w, nil), w.database, sink)
+	require.NotNil(t, plain.Gate)
+	assert.NotNil(t, plain.Gate.Policy.Disabled)
+	assert.NotNil(t, plain.Gate.Builtin)
+	assert.Equal(t, ai.SessionBuiltinTools, plain.Tools)
 }
 
 // The sink binds every row to the conversation, the Desktop's turn and this
@@ -532,7 +566,7 @@ func TestAISession_ClaudeAIGateEndToEnd(t *testing.T) {
 	argv := spawnArgv(t, dir)
 	assert.Equal(t, "stdio", argv[slices.Index(argv, "--permission-prompt-tool")+1])
 	assert.NotContains(t, argv, "--strict-mcp-config")
-	assert.Equal(t, ai.ClaudeAISessionBuiltinTools, argv[slices.Index(argv, "--tools")+1])
+	assert.Equal(t, ai.SessionBuiltins(true).Tools, argv[slices.Index(argv, "--tools")+1])
 	answers := controlAnswers(t, filepath.Join(dir, "stdin"))
 	require.Len(t, answers["r-read"], 1)
 	assert.Equal(t, "allow", answers["r-read"][0]["behavior"], "a connector read runs without a row")
@@ -577,8 +611,11 @@ func TestClaudeSessionOptions_APIKeyEnvTurnsClaudeAIOff(t *testing.T) {
 	r.close()
 	args := spawnArgv(t, dir)
 	assert.Contains(t, args, "--strict-mcp-config")
-	assert.NotContains(t, args, "--permission-prompt-tool")
-	assert.Equal(t, ai.SessionBuiltinTools, args[slices.Index(args, "--tools")+1])
+	// Every Claude chat child asks its gate (#2595); without claude.ai mode
+	// (and with the chat built-ins off) this one has none, so each request
+	// is denied.
+	assert.Equal(t, "stdio", args[slices.Index(args, "--permission-prompt-tool")+1])
+	assert.Equal(t, "ToolSearch,WebSearch", args[slices.Index(args, "--tools")+1])
 	assert.Equal(t, ai.SessionDisallowedTools, args[slices.Index(args, "--disallowedTools")+1])
 	assert.Equal(t, "mcp__watchtower,"+ai.WebSearchTool, args[slices.Index(args, "--allowedTools")+1])
 	_, err := os.Stat(filepath.Join(chat.NeutralWorkDir(), "publish"))

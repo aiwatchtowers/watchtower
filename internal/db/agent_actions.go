@@ -253,6 +253,32 @@ func (db *DB) ApproveAgentActionWithArgs(id int64, oldArgs, newArgs string) (boo
 	return db.actionChanged(id, res)
 }
 
+// ClaimSessionAgentAction moves an approved session call to executing and
+// keeps its result_json: a builtin_tool_call row carries the outcome of the
+// owner's Allow always there (SetPendingAgentActionResult), which the call's
+// finish keeps beside its result. False means the row was not approved.
+func (db *DB) ClaimSessionAgentAction(id int64) (bool, error) {
+	res, err := db.Exec(`UPDATE agent_actions SET status = 'executing', error = ''
+		WHERE id = ? AND status = 'approved'`, id)
+	if err != nil {
+		return false, fmt.Errorf("claiming agent action %d: %w", id, err)
+	}
+	// approved → executing touches no open approval (TransitionAgentAction).
+	return db.actionChangedIf(id, res, false)
+}
+
+// SetPendingAgentActionResult stores resultJSON on a row that is still
+// pending (the outcome of an Allow always press, written before the
+// approve so the session's claim and finish see it). False means the row
+// is no longer pending.
+func (db *DB) SetPendingAgentActionResult(id int64, resultJSON string) (bool, error) {
+	res, err := db.Exec(`UPDATE agent_actions SET result_json = ? WHERE id = ? AND status = 'pending'`, resultJSON, id)
+	if err != nil {
+		return false, fmt.Errorf("recording agent action %d's result: %w", id, err)
+	}
+	return db.actionChangedIf(id, res, false)
+}
+
 // SettleSaveAutomationFromDraft marks a pending save_automation row applied
 // because the owner saved its recipe from the editor's draft (the proposal's
 // Open Draft, ask #1985) instead of approving it: decided_at and applied_at

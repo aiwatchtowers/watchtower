@@ -141,7 +141,7 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
-    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
+    public static let noRetryTools: Set<String> = ["builtin_tool_call", "propose_inbox_route"]
 
     /// A failed row of a no-retry tool the owner has not dismissed: nothing runs it again, so its card offers Dismiss
     /// (`Registry.DismissFailed`), which takes it off the Inbox badge, beside `askAgainNote`.

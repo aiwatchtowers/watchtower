@@ -27,6 +27,7 @@ var (
 	actionsFlagForce        bool
 	actionsFlagPatch        string
 	actionsFlagArgsSHA256   string
+	actionsFlagAlways       bool
 
 	actionsProposeFlagTool        string
 	actionsProposeFlagSurface     string
@@ -133,6 +134,9 @@ func init() {
 		"the owner's edits as a JSON object, merged into the pending row before it is approved (e.g. a Slack message's text)")
 	actionsApproveCmd.Flags().StringVar(&actionsFlagArgsSHA256, "args-sha256", "",
 		"sha256 (hex) of the args_json the owner was shown; the approve is refused if the stored args differ")
+	actionsApproveCmd.Flags().BoolVar(&actionsFlagAlways, "always", false,
+		"a chat's built-in call (builtin_tool_call): also save the Allow always rule its card offers; "+
+			"a rule that cannot be saved still lets the call run once")
 	actionsProposeCmd.Flags().StringVar(&actionsProposeFlagTool, "tool", "", "the tool (an inbox-surface tool)")
 	actionsProposeCmd.Flags().StringVar(&actionsProposeFlagSurface, "surface", "", "the surface: inbox")
 	actionsProposeCmd.Flags().StringVar(&actionsProposeFlagContextType, "context-type", "",
@@ -533,7 +537,65 @@ func runActionsApprove(cmd *cobra.Command, args []string) error {
 	if err := confirmWithOwner("approve an action", actionConfirmDetail(args[0])); err != nil {
 		return err
 	}
+	if actionsFlagAlways {
+		if err := saveAlwaysRule(cmd, args[0]); err != nil {
+			return err
+		}
+	}
 	return decideAndMaybeApply(cmd, args[0], "approved", true)
+}
+
+// saveAlwaysRule is `approve --always`'s first half (#2595): on a pending
+// builtin_tool_call row whose card offers an Allow always rule, it writes
+// the rule (chat_tool_rules, idempotent) and then stores the outcome on the
+// row while it is still pending — {"rule": "saved"} or {"rule_error": …} —
+// so the chat process that claims and finishes the call keeps it
+// (Registry.FinishSessionCall). A rule that cannot be saved is said on
+// stderr ("rule not saved: …") and the approve goes on: the press was
+// Allow, so the call runs once (exit 0). A row that is no longer pending
+// gets no rule; the approve then reports why it cannot be approved.
+func saveAlwaysRule(cmd *cobra.Command, idArg string) error {
+	id, err := parseActionID(idArg)
+	if err != nil {
+		return err
+	}
+	database, _, err := openActionsCmd()
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	row, err := database.GetAgentAction(id)
+	if err != nil {
+		return fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row == nil {
+		return fmt.Errorf("no action #%d", id)
+	}
+	var call tools.StoredBuiltinCall
+	if row.Tool == tools.BuiltinToolCallTool {
+		if err := json.Unmarshal([]byte(row.ArgsJSON), &call); err != nil {
+			return fmt.Errorf("reading action #%d: %w", id, err)
+		}
+	}
+	if call.AlwaysKey == "" {
+		return usageError("--always: action #%d offers no Allow always rule", id)
+	}
+	if row.Status != "pending" {
+		return nil
+	}
+	var ruleErr error
+	if tool, pattern, ok := strings.Cut(call.AlwaysKey, "\x00"); ok {
+		ruleErr = database.AddChatToolRule(tool, pattern)
+	} else {
+		ruleErr = errors.New("the card's rule is malformed")
+	}
+	if _, err := database.SetPendingAgentActionResult(id, tools.RuleOutcomeJSON(ruleErr)); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "rule outcome not recorded on action #%d: %v\n", id, err)
+	}
+	if ruleErr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "rule not saved: %v\n", ruleErr)
+	}
+	return nil
 }
 
 func runActionsReject(cmd *cobra.Command, args []string) error {
