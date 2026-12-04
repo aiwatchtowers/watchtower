@@ -93,7 +93,7 @@ enum SessionDecisionsMockShotFixtures {
     }
 }
 
-private enum DecisionFilter: Hashable { case all, withYou, watchman, agent }
+private enum SessionDecisionFilter: Hashable { case all, withYou, watchman, agent }
 
 @MainActor
 struct SessionDecisionsMockShot: View {
@@ -117,10 +117,18 @@ struct SessionDecisionsMockShot: View {
         .detailBackground()
     }
 
+    private typealias Counts = (all: Int, withYou: Int, watchman: Int, agent: Int)
+
+    private func counts(_ rows: [Fixtures.Row]) -> Counts {
+        (rows.count, rows.filter { $0.who == .owner }.count, rows.filter { $0.who == .watchman }.count,
+         rows.filter { $0.who == .agent }.count)
+    }
+
     // MARK: - Session tab
 
     private var sessionTab: some View {
-        ScrollView {
+        let rows = Fixtures.rows.filter { $0.session == "Session 7" }
+        return ScrollView {
             VStack(alignment: .leading, spacing: Spacing.wide) {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
                     Text("Session 7").font(.headline)
@@ -129,7 +137,7 @@ struct SessionDecisionsMockShot: View {
                 // The line the report shows above "On you"; it opens the list below.
                 HStack(spacing: Spacing.compact) {
                     Image(systemName: "list.bullet.clipboard").foregroundStyle(.secondary)
-                    Text("Decisions: 6 — agent 3").fontWeight(.medium)
+                    Text("Decisions: \(rows.count) — agent \(counts(rows).agent)").fontWeight(.medium)
                     Spacer(minLength: Spacing.compact)
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                 }
@@ -139,7 +147,7 @@ struct SessionDecisionsMockShot: View {
                     SectionHeader(title: "On you", systemImage: "person.crop.circle")
                     Text("Approve the queued settings write").font(.caption).foregroundStyle(.secondary)
                 }
-                decisionsSection(rows: Fixtures.rows, showSession: false)
+                decisionsSection(rows: rows, showSession: false)
             }
             .padding(Spacing.large)
         }
@@ -155,7 +163,7 @@ struct SessionDecisionsMockShot: View {
                     Text("Single-user lock file").font(.headline).lineLimit(1)
                 }
                 decisionsSection(rows: Fixtures.rows.filter { $0.target == "#2617" }, showSession: false,
-                                 showTarget: false, counts: (0, 0, 2))
+                                 showTarget: false)
             }
             .padding(Spacing.large)
         }
@@ -171,7 +179,7 @@ struct SessionDecisionsMockShot: View {
                     Spacer(minLength: Spacing.compact)
                     MenuLabel(text: "All sessions", systemImage: "terminal", color: Tone.status("gray"))
                 }
-                filterRow(selected: .all, counts: (6, 2, 1, 3))
+                filterRow(selected: .all, counts: counts(Fixtures.rows))
                 rowsList(Fixtures.rows, showSession: true)
             }
             .padding(Spacing.large)
@@ -204,24 +212,24 @@ struct SessionDecisionsMockShot: View {
     // MARK: - Shared list pieces
 
     private func decisionsSection(
-        rows: [Fixtures.Row], showSession: Bool, showTarget: Bool = true, counts: (Int, Int, Int)? = nil
+        rows: [Fixtures.Row], showSession: Bool, showTarget: Bool = true
     ) -> some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             SectionHeader(title: "Decisions", systemImage: "list.bullet.clipboard", count: rows.count)
-            filterRow(selected: .all, counts: (rows.count, counts?.0 ?? 2, counts?.1 ?? 1, counts?.2 ?? 3))
+            filterRow(selected: .all, counts: counts(rows))
             rowsList(rows, showSession: showSession, showTarget: showTarget)
         }
     }
 
-    private func filterRow(selected: DecisionFilter, counts: (Int, Int, Int, Int)) -> some View {
+    private func filterRow(selected: SessionDecisionFilter, counts: Counts) -> some View {
         KitSegmentedPicker(
             title: "Who decided",
             selection: .constant(selected),
             segments: [
-                KitSegment(value: .all, title: "\(Fixtures.allFilter) \(counts.0)"),
-                KitSegment(value: .withYou, title: "\(Fixtures.withYouFilter) \(counts.1)"),
-                KitSegment(value: .watchman, title: "\(Fixtures.watchmanFilter) \(counts.2)"),
-                KitSegment(value: .agent, title: "\(Fixtures.agentFilter) \(counts.3)")
+                KitSegment(value: .all, title: "\(Fixtures.allFilter) \(counts.all)"),
+                KitSegment(value: .withYou, title: "\(Fixtures.withYouFilter) \(counts.withYou)"),
+                KitSegment(value: .watchman, title: "\(Fixtures.watchmanFilter) \(counts.watchman)"),
+                KitSegment(value: .agent, title: "\(Fixtures.agentFilter) \(counts.agent)")
             ]
         )
         .fixedSize()
@@ -230,7 +238,7 @@ struct SessionDecisionsMockShot: View {
     private func rowsList(_ rows: [Fixtures.Row], showSession: Bool, showTarget: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(rows) { row in
-                DecisionRowMock(row: row, showSession: showSession, showTarget: showTarget)
+                SessionDecisionRowMock(row: row, showSession: showSession, showTarget: showTarget)
             }
         }
     }
@@ -252,7 +260,7 @@ struct SessionDecisionsMockShot: View {
             .padding(.horizontal, Spacing.medium)
             .padding(.vertical, Spacing.regular)
             // The compact card of the decision, pinned under the strip.
-            DecisionRowMock(row: row, showSession: false, showTarget: true, compact: true)
+            SessionDecisionRowMock(row: row, showSession: false, showTarget: true, compact: true)
                 .padding(.horizontal, Spacing.medium)
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -293,7 +301,7 @@ struct SessionDecisionsMockShot: View {
 /// source, time, target and Discuss. The compact form (the Discuss card) has
 /// no Discuss button.
 @MainActor
-private struct DecisionRowMock: View {
+private struct SessionDecisionRowMock: View {
     typealias Fixtures = SessionDecisionsMockShotFixtures
     let row: Fixtures.Row
     let showSession: Bool

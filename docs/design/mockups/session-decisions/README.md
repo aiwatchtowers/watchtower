@@ -4,7 +4,7 @@ Board #2640, spec `docs/superpowers/specs/2026-12-04-session-decisions-design.md
 
 ## Session tab
 
-The session report gains one line, **Decisions: 6 — agent 3**, above "On you"; it opens the session's list, shown here below it as a **Decisions** section with the filter chips and the rows.
+The session report gains one line, **Decisions: 3 — agent 2**, above "On you"; it opens the session's list, shown here below it as a **Decisions** section with the filter chips and the rows.
 
 | Light | Dark |
 |---|---|
