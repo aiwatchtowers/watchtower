@@ -316,11 +316,12 @@ func ownersStop(items []db.WatchmanItem) bool {
 }
 
 // unsettledCall reports a merge item whose merge call's fate is not recorded:
-// marked, not merged, not parked on the PR's close or on a wrong base
-// (db.WatchmanUnsettledMergeCalls' rule).
+// marked, not merged, not parked on the PR's close, on an open retarget or
+// on a merge into another base (db.WatchmanUnsettledMergeCalls' rule).
 func unsettledCall(m db.WatchmanItem) bool {
 	return isMergeMark(m.Error) && m.Outcome != OutcomeMerged && (m.Outcome != OutcomeParked ||
-		(m.ParkReason != reasonPRClosed && !strings.HasPrefix(m.ParkReason, db.WatchmanParkWrongBasePrefix)))
+		(m.ParkReason != reasonPRClosed && !strings.HasPrefix(m.ParkReason, db.WatchmanParkWrongBasePrefix) &&
+			!strings.HasPrefix(m.ParkReason, db.WatchmanParkMergedWrongBasePrefix)))
 }
 
 // umbrellaLanding reads the umbrella's newest landing in def among its items
