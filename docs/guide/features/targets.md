@@ -115,6 +115,8 @@ action: nav:targets
 
 **Today** shows active targets that are overdue, due today, or high priority. **All Targets** holds the rest. The sidebar badge shows the overdue count in red when there are overdue targets, otherwise the active count.
 
+Before the assistant runs a command, edits a file, reads outside the target's folder or fetches a page, its chat shows a card (**Run a command**, **Edit a file**) with the whole call, **Deny**, **Allow always “…”** and **Allow**. **Allow always** saves a rule in **Settings → Profile → Allowed without asking**. A command that chains several commands or touches credentials offers only **Allow**; an unanswered card expires after 15 minutes. The same card appears in idea, track, meeting, review and **Not clear?** chats.
+
 On a **NEXT STEP** card, the refresh button regenerates it on demand. After you edit the target or chat about it, a **Context changed since this step** strip appears with **Refresh step**. A target with no step shows **Suggest a next step** and **Generate**.
 
 ## When it's empty or wrong

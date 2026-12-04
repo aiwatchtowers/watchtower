@@ -41,7 +41,7 @@ extension AgentActionCard {
             case diffStat
             /// The unified diff, monospaced, scrollable.
             case diff
-            /// A labelled value ("Pattern: TODO").
+            /// A labelled value ("Pattern: *.swift").
             case field(String)
             /// The folder, the compound line, the gate's reason, the clip note.
             case secondary

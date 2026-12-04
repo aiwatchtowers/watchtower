@@ -40,14 +40,26 @@ final class BuiltinCallCardTests: XCTestCase {
     func testAllowAlwaysSendsApproveWithAlways() async throws {
         XCTAssertEqual(AgentActionCard.builtinButtons(for: shown, proposal: BuiltinCallProposal(action: shown), canAlways: true),
                        [.deny, .allowAlways("Allow always “git log”"), .allow])
-        await center.client.decide(shown, .approveAlways, permissions: true)
+        try await answer(.approveAlways)
         XCTAssertEqual(try recorder.params(ChatActionAnswerParams.self),
                        [ChatActionAnswerParams(actionID: 41, decision: .approve, argsSHA256: "abc123", always: true)])
     }
 
     func testPlainAllowSendsNoAlways() async throws {
-        await center.client.decide(shown, .approve, permissions: true)
+        try await answer(.approve)
         XCTAssertEqual(try recorder.params(ChatActionAnswerParams.self).first?.always, nil)
+    }
+
+    /// Sends `decision` and lets the hub apply it (the answer waits for the hub's reply).
+    private func answer(_ decision: ChatApprovalDecision) async throws {
+        let shown = shown
+        let sent = Task { await center.client.decide(shown, decision, permissions: true) }
+        try await poll({ (try? self.recorder.params(ChatActionAnswerParams.self).count) == 1 }, "answer")
+        var echo = ActionRequestPayload(id: RecordingChatSender.actionID(1), kind: .chatActionAnswer, entityID: nil,
+                                        createdAt: ChatFixture.now)
+        echo.status = .applied
+        center.receiveApplied(echo)
+        await sent.value
     }
 
     func testGrantOffSaysApproveOnTheMac() async throws {
@@ -79,7 +91,7 @@ final class BuiltinCallCardTests: XCTestCase {
                                 targetUntil: "", superseded: false, disclosure: "", recipeText: "", diff: [],
                                 recipeClipped: false, argsDisplay: Self.args, argsComplete: true, external: true)
         approval.ruleSaved = true
-        XCTAssertEqual(InboxApprovalState.ruleOutcomeJSON(approval), #"{"rule":"saved"}"#)
+        XCTAssertEqual(ChatAgentAction.ruleOutcomeJSON(approval), #"{"rule":"saved"}"#)
         approval.ruleSaved = nil
         approval.ruleError = "disk full"
         approval.status = "applied"
@@ -89,6 +101,6 @@ final class BuiltinCallCardTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.builtinLines(for: action, proposal: BuiltinCallProposal(action: action),
                                                     diffShown: false, cutNote: ""),
                        [.init(.plain, "Allowed once — the rule was not saved: disk full")])
-        XCTAssertEqual(InboxApprovalState.ruleOutcomeJSON(nil), "")
+        XCTAssertEqual(ChatAgentAction.ruleOutcomeJSON(nil), "")
     }
 }

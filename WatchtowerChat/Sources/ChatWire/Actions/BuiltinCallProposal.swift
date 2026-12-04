@@ -266,10 +266,12 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         return words
     }
 
-    /// The pending card's header: "waiting 0:42" since the row was proposed; "Waiting" when the time is unknown.
+    /// The pending card's header: "waiting 0:42" since the row was proposed; "Waiting" when the time is unknown or
+    /// past an hour (the gate expires a call after 15 minutes, so a longer count means a skewed clock, not a wait).
     public static func waitingLabel(createdAt: String, now: Date) -> String {
         guard let created = ISO8601DateFormatter().date(from: createdAt) else { return "Waiting" }
         let seconds = max(0, Int(now.timeIntervalSince(created)))
+        guard seconds < 3600 else { return "Waiting" }
         return String(format: "waiting %d:%02d", seconds / 60, seconds % 60)
     }
 

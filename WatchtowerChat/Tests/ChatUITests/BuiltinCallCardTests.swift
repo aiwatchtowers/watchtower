@@ -7,7 +7,11 @@ import XCTest
 /// closes to, the same rules on the Mac and the phone.
 final class BuiltinCallCardTests: XCTestCase {
     private func action(
-        _ tool: String, _ input: String, extra: String = "", status: String = "pending", error: String = "",
+        _ tool: String,
+        _ input: String,
+        extra: String = "",
+        status: String = "pending",
+        error: String = "",
         result: String = ""
     ) -> ChatAgentAction {
         ChatAgentAction(id: 7, tool: BuiltinCallProposal.tool, external: true,
@@ -87,7 +91,7 @@ final class BuiltinCallCardTests: XCTestCase {
                     status: "approved", result: #"{"rule":"saved"}"#), "Allowed always · git log"),
             (action("Bash", #"{"command":"ls"}"#, status: "rejected"), "Denied"),
             (action("Bash", #"{"command":"ls"}"#, status: "rejected", error: ConnectorCallProposal.notApprovedInTime),
-             "Expired — no answer in 15 min"),
+             "Expired — no answer in 15 min")
         ]
         for (card, line) in cases {
             XCTAssertEqual(lines(card), [.init(.plain, line)], line)
@@ -130,10 +134,21 @@ final class BuiltinCallCardTests: XCTestCase {
     /// The card's views draw without a host for each state (a smoke render of the whole body).
     @MainActor
     func testCardRendersEveryState() {
-        let services = ChatApprovalServices(approveAlways: { _ in })
+        var services = ChatApprovalServices()
+        services.approveAlways = { _ in }
         for card in [gitLog, action("Bash", #"{"command":"ls"}"#, status: "rejected")] {
             let host = AgentActionCard(action: card, services: services)
             XCTAssertNotNil(ImageRenderer(content: host.frame(width: 480)).cgImage)
         }
+    }
+}
+
+/// A proposal whose raw args pin `workbench_id` leads its card with the workbench's name (#2595 carryover 6).
+final class WorkbenchNameCardTests: XCTestCase {
+    func testCardNamesTheWorkbench() {
+        let action = ChatAgentAction(id: 9, tool: "add_comment", argsJSON: #"{"workbench_id":3,"body":"Looks good"}"#)
+        XCTAssertEqual(AgentActionCard.bodyLines(for: action) { $0 == 3 ? "acme" : nil }.first,
+                       "Workbench: acme")
+        XCTAssertEqual(AgentActionCard.bodyLines(for: action).first, "Workbench: #3", "the id when the name is not known")
     }
 }

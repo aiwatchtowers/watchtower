@@ -246,9 +246,14 @@ public struct ChatActionAnswerParams: Codable, Hashable, Sendable {
     public let actionID: Int64
     public let decision: ChatActionDecision
     public let argsSHA256: String
-    public let always: Bool?
+    public let always: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
-    public init(actionID: Int64, decision: ChatActionDecision, argsSHA256: String, always: Bool? = nil) {
+    public init(
+        actionID: Int64,
+        decision: ChatActionDecision,
+        argsSHA256: String,
+        always: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+    ) {
         self.actionID = actionID
         self.decision = decision
         self.argsSHA256 = argsSHA256

@@ -201,10 +201,12 @@ final class BuiltinCallProposalTests: XCTestCase {
         XCTAssertEqual(BuiltinCallProposal.ruleWords("Allow example.com always"), "example.com")
     }
 
-    func testWaitingLabel() {
-        let now = ISO8601DateFormatter().date(from: "2026-12-04T10:00:42Z")!
+    func testWaitingLabel() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-04T10:00:42Z"))
         XCTAssertEqual(BuiltinCallProposal.waitingLabel(createdAt: "2026-12-04T10:00:00Z", now: now), "waiting 0:42")
         XCTAssertEqual(BuiltinCallProposal.waitingLabel(createdAt: "", now: now), "Waiting")
+        XCTAssertEqual(BuiltinCallProposal.waitingLabel(createdAt: "2026-12-04T08:00:00Z", now: now), "Waiting",
+                       "past an hour the count means a skewed clock")
     }
 
     /// Args clipped on the way still name the tool and, when the clip left it whole, the target (carried from Task 7).

@@ -12,7 +12,9 @@ public struct ChatHostText: Equatable, Sendable {
     public var builtinCallCut: String
 
     public init(
-        messageCut: String, artifactCut: String, chooseSlackWorkspace: String,
+        messageCut: String,
+        artifactCut: String,
+        chooseSlackWorkspace: String,
         builtinCallCut: String = "This call is too long to show in full here — answer it where it is shown whole."
     ) {
         self.messageCut = messageCut
