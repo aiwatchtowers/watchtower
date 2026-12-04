@@ -195,7 +195,7 @@ final class InboxTuningPanelTests: XCTestCase {
     }
 
     private func ai(_ chat: InboxTuningChat) -> ChatToolMode? {
-        chat.engine.spec.toolAccess.toolMode(key: chat.engine.spec.key, turnID: "t")
+        chat.engine.spec.toolAccess.toolMode(key: chat.engine.spec.key, turnID: "t", provider: "claude")
     }
 
     // MARK: - Cards

@@ -17,7 +17,7 @@ func TestCapabilities_TableMatchesSpec(t *testing.T) {
 		"claude": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "token", Usage: "split",
 			CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: "tools", TurnCap: "native",
 			Interrupt: "in_turn", WarmSession: true, ClaudeAITools: true, ReservePeer: "codex", Quota: true,
-			Connect: "browser"},
+			Connect: "browser", ChatGate: true},
 		"codex": {Tools: "watchtower+quick_connections", ToolEvents: true, TextStream: "message", Usage: "split",
 			Images: true, WebSearch: true, ReadFolder: "shell_sandbox", TurnCap: "counted", Interrupt: "kill_turn",
 			ReservePeer: "claude", Quota: true, Connect: "words"},
@@ -69,7 +69,21 @@ func TestCapabilities_JSONKeysPinned(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"tools", "tool_events", "text_stream", "usage", "cost_reported", "images",
 		"pdfs", "web_search", "read_folder", "turn_cap", "interrupt", "warm_session", "claude_ai_tools",
-		"reserve_peer", "quota", "connect"}, keys)
+		"reserve_peer", "quota", "connect", "chat_gate"}, keys)
+}
+
+// The chat gate (chat workbench parity, 2026-12-03): only claude holds each
+// tool call of a chat run for the owner, so only claude runs a read-folder
+// turn with the chat tools; codex's shell and ollama's runtime B do not.
+func TestCaps_ChatGateOnlyClaude(t *testing.T) {
+	want := map[string]bool{"claude": true, "codex": false, "ollama": false}
+	for _, p := range All() {
+		got, ok := CapsFor(p.ID)
+		require.True(t, ok, p.ID)
+		assert.Equal(t, want[p.ID], got.ChatGate, p.ID)
+	}
+	assert.Len(t, All(), len(want), "a new provider names its chat gate here")
+	assert.False(t, CapsOf("gemini").ChatGate, "an unknown id has no gate")
 }
 
 // How each provider's agent can guide a connection (agent connect, #2133):

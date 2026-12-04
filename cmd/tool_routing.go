@@ -44,7 +44,9 @@ func newToolRouteProvider(cfg *config.Config, build func(*config.Config) (ai.Pro
 
 // checkLeaf refuses a read-folder query on a selected provider with no
 // file tools as a capability error; the leaf itself was built with the
-// folder and the chat events (newQueryClient's options).
+// folder and the chat events (newQueryClient's options). A selected
+// provider without the chat gate is not refused: its leaf was built without
+// the chat tools (routedQueryLeaf).
 func (p *toolRouteProvider) checkLeaf(selected string) error {
 	if p.readFolder != "" && !providers.ByID(selected).Caps.ReadsFolder() {
 		return providers.CapabilityError(selected, providers.ReviewReadonly,

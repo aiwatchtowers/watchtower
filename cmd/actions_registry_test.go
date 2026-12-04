@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
@@ -313,11 +315,33 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 		"list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
 		"list_coach_proposals", "propose_tuning_edit",
 	}
+	// The tools that act for the calling terminal session and the tuning
+	// tools stay project-surface only; every other workbench tool is on every
+	// chat too, a proposal there naming its workbench by the chat's binding or
+	// workbench_id (spec 2026-12-03-chat-workbench-parity-design §1, asks
+	// #2068, #2069, #2078), with list_workbenches on the chats only.
+	projectOnly := []string{"finish_session", "set_session_target", "annotate_changes", "send_to_session",
+		"start_session", "answer_review_question", "get_agent_report", "list_agent_sessions", "get_agent_session",
+		"get_llm_usage", "list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
+		"list_coach_proposals", "propose_tuning_edit"}
 	project := surfaceToolNames(reg, "project")
 	for _, p := range workbenchTools {
 		assert.True(t, project[p], "%s missing on the project surface", p)
-		assert.False(t, main[p] || target[p] || reaction[p], "%s is project-surface only", p)
+		assert.False(t, reaction[p], "%s is never on the reaction surface", p)
+		if slices.Contains(projectOnly, p) {
+			assert.False(t, main[p] || target[p], "%s is project-surface only", p)
+			continue
+		}
+		tool, ok := reg.Get(p)
+		require.True(t, ok, p)
+		assert.Equal(t, append([]string{tools.WorkbenchSurface}, tools.AllChatSurfaces()...), tool.Surfaces, p)
+		assert.True(t, tool.AcceptsWorkbenchArg, "%s names its workbench by workbench_id in an unbound chat", p)
+		assert.False(t, tool.External, "%s stays on this machine", p)
 	}
+	lw, ok := reg.Get(tools.ListWorkbenchesTool)
+	require.True(t, ok, "list_workbenches missing")
+	assert.Equal(t, tools.AccessRead, lw.Access)
+	assert.Equal(t, tools.AllChatSurfaces(), lw.Surfaces, "list_workbenches is on the chats only")
 	for _, rt := range tools.ReadTools() {
 		assert.True(t, project[rt.Name], "read tool %s missing on the project surface", rt.Name)
 	}
@@ -469,4 +493,28 @@ func TestBuildToolRegistry_TuningToolsOnWorkbench(t *testing.T) {
 		assert.False(t, main[name], "%s leaked onto main", name)
 	}
 	assert.Empty(t, tools.UndecidedReadTools(reg.All()))
+}
+
+// Every workbench write tool a chat is offered is named in that surface's
+// actions contract (spec 2026-12-03 §1): the prompt and the tool list agree,
+// on the Mac's chats (Swift twin, same fixtures) and the Go engine's.
+func TestBuildToolRegistry_ChatContractNamesItsWorkbenchWrites(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	for _, surface := range tools.AllChatSurfaces() {
+		contract := chat.ActionsContract(surface)
+		var named int
+		listed, err := reg.ListFor(tools.Binding{Surface: surface})
+		require.NoError(t, err)
+		for _, tl := range listed {
+			if tl.AcceptsWorkbenchArg && tl.Access == tools.AccessWrite {
+				named++
+				assert.Contains(t, contract, "- "+tl.Name+" — ", "%s on %s", tl.Name, surface)
+			}
+		}
+		assert.NotZero(t, named, surface)
+	}
 }

@@ -326,3 +326,14 @@ func TestParts_SignInHintFollowsTheRegistry(t *testing.T) {
 	assert.Equal(t, "Check its settings in Settings → AI.", signInHint("ollama"))
 	assert.Equal(t, "Check its settings in Settings → AI.", signInHint("nope"))
 }
+
+// TestErrorText_ToolsUnverifiedSendsTheOwnerToTheItemFirst: a reply whose
+// recorded tool calls could not be read may have made pre-approved changes,
+// which are not in Needs approval; the text (WatchtowerChatText's twin) says
+// to check the item it worked on before asking again, and it never retries.
+func TestErrorText_ToolsUnverifiedSendsTheOwnerToTheItemFirst(t *testing.T) {
+	assert.Equal(t, "The assistant may already have made changes, and Watchtower couldn't check them. "+
+		"Check the item it was working on, and Inbox › Needs approval for anything still waiting, before asking again.",
+		ErrorText("tools_unverified", ""))
+	assert.False(t, errorRetryable("tools_unverified"))
+}

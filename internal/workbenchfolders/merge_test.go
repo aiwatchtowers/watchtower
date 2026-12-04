@@ -556,3 +556,81 @@ func TestMergeOfAMissingBench(t *testing.T) {
 	_, err = d.GetWorkbench(a)
 	require.NoError(t, err)
 }
+
+// A chat's proposal of a workbench tool pins its bench in args_json, not in
+// its context. On a merge a pending or approved one naming B closes as
+// failed with the reason, its arguments unchanged (AGENT-07: approval binds
+// the args the owner saw); an executing row is left to its Apply; a decided
+// row, a row naming another bench, a session row and a non-workbench tool's
+// row (save_automation) are not touched.
+func TestMergeClosesOpenChatProposals(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	other := bench(t, d, "misc", dir(t, "misc"))
+	insert := func(tool, surface, args, status string) int64 {
+		res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, surface, context_type, context_id, status)
+			VALUES (?, ?, ?, '', '', ?)`, tool, args, surface, status)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	pinned := func(wb int64) string { return fmt.Sprintf(`{"target_id":5,"status":"done","workbench_id":%d}`, wb) }
+	pending := insert("update_target", "main", pinned(b), "pending")
+	approved := insert("ask_owner", "target", pinned(b), "approved")
+	executing := insert("update_target", "main", pinned(b), "executing")
+	applied := insert("update_target", "main", pinned(b), "applied")
+	elsewhere := insert("update_target", "main", pinned(other), "pending")
+	unpinned := insert("update_target", "main", `{"target_id":5,"status":"done"}`, "pending")
+	saveAutomation := insert("save_automation", "main", fmt.Sprintf(`{"slug":"x","recipe_text":"y","workbench_id":%d}`, b), "pending")
+	automationRun := insert("update_target", "automation", pinned(b), "pending")
+
+	// The hook reads the row from another connection: it sees "failed" only
+	// once the merge committed.
+	heard := map[string]string{}
+	d.SetApprovalHook(func(ref string) {
+		var status string
+		_, id, err := db.ParseApprovalRef(ref)
+		require.NoError(t, err)
+		require.NoError(t, d.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, id).Scan(&status))
+		heard[ref] = status
+	})
+	t.Cleanup(func() { d.SetApprovalHook(nil) })
+
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{pending, approved}, rep.ClosedActions)
+	assert.Equal(t, map[string]string{db.ActionRef(pending): "failed", db.ActionRef(approved): "failed"}, heard,
+		"the approval hook hears of each closed row after the commit")
+	var awaiting int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id IN (?, ?) AND `+db.AwaitingOwnerClause,
+		pending, approved).Scan(&awaiting))
+	assert.Zero(t, awaiting, "a closed row waits on no one (Needs approval)")
+	for _, id := range []int64{pending, approved} {
+		r, err := d.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.NotEmpty(t, r.AppliedAt, "the next turn's ACTIONS block reads applied_at")
+		assert.NotEmpty(t, r.DismissedAt, "settled: no Retry")
+	}
+	type row struct{ args, status, errText string }
+	read := func(id int64) row {
+		var r row
+		require.NoError(t, d.QueryRow(`SELECT args_json, status, error FROM agent_actions WHERE id = ?`, id).
+			Scan(&r.args, &r.status, &r.errText))
+		return r
+	}
+	for _, id := range []int64{pending, approved} {
+		r := read(id)
+		assert.Equal(t, "failed", r.status)
+		assert.Contains(t, r.errText, fmt.Sprintf("workbench %d (tools) was merged into workbench %d (acme); ask the chat again", b, a))
+		assert.JSONEq(t, pinned(b), r.args, "never re-pinned")
+	}
+	assert.Equal(t, row{pinned(b), "executing", ""}, read(executing), "left to its Apply")
+	assert.Equal(t, row{pinned(b), "applied", ""}, read(applied))
+	assert.Equal(t, row{pinned(other), "pending", ""}, read(elsewhere))
+	assert.Equal(t, "pending", read(unpinned).status)
+	assert.Equal(t, row{fmt.Sprintf(`{"slug":"x","recipe_text":"y","workbench_id":%d}`, b), "pending", ""}, read(saveAutomation))
+	assert.Equal(t, "pending", read(automationRun).status)
+}

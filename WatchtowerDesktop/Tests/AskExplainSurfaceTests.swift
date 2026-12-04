@@ -195,7 +195,8 @@ final class AskExplainSurfaceTests: XCTestCase {
         XCTAssertEqual(spec.key.contextID, "\(fx.projectID):\(ask.id):q2")
         XCTAssertEqual(spec.key.conversationID, 7)
         XCTAssertEqual(spec.persistence, .database(conversationID: 7))
-        XCTAssertEqual(spec.toolAccess, .draftOnly, "the assistant never changes anything (D6)")
+        XCTAssertEqual(spec.toolAccess, .actions(surface: "main"),
+                       "the main chat's tools, every write a proposal (spec 2026-12-03 §1, D2)")
         let options = spec.runOptions()
         XCTAssertEqual(options.readFolder, "/tmp/acme-explain")
         XCTAssertEqual(options.purpose, "ask.explain")
@@ -203,6 +204,13 @@ final class AskExplainSurfaceTests: XCTestCase {
         XCTAssertNil(options.provider, "the config's provider")
         XCTAssertEqual(spec.systemPrompt(),
                        AskExplainPrompt.system(ask: ask, item: .question(2), target: (title: "Feature", intent: "Ship it")))
+        // The rule on changes follows the turn's tool mode.
+        XCTAssertTrue(spec.systemPrompt(hasToolMode: false).contains("- Never change anything.\n"))
+        let withTools = spec.systemPrompt(hasToolMode: true)
+        XCTAssertFalse(withTools.contains("- Never change anything.\n"))
+        XCTAssertTrue(withTools.contains("A write tool records a proposal the owner approves; "
+            + "a tool the owner has pre-approved runs at once"), "no 'never changes anything' claim under trust")
+        XCTAssertTrue(spec.catalog === fx.catalog, "the chat gate is read from the catalog the folder access is")
         XCTAssertEqual(spec.emptyHint, AskExplainCopy.emptyHint)
     }
 

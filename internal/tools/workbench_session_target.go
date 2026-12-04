@@ -33,7 +33,7 @@ func NewSetSessionTarget(sessionEnv func() string) *Tool {
 			"archived, dismissed or not in this workbench. Applied immediately.",
 		InputSchema: mustSchema[setSessionTargetArgs]("set_session_target"),
 		Access:      AccessWrite,
-		Surfaces:    workbenchSurfaces,
+		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a setSessionTargetArgs
 			if err := decodeStrict(raw, &a); err != nil {

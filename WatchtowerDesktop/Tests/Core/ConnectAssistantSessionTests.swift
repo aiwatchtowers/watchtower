@@ -134,7 +134,7 @@ final class ConnectAssistantSessionTests: XCTestCase {
         XCTAssertEqual(spec.runOptions().provider, "harness-w")
         XCTAssertFalse(ai.calls[turn].ownerInstructions)
         let conversation = EmbeddedChatKey(contextType: "connect", contextID: "slack", conversationID: 42)
-        XCTAssertNil(spec.toolAccess.toolMode(key: conversation, turnID: "t"), "connect is no chat surface (AGENT-04)")
+        XCTAssertNil(spec.toolAccess.toolMode(key: conversation, turnID: "t", provider: "claude"), "connect is no chat surface (AGENT-04)")
         XCTAssertEqual(ai.calls[turn].prompt, ConnectAssistantSession.startPrompt)
     }
 

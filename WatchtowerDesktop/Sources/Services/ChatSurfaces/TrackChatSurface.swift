@@ -5,8 +5,10 @@ import WatchtowerCore
 // MARK: - Surface
 
 /// The assistant chat docked under a track (`chat_conversations.context_type
-/// = "track"`), on the shared embedded chat component. A draft-only surface
-/// (review-rules "The assistant & chat contracts"): no tool mode.
+/// = "track"`), on the shared embedded chat component. A tool-mode chat on
+/// the `main` surface (chat workbench parity, spec 2026-12-03 §1, D2): the
+/// main chat's tool set with the track as its context, every write a
+/// proposal the owner approves.
 enum TrackChatSurface {
     static let contextType = "track"
 
@@ -37,9 +39,10 @@ enum TrackChatSurface {
         ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: String(track.id), conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(track: track, dbPool: dbPool) },
+            systemPromptWithTools: { buildSystemPrompt(track: track, dbPool: dbPool, hasToolMode: true) },
             emptyHint: "Ask about this track, who's involved, or related discussions.",
             starterPrompts: starterPrompts
         )
@@ -75,7 +78,8 @@ enum TrackChatSurface {
         dbPool: DatabasePool,
         memoryChatEnabled: Bool = Constants.memorySurfacesChatEnabled(),
         memoryVaultDir: String? = Constants.memoryVaultDir(),
-        skillsDir: String? = SkillsCatalog.defaultDir()
+        skillsDir: String? = SkillsCatalog.defaultDir(),
+        hasToolMode: Bool = false
     ) -> String {
         let ws: Workspace? = try? dbPool.read { db in
             try WorkspaceQueries.fetchWorkspace(db)
@@ -133,7 +137,7 @@ enum TrackChatSurface {
         newest first. Pass this track's channel ids (listed above) as `channel` to scan its traffic.
         - get_person / list_people — people cards; list_targets / get_target, list_tracks, \
         list_digests, list_jira_issues — work context.
-        \(ChatPromptRules.noLiveSourcesRule)
+        \(ChatPromptRules.sourcesRule(hasToolMode: hasToolMode))
 
         === WORKSPACE ===
         Slack team ID: \(teamID)

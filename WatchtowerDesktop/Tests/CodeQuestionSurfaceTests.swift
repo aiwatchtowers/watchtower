@@ -4,9 +4,10 @@ import GRDB
 import WatchtowerCore
 import WatchtowerTestSupport
 
-/// The code question surface (spec 2026-10-02 §9.1, §9.4): draft-only, on
-/// the database, the owner's model kept per conversation, the workbench
-/// folder handed to `ai query --read-folder` — and never in the main chat.
+/// The code question surface (spec 2026-10-02 §9.1, §9.4): on the database,
+/// the owner's model kept per conversation, the workbench folder handed to
+/// `ai query --read-folder`, the main chat's tool mode on a provider with the
+/// chat gate only (spec 2026-12-03 §1) — and never in the main chat.
 @MainActor
 final class CodeQuestionSurfaceTests: XCTestCase {
     private var dbManager: DatabaseManager!
@@ -71,10 +72,11 @@ final class CodeQuestionSurfaceTests: XCTestCase {
 
     // MARK: - Contract
 
-    func testSpecIsDraftOnlyOnTheDatabase() async throws {
+    func testSpecIsActionsIfChatGateOnTheDatabase() async throws {
         let conv = try await conversation(.init(provider: .claude, model: ""))
         let spec = spec(conv)
-        XCTAssertEqual(spec.toolAccess, .draftOnly, "a code question never acts (AGENT-04)")
+        XCTAssertEqual(spec.toolAccess, .actionsIfChatGate(surface: "main"),
+                       "the main chat's tools, per turn, only on a provider with the chat gate (spec 2026-12-03 §1)")
         XCTAssertEqual(spec.persistence, .database(conversationID: conv))
         XCTAssertEqual(spec.key, EmbeddedChatKey(contextType: "code_question",
                                                  contextID: "\(workbench.id):Sources/App.swift:2",
@@ -113,7 +115,7 @@ final class CodeQuestionSurfaceTests: XCTestCase {
         XCTAssertEqual(call.provider, "claude")
         XCTAssertEqual(call.model, "claude-sonnet-4-6")
         XCTAssertEqual(call.readFolder, "/work/acme")
-        XCTAssertNil(call.toolMode, "draft-only (AGENT-04)")
+        XCTAssertEqual(call.toolMode?.surface, "main", "claude has the chat gate")
         let system = try XCTUnwrap(call.systemPrompt)
         XCTAssertTrue(system.contains("load(config)"))
         XCTAssertTrue(system.contains("Sources/App.swift"))
@@ -159,6 +161,70 @@ final class CodeQuestionSurfaceTests: XCTestCase {
         let row = try XCTUnwrap(stored)
         XCTAssertEqual(row.provider, "codex")
         XCTAssertEqual(row.model, "gpt-5.4")
+    }
+
+    // MARK: - Tool mode per turn (spec 2026-12-03 §1)
+
+    private func mainToolMode(_ conv: Int64, turnID: String) -> ChatToolMode {
+        ChatToolMode(surface: "main", conversationID: conv, turnID: turnID, contextType: "code_question",
+                     contextID: "\(workbench.id):Sources/App.swift:2")
+    }
+
+    /// A Claude turn reads the folder and carries the main chat's tool mode
+    /// with the question as its context, and its prompt teaches the writes.
+    func testClaudeTurnSendsMainToolModeWithReadFolder() async throws {
+        let conv = try await conversation(.init(provider: .claude, model: ""))
+        let ai = ScriptedAIService()
+        let engine = makeSurfaceEngine(spec(conv), dbPool: dbManager.dbPool, ai: ai)
+
+        await turn(engine, ai, "Explain this.")
+        let call = try XCTUnwrap(ai.calls.first)
+        XCTAssertEqual(call.provider, "claude")
+        XCTAssertEqual(call.readFolder, "/work/acme")
+        let mode = try XCTUnwrap(call.toolMode)
+        XCTAssertEqual(mode, mainToolMode(conv, turnID: mode.turnID))
+        XCTAssertTrue(try XCTUnwrap(call.systemPrompt).contains("=== AGENT ACTIONS ==="))
+    }
+
+    /// A Codex turn stays exactly today's read-folder run: the folder, no
+    /// tool mode (so no Quick Connections), no actions block (P2).
+    func testCodexTurnSendsReadFolderWithoutToolMode() async throws {
+        let conv = try await conversation(.init(provider: .codex, model: ""))
+        let ai = ScriptedAIService()
+        let engine = makeSurfaceEngine(spec(conv), dbPool: dbManager.dbPool, ai: ai)
+
+        await turn(engine, ai, "Explain this.")
+        let call = try XCTUnwrap(ai.calls.first)
+        XCTAssertEqual(call.provider, "codex")
+        XCTAssertEqual(call.readFolder, "/work/acme")
+        XCTAssertNil(call.toolMode, "codex has no chat gate: its shell reads with no press")
+        XCTAssertFalse(try XCTUnwrap(call.systemPrompt).contains("AGENT ACTIONS"))
+    }
+
+    /// The provider is picked per turn, so the tool mode follows it from the
+    /// next turn: Claude → Codex → Claude; ollama (no folder) gets none too.
+    func testSwitchingProviderMidChatSwitchesToolModeNextTurn() async throws {
+        let conv = try await conversation(.init(provider: .claude, model: ""))
+        let ai = ScriptedAIService()
+        let engine = makeSurfaceEngine(spec(conv), dbPool: dbManager.dbPool, ai: ai)
+
+        await turn(engine, ai, "Explain this.")
+        try await CodeQuestionSurface.setModelChoice(.init(provider: .codex, model: ""), conversationID: conv,
+                                                     dbPool: dbManager.dbPool)
+        await turn(engine, ai, "And the caller?")
+        try await CodeQuestionSurface.setModelChoice(.init(provider: .claude, model: ""), conversationID: conv,
+                                                     dbPool: dbManager.dbPool)
+        await turn(engine, ai, "Any problems?")
+        try await CodeQuestionSurface.setModelChoice(.init(provider: .ollama, model: "llama3"), conversationID: conv,
+                                                     dbPool: dbManager.dbPool)
+        await turn(engine, ai, "Thanks?")
+
+        XCTAssertEqual(ai.calls.map(\.provider), ["claude", "codex", "claude", "ollama"])
+        XCTAssertEqual(ai.calls.map(\.readFolder), ["/work/acme", "/work/acme", "/work/acme", nil])
+        XCTAssertEqual(ai.calls.map { $0.toolMode?.surface }, ["main", nil, "main", nil])
+        let first = try XCTUnwrap(ai.calls[0].toolMode), third = try XCTUnwrap(ai.calls[2].toolMode)
+        XCTAssertNotEqual(first.turnID, third.turnID, "each turn its own id")
+        XCTAssertEqual(third, mainToolMode(conv, turnID: third.turnID))
     }
 
     /// Ollama has no file tools: no folder, a prompt that says so, and the

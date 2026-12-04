@@ -29,6 +29,9 @@ var (
 	aiSessionFlagResume       string
 	aiSessionFlagDBPath       string
 	aiSessionFlagListen       string
+	// aiSessionFlagChatWorkbench is `--chat-workbench N`, passed on to the
+	// session's MCP server and bound into runtime B (chatWorkbenchFunc).
+	aiSessionFlagChatWorkbench int64
 )
 
 var aiSessionCmd = &cobra.Command{
@@ -63,6 +66,7 @@ func init() {
 	_ = f.MarkHidden("resume")
 	f.StringVar(&aiSessionFlagDBPath, "db-path", "", "SQLite database path (overrides the workspace default)")
 	f.StringVar(&aiSessionFlagListen, "listen", "", "serve the session on this unix socket instead of stdin/stdout (the chat engine's)")
+	f.Int64Var(&aiSessionFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench the chat's tools act in when its context names none")
 }
 
 func runAISession(cmd *cobra.Command, _ []string) error {
@@ -172,7 +176,8 @@ func loadSessionProject(database *db.DB, projectID int64) (*db.ChatProjectContex
 
 // sessionMCPArgs are the chat-mode MCP server's arguments: the running turn
 // is read from turnFile at propose time (spec §1.2); a project chat passes
-// its chat project on so search_knowledge prefers the pinned sources.
+// its chat project on so search_knowledge prefers the pinned sources, and
+// --chat-workbench its workbench hint.
 func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, chatProjectID int64) []string {
 	args := []string{"--chat", "--surface", surface,
 		"--conversation", strconv.FormatInt(conv.ID, 10), "--turn-file", turnFile}
@@ -181,6 +186,9 @@ func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, 
 	}
 	if chatProjectID > 0 {
 		args = append(args, "--chat-project", strconv.FormatInt(chatProjectID, 10))
+	}
+	if aiSessionFlagChatWorkbench > 0 {
+		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiSessionFlagChatWorkbench, 10))
 	}
 	return args
 }
@@ -225,12 +233,14 @@ func newSessionBackend(w sessionWiring) (chat.Backend, error) {
 }
 
 // sessionToolBinding is the in-process registry's binding (runtime B): the
-// same conversation, context and chat project the MCP server gets on argv.
+// same conversation, context, chat project and chat workbench the MCP server
+// gets on argv, the workbench re-resolved per call (chatWorkbenchFunc).
 func sessionToolBinding(w sessionWiring) tools.Binding {
 	return tools.Binding{
 		Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 		ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		TurnIDFunc: chat.TurnFileReader(w.turnFile), ChatProjectID: w.chatProjectID,
+		WorkbenchIDFunc: chatWorkbenchFunc(w.database, w.conv.ContextType, w.conv.ContextID, aiSessionFlagChatWorkbench),
 	}
 }
 
