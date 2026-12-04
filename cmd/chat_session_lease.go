@@ -104,11 +104,12 @@ func holdChatLease(dir, token string, database *db.DB) (release func(), err erro
 		if err == nil {
 			break
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, errLeaseUnlinked) {
 			return nil, err
 		}
-		// Someone holds the new file for a moment: try again within the
-		// wait rather than run without a lease.
+		// Someone holds the new file for a moment, or a sweep unlinked it
+		// before the lock: try again within the wait rather than run
+		// without a lease (or on a file no sweep can see).
 		if leaseRetryHook != nil {
 			leaseRetryHook()
 		}
@@ -127,8 +128,15 @@ func holdChatLease(dir, token string, database *db.DB) (release func(), err erro
 	}, nil
 }
 
+// errLeaseUnlinked: the lease file was unlinked between its open and its
+// lock, so the lock is on a file the path no longer names.
+var errLeaseUnlinked = errors.New("the chat lease file was replaced before its lock")
+
 // createAndLock creates path and takes its exclusive flock; the caller
-// holds the folder's guard.
+// holds the folder's guard. The locked file must still be the one at path
+// (device and inode): a sweep that unlinked it meanwhile (Task 7 codex r5)
+// would leave the run holding a lock no liveness probe ever finds, so that
+// lock is dropped and errLeaseUnlinked returned for the caller to retry.
 func createAndLock(path string) (unlock func(), err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -137,7 +145,25 @@ func createAndLock(path string) (unlock func(), err error) {
 	if leaseOpenedHook != nil {
 		leaseOpenedHook()
 	}
-	return lockOpened(f)
+	unlock, err = lockOpened(f)
+	if err != nil {
+		return nil, err
+	}
+	if !sameLeaseFile(f, path) {
+		unlock()
+		return nil, errLeaseUnlinked
+	}
+	return unlock, nil
+}
+
+// sameLeaseFile reports whether path still names the open file f.
+func sameLeaseFile(f *os.File, path string) bool {
+	open, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	now, err := os.Lstat(path)
+	return err == nil && os.SameFile(open, now)
 }
 
 // lockOpened takes f's exclusive flock without waiting (an interrupted call

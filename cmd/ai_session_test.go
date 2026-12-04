@@ -241,6 +241,7 @@ func TestNewSessionBackend_OllamaWithoutAModelIsRefused(t *testing.T) {
 // chat — grants external tools one by one exactly like the one-shot client,
 // never a whole server, and hides the denied ones.
 func TestClaudeSessionOptions_QC02PerToolAllowlist(t *testing.T) {
+	ai.SetChatBuiltinsForTest(t, false) // the built-in lists with the kill switch off
 	ext := []ai.ExternalMCPServer{{Name: "acme", Kind: "http", URL: "https://example.com/mcp",
 		AllowTools: []string{"getIssue"}, DenyTools: []string{"createIssue"}}}
 	opts := claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db",
@@ -255,7 +256,7 @@ func TestClaudeSessionOptions_QC02PerToolAllowlist(t *testing.T) {
 
 	// With the chat built-ins on (#2595) the external tools are still
 	// granted one by one; the built-ins behind the gate are never pre-allowed.
-	ai.SetChatBuiltinsForTest(t, true)
+	ai.SetChatBuiltinsForTest(t, true) // the shipped value, after the off half
 	opts = claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db",
 		conv: &db.ChatConversation{}}, ext)
 	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent", opts.AllowedTools)

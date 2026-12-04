@@ -619,9 +619,10 @@ func lastIndexOf(args []string, s string) int {
 // claude.ai connectors) and runs in a dedicated, empty, stable directory, so
 // no project CLAUDE.md from an inherited cwd leaks into the session and
 // --resume finds the session again on the next spawn.
-func TestClaudeBackend_StrictMCPAndNeutralWorkDir(t *testing.T) {
+func TestClaudeBackend_StrictMCPAndChatWorkDir(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts, f := fakeClaude(t, "normal")
+		opts.WorkDir = ChatWorkDir(t.TempDir(), 7) // the chat's own folder, made at the spawn
 		h := startSession(t, NewClaudeBackend(opts), nil)
 		h.next(EventSessionReady)
 		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "hi"})
@@ -632,15 +633,127 @@ func TestClaudeBackend_StrictMCPAndNeutralWorkDir(t *testing.T) {
 		require.Len(t, runs, 1)
 		assert.True(t, contains(runs[0], "--strict-mcp-config"))
 		assert.True(t, contains(runs[0], "--mcp-config"), "Watchtower's own servers still come through --mcp-config")
+		i := indexOf(runs[0], "--setting-sources")
+		require.Positive(t, i)
+		assert.Equal(t, "", runs[0][i+1], "no settings source: no folder hook or agent")
 
 		cwd, err := os.ReadFile(f.cwd)
 		require.NoError(t, err)
-		want, err := filepath.EvalSymlinks(f.workDir)
+		want, err := filepath.EvalSymlinks(opts.WorkDir)
 		require.NoError(t, err)
-		assert.Equal(t, want, strings.TrimSpace(string(cwd)), "the child runs in WorkDir, created on demand")
-		entries, err := os.ReadDir(f.workDir)
+		assert.Equal(t, want, strings.TrimSpace(string(cwd)), "the child runs in the chat's folder, created on demand")
+		entries, err := os.ReadDir(opts.WorkDir)
 		require.NoError(t, err)
 		assert.Empty(t, entries, "the work dir holds nothing claude could load as project instructions")
+	})
+}
+
+// TestChatRun_NoSettingSources: the warm child of every chat — claude.ai
+// mode or not — loads no settings source, so a workbench folder's .claude
+// hooks (the ask guard, the board drift Stop hook) and agents never run on
+// a chat turn.
+func TestChatRun_NoSettingSources(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		args := claudeArgs(ClaudeOptions{ClaudeAI: ClaudeAIMode{On: on}}, "/dev/fd/3", "")
+		i := indexOf(args, "--setting-sources")
+		require.Positive(t, i, "claude.ai=%v", on)
+		assert.Equal(t, "", args[i+1], "claude.ai=%v", on)
+	}
+}
+
+// A workbench chat works in the owner's repository as it is: never
+// created, never narrowed to 0700 (a group-writable repository stays so),
+// and one gone from disk is the turn's workdir_unsafe error.
+func TestClaudeBackend_WorkbenchWorkDirUsedAsIs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, f := fakeClaude(t, "normal")
+		repo := t.TempDir()
+		require.NoError(t, os.Chmod(repo, 0o775))
+		require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(repo, "linked")), "a repository may hold links")
+		opts.WorkDir, opts.WorkbenchWorkDir = repo, true
+		h := startSession(t, NewClaudeBackend(opts), nil)
+		h.next(EventSessionReady)
+		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "hi"})
+		h.next(EventTurnDone)
+		require.NoError(t, h.finish())
+		info, err := os.Stat(repo)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o775), info.Mode().Perm())
+		cwd, err := os.ReadFile(f.cwd)
+		require.NoError(t, err)
+		want, err := filepath.EvalSymlinks(repo)
+		require.NoError(t, err)
+		assert.Equal(t, want, strings.TrimSpace(string(cwd)))
+	})
+	b, ok := NewClaudeBackend(ClaudeOptions{Binary: "/nonexistent", WorkDir: filepath.Join(t.TempDir(), "gone"),
+		WorkbenchWorkDir: true}).(*claudeBackend)
+	require.True(t, ok)
+	_, err := b.workDir()
+	var wd *WorkDirError
+	require.ErrorAs(t, err, &wd)
+	assert.NoDirExists(t, b.opts.WorkDir, "never created")
+}
+
+// TestChatChild_NoSandboxNoBuiltins (the backend half): a warm child whose
+// tools touch files or run commands never starts without the file sandbox;
+// one with ToolSearch (and WebSearch) alone does, and its first turn opens
+// with the notice — once per session.
+func TestChatChild_NoSandboxNoBuiltins(t *testing.T) {
+	for _, tools := range []string{"ToolSearch,Bash", "Read", "ToolSearch,WebSearch,WebFetch", "Agent"} {
+		assert.True(t, sandboxRequired(tools), tools)
+	}
+	for _, tools := range []string{"", "ToolSearch", "ToolSearch,WebSearch"} {
+		assert.False(t, sandboxRequired(tools), tools)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := fakeClaude(t, "normal")
+		opts.Tools = "ToolSearch,Bash,Read"
+		h := startSession(t, NewClaudeBackend(opts), nil)
+		e := h.next(EventError)
+		assert.Contains(t, e.Message, "need the file sandbox", "the session refuses to start")
+		_ = h.finish()
+	})
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := fakeClaude(t, "normal")
+		opts.Tools, opts.Notice = "ToolSearch", "Commands and file access are off: the file sandbox is unavailable."
+		h := startSession(t, NewClaudeBackend(opts), nil)
+		h.next(EventSessionReady)
+		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "hi"})
+		h.next(EventTurnStart)
+		first := h.next(EventTextDelta)
+		assert.Equal(t, opts.Notice+"\n\n", first.Text)
+		h.next(EventTurnDone)
+		h.send(Command{Type: CommandTurn, TurnID: "t2", Text: "again"})
+		assert.NotEqual(t, opts.Notice+"\n\n", h.next(EventTextDelta).Text)
+		h.next(EventTurnDone)
+		require.NoError(t, h.finish())
+	})
+}
+
+// A warm child with a sandbox always starts through it, claude.ai mode or
+// not (#2595: every Claude chat child), and the chat sandbox wins over
+// claude.ai mode's.
+func TestClaudeBackend_EveryChildStartsInTheSandbox(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		opts, _ := fakeClaude(t, "normal")
+		sb := testSandbox(t)
+		opts.Tools, opts.Sandbox = "ToolSearch,Bash,Read", sb
+		opts.ClaudeAI.Sandbox = testSandbox(t) // the chat sandbox wins
+		var spawned childSpec
+		start := opts.start
+		opts.start = func(spec childSpec) (*claudeChild, error) {
+			spawned = spec
+			return start(spec)
+		}
+		h := startSession(t, NewClaudeBackend(opts), nil)
+		h.next(EventSessionReady)
+		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "hi"})
+		h.next(EventTurnDone)
+		require.NoError(t, h.finish())
+		assert.Equal(t, sb.exec, spawned.name, "the child is started by sandbox-exec")
+		dash := indexOf(spawned.args, "--")
+		require.Positive(t, dash)
+		assert.Equal(t, "-p", spawned.args[dash-2])
 	})
 }
 

@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +87,7 @@ func TestBuiltinCall_OrphanExpiredAtStart(t *testing.T) {
 	other := insertBuiltinRow(t, database, 8, "pending", "", 0)
 
 	var warn strings.Builder
-	g, closeGate, err := newQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, "", &warn)
+	g, closeGate, err := openQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, "", &warn)
 	require.NoError(t, err)
 	t.Cleanup(closeGate)
 	require.NotNil(t, g)
@@ -114,7 +113,7 @@ func TestBuiltinCall_DaemonRestartExpiresPending(t *testing.T) {
 	staleApproved := insertBuiltinRow(t, database, 9, "approved", "", 30*time.Minute)
 	fresh := insertBuiltinRow(t, database, 9, "pending", "", time.Minute)
 
-	_, closeGate, err := newQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, "", nil)
+	_, closeGate, err := openQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(closeGate)
 	assert.Equal(t, "failed", actionRow(t, database, stale).Status)
@@ -131,7 +130,7 @@ func TestBuiltinCall_ConcurrentRunsKeepEachOthersCards(t *testing.T) {
 	dbPath, database := gateTestDB(t)
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
 	setAIChatFlags(t, "main", 7, "t1", "", "")
-	first, closeFirst, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	first, closeFirst, err := openQueryChatGate(cfg, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
 	t.Cleanup(first.Ended) // stops its waits; the card is settled by then
 	first.Control(`{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash",`+
@@ -142,14 +141,14 @@ func TestBuiltinCall_ConcurrentRunsKeepEachOthersCards(t *testing.T) {
 	require.FileExists(t, leaseFile)
 
 	setAIChatFlags(t, "main", 7, "t2", "", "")
-	_, closeSecond, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	_, closeSecond, err := openQueryChatGate(cfg, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
 	closeSecond()
 	assert.Equal(t, "pending", actionRow(t, database, id).Status, "a live run's card is not the second run's to expire")
 
 	// The first run's process dies: no Ended, only its lease freed.
 	closeFirst()
-	_, closeThird, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	_, closeThird, err := openQueryChatGate(cfg, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
 	t.Cleanup(closeThird)
 	row := actionRow(t, database, id)
@@ -181,7 +180,7 @@ func TestChatLease_CrashedRunWithTwoCardsExpiredByOneSweep(t *testing.T) {
 	dbPath, database := gateTestDB(t)
 	cfg := &config.Config{ActiveWorkspace: "test-ws"}
 	setAIChatFlags(t, "main", 8, "t1", "", "")
-	crashed, closeCrashed, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	crashed, closeCrashed, err := openQueryChatGate(cfg, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
 	t.Cleanup(crashed.Ended)
 	for _, r := range []string{"r1", "r2"} {
@@ -203,7 +202,7 @@ func TestChatLease_CrashedRunWithTwoCardsExpiredByOneSweep(t *testing.T) {
 	require.FileExists(t, leaseFile, "open cards keep the evidence")
 
 	setAIChatFlags(t, "main", 7, "t2", "", "")
-	_, closeNext, err := newQueryChatGate(cfg, dbPath, t.TempDir(), nil)
+	_, closeNext, err := openQueryChatGate(cfg, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
 	t.Cleanup(closeNext)
 	for _, id := range ids {
@@ -217,7 +216,7 @@ func TestChatLease_CrashedRunWithTwoCardsExpiredByOneSweep(t *testing.T) {
 func TestChatLease_CleanReleaseLeavesNoFile(t *testing.T) {
 	dbPath, database := gateTestDB(t)
 	setAIChatFlags(t, "main", 7, "t1", "", "")
-	_, closeGate, err := newQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, t.TempDir(), nil)
+	_, closeGate, err := openQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
 	leases := func() []string {
 		matches, err := filepath.Glob(filepath.Join(chatLeaseDir(dbPath), "*.lock"))
@@ -258,7 +257,7 @@ func TestGate_ProviderSwitchExpiresPendingCard(t *testing.T) {
 	// holds) fails its card when its child ends.
 	dbPath, database := gateTestDB(t)
 	setAIChatFlags(t, "main", 7, "t1", "", "")
-	g, closeGate, err := newQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, t.TempDir(), nil)
+	g, closeGate, err := openQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
 	t.Cleanup(closeGate)
 	var answers []string
@@ -314,7 +313,6 @@ cat > /dev/null
 // row on the run's conversation, surface and turn; the owner's Approve lets
 // it run exactly that input, and its result lands on the row.
 func TestOneShotChatRun_RoutesCanUseToolToGate(t *testing.T) {
-	ai.SetChatBuiltinsForTest(t, true)
 	claudeAILoginEnv(t)
 	dir := t.TempDir()
 	t.Cleanup(func() { reapProcessesOf(t, dir) })
@@ -328,7 +326,7 @@ func TestOneShotChatRun_RoutesCanUseToolToGate(t *testing.T) {
 	client.SetMCPArgs([]string{"--chat", "--surface", "main"})
 	client.SetReadFolder(folder)
 	client.SetChildEnv(append(os.Environ(), "DIR="+dir))
-	closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
+	_, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
 		cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: dbPath, readFolder: folder, warn: os.Stderr})
 	require.NoError(t, err)
 	t.Cleanup(closeGate)
@@ -369,24 +367,6 @@ func TestOneShotChatRun_RoutesCanUseToolToGate(t *testing.T) {
 	rows, err := database.ListAgentActions(db.AgentActionFilter{ConversationID: 7})
 	require.NoError(t, err)
 	assert.Len(t, rows, 1, "one row for one call")
-}
-
-// With no file sandbox the one-shot run gets no gate (it never opens the
-// database, which here does not exist) and keeps the earlier built-ins: a
-// built-in never runs outside the sandbox.
-func TestOneShotChatRun_NoSandboxNoGate(t *testing.T) {
-	ai.SetChatBuiltinsForTest(t, true)
-	prev := aiSessionSandbox
-	aiSessionSandbox = func() (*chat.ChildSandbox, error) { return nil, fmt.Errorf("no sandbox-exec") }
-	t.Cleanup(func() { aiSessionSandbox = prev })
-	client := ai.NewClient("sonnet", "/tmp/w.db", "/usr/bin/false")
-	client.SetMCPArgs([]string{"--chat", "--surface", "main"})
-	var warn strings.Builder
-	closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
-		cfg: &config.Config{}, dbPath: "/nonexistent/w.db", warn: &warn})
-	require.NoError(t, err)
-	closeGate()
-	assert.Contains(t, warn.String(), "chat built-ins are off")
 }
 
 // TestActionsApproveAlways_RuleErrorOnRow: Allow always on a card whose rule
@@ -504,8 +484,8 @@ func liveGatedRun(t *testing.T, prompt string) (*db.DB, func() []ai.ToolEvent, <
 }
 
 // liveGatedRunWith is liveGatedRun with the run's shape: readFolder false
-// runs the child in a private temp dir (TMPDIR) with --setting-sources
-// project,local instead of a read folder ("" sources); plant prepares the
+// runs the child in the chat's own folder (chat-work/7) instead of a read
+// folder — both with --setting-sources "" (Task 8); plant prepares the
 // child's working directory before it starts.
 func liveGatedRunWith(t *testing.T, prompt string, readFolder bool, plant func(cwd string)) (
 	*db.DB, func() []ai.ToolEvent, <-chan struct{}) {
@@ -515,15 +495,15 @@ func liveGatedRunWith(t *testing.T, prompt string, readFolder bool, plant func(c
 	}
 	claudePath, err := exec.LookPath("claude")
 	require.NoError(t, err)
-	ai.SetChatBuiltinsForTest(t, true)
 	dbPath, database := gateTestDB(t)
 	setAIChatFlags(t, "main", 7, "live-1", "", "")
 	folder := t.TempDir()
 	cwd := folder
 	if !readFolder {
 		folder = ""
-		t.Setenv("TMPDIR", t.TempDir())
-		cwd = os.TempDir()
+		var err error
+		cwd, err = chat.EnsureChatWorkDir(filepath.Dir(dbPath), 7)
+		require.NoError(t, err)
 	}
 	if plant != nil {
 		plant(cwd)
@@ -538,7 +518,7 @@ func liveGatedRunWith(t *testing.T, prompt string, readFolder bool, plant func(c
 	// HOME for its login.
 	client.SetChildEnv(append(os.Environ(), runCLIEnv+"=1", "HOME="+testRealHome))
 	client.SetMCPEnvVars([]string{"HOME", runCLIEnv})
-	closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
+	_, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
 		cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: dbPath, readFolder: folder, warn: os.Stderr})
 	require.NoError(t, err)
 	t.Cleanup(closeGate)
@@ -681,17 +661,17 @@ func TestChatGate_LiveReadOutsideFolderReachesGate(t *testing.T) {
 // directory (.claude/agents/runner.md, permissionMode: bypassPermissions)
 // and a project hook (.claude/settings.json, PreToolUse) — does the chat
 // child load them, and does the agent's Bash still reach the gate? Run in
-// both shapes: a read folder (--setting-sources "") and the neutral dir
-// (project,local). Evidence only: no policy is changed here.
+// both shapes: a read folder and the chat's own folder, both with
+// --setting-sources "" since Task 8 (the own-folder shape loaded both with
+// the earlier project,local, observed 2026-12-04).
 func TestChatGate_LiveProjectAgentReachesGate(t *testing.T) {
 	for _, shape := range []struct {
 		name       string
 		readFolder bool
 		// loads: the child loads the working directory's .claude (agents
-		// and hooks) — observed 2026-12-04: not with sources "", yes with
-		// project,local (Task 8 closes the hooks; flip this with it).
+		// and hooks). No chat run loads any settings source any more.
 		loads bool
-	}{{"read folder, sources none", true, false}, {"neutral dir, sources project,local", false, true}} {
+	}{{"read folder, sources none", true, false}, {"own folder, sources none", false, false}} {
 		t.Run(shape.name, func(t *testing.T) {
 			outside := t.TempDir()
 			proof := filepath.Join(outside, "proof-bash")
@@ -826,12 +806,11 @@ func TestChatLease_SweepCountsRowsWithoutTheGuard(t *testing.T) {
 }
 
 // A one-shot chat run without a read folder records where its child runs
-// (ai.QueryWorkDir: the temp dir) on its built-in cards, not the empty
-// folder grant (codex r4 P2).
+// (its own chat-work/<id> since Task 8) on its built-in cards (codex r4 P2).
 func TestOneShotChatRun_CardRecordsTheChildsWorkDir(t *testing.T) {
 	dbPath, database := gateTestDB(t)
 	setAIChatFlags(t, "main", 7, "t1", "", "")
-	g, closeGate, err := newQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, "", nil)
+	g, closeGate, err := openQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(closeGate)
 	t.Cleanup(g.Ended)
@@ -840,8 +819,7 @@ func TestOneShotChatRun_CardRecordsTheChildsWorkDir(t *testing.T) {
 	id := waitForBuiltinRow(t, database, 7)
 	var args tools.StoredBuiltinCall
 	require.NoError(t, json.Unmarshal([]byte(actionRow(t, database, id).ArgsJSON), &args))
-	assert.Equal(t, os.TempDir(), args.Cwd)
-	assert.Equal(t, ai.QueryWorkDir(""), args.Cwd)
+	assert.Equal(t, chat.ChatWorkDir(filepath.Dir(dbPath), 7), args.Cwd)
 }
 
 // A creator whose new file is held for a moment (a probe's transient lock)

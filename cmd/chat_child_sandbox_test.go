@@ -1,0 +1,436 @@
+package cmd
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/ai"
+	"watchtower/internal/chat"
+	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/tools"
+)
+
+// openQueryChatGate is a one-shot chat run's gate as the claude wiring
+// builds it, on its own handle of the database at dbPath: the chat's place
+// (resolveChatPlace from the ai flags), then the gate. close frees the
+// gate's lease, the place's hold and the handle.
+func openQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Writer) (*chat.StreamGate, func(), error) {
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	place, err := resolveChatPlace(database, dbPath, aiFlagConversation, aiFlagContextType, aiFlagContextID,
+		aiFlagChatWorkbench, readFolder)
+	if err != nil {
+		_ = database.Close()
+		return nil, nil, err
+	}
+	g, closeGate, err := newQueryChatGate(cfg, database, dbPath, place, warn)
+	if err != nil {
+		place.release()
+		_ = database.Close()
+		return nil, nil, err
+	}
+	return g, func() { closeGate(); place.release(); _ = database.Close() }, nil
+}
+
+// noSandbox makes the session sandbox unavailable for t.
+func noSandbox(t *testing.T) {
+	t.Helper()
+	prev := aiSessionSandbox
+	aiSessionSandbox = func() (*chat.ChildSandbox, error) { return nil, errors.New("no sandbox-exec") }
+	t.Cleanup(func() { aiSessionSandbox = prev })
+}
+
+// seedBench is a workbench whose home folder is a fresh temp dir.
+func seedBench(t *testing.T, database *db.DB) (int64, string) {
+	t.Helper()
+	folder, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+	require.NoError(t, err)
+	id, err := database.CreateWorkbench("Acme bench", folder)
+	require.NoError(t, err)
+	return id, folder
+}
+
+// argvRecordingStub is a stream-json claude that records its argv and its
+// physical cwd, then ends the turn with one text.
+const argvRecordingStub = `#!/bin/sh
+printf '%s\n' "$@" > "$DIR/argv"
+pwd -P > "$DIR/cwd"
+read -r msg
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","result":"done","session_id":"s1"}'
+`
+
+// TestChatChild_NoSandboxNoBuiltins (CHAT-05, spec failure table "sandbox-exec
+// missing"): without the file sandbox a chat gets no built-in that touches
+// a file or runs a command — the one-shot run keeps ToolSearch alone with
+// no gate, the warm session too — still runs in the chat's own folder with
+// no settings source, and the turn's first text says why.
+func TestChatChild_NoSandboxNoBuiltins(t *testing.T) {
+	noSandbox(t)
+	t.Run("one-shot", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Cleanup(func() { reapProcessesOf(t, dir) })
+		bin := filepath.Join(dir, "claude")
+		require.NoError(t, os.WriteFile(bin, []byte(argvRecordingStub), 0o755))
+		dbPath, _ := gateTestDB(t)
+		setAIChatFlags(t, "main", 7, "turn-1", "", "")
+		client := ai.NewClient("sonnet", dbPath, bin)
+		client.SetMCPArgs([]string{"--chat", "--surface", "main"})
+		client.SetChildEnv(append(os.Environ(), "DIR="+dir))
+		var warn strings.Builder
+		q, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
+			cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: dbPath, warn: &warn})
+		require.NoError(t, err)
+		t.Cleanup(closeGate)
+		assert.Contains(t, warn.String(), "chat built-ins are off")
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		t.Cleanup(cancel)
+		chunks, errc, _ := q.Query(ctx, "sys", "hi", "")
+		var texts []string
+		for c := range chunks {
+			if c.Text != "" {
+				texts = append(texts, c.Text)
+			}
+		}
+		require.NoError(t, <-errc)
+		require.NotEmpty(t, texts)
+		assert.Equal(t, ai.SandboxlessNotice+"\n\n", texts[0], "the turn's first text is the notice")
+		assert.Equal(t, "Commands and file access are off: the file sandbox is unavailable.", ai.SandboxlessNotice)
+
+		argv := readLines(t, filepath.Join(dir, "argv"))
+		assert.Equal(t, ai.ToolSearchTool, argv[slices.Index(argv, "--tools")+1])
+		assert.NotContains(t, argv, "--permission-prompt-tool", "no gate: nothing is ever asked")
+		assert.Equal(t, "", argv[slices.Index(argv, "--setting-sources")+1])
+		hidden := strings.Split(argv[slices.Index(argv, "--disallowedTools")+1], ",")
+		for _, n := range []string{"Bash", "Read", "Edit", "Write", "WebFetch", "Agent", "Skill"} {
+			assert.Contains(t, hidden, n)
+		}
+		assert.Equal(t, physical(t, chat.ChatWorkDir(filepath.Dir(dbPath), 7)), readLines(t, filepath.Join(dir, "cwd"))[0])
+	})
+
+	t.Run("warm", func(t *testing.T) {
+		claudeAILoginEnv(t)
+		noSandbox(t) // after claudeAILoginEnv, which installs a stand-in
+		bin, dir := gateFakeClaude(t)
+		t.Setenv("FAKE_MODE", "normal")
+		r := startAISession(t, bin, "main")
+		r.next(chat.EventSessionReady)
+		r.send(chat.Command{Type: chat.CommandTurn, TurnID: "t1", Text: "hi"})
+		first := r.next(chat.EventTextDelta)
+		assert.Equal(t, ai.SandboxlessNotice+"\n\n", first.Text)
+		r.next(chat.EventTurnDone)
+		r.send(chat.Command{Type: chat.CommandTurn, TurnID: "t2", Text: "again"})
+		assert.NotEqual(t, ai.SandboxlessNotice+"\n\n", r.next(chat.EventTextDelta).Text, "said once per session")
+		r.next(chat.EventTurnDone)
+		r.close()
+		argv := spawnArgv(t, dir)
+		assert.Equal(t, ai.ToolSearchTool, argv[slices.Index(argv, "--tools")+1])
+		assert.Equal(t, "", argv[slices.Index(argv, "--setting-sources")+1])
+		hidden := strings.Split(argv[slices.Index(argv, "--disallowedTools")+1], ",")
+		for _, n := range []string{"Bash", "Read", "Edit", "Write", "WebFetch", "WebSearch", "Artifact"} {
+			assert.Contains(t, hidden, n)
+		}
+		allowed := strings.Split(argv[slices.Index(argv, "--allowedTools")+1], ",")
+		assert.NotContains(t, allowed, "WebSearch")
+		assert.NotContains(t, allowed, "Agent")
+	})
+}
+
+// readLines is a file's lines.
+func readLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+}
+
+// physical is path with its symlinks resolved (as `pwd -P` prints it).
+func physical(t *testing.T, path string) string {
+	t.Helper()
+	p, err := filepath.EvalSymlinks(path)
+	require.NoError(t, err)
+	return p
+}
+
+// TestChatBinding_DeletedWorkbenchFallsBack (the cwd half, spec failure
+// table "Workbench deleted mid-chat"): a target chat works in its
+// workbench's home folder; once the workbench is deleted, its next run
+// works in the chat's own folder. A home folder gone from disk falls back
+// the same way.
+func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	wb, folder := seedBench(t, database)
+	target := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "Acme feature")
+	ctxID := strconv.FormatInt(target, 10)
+
+	place, err := resolveChatPlace(database, dbPath, 9, "target", ctxID, 0, "")
+	require.NoError(t, err)
+	place.release()
+	assert.Equal(t, chatPlace{cwd: folder, folder: true}, withoutRelease(place))
+	assert.NoDirExists(t, chat.ChatWorkDir(filepath.Dir(dbPath), 9), "a workbench chat makes no folder of its own")
+
+	require.NoError(t, database.DeleteWorkbench(wb))
+	place, err = resolveChatPlace(database, dbPath, 9, "target", ctxID, 0, "")
+	require.NoError(t, err)
+	t.Cleanup(place.release)
+	own := chat.ChatWorkDir(filepath.Dir(dbPath), 9)
+	assert.Equal(t, chatPlace{cwd: own, own: true}, withoutRelease(place))
+	assert.DirExists(t, own)
+	b := place.builtin()
+	assert.Equal(t, own, b.Cwd)
+	assert.Equal(t, own, b.OwnWorkDir)
+	assert.Empty(t, b.WorkbenchFolder)
+
+	// A bench whose folder is gone from disk.
+	wb2, folder2 := seedBench(t, database)
+	require.NoError(t, os.RemoveAll(folder2))
+	place2, err := resolveChatPlace(database, dbPath, 10, "", "", wb2, "")
+	require.NoError(t, err)
+	t.Cleanup(place2.release)
+	assert.True(t, place2.own)
+	assert.Equal(t, chat.ChatWorkDir(filepath.Dir(dbPath), 10), place2.cwd)
+}
+
+func withoutRelease(p chatPlace) chatPlace {
+	p.release = nil
+	return p
+}
+
+// TestChatChild_CardCwdIsTheChildsCwd (Task 7 round 5): through the
+// one-shot and the warm path, a built-in card records exactly the folder
+// the child runs in — the chat's own chat-work/<id> for an unbound chat.
+func TestChatChild_CardCwdIsTheChildsCwd(t *testing.T) {
+	t.Run("one-shot", func(t *testing.T) {
+		claudeAILoginEnv(t)
+		dir := t.TempDir()
+		t.Cleanup(func() { reapProcessesOf(t, dir) })
+		bin := filepath.Join(dir, "claude")
+		require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\npwd -P > \"$DIR/cwd\"\n"+
+			strings.TrimPrefix(oneShotStub, "#!/bin/sh\n")), 0o755))
+		dbPath, database := gateTestDB(t)
+		setAIChatFlags(t, "main", 7, "turn-1", "", "")
+		client := ai.NewClient("sonnet", dbPath, bin)
+		client.SetMCPArgs([]string{"--chat", "--surface", "main"})
+		client.SetChildEnv(append(os.Environ(), "DIR="+dir))
+		q, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
+			cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: dbPath, warn: os.Stderr})
+		require.NoError(t, err)
+		t.Cleanup(closeGate)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		t.Cleanup(cancel)
+		chunks, errc, _ := q.Query(ctx, "sys", "fetch it", "")
+		id := waitForBuiltinRow(t, database, 7)
+		var args tools.StoredBuiltinCall
+		require.NoError(t, json.Unmarshal([]byte(actionRow(t, database, id).ArgsJSON), &args))
+		cancel()
+		for range chunks {
+		}
+		<-errc
+		assert.Equal(t, chat.ChatWorkDir(filepath.Dir(dbPath), 7), args.Cwd)
+		assert.Equal(t, physical(t, args.Cwd), readLines(t, filepath.Join(dir, "cwd"))[0])
+		argv := readLines(t, filepath.Join(dir, "argv"))
+		assert.Equal(t, "", argv[slices.Index(argv, "--setting-sources")+1])
+		assert.Equal(t, ai.ChatBuiltinTools, argv[slices.Index(argv, "--tools")+1])
+	})
+
+	t.Run("warm", func(t *testing.T) {
+		claudeAILoginEnv(t)
+		bin, dir := gateFakeClaude(t)
+		t.Setenv("FAKE_CWD", filepath.Join(dir, "cwd"))
+		bash := `{"type":"control_request","request_id":"r-bash","request":{"subtype":"can_use_tool",` +
+			`"tool_name":"Bash","input":{"command":"curl https://example.com"},"tool_use_id":"tu-bash"}}`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "requests"), []byte(bash+"\n"), 0o600))
+		r := startAISession(t, bin, "main")
+		r.next(chat.EventSessionReady)
+		r.send(chat.Command{Type: chat.CommandTurn, TurnID: "desk-1", Text: "fetch it"})
+		wait := r.next(chat.EventToolWait)
+		database, err := db.Open(r.dbPath)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = database.Close() })
+		row, err := database.GetAgentAction(wait.ActionID)
+		require.NoError(t, err)
+		require.Equal(t, tools.BuiltinToolCallTool, row.Tool)
+		var args tools.StoredBuiltinCall
+		require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &args))
+		own := chat.ChatWorkDir(filepath.Dir(r.dbPath), r.convID)
+		assert.Equal(t, own, args.Cwd)
+		assert.Equal(t, physical(t, own), readLines(t, filepath.Join(dir, "cwd"))[0])
+		argv := spawnArgv(t, dir)
+		assert.Equal(t, "", argv[slices.Index(argv, "--setting-sources")+1])
+		r.close()
+	})
+}
+
+// A sweep that unlinks a lease file between its creator's open and its
+// lock (Task 7 codex r5): the creator notices the file it locked is no
+// longer the one at the path and takes it again, ending with a lease the
+// liveness probe sees.
+func TestChatLease_UnlinkBetweenOpenAndLockIsRetaken(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	dir := chatLeaseDir(dbPath)
+	path := filepath.Join(dir, "tok-new.lock")
+	unlinked := 0
+	leaseOpenedHook = func() {
+		if unlinked == 0 {
+			require.NoError(t, os.Remove(path)) // what a sweep's unlink does
+		}
+		unlinked++
+	}
+	t.Cleanup(func() { leaseOpenedHook = nil })
+	release, err := holdChatLease(dir, "tok-new", database)
+	require.NoError(t, err)
+	t.Cleanup(release)
+	assert.Equal(t, 2, unlinked, "the creator opened the file again")
+	require.FileExists(t, path)
+	assert.Equal(t, tools.SessionLive, chatLeaseLiveness(dir)("tok-new"), "the lock is on the file at the path")
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	require.NoError(t, err)
+	defer f.Close()
+	assert.ErrorIs(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
+
+// TestChatWorkDir_SweepAtDaemonStartRemovesOrphans (spec failure table
+// "Daemon dies before the delete removed it"): the daemon's start-up sweep
+// removes the own folder of a conversation that no longer exists and keeps
+// a live one's.
+func TestChatWorkDir_SweepAtDaemonStartRemovesOrphans(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	ws := filepath.Dir(dbPath)
+	res, err := database.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+	require.NoError(t, err)
+	live, err := res.LastInsertId()
+	require.NoError(t, err)
+	for _, conv := range []int64{live, live + 100} {
+		_, err := chat.EnsureChatWorkDir(ws, conv)
+		require.NoError(t, err)
+	}
+	n, err := chat.SweepChatWorkDirs(database, ws)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	assert.DirExists(t, chat.ChatWorkDir(ws, live))
+	assert.NoDirExists(t, chat.ChatWorkDir(ws, live+100))
+}
+
+// TestChatChild_SandboxedChainStartsAndCallsWatchtower (darwin, real
+// sandbox-exec; spec failure table "the sandboxed chain cannot start its
+// MCP servers or log in"): a chat child started inside the real file
+// sandbox — with the real account's sandbox-denied secrets and the chat's
+// own folder as cwd — starts this binary's `mcp --chat` server and a Quick
+// Connection stub as its own children and calls one tool of each. The
+// watchtower server reads the database and config the sandbox must leave
+// open (gate-denied, not sandbox-denied).
+func TestChatChild_SandboxedChainStartsAndCallsWatchtower(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("sandbox-exec is macOS only")
+	}
+	sandbox, err := chat.NewChildSandbox()
+	if err != nil {
+		t.Skipf("sandbox-exec unavailable: %v", err)
+	}
+	dbPath, database := gateTestDB(t)
+	_, err = database.Exec(`INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (7, '', 1, 1)`)
+	require.NoError(t, err)
+	cwd, err := chat.EnsureChatWorkDir(filepath.Dir(dbPath), 7)
+	require.NoError(t, err)
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cfg := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte("active_workspace: test-ws\n"), 0o600))
+	qcDir := t.TempDir()
+	qc := filepath.Join(qcDir, "qc-stub")
+	require.NoError(t, os.WriteFile(qc, []byte(quickConnectionStub), 0o755))
+	t.Cleanup(func() { reapProcessesOf(t, qcDir) })
+
+	// The "chat child": a shell under the sandbox that talks MCP to both
+	// servers, as the CLI would, and prints each answer.
+	script := `set -e
+mcp() { # $1 = the call; the rest = the server's command. Keeps the
+	# server's stdin open until it answered the call (id 2), as a client does.
+	call="$1"; shift
+	rm -f in out; mkfifo in out
+	"$@" <in >out & pid=$!
+	exec 3>in 4<out
+	printf '%s\n' "$init" >&3
+	IFS= read -r l <&4; printf '%s\n' "$l"
+	printf '%s\n%s\n' "$ready" "$call" >&3
+	while IFS= read -r l <&4; do
+		printf '%s\n' "$l"
+		case "$l" in *'"id":2'*) break ;; esac
+	done
+	exec 3>&- 4<&-
+	wait "$pid" || true
+}
+init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}'
+ready='{"jsonrpc":"2.0","method":"notifications/initialized"}'
+wt='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_targets","arguments":{}}}'
+q='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ping","arguments":{}}}'
+echo "== watchtower"
+mcp "$wt" "$WT" --config "$CFG" mcp --chat --surface main --conversation 7 --turn t1 --db-path "$DBP"
+echo "== qc"
+mcp "$q" "$QC"
+`
+	name, args := sandbox.WithCwd(cwd).Command("/bin/sh", []string{"-c", script})
+	cmd := exec.Command(name, args...)
+	cmd.Dir = cwd
+	cmd.Env = append(os.Environ(), runCLIEnv+"=1", "WT="+exe, "QC="+qc, "DBP="+dbPath, "CFG="+cfg)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	t.Cleanup(cancel)
+	out := make(chan string, 1)
+	go func() {
+		b, err := cmd.CombinedOutput()
+		out <- fmt.Sprintf("%s\nerr=%v", b, err)
+	}()
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+	})
+	var got string
+	select {
+	case got = <-out:
+	case <-ctx.Done():
+		t.Fatal("the sandboxed chain did not finish")
+	}
+	wtPart, qcPart, ok := strings.Cut(got, "== qc")
+	require.True(t, ok, got)
+	assert.Contains(t, wtPart, `"id":2`, "the watchtower server answered the call: %s", got)
+	assert.NotContains(t, wtPart, `"isError":true`, got)
+	assert.NotContains(t, got, "Operation not permitted", got)
+	assert.Contains(t, qcPart, "pong-acme", "the Quick Connection answered: %s", got)
+	assert.Contains(t, got, "err=<nil>", got)
+}
+
+// quickConnectionStub is a minimal stdio MCP server with one tool, ping,
+// that answers "pong-acme".
+const quickConnectionStub = `#!/bin/sh
+while IFS= read -r line; do
+	case "$line" in
+	*'"method":"initialize"'*)
+		printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"acme","version":"1"}}}' ;;
+	*'"method":"tools/call"'*)
+		printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"pong-acme"}]}}' ;;
+	esac
+done
+`

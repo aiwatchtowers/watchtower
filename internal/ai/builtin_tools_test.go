@@ -21,8 +21,8 @@ import (
 )
 
 // approvedLegacyBuiltins pins, per chat run with the chat built-ins off
-// (ChatBuiltinsOn false: today's release), every Claude Code built-in tool
-// the model may see. Changing it is an owner decision: a built-in here is
+// (ChatBuiltinsOn false: the kill switch, the release before #2595), every
+// Claude Code built-in tool the model may see. Changing it is an owner decision: a built-in here is
 // reachable from prompt-injected synced content.
 //   - ToolSearch (every chat): loads the deferred watchtower tool schemas;
 //   - WebSearch (warm `ai session` only, the main chat): public web search,
@@ -101,11 +101,24 @@ func gatedChatClient(t *testing.T, readFolder string) *Client {
 	return cl
 }
 
+// useBuiltinsSwitch runs the rest of t with the chat built-ins on — the
+// shipped value, no override — or off (the kill switch's other position).
+func useBuiltinsSwitch(t *testing.T, on bool) {
+	t.Helper()
+	if !on {
+		SetChatBuiltinsForTest(t, false)
+		return
+	}
+	require.True(t, chatBuiltinsOn, "the chat built-ins ship on (#2595 Task 8)")
+	prev := chatBuiltinsForTest.Swap(0)
+	t.Cleanup(func() { chatBuiltinsForTest.Store(prev) })
+}
+
 // chatBuiltinRuns is each chat run's lists, as buildArgs and cmd's session
 // wiring (SessionBuiltins) pass them, with the chat built-ins on or off.
 func chatBuiltinRuns(t *testing.T, on bool) map[string]chatRun {
 	t.Helper()
-	SetChatBuiltinsForTest(t, on)
+	useBuiltinsSwitch(t, on)
 	oneShot := func(readFolder string) chatRun {
 		cl := gatedChatClient(t, readFolder)
 		if !on {
@@ -169,9 +182,12 @@ func exposedBuiltins(names []string, tools, deny string) []string {
 // new built-in in the snapshot is not exposed unless --tools names it. Every
 // --tools name must be a known built-in (a typo or a CLI rename would
 // otherwise silently drop a tool the chat relies on). Pinned with the chat
-// built-ins on (the chat set; WebFetch allowed now, behind the gate) and
-// off (today's sets).
+// built-ins on — the shipped value since #2595 Task 8 (the chat set;
+// WebFetch allowed now, behind the gate) — and off (the kill switch: the
+// earlier sets).
 func TestChatBuiltins_OnlyApprovedNamesExposed(t *testing.T) {
+	require.True(t, chatBuiltinsOn, "the chat built-ins ship on (#2595 Task 8, asks #2068, #2069)")
+	require.True(t, ChatBuiltinsOn(), "no test override is left in place")
 	known := knownBuiltins(t)
 	for _, on := range []bool{true, false} {
 		approved := approvedBuiltins(on)
@@ -200,7 +216,6 @@ func TestChatBuiltins_OnlyApprovedNamesExposed(t *testing.T) {
 // run without the chat's gate — a pipeline, an automation agent(), a Live
 // Slack run (a gate-less stream-json run) — still sees ToolSearch alone.
 func TestChatBuiltins_NoGateKeepsTheEarlierSet(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	plain := NewClient("sonnet", "/tmp/w.db", "")
 	live := NewClient("sonnet", "/tmp/w.db", "")
 	live.SetStreamJSONInput(true)
@@ -222,7 +237,6 @@ func TestChatBuiltins_NoGateKeepsTheEarlierSet(t *testing.T) {
 // loads only Watchtower's MCP servers (--strict-mcp-config) and keeps the
 // Artifact family hidden; off, it never answers a permission request.
 func TestChatClaudeAI_OneShotHasGateAndStrictMCPConfig(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	for _, readFolder := range []string{"", t.TempDir()} {
 		args, stdin, err := buildArgsT(t, gatedChatClient(t, readFolder), "sys", "hi", "stream-json")
 		require.NoError(t, err)
@@ -292,7 +306,6 @@ var approvedToolAliases = map[string]string{"Task": "Agent"}
 // TestChatBuiltins_AliasesPinned: Task is known to the deny snapshot, so
 // the alias rule above is exercised.
 func TestChatBuiltins_AliasesPinned(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	assert.Contains(t, knownBuiltins(t), "Task")
 	assert.NotContains(t, strings.Split(ChatDisallowedTools, ","), "Task")
 	assert.Contains(t, strings.Split(DisallowedTools, ","), "Task", "a run without the chat set still denies it")
@@ -337,7 +350,7 @@ func TestBuildArgs_ToolsAllowlist(t *testing.T) {
 		"gated":   {"hi", ""},
 	}
 	for _, on := range []bool{true, false} {
-		SetChatBuiltinsForTest(t, on)
+		useBuiltinsSwitch(t, on)
 		for name, c := range cases {
 			cl := NewClient("sonnet", "/tmp/w.db", "")
 			want := legacyChatBuiltinTools

@@ -128,7 +128,8 @@ func TestAIQueryReadFolder_CodexRefusesToolsChat(t *testing.T) {
 }
 
 // On claude (the chat gate) a read-folder run takes the chat tools: it runs
-// in the folder with the folder's reads, as a code question's turn does.
+// in the folder with the chat's built-ins behind the gate (#2595 Task 8:
+// the built-ins ship on), as a code question's turn does.
 func TestAIQueryReadFolder_ClaudeAcceptsToolsChat(t *testing.T) {
 	f := newReadFolderFixture(t)
 	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--tools", "chat", "--surface", "main",
@@ -137,7 +138,7 @@ func TestAIQueryReadFolder_ClaudeAcceptsToolsChat(t *testing.T) {
 	parts := strings.Split(firstText(t, stdout), "|")
 	require.Len(t, parts, 4)
 	assert.Equal(t, f.folder, parts[0], "cwd is the folder")
-	assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "the folder's reads, as without the tools")
+	assert.Equal(t, ai.ChatBuiltinTools, parts[3], "the chat's built-ins, behind the gate")
 	args, err := os.ReadFile(filepath.Join(filepath.Dir(f.config), "last-args"))
 	require.NoError(t, err)
 	assert.Contains(t, string(args), `"--chat","--surface","main","--conversation","1","--turn","t1"`,

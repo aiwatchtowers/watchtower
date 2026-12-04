@@ -46,7 +46,7 @@ type transportWiring struct {
 	// permission gate (#2595, with ai.ChatBuiltinsOn) and returns the
 	// gate's cleanup; nil = the transport has no gate (its chat runs keep
 	// their own flags).
-	queryChatGate func(q ai.Provider, w queryGateWiring) (func(), error)
+	queryChatGate func(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error)
 }
 
 // queryGateWiring is what a one-shot chat run's gate is built from.
@@ -133,54 +133,94 @@ func quickConnectionEnv(provider string) []string {
 	return nil
 }
 
-// newClaudeChatBackend is the warm claude session.
+// newClaudeChatBackend is the warm claude session. Its child runs in the
+// chat's folder (resolveChatPlace: the workbench's home folder or its own
+// chat-work/<id>, fixed for the session's life) inside the file sandbox;
+// without the sandbox it gets no built-in that touches a file or runs a
+// command, and its first turn says so.
 func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 	ext := loadExternalMCPServers(w.cfg, w.dbPath)
 	if w.onMounted != nil {
 		w.onMounted(ext)
 	}
+	place, err := resolveChatPlace(w.database, w.dbPath, w.conv.ID, w.conv.ContextType, w.conv.ContextID,
+		aiSessionFlagChatWorkbench, "")
+	if err != nil {
+		return nil, fmt.Errorf("preparing the chat's folder: %w", err)
+	}
 	opts := claudeSessionOptions(w, ext)
-	release := func() {}
-	if w.claudeAI.mode.On || ai.ChatBuiltinsOn() {
+	opts.WorkDir, opts.WorkbenchWorkDir = place.cwd, place.folder
+	sandbox, err := chatSandboxFor(place.cwd)
+	if err != nil {
+		warnSandboxless(w.warn, err)
+		opts = withoutBuiltins(opts, ext)
+	} else {
+		opts.Sandbox = sandbox
+	}
+	builtins := sandbox != nil && ai.ChatBuiltinsOn()
+	release := place.release
+	if w.claudeAI.mode.On || builtins {
 		sink := newRegistrySinkFor(buildToolRegistry(w.cfg, w.database), w.database, tools.Binding{
 			Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 			ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		}, w.warn)
 		// Held until the backend closes (a provider switch, the session's
 		// end); the kernel frees it if the process dies first.
-		release = sink.holdLease(chatLeaseDir(w.dbPath))
+		releaseLease := sink.holdLease(chatLeaseDir(w.dbPath))
+		release = func() { releaseLease(); place.release() }
 		if w.claudeAI.mode.On {
 			opts = withClaudeAI(opts, w, ext, sink)
 		}
-		if ai.ChatBuiltinsOn() {
-			opts = withChatBuiltins(opts, w.database, sink)
+		if builtins {
+			opts = withChatBuiltins(opts, w.database, sink, place)
 		}
 	}
 	return &leasedBackend{Backend: chat.NewClaudeBackend(opts), release: release}, nil
 }
 
-// newClaudeQueryChatGate switches a one-shot Claude chat run onto the
-// stream-json input with the chat's permission gate answering every
-// can_use_tool: the CLI child runs inside the chat's file sandbox (CHAT-05),
-// keeps --strict-mcp-config and sees the chat built-ins. Without the sandbox
-// the run keeps the earlier flags (no built-ins at all).
-func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (func(), error) {
+// newClaudeQueryChatGate puts a one-shot Claude chat run in the chat's
+// folder (resolveChatPlace, held for the run) with no settings source, and
+// switches it onto the stream-json input with the chat's permission gate
+// answering every can_use_tool: the CLI child runs inside the chat's file
+// sandbox (CHAT-05), keeps --strict-mcp-config and sees the chat built-ins.
+// Without the sandbox the run keeps the earlier flags (no built-in that
+// touches a file or runs a command) and its reply starts with
+// ai.SandboxlessNotice. The returned querier is the one to run.
+func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error) {
 	c, ok := q.(*ai.Client)
 	if !ok {
-		return nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
+		return nil, nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
 	}
-	sandbox, err := aiSessionSandbox()
+	database, err := db.Open(w.dbPath)
 	if err != nil {
-		fmt.Fprintf(w.warn, "chat built-ins are off: the file sandbox is not available: %v\n", err)
-		return func() {}, nil
+		return nil, nil, fmt.Errorf("opening the database for the chat gate: %w", err)
 	}
-	g, closeGate, err := newQueryChatGate(w.cfg, w.dbPath, w.readFolder, w.warn)
+	place, err := resolveChatPlace(database, w.dbPath, aiFlagConversation, aiFlagContextType, aiFlagContextID,
+		aiFlagChatWorkbench, w.readFolder)
 	if err != nil {
-		return nil, err
+		_ = database.Close()
+		return nil, nil, fmt.Errorf("preparing the chat's folder: %w", err)
+	}
+	cleanup := func() { place.release(); _ = database.Close() }
+	if w.readFolder == "" {
+		c.SetChatWorkDir(place.cwd)
+	}
+	sandbox, err := chatSandboxFor(place.cwd)
+	if err != nil {
+		warnSandboxless(w.warn, err)
+		if w.readFolder != "" {
+			return q, cleanup, nil // the read folder's earlier run: its file reads, no gate
+		}
+		return sandboxlessQuerier{q}, cleanup, nil
+	}
+	g, closeGate, err := newQueryChatGate(w.cfg, database, w.dbPath, place, w.warn)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
 	}
 	c.SetStreamJSONInput(true)
 	c.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: g, Wrap: sandbox.Command})
-	return closeGate, nil
+	return q, func() { closeGate(); cleanup() }, nil
 }
 
 // newCodexChatBackend is stateless per turn: the backend replays the

@@ -1281,6 +1281,13 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	if err := eng.Start(ctx); err != nil {
 		logger.Printf("chat: the startup sweep failed (%s)", chatStartClass(err))
 	}
+	// The own folders of chats deleted while no delete could remove them
+	// (a crash mid-delete, a run that outlived the delete's wait).
+	if n, err := chat.SweepChatWorkDirs(write, filepath.Dir(dbPath)); err != nil {
+		logger.Printf("chat: the work folder sweep failed (%s)", chatStartClass(err))
+	} else if n > 0 {
+		logger.Printf("chat: removed %d work folder(s) of deleted chats", n)
+	}
 	// chat.sock lives until stop, not until ctx: the hub stops first.
 	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	served := make(chan struct{})

@@ -139,27 +139,21 @@ func withClaudeAI(opts chat.ClaudeOptions, w sessionWiring, ext []ai.ExternalMCP
 }
 
 // withChatBuiltins puts the session's Claude Code built-ins behind its
-// permission gate (#2595; only with ai.ChatBuiltinsOn): the gate claude.ai
-// mode built, or a new one over sink, decides each built-in call against the
-// chat's folders, the secrets and the owner's Allow always rules (read
-// afresh per call), and asks with a builtin_tool_call card.
-func withChatBuiltins(opts chat.ClaudeOptions, database *db.DB, sink chat.ActionSink) chat.ClaudeOptions {
+// permission gate (#2595; only with ai.ChatBuiltinsOn and the file
+// sandbox): the gate claude.ai mode built, or a new one over sink, decides
+// each built-in call against the chat's folder (place), the secrets and the
+// owner's Allow always rules (read afresh per call), and asks with a
+// builtin_tool_call card.
+func withChatBuiltins(opts chat.ClaudeOptions, database *db.DB, sink chat.ActionSink, place chatPlace) chat.ClaudeOptions {
 	if opts.Gate == nil {
 		opts.Gate = &chat.GateOptions{
 			Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
 			ApprovalTimeout: aiSessionApprovalTimeout, PollInterval: aiSessionGatePoll, Now: aiSessionGateNow,
 		}
 	}
-	opts.Gate.Builtin, opts.Gate.LoadRules = chatBuiltinContext(database, "")
+	opts.Gate.Builtin, opts.Gate.LoadRules = place.builtin(), database.ListChatToolRules
+	opts.Gate.WorkDir = place.cwd // the child's cwd, recorded on every card
 	return opts
-}
-
-// chatBuiltinContext is a chat's built-in branch: folder is the chat's
-// folder (a read-folder run's workbench folder, "" when it has none yet —
-// the work folder comes with the sandbox, Task 8), and the rules loader
-// reads the owner's Allow always rules.
-func chatBuiltinContext(database *db.DB, folder string) (*connectorpolicy.BuiltinContext, func() ([]db.ChatToolRule, error)) {
-	return &connectorpolicy.BuiltinContext{Cwd: folder, WorkbenchFolder: folder}, database.ListChatToolRules
 }
 
 // registrySink is the chat permission gate's chat.ActionSink over the
@@ -354,15 +348,12 @@ func (s *registrySink) ExpireOrphans(context.Context) error {
 // newQueryChatGate is a one-shot chat run's permission gate (`ai query
 // --tools chat` on a transport with a stream-json child, #2595): the rows
 // carry the run's surface, conversation, context and turn; the run's open
-// rows of a dead earlier run are expired first. readFolder is the chat's
-// folder ("" for none). The returned close releases the database.
-func newQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Writer) (*chat.StreamGate, func(), error) {
+// rows of a dead earlier run are expired first. place is the chat's folder
+// (resolveChatPlace), whose cwd every card records. The returned close
+// frees the run's lease; the caller closes database after it.
+func newQueryChatGate(cfg *config.Config, database *db.DB, dbPath string, place chatPlace, warn io.Writer) (*chat.StreamGate, func(), error) {
 	if warn == nil {
 		warn = io.Discard
-	}
-	database, err := db.Open(dbPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("opening the database for the chat gate: %w", err)
 	}
 	sink := newRegistrySinkFor(buildToolRegistry(cfg, database), database, tools.Binding{
 		Surface: aiFlagSurface, ConversationID: aiFlagConversation,
@@ -371,10 +362,9 @@ func newQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Wri
 	// The lease is taken before the sweep, so a run starting beside this
 	// one sees it live, and freed only after the run (closeGate).
 	releaseLease := sink.holdLease(chatLeaseDir(dbPath))
-	builtin, loadRules := chatBuiltinContext(database, readFolder)
 	g, err := chat.NewStreamGate(chat.GateOptions{
 		Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
-		Builtin: builtin, LoadRules: loadRules, WorkDir: ai.QueryWorkDir(readFolder),
+		Builtin: place.builtin(), LoadRules: database.ListChatToolRules, WorkDir: place.cwd,
 		ApprovalTimeout: aiSessionApprovalTimeout, PollInterval: aiSessionGatePoll, Now: aiSessionGateNow,
 	}, aiFlagTurn, warn)
 	if err == nil {
@@ -382,8 +372,7 @@ func newQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Wri
 	}
 	if err != nil {
 		releaseLease()
-		_ = database.Close()
 		return nil, nil, err
 	}
-	return g, func() { releaseLease(); _ = database.Close() }, nil
+	return g, releaseLease, nil
 }

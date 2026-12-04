@@ -20,11 +20,13 @@ func claudeAITestOptions(mode ClaudeAIMode) ClaudeOptions {
 // Off, the warm child's argv is byte-identical to the one before claude.ai
 // mode existed (plus #604's --no-session-persistence; no resume since; plus
 // #2595's --permission-prompt-tool stdio: every Claude chat child asks its
-// gate — a session without one denies each request).
+// gate — a session without one denies each request; and #2595 Task 8's
+// --setting-sources "": no chat loads a settings source, so a workbench
+// folder's hooks and agents never run on a chat turn).
 func TestClaudeArgs_OffIsUnchanged(t *testing.T) {
 	head := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json",
 		"--include-partial-messages", "--verbose", "--no-session-persistence",
-		"--setting-sources", "project,local", "--permission-prompt-tool", "stdio", "--strict-mcp-config",
+		"--setting-sources", "", "--permission-prompt-tool", "stdio", "--strict-mcp-config",
 		"--model", "sonnet", "--mcp-config", "/tmp/m", "--tools", "ToolSearch,WebSearch",
 		"--allowedTools", "mcp__watchtower", "--disallowedTools", "Bash"}
 	o := claudeAITestOptions(ClaudeAIMode{})
@@ -37,8 +39,8 @@ func TestClaudeArgs_OffIsUnchanged(t *testing.T) {
 
 // On, the child loads the account's connectors (no --strict-mcp-config) and
 // asks the host about every call not pre-allowed (--permission-prompt-tool
-// stdio); the TCC guard (--setting-sources project,local) and every other
-// flag stay as they are.
+// stdio); the TCC guard (--setting-sources "", no settings source at all
+// since #2595 Task 8) and every other flag stay as they are.
 func TestClaudeArgs_ClaudeAIModeDropsStrictAndAddsGate(t *testing.T) {
 	for _, connectors := range []bool{true, false} {
 		mode := ClaudeAIMode{On: true, Connectors: connectors}
@@ -51,7 +53,7 @@ func TestClaudeArgs_ClaudeAIModeDropsStrictAndAddsGate(t *testing.T) {
 		assert.Equal(t, i, lastIndexOf(args, "--permission-prompt-tool"), "passed once")
 		j := indexOf(args, "--setting-sources")
 		require.GreaterOrEqual(t, j, 0, "the TCC guard stays")
-		assert.Equal(t, "project,local", args[j+1])
+		assert.Equal(t, "", args[j+1])
 
 		// Apart from the dropped flag, the argv is the off one (which asks
 		// its gate too, #2595).

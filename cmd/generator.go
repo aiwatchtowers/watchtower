@@ -284,11 +284,11 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 	q := buildQuerier(cfg, opts)
 	if gate := wiringFor(cfg.AI.Provider).queryChatGate; aiFlagTools == "chat" && gate != nil && ai.ChatBuiltinsOn() {
 		// The chat's built-ins behind the owner's card (#2595).
-		closeGate, err := gate(q, queryGateWiring{cfg: cfg, dbPath: dbPath, readFolder: opts.ReadFolder, warn: os.Stderr})
+		gated, closeGate, err := gate(q, queryGateWiring{cfg: cfg, dbPath: dbPath, readFolder: opts.ReadFolder, warn: os.Stderr})
 		if err != nil {
 			return nil, noop, err
 		}
-		return q, closeGate, nil
+		return gated, closeGate, nil
 	}
 	return q, noop, nil
 }

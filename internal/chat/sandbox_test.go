@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/fsutil"
 )
 
@@ -273,4 +274,121 @@ func TestChildSandbox_RealProfileReadsInheritedFD(t *testing.T) {
 	closePayloads()
 	require.NoError(t, cmd.Wait())
 	assert.Equal(t, "PROMPT-OK\n{\"mcpServers\":{}}", out.String())
+}
+
+// sandboxParams are the -D parameters of a sandboxed argv, by name.
+func sandboxParams(argv []string) map[string]string {
+	out := map[string]string{}
+	for i := 0; i+1 < len(argv) && argv[i] != "--"; i++ {
+		if argv[i] == "-D" {
+			k, v, _ := strings.Cut(argv[i+1], "=")
+			out[k] = v
+			i++
+		}
+	}
+	return out
+}
+
+// TestChildSandbox_ProfileDeniesEverySandboxSecret (CHAT-05 extended,
+// #2595): every sandbox-denied entry of chatsandbox.SecretPaths reaches the
+// profile as a denied parameter, after the cwd allowance; no gate-denied
+// entry does — the chat's own chain (the watchtower MCP server, the CLI's
+// login) reads those.
+func TestChildSandbox_ProfileDeniesEverySandboxSecret(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "sandbox-exec")
+	require.NoError(t, os.WriteFile(bin, []byte(fakeSandboxExec), 0o700))
+	home := sandboxTestHome(t)
+	s, err := NewChildSandboxAt(bin, []string{home})
+	require.NoError(t, err)
+	_, argv := s.WithCwd(filepath.Join(home, "Documents", "acme")).command("/bin/claude", nil)
+	params := sandboxParams(argv)
+	denied := map[string]bool{}
+	for k, v := range params {
+		if strings.HasPrefix(k, "S") {
+			denied[v] = true
+		}
+	}
+	sawSandbox, sawGate := 0, 0
+	for _, sp := range chatsandbox.SecretPaths {
+		switch sp.Kind {
+		case chatsandbox.SandboxDenied:
+			sawSandbox++
+			assert.True(t, denied[sp.Path], "sandbox-denied %s is not in the profile", sp.Path)
+		case chatsandbox.GateDenied:
+			sawGate++
+			assert.False(t, denied[sp.Path], "gate-denied %s must stay open to the chain", sp.Path)
+		}
+	}
+	require.Positive(t, sawSandbox)
+	require.Positive(t, sawGate)
+	assert.True(t, denied[filepath.Join(home, ".ssh")], "the sandbox's own homes too")
+
+	profile := argv[indexOf(argv, "--")-1]
+	allow := strings.Index(profile, "(allow file-read* file-write* file-test-existence")
+	deny := strings.LastIndex(profile, "(deny file-read* file-write* file-test-existence")
+	require.Positive(t, allow, profile)
+	assert.Less(t, allow, deny, "the secrets are denied last: the last matching rule wins")
+	assert.Contains(t, profile, `(subpath (param "S0"))`)
+	assert.Contains(t, profile, `(subpath (param "C0"))`)
+	assert.Equal(t, filepath.Join(home, "Documents", "acme"), params["C0"])
+	assert.NotContains(t, profile, home, "paths travel as parameters only")
+}
+
+// WithCwd allows a chat's folder only when it lies inside a protected
+// folder; a folder elsewhere (the chat's own chat-work, a workbench in
+// ~/code) adds nothing, and neither does a protected folder itself.
+func TestChildSandbox_WithCwdOnlyReopensAFolderInsideAProtectedOne(t *testing.T) {
+	home := sandboxTestHome(t)
+	s := &ChildSandbox{exec: "/x/sandbox-exec", roots: protectedRoots, homes: []string{home}}
+	for _, cwd := range []string{filepath.Join(home, "open"), filepath.Join(home, "code", "acme"), "", "relative"} {
+		assert.Empty(t, s.WithCwd(cwd).cwds, cwd)
+	}
+	assert.Equal(t, []string{filepath.Join(home, "Documents", "acme")}, s.WithCwd(filepath.Join(home, "Documents", "acme")).cwds)
+	assert.Empty(t, s.cwds, "WithCwd copies")
+}
+
+// TestChatSandbox_SecretPathsDenied (real sandbox-exec): under the chat
+// sandbox a command cannot read a sandbox-denied secret (~/.ssh) — EPERM,
+// even from a chat whose folder is inside a protected one and allowed —
+// while a gate-denied one (Watchtower's config, which its own MCP server
+// reads) stays readable, as does the allowed folder; the rest of the
+// protected folder stays denied.
+func TestChatSandbox_SecretPathsDenied(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("sandbox-exec is macOS only")
+	}
+	home := sandboxTestHome(t)
+	for rel, body := range map[string]string{
+		".ssh/x": "SSH-KEY", ".config/watchtower/config.yaml": "workspace: acme",
+		"Documents/acme/notes.md": "BENCH-NOTES",
+	} {
+		p := filepath.Join(home, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+	}
+	base, err := NewChildSandboxAt(sandboxExecPath, []string{home})
+	require.NoError(t, err)
+	s := base.WithCwd(filepath.Join(home, "Documents", "acme"))
+	run := func(script string) (string, error) {
+		name, args := s.command("/bin/sh", []string{"-c", script})
+		out, err := exec.Command(name, args...).CombinedOutput()
+		return string(out), err
+	}
+	out, err := run(`cat ` + shQuote(filepath.Join(home, ".ssh", "x")))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Operation not permitted")
+	assert.NotContains(t, out, "SSH-KEY")
+	out, err = run(`ls ` + shQuote(filepath.Join(home, ".ssh")))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Operation not permitted")
+
+	out, err = run(`cat ` + shQuote(filepath.Join(home, ".config", "watchtower", "config.yaml")))
+	require.NoError(t, err, out)
+	assert.Equal(t, "workspace: acme", out)
+	out, err = run(`cat ` + shQuote(filepath.Join(home, "Documents", "acme", "notes.md")))
+	require.NoError(t, err, out)
+	assert.Equal(t, "BENCH-NOTES", out, "the chat's own folder inside Documents is open")
+	out, err = run(`cat ` + shQuote(filepath.Join(home, "Documents", "canary.md")))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Operation not permitted", "the rest of Documents stays denied")
 }

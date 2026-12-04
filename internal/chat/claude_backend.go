@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,11 +51,24 @@ type ClaudeOptions struct {
 	// beside the database) a claude.ai-mode session rewrites from each
 	// child's mcp_status; "" writes none.
 	ConnectorsFile string
-	// WorkDir is the child's working directory; "" = NeutralWorkDir(). It
-	// must hold no CLAUDE.md: claude loads project instructions from its cwd
-	// (and its parents) into the session.
+	// WorkDir is the child's working directory; "" = NeutralWorkDir(). A
+	// chat's is ChatCwd: its workbench's home folder or its own
+	// chat-work/<id>. The child loads no settings source from it
+	// (--setting-sources "", so no project hook, agent or CLAUDE.md).
 	WorkDir string
-	Env     []string // extra environment (tests)
+	// WorkbenchWorkDir says WorkDir is a workbench's folder: used as it is,
+	// never created, narrowed or checked for privacy like the chat's own.
+	WorkbenchWorkDir bool
+	// Sandbox is the file sandbox every child runs in (CHAT-05, #2595:
+	// every Claude chat child), built for WorkDir (ChildSandbox.WithCwd);
+	// nil falls back to ClaudeAI.Sandbox. A child whose Tools name a
+	// built-in that touches files or runs commands never starts without
+	// one (sandboxRequired).
+	Sandbox *ChildSandbox
+	// Notice, when set, is the first text of the session's first turn (a
+	// machine without the file sandbox: ai.SandboxlessNotice).
+	Notice string
+	Env    []string // extra environment (tests)
 	// Replay renders the history before turnID (BuildReplaySteps output; ""
 	// when there is none). The first turn of every child is prefixed with it:
 	// no Claude session is stored (--no-session-persistence, #604 G11), so a
@@ -266,6 +280,8 @@ type claudeBackend struct {
 	// so a file the provider refuses cannot fail every turn.
 	projectFailures int
 	projectGivenUp  bool
+	// noticed is set once Notice was shown (the Turn goroutine only).
+	noticed bool
 }
 
 // maxProjectFailures is how many failed turns may carry the project files.
@@ -331,11 +347,13 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 		// No session store on disk (#604 G11): a new child replays the
 		// history from the database instead of resuming.
 		"--no-session-persistence",
-		// Skip user-level settings: their plugins/hooks probe ~/Desktop and
-		// ~/Documents at startup and trigger TCC prompts (see internal/ai).
-		// claude.ai mode keeps this: the connectors come from the account,
-		// not from user settings.
-		"--setting-sources", "project,local",
+		// No settings source at all (#2595, spec 2026-12-03 §3): user-level
+		// plugins/hooks probe ~/Desktop and ~/Documents at startup (TCC
+		// prompts, see internal/ai), and a workbench folder's own .claude
+		// carries hooks (the ask guard, the board drift Stop hook) and
+		// agents that must not run on a chat turn. claude.ai mode keeps
+		// this: the connectors come from the account, not from settings.
+		"--setting-sources", "",
 		// Every call not pre-allowed by --allowedTools reaches the session's
 		// permission gate as a can_use_tool control request instead of being
 		// denied silently (#2595: every Claude chat child; a session without
@@ -608,19 +626,25 @@ func (b *claudeBackend) spawnLocked() (*claudeProc, error) {
 	}
 	promptPath = viaFD(b.opts.SystemPrompt)
 	name, args := b.opts.Binary, claudeArgs(b.opts, promptPath, mcpPath)
-	if b.opts.ClaudeAI.On {
-		// claude.ai mode exposes Write and Artifact, whose paths the CLI
-		// touches before the gate decides: never without the sandbox.
-		if b.opts.ClaudeAI.Sandbox == nil {
-			return nil, errors.New("claude.ai mode needs its file sandbox")
-		}
+	sandbox := b.opts.Sandbox
+	if sandbox == nil {
+		sandbox = b.opts.ClaudeAI.Sandbox
+	}
+	switch {
+	case sandbox != nil:
 		// Resolved here, as exec.Command would: sandbox-exec searches the
 		// child's PATH instead.
 		bin, err := exec.LookPath(name)
 		if err != nil {
 			return nil, fmt.Errorf("starting claude: %w", err)
 		}
-		name, args = b.opts.ClaudeAI.Sandbox.command(bin, args)
+		name, args = sandbox.command(bin, args)
+	case b.opts.ClaudeAI.On:
+		// claude.ai mode exposes Write and Artifact, whose paths the CLI
+		// touches before the gate decides: never without the sandbox.
+		return nil, errors.New("claude.ai mode needs its file sandbox")
+	case sandboxRequired(b.opts.Tools):
+		return nil, errors.New("the chat's commands and file tools need the file sandbox")
 	}
 	start := b.opts.start
 	if start == nil {
@@ -861,6 +885,10 @@ func (b *claudeBackend) Turn(ctx context.Context, c Command, emit func(Event)) e
 		// The app says the current child is not continuous with the branch
 		// (an edit, a regenerate): the turn goes to a new child.
 		b.restartFresh()
+	}
+	if b.opts.Notice != "" && !b.noticed {
+		b.noticed = true
+		emit(Event{Type: EventTextDelta, TurnID: c.TurnID, Text: b.opts.Notice + "\n\n"})
 	}
 	out, err := b.attemptTurn(ctx, c, emit)
 	if err != nil {
@@ -1201,6 +1229,21 @@ func (b *claudeBackend) Cancel() error {
 	return nil
 }
 
+// sandboxFreeTools are the built-ins a child may see without the file
+// sandbox: they touch no file and run nothing on the Mac.
+var sandboxFreeTools = []string{"", "ToolSearch", "WebSearch"}
+
+// sandboxRequired reports whether a child with tools (a --tools value) may
+// start only inside the file sandbox.
+func sandboxRequired(tools string) bool {
+	for t := range strings.SplitSeq(tools, ",") {
+		if !slices.Contains(sandboxFreeTools, strings.TrimSpace(t)) {
+			return true
+		}
+	}
+	return false
+}
+
 // neutralWorkDirName is the stable, empty directory under the system temp dir
 // every chat child runs in (NeutralWorkDir).
 const neutralWorkDirName = "watchtower-chat-cwd"
@@ -1214,12 +1257,20 @@ func NeutralWorkDir() string {
 
 // workDir (re)creates the child's working directory — macOS sweeps unused
 // temp entries — and checks it is private before the child runs in it: the
-// child loads that directory's .claude settings (--setting-sources
-// project,local), and with TMPDIR unset the temp dir is the shared /tmp,
-// where another user could have planted it with hooks. Never falls back to
-// the temp dir itself, which is just as shared.
+// child writes there without a card (its own chat-work/<id>), and with
+// TMPDIR unset the neutral dir sits in the shared /tmp, where another user
+// could have planted it. Never falls back to the temp dir itself, which is
+// just as shared. A workbench folder (WorkbenchWorkDir) is used as it is.
 func (b *claudeBackend) workDir() (string, error) {
 	dir := b.opts.WorkDir
+	if b.opts.WorkbenchWorkDir {
+		// The owner's repository: it exists (ChatCwd checked) and is never
+		// created or narrowed here; one gone since is the turn's error.
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return "", &WorkDirError{Dir: dir, Reason: "the workbench folder is gone"}
+		}
+		return dir, nil
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		if info, lerr := os.Lstat(dir); lerr == nil && !info.IsDir() {
 			return "", &WorkDirError{Dir: dir, Reason: "it is not a folder"}
