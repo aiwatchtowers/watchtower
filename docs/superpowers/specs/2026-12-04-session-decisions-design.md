@@ -1,6 +1,6 @@
 # Session decisions journal — design (2026-12-04)
 
-Board: target #2640. Status: draft for the owner's review.
+Board: target #2640. Status: approved (ask #2123).
 
 ## Why
 
