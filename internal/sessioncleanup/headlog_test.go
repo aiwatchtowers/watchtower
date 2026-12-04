@@ -526,13 +526,13 @@ func TestHeadLogOwnersBranchBornWithAnUnrelatedEntryIsKept(t *testing.T) {
 	for name, unrelated := range map[string]func(f *fixture, wt string) time.Time{
 		// The worktree's own creation on feat/wt.
 		"worktree add": func(*fixture, string) time.Time { return t0 },
-		"reset": func(_ *fixture, wt string) time.Time {
-			gitAt(t, wt, t1, "reset", "-q", "--hard")
+		"reset": func(f *fixture, wt string) time.Time {
+			gitAt(f.t, wt, t1, "reset", "-q", "--hard")
 			return t1
 		},
 		"switch elsewhere": func(f *fixture, wt string) time.Time {
-			gitAt(t, f.repo, t0.Add(-time.Hour), "branch", "other", "main")
-			gitAt(t, wt, t1, "checkout", "-q", "other")
+			gitAt(f.t, f.repo, t0.Add(-time.Hour), "branch", "other", "main")
+			gitAt(f.t, wt, t1, "checkout", "-q", "other")
 			return t1
 		},
 	} {
@@ -609,11 +609,10 @@ func TestHeadLogStartBranchRebasedOnMainIsStillOurs(t *testing.T) {
 	}
 }
 
-// A branch the session created and renamed while on it is still its own:
-// the rename (`Branch: renamed refs/heads/<a> to refs/heads/<b>` in the
-// HEAD log) carries the switch to <a> over to <b>, whose ref log keeps the
-// creation.
-func TestHeadLogRenamedSessionBranchIsOurs(t *testing.T) {
+// A branch the session created and renamed while on it is not followed to
+// its new name: another worktree may have used the old one, which the
+// exclusion would not see. It is kept (fail safe).
+func TestHeadLogRenamedSessionBranchIsKept(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
 	t0 := time.Now().Add(-50 * time.Minute)
@@ -623,6 +622,30 @@ func TestHeadLogRenamedSessionBranchIsOurs(t *testing.T) {
 	gitAt(t, wt, t0.Add(3*time.Minute), "checkout", "-q", "feat/wt")
 
 	p := f.plan(Request{})
-	wantItem(t, p, "branch:final", ActionRemove, "")
 	wantItem(t, p, "branch:feat/wt", ActionRemove, "")
+	if hasItem(p, "branch:final") {
+		wantItem(t, p, "branch:final", ActionKeep, ReasonNotThisSession)
+	}
+}
+
+// A commit whose subject names a ref is no branch move: the start read
+// from the first checkout stays evidence.
+func TestHeadLogMovesBranchReadsTheOperationOnly(t *testing.T) {
+	t.Parallel()
+	for msg, want := range map[string]bool{
+		"rebase (finish): returning to refs/heads/x":        true,
+		"rebase -i (finish): returning to refs/heads/x":     true,
+		"rebase: checkout x":                                true,
+		"pull --rebase (finish): returning to refs/heads/x": true,
+		"Branch: renamed refs/heads/a to refs/heads/b":      true,
+		"commit: Document refs/heads/main":                  false,
+		"commit: returning to refs/heads/main":              false,
+		"commit (amend): returning to refs/heads/main":      false,
+		"reset: moving to HEAD":                             false,
+		"merge feat/x: Fast-forward":                        false,
+	} {
+		if got := movesBranch(msg); got != want {
+			t.Errorf("movesBranch(%q) = %v, want %v", msg, got, want)
+		}
+	}
 }

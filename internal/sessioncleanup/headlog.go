@@ -51,14 +51,13 @@ type headLog struct {
 // switched to it (`git worktree add -b`, `git checkout -b`, `git switch
 // -c`). The candidates are the <a> and <b> of every `checkout: moving from
 // <a> to <b>` entry of wt's own HEAD log (`git rev-parse --git-path
-// logs/HEAD` in it), the new name of every rename of the checked-out
-// branch there, and wt's current branch. A candidate is named when its own
-// ref log's first entry (`branch: Created from …`) has the same new sha as
-// an entry of wt's HEAD log that switched to that very candidate (a
+// logs/HEAD` in it) and wt's current branch. A candidate is named when its
+// own ref log's first entry (`branch: Created from …`) has the same new sha
+// as an entry of wt's HEAD log that switched to that very candidate (a
 // `checkout: moving from <a> to <candidate>`, or the log's first entry when
-// the worktree started on it; a later rename carries the switch over to
-// the new name) and lies within one second of it (git writes both in one
-// command). Another entry with the same sha and time — the worktree's own
+// the worktree started on it) and lies within one second of it (git writes
+// both in one command). A branch renamed after that switch is not followed
+// to its new name: it is kept. Another entry with the same sha and time — the worktree's own
 // creation, a reset, a switch to another branch — is no evidence: the
 // owner's branch born in that second stays switchedTo. switchedTo are the
 // candidates that fail that: only checked out in wt — the default branch,
@@ -197,27 +196,42 @@ func enteredAtBirth(entries []headEntry, c string, birth headEntry) bool {
 
 // onlyBornWith: e.to is the one existing branch whose creation has e's sha
 // and lies within one second of it — no other branch born with the
-// worktree's first entry could have been its start. A ref log that cannot
-// be read counts as such a branch: when unsure, the start is no evidence.
+// worktree's first entry could have been its start. A ref log that is no
+// regular file or cannot be read counts as such a branch: when unsure, the
+// start is no evidence. The logs are read without blocking and bounded
+// (reflogFirstLine): every local branch's is read here, not only the
+// candidates'.
 func (r *repoState) onlyBornWith(e headEntry) bool {
 	if e.to == "" {
 		return false
 	}
+	bornWith := func(name string) (born, safe bool) {
+		path := filepath.Join(r.commonDir, "logs", "refs", "heads", filepath.FromSlash(name))
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			return false, true
+		}
+		line, ok := reflogFirstLine(path)
+		if !ok {
+			return false, false
+		}
+		_, sha, at, msg, ok := parseReflogLine(line)
+		d := at.Sub(e.at)
+		return ok && strings.HasPrefix(msg, "branch: Created from ") && sha == e.sha &&
+			d <= time.Second && d >= -time.Second, true
+	}
+	own := false
 	for _, b := range r.branches {
-		birth, ok, err := branchCreation(r.commonDir, b.Name)
-		if err != nil {
+		born, safe := bornWith(b.Name)
+		if !safe {
 			return false
 		}
-		if !ok || b.Name == e.to {
-			continue
-		}
-		if d := birth.at.Sub(e.at); birth.sha == e.sha && d <= time.Second && d >= -time.Second {
+		if b.Name == e.to {
+			own = born
+		} else if born {
 			return false
 		}
 	}
-	birth, ok, err := branchCreation(r.commonDir, e.to)
-	d := birth.at.Sub(e.at)
-	return err == nil && ok && birth.sha == e.sha && d <= time.Second && d >= -time.Second
+	return own
 }
 
 // mentionedSince: an entry of entries at or after since names c.
@@ -260,8 +274,7 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 		if n == 0 && strings.Trim(old, "0") == "" {
 			first = len(log.entries)
 			log.start = first
-		} else if first >= 0 && (strings.HasPrefix(msg, "rebase") || strings.HasPrefix(msg, "Branch: renamed") ||
-			len(refNames(msg)) > 0) {
+		} else if first >= 0 && movesBranch(msg) {
 			log.startUnsure = true
 		}
 		if rest, ok := strings.CutPrefix(msg, "checkout: moving from "); ok {
@@ -276,16 +289,6 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 			}
 		} else {
 			e.names = refNames(msg)
-			if from, to, ok := renamed(msg); ok {
-				// The branch HEAD is on was renamed: the entries that
-				// switched to its old name switched to the new one.
-				log.candidates = append(log.candidates, to)
-				for i := range log.entries {
-					if log.entries[i].to == from {
-						log.entries[i].to = to
-					}
-				}
-			}
 		}
 		log.entries = append(log.entries, e)
 	}
@@ -299,18 +302,15 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 	return log, true, nil
 }
 
-// renamed reads git's log of a rename of the checked-out branch,
-// `Branch: renamed refs/heads/<from> to refs/heads/<to>`.
-func renamed(msg string) (from, to string, ok bool) {
-	rest, ok := strings.CutPrefix(msg, "Branch: renamed refs/heads/")
-	if !ok {
-		return "", "", false
-	}
-	from, to, ok = strings.Cut(rest, " to refs/heads/")
-	if !ok || from == "" || to == "" || strings.ContainsRune(from, ' ') || strings.ContainsRune(to, ' ') {
-		return "", "", false
-	}
-	return from, to, true
+// movesBranch: msg is a HEAD log entry that may leave HEAD on another
+// branch without a `checkout: moving` entry — a rebase (`rebase (finish):
+// returning to refs/heads/<name>`, `rebase: checkout <name>`), a pull or
+// other command that returns to a branch, a rename of the checked-out
+// branch. A commit's subject is not read.
+func movesBranch(msg string) bool {
+	op, _, _ := strings.Cut(msg, ":")
+	return strings.HasPrefix(op, "rebase") || strings.HasPrefix(msg, "Branch: renamed ") ||
+		(!strings.HasPrefix(op, "commit") && strings.Contains(msg, "returning to refs/heads/"))
 }
 
 // refNames are the branches a reflog message names by full ref
