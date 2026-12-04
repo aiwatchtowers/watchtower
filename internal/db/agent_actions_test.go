@@ -245,7 +245,8 @@ func TestSettleAgentActionsTx_ClosesForGood(t *testing.T) {
 		require.NoError(t, err)
 		return id
 	}
-	pending, approved, executing, other := insert("pending"), insert("approved"), insert("executing"), insert("pending")
+	pending, approved, executing := insert("pending"), insert("approved"), insert("executing")
+	insert("pending") // not named: still waits
 	h.take()
 	awaiting := func() int {
 		var n int
@@ -281,5 +282,4 @@ func TestSettleAgentActionsTx_ClosesForGood(t *testing.T) {
 	row, err := d.GetAgentAction(executing)
 	require.NoError(t, err)
 	assert.Equal(t, "executing", row.Status)
-	_ = other
 }
