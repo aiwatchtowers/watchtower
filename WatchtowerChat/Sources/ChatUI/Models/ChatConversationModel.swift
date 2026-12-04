@@ -75,7 +75,23 @@ public final class ChatConversationModel {
 
     /// More history exists above the loaded messages: the feed's `hasMore` until an older page loaded, then the
     /// last older page's (a later snapshot of the newest page never brings "Load Earlier" back).
-    public var hasEarlier: Bool { earlierPageLoaded ? earlierHasMore : feed?.hasMore ?? false }
+    public var hasEarlier: Bool { earlierPageLoaded ? earlierHasMore : (feed?.hasMore ?? false) }
+
+    /// What a screen keys its `markRead` task on: the newest complete reply and whether the chat is reachable. A
+    /// streaming reply keeps its id when it completes, and a read skipped while unreachable is sent on reconnect, so
+    /// the last message's id alone would leave either unread.
+    public struct ReadKey: Hashable, Sendable {
+        public let messageID: Int64?
+        public let connected: Bool
+    }
+
+    public var readKey: ReadKey {
+        ReadKey(messageID: newestCompleteReply, connected: reachability == .connected)
+    }
+
+    private var newestCompleteReply: Int64? {
+        messages.last { $0.role == "assistant" && $0.status == ChatMessageStatus.complete }?.id
+    }
 
     /// A turn runs in this conversation, whoever started it (G6): the engine's lock is shown as the lease, and the
     /// running reply is `pending`.
@@ -196,15 +212,9 @@ public final class ChatConversationModel {
         report(try? await client.send(.branchSelect(messageID: id)))
     }
 
-    /// The newest complete reply: what `markRead` marks, and the key a screen re-runs it on — a streaming reply keeps
-    /// its id when it completes, so the last message's id alone would not mark it read.
-    public var readKey: Int64? {
-        messages.last { $0.role == "assistant" && $0.status == ChatMessageStatus.complete }?.id
-    }
-
     /// Marks the newest complete reply read (the list's unread dot).
     public func markRead() async {
-        guard let conversationID, reachability == .connected, let newest = readKey, newest > lastRead else { return }
+        guard let conversationID, reachability == .connected, let newest = newestCompleteReply, newest > lastRead else { return }
         // Marked only once the engine applied it, so a lost read is sent again on the next look.
         if case .applied? = try? await client.send(.read(conversationID: conversationID, messageID: newest)) {
             lastRead = max(lastRead, newest)
@@ -219,6 +229,14 @@ public final class ChatConversationModel {
         let echo = try? await client.send(.page(conversationID: conversationID, beforeMessageID: oldest))
         guard case .applied(.page(let page))? = echo else {
             report(echo)
+            return
+        }
+        guard !page.messages.isEmpty else {
+            // The message the page was asked before left the active branch (another device switched it): the pages
+            // stitched so far belong to the old branch, so they go and the feed's own `hasMore` decides again.
+            earlier = []
+            earlierPageLoaded = false
+            earlierHasMore = false
             return
         }
         let known = Set(messages.map(\.id))

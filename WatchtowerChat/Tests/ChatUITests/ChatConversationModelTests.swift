@@ -283,7 +283,8 @@ final class ChatConversationModelTests: XCTestCase {
         guard case .new? = await client.nextOp() else { return XCTFail("chat_new") }
         first.draft = "New topic"
         let send = Task { await first.send() }
-        await Task.yield()
+        // Once Send is on, the send is already suspended on the creation: nothing in between awaits.
+        while !first.isSending { await Task.yield() }
         await gate.release()
         let prepared = await prewarm.value
         let sent = await send.value
@@ -308,7 +309,8 @@ final class ChatConversationModelTests: XCTestCase {
         guard case .new? = await client.nextOp() else { return XCTFail("chat_new") }
         first.draft = "New topic"
         let send = Task { await first.send() }
-        await Task.yield()
+        // Once Send is on, the send is already suspended on the creation: nothing in between awaits.
+        while !first.isSending { await Task.yield() }
         await gate.release()
         _ = await prewarm.value
         _ = await send.value
@@ -329,12 +331,19 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertFalse(conversation.hasEarlier)
     }
 
-    func testAnEmptyLastPageHidesLoadEarlier() async {
+    func testAPageForAMessageOffTheBranchDropsTheStalePages() async {
         let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
         conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let older = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: true)
+        client.respond { _ in .applied(.page(older)) }
+        await conversation.loadEarlier()
+        // Another device switched the branch: message 40 left it, so its page comes back empty.
         client.respond { _ in .applied(.page(ChatPage(messages: [], hasMore: false))) }
         await conversation.loadEarlier()
-        XCTAssertFalse(conversation.hasEarlier)
+        XCTAssertEqual(conversation.messages.map(\.id), [61, 62], "the old branch's pages go")
+        XCTAssertTrue(conversation.hasEarlier, "the feed's own hasMore decides again")
+        await conversation.loadEarlier()
+        XCTAssertEqual(client.ops.last, .page(conversationID: 7, beforeMessageID: 61))
     }
 
     func testTheReadKeyMovesWhenAStreamingReplyCompletes() async {
@@ -342,13 +351,24 @@ final class ChatConversationModelTests: XCTestCase {
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
             ChatUIFixtures.message(2, text: "Hi."), user, ChatUIFixtures.message(4, status: ChatMessageStatus.pending)
         ])))
-        XCTAssertEqual(conversation.readKey, 2, "a streaming reply is not read yet")
+        XCTAssertEqual(conversation.readKey.messageID, 2, "a streaming reply is not read yet")
         conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
             ChatUIFixtures.message(2, text: "Hi."), user, ChatUIFixtures.message(4, text: "Because.")
         ])))
-        XCTAssertEqual(conversation.readKey, 4, "the same reply, now complete, changes the key so the read runs again")
+        XCTAssertEqual(conversation.readKey.messageID, 4, "the same reply, now complete, changes the key so the read runs again")
         await conversation.markRead()
         XCTAssertEqual(client.ops.last, .read(conversationID: 7, messageID: 4))
+    }
+
+    func testTheReadKeyMovesOnReconnectSoASkippedReadIsSent() async {
+        conversation.reachability = .unavailable
+        let offline = conversation.readKey
+        await conversation.markRead()
+        XCTAssertTrue(client.ops.isEmpty, "no read while unreachable")
+        conversation.reachability = .connected
+        XCTAssertNotEqual(conversation.readKey, offline, "reconnecting re-runs the read")
+        await conversation.markRead()
+        XCTAssertEqual(client.ops.last, .read(conversationID: 7, messageID: 2))
     }
 
     func testFixedTextLeavesTheDraftAlone() async {
