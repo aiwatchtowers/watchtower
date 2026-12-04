@@ -4,7 +4,7 @@
 
 ## Problem
 
-Measured 2026-12-04 on the owner's machine: ten worktrees under `.claude/worktrees/` held about 130 GB of `.build`/`DerivedData`, untouched for 2 to 12 days. The automatic cleanup ran every hour, and its repository pass logged "kept 78 worktrees — …, its session was active recently; build output removed from 1 kept worktree".
+Lane worktrees under `.claude/worktrees/`, idle for days, held over 100 GB of `.build`/`DerivedData`. The automatic cleanup ran every hour, and the daemon's log showed the repository pass keeping them as `session_recent` without touching their builds.
 
 The cause is in `internal/sessioncleanup`:
 
@@ -20,6 +20,7 @@ In the repository pass only:
 
 - `session_recent` joins the reasons whose build output may be pruned. The worktree itself still stays: removal is unchanged.
 - The prune's re-check (`pruneCatches`) no longer runs the recent-owner rule in the repository pass. What still holds the build back, re-checked on fresh facts right before each folder, exactly as today: no process in the worktree (`catchAnyProcess`), no session working in it (W6, `catchSessionInIt`: live in the session host, or a row not ended that reported from inside within 24 h), no git operation in progress, the worktree idle for 3 days (`catchPruneIdle`, `idleFor`), not under `~/.claude`, not a workbench folder.
+- The last check right before each build folder's move (`liveClear`) no longer counts a live session's ledger record of the worktree as a hold for the build (review round 1): a live controller that recorded the lane but works elsewhere would otherwise keep every build it ever recorded. A live session working inside, one with no row, an agent that has not said where it works, and a shell opened in the worktree still hold it. Worktree removal, unlock and branch deletion keep the ledger-owner hold.
 
 Nothing else moves: the owner's sweep (Clean Up screen) never prunes; a session's own pass still uses W2 (`catchOwnWorktree`) and prunes at the session's end as today; the 3-day wait, the build-folder recognition, the trash-and-finish deletion and the per-folder re-check are unchanged.
 
@@ -27,6 +28,7 @@ Nothing else moves: the owner's sweep (Clean Up screen) never prunes; a session'
 
 - **Host closes, crash or restart in the middle of a prune.** Unchanged mechanism: a build folder is renamed into a marked trash folder first and deleted after; an interrupted delete is finished by the next pass (`TestFinishTrash_InterruptedDeleteIsFinishedLater`). The worktree's sources are never touched. Test: existing.
 - **The owner session comes back to the worktree during the prune.** Its shell or build is a process in the worktree, or its row reports from inside: the per-folder re-check (`mayPrune`) stops before the next folder, and `pruneBuildDir`'s last check stops the current one (`TestProj18_BuildStartedDuringThePruneStops`, `TestProj18_PruneRechecksBeforeEachFolder`). New test: an owner session reports from inside between the plan and the prune → build stays.
+- **Checks a `session_recent` item never met (residual, review round 1).** In the sweep's catch order the recent-owner rule (W2) comes before W3 (locked), W4 (uncommitted), W7 (unpushed), W9 (nested) and W10 (ignored work), so a worktree kept as `session_recent` never met the checks that would have made it `check_failed` — a leftover unlock marker after a failed relock, a `git status` or walk that failed — and `pruneCatches` does not re-run them. Accepted, no code: only gitignored build output is at stake; the prune's own checks still keep a build folder that git tracks a file in, that holds a repository or checkout of its own, or that a linked worktree lives in, and the sources are never touched.
 - **The lane is open in an IDE but untouched for 3 days.** Xcode or another IDE holding the lane's package open, with no process whose cwd or executable is inside the worktree and no build in 3 days, does not hold the build: it goes, and the IDE's next build is cold. Before this change a `session_recent` worktree never lost its build; now it is the same 3-day rule every other kept worktree already follows (a locked one, one nobody owns). Proposed in Decisions: an IDE that builds or indexes moves the build folder's mtime, which resets the 3 days.
 - **The owner session comes back after the prune.** Its next build is cold (a few minutes for the Desktop package). That is the trade the owner accepted for any worktree idle 3 days (ask #2103); the sources and git state are intact.
 - **The facts cannot be read** (process list, ledger, git): fail closed as today — the build stays (`haltOnLiveUnreadable`, `isIdle` failing is "not idle").
@@ -51,18 +53,21 @@ The build folders of a linked worktree have three writers:
 New (`internal/sessioncleanup/repopass_test.go`):
 
 - `TestProj18_RepositoryPassPrunesTheBuildOfARecentOwnersIdleWorktree` — owner session active 1 day ago, not in the worktree, build idle 4 days → build gone, worktree and branch stay. (Promise: "session_recent joins the prune".)
-- `TestProj18_RepositoryPassKeepsTheBuildOfARecentOwnerWorkingInIt` — the owner session reports from inside within 24 h → build stays. (Promise: W6 still holds.)
-- `TestProj18_RepositoryPassKeepsTheBuildWhileAProcessRunsInIt` — a process with cwd in the worktree → build stays.
-- `TestProj18_RepositoryPassKeepsARecentOwnersFreshBuild` — build touched 1 day ago → build stays. (Promise: the 3-day wait.)
-- `TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild` — the plan keeps the worktree as `session_recent` with nobody in it; between the plan and the prune (through the fresh-facts hook the existing `TestProj18_PruneRechecksOnFreshFacts` uses) the owner session reports from inside → build stays. (Promise: the race in Failure modes.)
-- `TestProj18_OwnersSweepStillPrunesNothing` is covered by the existing `TestProj18_BuildStaysUnlessTheSessionEndedAndNothingIsNamed`; no new test.
+- `TestProj18_RepositoryPassPrunesTheBuildWhileItsOwnerIsLiveElsewhere` — the owner session is live in the host but works elsewhere → build gone, worktree and branch stay. (Promise: the last live check does not hold a build for a ledger owner.)
+- `TestProj18_RepositoryPassKeepsTheBuildOfARecentOwnerWorkingInIt` — the owner session reports from inside within 24 h → the pass does not take the tree at all (`passCandidates`), build stays. This is the plan-stage guard; W6 at the prune's re-check is the race test below.
+- `TestProj18_RepositoryPassKeepsTheBuildWhileAProcessRunsInIt` — a process with cwd in the worktree → build stays (fails with `catchAnyProcess` out of `pruneCatches`).
+- `TestProj18_RepositoryPassKeepsARecentOwnersFreshBuild` — the pass takes the idle tree, then the build is touched (1 day ago) right before the prune's re-check → build stays. (Promise: the 3-day wait; fails with `catchPruneIdle` out of `pruneCatches`.)
+- `TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild` — the plan keeps the worktree as `session_recent` with nobody in it; right before the prune's re-check (the `rechecking` hook) the owner session reports from inside → build stays. (Promise: the race in Failure modes; fails with `catchSessionInIt` out of `pruneCatches`.)
+- `TestProj18_RepositoryPassKeepsTheBuildOfALiveOwnerWorkingInIt` — the pass takes the tree while its live owner works elsewhere; the owner moves into it after the prune's re-check, right before the folder's move → the last live check keeps the build.
+- `TestProj18_OwnersSweepKeepsARecentOwnersBuild` — the owner's sweep (`Sweep`, `PruneBuilds`, the worktree named) keeps it as `session_recent` and its build stays.
 
 Existing guards that read the touched code (`grep pruneReasons|pruneCatches|catchRecentOwner` over `internal/sessioncleanup/*_test.go`), all expected to stay green unchanged:
 
 - `TestProj18_RepositoryPassKeepsATreeASessionOfAnyWorkbenchSawLately` — asserts the worktree and branch stay; its fixture has no build. Green.
 - `TestProj18_BuildOfAWorktreeInUseStays`, `TestProj18_RecentBuildStays`, `TestProj18_BuildStartedDuringThePruneStops`, `TestProj18_PruneRechecksBeforeEachFolder` — the holds this change keeps. Green.
 - `TestProj18_RepositoryPassPrunesAKeptIdleWorktreesBuild`, `TestProj18_IdleLockedWorktreeLosesItsBuild` — the existing positive paths. Green.
-- `TestProj18_BuildPruneTouchesOnlyTheSessionsWorktrees`, `TestProj18_BuildStaysUnlessTheSessionEndedAndNothingIsNamed` — a session's pass and the owner's sweep, which this change does not reach. Green.
+- `TestProj18_BuildPruneTouchesOnlyTheSessionsWorktrees`, `TestProj18_BuildStaysUnlessTheSessionEndedAndNothingIsNamed` — a session's pass, which this change does not reach. Green.
+- `TestLiveClear_EveryWayALiveSessionHoldsTheTree`, `TestAutoRun_RepositoryPassLiveLedgerOwnerKeepsIt` — `liveClear` as removal and unlock call it, ledger-owner hold included. Green.
 - `placed_test.go`, `plan_test.go` reference `ReasonSessionRecent` for the plan's keep reason, which does not change. Green.
 
 No guard is relaxed, renamed or split. The PROJ-18 inventory gets a dated amendment naming this loosening (the build of a worktree kept as `session_recent` may now go in the repository pass) and the new guards.

@@ -290,8 +290,9 @@ func (a *applier) pruneWorktreeBuilds(ctx context.Context, it *Item) {
 			if ok, err := a.quietStillStands(ctx); err != nil || !ok {
 				return ok, err
 			}
-			// The repository pass: no session the host lists live in it.
-			switch err := a.liveClear(ctx, root); {
+			// The repository pass: no session the host lists live in it
+			// (a live owner working elsewhere does not hold a build, #2632).
+			switch err := a.liveClearFor(ctx, root, false); {
 			case errors.Is(err, errLiveInIt):
 				return false, nil
 			case err != nil:
