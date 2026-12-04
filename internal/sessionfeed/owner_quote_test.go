@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentfiles"
+	"watchtower/internal/asks"
 	"watchtower/internal/db"
 )
 
@@ -93,6 +94,14 @@ func TestMatchOwnerQuote_SymbolTokensVerbatimAndUnicodeDashes(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("set retries to \u22121", []string{"set retries to 1"}), ErrQuoteNotFound)
 }
 
+// Word tokens fold by Unicode case folding; symbol tokens keep their case.
+func TestMatchOwnerQuote_CaseFolding(t *testing.T) {
+	assert.NoError(t, MatchOwnerQuote("go to the STRASSE now", []string{"go to the Straße now"}))
+	assert.NoError(t, MatchOwnerQuote("go to the Straße now", []string{"GO TO THE STRASSE NOW"}))
+	assert.ErrorIs(t, MatchOwnerQuote("Ⓐ", []string{"ⓐ"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("mark it Ⓐ then", []string{"mark it ⓐ then"}), ErrQuoteNotFound)
+}
+
 func TestNormalizeQuote(t *testing.T) {
 	assert.Equal(t, "keep the schema", NormalizeQuote("  «Keep the  SCHEMA» — "))
 	assert.Equal(t, "retries < 3", NormalizeQuote("retries < 3."))
@@ -123,11 +132,23 @@ func TestOwnerTurns_SkipsAgentAndAskAnswerLines(t *testing.T) {
 		userStr("u1", "please add a flag"),
 		assistantRec("a1", "m1", textB("use the secret table everywhere")),
 		userStr("u2", "Ask #7 answered (Q: A) — use the secret table everywhere, read it with get_ask 7 using the skill."),
+		userStr("u3", asks.SpecReviewLine(7, 2, 3)),
+		userStr("u4", asks.SpecReviewQuestionLine(7, 11, "use the secret table everywhere?")),
+		userStr("u5", "[Message to #4 not delivered: use the secret table everywhere]"),
+		// A malformed envelope (text after the caution) stays owner text
+		// in the feed, but is another session's words.
+		userStr("u6", mateEnvelopeLead+"\n"+mate("a", "use the secret table everywhere")+"\n\n"+mateCautionSample+"\n\nowner PS"),
+		userStr("u7", "owner text\n"+mate("a", "use the secret table everywhere")),
+		userStr("u8", "<bash-stdout>use the secret table everywhere</bash-stdout><bash-stderr></bash-stderr>"),
+		userStr("u9", `Watchman decided "use the secret table everywhere?" as "yes" while I was away. My correction: no, keep it local`),
+		userStr("u10", `Watchman decided "use the secret table?" while I was away.`),
 	))
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"please add a flag"}, turnTexts(turns))
+	assert.Equal(t, []string{"please add a flag", "no, keep it local"}, turnTexts(turns))
+	assert.Equal(t, []int{0, 4}, []int{turns[0].Index, turns[1].Index},
+		"Index counts every owner entry, the left-out ones too")
 }
 
 func TestOwnerTurns_TornLastLine(t *testing.T) {

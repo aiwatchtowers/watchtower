@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -374,14 +375,13 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 
 // launchTurnDropped is the turns' texts less every launch prompt: the
 // first owner message of each conversation of the tab's ledger, and any
-// other turn whose text, normalized as the quote matcher sees it
-// (sessionfeed.NormalizeQuote), equals one of them — in any order. Whoever
+// other turn whose launchKey equals one of theirs — in any order. Whoever
 // launched the tab — the owner's start sheet, a work-on prompt, a parent
 // agent's sub-session brief, Watchman's next start — wrote it through the
 // first-prompt env, and a resumed conversation another tab started, a fork
 // or a replayed history carries that prompt anywhere in any conversation
 // (A→B→A: B's launch replayed into resumed A comes before B in turns),
-// maybe with drifted case, spacing or quotes. The accepted cost is a false
+// maybe with drifted case, spacing, quotes or symbols. The accepted cost is a false
 // refusal: an owner message equal to any launch prompt, even an earlier
 // one, and the owner's first message after a /clear (the row does not
 // record whether there was one) cannot be quoted — a refusal at worst,
@@ -390,16 +390,36 @@ func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
 	launch := map[string]bool{}
 	for _, t := range turns {
 		if t.Index == 0 {
-			launch[sessionfeed.NormalizeQuote(t.Text)] = true
+			launch[launchKey(t.Text)] = true
 		}
 	}
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		if !launch[sessionfeed.NormalizeQuote(t.Text)] {
+		if !launch[launchKey(t.Text)] {
 			out = append(out, t.Text)
 		}
 	}
 	return out
+}
+
+// launchKey is the text's letters and digits only, case-folded as the quote
+// matcher folds them (sessionfeed.NormalizeQuote), its words joined by single
+// spaces: every other rune and every token without a letter or a digit is
+// dropped, so a replay whose symbols or spacing drifted ("schema ." vs
+// "schema.") keys alike. Looser than the matcher, so it only drops more.
+func launchKey(s string) string {
+	var words []string
+	for _, w := range strings.Fields(sessionfeed.NormalizeQuote(s)) {
+		if w = strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				return r
+			}
+			return -1
+		}, w); w != "" {
+			words = append(words, w)
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

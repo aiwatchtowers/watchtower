@@ -54,8 +54,13 @@ const (
 
 // Via values for KindWatchtower entries.
 const (
+	// ViaReview: a review round's line, or a spec review's line (its
+	// findings, or its thread's question to the author).
 	ViaReview  = "review"
 	ViaHandoff = "handoff"
+	// ViaDelivery: the agent-message deliverer's note to a sender about its
+	// message (not delivered, typed but not submitted).
+	ViaDelivery = "delivery"
 	// ViaWatchman: a line Watchman typed into the session.
 	ViaWatchman = "watchman"
 )

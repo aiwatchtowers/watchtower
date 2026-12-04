@@ -29,8 +29,18 @@ const (
 	// stall ping, a fix request, a closed-task note): Watchtower's words,
 	// never the owner's.
 	watchmanPrefix = "Watchman: "
-	briefPrefix    = "Watchtower workbench #"
-	interruptStart = "[Request interrupted"
+	// The spec review lines the Desktop types into an ask's session
+	// (asks.SpecReviewLine, asks.SpecReviewQuestionLine): Watchtower's
+	// words, and a question the review thread's assistant wrote, never the
+	// owner's.
+	specReviewPrefix         = "Spec review of ask #"
+	specReviewQuestionPrefix = "Owner's thread on spec review ask #"
+	// deliveryNoticePrefix opens the lines the agent-message deliverer types
+	// into a sender's session about its message (sessionmsg.FailureLine,
+	// TypedLine): Watchtower's words.
+	deliveryNoticePrefix = "[Message to "
+	briefPrefix          = "Watchtower workbench #"
+	interruptStart       = "[Request interrupted"
 )
 
 var (
@@ -517,8 +527,11 @@ func classifyUserText(uuid, text string) (Entry, bool) {
 	case askRe.MatchString(text):
 		id, _ := strconv.ParseInt(askRe.FindStringSubmatch(text)[1], 10, 64)
 		e.Kind, e.AskID = KindAskAnswer, id
-	case strings.HasPrefix(text, reviewPrefix):
+	case strings.HasPrefix(text, reviewPrefix),
+		strings.HasPrefix(text, specReviewPrefix), strings.HasPrefix(text, specReviewQuestionPrefix):
 		e.Kind, e.Via = KindWatchtower, ViaReview
+	case strings.HasPrefix(text, deliveryNoticePrefix):
+		e.Kind, e.Via = KindWatchtower, ViaDelivery
 	case strings.HasPrefix(text, handoffPrefix):
 		e.Kind, e.Via = KindWatchtower, ViaHandoff
 	case strings.HasPrefix(text, watchmanPrefix):
