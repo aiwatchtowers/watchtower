@@ -3576,4 +3576,12 @@ Entry format:
 - weak-dimension: 6. A watchdog keyed on observed values is silent when the value it needs to see change (items=0) is the one that never changes.
 - rule-gap (candidate, Swift/Desktop): *a self-rearming `Task` stored in a box checks `Task.isCancelled` (or compares its own handle) BEFORE it clears the shared handle; `try? await Task.sleep` swallows cancellation, so the post-sleep code runs on cancel too.*
 - rule-gap (candidate, dim 6): *a repair or probe that runs on `onChange`/`onPreferenceChange` of observed values lists every state input its predicate reads (here `following`, the conversation, the budget) and is woken by each of them. A predicate input that is not a trigger is a silent path.*
+
+## 2026-12-04 — fix/inbox-tab-hosted-flake (fb6968aeb, test-only: `InboxTabHostedTests` waits for `env.inbox.fetched` with `pollBounded`; `HostedStack` turns UIKit animations off in `init` and back in `close()`; 2 files +8; panel: prosecutor (4) + codex (none); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: approve
+
+- contested: F2 (`pollBounded` counts main-actor yields, so waiting on an off-main publish is still a speed race). Rejected as a finding: 100 000 yields is a wide bound, no wall clock is involved (tests-no-real-time), and the same helper is used across the phone suite. A real fix would be a signal from `InboxCenter`, which is out of scope for a test-only flake fix. [7]
+- false-positive: none dismissed outright. F4 (UIRefreshControl with animations off) is low-risk because the test drives `sendActions(for: .valueChanged)` and asserts on fetches, not on the control's animation. It is covered by running the full phone suite before merge. [7]
+- miss: none. The prosecutor's F1 (`viewControllers.count == 1` already holds when a pop starts) is the only real gap, and it was fixed in the working tree with `transitionCoordinator == nil`. [6]
+- weak-dimension: none.
+- rule-gap (candidate, dim 7): *a test helper that changes process-wide UIKit state (`UIView.setAnimationsEnabled`, accessibility automation) says so in its doc comment and restores the state in the same teardown every caller already defers.* HostedStack's doc comment now says this.
 - outcome: TBD
