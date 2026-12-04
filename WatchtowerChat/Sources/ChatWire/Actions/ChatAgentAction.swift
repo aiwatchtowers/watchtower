@@ -133,10 +133,13 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
     /// `Registry.Apply` accepts `approved` as well as `failed`, so an approve
     /// whose CLI process died before the claim is retriable, not a dead end —
     /// except a session-applied call, which Apply refuses outright (only the
-    /// chat session that proposed it runs it). A failed row of a no-retry tool (`noRetryTools`) is never re-run.
+    /// chat session that proposed it runs it). A failed row of a no-retry tool (`noRetryTools`) is never re-run,
+    /// nor a dismissed failed row: it is settled (Go `TransitionAgentAction` never moves one), e.g. a chat proposal a
+    /// workbench merge closed (`db.SettleAgentActionsTx`).
     public var canRetry: Bool {
         guard !isSessionApplied else { return false }
-        return status == "approved" || (status == "failed" && !Self.noRetryTools.contains(tool))
+        return status == "approved"
+            || (status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool))
     }
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh

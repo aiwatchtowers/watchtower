@@ -57,6 +57,7 @@ var (
 	aiFlagTurn              string
 	aiFlagContextType       string
 	aiFlagContextID         string
+	aiFlagChatWorkbench     int64 // --chat-workbench: the hint of tools.ResolveChatWorkbench
 	aiFlagEvents            string
 	aiFlagReadFolder        string
 	// aiFlagReadFolderAsk names a spec/plan review ask whose reviewer's
@@ -191,6 +192,7 @@ func init() {
 	aiQueryCmd.Flags().StringVar(&aiFlagTurn, "turn", "", "turn id for --tools chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagContextType, "context-type", "", "chat context type (e.g. target)")
 	aiQueryCmd.Flags().StringVar(&aiFlagContextID, "context-id", "", "chat context id")
+	aiQueryCmd.Flags().Int64Var(&aiFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --tools chat when the chat's context names none (the New automation chat's)")
 	aiQueryCmd.Flags().StringVar(&aiFlagEvents, "events", "v1", "output protocol: v1 (text/reset/session_id/done) or v2 (chat events)")
 	aiQueryCmd.Flags().StringVar(&aiFlagReadFolder, "read-folder", "",
 		"run in this workbench folder with the provider's own read-only file tools (claude, codex); exit 2 if it is not a workbench folder")
@@ -947,6 +949,9 @@ func chatMCPArgs() []string {
 	args := []string{"--chat", "--surface", aiFlagSurface, "--conversation", strconv.FormatInt(aiFlagConversation, 10), "--turn", aiFlagTurn}
 	if aiFlagContextType != "" {
 		args = append(args, "--context-type", aiFlagContextType, "--context-id", aiFlagContextID)
+	}
+	if aiFlagChatWorkbench > 0 {
+		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiFlagChatWorkbench, 10))
 	}
 	return args
 }

@@ -55,12 +55,12 @@ type fakeReg struct {
 	readBindings []tools.Binding
 }
 
-func (f *fakeReg) List(string) []*tools.Tool {
+func (f *fakeReg) ListFor(tools.Binding) ([]*tools.Tool, error) {
 	out := make([]*tools.Tool, 0, len(f.tools))
 	for _, t := range f.tools {
 		out = append(out, t)
 	}
-	return out
+	return out, nil
 }
 func (f *fakeReg) Get(name string) (*tools.Tool, bool) { t, ok := f.tools[name]; return t, ok }
 func (f *fakeReg) Propose(_ context.Context, name string, _ json.RawMessage, _ tools.Binding) (tools.Receipt, error) {

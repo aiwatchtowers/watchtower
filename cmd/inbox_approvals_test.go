@@ -161,12 +161,18 @@ func TestApprovalHook_DaemonThatCannotWakeIsNotLogged(t *testing.T) {
 // towerActDeps in cmd/sync.go, build the registry with buildToolRegistry on
 // the tower's handle — TestTowerActDeps_ApprovalWritersFireTheHook), so
 // installApprovalHook in buildToolRegistry covers every cmd process that
-// changes an approval. A new caller elsewhere must install the hook.
+// changes an approval. A new caller elsewhere must install the hook: the
+// workbench merge settles chat proposals (internal/workbenchfolders/merge.go,
+// db.SettleAgentActionsTx) and its one caller, `workbench merge`, installs it
+// (TestWorkbenchMergeTellsNeedsApprovalOfClosedProposals).
 func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	writers := map[string]bool{"InsertAgentAction": true, "InsertInboxButtonProposal": true,
 		"TransitionAgentAction": true, "DismissAgentAction": true, "ApproveAgentActionWithArgs": true,
-		"InsertReminder": true, "MarkReminderDone": true, "SnoozeReminder": true}
-	allowed := func(path string) bool {
+		"InsertReminder": true, "MarkReminderDone": true, "SnoozeReminder": true, "SettleAgentActionsTx": true}
+	allowed := func(path, writer string) bool {
+		if path == "internal/workbenchfolders/merge.go" {
+			return writer == "SettleAgentActionsTx" // the merge's close only
+		}
 		return strings.HasPrefix(path, "internal/db/") || strings.HasPrefix(path, "internal/tools/") || path == "cmd/actions.go" ||
 			path == "internal/inboxfeed/act.go" || path == "internal/inboxfeed/act_approval.go"
 	}
@@ -185,7 +191,7 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 				if call, ok := n.(*ast.CallExpr); ok {
 					if sel, ok := call.Fun.(*ast.SelectorExpr); ok && writers[sel.Sel.Name] {
 						callers = append(callers, rel)
-						assert.True(t, allowed(rel), "%s calls %s outside the registry", rel, sel.Sel.Name)
+						assert.True(t, allowed(rel, sel.Sel.Name), "%s calls %s outside the registry", rel, sel.Sel.Name)
 					}
 				}
 				return true
@@ -197,4 +203,5 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	assert.Contains(t, callers, "internal/inboxfeed/act.go")
 	assert.Contains(t, callers, "internal/inboxfeed/act_approval.go")
 	assert.Contains(t, callers, "internal/tools/registry.go")
+	assert.Contains(t, callers, "internal/workbenchfolders/merge.go")
 }

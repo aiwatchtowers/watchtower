@@ -668,3 +668,14 @@ func TestSpecLoopRoundSQL(t *testing.T) {
 		assert.Equal(t, want, got, "session %d", session)
 	}
 }
+
+func TestOwnerAskWorkbenchID_ReadsTheAsksWorkbench(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	id := mustInsertAsk(t, d, questionAsk(pid, "Which cache?"))
+	got, err := d.OwnerAskWorkbenchID(id)
+	require.NoError(t, err)
+	assert.Equal(t, pid, got)
+	_, err = d.OwnerAskWorkbenchID(id + 1000)
+	require.ErrorIs(t, err, ErrAskNotFound)
+}

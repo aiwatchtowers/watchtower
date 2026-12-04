@@ -257,6 +257,27 @@ func TestInboxAct_RejectAndRetryAndDismiss(t *testing.T) {
 	}
 }
 
+// inbox.act's retry of a settled row (a chat proposal a workbench merge
+// closed) is refused changed, never answered "applying"; the row keeps its
+// reason.
+func TestInboxAct_RetryOfASettledRowIsRefused(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	const reason = "workbench 2 (tools) was merged into workbench 1 (acme); ask the chat again"
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', error = ?, dismissed_at = '2026-12-04T09:00:00Z' WHERE id = 1`,
+		reason); err != nil {
+		t.Fatal(err)
+	}
+	resp := callAct(t, tw, actParams(t, "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalRetry}), socket)
+	if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeChanged {
+		t.Fatalf("retry of a settled row: %s %+v, want changed", resp.Status, resp.Refusal)
+	}
+	row, err := d.GetAgentAction(1)
+	if err != nil || row.Status != "failed" || row.Error != reason {
+		t.Fatalf("row %+v err %v", row, err)
+	}
+}
+
 // replyRecipe is a recipe that reacts to its own Inbox buttons.
 const replyRecipe = "---\nname: Triage\ntrigger:\n  manual: true\npermissions:\n  - llm:light\n  - inbox:reply\n" +
 	"outputs: [inbox]\n---\nA reply test recipe.\n\n```js\nreturn 1\n```\n"

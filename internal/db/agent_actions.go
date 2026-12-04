@@ -180,7 +180,9 @@ func (db *DB) ListAgentActions(f AgentActionFilter) ([]AgentAction, error) {
 // not exist), which is how callers detect a lost race or a bad transition.
 // decided_at is stamped for approved/rejected, applied_at for applied/failed;
 // `executing` (Apply's claim) stamps neither — it is a transient state whose
-// only job is to be exclusive.
+// only job is to be exclusive. A dismissed failed row is settled and never
+// moves again (a NoRetry failure, a settled session call, a row
+// SettleAgentActionsTx closed): it matches no transition.
 func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, errMsg string) (bool, error) {
 	if len(from) == 0 {
 		return false, fmt.Errorf("transition to %s: no source statuses", to)
@@ -201,7 +203,7 @@ func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, err
 	res, err := db.Exec(`UPDATE agent_actions SET status = ?, result_json = ?, error = ?,
 		decided_at = CASE WHEN ? != '' THEN ? ELSE decided_at END,
 		applied_at = CASE WHEN ? != '' THEN ? ELSE applied_at END
-		WHERE id = ? AND status IN (`+placeholders+`)`, args...)
+		WHERE id = ? AND status IN (`+placeholders+`) AND NOT (status = 'failed' AND dismissed_at != '')`, args...)
 	if err != nil {
 		// A retry's claim of an Inbox button's older row while a newer
 		// proposal of the button is open: typed, the UPDATE changed nothing.
@@ -218,6 +220,46 @@ func (db *DB) TransitionAgentAction(id int64, from []string, to, resultJSON, err
 		notify = notify || approvalStatus(f)
 	}
 	return db.actionChangedIf(id, res, notify)
+}
+
+// SettleAgentActionsTx closes, inside tx, each row of ids still in one of
+// from as a terminal failure with reason: status failed with applied_at
+// stamped (TransitionAgentAction's stamp for failed, so the conversation's
+// next ACTIONS block reports it) and dismissed_at stamped, so it never waits
+// on the owner (AwaitingOwnerClause), is offered no Retry and never moves
+// again. It returns the ids it closed and notify, which calls the approval
+// hook for each: the caller calls it once tx has committed (the hook runs
+// outside any transaction), and not at all when tx rolls back.
+func (db *DB) SettleAgentActionsTx(tx *sql.Tx, ids []int64, from []string, reason string) (closed []int64, notify func(), err error) {
+	if len(from) == 0 {
+		return nil, nil, errors.New("settling agent actions: no source statuses")
+	}
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(from)), ",")
+	for _, id := range ids {
+		args := []any{reason, now, now, id}
+		for _, s := range from {
+			args = append(args, s)
+		}
+		//nolint:gosec // G202: only "?" placeholders are joined in; every value is a bound arg.
+		res, err := tx.Exec(`UPDATE agent_actions SET status = 'failed', result_json = '', error = ?,
+			applied_at = ?, dismissed_at = ? WHERE id = ? AND status IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, nil, fmt.Errorf("settling agent action %d: %w", id, err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return nil, nil, fmt.Errorf("settling agent action %d: %w", id, err)
+		}
+		if n > 0 {
+			closed = append(closed, id)
+		}
+	}
+	return closed, func() {
+		for _, id := range closed {
+			db.approvalChanged(ActionRef(id))
+		}
+	}, nil
 }
 
 // approvalStatus reports whether an agent_actions status can be an open
