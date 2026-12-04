@@ -61,7 +61,7 @@ const ContinueText = "Continue"
 // notRetryable are the error codes a retry cannot help (Swift
 // ChatErrorText.isRetryable).
 var notRetryable = map[string]bool{codeQuotaExhausted: true, chat.CodeAuth: true,
-	chat.CodeAttachmentUnsupported: true, chat.CodeWorkDirUnsafe: true}
+	chat.CodeAttachmentUnsupported: true, chat.CodeWorkDirUnsafe: true, chat.CodeToolsUnverified: true}
 
 // Store writes the hub's chat turns.
 type Store struct {

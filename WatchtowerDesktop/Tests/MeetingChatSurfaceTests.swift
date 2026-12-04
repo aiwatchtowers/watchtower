@@ -187,8 +187,10 @@ final class MeetingChatSurfaceTests: XCTestCase {
                           "transcript excerpt must be capped so the interactive CLI prompt stays clear of ARG_MAX")
     }
 
-    /// AGENT-04: the meeting chat is draft-only — it must never carry a tool mode.
-    func testSendPassesNoToolMode() async throws {
+    /// The meeting chat is a `main` tool-mode chat (spec 2026-12-03 §1, D2;
+    /// AGENT-04 rewritten): its turn carries the main tool mode with the
+    /// meeting as its context, and its prompt teaches the writes.
+    func testSendPassesMainToolModeWithTheMeetingContext() async throws {
         let transcript = try loadTranscript()
         let mock = MockClaudeService(events: [.text("ok"), .done])
         let engine = try await engine(for: transcript, ai: mock)
@@ -198,8 +200,15 @@ final class MeetingChatSurfaceTests: XCTestCase {
         let done = await eventually { !engine.isStreaming }
         XCTAssertTrue(done)
 
-        // AGENT-04: draft-only surfaces never send a tool mode.
-        XCTAssertEqual(mock.toolModes, [nil])
+        XCTAssertEqual(engine.spec.toolAccess, .actions(surface: "main"))
+        XCTAssertEqual(mock.toolModes.count, 1)
+        let mode = try XCTUnwrap(mock.toolModes.first.flatMap { $0 })
+        XCTAssertEqual([mode.surface, mode.contextType, mode.contextID], ["main", "meeting", "7"])
+        XCTAssertEqual(mode.conversationID, engine.spec.key.conversationID)
+        let system = try XCTUnwrap(mock.systemPrompts.first.flatMap { $0 })
+        XCTAssertTrue(system.contains("=== AGENT ACTIONS ==="))
+        XCTAssertTrue(system.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertFalse(system.contains(ChatPromptRules.noLiveSourcesRule), "no 'no live access' claim beside the tools")
     }
 
     /// A stored session id is never resumed (#604 G11): the turn sends the
