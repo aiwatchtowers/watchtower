@@ -791,6 +791,44 @@ func TestMerge_RetargetedBackToMainNeverMergedAgain(t *testing.T) {
 	}
 }
 
+// A PR whose earlier merge call was released on a retarget, pointed back at
+// main, parks before any work that could never end in a merge: no fix
+// request on red CI (no line typed, no fix session) and no draft readied.
+func TestMerge_ReleasedCallParksBeforeFixRequest(t *testing.T) {
+	for name, set := range map[string]func(e *mergeEnv){
+		"red CI": func(e *mergeEnv) {
+			e.gh.pr.Rollup = []rollupEntry{{TypeName: "CheckRun", Name: "test", WorkflowName: "CI", Status: "COMPLETED",
+				Conclusion: "FAILURE", StartedAt: "2026-12-01T10:00:00Z"}}
+		},
+		"conflicting": func(e *mergeEnv) { e.gh.pr.Mergeable = "CONFLICTING" },
+		"draft":       func(e *mergeEnv) { e.gh.pr.IsDraft = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newMergeEnv(t)
+			_, _, other := e.umbrellaSession()
+			_, prev := e.peerCall(other, "done", true) // marked on #7, other leaf done: the umbrella's final case
+			_, err := e.db.Exec(`UPDATE watchman_items SET park_reason = ? WHERE id = ?`, wrongBaseReason("release", "main"), prev)
+			e.must(err)
+			set(e) // gh.pr is #7 OPEN into main again
+			e.run()
+			it := e.item(e.itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != reasonEarlierMergeCall {
+				t.Fatalf("park reason = %q, want %q", it.ParkReason, reasonEarlierMergeCall)
+			}
+			var starts int
+			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_starts`).Scan(&starts))
+			if l := e.lines(); len(l) != 0 || starts != 0 {
+				t.Fatalf("lines %q, %d fix starts, want none", l, starts)
+			}
+			if e.gh.called("gh pr ready") != 0 {
+				t.Fatal("readied a PR that can never merge")
+			}
+			e.wantNoMerge()
+		})
+	}
+}
+
 // umbrella makes the session's target a leaf under a root target on branch
 // feature/x, and returns the root.
 func (e *mergeEnv) umbrella() int64 {

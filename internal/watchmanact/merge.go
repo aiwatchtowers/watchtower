@@ -601,6 +601,18 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
 		return
 	}
+	// A PR whose earlier merge call was released on its close or on its
+	// retarget is never merged (reopened or pointed back, it keeps its
+	// number): only another PR of the branch may be. Checked before the
+	// draft, conflict and CI handling, so no PR is readied and no fix is
+	// asked for on a PR that can never end in a merge.
+	if park, err := j.releasedCallOn(ctx, pr.Number); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if park != "" {
+		j.park(ctx, park)
+		return
+	}
 	if pr.IsDraft {
 		switch {
 		case p.mergeCase() == caseUmbrella:
@@ -671,16 +683,6 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	// And the owner's word on the task, right before the merge too.
 	if park, err := j.t.ownerWord(ctx, j.it, p); err != nil {
-		j.fail(ctx, err)
-		return
-	} else if park != "" {
-		j.park(ctx, park)
-		return
-	}
-	// A PR whose earlier merge call was released on its close or on its
-	// retarget is never merged (reopened or pointed back, it keeps its
-	// number): only another PR of the branch may be.
-	if park, err := j.releasedCallOn(ctx, pr.Number); err != nil {
 		j.fail(ctx, err)
 		return
 	} else if park != "" {
