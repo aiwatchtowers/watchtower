@@ -639,6 +639,7 @@ func TestHeadLogStartEffectReadsTheOperationOnly(t *testing.T) {
 		"rebase -i (finish): returning to refs/heads/x":     {unsure: true},
 		"rebase: checkout x":                                {unsure: true},
 		"pull --rebase (finish): returning to refs/heads/x": {unsure: true},
+		"returning to refs/heads/owner":                     {void: true},
 		"Branch: renamed refs/heads/a to refs/heads/b":      {void: true},
 		"switch to refs/heads/owner":                        {void: true},
 		"commit: Document refs/heads/main":                  {},
@@ -704,4 +705,43 @@ func TestHeadLogOldNameAfterARenameIsNoEvidence(t *testing.T) {
 	gitAt(t, wt, t1.Add(2*time.Minute), "checkout", "-q", "draft")
 	gitAt(t, wt, t1.Add(3*time.Minute), "checkout", "-q", "feat/wt")
 	wantItem(t, f.plan(Request{}), "branch:draft", ActionKeep, ReasonNotThisSession)
+}
+
+// A branch renamed while another one was checked out leaves no entry in
+// the HEAD log; its own ref log records the rename, and it is kept.
+func TestHeadLogBranchRenamedOffHEADIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "branch", "draft")
+	gitAt(t, wt, t1, "branch", "-m", "draft", "final")
+	gitAt(t, wt, t1, "checkout", "-q", "final")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f.plan(Request{}), "branch:final", ActionKeep, ReasonNotThisSession)
+}
+
+// A HEAD log line that does not parse, or a checkout entry that does not
+// name both sides, before the first checkout voids the start read from it.
+func TestHeadLogUnreadableEntryBeforeTheFirstCheckoutVoidsTheStart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	zero := strings.Repeat("0", 40)
+	sha := strings.Repeat("a", 40)
+	for name, mid := range map[string]string{
+		"bad line":       "not a reflog line\n",
+		"short checkout": sha + " " + sha + " A <a@example.com> 100 +0000\tcheckout: moving from\n",
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+		body := zero + " " + sha + " A <a@example.com> 100 +0000\n" + mid +
+			sha + " " + sha + " A <a@example.com> 200 +0000\tcheckout: moving from owner to feat/wt\n"
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		log, _, err := readHeadLog(path, "feat/wt")
+		if err != nil || !log.startVoid {
+			t.Errorf("%s: startVoid = %v, %v; want true", name, log.startVoid, err)
+		}
+	}
 }
