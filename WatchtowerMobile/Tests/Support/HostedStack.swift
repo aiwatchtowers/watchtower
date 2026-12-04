@@ -14,8 +14,12 @@ final class HostedStack {
     static let maxTurns = 20
 
     let window: UIWindow
+    private let animationsWereEnabled = UIView.areAnimationsEnabled
 
     init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel) {
+        // A push or pop animates on the wall clock, which `pump`'s turns do not wait for: a slow runner found the
+        // stack still mid-transition (CI, #2543's PR). With animations off a transition ends within the turns.
+        UIView.setAnimationsEnabled(false)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene {
@@ -58,6 +62,7 @@ final class HostedStack {
     func close() {
         window.isHidden = true
         window.rootViewController = nil
+        UIView.setAnimationsEnabled(animationsWereEnabled)
     }
 }
 

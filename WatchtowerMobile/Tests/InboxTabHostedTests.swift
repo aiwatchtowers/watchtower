@@ -49,6 +49,9 @@ final class InboxTabHostedTests: XCTestCase {
         let root = try await demo(DemoSeed.primary)
         let host = HostedStack(InboxTabView(), env: root.env, linking: root.linking)
         defer { host.close() }
+        // The hub's first Inbox publish lands off the main thread: wait for it by yielding, not by `pump`'s turns
+        // (a slow runner still showed "Getting your Inbox…" after them).
+        try await pollBounded({ root.env.inbox.fetched }, "the demo's Inbox arrived")
         XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 1 }, "the Inbox root")
         // Ask #2053: Now's Waiting for you counts Now's own things; the Inbox's list below keeps its own groups and
         // the header row carries its "All ▾" filter (the root hides the navigation bar).
