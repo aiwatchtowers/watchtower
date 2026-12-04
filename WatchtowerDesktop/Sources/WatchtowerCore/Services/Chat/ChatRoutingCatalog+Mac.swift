@@ -18,6 +18,6 @@ extension ChatRoutingCatalog {
 extension ProviderCapabilities {
     /// The part of the row the chat's routing pill, composer and fallback card read.
     package var chatCaps: ChatProviderCaps {
-        ChatProviderCaps(images: images, pdfs: pdfs, readFolder: readsFolder, claudeAITools: claudeAITools)
+        ChatProviderCaps(images: images, pdfs: pdfs, readFolder: readsFolder, claudeAITools: claudeAITools, chatGate: chatGate)
     }
 }

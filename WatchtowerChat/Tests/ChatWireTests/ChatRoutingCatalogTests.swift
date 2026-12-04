@@ -19,7 +19,8 @@ final class ChatRoutingCatalogTests: XCTestCase {
         XCTAssertEqual(catalog.pair(preferred: "claude"),
                        ProviderFallbackPreview.Pair(preferred: .init(id: "claude", name: "Claude"),
                                                     reserve: .init(id: "codex", name: "Codex")))
-        XCTAssertEqual(catalog.provider("claude")?.caps, ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true))
+        XCTAssertEqual(catalog.provider("claude")?.caps,
+                       ChatProviderCaps(images: true, pdfs: true, readFolder: true, claudeAITools: true, chatGate: true))
         XCTAssertEqual(catalog.provider("codex")?.caps, ChatProviderCaps(images: true, pdfs: false, readFolder: true, claudeAITools: false))
         let status = try XCTUnwrap(catalog.status)
         XCTAssertEqual(status.preferredProvider, "claude")
