@@ -60,9 +60,11 @@ final class TrackChatSkillsPromptTests: XCTestCase {
         XCTAssertEqual(withEmptyDir, withNoDir, "no skills must leave the prompt byte-identical")
     }
 
-    /// AGENT-04: the track chat is draft-only — it must never carry a tool mode.
+    /// The track chat is a `main` tool-mode chat (spec 2026-12-03 §1, D2;
+    /// AGENT-04 rewritten): its turn carries the main tool mode with the
+    /// track as its context.
     @MainActor
-    func testSendPassesNoToolMode() async throws {
+    func testSendPassesMainToolModeWithTheTrackContext() async throws {
         let track = try makeTrack()
         let mock = MockClaudeService(events: [.text("ok"), .done])
         let conv = try await TrackChatSurface.conversationID(for: track, dbPool: dbManager.dbPool)
@@ -74,8 +76,15 @@ final class TrackChatSkillsPromptTests: XCTestCase {
         let done = await eventually { !engine.isStreaming }
         XCTAssertTrue(done)
 
-        // AGENT-04: draft-only surfaces never send a tool mode.
-        XCTAssertEqual(mock.toolModes, [nil])
+        XCTAssertEqual(engine.spec.toolAccess, .actions(surface: "main"))
+        XCTAssertEqual(mock.toolModes,
+                       [ChatToolMode(surface: "main", conversationID: conv, turnID: try XCTUnwrap(mock.toolModes.first??.turnID),
+                                     contextType: "track", contextID: String(track.id))])
+        let system = try XCTUnwrap(mock.systemPrompts.first.flatMap { $0 })
+        XCTAssertTrue(system.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertFalse(system.contains(ChatPromptRules.noLiveSourcesRule))
+        XCTAssertTrue(TrackChatSurface.buildSystemPrompt(track: track, dbPool: dbManager.dbPool, skillsDir: nil)
+            .contains(ChatPromptRules.noLiveSourcesRule), "a turn without a tool mode keeps today's wording")
         XCTAssertNotNil(mock.systemPrompts.first.flatMap { $0 }, "the first turn carries the track prompt")
     }
 }

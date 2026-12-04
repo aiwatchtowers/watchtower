@@ -82,3 +82,17 @@ func TestSplit(t *testing.T) {
 		t.Fatal("unterminated quote must not read")
 	}
 }
+
+// R-C: a wrapper in another case is still a wrapper for Simple (APFS
+// finds BASH as bash); Split keeps the bytes as written.
+func TestSimple_WrapperCaseFolded(t *testing.T) {
+	for _, line := range []string{"BASH -c ls", "Env ls", "SUDO ls", "Xargs rm", "/usr/bin/ENV ls"} {
+		if _, ok := Simple(line); ok {
+			t.Errorf("Simple(%q) accepts a wrapper", line)
+		}
+	}
+	parts, ok := Split("BASH -c ls")
+	if !ok || len(parts) != 1 || parts[0].Words[0] != "BASH" {
+		t.Errorf("Split changed: %+v, %v", parts, ok)
+	}
+}

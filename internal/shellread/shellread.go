@@ -95,7 +95,8 @@ func Simple(line string) (Command, bool) {
 			return Command{}, false
 		}
 	}
-	if isWrapper(path.Base(raw[0])) {
+	// Case folded: on a case-insensitive volume BASH runs bash.
+	if isWrapper(strings.ToLower(path.Base(raw[0]))) {
 		return Command{}, false
 	}
 	return c, true

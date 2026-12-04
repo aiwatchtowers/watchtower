@@ -14,10 +14,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/codex"
 	"watchtower/internal/config"
@@ -44,6 +46,7 @@ func newReadFolderFixture(t *testing.T) readFolderFixture {
 	// "<cwd>|<--disallowedTools>|<--setting-sources>|<--tools>".
 	stub := filepath.Join(dir, "claude")
 	require.NoError(t, os.WriteFile(stub, []byte(`#!/bin/sh
+printf '%s\n' "$@" > "$(dirname "$0")/last-args"
 dis=""; src="unset"; tools="unset"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -113,13 +116,108 @@ func TestAIQueryReadFolder_RefusesAFolderThatIsNoWorkbench(t *testing.T) {
 	}
 }
 
-// A read-folder run never mounts the chat write tools.
-func TestAIQueryReadFolder_RefusesToolsChat(t *testing.T) {
+// A read-folder run on a provider with no chat gate (codex: its shell reads
+// under the sandbox with no press) never mounts the chat tools: refused
+// before any provider runs (chat workbench parity spec 2026-12-03, §1).
+func TestAIQueryReadFolder_CodexRefusesToolsChat(t *testing.T) {
 	f := newReadFolderFixture(t)
-	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--tools", "chat")
+	code, stdout, stderr := f.run(t, "--provider", "codex", "--read-folder", f.folder, "--tools", "chat")
 	assert.Equal(t, 2, code)
-	assert.Contains(t, stderr, "--tools")
-	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, "--tools chat needs a provider with the chat gate")
+	assert.Empty(t, stdout, "no provider ran")
+}
+
+// On claude (the chat gate) a read-folder run takes the chat tools: it runs
+// in the folder with the folder's reads, as a code question's turn does.
+func TestAIQueryReadFolder_ClaudeAcceptsToolsChat(t *testing.T) {
+	f := newReadFolderFixture(t)
+	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--tools", "chat", "--surface", "main",
+		"--conversation", "1", "--turn", "t1", "--context-type", "code_question", "--context-id", "1:a.go:1")
+	require.Equal(t, 0, code, stderr)
+	parts := strings.Split(firstText(t, stdout), "|")
+	require.Len(t, parts, 4)
+	assert.Equal(t, f.folder, parts[0], "cwd is the folder")
+	assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "the folder's reads, as without the tools")
+	args, err := os.ReadFile(filepath.Join(filepath.Dir(f.config), "last-args"))
+	require.NoError(t, err)
+	assert.Contains(t, string(args), `"--chat","--surface","main","--conversation","1","--turn","t1"`,
+		"the MCP child runs the chat tools: %s", args)
+}
+
+// With fallback routing on, a folder turn with the chat tools that falls
+// over to a reserve without the chat gate (claude out of quota → codex) runs
+// there as a plain read-folder run: the leaf is built without the chat tools
+// and without the owner's Quick Connections, and checkLeaf accepts it. On
+// claude the same leaf keeps both.
+func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "codex"}}
+	dbPath := cfg.DBPath()
+	database, err := db.Open(dbPath)
+	require.NoError(t, err)
+	connID, err := database.InsertExternalConnection(db.ExternalConnection{Name: "trello", Kind: "stdio", Command: "npx", Enabled: true})
+	require.NoError(t, err)
+	// A listed read tool, so the loader mounts the connection without a
+	// real discovery run.
+	require.NoError(t, database.SetExternalConnectionTools(connID,
+		[]db.ExternalTool{{Name: "list_boards"}}, time.Now().UTC().Format(time.RFC3339)))
+	require.NoError(t, database.Close())
+	oldTools, oldSurface, oldModel := aiFlagTools, aiFlagSurface, aiFlagModel
+	t.Cleanup(func() { aiFlagTools, aiFlagSurface, aiFlagModel = oldTools, oldSurface, oldModel })
+	aiFlagTools, aiFlagSurface, aiFlagModel = "chat", "main", ""
+	folder := t.TempDir()
+
+	leaf, cleanup, err := routedQueryLeaf(cfg, dbPath, transport.Options{ReadFolder: folder}, "chat")
+	require.NoError(t, err)
+	cleanup()
+	dropped, ok := leaf.(toolsDroppedLeaf)
+	require.True(t, ok, "the folder leaf on codex carries the no-tools note: %T", leaf)
+	args := strings.Join(dropped.Provider.(*codex.Client).ArgsForTest("sys", "user"), " ")
+	assert.Contains(t, args, folder, "codex still reads the folder")
+	assert.NotContains(t, args, "--chat", "no chat tools on codex")
+	assert.NotContains(t, args, "trello", "no Quick Connection on codex")
+	assert.NotContains(t, args, "list_boards")
+	assert.Contains(t, args, "--db-path", "the read-only Watchtower tools stay mounted")
+	assert.Contains(t, toolsDroppedNote, "read-only Watchtower tools", "the note names only what was dropped")
+	assert.NotContains(t, toolsDroppedNote, "no Watchtower tool")
+	require.NoError(t, (&toolRouteProvider{readFolder: folder}).checkLeaf("codex"))
+	// The system prompt the turn sends ends with the no-tools note.
+	rec := &promptRecorder{}
+	_, _, err = toolsDroppedLeaf{rec}.QuerySync(context.Background(), "SYSTEM", "q", "")
+	require.NoError(t, err)
+	assert.Equal(t, "SYSTEM"+toolsDroppedNote, rec.system)
+	_, _, _ = toolsDroppedLeaf{rec}.Query(context.Background(), "SYSTEM2", "q", "")
+	assert.Equal(t, "SYSTEM2"+toolsDroppedNote, rec.system)
+
+	// Without a folder the codex leaf keeps the chat tools and the
+	// connection's listed tool, and no note.
+	leaf, cleanup, err = routedQueryLeaf(cfg, dbPath, transport.Options{}, "chat")
+	require.NoError(t, err)
+	cleanup()
+	control := strings.Join(leaf.(*codex.Client).ArgsForTest("sys", "user"), " ")
+	assert.Contains(t, control, "--chat")
+	assert.Contains(t, control, `enabled_tools=["list_boards"]`, "the control leaf mounts the connection")
+
+	// On claude (the chat gate) the folder leaf keeps the chat tools.
+	cfg.AI.Provider = "claude"
+	leaf, cleanup, err = routedQueryLeaf(cfg, dbPath, transport.Options{ReadFolder: folder}, "chat")
+	require.NoError(t, err)
+	cleanup()
+	assert.Contains(t, strings.Join(leaf.(*ai.Client).ArgsForTest("sys", "user"), " "), "--chat")
+}
+
+// promptRecorder is a leaf that keeps the system prompt it was asked with.
+type promptRecorder struct{ system string }
+
+func (r *promptRecorder) Query(_ context.Context, systemPrompt, _, _ string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	r.system = systemPrompt
+	return nil, nil, nil
+}
+
+func (r *promptRecorder) QuerySync(_ context.Context, systemPrompt, _, _ string) (string, *ai.Usage, error) {
+	r.system = systemPrompt
+	return "", nil, nil
 }
 
 // TestAIQueryReadFolder_RunsClaudeInTheFolder: a workbench folder, named
@@ -395,7 +493,7 @@ func TestAIQueryReadFolderAsk_Refusals(t *testing.T) {
 		"unknown ask":      {[]string{"--read-folder-ask", "999999"}, "--read-folder-ask 999999"},
 		"zero id":          {[]string{"--read-folder-ask", "0"}, "--read-folder-ask 0: not an ask id"},
 		"with read-folder": {[]string{"--read-folder-ask", review, "--read-folder", f.folder}, "not both"},
-		"with tools":       {[]string{"--read-folder-ask", review, "--tools", "chat"}, "without --tools"},
+		"with tools":       {[]string{"--read-folder-ask", review, "--provider", "codex", "--tools", "chat"}, "needs a provider with the chat gate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := f.run(t, tc.args...)
@@ -562,7 +660,7 @@ func TestAIQueryReadFolderRound_Refusals(t *testing.T) {
 		"with read-folder":  {[]string{"--read-folder-round", ok, "--read-folder", f.folder}, "give one of"},
 		"with ask":          {[]string{"--read-folder-round", ok, "--read-folder-ask", ask}, "give one of"},
 		"with ask zero":     {[]string{"--read-folder-round", ok, "--read-folder-ask", "0"}, "give one of"},
-		"with tools":        {[]string{"--read-folder-round", ok, "--tools", "chat"}, "--read-folder-round runs without --tools"},
+		"with tools":        {[]string{"--read-folder-round", ok, "--provider", "codex", "--tools", "chat"}, "--read-folder-round with --tools chat needs a provider with the chat gate"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := f.run(t, tc.args...)
