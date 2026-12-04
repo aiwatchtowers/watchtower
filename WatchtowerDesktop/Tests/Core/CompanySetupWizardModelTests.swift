@@ -990,6 +990,7 @@ final class CompanySetupWizardModelTests: XCTestCase {
             cli.on(["company", "check", "atlassian"], [#"{"result":"rejected","code":"\#(code)","message":"\#(message)"}"#])
             await model.next()
             XCTAssertEqual(model.checkLine(.atlassian), "The sign-in was not saved to your account: \(message).", code)
+            XCTAssertFalse(model.isChecked(.atlassian), code)
         }
     }
 

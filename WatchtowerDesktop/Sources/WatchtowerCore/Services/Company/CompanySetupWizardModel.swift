@@ -1110,7 +1110,9 @@ package final class CompanySetupWizardModel {
     /// client. A code-less refusal is the vendor's verdict, with the message
     /// standing in for the code.
     private func refusedLine(_ v: CompanyVendor, _ result: CompanyCheckResult) -> String {
-        if result.isWatchtowerRefusal {
+        // Only a sign-in check (Google, Atlassian) lands a grant Watchtower can
+        // refuse; Linear's and Microsoft's dry checks pass the vendor's code on.
+        if v == .google || v == .atlassian, result.isWatchtowerRefusal {
             return Self.notRecordedLine(result.message.isEmpty ? result.code : result.message)
         }
         return Self.rejectedLine(v, code: result.code.isEmpty ? result.message : result.code,
