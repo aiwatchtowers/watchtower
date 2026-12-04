@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
@@ -298,7 +297,7 @@ func CommitMessage(ctx context.Context, run RunFunc, dir, sha string) (string, e
 	return strings.TrimSpace(string(out)), nil
 }
 
-// GitHub's limits on a PR's text: the title in characters, the body in bytes.
+// GitHub's limits on a PR's text: the title and body in characters.
 const (
 	prTitleMax = 256
 	prBodyMax  = 65536
@@ -317,12 +316,8 @@ func PRText(msg, branch string) (title, body string) {
 		title = string(r[:prTitleMax])
 	}
 	body = strings.TrimSpace(body)
-	if len(body) > prBodyMax {
-		cut := prBodyMax
-		for cut > 0 && !utf8.RuneStart(body[cut]) {
-			cut--
-		}
-		body = body[:cut]
+	if r := []rune(body); len(r) > prBodyMax {
+		body = string(r[:prBodyMax])
 	}
 	return title, body
 }
@@ -341,14 +336,6 @@ func commandOutput(err error) string {
 func ReadyPR(ctx context.Context, run RunFunc, dir string, number int) error {
 	if _, err := run(ctx, dir, "gh", "pr", "ready", strconv.Itoa(number)); err != nil {
 		return fmt.Errorf("marking PR %d ready: %w", number, err)
-	}
-	return nil
-}
-
-// FetchRef fetches branch from origin.
-func FetchRef(ctx context.Context, run RunFunc, dir, branch string) error {
-	if _, err := run(ctx, dir, "git", "fetch", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch); err != nil {
-		return fmt.Errorf("fetching %s: %w", branch, err)
 	}
 	return nil
 }

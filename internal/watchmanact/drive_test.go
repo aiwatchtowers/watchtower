@@ -38,9 +38,12 @@ type driveEnv struct {
 func newDriveEnv(t *testing.T) *driveEnv {
 	t.Helper()
 	e := &driveEnv{twinEnv: newTwinEnv(t), gh: &fakeGH{def: "main", local: "h1"},
-		// A lease's deadline is a context deadline: the fake clock starts at
-		// the real now (whole seconds, as stored) and only moves forward.
-		clock: time.Now().UTC().Truncate(time.Second)}
+		// A lease's deadline is a context deadline: the fake clock starts at a
+		// fixed date and only moves forward. The date lies after any real
+		// "now" a test run can see: rows the db and queueItem stamp with the
+		// real clock must read as older than the fake now (a merge item's
+		// grace is measured from its created_at).
+		clock: time.Date(2030, 12, 1, 9, 0, 0, 0, time.UTC)}
 	e.disarm()
 	e.finishSession(e.session)
 	e.armTarget(e.target)

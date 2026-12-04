@@ -294,16 +294,6 @@ func TestReadyPR_Args(t *testing.T) {
 	}
 }
 
-func TestFetchRef_Args(t *testing.T) {
-	var got []string
-	if err := FetchRef(context.Background(), canned("", nil, &got), "/d", "feat"); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(got, " ") != "git fetch origin +refs/heads/feat:refs/remotes/origin/feat" {
-		t.Fatalf("args: %v", got)
-	}
-}
-
 func TestIsAncestor_ExitOneIsFalse(t *testing.T) {
 	ctx := context.Background()
 	if ok, err := IsAncestor(ctx, canned("", nil, nil), "/d", "a", "b"); !ok || err != nil {
@@ -355,13 +345,21 @@ func TestRemoteBranchHead(t *testing.T) {
 	}
 }
 
+func TestPRText_BodyCappedByRunes(t *testing.T) {
+	_, body := PRText("s\n"+strings.Repeat("я", 65537), "task/x")
+	if n := utf8.RuneCountInString(body); n != 65536 || !utf8.ValidString(body) {
+		t.Fatalf("body has %d runes (valid=%v), want 65536", n, utf8.ValidString(body))
+	}
+}
+
 func TestPRText(t *testing.T) {
 	for _, c := range []struct{ msg, title, body string }{
 		{"Add export\n\nExports the board.\n", "Add export", "Exports the board."},
 		{"Subject only", "Subject only", ""},
 		{"  \n", "task/x", ""},
 		{strings.Repeat("é", 300), strings.Repeat("é", 256), ""},
-		{"s\n" + strings.Repeat("a", 65535) + "é", "s", strings.Repeat("a", 65535)},
+		{"s\n" + strings.Repeat("a", 65535) + "é", "s", strings.Repeat("a", 65535) + "é"},
+		{"s\n" + strings.Repeat("я", 65537), "s", strings.Repeat("я", 65536)},
 		{"s\n" + strings.Repeat("b", 70000), "s", strings.Repeat("b", 65536)},
 	} {
 		title, body := PRText(c.msg, "task/x")
