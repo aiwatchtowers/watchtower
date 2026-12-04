@@ -513,3 +513,58 @@ func TestApplyRecheckOfHeadLogBranchRunsTheExclusionFresh(t *testing.T) {
 		})
 	}
 }
+
+// The owner's branch made in the same second as an unrelated entry of the
+// session's worktree with the same sha — the worktree's own creation, a
+// reset there — and only switched to later is not the session's: the
+// HEAD log entry that matches the branch's birth must switch to that very
+// branch (#2625).
+func TestHeadLogOwnersBranchBornWithAnUnrelatedEntryIsKept(t *testing.T) {
+	t.Parallel()
+	t0 := time.Now().Add(-50 * time.Minute)
+
+	// Born in the second the session's worktree was added on feat/wt.
+	f := newFixture(t)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	gitAt(t, f.repo, t0, "branch", "x", "main")
+	gitAt(t, wt, t0.Add(time.Minute), "checkout", "-q", "x")
+	gitAt(t, wt, t0.Add(2*time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f.plan(Request{}), "branch:x", ActionKeep, ReasonNotThisSession)
+
+	// Born in the second of a reset in the session's worktree.
+	f2 := newFixture(t)
+	wt = f2.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "reset", "-q", "--hard")
+	gitAt(t, f2.repo, t1, "branch", "y", "main")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "y")
+	gitAt(t, wt, t1.Add(2*time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f2.plan(Request{}), "branch:y", ActionKeep, ReasonNotThisSession)
+
+	// Born in the second the session's worktree switched to another branch.
+	f3 := newFixture(t)
+	wt = f3.sessionWorktree("wt", "feat/wt", t0)
+	gitAt(t, f3.repo, t0.Add(-time.Hour), "branch", "other", "main")
+	gitAt(t, wt, t1, "checkout", "-q", "other")
+	gitAt(t, f3.repo, t1, "branch", "z", "main")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "z")
+	gitAt(t, wt, t1.Add(2*time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f3.plan(Request{}), "branch:z", ActionKeep, ReasonNotThisSession)
+}
+
+// Each way git creates a branch in the step that switches to it is still
+// the session's: `git worktree add -b`, `git checkout -b`, `git switch -c`.
+func TestHeadLogEveryCreateAndSwitchIsOurs(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	gitAt(t, wt, t0.Add(time.Minute), "checkout", "-q", "-b", "by-checkout")
+	gitAt(t, wt, t0.Add(2*time.Minute), "switch", "-q", "-c", "by-switch")
+	gitAt(t, wt, t0.Add(3*time.Minute), "checkout", "-q", "feat/wt")
+
+	p := f.plan(Request{})
+	wantItem(t, p, "branch:feat/wt", ActionRemove, "")
+	wantItem(t, p, "branch:by-checkout", ActionRemove, "")
+	wantItem(t, p, "branch:by-switch", ActionRemove, "")
+}

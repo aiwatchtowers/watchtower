@@ -20,11 +20,14 @@ import (
 // (`rebase (finish): returning to refs/heads/<name>`), and for the
 // log's first entry, which `git worktree add` writes with no message, the
 // branch the worktree started on (the <a> of its first checkout, else its
-// current branch).
+// current branch). to is the branch the entry switched HEAD to: the <b> of
+// a checkout move, or the branch the log's first entry started on; empty
+// for every other entry.
 type headEntry struct {
 	sha   string
 	at    time.Time
 	names []string
+	to    string
 }
 
 // headLog is a worktree's HEAD log. candidates are the §2c candidates it
@@ -43,8 +46,12 @@ type headLog struct {
 // <a> to <b>` entry of wt's own HEAD log (`git rev-parse --git-path
 // logs/HEAD` in it) and wt's current branch. A candidate is named when its
 // own ref log's first entry (`branch: Created from …`) has the same new sha
-// as one entry of wt's HEAD log and lies within one second of it (git
-// writes both in one command). switchedTo are the candidates that fail
+// as an entry of wt's HEAD log that switched to that very candidate (a
+// `checkout: moving from <a> to <candidate>`, or the log's first entry when
+// the worktree started on it) and lies within one second of it (git writes
+// both in one command). Another entry with the same sha and time — the
+// worktree's own creation, a reset, a switch to another branch — is no
+// evidence: the owner's branch born in that second stays switchedTo. switchedTo are the candidates that fail
 // that: only checked out in wt — the default branch, the owner's branch,
 // another session's, a branch made with `git branch` and switched to later
 // — kept as not_this_session. A named branch that appears in another
@@ -91,7 +98,7 @@ func headLogBranches(ctx context.Context, r *repoState, wt worktree) (named, swi
 		switch {
 		case err != nil:
 			unknown, named[c] = true, true // undecided: the caller keeps it as created_unknown
-		case ok && enteredAtBirth(own.entries, birth):
+		case ok && enteredAtBirth(own.entries, c, birth):
 			created[c] = birth
 		default:
 			switchedTo[c] = true
@@ -163,12 +170,12 @@ func (r *repoState) recheckCreated(name string) (owned, unknown bool) {
 	return !used[name] && !unk, !used[name] && unk
 }
 
-// enteredAtBirth: an entry of entries has the new sha of the branch's
-// creation and lies within one second of it.
-func enteredAtBirth(entries []headEntry, birth headEntry) bool {
+// enteredAtBirth: an entry of entries switched to branch c, has the new sha
+// of c's creation and lies within one second of it.
+func enteredAtBirth(entries []headEntry, c string, birth headEntry) bool {
 	for _, e := range entries {
 		d := e.at.Sub(birth.at)
-		if e.sha == birth.sha && d <= time.Second && d >= -time.Second {
+		if e.to == c && e.sha == birth.sha && d <= time.Second && d >= -time.Second {
 			return true
 		}
 	}
@@ -217,10 +224,10 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 		if rest, ok := strings.CutPrefix(msg, "checkout: moving from "); ok {
 			if from, to, ok := strings.Cut(rest, " to "); ok && !strings.ContainsRune(from, ' ') &&
 				!strings.ContainsRune(to, ' ') {
-				e.names = []string{from, to}
+				e.names, e.to = []string{from, to}, to
 				log.candidates = append(log.candidates, from, to)
 				if first >= 0 {
-					log.entries[first].names = []string{from}
+					log.entries[first].names, log.entries[first].to = []string{from}, from
 					first = -1
 				}
 			}
@@ -234,6 +241,7 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 	}
 	if first >= 0 {
 		log.entries[first].names = append(log.entries[first].names, current)
+		log.entries[first].to = current
 	}
 	return log, true, nil
 }
