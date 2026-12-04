@@ -163,6 +163,25 @@ final class SessionDecisionQueriesTests: XCTestCase {
         XCTAssertEqual(options.map(\.title), ["Session 7"], "a removed session is not a pick")
     }
 
+    /// PROJ-17: a session whose delete is under way already reads as
+    /// removed; its decisions stay.
+    func testSessionBeingDeletedReadsAsRemoved() throws {
+        let queue = try TestDatabase.create()
+        let fixture = try seed(queue)
+        try queue.write {
+            try $0.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-12-04T15:00:00Z' WHERE id = ?",
+                           arguments: [fixture.session4])
+        }
+        let rows = try queue.read {
+            try SessionDecisionQueries.fetch($0, scope: .workbench(fixture.workbench), decidedBy: nil, sessionID: nil)
+        }
+        XCTAssertEqual(rows.count, 5)
+        XCTAssertEqual(rows.filter { $0.sessionTitle == nil }.map(\.decision),
+                       ["Retry the upload once", "Skip the Linux build"])
+        let options = try queue.read { try SessionDecisionQueries.sessions($0, workbenchID: fixture.workbench) }
+        XCTAssertEqual(options.map(\.title), ["Session 7"])
+    }
+
     func testDeletedTargetRowHasNilTargetTitle() throws {
         let queue = try TestDatabase.create()
         let fixture = try seed(queue)

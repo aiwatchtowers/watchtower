@@ -8,7 +8,8 @@ package enum SessionDecisionQueries {
     // MARK: - Fetch
 
     /// The scope's decisions, newest first, with the session's and target's
-    /// titles joined in (nil when that row is gone). `decidedBy` keeps one
+    /// titles joined in (nil when that row is gone, or the session is being
+    /// deleted — PROJ-17: it reads as removed, the decision stays). `decidedBy` keeps one
     /// kind; `sessionID` narrows a workbench-wide list to one session.
     package static func fetch(
         _ db: Database, scope: SessionDecisionScope, decidedBy: SessionDecision.DecidedBy?, sessionID: Int64?
@@ -29,7 +30,7 @@ package enum SessionDecisionQueries {
                    d.why, d.if_wrong, d.owner_quote, d.created_at,
                    ts.title AS session_title, t.text AS target_title
             FROM session_decisions d
-            LEFT JOIN terminal_sessions ts ON ts.id = d.session_id
+            LEFT JOIN terminal_sessions ts ON ts.id = d.session_id AND ts.delete_requested_at IS NULL
             LEFT JOIN targets t ON t.id = d.target_id
             WHERE \(conditions.joined(separator: " AND "))
             ORDER BY d.created_at DESC, d.id DESC
@@ -58,12 +59,12 @@ package enum SessionDecisionQueries {
 
     // MARK: - Sessions
 
-    /// The workbench's sessions that recorded a decision and still exist,
-    /// newest first: the workbench list's session picker.
+    /// The workbench's sessions that recorded a decision and still exist
+    /// (none being deleted, PROJ-17), newest first: the workbench list's session picker.
     package static func sessions(_ db: Database, workbenchID: Int64) throws -> [SessionDecisionSessionOption] {
         try SessionDecisionSessionOption.fetchAll(db, sql: """
             SELECT ts.id, ts.title FROM terminal_sessions ts
-            WHERE ts.id IN (SELECT session_id FROM session_decisions WHERE workbench_id = ? AND session_id IS NOT NULL)
+            WHERE ts.delete_requested_at IS NULL AND ts.id IN (SELECT session_id FROM session_decisions WHERE workbench_id = ? AND session_id IS NOT NULL)
             ORDER BY ts.id DESC
             """, arguments: [workbenchID])
     }
