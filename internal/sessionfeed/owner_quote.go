@@ -152,7 +152,10 @@ func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err 
 			if e.Kind != KindOwner {
 				continue
 			}
-			evidence, _ := ownerEvidence(e.Text)
+			evidence := ""
+			if !e.midLineReminder {
+				evidence, _ = ownerEvidence(e.Text)
+			}
 			turns = append(turns, OwnerTurn{Conversation: c.AgentSessionID, Index: n, Text: e.Text, Evidence: evidence})
 			n++
 		}
@@ -168,7 +171,11 @@ const (
 	// as a user line): whatever the command printed, files the agent wrote
 	// included.
 	bashStdout = "<bash-stdout>"
-	bashStderr = "<bash-stderr>"
+	// A reminder tag left after the strip (a stray closer, or an opener
+	// without one): typed or pasted, never the harness's own.
+	reminderOpen  = "<system-reminder"
+	reminderClose = "</system-reminder>"
+	bashStderr    = "<bash-stderr>"
 	// The Watchman journal's Correct… line (WatchmanJournalCopy.correctionLine):
 	// `Watchman decided "<question>" as "<choice>" while I was away. My
 	// correction: <owner's text>`. The question and the choice come from an
@@ -192,6 +199,7 @@ const (
 func ownerEvidence(text string) (string, bool) {
 	flat := unwrapPasted(text)
 	if typedByOthers(flat) || strings.Contains(flat, mateEnvelopeLead) ||
+		strings.Contains(flat, reminderOpen) || strings.Contains(flat, reminderClose) ||
 		strings.Contains(flat, bashStdout) || strings.Contains(flat, bashStderr) {
 		return "", false
 	}

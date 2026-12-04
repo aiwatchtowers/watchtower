@@ -390,7 +390,7 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 // record whether there was one) cannot be quoted — a refusal at worst,
 // never a forged owner.
 func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
-	var launch [2]map[string]bool
+	var launch [3]map[string]bool
 	for k := range launch {
 		launch[k] = map[string]bool{}
 	}
@@ -407,14 +407,14 @@ func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
 			continue
 		}
 		keys := launchKeys(t.Text)
-		if !launch[0][keys[0]] && !launch[1][keys[1]] {
+		if !launch[0][keys[0]] && !launch[1][keys[1]] && !launch[2][keys[2]] {
 			out = append(out, t.Evidence)
 		}
 	}
 	return out
 }
 
-// launchKeys are a text's two launch fingerprints, letters and digits only,
+// launchKeys are a text's three launch fingerprints, letters and digits only,
 // words case-folded as the quote matcher folds them
 // (sessionfeed.NormalizeQuote) and joined by single spaces. A replay is a
 // launch when either matches the same fingerprint of a launch prompt:
@@ -422,10 +422,12 @@ func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
 //     is "schema") and every token with no letter or digit ("schema ." is
 //     "schema");
 //   - [1] turns every other rune into a space before the split ("A->B" and
-//     "A -> B" are both "a b").
+//     "A -> B" are both "a b");
+//   - [2] is all of them run together, no spaces, so a replay that drifted
+//     both ways at once ("Don't … A->B" vs "Dont … A -> B") still matches.
 //
 // Each is looser than the matcher, so they only drop more.
-func launchKeys(s string) [2]string {
+func launchKeys(s string) [3]string {
 	alnum := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 	var words []string
 	for _, w := range strings.Fields(sessionfeed.NormalizeQuote(s)) {
@@ -444,7 +446,7 @@ func launchKeys(s string) [2]string {
 		}
 		return ' '
 	}, s)
-	return [2]string{strings.Join(words, " "), sessionfeed.NormalizeQuote(spaced)}
+	return [3]string{strings.Join(words, " "), sessionfeed.NormalizeQuote(spaced), strings.Join(words, "")}
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

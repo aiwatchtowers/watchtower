@@ -49,7 +49,9 @@ const (
 )
 
 var (
-	reminderRe    = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
+	reminderRe = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
+	// midReminderRe is a reminder opening tag that does not start a line.
+	midReminderRe = regexp.MustCompile(`[^\n]<system-reminder>`)
 	askRe         = regexp.MustCompile(`^` + askAnswerPattern)
 	cmdNameRe     = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
 	mateOpenRe    = regexp.MustCompile(`(?s)^<teammate-message\b([^>]*)>`)
@@ -508,7 +510,13 @@ func userText(content json.RawMessage) (string, bool) {
 }
 
 func classifyUserText(uuid, text string) (Entry, bool) {
-	text = strings.TrimSpace(reminderRe.ReplaceAllString(text, ""))
+	midLine := midReminderRe.MatchString(text)
+	e, ok := classifyStripped(uuid, strings.TrimSpace(reminderRe.ReplaceAllString(text, "")))
+	e.midLineReminder = midLine
+	return e, ok
+}
+
+func classifyStripped(uuid, text string) (Entry, bool) {
 	if text == "" {
 		return Entry{}, false
 	}

@@ -120,11 +120,12 @@ func TestOwnerTurns_DriftedLaunchReplayDropped(t *testing.T) {
 }
 
 func TestLaunchKeys(t *testing.T) {
-	assert.Equal(t, [2]string{"schema", "schema"}, launchKeys("schema ."))
+	assert.Equal(t, [3]string{"schema", "schema", "schema"}, launchKeys("schema ."))
 	assert.Equal(t, launchKeys("schema."), launchKeys("schema ."))
 	assert.Equal(t, "keep the old schema", launchKeys("* Keep the `old` -> schema!")[0])
 	assert.Equal(t, "strasse 42", launchKeys("STRASSE #42")[0], "words fold as the quote matcher folds them")
-	assert.Equal(t, [2]string{"", ""}, launchKeys("— *** ->"))
+	assert.Equal(t, [3]string{"", "", ""}, launchKeys("— *** ->"))
+	assert.Equal(t, launchKeys("Don't route A->B")[2], launchKeys("Dont route A -> B")[2])
 	assert.Equal(t, "a b", launchKeys("A->B")[1])
 	assert.Equal(t, "a b", launchKeys("A -> B")[1])
 	assert.Equal(t, "dont", launchKeys("Don't")[0])
@@ -142,6 +143,18 @@ func TestOwnerTurns_LaunchReplayDroppedByEitherKey(t *testing.T) {
 	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"ship the small fix first", "on to the next step"}, turns)
+}
+
+// A replay that drifted both ways at once — "Don't"→"Dont" and "A->B"→
+// "A -> B" — is dropped by the third fingerprint (SDEC-01).
+func TestOwnerTurns_LaunchReplayDriftedBothWaysDropped(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	fx.transcript(t, "conv-1", feedUser("u1", "Don't touch the old schema, route A->B first"),
+		feedUser("u2", "ship the small fix first"), feedUser("u3", "Dont touch the old schema, route A -> B first"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ship the small fix first"}, turns)
+	fx.quoteRefused(t, "touch the old schema")
 }
 
 // The lines Watchtower types into a session that are not ask answers —

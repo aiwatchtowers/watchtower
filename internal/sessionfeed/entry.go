@@ -112,6 +112,12 @@ type Entry struct {
 	Peer         *PeerRef     `json:"peer,omitempty"`
 	Task         *TaskRef     `json:"task,omitempty"`
 	Conversation string       `json:"conversation,omitempty"`
+	// midLineReminder: the record held a system reminder that did not start
+	// a line. The feed strips it like Claude Code's own, but it may be typed
+	// or pasted text (an agent's ask question opening one to swallow the
+	// owner's words up to a later closer), so the record is no owner-quote
+	// evidence (ownerEvidence). Never serialized.
+	midLineReminder bool
 }
 
 // Result is what Parse returns. Offset is the byte offset after the last
