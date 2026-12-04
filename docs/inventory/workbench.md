@@ -693,8 +693,14 @@ never starting with `-`; a branch is the plain local name — no `origin/` or
 `refs/` prefix, no revision syntax). `watchtower workbench check --workbench N
 [--json] [--stale-days D] [--no-network]` (`internal/workbenchcheck`,
 mechanical, no AI) reads the board and the workbench folder's git state and
-never writes — no DB row, no ref, no object, only read-only git subcommands,
-and no git process at all outside a repository (`gitbin.InsideRepository`).
+never writes — no DB row, no ref, no object; its only write is its own
+verdict cache under `<workspace>/cache/drift`, and a run with it reports
+exactly what a run without it reports (2026-12-04, #2553). The cache is one
+file per bench folder (`<first 16 hex of sha256(git common dir, NUL, the
+folder's resolved path)>.json`); the same write deletes cache files of the
+directory idle for 30 days. Git use is read-only subcommands (`merge-base
+--is-ancestor` among them), and no git process at all outside a repository
+(`gitbin.InsideRepository`).
 git is the binary `internal/gitbin` locates (PROJ-10's lookup) — never a PATH
 lookup on darwin, never the `/usr/bin/git` xcrun shim — and runs with the
 inherited repository variables dropped (`gitbin.Exec`). With no git found the
@@ -736,12 +742,24 @@ false, so it blocks at most once per stop and a turn can never loop on it. It
 always exits 0, a panic included; stdout stays empty on every failure, and a
 real failure (bad id, no config, a missing folder, time ran out) is one
 stderr line, while a deleted workbench's leftover hook says nothing at all.
-Every check walks the open targets before the closed ones, reads all local
-and origin branches with one `for-each-ref` (`%(ahead-behind)` where git has
+Every check walks the open targets before the closed ones, reads only the
+board's branches (`refs/heads/<b>`, `refs/remotes/origin/<b>`, one
+`for-each-ref --ignore-case`; a failed narrow read falls back to the full
+listing, and a narrow miss counts as absent only for an ASCII name — a
+non-ASCII name is resolved with `rev-parse --verify --symbolic-full-name`, a
+tag never counting as the branch) (`%(ahead-behind)` where git has
 it, else one `--merged` listing per base; a failed read falls back to
 per-branch reads), reads each base's first-parent line once, keeps the
 default branch's patch ids across branches, and reads each branch once
 (2026-10-20, owner approved in ask #434; findings unchanged).
+Across runs the verdicts are cached (2026-12-04, #2553; findings unchanged): an
+entry is a pure function of its key (the ref, its tip, the cache version, the
+base commit it was brought up to, and for the reflog the file's size and
+mtime), merged-by-containment is never cached, and a squash answer is reused only after one `diff --quiet <base> <base>` proves the
+folder's filter guard still allows content reads — a refusal makes the answer
+unknown, as a cold run. A run that cannot resolve the folder (or its `--git-common-dir`) or write the
+cache runs uncached with the note `drift cache not saved: <reason>; every
+check runs in full`; the brief and the Stop hook print nothing extra for it.
 `workbench brief` shows the open targets' findings (offline, 4 s budget,
 `OpenOnly` like the Stop hook — since 2026-10-24, owner approved in ask #531:
 the closed walk tripled a hook that blocks the session start, so
@@ -3088,6 +3106,7 @@ owner never saw.
 
 ## Changelog
 - 2026-12-04 (build prune of a recent owner's worktree, board #2632, spec `docs/superpowers/specs/2026-12-04-prune-builds-of-recent-owner-worktrees-design.md`, **owner approved in ask #2117**): **PROJ-18 amended** — in the repository pass a worktree kept as `session_recent` may lose its build output (no process, no session working in it, no git operation, idle 3 days, not under `~/.claude`, not a workbench folder); the prune's re-check drops the recent-owner rule there, and the last live check before a build folder's move drops the ledger-owner hold (removal, unlock and branch deletion keep it). Residual named in the amendment: a `session_recent` item never met W3/W4/W7/W9/W10, which the prune does not re-run. The worktree stays; the owner's sweep and a session's own pass are unchanged. Looser for builds only; no existing guard relaxed, renamed or split; eight new guards listed in the amendment.
+- 2026-12-04 (board drift check speed, #2553, spec `docs/superpowers/specs/2026-12-04-drift-check-speed-and-terminal-redraw-design.md` Part A; **for the owner's sight at the PR**): **PROJ-07 amended** — the check's only write is its own verdict cache (`<workspace>/cache/drift`, one file per bench folder), a run with it reports what a run without it reports, `merge-base --is-ancestor` joins the read-only git whitelist, and the branch read narrows to the board's branches. No guard test weakened or renamed; the cache is off unless `Options.CacheDir` is set (the CLI sets it).
 - 2026-12-03 (workbench automations in git or only on this Mac, board #2596, spec `docs/superpowers/specs/2026-12-03-workbench-automations-local-design.md`): **PROJ-25 added** — a bench folder's `.watchtower/automations/` exclude line survives `workbench folder remove`, `integrate remove` and workbench delete; guard `TestProj25_FolderRemoveKeepsAutomationsExclude`. No other contract changed.
 - 2026-12-02 (Inbox redesign Task 21, docs for Tasks 20a and 20b, #2427, owner decision ask #1997): extension only — **PROJ-22 unchanged, no guard relaxed or renamed**. **PROJ-22(b)** gains a second ledger: `instruction_chat_outcomes` (migration 00217, one row per owner message: `added`, `already_present`, `too_long`, `empty`, `not_owner_text` or `failed`; `db.RecordRememberOutcome`, an upsert by `message_id`) records what each `remember:` line of an Inbox Tune turn did, written by the composed `ai query --compose inbox_tuning` child in-process before `started`, so no client guesses the outcome from the text. The (b) rule itself holds: the line is the owner's own words, verbatim, written once by that child (`chatstore.Store.RememberOwnerLine`, `TestQueryCompose_RememberWritesTheLineOnce`, `TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat`), and the Mac's Tune panel shows the recorded outcome (falling back to the ledger line, read as added) with Undo and Open in Settings, making no remember call of its own (`InboxTuningPanelComposeTests`: `testRememberUndoAfterAMacSend`, `testRememberFullStoreLabel`, `testPhoneTurnRememberMarkShows`). The phone shows the outcome without Undo. PROJ-22(a) is unchanged: the composed turn's owner instructions are appended once (`TestQueryCompose_OwnerInstructionsAppearOnce`).
 - 2026-12-02 (instant session start, #2544, spec `docs/superpowers/specs/2026-12-01-instant-session-start-design.md`, **owner approved in ask #2028**): **PROJ-02 amended** — a workbench delete also removes the workbench's own spare worktree (order: spare under the placement lock, held through the row delete, then the folder removal, then the row; `workbenchgit.DeleteSpare`) (and a dirty or held one is kept and listed in `kept_worktrees`); it is still no sweep of the repository. **PROJ-18 unchanged**: the spare is a locked worktree with no commit of its own, so every catch keeps it (`locked`), the sweep names it with origin `spare`, and the Clean Up screen shows it as "Spare worktree for new sessions", never tickable. No guard relaxed or renamed; `TestSPARE06` is added to PROJ-02's guards.
