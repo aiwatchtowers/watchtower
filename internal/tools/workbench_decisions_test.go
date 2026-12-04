@@ -115,14 +115,58 @@ func TestRecordDecision_AnsweredOwnAskIsOwner(t *testing.T) {
 	assert.Equal(t, "owner", out["decided_by"])
 }
 
+// twinItem records a done Watchman item of kind on ask with outcome.
+func (fx decisionFixture) twinItem(t *testing.T, ask int64, kind, outcome string) {
+	t.Helper()
+	_, err := fx.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
+		VALUES (?, ?, ?, 'ask', ?, 'done', ?, '2026-12-01T10:00:00Z')`, fx.a, fx.session, kind, ask, outcome)
+	require.NoError(t, err)
+}
+
 func TestRecordDecision_TwinAnsweredAskIsWatchman(t *testing.T) {
 	fx := newDecisionFixture(t)
 	ask := fx.answeredSessionAsk(t, "Which store?")
-	_, err := fx.d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
-		VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', '2026-12-01T10:00:00Z')`, fx.a, fx.session, ask)
-	require.NoError(t, err)
+	fx.twinItem(t, ask, "ask", "answered")
 	out := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(fmt.Sprintf(`,"ask_id":%d`, ask)))
 	assert.Equal(t, "watchman", out["decided_by"])
+}
+
+// The twin's review verdict (approved / changes) is its answer too.
+func TestRecordDecision_TwinApprovedReviewAskIsWatchman(t *testing.T) {
+	fx := newDecisionFixture(t)
+	ask := fx.answeredSessionAsk(t, "Review the spec")
+	_, err := fx.d.Exec(`UPDATE owner_asks SET kind = 'review', doc_path = 'docs/spec.md' WHERE id = ?`, ask)
+	require.NoError(t, err)
+	fx.twinItem(t, ask, "review_doc", "approved")
+	out := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(fmt.Sprintf(`,"ask_id":%d`, ask)))
+	assert.Equal(t, "watchman", out["decided_by"])
+}
+
+// A hand-back whose text stands in the answer is the twin's; the owner's
+// answer after a hand-back or park is the owner's.
+func TestRecordDecision_HandBackThenOwnerAnsweredIsOwner(t *testing.T) {
+	fx := newDecisionFixture(t)
+	ask := fx.answeredSessionAsk(t, "Which store?")
+	fx.twinItem(t, ask, "ask", "handed")
+	out := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(fmt.Sprintf(`,"ask_id":%d`, ask)))
+	assert.Equal(t, "owner", out["decided_by"])
+
+	parked := fx.answeredSessionAsk(t, "Which cache?")
+	setAskColumn(t, fx.d, parked, "answer", `{"answers":[],"note":"`+db.WatchmanParkedPrefix+`unsure"}`)
+	fx.twinItem(t, parked, "ask", "parked")
+	out = mustApply(t, fx.reg, fx.a, "record_decision",
+		fmt.Sprintf(`{"decision":"Cache in memory","ask_id":%d,"reason":"r"}`, parked))
+	assert.Equal(t, "watchman", out["decided_by"], "the park's text stands in the answer")
+}
+
+// A dismissed ask settled nothing.
+func TestRecordDecision_DismissedAskRefused(t *testing.T) {
+	fx := newDecisionFixture(t)
+	ask := askID(t, mustApply(t, fx.reg, fx.a, "ask_owner", questionAsk))
+	answerAsk(t, fx.d, ask, `{"answers":[],"dismissed":true}`)
+	_, err := proposeIn(t, fx.reg, fx.a, "record_decision", decisionArgs(fmt.Sprintf(`,"ask_id":%d`, ask)))
+	assert.Equal(t, fmt.Sprintf("ask_id: ask #%d was dismissed — it settled nothing", ask), refusal(t, err))
+	assert.Zero(t, decisionCount(t, fx.d))
 }
 
 func TestRecordDecision_OpenAskRefused(t *testing.T) {
@@ -282,6 +326,17 @@ func TestRecordDecision_DuplicateReturnsExisting(t *testing.T) {
 	assert.Equal(t, 1, decisionCount(t, fx.d))
 }
 
+// A retry answers the stored row: a first call with no source is the
+// agent's, and a retry carrying a quote does not make it the owner's.
+func TestRecordDecision_DuplicateKeepsStoredDecidedBy(t *testing.T) {
+	fx := newDecisionFixture(t)
+	first := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(""))
+	require.Equal(t, "agent", first["decided_by"])
+	fx.turns.turns = []string{"keep the old schema"}
+	again := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(`,"owner_quote":"keep the old schema"`))
+	assert.Equal(t, map[string]any{"id": first["id"], "decided_by": "agent", "duplicate": true}, again)
+}
+
 func TestRecordDecision_ForeignTargetRefused(t *testing.T) {
 	fx := newDecisionFixture(t)
 	_, err := proposeIn(t, fx.reg, fx.a, "record_decision", decisionArgs(fmt.Sprintf(`,"target_id":%d`, fx.bTarget)))
@@ -303,4 +358,29 @@ func TestRecordDecision_DecidedByArgRejected(t *testing.T) {
 	assert.Contains(t, err.Error(), "decided_by")
 	assert.Zero(t, decisionCount(t, fx.d))
 	assert.Zero(t, countActions(t, fx.d))
+}
+
+// A retry answers the stored row without checking its evidence again: the
+// quote's transcript may be gone since the first call.
+func TestRecordDecision_RetryAfterTranscriptGoneIsDuplicate(t *testing.T) {
+	fx := newDecisionFixture(t)
+	fx.turns.turns = []string{"keep the old schema"}
+	first := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(`,"owner_quote":"keep the old schema"`))
+	require.Equal(t, "owner", first["decided_by"])
+	fx.turns.turns, fx.turns.missing, fx.turns.asked = nil, []string{"conv-1"}, 0
+	again := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(`,"owner_quote":"keep the old schema"`))
+	assert.Equal(t, map[string]any{"id": first["id"], "decided_by": "owner", "duplicate": true}, again)
+	assert.Zero(t, fx.turns.asked, "no transcript read for a retry")
+}
+
+// The park text counts only where the twin writes it (the note's or a free
+// answer's start); an owner's answer that mentions it is the owner's.
+func TestRecordDecision_OwnerAnswerMentioningAParkIsOwner(t *testing.T) {
+	fx := newDecisionFixture(t)
+	ask := fx.answeredSessionAsk(t, "Which store?")
+	setAskColumn(t, fx.d, ask, "answer", `{"answers":[{"id":"1","labels":["Files"],"other":""}],`+
+		`"comments":[{"body":"`+db.WatchmanParkedPrefix+`no, I decide this"}],"note":"see `+db.WatchmanHandedPrefix+`"}`)
+	fx.twinItem(t, ask, "ask", "parked")
+	out := mustApply(t, fx.reg, fx.a, "record_decision", decisionArgs(fmt.Sprintf(`,"ask_id":%d`, ask)))
+	assert.Equal(t, "owner", out["decided_by"])
 }

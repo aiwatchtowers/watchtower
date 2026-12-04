@@ -29,9 +29,86 @@ func TestMatchOwnerQuote_TwoWordWholeTurnAccepted(t *testing.T) {
 	assert.NoError(t, MatchOwnerQuote("Ну  да", []string{"ну да"}))
 }
 
+// The match is on whole words: a quote that cuts a word in half is not the
+// owner's words, a contiguous run of whole words is (punctuation around a
+// word does not count).
+func TestMatchOwnerQuote_WordCutFragmentRefused(t *testing.T) {
+	turns := []string{"keep the old schema, then ship"}
+	assert.ErrorIs(t, MatchOwnerQuote("p the old", turns), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("the old sch", turns), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("eep the old schema", turns), ErrQuoteNotFound)
+}
+
+func TestMatchOwnerQuote_ContiguousWordRunMatches(t *testing.T) {
+	turns := []string{"keep the old schema, then ship"}
+	assert.NoError(t, MatchOwnerQuote("the old schema", turns))
+	assert.NoError(t, MatchOwnerQuote("old schema then ship", turns))
+	assert.ErrorIs(t, MatchOwnerQuote("keep old schema", turns), ErrQuoteNotFound, "words must be contiguous")
+}
+
+// Only prose punctuation around a word is ignored: a sign that changes the
+// word's meaning is part of it.
+func TestMatchOwnerQuote_SignsAreKeptProsePunctuationIsNot(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("set retries to -1", []string{"set retries to 1"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("!enabled flag now", []string{"enabled flag now"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("ну да,", []string{"ну да"}))
+	assert.NoError(t, MatchOwnerQuote("«keep the schema»", []string{"(keep the schema)."}))
+}
+
+// A dash or an ellipsis between words is no word: it neither counts toward
+// the 3-word minimum nor breaks a run.
+func TestMatchOwnerQuote_DashesAreNoWords(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("нет — да", []string{"нет — да, бери свою таблицу"}), ErrQuoteTooShort)
+	assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema — then ship"}))
+	assert.ErrorIs(t, MatchOwnerQuote("set retries to -1", []string{"set retries to 1"}), ErrQuoteNotFound, "a signed token stays a word")
+}
+
+// An operator with no letter or digit ("<", ">", "=", "+") is kept for the
+// match, so "> 3" is never "< 3", but it is no word for the 3-word minimum.
+// Only a token made of dashes or an ellipsis is prose and dropped.
+func TestMatchOwnerQuote_OperatorsAreKept(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("ship if retries > 3", []string{"ship if retries < 3"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("ship if retries < 3", []string{"ship if retries < 3"}))
+	assert.ErrorIs(t, MatchOwnerQuote("a = b", []string{"a + b"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema — then ship"}))
+	assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema -- then ship …"}))
+	assert.ErrorIs(t, MatchOwnerQuote("нет — да", []string{"нет — да, бери свою таблицу"}), ErrQuoteTooShort)
+	assert.ErrorIs(t, MatchOwnerQuote("-1", []string{"1"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("a < b", []string{"if a < b then stop"}), ErrQuoteTooShort, "an operator is no word")
+	assert.NoError(t, MatchOwnerQuote("a < b", []string{"a < b"}), "a whole turn")
+}
+
+// A token with no letter or digit is kept verbatim — no prose trim — so
+// "*?" is never "*"; only a dash-only token (every rune Unicode Pd, or "…")
+// is dropped. U+2212 "−" is a math sign (Sm), not a dash (SDEC-01).
+func TestMatchOwnerQuote_SymbolTokensVerbatimAndUnicodeDashes(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("*", []string{"*?"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("match files by *", []string{"match files by *?"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("ну да,", []string{"ну да"}))
+	assert.ErrorIs(t, MatchOwnerQuote("-1", []string{"1"}), ErrQuoteNotFound)
+	for _, dash := range []string{"\u2010", "\u2011", "\uff0d", "\ufe63", "\u2e3a", "\u2014\u2010"} {
+		assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema " + dash + " then ship"}), "%U", []rune(dash))
+	}
+	assert.ErrorIs(t, MatchOwnerQuote("\u22121", []string{"1"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("set retries to \u22121", []string{"set retries to 1"}), ErrQuoteNotFound)
+}
+
+func TestNormalizeQuote(t *testing.T) {
+	assert.Equal(t, "keep the schema", NormalizeQuote("  «Keep the  SCHEMA» — "))
+	assert.Equal(t, "retries < 3", NormalizeQuote("retries < 3."))
+}
+
 func TestMatchOwnerQuote_NotFound(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("бери чужую таблицу", []string{takeTableTurn}), ErrQuoteNotFound)
 	assert.ErrorIs(t, MatchOwnerQuote("бери свою таблицу", nil), ErrQuoteNotFound)
+}
+
+func turnTexts(turns []OwnerTurn) []string {
+	out := make([]string, 0, len(turns))
+	for _, t := range turns {
+		out = append(out, t.Text)
+	}
+	return out
 }
 
 func writeTranscript(t *testing.T, dir, name, content string) string {
@@ -50,7 +127,7 @@ func TestOwnerTurns_SkipsAgentAndAskAnswerLines(t *testing.T) {
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"please add a flag"}, turns)
+	assert.Equal(t, []string{"please add a flag"}, turnTexts(turns))
 }
 
 func TestOwnerTurns_TornLastLine(t *testing.T) {
@@ -59,7 +136,7 @@ func TestOwnerTurns_TornLastLine(t *testing.T) {
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"keep the old schema"}, turns)
+	assert.Equal(t, []string{"keep the old schema"}, turnTexts(turns))
 }
 
 func TestOwnerTurns_StitchesClearedAndCodex(t *testing.T) {
@@ -73,7 +150,10 @@ func TestOwnerTurns_StitchesClearedAndCodex(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"before the clear", "after the clear in codex"}, turns)
+	assert.Equal(t, []OwnerTurn{
+		{Conversation: "c1", Index: 0, Text: "before the clear"},
+		{Conversation: "x", Index: 0, Text: "after the clear in codex"},
+	}, turns, "each turn names its conversation and its place in it")
 }
 
 func TestOwnerTurns_MissingTranscriptReported(t *testing.T) {
@@ -85,7 +165,7 @@ func TestOwnerTurns_MissingTranscriptReported(t *testing.T) {
 		{AgentSessionID: "live", Path: present},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"the live one"}, turns)
+	assert.Equal(t, []string{"the live one"}, turnTexts(turns))
 	assert.Equal(t, []string{"old", "unresolved"}, missing)
 }
 
@@ -101,7 +181,7 @@ func TestOwnerTurns_DoesNotReadSubagents(t *testing.T) {
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"only the main one"}, turns)
+	assert.Equal(t, []string{"only the main one"}, turnTexts(turns))
 }
 
 func TestSessionConversationsAll_KeepsUnresolvedIDs(t *testing.T) {

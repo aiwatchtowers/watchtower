@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/sessionmsg"
 	"watchtower/internal/tools"
 )
 
@@ -39,11 +41,105 @@ func TestRecordDecisionWiring_MissingTranscriptNamed(t *testing.T) {
 
 func TestRecordDecisionWiring_QuoteInLiveTranscriptDespiteMissingOld(t *testing.T) {
 	fx := newSessionFeedFx(t, "conv-old", "conv-live")
-	fx.transcript(t, "conv-live", feedUser("u1", "ok, keep the old schema for now"), feedAgent("a1", "m1", "will do"))
+	fx.transcript(t, "conv-live", feedUser("u0", "go on"), feedAgent("a0", "m0", "continuing"),
+		feedUser("u1", "ok, keep the old schema for now"), feedAgent("a1", "m1", "will do"))
 	rc, err := fx.recordDecision(t, "Keep the old schema")
 	require.NoError(t, err)
 	require.Equal(t, "applied", rc.Status, "receipt: %+v", rc)
 	out, ok := rc.Result.(map[string]any)
 	require.True(t, ok, "result %T", rc.Result)
 	assert.Equal(t, "owner", out["decided_by"])
+}
+
+// quoteRefused asserts record_decision refuses quote as not the owner's.
+func (fx sessionFeedFx) quoteRefused(t *testing.T, quote string) {
+	t.Helper()
+	_, err := fx.recordDecision(t, quote)
+	var verr *tools.ValidationError
+	require.ErrorAs(t, err, &verr, quote)
+	assert.Equal(t, "owner_quote is not in the owner's messages of this session", verr.Msg, quote)
+}
+
+// The tab's launch prompt — whoever launched it: a parent agent's
+// sub-session brief, a work-on prompt, Watchman's handover brief — is never
+// the owner's words (SDEC-01); a later owner message that reads like one is.
+func TestOwnerTurns_LaunchPromptIsNeverOwnerWords(t *testing.T) {
+	for name, launch := range map[string]string{
+		"sub-session brief": sessionmsg.SubSessionHeader(7, "Parent", "acme") + "\n\nkeep the old schema everywhere",
+		"work on group":     "Work on group #5 using the watchtower-workbench skill. Keep the old schema.",
+		"watchman handover": "Continue the ticket: keep the old schema, the migration is left for later.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newSessionFeedFx(t, "conv-1")
+			fx.transcript(t, "conv-1", feedUser("u1", launch), feedAgent("a1", "m1", "on it"),
+				feedUser("u2", "Work on target #3 first, then ship"))
+			fx.quoteRefused(t, "keep the old schema")
+			rc, err := fx.recordDecision(t, "Work on target #3 first")
+			require.NoError(t, err)
+			assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"], "a later turn that reads like a template is the owner's")
+		})
+	}
+}
+
+// Every conversation of the ledger may start with a launch prompt: a
+// resumed conversation another tab started, a fork or a replayed history
+// carries one at its start, and a replay may repeat it later. Each
+// conversation's first owner message, and any later turn with exactly its
+// text, is dropped; the owner's later messages stay (SDEC-01).
+func TestOwnerTurns_LaunchPromptDroppedInEveryConversation(t *testing.T) {
+	brief := sessionmsg.SubSessionHeader(7, "Parent", "acme") + "\n\nkeep the old schema everywhere"
+	fx := newSessionFeedFx(t, "conv-1", "conv-foreign")
+	fx.transcript(t, "conv-1", feedUser("u1", "start here please"), feedUser("u2", "then use the cache layer"))
+	fx.transcript(t, "conv-foreign", feedUser("u3", brief), feedAgent("a3", "m3", "on it"),
+		feedUser("u4", "ship the small fix first"), feedUser("u5", brief))
+	turns, missing, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, []string{"then use the cache layer", "ship the small fix first"}, turns)
+
+	fx.quoteRefused(t, "keep the old schema everywhere")
+	rc, err := fx.recordDecision(t, "ship the small fix first")
+	require.NoError(t, err)
+	assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"], "index 1 of a later conversation is the owner's")
+}
+
+// A replayed launch prompt that drifted — case, whitespace, quotes, a
+// trailing mark — is still the launch prompt: the drop compares texts as
+// the quote matcher does (SDEC-01).
+func TestOwnerTurns_DriftedLaunchReplayDropped(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	fx.transcript(t, "conv-1", feedUser("u1", "Keep the old schema everywhere"), feedAgent("a1", "m1", "on it"),
+		feedUser("u2", "ship the small fix first"), feedUser("u3", "  «keep the OLD schema   everywhere».\n"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ship the small fix first"}, turns)
+	fx.quoteRefused(t, "keep the old schema everywhere")
+}
+
+// A launch prompt is dropped wherever it appears, in any order: an earlier
+// owner message whose text a later conversation's first turn repeats is
+// dropped too. That is the accepted cost — a false refusal, never a forged
+// owner (SDEC-01).
+func TestOwnerTurns_LaterLaunchDropsEarlierEqualTurn(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "start here please"), feedUser("u2", "keep the old schema"))
+	fx.transcript(t, "conv-2", feedUser("u3", "Keep the old schema."), feedUser("u4", "ship the small fix first"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ship the small fix first"}, turns, "conv-1's turn equal to conv-2's launch is dropped")
+	fx.quoteRefused(t, "keep the old schema")
+}
+
+// A→B→A: the tab opens conversation A, switches to B, then resumes A. A
+// replay of B's launch prompt appended to the resumed A comes before B's
+// turns in OwnerTurns' order, and is still dropped (SDEC-01).
+func TestOwnerTurns_ResumedConversationReplayOfLaterLaunchDropped(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-a", "conv-b", "conv-a")
+	fx.transcript(t, "conv-a", feedUser("u1", "start here please"), feedUser("u2", "ship the small fix first"),
+		feedUser("u5", "Keep the old schema everywhere."))
+	fx.transcript(t, "conv-b", feedUser("u3", "keep the old schema everywhere"), feedUser("u4", "on to the next step"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ship the small fix first", "on to the next step"}, turns)
+	fx.quoteRefused(t, "keep the old schema everywhere")
 }

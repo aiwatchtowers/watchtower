@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -401,8 +402,40 @@ func wmTwinDecided(id string) string {
 // not be written).
 func wmTwinAnswered(a string) string {
 	return `EXISTS (SELECT 1 FROM watchman_items w WHERE w.ref_kind = 'ask' AND w.ref_id = ` + a + `.id
-		AND (w.outcome IN ` + wmTwinWrote + ` OR (w.outcome IN ('parked','handed')
-			AND (instr(` + a + `.answer, '` + WatchmanParkedPrefix + `') > 0 OR instr(` + a + `.answer, '` + WatchmanHandedPrefix + `') > 0))))`
+		AND (w.outcome IN ` + wmTwinWrote + ` OR (w.outcome IN ('parked','handed') AND ` + wmTwinNoteAnswer(a) + `)))`
+}
+
+// wmTwinNoteAnswer is true when ask a's answer is a park or hand-back text
+// where the twin writes one (watchmanact.textAnswer): it starts the note of
+// a check or of another kind's ask without questions, or the first
+// question's free answer or one of its labels (a text equal to an offered
+// option is stored as that label) of an ask that is neither a check nor a
+// review nor a folder suggestion. textAnswer never writes a review or a
+// folder suggestion, so neither counts; the same words elsewhere in an
+// owner's answer do not count either.
+func wmTwinNoteAnswer(a string) string {
+	starts := func(v string) string {
+		return `(instr(` + v + `, '` + WatchmanParkedPrefix + `') = 1 OR instr(` + v + `, '` + WatchmanHandedPrefix + `') = 1)`
+	}
+	field := func(path string) string { return `COALESCE(json_extract(` + a + `.answer, '` + path + `'), '')` }
+	label := `EXISTS (SELECT 1 FROM json_each(` + a + `.answer, '$.answers[0].labels') l WHERE l.type = 'text' AND ` + starts("l.value") + `)`
+	question := `(` + a + `.kind != '` + AskKindCheck + `' AND (` + starts(field("$.answers[0].other")) + ` OR ` + label + `))`
+	return `(json_valid(` + a + `.answer) AND ` + a + `.kind NOT IN ('` + AskKindReview + `', '` + AskKindFolder + `') AND (` +
+		starts(field("$.note")) + ` OR ` + question + `))`
+}
+
+// WatchmanWroteAskAnswer reports whether the twin wrote ask askID's answer
+// (wmTwinAnswered, the journal's answer-authorship rule): a decision of any
+// of its items (a question answered, a review approved or sent back), or a
+// park or hand-back whose text stands in the answer; an answer the owner
+// gave after a park or hand-back is the owner's.
+func (db *DB) WatchmanWroteAskAnswer(ctx context.Context, askID int64) (bool, error) {
+	var yes bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = ? AND `+wmTwinAnswered("a")+`)`, askID).Scan(&yes)
+	if err != nil {
+		return false, fmt.Errorf("reading who answered ask %d: %w", askID, err)
+	}
+	return yes, nil
 }
 
 // wmTwinRound is true for a review round id the twin wrote its verdict on
