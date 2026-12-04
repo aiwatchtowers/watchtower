@@ -211,12 +211,20 @@ func chatNew(ctx context.Context, c *tower.Ctx, q api.ChatNewRequest) (api.ChatN
 	if x.Type == "" || x.ID == "" {
 		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
-	explainBench, explain := int64(0), x.Type == db.AskExplainContextType
-	if explain {
-		var ok bool
-		if explainBench, ok = db.AskExplainWorkbenchID(x.ID); !ok {
-			return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
-		}
+	// A "Not clear?" chat on an ask and a "Discuss" chat on a decision both
+	// belong to the workbench named in their context id.
+	var explainBench int64
+	var explain, ok bool
+	switch x.Type {
+	case db.AskExplainContextType:
+		explain = true
+		explainBench, ok = db.AskExplainWorkbenchID(x.ID)
+	case db.SessionDecisionDiscussContextType:
+		explain = true
+		explainBench, ok = db.SessionDecisionDiscussWorkbenchID(x.ID)
+	}
+	if explain && !ok {
+		return api.ChatNewResponse{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
 	return write(ctx, c, "This project no longer exists.", func(tx *sql.Tx) (api.ChatNewResponse, error) {
 		if explain {

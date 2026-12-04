@@ -378,6 +378,7 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	thread := chat(db.SpecReviewThreadContextType, bs+":7:item-1")
 	explain := chat(db.AskExplainContextType, bs+":9")
 	explainItem := chat(db.AskExplainContextType, bs+":9:q2")
+	discuss := chat(db.SessionDecisionDiscussContextType, db.SessionDecisionDiscussContextID(b, 4))
 	home := chat("review_reviewer", bs+":main")
 	folder := chat("review_reviewer", bs+":f"+strconv.FormatInt(bHome, 10)+":wt/fix")
 	mine := chat("review_reviewer", as+":main")
@@ -386,7 +387,8 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	explainDraft := fmt.Sprintf("owner_ask_explain.%s:9.%d", bs, explain)
 	explainItemDraft := fmt.Sprintf("owner_ask_explain.%s:9:q2.%d", bs, explainItem)
 	longerDraft := fmt.Sprintf("owner_ask_explain.%s1:9.1", bs)
-	for _, k := range []string{explainDraft, explainItemDraft, longerDraft} {
+	discussDraft := fmt.Sprintf("session_decision_discuss.%s:4.%d", bs, discuss)
+	for _, k := range []string{explainDraft, explainItemDraft, longerDraft, discussDraft} {
 		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'and B?', 1)`, k)
 		require.NoError(t, err)
 	}
@@ -411,6 +413,7 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	assert.Equal(t, as+":7:item-1", key(thread))
 	assert.Equal(t, as+":9", key(explain))
 	assert.Equal(t, as+":9:q2", key(explainItem))
+	assert.Equal(t, db.SessionDecisionDiscussContextID(a, 4), key(discuss), "a decision's Discuss chat follows its workbench")
 	assert.Equal(t, as+":f"+strconv.FormatInt(bHome, 10)+":main", key(home), "B's home is a folder of A now")
 	assert.Equal(t, as+":f"+strconv.FormatInt(bHome, 10)+":wt/fix", key(folder))
 	assert.Equal(t, as+":main", key(mine), "A's own thread untouched")
@@ -422,6 +425,9 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`,
 		fmt.Sprintf("owner_ask_explain.%s:9:q2.%d", as, explainItem)), "the item chat's draft follows it to A")
 	assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, explainItemDraft))
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`,
+		fmt.Sprintf("session_decision_discuss.%s:4.%d", as, discuss)), "the Discuss chat's draft follows it to A")
+	assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, discussDraft))
 }
 
 // An ask's questions and checklist key its "Not clear?" item chats by

@@ -420,8 +420,8 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1)
-		WHERE context_type IN ('code_question', ?, ?) AND substr(context_id, 1, length(?)) = ?`,
-		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, from, from); err != nil {
+		WHERE context_type IN ('code_question', ?, ?, ?) AND substr(context_id, 1, length(?)) = ?`,
+		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, db.SessionDecisionDiscussContextType, from, from); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	// The "Not clear?" chats' queued follow-ups follow their conversations:
@@ -431,6 +431,12 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	draftFrom, draftInto := db.AskExplainDraftKeyPrefix(m.from), db.AskExplainDraftKeyPrefix(m.into)
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_drafts SET surface_key = ? || substr(surface_key, length(?) + 1)
 		WHERE substr(surface_key, 1, length(?)) = ?`, draftInto, draftFrom, draftFrom, draftFrom); err != nil {
+		return err //nolint:wrapcheck // Merge names the step
+	}
+	// A decision's "Discuss" chat drafts: `session_decision_discuss.<wb>:<decision>.<conversation>`.
+	discussFrom, discussInto := db.SessionDecisionDiscussDraftKeyPrefix(m.from), db.SessionDecisionDiscussDraftKeyPrefix(m.into)
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_drafts SET surface_key = ? || substr(surface_key, length(?) + 1)
+		WHERE substr(surface_key, 1, length(?)) = ?`, discussInto, discussFrom, discussFrom, discussFrom); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	// A branch name never holds a colon (git refuses one): a rest with a
