@@ -844,7 +844,7 @@ func TestSetTargetStatusOn_ReturnsParentReadError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no_such_table")
-	assert.Contains(t, err.Error(), "after the status change")
+	assert.Contains(t, err.Error(), "parent failed, so its progress was not recomputed")
 	assert.Equal(t, "done", targetStatus(t, d, leaf))
 }
 

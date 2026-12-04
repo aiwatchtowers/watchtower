@@ -492,27 +492,111 @@ final class WatchmanCorrectTests: XCTestCase {
     func testDoubleUndoSendsOnce() async throws {
         let tower = FakeScreenTower()
         tower.always(.watchmanUndoRelevance, .ok(#"{"applied": true, "rolled_up": []}"#))
-        let (gate, release) = AsyncStream<Void>.makeStream()
-        tower.onOK = { _, _ in for await _ in gate { break } }
+        let held = FirstCallGate()
+        tower.onOK = { _, _ in await held.pass() }
         var actions = WatchmanJournalViewModel.Actions.none
         actions.undo = AppState.watchmanUndo(tower: tower) { _, _ in }
-        var closed = item(1840)
-        closed.kind = "relevance"
-        closed.undoable = true
-        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [closed])
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [relevanceItem(undoable: true)])
         let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
         await vm.load()
 
         let first = Task { await vm.undo(1840) }
-        for _ in 0..<1000 where tower.calls(.watchmanUndoRelevance).isEmpty { await Task.yield() }
+        for _ in 0..<10_000 where !held.entered { await Task.yield() }
+        XCTAssertTrue(held.entered)
         XCTAssertEqual(vm.page?.decided.first?.undoing, true)
-        await vm.undo(1840)
-        release.yield()
+        await vm.undo(1840) // a regressed guard sends it: the gate lets it through, the count fails
+        held.release()
         await first.value
 
         XCTAssertEqual(tower.calls(.watchmanUndoRelevance).count, 1)
         XCTAssertNil(vm.actionError)
         XCTAssertEqual(vm.page?.decided.first?.undoing, false)
+    }
+
+    /// A load that started during Undo's reread wins the read token, so
+    /// Undo's own reread is dropped: Undo stays off on the stale card until
+    /// a snapshot read after the write applies, then follows that snapshot.
+    func testUndoStaysOffUntilAPostWriteSnapshotApplies() async throws {
+        let reads = HeldReads()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in true }
+        let nightDate = date("2026-11-16T12:00:00Z")
+        let vm = WatchmanJournalViewModel(read: { try await reads.next() }, actions: actions)
+        vm.apply(.success(.init(nights: [WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: true)])],
+                                deciding: [])))
+
+        let undo = Task { await vm.undo(1840) }
+        for _ in 0..<10_000 where reads.made < 1 { await Task.yield() }
+        let tick = Task { await vm.load() }
+        for _ in 0..<10_000 where reads.made < 2 { await Task.yield() }
+        XCTAssertEqual(reads.made, 2)
+
+        let stale = WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: true)])
+        reads.answer(0, .init(nights: [stale], deciding: []))
+        await undo.value
+        XCTAssertEqual(vm.page?.decided.first?.canUndo, true, "Undo's own reread lost the token: the card is stale")
+        XCTAssertEqual(vm.page?.decided.first?.undoing, true, "so its Undo stays off")
+
+        let after = WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: false)])
+        reads.answer(1, .init(nights: [after], deciding: []))
+        await tick.value
+        XCTAssertEqual(vm.page?.decided.first?.canUndo, false)
+        XCTAssertEqual(vm.page?.decided.first?.undoing, false)
+    }
+
+    private func relevanceItem(undoable: Bool) -> WatchmanItem {
+        var closed = item(1840)
+        closed.kind = "relevance"
+        closed.undoable = undoable
+        return closed
+    }
+
+    /// Holds the first call until `release`; every later call passes at once.
+    private final class FirstCallGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls = 0
+        private var held: CheckedContinuation<Void, Never>?
+        private var released = false
+        var entered: Bool { lock.withLock { calls > 0 } }
+
+        func pass() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let hold = lock.withLock { () -> Bool in
+                    calls += 1
+                    guard calls == 1, !released else { return false }
+                    held = continuation
+                    return true
+                }
+                if !hold { continuation.resume() }
+            }
+        }
+
+        func release() {
+            let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                released = true
+                defer { held = nil }
+                return held
+            }
+            continuation?.resume()
+        }
+    }
+
+    /// Journal reads the test answers one by one, in the order it chooses.
+    private final class HeldReads: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: [CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>] = []
+        /// Reads made so far (answered or not).
+        var made: Int { lock.withLock { pending.count } }
+
+        func next() async throws -> WatchmanJournalViewModel.Snapshot {
+            await withCheckedContinuation { continuation in lock.withLock { pending.append(continuation) } }
+        }
+
+        /// Answers the `index`-th read (counted from the first ever made).
+        func answer(_ index: Int, _ snapshot: WatchmanJournalViewModel.Snapshot) {
+            let continuation = lock.withLock { pending[index] }
+            continuation.resume(returning: snapshot)
+        }
     }
 
     /// Undo is one press per item: every send for an item goes under

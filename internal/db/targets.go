@@ -543,7 +543,7 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 	// back.
 	var cascadeErr error
 	if parentErr != nil {
-		cascadeErr = fmt.Errorf("reading target %d parent after the status change (its progress not recomputed): %w",
+		cascadeErr = fmt.Errorf("looking up target %d parent failed, so its progress was not recomputed: %w",
 			id, parentErr)
 	}
 

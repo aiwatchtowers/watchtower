@@ -193,7 +193,12 @@ final class WatchmanJournalViewModel {
     private(set) var sends: [Int64: Send] = [:]
     /// Sessions a correction started, by item id: Open session opens them.
     private(set) var startedSessions: [Int64: Int64] = [:]
-    /// Items whose Undo is under way, until the reread after it ends.
+    /// Items whose Undo is under way, each with the first read token whose
+    /// snapshot may clear it: `.max` while the press is out, then the token of
+    /// the first read started after the write. Only a snapshot read after the
+    /// write ends it, whichever load applies it.
+    @ObservationIgnored private var undoReads: [Int64: Int] = [:]
+    /// Items whose Undo is off: pressed, and no snapshot read since the write applied.
     private(set) var undoing: Set<Int64> = []
     @ObservationIgnored private let actions: Actions
 
@@ -254,6 +259,10 @@ final class WatchmanJournalViewModel {
         guard token == readToken else { return }
         if case .failure(let error) = result, error is CancellationError { return }
         apply(result)
+        if case .success = result, !undoReads.isEmpty {
+            undoReads = undoReads.filter { token < $0.value }
+            undoing = Set(undoReads.keys)
+        }
     }
 
     /// Takes one read's outcome. A failure while a night is on screen
@@ -423,10 +432,17 @@ final class WatchmanJournalViewModel {
     /// sent again, it would find its own reopen and say there was nothing to undo.
     func undo(_ itemID: Int64) async {
         guard !undoing.contains(itemID), let item = item(itemID) else { return }
-        undoing.insert(itemID)
-        defer { undoing.remove(itemID) }
+        setUndo(itemID, clearsFrom: .max)
         let undo = actions.undo
-        await save(notWritten: WatchmanJournalCopy.undoNothing) { try await undo(item) }
+        let landed = await save(notWritten: WatchmanJournalCopy.undoNothing,
+                                beforeReread: { setUndo(itemID, clearsFrom: readToken + 1) },
+                                { try await undo(item) })
+        if !landed { setUndo(itemID, clearsFrom: nil) }
+    }
+
+    private func setUndo(_ itemID: Int64, clearsFrom token: Int?) {
+        undoReads[itemID] = token
+        undoing = Set(undoReads.keys)
     }
 
     /// Opens the Correct… sheet on a decision.
@@ -505,17 +521,23 @@ final class WatchmanJournalViewModel {
     }
 
     /// Runs one write, then rereads; a failure is the action line, and so is
-    /// `notWritten` when the write wrote nothing.
-    private func save(notWritten: String? = nil, _ write: () async throws -> Bool) async {
+    /// `notWritten` when the write wrote nothing. `beforeReread` runs once
+    /// the write answered. False: the write failed (no reread).
+    @discardableResult
+    private func save(
+        notWritten: String? = nil, beforeReread: () -> Void = {}, _ write: () async throws -> Bool
+    ) async -> Bool {
         actionError = nil
         do {
             if try await write() == false, let notWritten { actionError = notWritten }
         } catch {
             NSLog("WatchmanJournal: saving feedback: %@", error.localizedDescription)
             actionError = WatchmanJournalCopy.saveFailed(Self.reason(error))
-            return
+            return false
         }
+        beforeReread()
         await load()
+        return true
     }
 
     /// Sends the stored correction; the caller has set `.sending`.
