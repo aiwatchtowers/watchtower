@@ -40,15 +40,33 @@ func (k SecretKind) String() string {
 	}
 }
 
-// SecretPath is one secret file or folder, absolute.
+// SecretPath is one secret file or folder, absolute. A Prefix entry is a
+// family: every name in its folder starting with its base name (a
+// credentials store and its backups, ~/.claude/.credentials*), and all
+// inside each.
 type SecretPath struct {
-	Path string
-	Kind SecretKind
+	Path   string
+	Kind   SecretKind
+	Prefix bool
+}
+
+// holds reports whether the secret covers p (both lexical), case folded.
+func (s SecretPath) holds(p string) bool {
+	if Within(p, s.Path, true) {
+		return true
+	}
+	if !s.Prefix {
+		return false
+	}
+	rest, ok := strings.CutPrefix(strings.ToLower(p), strings.ToLower(strings.TrimSuffix(filepath.Dir(s.Path), "/"))+"/")
+	return ok && strings.HasPrefix(rest, strings.ToLower(filepath.Base(s.Path)))
 }
 
 // secretSpecs are the two lists of spec §2, relative to a home. The data
 // folder's exception (the chat's own chat-work/<id>) is the gate's to make:
 // only it knows the chat.
+//
+// A rel ending in "*" is a Prefix family.
 var secretSpecs = []struct {
 	rel  string
 	kind SecretKind
@@ -63,7 +81,7 @@ var secretSpecs = []struct {
 	{".config/watchtower", GateDenied},
 	{".local/share/watchtower", GateDenied},
 	{"Library/Application Support/Watchtower", GateDenied},
-	{".claude/.credentials.json", GateDenied},
+	{".claude/.credentials*", GateDenied}, // the store and its backups
 	{".claude.json", GateDenied},
 	{".codex/auth.json", GateDenied},
 	{"Library/Keychains", GateDenied},
@@ -75,7 +93,7 @@ var secretSpecs = []struct {
 var secretNeedles = []string{
 	".ssh", ".aws", ".gnupg", ".netrc", ".config/gh", ".docker/config.json",
 	".kube", ".config/watchtower", ".local/share/watchtower",
-	"application support/watchtower", ".credentials.json", ".claude.json",
+	"application support/watchtower", ".credentials", ".claude.json",
 	".codex/auth.json", "library/keychains",
 }
 
@@ -143,10 +161,10 @@ func AccountHomes() []string {
 func ExpandSecrets(homes []string) []SecretPath {
 	var out []SecretPath
 	seen := map[string]bool{}
-	add := func(p string, kind SecretKind) {
+	add := func(p string, kind SecretKind, prefix bool) {
 		if !seen[p] {
 			seen[p] = true
-			out = append(out, SecretPath{Path: p, Kind: kind})
+			out = append(out, SecretPath{Path: p, Kind: kind, Prefix: prefix})
 		}
 	}
 	for _, h := range homes {
@@ -159,7 +177,8 @@ func ExpandSecrets(homes []string) []SecretPath {
 		}
 		for _, home := range spellings {
 			for _, s := range secretSpecs {
-				add(filepath.Join(home, s.rel), s.kind)
+				rel, prefix := strings.CutSuffix(s.rel, "*")
+				add(filepath.Join(home, rel), s.kind, prefix)
 			}
 		}
 	}
@@ -213,7 +232,7 @@ func WithAliases(list []SecretPath, homes []string, allowed ...string) []SecretP
 			}
 		}
 		if found && r != clean {
-			out = append(out, SecretPath{Path: r, Kind: s.Kind})
+			out = append(out, SecretPath{Path: r, Kind: s.Kind, Prefix: s.Prefix})
 		}
 	}
 	return out
@@ -252,7 +271,7 @@ func MatchSecret(list []SecretPath, path string) (SecretKind, bool) {
 	}
 	p := Lexical(path)
 	for _, s := range list {
-		if Within(p, s.Path, true) {
+		if s.holds(p) {
 			return s.Kind, true
 		}
 	}

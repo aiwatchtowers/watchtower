@@ -320,3 +320,22 @@ func TestSecrets_ExemptOwnHomeSpellingOnly(t *testing.T) {
 		}
 	}
 }
+
+// Gate fix: Claude's credential store is denied as the .claude/.credentials*
+// family, so its backups are secrets too; a sibling file is not.
+func TestSecrets_CredentialsFamily(t *testing.T) {
+	home, list := fakeHome(t)
+	for _, rel := range []string{".claude/.credentials.json", ".claude/.credentials.json.bak", ".claude/.CREDENTIALS.json", ".claude/.credentials"} {
+		if k, ok := MatchSecret(list, filepath.Join(home, rel)); !ok || k != GateDenied {
+			t.Errorf("%s = %v, %v; want GateDenied", rel, k, ok)
+		}
+	}
+	for _, rel := range []string{".claude/settings.json", ".claude/x.credentials.json", ".credentials.json"} {
+		if _, ok := MatchSecret(list, filepath.Join(home, rel)); ok {
+			t.Errorf("%s is a secret; want not", rel)
+		}
+	}
+	if !MentionsSecret("cat .claude/.credentials.json.bak") {
+		t.Error("a command naming the store's backup is not marked")
+	}
+}

@@ -223,3 +223,24 @@ func TestReview4_RR_CaseFoldedAlias(t *testing.T) {
 		t.Errorf("read of credentials linked by another case = %+v; want Deny", d)
 	}
 }
+
+// Gate fix (LLMTRANSPORT-01): the scheme check and the default port come
+// from webfetch and the port table, with the same answers: each scheme's
+// own default port only, nothing but http(s).
+func TestGateFix_FetchDefaultPortPerScheme(t *testing.T) {
+	h := newBuiltinHome(t)
+	p := h.policy(h.repo, rule("WebFetch", "example.com"))
+	for _, u := range []string{"http://example.com:80/x", "https://example.com:443/x", "HTTPS://example.com/x"} {
+		if d := p.Decide(call("WebFetch", map[string]any{"url": u})); d.Verdict != Allow {
+			t.Errorf("%s = %+v; want Allow under the rule", u, d)
+		}
+	}
+	for _, u := range []string{"http://example.com:443/x", "https://example.com:80/x", "https://example.com:0443/x"} {
+		wantCardNoAlways(t, u, p.Decide(call("WebFetch", map[string]any{"url": u})))
+	}
+	for _, u := range []string{"ftp://example.com/x", "file:///etc/hosts", "ws://example.com/"} {
+		if d := p.Decide(call("WebFetch", map[string]any{"url": u})); d.Verdict != Deny {
+			t.Errorf("%s = %+v; want Deny", u, d)
+		}
+	}
+}

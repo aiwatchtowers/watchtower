@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/idna"
 
 	"watchtower/internal/chatsandbox"
 	"watchtower/internal/db"
+	"watchtower/internal/media/webfetch"
 	"watchtower/internal/shellread"
 )
 
@@ -621,7 +623,7 @@ func (b *BuiltinContext) decideFetch(c Call) Decision {
 		return deny("WebFetch has no url")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+	if err != nil || !webfetch.IsWebScheme(u.Scheme) || u.Hostname() == "" {
 		return deny("WebFetch url %q is not an http(s) address", raw)
 	}
 	host, err := idna.Lookup.ToASCII(strings.TrimSuffix(u.Hostname(), "."))
@@ -630,7 +632,11 @@ func (b *BuiltinContext) decideFetch(c Call) Decision {
 	}
 	host = strings.ToLower(host)
 	// A rule covers the scheme's default port only.
-	defaultPort := u.Port() == "" || (u.Scheme == "http" && u.Port() == "80") || (u.Scheme == "https" && u.Port() == "443")
+	defaultPort := u.Port() == ""
+	if !defaultPort {
+		std, err := net.LookupPort("tcp", u.Scheme)
+		defaultPort = err == nil && u.Port() == strconv.Itoa(std)
+	}
 	ruled := defaultPort && !localHost(host)
 	if ruled && b.hasRule("WebFetch", host) {
 		return Decision{Verdict: Allow, Reason: "the owner allowed " + host + " always"}
