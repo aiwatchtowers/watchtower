@@ -2743,6 +2743,13 @@ CREATE TABLE IF NOT EXISTS instruction_chat_outcomes (
     line_id         INTEGER NULL,
     added_at        TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS chat_tool_rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a stale Remove cannot hit a newer rule
+    tool       TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch')),
+    pattern    TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (tool, pattern)
+);
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
        ji.summary AS title, ji.description_text, ji.status, ji.status_category,

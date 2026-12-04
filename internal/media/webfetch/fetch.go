@@ -157,6 +157,10 @@ func (f *Fetcher) Get(ctx context.Context, rawURL string, maxBytes int64) (*Resp
 
 func webScheme(s string) bool { return s == "http" || s == "https" }
 
+// IsWebScheme reports whether a URL scheme (lowercase, as url.Parse leaves
+// it) is one the fetcher sends: http or https.
+func IsWebScheme(s string) bool { return webScheme(s) }
+
 // checkRedirect drops the Referer Go's client has just set, stops after five
 // redirects, refuses userinfo (Go would send it as Authorization) and re-runs
 // the scheme rule and Check on the hop's URL.

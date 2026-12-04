@@ -336,6 +336,13 @@ it can still do after this change, honestly:
 - **"Always" rules are standing channels.** A WebFetch rule for a host lets any
   later injection send to that host; a Bash rule for `curl` lets any simple
   `curl` run. The card's Allow always says what the rule covers.
+- **Rules that run project code.** A Bash rule for a program that runs the
+  repository's own code (`make test`, `npm test`, `go test`) runs whatever
+  that code does, and it can read the gate-denied secrets (Watchtower's
+  config and data, the CLIs' logins), which the sandbox does not cover. The
+  gate keeps the rule's paths inside the chat's folders and never offers
+  "always" for an interpreter (`python`, `node`, `go run`, …), Watchtower's
+  own CLI, a program named by a path, or a folder change (Task 6 review).
 - **Edits.** An "always" edit rule for a workbench lets an injection change any
   file of that repository; the change shows in `git status` and the diff
   reviewer, nothing reverts it.
