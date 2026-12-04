@@ -27,6 +27,7 @@ Nothing else moves: the owner's sweep (Clean Up screen) never prunes; a session'
 
 - **Host closes, crash or restart in the middle of a prune.** Unchanged mechanism: a build folder is renamed into a marked trash folder first and deleted after; an interrupted delete is finished by the next pass (`TestFinishTrash_InterruptedDeleteIsFinishedLater`). The worktree's sources are never touched. Test: existing.
 - **The owner session comes back to the worktree during the prune.** Its shell or build is a process in the worktree, or its row reports from inside: the per-folder re-check (`mayPrune`) stops before the next folder, and `pruneBuildDir`'s last check stops the current one (`TestProj18_BuildStartedDuringThePruneStops`, `TestProj18_PruneRechecksBeforeEachFolder`). New test: an owner session reports from inside between the plan and the prune → build stays.
+- **The lane is open in an IDE but untouched for 3 days.** Xcode or another IDE holding the lane's package open, with no process whose cwd or executable is inside the worktree and no build in 3 days, does not hold the build: it goes, and the IDE's next build is cold. Before this change a `session_recent` worktree never lost its build; now it is the same 3-day rule every other kept worktree already follows (a locked one, one nobody owns). Accepted: an IDE that builds or indexes moves the build folder's mtime, which resets the 3 days.
 - **The owner session comes back after the prune.** Its next build is cold (a few minutes for the Desktop package). That is the trade the owner accepted for any worktree idle 3 days (ask #2103); the sources and git state are intact.
 - **The facts cannot be read** (process list, ledger, git): fail closed as today — the build stays (`haltOnLiveUnreadable`, `isIdle` failing is "not idle").
 
@@ -41,7 +42,7 @@ The build folders of a linked worktree have three writers:
 ## Decisions
 
 - Prune the build of stale worktrees regardless of what happens to the worktree; make it a target and do it — ask #2103 ("заводим и делаем").
-- Threshold stays the existing 3 days (`idleFor`) rather than the 2 days floated in ask #2103: one idle rule for every prune, no new constant — conversation, to be confirmed in this review.
+- Threshold stays the existing 3 days (`idleFor`) rather than the 2 days floated in ask #2103: one idle rule for every prune, no new constant — target #2632's intent ("простоял 3 дня"), to be confirmed in this review.
 - "The session is not alive" in ask #2103 is read as "no session works in this worktree" (W6 + no process), not "the session that once recorded it has ended" — this review.
 
 ## Tests and guards
@@ -52,6 +53,7 @@ New (`internal/sessioncleanup/repopass_test.go`):
 - `TestProj18_RepositoryPassKeepsTheBuildOfARecentOwnerWorkingInIt` — the owner session reports from inside within 24 h → build stays. (Promise: W6 still holds.)
 - `TestProj18_RepositoryPassKeepsTheBuildWhileAProcessRunsInIt` — a process with cwd in the worktree → build stays.
 - `TestProj18_RepositoryPassKeepsARecentOwnersFreshBuild` — build touched 1 day ago → build stays. (Promise: the 3-day wait.)
+- `TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild` — the plan keeps the worktree as `session_recent` with nobody in it; between the plan and the prune (through the fresh-facts hook the existing `TestProj18_PruneRechecksOnFreshFacts` uses) the owner session reports from inside → build stays. (Promise: the race in Failure modes.)
 - `TestProj18_OwnersSweepStillPrunesNothing` is covered by the existing `TestProj18_BuildStaysUnlessTheSessionEndedAndNothingIsNamed`; no new test.
 
 Existing guards that read the touched code (`grep pruneReasons|pruneCatches|catchRecentOwner` over `internal/sessioncleanup/*_test.go`), all expected to stay green unchanged:
@@ -72,4 +74,4 @@ No guard is relaxed, renamed or split. The PROJ-18 inventory gets a dated amendm
 
 ## Tasks
 
-One task: the Go change, the four tests, the three doc edits. Go only — no Swift, no migration, no tower interface change.
+One task: the Go change, the five tests, the three doc edits. Go only — no Swift, no migration, no tower interface change.
