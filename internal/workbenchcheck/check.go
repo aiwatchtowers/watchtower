@@ -143,8 +143,8 @@ type Options struct {
 	// brief uses it too, so a session start never waits on the closed walk.
 	OpenOnly bool
 	Run      Runner // nil = ExecRunner
-	// CacheDir holds the verdict cache across runs, one file per repository
-	// (cache.go); "" = no cache. The check's only file write.
+	// CacheDir holds the verdict cache across runs, one file per bench
+	// folder (cache.go); "" = no cache. The check's only file write.
 	CacheDir string
 	// refusals counts filter-guard refusals across the run's folders
 	// (contentReadable); Check shares one, nil = the state's own.

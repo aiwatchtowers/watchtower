@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1108,7 +1109,85 @@ func TestDriftCache_DeadlineDuringSaveKeepsFindings(t *testing.T) {
 	t.Cleanup(func() { renameFile = prev })
 	renameFile = func(a, b string) error { cancel(); return os.Rename(a, b) }
 	r := Check(ctx, 1, board, Options{Folder: dir, Now: testNow, CacheDir: t.TempDir()})
+	if ctx.Err() == nil {
+		t.Fatal("the save path must have cancelled the run")
+	}
 	if r.Incomplete || !reflect.DeepEqual(r.Findings, want.Findings) {
 		t.Fatalf("incomplete=%v findings %v, want %v", r.Incomplete, kinds(r), kinds(want))
+	}
+}
+
+// A loose ref that turns into a FIFO between Lstat and open never blocks
+// (the open is non-blocking, no wall-clock wait) and its reflog is not
+// cached: the descriptor is no regular file, nor the one Lstat saw.
+func TestDriftCache_RefTurnedFIFONotCached(t *testing.T) {
+	dir := smallRepo(t)
+	cutBranch(t, dir, "ffb", "ffb.txt")
+	gitRun(t, dir, "merge", "-q", "--ff-only", "ffb")
+	gitRun(t, dir, "branch", "x1", "ffb") // its verdict reads the reflog
+	fifo := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := openRefFile
+	t.Cleanup(func() { openRefFile = prev })
+	opened := 0
+	openRefFile = func(path string) (*os.File, error) {
+		if strings.HasSuffix(path, filepath.Join(".git", "refs", "heads", "x1")) {
+			opened++
+			return prev(fifo) // the path now names a FIFO with no writer
+		}
+		return prev(path)
+	}
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "in_progress", "x1", time.Hour)}
+	warmEqualsCold(t, dir, cacheDir, board, nil)
+	if opened == 0 {
+		t.Fatal("the loose ref was never opened")
+	}
+	if _, f := readCacheFile(t, cacheDir); f.Refs["refs/heads/x1"] != nil && f.Refs["refs/heads/x1"].Reflog != nil {
+		t.Fatalf("stored the reflog of a ref read through a FIFO: %+v", f.Refs["refs/heads/x1"])
+	}
+
+	// The path itself swapped for a FIFO after Lstat.
+	common := t.TempDir()
+	ref := filepath.Join(common, "refs", "heads", "swapped")
+	if err := os.MkdirAll(filepath.Dir(ref), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ref, []byte("0123\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	openRefFile = func(path string) (*os.File, error) {
+		if err := os.Remove(path); err != nil {
+			return nil, err
+		}
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			return nil, err
+		}
+		return prev(path)
+	}
+	if (&driftCache{commonDir: common}).plainRef("refs/heads/swapped") {
+		t.Fatal("a ref swapped for a FIFO must not count as plain")
+	}
+}
+
+// An old git that does not know --path-format echoes the option and a
+// relative path with exit 0: the cache is off, with the note.
+func TestDriftCache_OldGitCommonDirNoCache(t *testing.T) {
+	gitEnv(t)
+	repo := t.TempDir()
+	gitRun(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "README.md", "hello\n", "init")
+	for _, out := range []string{"--path-format=absolute\n.git\n", ".git\n", "\n",
+		filepath.Join(repo, "nowhere") + "\n"} {
+		g := &gitState{o: Options{Folder: repo, CacheDir: t.TempDir(), refusals: new(int),
+			Run: func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+				return []byte(out), 0, nil
+			}}}
+		g.openCache(context.Background())
+		if g.cache != nil || !strings.HasPrefix(g.cacheNote, "drift cache not saved: ") {
+			t.Fatalf("%q: cache %v note %q", out, g.cache, g.cacheNote)
+		}
 	}
 }

@@ -14,12 +14,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 // The verdict cache (#2553, spec 2026-12-04 Part A1) keeps what the merge
-// checks learned about a branch tip across runs, one JSON file per
-// repository under Options.CacheDir, so a branch that did not move costs no
+// checks learned about a branch tip across runs, one JSON file per bench
+// folder under Options.CacheDir (named by sha256(common git dir + "\x00" +
+// resolved folder)), so a branch that did not move costs no
 // git call. A run with it reports exactly what a run without it reports:
 // every entry is a pure function of its key — the ref, its tip, the cache
 // version and, per base, the base commit it was brought up to (and for the
@@ -32,6 +34,12 @@ const cacheVersion = 1
 // cacheMaxIdle: an entry not used, or another file of the directory not
 // written, for this long is deleted on the next write.
 const cacheMaxIdle = 30 * 24 * time.Hour
+
+// openRefFile opens a loose ref without blocking or following a symlink; a
+// variable so a test can swap the path between Lstat and open.
+var openRefFile = func(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0) //nolint:wrapcheck // plainRef only needs "no"
+}
 
 // renameFile is os.Rename; a variable so a test can make the rename fail.
 var renameFile = os.Rename
@@ -95,7 +103,7 @@ type baseMemo struct {
 	Window int `json:"window,omitempty"`
 }
 
-// driftCache is one repository's cache file during one run.
+// driftCache is one bench folder's cache file during one run.
 type driftCache struct {
 	path      string
 	commonDir string
@@ -127,9 +135,17 @@ func (g *gitState) openCache(ctx context.Context) {
 		}
 		return
 	}
+	// Exactly one absolute path that resolves: an old git that does not know
+	// --path-format echoes the option and prints a relative path, exit 0.
 	common := strings.TrimSuffix(out, "\n")
-	if resolved, err := filepath.EvalSymlinks(common); err == nil {
-		common = resolved
+	if common == "" || strings.Contains(common, "\n") || !filepath.IsAbs(common) {
+		g.cacheNote = cacheNotSaved(errors.New("the repository's git directory could not be read"))
+		return
+	}
+	common, err = filepath.EvalSymlinks(common)
+	if err != nil {
+		g.cacheNote = cacheNotSaved(errors.New("the repository's git directory could not be resolved"))
+		return
 	}
 	folder, err := folderIdentity(g.o.Folder)
 	if err != nil {
@@ -382,11 +398,16 @@ func (c *driftCache) plainRef(ref string) bool {
 	case err != nil || !st.Mode().IsRegular():
 		return false
 	}
-	f, err := os.Open(path)
+	// Non-blocking and no-follow, then the descriptor must be the regular
+	// file Lstat saw: a path swapped for a FIFO in between must not block.
+	f, err := openRefFile(path)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(st, fi) {
+		return false
+	}
 	head := make([]byte, 4)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
