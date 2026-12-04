@@ -148,28 +148,75 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	assert.NotEmpty(t, listed, "the tool list is still served")
 }
 
-// A chat's workbench is the workbench tools' alone: in a chat bound to a
-// workbench, list_targets and get_target keep the non-session scope (PROJ-01:
-// a workbench target reaches only its workbench's own session), while
-// workbench_board reads the bound board.
-func TestChatBinding_OtherToolsKeepTheUnboundScope(t *testing.T) {
+// A chat bound to workbench A reads targets as A's own session (owner
+// decision, ask #2118): list_targets and get_target see A's targets only —
+// another workbench's and a personal target read "no target with id N", as
+// in A's session — and an unbound chat keeps the non-session scope.
+func TestChatBinding_TargetReadsSeeOnlyTheBoundWorkbench(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	reg := workbenchRegistry(t, fx.d)
 	ctx := context.Background()
-	b := chatBinding("target", fx.a)
-	out, err := reg.CallRead(ctx, "list_targets", json.RawMessage(`{}`), b)
-	require.NoError(t, err)
-	listed, err := json.Marshal(out)
-	require.NoError(t, err)
-	assert.Contains(t, string(listed), "Personal task")
-	assert.NotContains(t, string(listed), "Alpha feature")
-	_, err = reg.CallRead(ctx, "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, fx.aTarget)), b)
-	assert.ErrorContains(t, err, fmt.Sprintf("no target with id %d", fx.aTarget))
-	board, err := reg.CallRead(ctx, "workbench_board", json.RawMessage(`{}`), b)
-	require.NoError(t, err)
+	list := func(b Binding) string {
+		t.Helper()
+		out, err := reg.CallRead(ctx, "list_targets", json.RawMessage(`{}`), b)
+		require.NoError(t, err)
+		listed, err := json.Marshal(out)
+		require.NoError(t, err)
+		return string(listed)
+	}
+	get := func(b Binding, id int64) error {
+		_, err := reg.CallRead(ctx, "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, id)), b)
+		return err
+	}
+
+	bound := chatBinding("target", fx.a)
+	inA := list(bound)
+	assert.Contains(t, inA, "Alpha feature")
+	assert.NotContains(t, inA, "Beta feature")
+	assert.NotContains(t, inA, "Personal task")
+	require.NoError(t, get(bound, fx.aTarget), "its own workbench's target")
+	assert.EqualError(t, get(bound, fx.bTarget), fmt.Sprintf("no target with id %d", fx.bTarget))
+	assert.EqualError(t, get(bound, fx.plain), fmt.Sprintf("no target with id %d", fx.plain))
+	board, err := reg.CallRead(ctx, "workbench_board", json.RawMessage(`{}`), bound)
+	require.NoError(t, err, "the bound chat reads its workbench's board")
 	shown, err := json.Marshal(board)
 	require.NoError(t, err)
 	assert.Contains(t, string(shown), "Alpha feature")
+
+	unbound := chatBinding("main", 0)
+	plain := list(unbound)
+	assert.Contains(t, plain, "Personal task")
+	assert.NotContains(t, plain, "Alpha feature")
+	assert.EqualError(t, get(unbound, fx.aTarget), fmt.Sprintf("no target with id %d", fx.aTarget))
+	require.NoError(t, get(unbound, fx.plain))
+}
+
+// The binding is re-resolved per call: a target chat follows its target when
+// a merge moves it to another workbench (targets.project_id rewritten), and
+// a resolver error fails the read instead of widening it.
+func TestChatBinding_TargetReadsFollowTheResolverAndFailClosed(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := workbenchRegistry(t, fx.d)
+	ctx := context.Background()
+	b := Binding{Surface: "target", ConversationID: 7, ContextType: "target", ContextID: strconv.FormatInt(fx.aTarget, 10),
+		WorkbenchIDFunc: func() (int64, error) {
+			return ResolveChatWorkbench(ctx, fx.d, "target", strconv.FormatInt(fx.aTarget, 10), 0)
+		}}
+	read := func(id int64) error {
+		_, err := reg.CallRead(ctx, "get_target", json.RawMessage(fmt.Sprintf(`{"id":%d}`, id)), b)
+		return err
+	}
+	require.NoError(t, read(fx.aTarget))
+	require.Error(t, read(fx.bTarget))
+	_, err := fx.d.Exec(`UPDATE targets SET project_id = ? WHERE id = ?`, fx.b, fx.aTarget) // the merge's re-key
+	require.NoError(t, err)
+	require.NoError(t, read(fx.bTarget), "bound to the target's new workbench")
+
+	readErr := errors.New("database is locked")
+	b.WorkbenchIDFunc = func() (int64, error) { return 0, readErr }
+	_, err = reg.CallRead(ctx, "list_targets", json.RawMessage(`{}`), b)
+	require.ErrorIs(t, err, readErr)
+	require.ErrorIs(t, read(fx.plain), readErr, "never the unbound scope")
 }
 
 // liveWorkbenchID is the workbench b binds one call to.
@@ -201,4 +248,40 @@ func TestChatBinding_ResolveErrorFailsClosed(t *testing.T) {
 	listed, err := reg.ListFor(b)
 	require.ErrorIs(t, err, readErr, "the read error reaches the caller to log")
 	assert.NotEmpty(t, listed, "the tool list is still served; each call fails")
+}
+
+// The model is told what a chat sees (ask #2118): list_targets and
+// search_knowledge name the bound chat's workbench scope, and an unbound
+// chat asking for workbench files is told it is bound to none.
+func TestChatBinding_ReadDescriptionsNameTheBoundChat(t *testing.T) {
+	for _, tc := range []struct{ tool *Tool }{{NewListTargets()}, {NewSearchKnowledge()}} {
+		assert.Contains(t, tc.tool.Description, "a chat bound to a workbench", tc.tool.Name)
+	}
+	schema, err := json.Marshal(NewSearchKnowledge().InputSchema)
+	require.NoError(t, err)
+	for _, param := range []string{"sources", "workbench_scope"} {
+		text, err := json.Marshal(NewSearchKnowledge().InputSchema.Properties[param])
+		require.NoError(t, err)
+		assert.Contains(t, string(text), "a chat bound to a workbench", param)
+		assert.Contains(t, string(text), "its automations", param)
+	}
+	assert.NotContains(t, string(schema), "only in a workbench session or a chat bound to a workbench",
+		"no exclusive list of callers")
+
+	d := openDB(t)
+	reg := New(d)
+	require.NoError(t, reg.Register(NewSearchKnowledge()))
+	var ve *ValidationError
+	args := json.RawMessage(`{"queries":["x"],"sources":["project_doc"]}`)
+	_, err = reg.CallRead(context.Background(), "search_knowledge", args, Binding{Surface: "main", ConversationID: 3})
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, ve.Msg, "this chat is bound to no workbench")
+	// A plain MCP client or a personal automation is told the rule, not that
+	// it is a chat.
+	for _, b := range []Binding{{}, {Surface: AutomationSurface, ContextType: "automation_run", ContextID: "4"}} {
+		_, err = reg.CallRead(context.Background(), "search_knowledge", args, b)
+		require.ErrorAs(t, err, &ve, "%+v", b)
+		assert.Equal(t, "project_doc is searchable only by a caller tied to that workbench (its sessions, a chat bound to it, its automations)",
+			ve.Msg, "%+v", b)
+	}
 }

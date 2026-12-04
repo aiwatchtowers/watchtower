@@ -43,13 +43,14 @@ func workbenchOf(_ context.Context, d *db.DB, b Binding) (*db.Workbench, error) 
 // workbench's target, automation or ask) takes the argument absent or equal
 // to its own and refuses another; an unbound chat must name one. The
 // workbench must exist: "workbench N no longer exists" otherwise, at Propose
-// and again at Apply (a chat row's pinned id). Every other tool runs in a
-// chat as in a chat with no workbench: a chat's workbench is the workbench
-// tools' alone, so list_targets, get_target and search_knowledge keep their
-// non-session scope there (PROJ-01, PROJ-08).
+// and again at Apply (a chat row's pinned id). The reads marked
+// seesChatWorkbench (list_targets, get_target, search_knowledge,
+// get_knowledge_document) run in a bound chat as its workbench's session
+// does — only that workbench's targets and folder files (ask #2118, PROJ-01,
+// PROJ-08). Every other tool runs in a chat as in a chat with no workbench.
 func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage, b Binding) (json.RawMessage, Binding, error) {
 	if !t.AcceptsWorkbenchArg {
-		if !t.needsWorkbench && KnownChatSurface(b.Surface) {
+		if !t.needsWorkbench && !t.seesChatWorkbench && KnownChatSurface(b.Surface) {
 			b.WorkbenchID = 0
 		}
 		return args, b, nil

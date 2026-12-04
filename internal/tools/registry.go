@@ -222,6 +222,12 @@ type Tool struct {
 	// in a workbench, so a binding with none is offered it only when it takes
 	// workbench_id (ListFor).
 	needsWorkbench bool
+	// seesChatWorkbench marks a read that a chat bound to workbench W runs
+	// as W's own session would (get_target, list_targets, search_knowledge,
+	// get_knowledge_document — owner decision, ask #2118): only W's targets
+	// and folder files, never another workbench's. Every other non-workbench
+	// tool runs in a chat with no workbench (workbenchArgOf).
+	seesChatWorkbench bool
 	// Validate runs semantic checks beyond the schema; return *ValidationError
 	// for a message the model should see verbatim.
 	Validate func(ctx context.Context, d *db.DB, args json.RawMessage) error
