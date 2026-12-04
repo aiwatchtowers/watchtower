@@ -1480,7 +1480,8 @@ func (t *Twin) startFixSession(ctx context.Context, j *job, p mergePlace, reason
 // checkout that has it checked out, else in a worktree made for it
 // (branchCheckout; a failure is errPlaceDeferred), for the workbench folder
 // and of the agent kind of the item's session; with no session row (none,
-// or deleted), for the target's folder.
+// or deleted), for the target's folder — an umbrella's final item (ref
+// target) for the folder it was queued for, as its place.
 func (t *Twin) fixPlace(ctx context.Context, it db.WatchmanItem, p mergePlace, r *StartReq) error {
 	dir, err := t.branchCheckout(ctx, p.dir, p.branch)
 	if err != nil {
@@ -1499,6 +1500,13 @@ func (t *Twin) fixPlace(ctx context.Context, it db.WatchmanItem, p mergePlace, r
 		case !errors.Is(err, db.ErrTerminalSessionNotFound):
 			return fmt.Errorf("reading the fixed session %d: %w", it.SessionID, err)
 		}
+	}
+	if it.RefKind == "target" {
+		// A final item: the folder it was queued for, the one p.dir is
+		// (mergePlaceOf's itemFolder; 0 = the home folder), never the
+		// target's current one.
+		r.FolderID = it.WorkbenchFolderID
+		return nil
 	}
 	if it.TargetID == 0 {
 		return nil
