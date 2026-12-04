@@ -1,6 +1,6 @@
 # Session decisions journal
 
-Board #2640; spec `docs/superpowers/specs/2026-12-04-session-decisions-design.md` (owner approved in ask #2123). A workbench session records every call it makes on the owner's behalf with the `record_decision` tool. The owner reads those calls live and at the session's end, filters them by who decided, and opens a **Discuss** chat on any one of them. Contracts: SDEC-01 (who decided is derived by Go) and SDEC-02 (append-only) in `docs/inventory/workbench.md`.
+Board #2640; spec `docs/superpowers/specs/2026-12-04-session-decisions-design.md` (owner approved in ask #2123). A workbench session reports the calls it makes on the owner's behalf with the `record_decision` tool. The journal is agent-reported, not exhaustive: a decision appears only if the agent calls the tool, and `finish_session` only nudges when a session recorded none. The owner reads those calls live and at the session's end, filters them by who decided, and opens a **Discuss** chat on any one of them. Contracts: SDEC-01 (who decided is derived by Go) and SDEC-02 (append-only) in `docs/inventory/workbench.md`.
 
 ## Data
 
@@ -11,7 +11,7 @@ Migration `00219_session_decisions.sql`, table `session_decisions` (mirrored in 
 - UNIQUE `(session_id, decision)`; indexes `(workbench_id, created_at DESC)` and `(session_id, created_at)`.
 - The folder merge re-keys `workbench_id` (a plain `opMove` entry of `mergeTables`); it never drops or dedupes.
 
-Go side: `internal/db/session_decisions.go` (`InsertSessionDecision`, `FindSessionDecision`, `GetSessionDecision`, `CountSessionDecisions`). There is no update and no delete (SDEC-02).
+Go side: `internal/db/session_decisions.go` (`InsertSessionDecision`, `FindSessionDecision`, `GetSessionDecision`, `CountSessionDecisions`). There is no update and no delete (SDEC-02); rows leave only with their workbench (cascade), and a deleted session keeps its decisions.
 
 ## The writer: `record_decision`
 
@@ -36,6 +36,8 @@ Go side: `internal/db/session_decisions.go` (`InsertSessionDecision`, `FindSessi
 - Matching is case-folded. Prose punctuation (opening quotes and brackets, closing marks) is trimmed only from tokens that hold a letter or digit. A token with none (`<`, `>`, `=`, `*?`) is kept verbatim, must match and is no word toward the 3, so `retries > 3` never matches `retries < 3`. A token made only of Unicode dashes (category Pd) or an ellipsis is dropped as prose.
 - **Launch prompts never count.** The first owner turn of every conversation, and any turn whose normalized text equals one, is dropped, whoever wrote it (start sheet, work-on prompt, a parent's sub-session brief, Watchman's next start). Accepted cost: the owner's first message after `/clear`, and any message equal to a launch prompt, cannot be quoted. That is a refusal, never a forged owner.
 - A missing transcript is named in the refusal when the quote is not found elsewhere; a quote found wins over a missing file.
+
+**What `owner` means.** Only that the cited evidence came from the owner: an answered ask of this session, or owner words found in this tab's transcripts. It does not prove the owner approved this exact decision text; a row can cite real owner words about a different choice. The row shows the source so the owner can judge.
 
 **Residual.** An agent with a shell can write a user line into its own transcript. The `owner` label is therefore evidence against an agent without a shell, not a security boundary. The row shows its source (the ask link or the quote in quotes), so the owner sees what a claim rests on.
 
@@ -85,3 +87,7 @@ SDEC-01 and SDEC-02 (`docs/inventory/workbench.md`); the tool-registry lists in 
 - No "reverse" action (sending a verdict back to the session, or making a target), and no phone: Mac only.
 - The owner label is not a security boundary against an agent with a shell (see the residual above).
 - The owner's first message after `/clear` cannot be quoted.
+- Slash-command turns count as owner turns.
+- The transcripts are parsed up to 3 times per quoted call.
+- A park-only answer reads as `watchman`.
+- The journal is agent-reported: no decision appears unless the agent records it.

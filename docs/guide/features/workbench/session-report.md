@@ -69,12 +69,22 @@ While the session is **Ready to check**, **Review Branch** next to its analytics
 It refreshes every 30 seconds while on screen, and when the session's state changes. With nothing to show it says "Pick a session".
 
 ### See what a session decided
+<!-- learn
+id: session-report-decisions
+title: See what a session decided
+text: Click **Decisions** in a session's Report, or on the sessions panel, to see what the agent chose and who settled it.
+area: development
+level: next
+kind: feature
+since: next
+action: nav:projects
+-->
 
-When the agent picks something you did not spell out (a trade-off, a deferral, a scope cut), it records it with its `record_decision` tool: one line, why, and what happens if it is wrong. The Report view shows the line "Decisions: 3 — agent 2" above **On you**; click it for the session's list. A target's panel lists its own decisions, and the **Decisions** button on the sessions panel opens every decision of the workbench, with a session picker.
+When the agent picks something you did not spell out (a trade-off, a deferral, a scope cut), it can record it: one line, why, and what happens if it is wrong. The list is what the agent reports, not a complete log; a choice it did not record is not there. The Report view shows **Decisions: 3 — agent 2** above **On you**; click it for the session's list. A target's panel lists its own decisions, and the **Decisions** button on the sessions panel opens every decision of the workbench, with a session picker.
 
-Each row says who decided. **You** means an ask you answered or words you typed in the session's terminal, shown next to the decision. **Watchman** means an ask your twin answered. **Agent** means the agent alone. Use **All**, **With you**, **Watchman** and **Agent itself** to filter. Press **Discuss** on a row to talk it through with the assistant, which explains it in plain words.
+Each row says who decided. **You** means the agent cited an ask you answered, or words you typed in the session's terminal, shown next to the decision. That shows the evidence came from you, not that you approved this exact wording, so read it. **Watchman** means an ask your twin answered. **Agent** means the agent alone. Use **All**, **With you**, **Watchman** and **Agent itself** to filter. Press **Discuss** on a row to talk it through with the assistant.
 
-A decision is never edited or removed. The "You" label comes from the session's own records, not from the agent's word, but it is no lock against an agent that can write files on your machine, so read the quoted words.
+A decision is never edited. Deleting a session keeps its decisions (they show "session removed"); deleting the workbench removes them. An agent that can write files on your machine could fake the "You" label, so treat it as evidence, not proof.
 
 ### Read the Analytics view
 
