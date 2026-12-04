@@ -10,9 +10,9 @@ its content when it is opened or switched to, without the owner scrolling.
 
 - Do both findings in this session — conversation ("давай их тоже сделаем", 2026-12-04).
 - Part A makes the check fast or cacheable — target #2553's intent.
-- Part A reports exactly the findings a run without the cache reports (the squash window stays the newest 200, the cherry limit stays behind ≤ 200); only the cost changes — proposed in this spec, needs the owner's approval in ask #2104.
-- Part A writes a verdict cache file (amends PROJ-07's "never writes") — proposed in this spec, needs the owner's approval in ask #2104.
-- Part B fixes the redraw gaps the code shows; no switch to Core Graphics and no feature flag — proposed in this spec, needs the owner's approval in ask #2104.
+- Part A reports exactly the findings a run without the cache reports (the squash window stays the newest 200, the cherry limit stays behind ≤ 200); only the cost changes — approved, ask #2106.
+- Part A writes a verdict cache file (amends PROJ-07's "never writes") — approved, ask #2106.
+- Part B fixes the redraw gaps the code shows; no switch to Core Graphics and no feature flag — approved, ask #2106.
 
 ## Part A — drift check speed (#2553)
 
