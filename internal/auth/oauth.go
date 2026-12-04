@@ -184,21 +184,19 @@ func Login(ctx context.Context, cfg OAuthConfig, out io.Writer, opts ...LoginOpt
 	addr := listener.Addr().String()
 	redirectURI := fmt.Sprintf("https://127.0.0.1:%s%s", PortFromAddr(addr), callbackPath)
 
-	authorizeURL := func(state, _ string) string {
-		// Build authorize URL with user_scope (not scope) for user tokens
-		params := url.Values{
-			"client_id":    {cfg.ClientID},
-			"user_scope":   {strings.Join(LoginScopes, ",")},
-			"redirect_uri": {redirectURI},
-			"state":        {state},
-		}
-		return slackAuthorizeURL + "?" + params.Encode()
-	}
-
 	resp, err := RunLoopback(ctx, listener, LoopbackSpec{
-		Out:             out,
-		CallbackPath:    callbackPath,
-		AuthorizeURL:    authorizeURL,
+		Out:          out,
+		CallbackPath: callbackPath,
+		AuthorizeURL: func(state, _ string) string {
+			// Build authorize URL with user_scope (not scope) for user tokens
+			params := url.Values{
+				"client_id":    {cfg.ClientID},
+				"user_scope":   {strings.Join(LoginScopes, ",")},
+				"redirect_uri": {redirectURI},
+				"state":        {state},
+			}
+			return slackAuthorizeURL + "?" + params.Encode()
+		},
 		PageName:        "Slack",
 		BrowserName:     "Slack",
 		AppReturn:       opt.AppReturn,

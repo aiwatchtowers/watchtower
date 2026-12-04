@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,19 +24,32 @@ import (
 
 // loopbackFixture runs RunLoopback on a fresh loopback listener. The
 // browser opener hands the authorize URL to onOpen (in its own goroutine,
-// as a real browser would hit the callback asynchronously).
+// as a real browser would hit the callback asynchronously); the test waits
+// for that goroutine in cleanup. A failed callback request cancels ctx, so
+// a broken callback fails the test instead of leaving RunLoopback waiting
+// out its timeout.
 type loopbackFixture struct {
+	t        *testing.T
+	ctx      context.Context
+	cancel   context.CancelFunc
 	listener net.Listener
 	base     string
 	out      bytes.Buffer
+	browser  sync.WaitGroup
 }
 
 func newLoopbackFixture(t *testing.T) *loopbackFixture {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	t.Cleanup(func() { ln.Close() })
-	return &loopbackFixture{listener: ln, base: "http://" + ln.Addr().String() + "/callback"}
+	ctx, cancel := context.WithCancel(context.Background())
+	f := &loopbackFixture{t: t, ctx: ctx, cancel: cancel, listener: ln, base: "http://" + ln.Addr().String() + "/callback"}
+	t.Cleanup(func() {
+		cancel()
+		f.browser.Wait()
+		ln.Close()
+	})
+	return f
 }
 
 func (f *loopbackFixture) spec(onOpen func(authorizeURL string)) LoopbackSpec {
@@ -47,19 +61,21 @@ func (f *loopbackFixture) spec(onOpen func(authorizeURL string)) LoopbackSpec {
 		},
 		PageName:    "Acme",
 		BrowserName: "Acme",
-		OpenBrowser: func(u string) { go onOpen(u) },
-		Timeout:     time.Hour,
+		OpenBrowser: func(u string) {
+			f.browser.Go(func() { onOpen(u) })
+		},
+		Timeout: time.Hour,
 		Denied: func(reason string) error {
 			return fmt.Errorf("acme authorization denied: %s", reason)
 		},
 	}
 }
 
-func (f *loopbackFixture) get(t *testing.T, query url.Values) (int, string) {
-	t.Helper()
+func (f *loopbackFixture) get(query url.Values) (int, string) {
 	resp, err := http.Get(f.base + "?" + query.Encode())
 	if err != nil {
-		t.Errorf("callback request: %v", err)
+		f.t.Errorf("callback request: %v", err)
+		f.cancel()
 		return 0, ""
 	}
 	defer resp.Body.Close()
@@ -67,10 +83,25 @@ func (f *loopbackFixture) get(t *testing.T, query url.Values) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-func authorizeParam(t *testing.T, authorizeURL, key string) string {
+// assertListenerClosed checks the callback server stopped accepting
+// connections once RunLoopback returned.
+func assertListenerClosed(t *testing.T, f *loopbackFixture) {
 	t.Helper()
+	conn, err := net.Dial("tcp", f.listener.Addr().String())
+	if err == nil {
+		_ = conn.Close()
+	}
+	assert.Error(t, err, "callback server still accepts connections")
+}
+
+// authorizeParam reads one query parameter of the authorize URL. It runs on
+// the browser goroutine, so a parse failure is t.Errorf, never FailNow.
+func (f *loopbackFixture) authorizeParam(authorizeURL, key string) string {
 	u, err := url.Parse(authorizeURL)
-	require.NoError(t, err)
+	if err != nil {
+		f.t.Errorf("authorize URL: %v", err)
+		return ""
+	}
 	return u.Query().Get(key)
 }
 
@@ -83,13 +114,13 @@ func TestRunLoopback_SuccessExchangesCodeAndClosesServer(t *testing.T) {
 	pages := make(chan page, 1)
 	challenges := make(chan string, 1)
 	spec := f.spec(func(u string) {
-		challenges <- authorizeParam(t, u, "code_challenge")
-		status, body := f.get(t, url.Values{"state": {authorizeParam(t, u, "state")}, "code": {"the-code"}})
+		challenges <- f.authorizeParam(u, "code_challenge")
+		status, body := f.get(url.Values{"state": {f.authorizeParam(u, "state")}, "code": {"the-code"}})
 		pages <- page{status, body}
 	})
 
 	var gotCode, gotVerifier string
-	res, err := RunLoopback(context.Background(), f.listener, spec, func(ctx context.Context, code, verifier string) (string, error) {
+	res, err := RunLoopback(f.ctx, f.listener, spec, func(ctx context.Context, code, verifier string) (string, error) {
 		_, hasDeadline := ctx.Deadline()
 		assert.True(t, hasDeadline, "exchange runs under the login timeout")
 		gotCode, gotVerifier = code, verifier
@@ -111,8 +142,7 @@ func TestRunLoopback_SuccessExchangesCodeAndClosesServer(t *testing.T) {
 	assert.Contains(t, f.out.String(), "If the browser doesn't open, visit this URL:\n\n  https://vendor.example.com/authorize?")
 
 	// The callback server is gone once RunLoopback returns.
-	_, err = http.Get(f.base)
-	assert.Error(t, err)
+	assertListenerClosed(t, f)
 }
 
 func TestRunLoopback_StaleStateIgnored(t *testing.T) {
@@ -120,11 +150,11 @@ func TestRunLoopback_StaleStateIgnored(t *testing.T) {
 	staleStatus := make(chan int, 1)
 	spec := f.spec(func(u string) {
 		// A leftover tab from an earlier attempt: 400 and the login goes on.
-		status, _ := f.get(t, url.Values{"state": {"stale"}, "error": {"access_denied"}})
+		status, _ := f.get(url.Values{"state": {"stale"}, "error": {"access_denied"}})
 		staleStatus <- status
-		f.get(t, url.Values{"state": {authorizeParam(t, u, "state")}, "code": {"good"}})
+		f.get(url.Values{"state": {f.authorizeParam(u, "state")}, "code": {"good"}})
 	})
-	res, err := RunLoopback(context.Background(), f.listener, spec, func(_ context.Context, code, _ string) (string, error) {
+	res, err := RunLoopback(f.ctx, f.listener, spec, func(_ context.Context, code, _ string) (string, error) {
 		return code, nil
 	})
 	require.NoError(t, err)
@@ -136,12 +166,12 @@ func TestRunLoopback_ErrorCallbackUsesDenied(t *testing.T) {
 	f := newLoopbackFixture(t)
 	bodies := make(chan string, 1)
 	spec := f.spec(func(u string) {
-		_, body := f.get(t, url.Values{"state": {authorizeParam(t, u, "state")}, "error": {"access_denied"}})
+		_, body := f.get(url.Values{"state": {f.authorizeParam(u, "state")}, "error": {"access_denied"}})
 		bodies <- body
 	})
 	spec.AppReturn = true
 	exchanged := false
-	_, err := RunLoopback(context.Background(), f.listener, spec, func(context.Context, string, string) (string, error) {
+	_, err := RunLoopback(f.ctx, f.listener, spec, func(context.Context, string, string) (string, error) {
 		exchanged = true
 		return "", nil
 	})
@@ -153,9 +183,9 @@ func TestRunLoopback_ErrorCallbackUsesDenied(t *testing.T) {
 func TestRunLoopback_NoCode(t *testing.T) {
 	f := newLoopbackFixture(t)
 	spec := f.spec(func(u string) {
-		f.get(t, url.Values{"state": {authorizeParam(t, u, "state")}})
+		f.get(url.Values{"state": {f.authorizeParam(u, "state")}})
 	})
-	_, err := RunLoopback(context.Background(), f.listener, spec, func(context.Context, string, string) (string, error) {
+	_, err := RunLoopback(f.ctx, f.listener, spec, func(context.Context, string, string) (string, error) {
 		return "", nil
 	})
 	require.EqualError(t, err, "no authorization code received")
@@ -164,10 +194,10 @@ func TestRunLoopback_NoCode(t *testing.T) {
 func TestRunLoopback_ExchangeErrorWrapped(t *testing.T) {
 	f := newLoopbackFixture(t)
 	spec := f.spec(func(u string) {
-		f.get(t, url.Values{"state": {authorizeParam(t, u, "state")}, "code": {"c"}})
+		f.get(url.Values{"state": {f.authorizeParam(u, "state")}, "code": {"c"}})
 	})
 	boom := errors.New("boom")
-	_, err := RunLoopback(context.Background(), f.listener, spec, func(context.Context, string, string) (string, error) {
+	_, err := RunLoopback(f.ctx, f.listener, spec, func(context.Context, string, string) (string, error) {
 		return "", boom
 	})
 	require.ErrorIs(t, err, boom)
@@ -191,6 +221,5 @@ func TestRunLoopback_CancelledIsTimedOut(t *testing.T) {
 	assert.True(t, strings.HasPrefix(f.out.String(), "Authorize URL:\n\n  https://vendor.example.com/authorize?"))
 	assert.True(t, strings.HasSuffix(f.out.String(), "\n\nWaiting for authorization callback...\n"))
 
-	_, err = http.Get(f.base)
-	assert.Error(t, err, "callback server closed after a timeout")
+	assertListenerClosed(t, f)
 }
