@@ -297,7 +297,7 @@ var errDocFolderUnresolved = errors.New("the document's folder cannot be resolve
 // (finish_session queues a new one when there are changes again).
 func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	j := &job{t: t, parent: parent, it: it, lease: *it.LeaseUntil}
-	ctx, cancel := context.WithDeadline(parent, j.lease)
+	ctx, cancel := context.WithTimeout(parent, j.lease.Sub(j.now()))
 	defer cancel()
 	if it.Attempts > MaxAttempts {
 		j.park(ctx, failedReason(it.Error))

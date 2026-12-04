@@ -18,17 +18,12 @@ extension AppState {
     /// session, the target's start path for a new one — in the owner's
     /// name, so never armed — and the Workbench page. `write` is the
     /// journal's own (its database init replaces it); Undo is Go's
-    /// `watchman.undo_relevance` over the screens' tower.
+    /// `watchman.undo_relevance` over the screens' tower (`watchmanUndo`).
     func watchmanJournalActions() -> WatchmanJournalViewModel.Actions {
-        let tower = screenTower
-        return WatchmanJournalViewModel.Actions(
+        WatchmanJournalViewModel.Actions(
             write: { _ in false },
-            undo: { itemID in
-                guard let tower else { throw TowerWriteError(TowerText.daemonDown) }
-                let result: UndoRelevanceResult = try await tower.perform(.watchmanUndoRelevance) {
-                    ScreenIDRequest(requestID: $0, id: itemID)
-                }
-                return result.applied
+            undo: Self.watchmanUndo(tower: screenTower) { [weak self] workbenchID, targetIDs in
+                self?.workbenchesViewModel?.reportOwnerWrites(workbenchID: workbenchID, targetIDs: targetIDs)
             },
             isLive: { [weak self] in self?.sessionLineDelivery?.isLive($0) ?? false },
             deliver: { [weak self] line, itemID, sessionID, onHeld in
@@ -44,6 +39,27 @@ extension AppState {
             },
             open: { [weak self] in self?.navigateToWorkbench($0) }
         )
+    }
+
+    /// The journal's Undo: one press per item (`watchman.undo_relevance:<id>`,
+    /// so a press re-sent after a lost answer keeps its request_id and is
+    /// answered from the ledger). When it applied, the task and the parents
+    /// the rollup moved are `report`ed as the owner's writes on the item's
+    /// workbench. Nil `tower` (a test run) fails with the daemon's sentence.
+    static func watchmanUndo(
+        tower: (any TowerSending)?,
+        report: @escaping @MainActor @Sendable (_ workbenchID: Int64, _ targetIDs: [Int64]) -> Void
+    ) -> @Sendable (WatchmanItem) async throws -> Bool {
+        { item in
+            guard let tower else { throw TowerWriteError(TowerText.daemonDown) }
+            let result: UndoRelevanceResult = try await tower.perform(
+                .watchmanUndoRelevance, key: "watchman.undo_relevance:\(item.id)"
+            ) { ScreenIDRequest(requestID: $0, id: item.id) }
+            if result.applied {
+                await report(item.workbenchID, [item.targetID] + result.rolledUp.sorted())
+            }
+            return result.applied
+        }
     }
 
     /// A new session with the correction as its first instruction: on the

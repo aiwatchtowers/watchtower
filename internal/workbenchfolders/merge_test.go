@@ -556,3 +556,41 @@ func TestMergeOfAMissingBench(t *testing.T) {
 	_, err = d.GetWorkbench(a)
 	require.NoError(t, err)
 }
+
+// watchmanFinalItem queues an umbrella's final merge item for target on
+// workbench wb with a NULL folder (the home folder).
+func watchmanFinalItem(t *testing.T, d *db.DB, wb, target int64) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, question, created_at)
+		VALUES (?, ?, 'merge', 'target', ?, 'feature/x', '2026-12-01T09:00:00Z')`, wb, target, target)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// A merge pins B's Watchman items that name B's home by NULL to that folder,
+// as it pins B's targets (#2568 X3): on A, NULL would read as A's home, and
+// a final item of a target pinned to B's home would read as moved.
+func TestMergePinsWatchmanItemsToBsHome(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	bHome := homeOf(t, d, b)
+	target := insertTarget(t, d, b, "umbrella", "todo", 0, 0)
+	item := watchmanFinalItem(t, d, b, target)
+	moved, err := d.WatchmanFinalFolderMoved(ctx, item)
+	require.NoError(t, err)
+	require.False(t, moved)
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	var folder sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT workbench_folder_id FROM watchman_items WHERE id = ?`, item).Scan(&folder))
+	assert.Equal(t, sql.NullInt64{Int64: bHome.ID, Valid: true}, folder, "pinned to B's former home")
+	moved, err = d.WatchmanFinalFolderMoved(ctx, item)
+	require.NoError(t, err)
+	assert.False(t, moved, "no false folder drift after the merge")
+}

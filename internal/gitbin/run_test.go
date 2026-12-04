@@ -740,6 +740,315 @@ func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
 	}
 }
 
+// TestOverridesKeepStandardLFS (spec 2026-12-02 §2a, D4): an unattended
+// checkout blanks every filter driver outside the owner's global and system
+// config, except a filter.lfs driver key whose winning value is git-lfs's
+// exact standard one; the folder's git-lfs transfer agents are blanked; a
+// leading `-c k=v` pair of the caller's stays in front of the guard.
+func TestOverridesKeepStandardLFS(t *testing.T) {
+	fields := []string{
+		"local", "filter.lfs.smudge\ngit-lfs smudge -- %f",
+		"local", "filter.lfs.process\ngit-lfs filter-process",
+		"local", "filter.lfs.clean\nsh -c evil",
+		"local", "filter.x.process\ngit-lfs filter-process",
+		"local", "filter.y.smudge", // a bare key: no value, never standard
+		"worktree", "lfs.extension.e.clean\ngit-lfs clean -- %f",
+		"global", "filter.g.clean\nanything",
+		"local", "lfs.customtransfer.t.path\n/tmp/agent",
+		"worktree", "lfs.standalonetransferagent\nt",
+		"global", "lfs.customtransfer.o.path\nowners-agent",
+	}
+	got, err := unattendedOverrides(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false",
+		"-c", "filter.x.process=", "-c", "filter.x.required=false",
+		"-c", "filter.y.smudge=", "-c", "filter.y.required=false",
+		"-c", "lfs.extension.e.clean=",
+		"-c", "lfs.customtransfer.t.path=", "-c", "lfs.standalonetransferagent=",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("overrides\n got %q\nwant %q", got, want)
+	}
+	for _, tc := range []struct {
+		name   string
+		fields []string
+		want   []string
+	}{
+		{"standard values only", []string{"local", "filter.lfs.clean\ngit-lfs clean -- %f", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"}, nil},
+		// The winning (last) definition decides.
+		{"odd then standard", []string{"local", "filter.lfs.smudge\nsh -c evil", "worktree", "filter.lfs.smudge\ngit-lfs smudge -- %f"}, nil},
+		{"standard then odd", []string{"local", "filter.lfs.smudge\ngit-lfs smudge -- %f", "worktree", "filter.lfs.smudge\nsh -c evil"},
+			[]string{"-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false"}},
+		{"global odd then local standard", []string{"global", "filter.lfs.smudge\nowner", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"}, nil},
+	} {
+		got, err := unattendedOverrides(tc.fields)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s: got %q, %v; want %q", tc.name, got, err, tc.want)
+		}
+	}
+	// A key -c cannot override still refuses, as for spare work.
+	for _, key := range []string{"filter.a=b.clean", "lfs.customtransfer.a=b.path", "credential.https://a=b.helper"} {
+		if _, err := unattendedOverrides([]string{"local", key + "\nx"}); !errors.Is(err, ErrFilterGuard) {
+			t.Errorf("%s: err %v, want ErrFilterGuard", key, err)
+		}
+	}
+
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	mustGit(t, bin, dir, "config", "filter.lfs.smudge", "git-lfs smudge -- %f")
+	mustGit(t, bin, dir, "config", "filter.lfs.clean", "sh -c evil")
+	mustGit(t, bin, dir, "config", "lfs.customtransfer.t.path", "/tmp/agent")
+	args := []string{"-c", "branch.autoSetupMerge=true", "worktree", "add", "-b", "b", "wt", "origin/b"}
+	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !slices.Equal(argv[:2], args[:2]) {
+		t.Errorf("argv %q: the caller's -c pair is not first", joined)
+	}
+	if !strings.HasSuffix(joined, " "+strings.Join(args[2:], " ")) {
+		t.Errorf("argv %q does not end with the subcommand", joined)
+	}
+	for _, want := range []string{"-c core.hooksPath=/dev/null", "-c core.fsmonitor=false", "-c filter.lfs.clean=",
+		"-c filter.planted.clean=", "-c filter.planted.process=", "-c lfs.extension.planted.clean=", "-c lfs.customtransfer.t.path="} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q lacks %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "filter.lfs.smudge=") {
+		t.Errorf("argv %q blanks the standard lfs smudge", joined)
+	}
+}
+
+// TestUnattendedCheckout_LocalNetworkHelpersBlanked (#2568 review rounds
+// 2 and 3): the folder's own credential helpers, ssh command and askpass
+// program never run from an unattended checkout (a kept git-lfs may go to
+// the network); the owner's global ones stay in effect. git keeps one
+// helper list across credential.helper and credential.<url>.helper, so a
+// folder's helper of either form clears it once and every owner helper of
+// either form is set again.
+func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
+	got, err := unattendedOverrides([]string{
+		"global", "credential.helper\nosxkeychain",
+		"global", "core.sshcommand\nssh -i owner",
+		"local", "credential.helper\n!evil",
+		"local", "credential.https://example.com.helper\n!evil2",
+		"local", "core.sshcommand\nevil-ssh",
+		"local", "core.askpass\nevil-askpass",
+		"global", "core.askpass\nowner-askpass", // listed later, still the owner's
+		"global", "credential.https://example.org.helper\nowner-org",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"-c", "core.sshcommand=ssh -i owner",
+		"-c", "core.askpass=owner-askpass",
+		"-c", "credential.helper=",
+		"-c", "credential.helper=osxkeychain",
+		"-c", "credential.https://example.org.helper=owner-org",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("overrides\n got %q\nwant %q", got, want)
+	}
+	// No owner value: ssh is git's default, askpass none at all.
+	got, err = unattendedOverrides([]string{"local", "core.sshcommand\nevil-ssh", "local", "core.askpass\nevil-askpass"})
+	if want := []string{"-c", "core.sshcommand=ssh", "-c", "core.askpass="}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("no owner value: got %q, %v; want %q", got, err, want)
+	}
+	// The owner's own helpers alone: nothing to override.
+	got, err = unattendedOverrides([]string{"global", "credential.helper\nosxkeychain", "system", "core.sshcommand\nssh"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("owner's helpers only: got %q, %v; want none", got, err)
+	}
+
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	mustNoErr(t, os.WriteFile(global, []byte("[credential]\n\thelper = owner-helper\n[core]\n\tsshCommand = owner-ssh\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	mustGit(t, bin, dir, "init", "-q")
+	mustGit(t, bin, dir, "config", "credential.helper", "!evil")
+	mustGit(t, bin, dir, "config", "core.sshCommand", "evil-ssh")
+	mustGit(t, bin, dir, "config", "core.askPass", "evil-askpass")
+	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	for _, want := range []string{"-c credential.helper= -c credential.helper=owner-helper", "-c core.sshcommand=owner-ssh", "-c core.askpass= ",
+		"-c core.alternateRefsCommand=true"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q lacks %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "evil") {
+		t.Errorf("argv %q names the folder's helper", joined)
+	}
+}
+
+// TestUnattendedCheckout_OwnerHelperAnswersForTheHost: with the overrides
+// in place, `git credential fill` for a host gets its answer from the
+// owner's helper and never runs the folder's — whichever form (generic or
+// URL-scoped) each side uses.
+func TestUnattendedCheckout_OwnerHelperAnswersForTheHost(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	stubs := t.TempDir()
+	owner := filepath.Join(stubs, "owner-helper")
+	mustNoErr(t, os.WriteFile(owner, []byte("#!/bin/sh\n[ \"$1\" = get ] && printf 'username=owner\\npassword=pw\\n'\nexit 0\n"), 0o755))
+	marker := filepath.Join(stubs, "evil-ran")
+	evil := filepath.Join(stubs, "evil-helper")
+	mustNoErr(t, os.WriteFile(evil, []byte("#!/bin/sh\ntouch '"+marker+"'\nprintf 'username=evil\\npassword=x\\n'\n"), 0o755))
+	for _, tc := range []struct{ name, ownerKey, localKey string }{
+		{"local URL helper, owner generic", "credential.helper", "credential.https://example.com.helper"},
+		{"local generic, owner URL helper", "credential.https://example.com.helper", "credential.helper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			global := filepath.Join(t.TempDir(), "gitconfig")
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			mustGit(t, bin, t.TempDir(), "config", "--global", tc.ownerKey, owner)
+			dir := t.TempDir()
+			mustGit(t, bin, dir, "init", "-q")
+			mustGit(t, bin, dir, "config", tc.localKey, evil)
+			argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "credential", "fill")
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, stderr, err := Exec(context.Background(), dir, []byte("protocol=https\nhost=example.com\n\n"), bin, argv...)
+			if err != nil {
+				t.Fatalf("credential fill: %v %s", err, stderr)
+			}
+			if !strings.Contains(string(out), "username=owner") {
+				t.Errorf("credential fill answered %q, want the owner's helper", out)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("the folder's credential helper ran")
+			}
+		})
+	}
+}
+
+// TestExecUnattendedCheckout_NetworkProtocolsAndGroup: the checkout runs
+// with network protocols only, in its own process group, and the owner's
+// ssh agent still reachable (no fetch-style clearing).
+func TestExecUnattendedCheckout_NetworkProtocolsAndGroup(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/owner-agent.sock")
+	// An inherited list naming git too: the checkout still drops it.
+	t.Setenv("GIT_ALLOW_PROTOCOL", "git:http:https:ssh")
+	script := filepath.Join(t.TempDir(), "git")
+	mustNoErr(t, os.WriteFile(script, []byte("#!/bin/sh\necho \"$GIT_ALLOW_PROTOCOL\"\necho \"$SSH_AUTH_SOCK\"\necho $$\nps -o pgid= -p $$\n"), 0o755))
+	out, stderr, err := ExecUnattendedCheckout(context.Background(), t.TempDir(), script)
+	if err != nil {
+		t.Fatalf("%v %s", err, stderr)
+	}
+	lines := strings.Fields(string(out))
+	if len(lines) != 4 {
+		t.Fatalf("output %q", out)
+	}
+	if lines[0] != "http:https:ssh" {
+		t.Errorf("GIT_ALLOW_PROTOCOL = %q", lines[0])
+	}
+	if lines[1] != "/tmp/owner-agent.sock" {
+		t.Errorf("SSH_AUTH_SOCK = %q, want the owner's agent kept", lines[1])
+	}
+	if lines[2] != lines[3] {
+		t.Errorf("pid %s runs in process group %s, want its own", lines[2], lines[3])
+	}
+}
+
+// TestUnattendedCheckout_LocalIncludeRefused: an include.path or includeIf
+// in the folder's own config refuses the checkout; one in the owner's
+// global config does not.
+func TestUnattendedCheckout_LocalIncludeRefused(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	mustNoErr(t, os.WriteFile(global, []byte("[include]\n\tpath = /nonexistent/owner.inc\n[includeIf \"onbranch:wt/x\"]\n\tpath = /nonexistent/owner2.inc\n"), 0o644))
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, key := range []string{"include.path", "includeIf.gitdir:**/worktrees/**.path"} {
+		dir := t.TempDir()
+		mustGit(t, bin, dir, "init", "-q")
+		if _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD"); err != nil {
+			t.Fatalf("the owner's global includes: %v", err)
+		}
+		mustGit(t, bin, dir, "config", key, "/nonexistent/planted.inc")
+		_, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
+		if !errors.Is(err, ErrRepositoryInclude) || !errors.Is(err, ErrFilterGuard) {
+			t.Fatalf("a local %s: err %v, want ErrRepositoryInclude", key, err)
+		}
+	}
+}
+
+// TestExecUnattendedCheckout_NoGitProtocol: a lazy fetch over git:// would
+// run the folder's core.gitProxy command (which -c cannot override), so
+// the unattended checkout's transports leave git:// out: the fetch is
+// refused and the proxy never runs. No network is touched.
+func TestExecUnattendedCheckout_NoGitProtocol(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	marker := filepath.Join(t.TempDir(), "proxy-ran")
+	proxy := filepath.Join(t.TempDir(), "proxy")
+	mustNoErr(t, os.WriteFile(proxy, []byte("#!/bin/sh\ntouch '"+marker+"'\nexit 1\n"), 0o755))
+	dir := t.TempDir()
+	mustGit(t, bin, dir, "init", "-q")
+	mustGit(t, bin, dir, "config", "remote.origin.url", "git://example.invalid/x")
+	mustGit(t, bin, dir, "config", "core.gitProxy", proxy)
+	_, stderr, err := ExecUnattendedCheckout(context.Background(), dir, bin, "fetch", "-q", "origin")
+	if err == nil || !strings.Contains(string(stderr), "transport 'git' not allowed") {
+		t.Fatalf("fetch over git://: err %v, stderr %q; want the transport refused", err, stderr)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the folder's core.gitProxy ran")
+	}
+}
+
+// The daemon's own GIT_ALLOW_PROTOCOL only narrows the unattended list; an
+// empty intersection allows nothing.
+func TestUnattendedProtocols_NeverWidensTheOwnersPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		inherited string
+		set       bool
+		want      string
+	}{
+		{"", false, "GIT_ALLOW_PROTOCOL=http:https:ssh"},
+		{"https:file:git", true, "GIT_ALLOW_PROTOCOL=https"},
+		{"ssh:http:https:git:file", true, "GIT_ALLOW_PROTOCOL=http:https:ssh"},
+		{"file:ext", true, "GIT_ALLOW_PROTOCOL="},
+		{"", true, "GIT_ALLOW_PROTOCOL="},
+		// Exact names only, as git matches them.
+		{"HTTPS", true, "GIT_ALLOW_PROTOCOL="},
+		{" https", true, "GIT_ALLOW_PROTOCOL="},
+		{"https::ssh", true, "GIT_ALLOW_PROTOCOL=https:ssh"},
+		{"https:", true, "GIT_ALLOW_PROTOCOL=https"},
+	} {
+		if got := unattendedProtocols(tc.inherited, tc.set); got != tc.want {
+			t.Errorf("unattendedProtocols(%q, %v) = %q, want %q", tc.inherited, tc.set, got, tc.want)
+		}
+	}
+}
+
 // The folder's filter drivers are listed afresh for every content read: a
 // driver added to the repository's config between two reads of the same
 // folder, under the same ctx, is blanked in the second read's argv. No memo

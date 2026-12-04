@@ -99,7 +99,13 @@ func (e *runError) Unwrap() error { return e.err }
 // a fetch from origin also runs no credential helper, askpass or ssh prompt
 // (gitbin.FetchArgs, gitbin.ExecFetch). The network calls of an owner's
 // Publish (ctx from withOwnerNetwork) keep the owner's credentials and still
-// never prompt (gitbin.ExecOwnerNetwork).
+// never prompt (gitbin.ExecOwnerNetwork). A checkout of spare work
+// (withSpareWork) blanks every filter driver of the repository's; one of an
+// unattended place (WithUnattendedCheckout) every one but git-lfs's
+// standard driver, with the folder's own network helpers replaced by the
+// owner's, network protocols only, and it is refused in a repository whose
+// own config includes another file (gitbin.UnattendedCheckoutArgsIn,
+// gitbin.ExecUnattendedCheckout).
 func execRunner(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 	var stdout, stderr []byte
 	var err error
@@ -112,6 +118,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		stdout, stderr, err = gitbin.ExecFetch(ctx, dir, isUnattended(ctx), name, gitbin.FetchArgs(args...)...)
 	} else {
 		argv := gitbin.OwnerArgs(args...)
+		unattended := false
 		if !ownerWrite(args) {
 			guard := gitbin.ReadArgsIn
 			if gitDir, workTree, sub, ok := pinnedArgs(args); ok && isSpareWork(ctx) && spareContentWrite(sub) {
@@ -129,14 +136,24 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
 					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
 				}
+			} else if IsUnattendedCheckout(ctx) && checkoutWrite(args) {
+				guard, unattended = gitbin.UnattendedCheckoutArgsIn, true
 			}
 			read, readErr := guard(ctx, name, dir, args...)
+			if errors.Is(readErr, gitbin.ErrRepositoryInclude) {
+				// Its words first, not after the argv: the place card shows them.
+				return nil, -1, &runError{args: args, err: readErr, stderr: readErr.Error()}
+			}
 			if readErr != nil {
 				return nil, -1, &runError{args: args, err: readErr}
 			}
 			argv = read
 		}
-		stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		if unattended { // network protocols only, its own process group
+			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, name, argv...)
+		} else {
+			stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		}
 	}
 	var exitErr *exec.ExitError
 	switch {
@@ -163,6 +180,41 @@ func withSpareWork(ctx context.Context) context.Context {
 func isSpareWork(ctx context.Context) bool {
 	v, _ := ctx.Value(spareWorkKey{}).(bool)
 	return v
+}
+
+// unattendedCheckoutKey marks a context whose worktree adds no owner asked
+// for: a place Watchman makes (spec 2026-12-02 §2a). Its checkouts run no
+// filter driver of the repository's but git-lfs's standard one
+// (gitbin.UnattendedCheckoutArgsIn). Spare work keeps its own, stricter
+// rule (withSpareWork).
+type unattendedCheckoutKey struct{}
+
+// WithUnattendedCheckout marks ctx's worktree adds as unattended: the
+// placement of a session Watchman starts, and a branch worktree it makes.
+// The owner's own clicks and starts never carry it.
+func WithUnattendedCheckout(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unattendedCheckoutKey{}, true)
+}
+
+// IsUnattendedCheckout reports whether ctx carries WithUnattendedCheckout.
+func IsUnattendedCheckout(ctx context.Context) bool {
+	v, _ := ctx.Value(unattendedCheckoutKey{}).(bool)
+	return v
+}
+
+// checkoutWrite: args, after any leading `-c k=v` pairs, check files out
+// into a work tree — `worktree add`, `checkout`, `read-tree`.
+func checkoutWrite(args []string) bool {
+	for len(args) > 1 && args[0] == "-c" {
+		args = args[2:]
+	}
+	switch {
+	case len(args) > 0 && (args[0] == "checkout" || args[0] == "read-tree"):
+		return true
+	case len(args) > 1 && args[0] == "worktree":
+		return args[1] == "add"
+	}
+	return false
 }
 
 // spareContentWrite: args write or check a work tree's files —

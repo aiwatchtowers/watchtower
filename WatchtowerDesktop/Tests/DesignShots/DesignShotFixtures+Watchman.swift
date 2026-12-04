@@ -125,7 +125,12 @@ enum WatchmanShotFixtures {
     static var shots: [DesignShot] {
         Frame.allCases.map { frame in
             DesignShot(name: "watchman-\(frame.rawValue)", size: frame.size) { AnyView(frame.view) }
-        }
+        } + [
+            // Undo pressed after the task moved: awaited, not spun.
+            DesignShot(name: "watchman-journal-undo-nothing", prepare: {
+                AnyView(JournalShot(model: try await JournalFixture.undoNothing()))
+            }, size: NSSize(width: 1000, height: 0))
+        ]
     }
 }
 
@@ -276,6 +281,24 @@ private enum JournalFixture {
         }
         vm.daemon = daemon
         vm.scope = scope
+        return vm
+    }
+
+    /// Undo pressed on the relevance close after the task moved: Go wrote
+    /// nothing, the action line says so, and the reread card has no Undo.
+    static func undoNothing() async throws -> WatchmanJournalViewModel {
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in false }
+        let reread = WatchmanJournalViewModel.Snapshot(
+            nights: [night("2026-11-16T12:00:00Z", decided: [relevance])], deciding: [], precedents: precedents)
+        let now = morning
+        let vm = WatchmanJournalViewModel(read: { reread }, now: { now }, calendar: calendar, actions: actions)
+        vm.apply(.success(.init(nights: [relevanceNight], deciding: [], precedents: precedents)))
+        await vm.undo(relevance.id)
+        guard vm.actionError == WatchmanJournalCopy.undoNothing, vm.page?.decided.first?.canUndo == false else {
+            throw CocoaError(.featureUnsupported, userInfo: [NSDebugDescriptionErrorKey:
+                "undo-nothing fixture: line \(vm.actionError ?? "nil"), Undo still offered"])
+        }
         return vm
     }
 }
