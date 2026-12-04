@@ -494,6 +494,10 @@ func TestApplyRecheckOfHeadLogBranchRunsTheExclusionFresh(t *testing.T) {
 		{"its ref log became unreadable", ReasonCreatedUnknown, func(f *fixture, _ string) {
 			unreadable(f.t, filepath.Join(f.repo, ".git", "logs", "refs", "heads", "feat", "x"))
 		}},
+		{"it was renamed away and back", ReasonNotThisSession, func(f *fixture, _ string) {
+			gitIn(f.t, f.repo, "branch", "-m", "feat/x", "feat/x-tmp")
+			gitIn(f.t, f.repo, "branch", "-m", "feat/x-tmp", "feat/x")
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -511,5 +515,238 @@ func TestApplyRecheckOfHeadLogBranchRunsTheExclusionFresh(t *testing.T) {
 				t.Fatal("the branch was deleted")
 			}
 		})
+	}
+}
+
+// The owner's branch made in the same second as an unrelated entry of the
+// session's worktree with the same sha — the worktree's own creation, a
+// reset there — and only switched to later is not the session's: the
+// HEAD log entry that matches the branch's birth must switch to that very
+// branch (#2625).
+func TestHeadLogOwnersBranchBornWithAnUnrelatedEntryIsKept(t *testing.T) {
+	t.Parallel()
+	t0 := time.Now().Add(-50 * time.Minute)
+	t1 := t0.Add(5 * time.Minute)
+	for name, unrelated := range map[string]func(f *fixture, wt string) time.Time{
+		// The worktree's own creation on feat/wt.
+		"worktree add": func(*fixture, string) time.Time { return t0 },
+		"reset": func(f *fixture, wt string) time.Time {
+			gitAt(f.t, wt, t1, "reset", "-q", "--hard")
+			return t1
+		},
+		"switch elsewhere": func(f *fixture, wt string) time.Time {
+			gitAt(f.t, f.repo, t0.Add(-time.Hour), "branch", "other", "main")
+			gitAt(f.t, wt, t1, "checkout", "-q", "other")
+			return t1
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			wt := f.sessionWorktree("wt", "feat/wt", t0)
+			at := unrelated(f, wt)
+			gitAt(t, f.repo, at, "branch", "x", "main")
+			gitAt(t, wt, at.Add(time.Minute), "checkout", "-q", "x")
+			gitAt(t, wt, at.Add(2*time.Minute), "checkout", "-q", "feat/wt")
+			wantItem(t, f.plan(Request{}), "branch:x", ActionKeep, ReasonNotThisSession)
+		})
+	}
+}
+
+// Each way git creates a branch in the step that switches to it is still
+// the session's: `git worktree add -b`, `git checkout -b`, `git switch -c`.
+func TestHeadLogEveryCreateAndSwitchIsOurs(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	gitAt(t, wt, t0.Add(time.Minute), "checkout", "-q", "-b", "by-checkout")
+	gitAt(t, wt, t0.Add(2*time.Minute), "switch", "-q", "-c", "by-switch")
+	gitAt(t, wt, t0.Add(3*time.Minute), "checkout", "-q", "feat/wt")
+
+	p := f.plan(Request{})
+	wantItem(t, p, "branch:feat/wt", ActionRemove, "")
+	wantItem(t, p, "branch:by-checkout", ActionRemove, "")
+	wantItem(t, p, "branch:by-switch", ActionRemove, "")
+}
+
+// The worktree's first entry has no message: the branch it started on is
+// read from the first checkout's from side only while nothing between them
+// could have moved HEAD to another branch. A rebase onto the owner's branch
+// born in the worktree's second ends on that branch with no checkout entry;
+// the checkout away from it later must not make it the worktree's start
+// (#2625 review).
+func TestHeadLogStartBranchAfterARebaseIsNotInferred(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	gitAt(t, f.repo, t0, "branch", "owner", "main")
+	gitAt(t, wt, t0.Add(time.Minute), "rebase", "-q", "main", "owner")
+	gitAt(t, wt, t0.Add(2*time.Minute), "checkout", "-q", "feat/wt")
+
+	p := f.plan(Request{})
+	wantItem(t, p, "branch:owner", ActionKeep, ReasonNotThisSession)
+}
+
+// A rebase of the worktree's own branch before its first checkout still
+// leaves that branch the session's when no other branch was born with the
+// worktree: the start read from the checkout's from side (or the current
+// branch) is the only one it can be.
+func TestHeadLogStartBranchRebasedOnMainIsStillOurs(t *testing.T) {
+	t.Parallel()
+	t0 := time.Now().Add(-50 * time.Minute)
+	for _, switchAway := range []bool{false, true} {
+		f := newFixture(t)
+		wt := f.sessionWorktree("wt", "feat/wt", t0)
+		gitAt(t, f.repo, t0.Add(time.Minute), "commit", "-q", "--allow-empty", "-m", "main moves")
+		gitAt(t, wt, t0.Add(3*time.Minute), "rebase", "-q", "main")
+		if switchAway {
+			gitAt(t, wt, t0.Add(4*time.Minute), "checkout", "-q", "-b", "next")
+			gitAt(t, wt, t0.Add(5*time.Minute), "checkout", "-q", "feat/wt")
+		}
+		log, _, err := readHeadLog(f.headLogPath(wt), "feat/wt")
+		if err != nil || !log.startUnsure {
+			t.Fatalf("switchAway %v: the rebase leaves the start unsure: %v, %v", switchAway, log.startUnsure, err)
+		}
+		wantItem(t, f.plan(Request{}), "branch:feat/wt", ActionRemove, "")
+	}
+}
+
+// A branch the session created and renamed while on it is not followed to
+// its new name: another worktree may have used the old one, which the
+// exclusion would not see. It is kept (fail safe).
+func TestHeadLogRenamedSessionBranchIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	gitAt(t, wt, t0.Add(time.Minute), "checkout", "-q", "-b", "draft")
+	gitAt(t, wt, t0.Add(2*time.Minute), "branch", "-m", "draft", "final")
+	gitAt(t, wt, t0.Add(3*time.Minute), "checkout", "-q", "feat/wt")
+
+	p := f.plan(Request{})
+	wantItem(t, p, "branch:feat/wt", ActionRemove, "")
+	if hasItem(p, "branch:final") {
+		wantItem(t, p, "branch:final", ActionKeep, ReasonNotThisSession)
+	}
+}
+
+// What an entry before the first checkout does to the start read from it:
+// a rebase leaves it unsure, any other operation naming a branch ref voids
+// it, a commit's subject is not read.
+func TestHeadLogStartEffectReadsTheOperationOnly(t *testing.T) {
+	t.Parallel()
+	type effect struct{ unsure, void bool }
+	for msg, want := range map[string]effect{
+		"rebase (finish): returning to refs/heads/x":                    {unsure: true},
+		"rebase -i (finish): returning to refs/heads/x":                 {unsure: true},
+		"rebase: checkout x":                                            {unsure: true},
+		"pull --rebase (finish): returning to refs/heads/x":             {unsure: true},
+		"pull --rebase origin main (finish): returning to refs/heads/x": {unsure: true},
+		"returning to refs/heads/owner":                                 {void: true},
+		"Branch: renamed refs/heads/a to refs/heads/b":                  {void: true},
+		"switch to refs/heads/owner":                                    {void: true},
+		"commit: Document refs/heads/main":                              {},
+		"commit: returning to refs/heads/main":                          {},
+		"commit (amend): returning to refs/heads/main":                  {},
+		"reset: moving to HEAD":                                         {},
+		"merge feat/x: Fast-forward":                                    {},
+	} {
+		if u, v := startEffect(msg); u != want.unsure || v != want.void {
+			t.Errorf("startEffect(%q) = %v, %v, want %+v", msg, u, v, want)
+		}
+	}
+}
+
+// A branch renamed in the session's worktree and switched back to in the
+// second of its birth is still not followed: the renamed name is kept.
+func TestHeadLogRenamedThenSwitchedBackInTheSameSecondIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "checkout", "-q", "-b", "draft")
+	gitAt(t, wt, t1, "branch", "-m", "draft", "final")
+	gitAt(t, wt, t1, "checkout", "-q", "feat/wt")
+	gitAt(t, wt, t1, "checkout", "-q", "final")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f.plan(Request{}), "branch:final", ActionKeep, ReasonNotThisSession)
+}
+
+// The worktree's own branch renamed before its first checkout: the start
+// is no evidence for the new name, which is kept.
+func TestHeadLogStartBranchRenamedBeforeACheckoutIsKept(t *testing.T) {
+	t.Parallel()
+	for _, switchAway := range []bool{false, true} {
+		f := newFixture(t)
+		t0 := time.Now().Add(-50 * time.Minute)
+		wt := f.sessionWorktree("wt", "draft", t0)
+		gitAt(t, wt, t0.Add(time.Minute), "branch", "-m", "draft", "final")
+		if switchAway {
+			gitAt(t, wt, t0.Add(2*time.Minute), "checkout", "-q", "-b", "next")
+			gitAt(t, wt, t0.Add(3*time.Minute), "checkout", "-q", "final")
+		}
+		p := f.plan(Request{})
+		if hasItem(p, "branch:final") {
+			wantItem(t, p, "branch:final", ActionKeep, ReasonNotThisSession)
+		}
+	}
+}
+
+// After a rename, a branch made later under the old name at the same sha
+// and second is not taken for the one the session switched to.
+func TestHeadLogOldNameAfterARenameIsNoEvidence(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "checkout", "-q", "-b", "draft")
+	gitAt(t, wt, t1, "branch", "-m", "draft", "final")
+	gitAt(t, f.repo, t1, "branch", "draft", "main")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "feat/wt")
+	gitAt(t, wt, t1.Add(2*time.Minute), "checkout", "-q", "draft")
+	gitAt(t, wt, t1.Add(3*time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f.plan(Request{}), "branch:draft", ActionKeep, ReasonNotThisSession)
+}
+
+// A branch renamed while another one was checked out leaves no entry in
+// the HEAD log; its own ref log records the rename, and it is kept.
+func TestHeadLogBranchRenamedOffHEADIsKept(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "branch", "draft")
+	gitAt(t, wt, t1, "branch", "-m", "draft", "final")
+	gitAt(t, wt, t1, "checkout", "-q", "final")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f.plan(Request{}), "branch:final", ActionKeep, ReasonNotThisSession)
+}
+
+// A HEAD log line that does not parse, or a checkout entry that does not
+// name both sides, before the first checkout voids the start read from it.
+func TestHeadLogUnreadableEntryBeforeTheFirstCheckoutVoidsTheStart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	zero := strings.Repeat("0", 40)
+	sha := strings.Repeat("a", 40)
+	for name, mid := range map[string]string{
+		"bad line":       "not a reflog line\n",
+		"short checkout": sha + " " + sha + " A <a@example.com> 100 +0000\tcheckout: moving from\n",
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-"))
+		body := zero + " " + sha + " A <a@example.com> 100 +0000\n" + mid +
+			sha + " " + sha + " A <a@example.com> 200 +0000\tcheckout: moving from owner to feat/wt\n"
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		log, _, err := readHeadLog(path, "feat/wt")
+		if err != nil || !log.startVoid {
+			t.Errorf("%s: startVoid = %v, %v; want true", name, log.startVoid, err)
+		}
 	}
 }
