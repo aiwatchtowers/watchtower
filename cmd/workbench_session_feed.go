@@ -360,10 +360,7 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 		if err != nil {
 			return nil, nil, fmt.Errorf("loading session %d: %w", sess.ID, err)
 		}
-		// Mirrors the adapters' Conversations (Codex rollouts vs Claude
-		// transcripts): a third harness needs its own branch here.
-		convs, err := sessionfeed.SessionConversationsAll(ctx, database, sess.ID, a.Kind() == agentkind.Codex,
-			loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
+		convs, err := a.AllConversations(ctx, database, sess.ID, loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
 		if err != nil {
 			return nil, nil, fmt.Errorf("listing session %d's transcripts: %w", sess.ID, err)
 		}
