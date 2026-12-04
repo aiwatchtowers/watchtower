@@ -23,8 +23,9 @@ import (
 // mode (the owner's Clean Up catches, which judge a worktree without a
 // session), removes those that may go by name, with their branch when it
 // may go too, and prunes the build output of those it keeps for their work
-// (pruneReasons) — each re-checked right before, as every removal is. It
-// signals no process and writes no session row.
+// (pruneReasons) or for a recent owner (#2632) — each re-checked right
+// before, as every removal is. It signals no process and writes no session
+// row.
 const (
 	// sessionApplyBudget and repoPassBudget bound AutoRun's two parts, each
 	// from its own start: the daemon's budget is their sum.

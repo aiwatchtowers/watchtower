@@ -1635,3 +1635,131 @@ func TestAutoRun_RepositoryPassRestoresBeforeItsMeasureFails(t *testing.T) {
 		t.Fatalf("locked %v (held %v), want one short hold of %v", a.locked, a.held.Load(), want)
 	}
 }
+
+// recentOwnersBuild is a worktree under .claude/worktrees with an ignored
+// SwiftPM build, recorded by session 41 of the test workbench: not
+// finished, active a day before the pass's clock, working elsewhere — the
+// repository pass keeps it as session_recent (#2632). It returns the root,
+// the build folder and the owner's activity row to adjust.
+func recentOwnersBuild(a *autoFixture) (root, build string, owner *SessionActivity) {
+	a.t.Helper()
+	root = a.claudeWorktree("agent-5", "worktree-agent-5")
+	a.commit(root, ".gitignore", ".build/\n")
+	build = swiftBuild(a.t, filepath.Join(root, ".build"))
+	a.store.ledgerOwners = map[string][]int64{root: {41}}
+	a.store.activity = []SessionActivity{{ID: 41, WorkbenchID: testWorkbench, Title: "controller",
+		LastActive: a.clock().Add(-24 * time.Hour), AgentCwd: filepath.Join(a.base, "elsewhere")}}
+	return root, build, &a.store.activity[0]
+}
+
+// wantWorktreeStays fails unless root and its branch are still there.
+func wantWorktreeStays(t *testing.T, a *autoFixture, root, branch string) {
+	t.Helper()
+	if !a.listsWorktree(root) || !exists(filepath.Join(root, ".gitignore")) || !a.branchExists(branch) {
+		t.Fatal("the worktree or its work went")
+	}
+}
+
+// TestProj18_RepositoryPassPrunesTheBuildOfARecentOwnersIdleWorktree
+// (#2632): a worktree whose owner session was active a day ago, but works
+// elsewhere, is kept as session_recent, and its build idle for idleFor
+// goes; the worktree and its branch stay.
+func TestProj18_RepositoryPassPrunesTheBuildOfARecentOwnersIdleWorktree(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 1 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if exists(build) {
+		t.Fatal("the build stayed")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassKeepsTheBuildOfARecentOwnerWorkingInIt (#2632):
+// the owner session reported from inside the worktree within inUseWindow
+// (W6): its build stays.
+func TestProj18_RepositoryPassKeepsTheBuildOfARecentOwnerWorkingInIt(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, owner := recentOwnersBuild(a)
+	owner.AgentCwd, owner.ReportedAt = root, a.clock().Add(-time.Hour)
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the build of a worktree its session works in went")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassKeepsTheBuildWhileAProcessRunsInIt (#2632): a
+// process working in the recent owner's worktree keeps its build.
+func TestProj18_RepositoryPassKeepsTheBuildWhileAProcessRunsInIt(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+	a.procs.list = []Proc{{PID: 4242, PPID: 77, UID: os.Getuid(), Start: "s", Exe: "/bin/zsh", Cwd: root}}
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the build of a worktree a process works in went")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassKeepsARecentOwnersFreshBuild (#2632): a build
+// the recent owner used a day before the pass — within idleFor — stays.
+func TestProj18_RepositoryPassKeepsARecentOwnersFreshBuild(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+	recent := a.clock().Add(-24 * time.Hour)
+	for _, dir := range []string{build, filepath.Join(build, "debug")} {
+		if err := os.Chtimes(dir, recent, recent); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("a build used within idleFor went")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild (#2632):
+// the pass keeps the worktree as session_recent with nobody in it; the
+// owner session reports from inside right before the prune's re-check
+// (the first re-check of the pass) — its fresh facts see W6, and the build
+// stays.
+func TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, owner := recentOwnersBuild(a)
+	rechecks := 0
+	a.rechecking = func() {
+		if rechecks++; rechecks == 1 {
+			owner.AgentCwd, owner.ReportedAt = root, a.clock()
+		}
+	}
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks == 0 {
+		t.Fatal("the pass never re-checked the worktree before a prune")
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the build went under a session that started working in it")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}

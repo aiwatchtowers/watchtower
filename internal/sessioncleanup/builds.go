@@ -74,9 +74,11 @@ const (
 )
 
 // pruneReasons are the keep reasons of a worktree kept only for the work
-// in it, or for its lock (#2402 §4): its build output can go. Every other
-// reason (in use, an operation in progress, not the session's, a folder, a
-// failed check) leaves the worktree untouched.
+// in it, or for its lock (#2402 §4): its build output can go. In the
+// repository pass session_recent joins them (pruneBuilds): a session that
+// recorded the worktree lately holds the worktree, not its idle build
+// (#2632). Every other reason (in use, an operation in progress, not the
+// session's, a folder, a failed check) leaves the worktree untouched.
 var pruneReasons = map[string]bool{
 	ReasonUncommittedChanges: true,
 	ReasonUnpushedCommits:    true,
@@ -87,18 +89,18 @@ var pruneReasons = map[string]bool{
 
 // pruneCatches are the checks a kept worktree passes again, on fresh
 // facts, before its build output goes: it is under no ~/.claude and no
-// workbench folder, it is the session's own (in the repository pass: no
-// session that recorded it was active lately, the sweep's W2), nothing runs in it (orphans
-// included: a binary of the build itself), no session works in it, no git
-// operation is in progress, and — locked, or in the repository pass — it
-// has been idle for idleFor (catchPruneIdle).
+// workbench folder, it is the session's own (W2; the repository pass has
+// no session, and a recent owner holds no idle build there, #2632),
+// nothing runs in it (orphans included: a binary of the build itself), no
+// session works in it, no git operation is in progress, and — locked, or
+// in the repository pass — it has been idle for idleFor (catchPruneIdle).
 func (b *builder) pruneCatches() []worktreeCatch {
-	own := catchOwnWorktree
-	if b.req.Sweep {
-		own = catchRecentOwner // the repository pass: no session to own it
+	own := []worktreeCatch{catchOwnWorktree}
+	if b.req.repoPass {
+		own = nil
 	}
-	return []worktreeCatch{catchClaudeHome, catchFolders, own, catchAnyProcess,
-		catchSessionInIt, catchOperation, catchPruneIdle}
+	return slices.Concat([]worktreeCatch{catchClaudeHome, catchFolders}, own,
+		[]worktreeCatch{catchAnyProcess, catchSessionInIt, catchOperation, catchPruneIdle})
 }
 
 // reasonNotIdle is catchPruneIdle's keep: the prune alone reads it.
@@ -206,9 +208,10 @@ func (b *builder) sessionEnded() bool {
 }
 
 // pruneBuilds deletes the build output of every worktree the apply kept
-// only for its work, when the request asks for it (an automatic apply of an
-// ended session, outside a terminal session, or the repository pass — never
-// the owner's sweep) and the apply did not stop.
+// only for its work (in the repository pass also for a recent owner,
+// #2632), when the request asks for it (an automatic apply of an ended
+// session, outside a terminal session, or the repository pass — never the
+// owner's sweep) and the apply did not stop.
 // A failure is recorded on the item's BuildError and never stops anything.
 func (a *applier) pruneBuilds(ctx context.Context) {
 	if !a.req.PruneBuilds || a.req.Sweep && !a.req.repoPass || a.req.CallerSessionID != 0 || a.halt != nil {
@@ -219,7 +222,8 @@ func (a *applier) pruneBuilds(ctx context.Context) {
 			return // the live runs could not be read: nothing more goes
 		}
 		it := &a.items[i]
-		if it.Kind == KindWorktree && it.Action == ActionKeep && pruneReasons[it.Reason] {
+		prunable := pruneReasons[it.Reason] || a.req.repoPass && it.Reason == ReasonSessionRecent
+		if it.Kind == KindWorktree && it.Action == ActionKeep && prunable {
 			a.pruneWorktreeBuilds(ctx, it)
 			markFailure(ctx, it)
 		}
@@ -398,7 +402,7 @@ func (a *applier) mayPrune(ctx context.Context, root string) (*builder, bool, er
 		return nil, false, err
 	}
 	// The repository pass has no session to have ended: what holds it
-	// back is pruneCatches (the sweep's W2, W6, idle).
+	// back is pruneCatches (a process, W6, idle).
 	if !b.req.repoPass && !b.sessionEnded() || !b.endStands() {
 		return nil, false, nil
 	}
