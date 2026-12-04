@@ -123,8 +123,12 @@ var (
 	mcpFlagContextType  string
 	mcpFlagContextID    string
 	mcpFlagChatProject  int64
-	mcpFlagWorkbench    int64
-	mcpFlagAgent        string
+	// mcpFlagChatWorkbench is `--chat-workbench N`: the workbench a chat with
+	// no context names (the "New automation" chat's), the hint of
+	// tools.ResolveChatWorkbench.
+	mcpFlagChatWorkbench int64
+	mcpFlagWorkbench     int64
+	mcpFlagAgent         string
 	// mcpFlagAutomationRun / mcpFlagAutomationTools bind `--chat --surface
 	// automation` to one automation run's agent() call and the tools it asked
 	// for (mcpAutomationOptions).
@@ -149,6 +153,7 @@ func init() {
 	mcpCmd.Flags().StringVar(&mcpFlagContextType, "context-type", "", "chat context type for --chat (e.g. target)")
 	mcpCmd.Flags().StringVar(&mcpFlagContextID, "context-id", "", "chat context id for --chat")
 	mcpCmd.Flags().Int64Var(&mcpFlagChatProject, "chat-project", 0, "chat project for --chat: search_knowledge prefers its pinned sources")
+	mcpCmd.Flags().Int64Var(&mcpFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --chat when the chat's context names none (the New automation chat's): its workbench tools act there")
 	mcpCmd.Flags().Int64Var(&mcpFlagAutomationRun, "automation-run", 0, "--surface automation: the running automation run whose agent() child this server serves")
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
@@ -208,6 +213,12 @@ func checkMCPModeFlags() error {
 	if mcpFlagChatProject != 0 && !mcpFlagChat {
 		return errors.New("--chat-project requires --chat")
 	}
+	if mcpFlagChatWorkbench != 0 && !mcpFlagChat {
+		return errors.New("--" + chatWorkbenchFlag + " requires --chat")
+	}
+	if mcpFlagChatWorkbench < 0 {
+		return fmt.Errorf("--%s must be a workbench id, got %d", chatWorkbenchFlag, mcpFlagChatWorkbench)
+	}
 	if err := checkMCPAutomationFlags(); err != nil {
 		return err
 	}
@@ -246,7 +257,31 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if err != nil {
 		return nil, err
 	}
+	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench, mcpStderr)
 	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+}
+
+// chatWorkbenchFlag is the chat workbench hint's flag on `mcp --chat`, `ai
+// query` and `ai session`.
+const chatWorkbenchFlag = "chat-workbench"
+
+// chatWorkbenchFunc is a chat binding's Binding.WorkbenchIDFunc: the
+// workbench the chat's context (or, with none, hint) names, re-read on every
+// registry call, so a workbench deleted mid-chat stops binding the next call
+// and the chat keeps its other tools. A failed read is one line on warn and
+// no workbench (0): the workbench tools then need their workbench_id.
+func chatWorkbenchFunc(database *db.DB, contextType, contextID string, hint int64, warn io.Writer) func() int64 {
+	if warn == nil {
+		warn = io.Discard
+	}
+	return func() int64 {
+		id, err := tools.ResolveChatWorkbench(context.Background(), database, contextType, contextID, hint)
+		if err != nil {
+			fmt.Fprintf(warn, "watchtower: resolving the chat's workbench: %v; workbench tools need workbench_id\n", err)
+			return 0
+		}
+		return id
+	}
 }
 
 // mcpChatBinding is the binding `mcp --chat` gives one of

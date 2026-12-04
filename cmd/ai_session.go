@@ -29,6 +29,9 @@ var (
 	aiSessionFlagResume       string
 	aiSessionFlagDBPath       string
 	aiSessionFlagListen       string
+	// aiSessionFlagChatWorkbench is `--chat-workbench N`, passed on to the
+	// session's MCP server and bound into runtime B (chatWorkbenchFunc).
+	aiSessionFlagChatWorkbench int64
 )
 
 var aiSessionCmd = &cobra.Command{
@@ -63,6 +66,7 @@ func init() {
 	_ = f.MarkHidden("resume")
 	f.StringVar(&aiSessionFlagDBPath, "db-path", "", "SQLite database path (overrides the workspace default)")
 	f.StringVar(&aiSessionFlagListen, "listen", "", "serve the session on this unix socket instead of stdin/stdout (the chat engine's)")
+	f.Int64Var(&aiSessionFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench the chat's tools act in when its context names none")
 }
 
 func runAISession(cmd *cobra.Command, _ []string) error {
@@ -102,6 +106,9 @@ func runAISession(cmd *cobra.Command, _ []string) error {
 		return fail(chat.CodeInternal, err.Error())
 	}
 	mcpArgs := sessionMCPArgs(aiSessionFlagSurface, conv, turnFile, chatProjectID)
+	if aiSessionFlagChatWorkbench > 0 {
+		mcpArgs = append(mcpArgs, "--"+chatWorkbenchFlag, strconv.FormatInt(aiSessionFlagChatWorkbench, 10))
+	}
 
 	backend, err := routedSessionBackend(cmd, cfg, database, dbPath, conv, turnFile, project, chatProjectID, mcpArgs, cancel)
 	if err != nil {
@@ -225,12 +232,15 @@ func newSessionBackend(w sessionWiring) (chat.Backend, error) {
 }
 
 // sessionToolBinding is the in-process registry's binding (runtime B): the
-// same conversation, context and chat project the MCP server gets on argv.
+// same conversation, context, chat project and chat workbench the MCP server
+// gets on argv, the workbench re-resolved per call (chatWorkbenchFunc).
 func sessionToolBinding(w sessionWiring) tools.Binding {
 	return tools.Binding{
 		Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 		ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		TurnIDFunc: chat.TurnFileReader(w.turnFile), ChatProjectID: w.chatProjectID,
+		WorkbenchIDFunc: chatWorkbenchFunc(w.database, w.conv.ContextType, w.conv.ContextID,
+			aiSessionFlagChatWorkbench, w.warn),
 	}
 }
 

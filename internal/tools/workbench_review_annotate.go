@@ -55,7 +55,7 @@ func NewAnnotateChanges(sessionEnv func() string) *Tool {
 			"or, while the folder sits on the default branch, your task branch's last commit. Applied immediately.",
 		InputSchema: mustSchema[annotateChangesArgs]("annotate_changes"),
 		Access:      AccessWrite,
-		Surfaces:    workbenchSurfaces,
+		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a annotateChangesArgs
 			if err := decodeStrict(raw, &a); err != nil {

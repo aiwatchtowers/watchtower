@@ -254,6 +254,7 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 			ContextID:      aiFlagContextID,
 			TurnID:         aiFlagTurn,
 		}
+		binding.WorkbenchIDFunc = chatWorkbenchFunc(database, aiFlagContextType, aiFlagContextID, aiFlagChatWorkbench, os.Stderr)
 		// The owner's Quick Connections, as the MCP-child transports get
 		// them on every chat surface (quickConnectionsOn).
 		var ext []ai.ExternalMCPServer

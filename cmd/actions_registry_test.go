@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -313,11 +314,33 @@ func pinProjectSurface(t *testing.T, reg *tools.Registry, main, target, reaction
 		"list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
 		"list_coach_proposals", "propose_tuning_edit",
 	}
+	// The tools that act for the calling terminal session and the tuning
+	// tools stay project-surface only; every other workbench tool is on every
+	// chat too, a proposal there naming its workbench by the chat's binding or
+	// workbench_id (spec 2026-12-03-chat-workbench-parity-design §1, asks
+	// #2068, #2069, #2078), with list_workbenches on the chats only.
+	projectOnly := []string{"finish_session", "set_session_target", "annotate_changes", "send_to_session",
+		"start_session", "answer_review_question", "get_agent_report", "list_agent_sessions", "get_agent_session",
+		"get_llm_usage", "list_prompts", "get_prompt", "list_skills", "get_skill", "get_agent_instructions",
+		"list_coach_proposals", "propose_tuning_edit"}
 	project := surfaceToolNames(reg, "project")
 	for _, p := range workbenchTools {
 		assert.True(t, project[p], "%s missing on the project surface", p)
-		assert.False(t, main[p] || target[p] || reaction[p], "%s is project-surface only", p)
+		assert.False(t, reaction[p], "%s is never on the reaction surface", p)
+		if slices.Contains(projectOnly, p) {
+			assert.False(t, main[p] || target[p], "%s is project-surface only", p)
+			continue
+		}
+		tool, ok := reg.Get(p)
+		require.True(t, ok, p)
+		assert.Equal(t, append([]string{tools.WorkbenchSurface}, tools.AllChatSurfaces()...), tool.Surfaces, p)
+		assert.True(t, tool.AcceptsWorkbenchArg, "%s names its workbench by workbench_id in an unbound chat", p)
+		assert.False(t, tool.External, "%s stays on this machine", p)
 	}
+	lw, ok := reg.Get(tools.ListWorkbenchesTool)
+	require.True(t, ok, "list_workbenches missing")
+	assert.Equal(t, tools.AccessRead, lw.Access)
+	assert.Equal(t, tools.AllChatSurfaces(), lw.Surfaces, "list_workbenches is on the chats only")
 	for _, rt := range tools.ReadTools() {
 		assert.True(t, project[rt.Name], "read tool %s missing on the project surface", rt.Name)
 	}

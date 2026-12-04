@@ -55,7 +55,7 @@ type fakeReg struct {
 	readBindings []tools.Binding
 }
 
-func (f *fakeReg) List(string) []*tools.Tool {
+func (f *fakeReg) ListFor(tools.Binding) []*tools.Tool {
 	out := make([]*tools.Tool, 0, len(f.tools))
 	for _, t := range f.tools {
 		out = append(out, t)

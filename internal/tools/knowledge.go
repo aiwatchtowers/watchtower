@@ -130,8 +130,8 @@ type scopeOwner struct{ noun, addHint string }
 
 // sessionKnowledgeScope resolves the bound session's scope and names whose
 // it is: the workbench's (a workbench session) or the chat project's (a
-// project chat). A binding never carries both — `mcp --workbench` refuses
-// --chat, and --chat-project needs --chat.
+// project chat). A chat may carry both (a project chat bound to a workbench
+// by --chat-workbench): the workbench's scope wins.
 func sessionKnowledgeScope(ctx context.Context, d *db.DB, b Binding) (kb.Scope, []string, scopeOwner, error) {
 	if b.WorkbenchID != 0 {
 		scope, unresolved, err := WorkbenchKnowledgeScope(ctx, d, b.WorkbenchID)

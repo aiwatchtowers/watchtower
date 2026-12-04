@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -15,12 +18,21 @@ import (
 )
 
 // WorkbenchSurface is the registry surface of `watchtower mcp --workbench N`.
-// Every workbench tool is visible there and nowhere else. The value is the
-// pre-rename "project": it is persisted as agent_actions.surface (spec
-// 2026-10-02 A1).
+// Every workbench tool is visible there. The value is the pre-rename
+// "project": it is persisted as agent_actions.surface (spec 2026-10-02 A1).
 const WorkbenchSurface = "project"
 
-var workbenchSurfaces = []string{WorkbenchSurface}
+// workbenchSurfaces are the surfaces of a workbench tool a chat may call too
+// (spec 2026-12-03-chat-workbench-parity-design §1, D1): the workbench and
+// every chat. In a chat it is a proposal like any chat write (never
+// DirectApply) and names its workbench by the chat's binding or by its
+// workbench_id argument (AcceptsWorkbenchArg).
+var workbenchSurfaces = append([]string{WorkbenchSurface}, AllChatSurfaces()...)
+
+// sessionToolSurfaces are the surfaces of a workbench tool that acts for the
+// calling terminal session (finish_session, start_session, send_to_session,
+// …): it refuses any caller without one, so no chat is offered it.
+var sessionToolSurfaces = []string{WorkbenchSurface}
 
 // maxBatchTargets caps one create_targets call — a whole plan, not a backlog.
 const maxBatchTargets = 100
@@ -49,7 +61,7 @@ func WorkbenchTools(deps WorkbenchDeps) []*Tool {
 // sessionEnv — tests inject their own.
 func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 	files, wake, sessions := deps.Files, deps.WakeWatchman, deps.Sessions
-	return []*Tool{
+	ts := []*Tool{
 		NewWorkbenchInfo(), NewWorkbenchBoard(), NewUpdateWorkbench(),
 		NewAddWorkbenchSource(), NewRemoveWorkbenchSource(),
 		NewCreateTargets(files, sessionEnv), NewUpdateTarget(files, sessionEnv),
@@ -60,6 +72,33 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 		NewFinishSession(sessionEnv, wake, sessions), NewSetSessionTarget(sessionEnv),
 		NewSendToSession(sessionEnv, sessions), NewStartSession(sessionEnv, sessions), NewListSessions(sessions),
 		NewSuggestWorkbenchFolder(sessionEnv),
+	}
+	for _, t := range ts {
+		t.needsWorkbench = true
+		if !slices.Equal(t.Surfaces, sessionToolSurfaces) {
+			acceptWorkbenchArg(t)
+		}
+	}
+	return ts
+}
+
+// workbenchIDArg is the optional argument naming the workbench a chat's
+// workbench tool call acts in (AcceptsWorkbenchArg).
+const workbenchIDArg = "workbench_id"
+
+// acceptWorkbenchArg marks t as taking the workbench_id argument and adds it
+// to t's schema; the registry resolves, checks and strips it before the
+// tool's own Validate sees the args (workbenchArgOf).
+func acceptWorkbenchArg(t *Tool) {
+	t.AcceptsWorkbenchArg = true
+	if t.InputSchema.Properties == nil {
+		t.InputSchema.Properties = map[string]*jsonschema.Schema{}
+	}
+	t.InputSchema.Properties[workbenchIDArg] = &jsonschema.Schema{
+		Type: "integer", Minimum: jsonschema.Ptr(1.0),
+		Description: "The workbench to act in (its id from list_workbenches). Required in a chat that is not " +
+			"bound to a workbench; in a workbench session or a chat bound to one, leave it out or pass that " +
+			"workbench's id.",
 	}
 }
 

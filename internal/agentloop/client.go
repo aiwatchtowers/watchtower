@@ -39,7 +39,7 @@ const defaultMaxIterations = 6
 // registry is the subset of *tools.Registry the loop needs; an interface so the
 // loop logic can be tested without a database.
 type registry interface {
-	List(surface string) []*tools.Tool
+	ListFor(b tools.Binding) []*tools.Tool
 	Get(name string) (*tools.Tool, bool)
 	Propose(ctx context.Context, name string, args json.RawMessage, b tools.Binding) (tools.Receipt, error)
 	CallRead(ctx context.Context, name string, args json.RawMessage, b tools.Binding) (any, error)
@@ -356,11 +356,12 @@ func (c *Client) dispatch(ctx context.Context, call oaToolCall, ext mountedExter
 	return out
 }
 
-// buildTools renders the registry's surface-visible tools (narrowed to
-// Options.Tools when set) as OpenAI function definitions, each tool's
-// declared InputSchema becoming the parameters schema.
+// buildTools renders the tools the registry offers the loop's binding
+// (ListFor, narrowed to Options.Tools when set) as OpenAI function
+// definitions, each tool's declared InputSchema becoming the parameters
+// schema.
 func (c *Client) buildTools() []oaTool {
-	list := c.reg.List(c.binding.Surface)
+	list := c.reg.ListFor(c.binding)
 	out := make([]oaTool, 0, len(list))
 	for _, t := range list {
 		if c.allowed != nil && !c.allowed[t.Name] {

@@ -33,7 +33,9 @@ type getActionArgs struct {
 	ID int64 `json:"id" jsonschema:"the action id from a write tool's receipt"`
 }
 
-// registerRegistry mounts the registry's tools visible on binding.Surface. Read
+// registerRegistry mounts the tools the registry offers binding (ListFor: the
+// surface's tools, less the workbench tools a binding with no workbench
+// cannot use). Read
 // tools always mount (dispatched through CallRead, which records no proposal).
 // Write tools and get_action mount only when mountWrites is set (chat mode) —
 // dev mode passes false, so the developer surface never sees a write tool.
@@ -41,7 +43,7 @@ type getActionArgs struct {
 // hooks narrow the mounted set and gate each call (an automation agent()'s
 // server); their zero value changes nothing.
 func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, binding tools.Binding, mountWrites bool, hooks callHooks) {
-	for _, t := range reg.List(binding.Surface) {
+	for _, t := range reg.ListFor(binding) {
 		tool := t
 		if hooks.filter != nil && !hooks.filter(tool) {
 			continue
@@ -173,7 +175,8 @@ func (h callHooks) result(v any) (*mcpsdk.CallToolResult, error) {
 // actionVisible decides whether get_action may show row to this session. An
 // automation run's session (an agent() child) sees only its own run's rows —
 // checked first, since a workbench automation's binding also carries the
-// workbench. A workbench session sees only its own workbench's rows. A chat session sees
+// workbench. A workbench session sees only its own workbench's rows. A chat
+// — one bound to a workbench too, whose rows keep the chat's context — sees
 // only its own conversation's rows; a binding with no conversation
 // (conversation_id 0: a CLI-only install, spec §12) sees only the
 // conversation-less rows of its own surface — never a conversation's, a
@@ -184,7 +187,7 @@ func actionVisible(row db.AgentAction, binding tools.Binding) bool {
 	if binding.AutomationRunID != 0 {
 		return row.ContextType == tools.AutomationContextType && row.ContextID == strconv.FormatInt(binding.AutomationRunID, 10)
 	}
-	if binding.WorkbenchID != 0 {
+	if binding.WorkbenchID != 0 && !tools.KnownChatSurface(binding.Surface) {
 		return row.ContextType == tools.WorkbenchContextType && row.ContextID == strconv.FormatInt(binding.WorkbenchID, 10)
 	}
 	if row.ConversationID != binding.ConversationID {

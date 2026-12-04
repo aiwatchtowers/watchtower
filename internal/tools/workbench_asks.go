@@ -56,7 +56,7 @@ func terminalSessionOf(d *db.DB, workbenchID int64, getenv func() string) (sql.N
 // terminalSessionRow is terminalSessionOf's row: nil for no session of
 // workbench workbenchID, an error only for a failed lookup.
 func terminalSessionRow(d *db.DB, workbenchID int64, getenv func() string) (*db.TerminalSession, error) {
-	id, ok := parseSessionID(getenv())
+	id, ok := parseRowID(getenv())
 	if !ok {
 		return nil, nil
 	}
@@ -73,9 +73,10 @@ func terminalSessionRow(d *db.DB, workbenchID int64, getenv func() string) (*db.
 	return s, nil
 }
 
-// parseSessionID reads a terminal_sessions id the way the brief's session
-// hook does (cmd/workbench_brief_session.go): trimmed, positive.
-func parseSessionID(raw string) (int64, bool) {
+// parseRowID reads a row id — a terminal_sessions id, a chat context's id —
+// the way the brief's session hook does (cmd/workbench_brief_session.go):
+// trimmed, positive.
+func parseRowID(raw string) (int64, bool) {
 	id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	return id, err == nil && id > 0
 }
@@ -600,12 +601,13 @@ type askView struct {
 }
 
 // NewGetAsk reads one ask of this workbench. Reading an answered ask marks
-// it delivered — from any session of the workbench.
+// it delivered — from any session of the workbench; a chat reads it without
+// delivering it, so the answer still reaches the session that asked.
 func NewGetAsk() *Tool {
 	return &Tool{
 		Name: "get_ask",
 		Description: "Read one of this workbench's asks: its status and, once the owner answered, the answer as " +
-			"JSON (answer) and as readable text (answer_text). Reading an answer marks the ask delivered.",
+			"JSON (answer) and as readable text (answer_text). In a workbench session, reading an answer marks the ask delivered.",
 		InputSchema: mustSchema[getAskArgs]("get_ask"),
 		Access:      AccessRead,
 		Surfaces:    workbenchSurfaces,
@@ -618,16 +620,16 @@ func NewGetAsk() *Tool {
 			if err != nil {
 				return nil, err
 			}
-			return readAsk(d, p.ID, a.AskID)
+			return readAsk(d, p.ID, a.AskID, call.Binding.Surface == WorkbenchSurface)
 		},
 	}
 }
 
 // readAsk is get_ask: an answered (or delivered) ask carries its answer,
 // checked against the ask before anything is returned — an invalid stored
-// answer is an error, never a partial one — and an answered ask then moves
-// to delivered.
-func readAsk(d *db.DB, workbenchID, id int64) (*askView, error) {
+// answer is an error, never a partial one — and, when deliver is set (a
+// workbench session's read), an answered ask then moves to delivered.
+func readAsk(d *db.DB, workbenchID, id int64, deliver bool) (*askView, error) {
 	a, err := askInWorkbench(d, workbenchID, id)
 	if err != nil {
 		return nil, err
@@ -656,7 +658,7 @@ func readAsk(d *db.DB, workbenchID, id int64) (*askView, error) {
 		return nil, fmt.Errorf("ask %d: stored answer: %w", id, err)
 	}
 	view.Answer, view.AnswerText = &answer, asks.Render(a.Kind, payload, answer)
-	if a.Status == "answered" {
+	if a.Status == "answered" && deliver {
 		if _, err := d.MarkOwnerAskDelivered(workbenchID, id); err != nil {
 			return nil, err
 		}
