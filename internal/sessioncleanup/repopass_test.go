@@ -1653,7 +1653,8 @@ func (f *fixture) branchWorktree(name, branch string) string {
 // TestRepoPass_RemovesIdleWatchmanBranchWorktree (#2568 §4): the worktree
 // Watchman makes for a branch (br-<name>, no wt/ branch) goes in the
 // automatic repository pass once it is clean, pushed, idle and owned by no
-// session; the branch, which predates the worktree, stays.
+// session. The pushed local branch goes with the worktree (PROJ-18 B1-B4)
+// and origin keeps it.
 func TestRepoPass_RemovesIdleWatchmanBranchWorktree(t *testing.T) {
 	t.Parallel()
 	a := newRepoPassFixture(t)
