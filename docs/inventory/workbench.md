@@ -131,6 +131,14 @@ document) and no other reader reads it. Guards added:
 `internal/db/workbench_images_test.go::TestListWorkbenchTargetImages_Description`,
 `internal/kb/media_test.go::TestKB_OwnerUploadMediaNeverIndexed`.
 
+*Note (2026-12-04, chat workbench parity, asks #2068/#2069/#2078; no contract change):*
+the chats now get the workbench tools (`workbench_board`, `update_target`,
+`create_targets` and the rest), which are board readers and writers, bound
+to the chat's workbench or named by `workbench_id` — see DEV-06's "workbench
+tools in chats" paragraph (`docs/inventory/dev-surface.md`). `list_targets`
+and `get_target` keep the scope above in a chat: the registry clears the
+chat's workbench for every tool but the workbench tools.
+
 **Why locked:** Owner decision D4. An agent decomposes a plan into dozens of
 sub-targets; letting them into the Targets tab, the day plan, next-step,
 Catch-Up, memory mirrors or the inbox overdue notification would flood every

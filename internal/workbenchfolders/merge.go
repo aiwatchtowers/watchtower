@@ -406,7 +406,11 @@ const chatContextsStep = "chat_conversations"
 // and its agent action proposals still waiting for a decision or an apply
 // (agent_actions context 'project' = tools.WorkbenchContextType, context_id
 // the bench id; status pending or approved). A decided, running or applied
-// row stays B's: audit rows outlive their workbench (inventory). The ask
+// row stays B's: audit rows outlive their workbench (inventory). A chat's
+// proposal of a workbench tool names its bench in args_json's pinned
+// workbench_id (tools.pinWorkbenchArg) rather than its context; a pending or
+// approved one is re-pinned to the surviving bench, so its Apply still
+// passes the registry's re-check. The ask
 // explain chats' queued follow-ups (`chat_queued_drafts`, keyed by the
 // chat's surface key) move with them.
 func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
@@ -414,6 +418,14 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	if _, err := tx.ExecContext(ctx, `UPDATE agent_actions SET context_id = ?
 		WHERE context_type = 'project' AND context_id = ? AND status IN ('pending', 'approved')`,
 		strconv.FormatInt(m.into, 10), strconv.FormatInt(m.from, 10)); err != nil {
+		return err //nolint:wrapcheck // Merge names the step
+	}
+	// Only a chat row pins workbench_id: a workbench session's call drops it
+	// and no other tool's arguments carry the key (strict decoders).
+	if _, err := tx.ExecContext(ctx, `UPDATE agent_actions SET args_json = json_set(args_json, '$.workbench_id', ?)
+		WHERE status IN ('pending', 'approved') AND json_valid(args_json)
+		AND json_type(args_json, '$.workbench_id') = 'integer' AND json_extract(args_json, '$.workbench_id') = ?`,
+		m.into, m.from); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1)

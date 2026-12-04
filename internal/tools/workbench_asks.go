@@ -41,6 +41,18 @@ const (
 // getter WorkbenchTools gives the ask tools; tests inject their own.
 func processTerminalSession() string { return os.Getenv(TerminalSessionEnv) }
 
+// callSessionEnv is sessionEnv for one call bound by b. A chat is no terminal
+// session, whatever environment its process inherited (a chat started from a
+// Watchtower terminal carries WATCHTOWER_TERMINAL_SESSION_ID), so a chat's
+// call — Propose and a later Apply of its row alike — reads none: its asks
+// are session-less and it links, labels and folders nothing by a session.
+func callSessionEnv(b Binding, sessionEnv func() string) func() string {
+	if KnownChatSurface(b.Surface) {
+		return func() string { return "" }
+	}
+	return sessionEnv
+}
+
 // terminalSessionOf is the session an ask of workbench workbenchID belongs to:
 // getenv's id when it parses and names a terminal_sessions row of that
 // workbench; otherwise none (an external terminal, a garbage value or a gone
@@ -317,17 +329,17 @@ func NewAskOwner(sessionEnv func() string, launch SpecReviewLauncher, wake func(
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return &ValidationError{Msg: "invalid arguments"}
 			}
-			if err := scopeAskOwner(ctx, d, b, a, sessionEnv); err != nil {
+			if err := scopeAskOwner(ctx, d, b, a, callSessionEnv(b, sessionEnv)); err != nil {
 				return err
 			}
-			return planAfterSpec(ctx, d, b, a, sessionEnv)
+			return planAfterSpec(ctx, d, b, a, callSessionEnv(b, sessionEnv))
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a askOwnerArgs
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding ask_owner args: %w", err)
 			}
-			return fileAsk(ctx, d, call.Binding, a, sessionEnv, launch, wake)
+			return fileAsk(ctx, d, call.Binding, a, callSessionEnv(call.Binding, sessionEnv), launch, wake)
 		},
 	}
 }
@@ -725,7 +737,7 @@ func NewListAsks(sessionEnv func() string) *Tool {
 			}
 			f := db.OwnerAskFilter{Statuses: askStatuses[a.Status], Limit: maxListedAsks, ExcludeAutomation: true}
 			if a.Session == "mine" {
-				s, err := terminalSessionOf(d, p.ID, sessionEnv)
+				s, err := terminalSessionOf(d, p.ID, callSessionEnv(call.Binding, sessionEnv))
 				if err != nil {
 					return nil, err
 				}

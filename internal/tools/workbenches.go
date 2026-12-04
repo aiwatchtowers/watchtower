@@ -91,6 +91,9 @@ const workbenchIDArg = "workbench_id"
 // tool's own Validate sees the args (workbenchArgOf).
 func acceptWorkbenchArg(t *Tool) {
 	t.AcceptsWorkbenchArg = true
+	if chat := chatWording.Replace(t.Description); chat != t.Description {
+		t.chatDescription = chat
+	}
 	if t.InputSchema.Properties == nil {
 		t.InputSchema.Properties = map[string]*jsonschema.Schema{}
 	}
@@ -101,6 +104,17 @@ func acceptWorkbenchArg(t *Tool) {
 			"workbench's id.",
 	}
 }
+
+// chatWording turns a workbench tool's session wording into a chat's: in a
+// chat a write is a proposal the owner approves, and there is no terminal
+// session for an answer to reach or a folder to default to.
+var chatWording = strings.NewReplacer(
+	"Applied immediately.", "In a chat this records a proposal: nothing changes before the owner approves its card.",
+	"Returns at once with the ask id — do not wait: the answer reaches this session as a typed line; read it with get_ask.",
+	"The ask is filed once the owner approves the card; read its answer later with get_ask.",
+	" (folder; default this session's)", " (folder)",
+	"; a branch or pr set without it takes this session's folder)", ")",
+)
 
 // targetInWorkbench loads a target and fails unless it belongs to workbenchID —
 // a target of another workbench, of no workbench, or a missing one all read as

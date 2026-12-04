@@ -91,14 +91,14 @@ func askWorkbench(d *db.DB, raw string) (int64, error) {
 	if !ok {
 		return 0, nil
 	}
-	a, err := d.GetOwnerAskByID(id)
+	wb, err := d.OwnerAskWorkbenchID(id)
 	if errors.Is(err, db.ErrAskNotFound) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("reading the chat's ask %d: %w", id, err)
 	}
-	return a.WorkbenchID, nil
+	return wb, nil
 }
 
 // liveWorkbench is id while that workbench exists, else 0.

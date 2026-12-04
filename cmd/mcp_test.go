@@ -642,12 +642,24 @@ func TestChatWorkbench_PassedToMCPAndRuntimeB(t *testing.T) {
 	aiFlagChatWorkbench = 0
 	assert.NotContains(t, chatMCPArgs(), "--chat-workbench")
 
+	// `ai session` hands its hint to its MCP child too.
+	conv := &db.ChatConversation{ID: 5}
+	assert.NotContains(t, sessionMCPArgs("main", conv, "/tmp/turn", 0), "--chat-workbench")
+	aiSessionFlagChatWorkbench = 4
+	t.Cleanup(func() { aiSessionFlagChatWorkbench = 0 })
+	args = sessionMCPArgs("main", conv, "/tmp/turn", 0)
+	i = slices.Index(args, "--chat-workbench")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, "4", args[i+1])
+
 	database := openMCPTestDB(t)
 	wb, target := seedMCPWorkbenchTarget(t, database)
 	w := sessionWiring{database: database, conv: &db.ChatConversation{ID: 5, ContextType: "target",
 		ContextID: strconv.FormatInt(target, 10)}}
 	b := sessionToolBinding(w)
 	require.NotNil(t, b.WorkbenchIDFunc)
-	assert.Equal(t, wb, b.WorkbenchIDFunc())
+	got, err := b.WorkbenchIDFunc()
+	require.NoError(t, err)
+	assert.Equal(t, wb, got)
 	assert.False(t, b.DirectApply)
 }

@@ -107,8 +107,10 @@ type Binding struct {
 	// WorkbenchIDFunc, when set, is read once at the start of every registry
 	// call (ListFor, Propose, CallRead, WorkbenchAlive) and wins over
 	// WorkbenchID: a chat re-resolves its workbench per call, so one deleted
-	// mid-chat stops binding it (0) instead of failing every tool.
-	WorkbenchIDFunc func() int64
+	// mid-chat stops binding it (0) instead of failing every tool. An error
+	// (a failed read) fails the call: a bound chat never runs unbound, where
+	// it could name another workbench.
+	WorkbenchIDFunc func() (int64, error)
 	// TerminalSessionID is the terminal_sessions row of the Desktop session
 	// the MCP server runs in (WATCHTOWER_TERMINAL_SESSION_ID); 0 = none. Filled
 	// only by `mcp --workbench`; a tuning proposal cites it as evidence.
@@ -137,12 +139,17 @@ type Binding struct {
 }
 
 // live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
-// registry call runs under.
-func (b Binding) live() Binding {
-	if b.WorkbenchIDFunc != nil {
-		b.WorkbenchID, b.WorkbenchIDFunc = b.WorkbenchIDFunc(), nil
+// registry call runs under. Its error fails that call.
+func (b Binding) live() (Binding, error) {
+	if b.WorkbenchIDFunc == nil {
+		return b, nil
 	}
-	return b
+	id, err := b.WorkbenchIDFunc()
+	if err != nil {
+		return b, fmt.Errorf("resolving the chat's workbench: %w", err)
+	}
+	b.WorkbenchID, b.WorkbenchIDFunc = id, nil
+	return b, nil
 }
 
 // turnID is the turn a proposal attaches to right now.
@@ -203,6 +210,10 @@ type Tool struct {
 	// args, and pins the resolved id into a chat row's stored args, so a
 	// later Apply re-checks the same workbench.
 	AcceptsWorkbenchArg bool
+	// chatDescription, when set, is Description as a chat surface lists it
+	// (ListFor): a workbench tool's text speaks to a terminal session, where
+	// a write applies at once; in a chat it is a proposal.
+	chatDescription string
 	// needsWorkbench marks a workbench tool (WorkbenchTools): it works only
 	// in a workbench, so a binding with none is offered it only when it takes
 	// workbench_id (ListFor).
@@ -425,14 +436,30 @@ func (r *Registry) List(surface string) []*Tool {
 // workbench tools that cannot name a workbench by argument when the binding
 // has none — a chat with no workbench is never offered a tool that could only
 // answer "works only in a workbench session". MCP tools/list and the
-// runtime-B loop list through it.
+// runtime-B loop list through it. A binding whose workbench cannot be read
+// lists as one with none — the same tools a bound chat sees, since every
+// workbench tool on a chat takes workbench_id — and each call then fails on
+// that read (live).
 func (r *Registry) ListFor(b Binding) []*Tool {
-	b = b.live()
+	b, err := b.live()
+	if err != nil {
+		b.WorkbenchID = 0
+	}
 	out := r.List(b.Surface)
-	if b.Surface == WorkbenchSurface || b.WorkbenchID != 0 {
+	if b.Surface != WorkbenchSurface && b.WorkbenchID == 0 {
+		out = slices.DeleteFunc(out, func(t *Tool) bool { return t.needsWorkbench && !t.AcceptsWorkbenchArg })
+	}
+	if !KnownChatSurface(b.Surface) {
 		return out
 	}
-	return slices.DeleteFunc(out, func(t *Tool) bool { return t.needsWorkbench && !t.AcceptsWorkbenchArg })
+	for i, t := range out {
+		if t.chatDescription != "" {
+			chat := *t
+			chat.Description = t.chatDescription
+			out[i] = &chat
+		}
+	}
+	return out
 }
 
 // visibleOn reports whether surface may see t; a surface-less tool is visible
@@ -589,7 +616,10 @@ func (r *Registry) ProposeSessionCall(ctx context.Context, name string, args jso
 }
 
 func (r *Registry) propose(ctx context.Context, name string, args json.RawMessage, b Binding, session bool) (Receipt, error) {
-	b = b.live()
+	b, err := b.live()
+	if err != nil {
+		return Receipt{}, err
+	}
 	t, ok := r.Get(name)
 	if !ok {
 		return Receipt{}, ErrUnknownTool
@@ -605,7 +635,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 		// never shown this one.
 		return Receipt{}, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
 	}
-	args, b, err := r.admitProposal(ctx, t, args, b)
+	args, b, err = r.admitProposal(ctx, t, args, b)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -1034,11 +1064,14 @@ func bindingOf(row *db.AgentAction) Binding {
 // Exported for the MCP adapter's get_action, which reads agent_actions
 // directly rather than through a registry tool.
 func (r *Registry) WorkbenchAlive(ctx context.Context, b Binding) error {
-	b = b.live()
+	b, err := b.live()
+	if err != nil {
+		return err
+	}
 	if b.WorkbenchID == 0 {
 		return nil
 	}
-	_, err := workbenchOf(ctx, r.db, b)
+	_, err = workbenchOf(ctx, r.db, b)
 	return err
 }
 
@@ -1116,7 +1149,10 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	if t.Access != AccessRead {
 		return nil, ErrNotReadable
 	}
-	b = b.live()
+	b, err := b.live()
+	if err != nil {
+		return nil, err
+	}
 	if err := r.WorkbenchAlive(ctx, b); err != nil {
 		return nil, err
 	}
@@ -1130,7 +1166,7 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	if !json.Valid(args) {
 		return nil, &ValidationError{Msg: "arguments are not valid JSON"}
 	}
-	args, b, err := workbenchArgOf(ctx, r.db, t, args, b)
+	args, b, err = workbenchArgOf(ctx, r.db, t, args, b)
 	if err != nil {
 		return nil, err
 	}

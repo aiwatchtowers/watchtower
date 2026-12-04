@@ -257,7 +257,7 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if err != nil {
 		return nil, err
 	}
-	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench, mcpStderr)
+	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
 }
 
@@ -268,19 +268,11 @@ const chatWorkbenchFlag = "chat-workbench"
 // chatWorkbenchFunc is a chat binding's Binding.WorkbenchIDFunc: the
 // workbench the chat's context (or, with none, hint) names, re-read on every
 // registry call, so a workbench deleted mid-chat stops binding the next call
-// and the chat keeps its other tools. A failed read is one line on warn and
-// no workbench (0): the workbench tools then need their workbench_id.
-func chatWorkbenchFunc(database *db.DB, contextType, contextID string, hint int64, warn io.Writer) func() int64 {
-	if warn == nil {
-		warn = io.Discard
-	}
-	return func() int64 {
-		id, err := tools.ResolveChatWorkbench(context.Background(), database, contextType, contextID, hint)
-		if err != nil {
-			fmt.Fprintf(warn, "watchtower: resolving the chat's workbench: %v; workbench tools need workbench_id\n", err)
-			return 0
-		}
-		return id
+// and the chat keeps its other tools. A failed read is an error, which fails
+// the call (Binding.WorkbenchIDFunc): never an unbound chat by accident.
+func chatWorkbenchFunc(database *db.DB, contextType, contextID string, hint int64) func() (int64, error) {
+	return func() (int64, error) {
+		return tools.ResolveChatWorkbench(context.Background(), database, contextType, contextID, hint)
 	}
 }
 

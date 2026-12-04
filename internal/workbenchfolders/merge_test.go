@@ -556,3 +556,42 @@ func TestMergeOfAMissingBench(t *testing.T) {
 	_, err = d.GetWorkbench(a)
 	require.NoError(t, err)
 }
+
+// A chat's proposal of a workbench tool pins its bench in args_json, not in
+// its context: a pending or approved one naming B is re-pinned to A, so its
+// Apply passes the registry's workbench re-check; a decided row, a row
+// naming another bench and a session row keep their arguments.
+func TestMergeRePinsOpenChatProposals(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	other := bench(t, d, "misc", dir(t, "misc"))
+	insert := func(args, status string) int64 {
+		res, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, surface, context_type, context_id, status)
+			VALUES ('update_target', ?, 'main', '', '', ?)`, args, status)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	pinned := func(wb int64) string { return fmt.Sprintf(`{"target_id":5,"status":"done","workbench_id":%d}`, wb) }
+	pending, approved := insert(pinned(b), "pending"), insert(pinned(b), "approved")
+	applied, failed := insert(pinned(b), "applied"), insert(pinned(b), "failed")
+	elsewhere := insert(pinned(other), "pending")
+	unpinned := insert(`{"target_id":5,"status":"done"}`, "pending")
+
+	_, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	args := func(id int64) string {
+		var s string
+		require.NoError(t, d.QueryRow(`SELECT args_json FROM agent_actions WHERE id = ?`, id).Scan(&s))
+		return s
+	}
+	assert.JSONEq(t, pinned(a), args(pending))
+	assert.JSONEq(t, pinned(a), args(approved))
+	assert.JSONEq(t, pinned(b), args(applied), "history keeps the bench it ran on")
+	assert.JSONEq(t, pinned(b), args(failed))
+	assert.JSONEq(t, pinned(other), args(elsewhere))
+	assert.JSONEq(t, `{"target_id":5,"status":"done"}`, args(unpinned))
+}

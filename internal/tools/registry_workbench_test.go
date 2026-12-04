@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -375,4 +376,77 @@ func TestGetAsk_ChatReadDoesNotDeliver(t *testing.T) {
 	_, err = reg.CallRead(context.Background(), "get_ask", args, directBinding(fx.a))
 	require.NoError(t, err)
 	assert.Equal(t, "delivered", storedAsk(t, fx.d, fx.a, id).Status)
+}
+
+// get_review from a chat returns the round without delivering it: the round
+// keeps waiting for the session it was sent to, and that session's read
+// delivers it.
+func TestGetReview_ChatReadLeavesRoundWaiting(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := askRegistry(t, fx.d, "")
+	rid := seedSentReviewRound(t, fx.d, fx.a, "a.go", 10, 12, "x := 1", "rename x")
+	args := json.RawMessage(fmt.Sprintf(`{"round_id":%d}`, rid))
+	_, err := reg.CallRead(context.Background(), "get_review", args, chatBinding("main", fx.a))
+	require.NoError(t, err)
+	r, err := fx.d.GetReviewRound(fx.a, rid)
+	require.NoError(t, err)
+	assert.Equal(t, "sent", r.Status, "a chat's read is no delivery")
+	_, err = reg.CallRead(context.Background(), "get_review", args, directBinding(fx.a))
+	require.NoError(t, err)
+	r, err = fx.d.GetReviewRound(fx.a, rid)
+	require.NoError(t, err)
+	assert.Equal(t, "delivered", r.Status)
+}
+
+// A chat is no terminal session even when its process inherited
+// WATCHTOWER_TERMINAL_SESSION_ID: its ask is session-less, at Propose and at
+// Apply alike; a workbench session's ask with the same env is bound.
+func TestAskOwner_ChatIgnoresTerminalSessionEnv(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	session := seedTerminalSession(t, fx.d, fx.a)
+	reg := askRegistry(t, fx.d, strconv.FormatInt(session, 10))
+	ctx := context.Background()
+	rc, err := reg.Propose(ctx, "ask_owner", json.RawMessage(strings.Replace(questionAsk, `"reason"`,
+		fmt.Sprintf(`"workbench_id":%d,"reason"`, fx.a), 1)), chatBinding("main", 0))
+	require.NoError(t, err)
+	ok, err := reg.Approve(ctx, rc.ActionID, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	applied, err := reg.Apply(ctx, rc.ActionID)
+	require.NoError(t, err)
+	require.Equal(t, "applied", applied.Status, applied.Error)
+	var out map[string]any
+	require.NoError(t, json.Unmarshal([]byte(applied.ResultJSON), &out))
+	assert.False(t, storedAsk(t, fx.d, fx.a, askID(t, out)).SessionID.Valid, "a chat's ask names no session")
+
+	sessionAsk := storedAsk(t, fx.d, fx.a, askID(t, mustApply(t, reg, fx.a, "ask_owner", questionAskTitled("Which cache?"))))
+	assert.Equal(t, session, sessionAsk.SessionID.Int64, "a workbench session's ask is bound")
+}
+
+// A chat lists the workbench tools with chat wording: no write says it is
+// applied immediately or speaks of a terminal session — each says it is a
+// proposal; a workbench session keeps the session wording.
+func TestListFor_ChatGetsProposalWording(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := askRegistry(t, fx.d, "")
+	for _, surface := range AllChatSurfaces() {
+		for _, tl := range reg.ListFor(chatBinding(surface, 0)) {
+			if !tl.AcceptsWorkbenchArg {
+				continue
+			}
+			assert.NotContains(t, tl.Description, "Applied immediately", "%s on %s", tl.Name, surface)
+			assert.NotContains(t, tl.Description, "this session", "%s on %s", tl.Name, surface)
+			if tl.Access == AccessWrite {
+				assert.Contains(t, tl.Description, "records a proposal", "%s on %s", tl.Name, surface)
+			}
+		}
+	}
+	for _, tl := range reg.ListFor(directBinding(fx.a)) {
+		if tl.Name == "update_target" {
+			assert.Contains(t, tl.Description, "Applied immediately.", "a session keeps its wording")
+		}
+	}
+	got, ok := reg.Get("update_target")
+	require.True(t, ok)
+	assert.Contains(t, got.Description, "Applied immediately.", "the chat copy leaves the registered tool alone")
 }

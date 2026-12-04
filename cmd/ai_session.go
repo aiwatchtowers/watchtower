@@ -106,9 +106,6 @@ func runAISession(cmd *cobra.Command, _ []string) error {
 		return fail(chat.CodeInternal, err.Error())
 	}
 	mcpArgs := sessionMCPArgs(aiSessionFlagSurface, conv, turnFile, chatProjectID)
-	if aiSessionFlagChatWorkbench > 0 {
-		mcpArgs = append(mcpArgs, "--"+chatWorkbenchFlag, strconv.FormatInt(aiSessionFlagChatWorkbench, 10))
-	}
 
 	backend, err := routedSessionBackend(cmd, cfg, database, dbPath, conv, turnFile, project, chatProjectID, mcpArgs, cancel)
 	if err != nil {
@@ -179,7 +176,8 @@ func loadSessionProject(database *db.DB, projectID int64) (*db.ChatProjectContex
 
 // sessionMCPArgs are the chat-mode MCP server's arguments: the running turn
 // is read from turnFile at propose time (spec §1.2); a project chat passes
-// its chat project on so search_knowledge prefers the pinned sources.
+// its chat project on so search_knowledge prefers the pinned sources, and
+// --chat-workbench its workbench hint.
 func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, chatProjectID int64) []string {
 	args := []string{"--chat", "--surface", surface,
 		"--conversation", strconv.FormatInt(conv.ID, 10), "--turn-file", turnFile}
@@ -188,6 +186,9 @@ func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, 
 	}
 	if chatProjectID > 0 {
 		args = append(args, "--chat-project", strconv.FormatInt(chatProjectID, 10))
+	}
+	if aiSessionFlagChatWorkbench > 0 {
+		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiSessionFlagChatWorkbench, 10))
 	}
 	return args
 }
@@ -239,8 +240,7 @@ func sessionToolBinding(w sessionWiring) tools.Binding {
 		Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 		ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		TurnIDFunc: chat.TurnFileReader(w.turnFile), ChatProjectID: w.chatProjectID,
-		WorkbenchIDFunc: chatWorkbenchFunc(w.database, w.conv.ContextType, w.conv.ContextID,
-			aiSessionFlagChatWorkbench, w.warn),
+		WorkbenchIDFunc: chatWorkbenchFunc(w.database, w.conv.ContextType, w.conv.ContextID, aiSessionFlagChatWorkbench),
 	}
 }
 

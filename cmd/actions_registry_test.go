@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/tools"
@@ -492,4 +493,26 @@ func TestBuildToolRegistry_TuningToolsOnWorkbench(t *testing.T) {
 		assert.False(t, main[name], "%s leaked onto main", name)
 	}
 	assert.Empty(t, tools.UndecidedReadTools(reg.All()))
+}
+
+// Every workbench write tool a chat is offered is named in that surface's
+// actions contract (spec 2026-12-03 §1): the prompt and the tool list agree,
+// on the Mac's chats (Swift twin, same fixtures) and the Go engine's.
+func TestBuildToolRegistry_ChatContractNamesItsWorkbenchWrites(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	for _, surface := range tools.AllChatSurfaces() {
+		contract := chat.ActionsContract(surface)
+		var named int
+		for _, tl := range reg.ListFor(tools.Binding{Surface: surface}) {
+			if tl.AcceptsWorkbenchArg && tl.Access == tools.AccessWrite {
+				named++
+				assert.Contains(t, contract, "- "+tl.Name+" — ", "%s on %s", tl.Name, surface)
+			}
+		}
+		assert.NotZero(t, named, surface)
+	}
 }

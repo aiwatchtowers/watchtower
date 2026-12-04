@@ -130,8 +130,9 @@ type scopeOwner struct{ noun, addHint string }
 
 // sessionKnowledgeScope resolves the bound session's scope and names whose
 // it is: the workbench's (a workbench session) or the chat project's (a
-// project chat). A chat may carry both (a project chat bound to a workbench
-// by --chat-workbench): the workbench's scope wins.
+// project chat). A chat's workbench never reaches it: on a chat surface the
+// registry clears WorkbenchID for every tool but the workbench tools
+// (workbenchArgOf), so a project chat keeps its project's scope (PROJ-08).
 func sessionKnowledgeScope(ctx context.Context, d *db.DB, b Binding) (kb.Scope, []string, scopeOwner, error) {
 	if b.WorkbenchID != 0 {
 		scope, unresolved, err := WorkbenchKnowledgeScope(ctx, d, b.WorkbenchID)

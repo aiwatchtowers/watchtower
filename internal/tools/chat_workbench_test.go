@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"testing"
@@ -129,17 +130,15 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	target := db.SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "Acme feature")
 	reg := workbenchRegistry(t, d)
 	b := Binding{Surface: "target", ConversationID: 7, ContextType: "target", ContextID: strconv.FormatInt(target, 10),
-		WorkbenchIDFunc: func() int64 {
-			id, err := ResolveChatWorkbench(context.Background(), d, "target", strconv.FormatInt(target, 10), 0)
-			require.NoError(t, err)
-			return id
+		WorkbenchIDFunc: func() (int64, error) {
+			return ResolveChatWorkbench(context.Background(), d, "target", strconv.FormatInt(target, 10), 0)
 		}}
-	assert.Equal(t, wb, b.live().WorkbenchID)
+	assert.Equal(t, wb, liveWorkbenchID(t, b))
 	_, err := reg.CallRead(context.Background(), "workbench_board", json.RawMessage(`{}`), b)
 	require.NoError(t, err, "a bound chat reads its board without naming it")
 
 	require.NoError(t, d.DeleteWorkbench(wb))
-	assert.Equal(t, int64(0), b.live().WorkbenchID, "the binding falls back to no workbench")
+	assert.Equal(t, int64(0), liveWorkbenchID(t, b), "the binding falls back to no workbench")
 	_, err = reg.CallRead(context.Background(), "list_targets", json.RawMessage(`{}`), b)
 	require.NoError(t, err, "the chat's other tools keep working")
 	_, err = reg.CallRead(context.Background(), "workbench_board", json.RawMessage(`{}`), b)
@@ -169,4 +168,33 @@ func TestChatBinding_OtherToolsKeepTheUnboundScope(t *testing.T) {
 	shown, err := json.Marshal(board)
 	require.NoError(t, err)
 	assert.Contains(t, string(shown), "Alpha feature")
+}
+
+// liveWorkbenchID is the workbench b binds one call to.
+func liveWorkbenchID(t *testing.T, b Binding) int64 {
+	t.Helper()
+	live, err := b.live()
+	require.NoError(t, err)
+	return live.WorkbenchID
+}
+
+// A bound chat whose workbench cannot be read fails the call — read or
+// write — instead of running unbound, where it could name another
+// workbench: no row is written.
+func TestChatBinding_ResolveErrorFailsClosed(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := workbenchRegistry(t, fx.d)
+	ctx := context.Background()
+	readErr := errors.New("database is locked")
+	b := Binding{Surface: "target", ConversationID: 7, ContextType: "target", ContextID: strconv.FormatInt(fx.aTarget, 10),
+		WorkbenchIDFunc: func() (int64, error) { return 0, readErr }}
+
+	_, err := reg.Propose(ctx, "update_target", json.RawMessage(fmt.Sprintf(
+		`{"target_id":%d,"status":"in_progress","reason":"r","workbench_id":%d}`, fx.bTarget, fx.b)), b)
+	require.ErrorIs(t, err, readErr)
+	assert.Equal(t, 0, countActions(t, fx.d), "nothing recorded")
+	_, err = reg.CallRead(ctx, "workbench_board", json.RawMessage(fmt.Sprintf(`{"workbench_id":%d}`, fx.b)), b)
+	require.ErrorIs(t, err, readErr)
+	require.ErrorIs(t, reg.WorkbenchAlive(ctx, b), readErr)
+	assert.NotEmpty(t, reg.ListFor(b), "the tool list is still served; each call fails")
 }
