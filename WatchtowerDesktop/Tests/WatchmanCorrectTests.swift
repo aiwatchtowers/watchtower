@@ -502,7 +502,12 @@ final class WatchmanCorrectTests: XCTestCase {
 
         let first = Task { await vm.undo(1840) }
         for _ in 0..<10_000 where !held.entered { await Task.yield() }
-        XCTAssertTrue(held.entered)
+        guard held.entered else {
+            XCTFail("the first Undo never reached the tower")
+            first.cancel()
+            held.release()
+            return
+        }
         XCTAssertEqual(vm.page?.decided.first?.undoing, true)
         await vm.undo(1840) // a regressed guard sends it: the gate lets it through, the count fails
         held.release()
@@ -521,24 +526,38 @@ final class WatchmanCorrectTests: XCTestCase {
         var actions = WatchmanJournalViewModel.Actions.none
         actions.undo = { _ in true }
         let nightDate = date("2026-11-16T12:00:00Z")
-        let vm = WatchmanJournalViewModel(read: { try await reads.next() }, actions: actions)
+        let vm = WatchmanJournalViewModel(read: { await reads.next() }, actions: actions)
         vm.apply(.success(.init(nights: [WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: true)])],
                                 deciding: [])))
+        let stale = WatchmanJournalViewModel.Snapshot(
+            nights: [WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: true)])], deciding: [])
+        let after = WatchmanJournalViewModel.Snapshot(
+            nights: [WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: false)])], deciding: [])
 
-        let undo = Task { await vm.undo(1840) }
-        for _ in 0..<10_000 where reads.made < 1 { await Task.yield() }
-        let tick = Task { await vm.load() }
-        for _ in 0..<10_000 where reads.made < 2 { await Task.yield() }
-        XCTAssertEqual(reads.made, 2)
+        // Each read is known by the task that issued it, so an order flip
+        // cannot answer the wrong one.
+        let undo = Task { await HeldReads.$reader.withValue("undo") { await vm.undo(1840) } }
+        guard await reads.issued("undo") else {
+            XCTFail("Undo's reread never started")
+            undo.cancel()
+            reads.answerAll(stale)
+            return
+        }
+        let tick = Task { await HeldReads.$reader.withValue("tick") { await vm.load() } }
+        guard await reads.issued("tick") else {
+            XCTFail("the tick's read never started")
+            undo.cancel()
+            tick.cancel()
+            reads.answerAll(stale)
+            return
+        }
 
-        let stale = WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: true)])
-        reads.answer(0, .init(nights: [stale], deciding: []))
+        reads.answer("undo", stale)
         await undo.value
         XCTAssertEqual(vm.page?.decided.first?.canUndo, true, "Undo's own reread lost the token: the card is stale")
         XCTAssertEqual(vm.page?.decided.first?.undoing, true, "so its Undo stays off")
 
-        let after = WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: false)])
-        reads.answer(1, .init(nights: [after], deciding: []))
+        reads.answer("tick", after)
         await tick.value
         XCTAssertEqual(vm.page?.decided.first?.canUndo, false)
         XCTAssertEqual(vm.page?.decided.first?.undoing, false)
@@ -581,21 +600,46 @@ final class WatchmanCorrectTests: XCTestCase {
         }
     }
 
-    /// Journal reads the test answers one by one, in the order it chooses.
+    /// Journal reads held until the test answers them, each known by the
+    /// task that issued it (`reader`, a task-local name).
     private final class HeldReads: @unchecked Sendable {
+        @TaskLocal static var reader = ""
         private let lock = NSLock()
-        private var pending: [CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>] = []
-        /// Reads made so far (answered or not).
-        var made: Int { lock.withLock { pending.count } }
+        private var pending: [(reader: String, read: CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>)] = []
 
-        func next() async throws -> WatchmanJournalViewModel.Snapshot {
-            await withCheckedContinuation { continuation in lock.withLock { pending.append(continuation) } }
+        func next() async -> WatchmanJournalViewModel.Snapshot {
+            let reader = Self.reader
+            return await withCheckedContinuation { continuation in
+                lock.withLock { pending.append((reader, continuation)) }
+            }
         }
 
-        /// Answers the `index`-th read (counted from the first ever made).
-        func answer(_ index: Int, _ snapshot: WatchmanJournalViewModel.Snapshot) {
-            let continuation = lock.withLock { pending[index] }
-            continuation.resume(returning: snapshot)
+        /// Whether `reader` has a read waiting, turning the executor a
+        /// bounded number of times (no clock) for it to start.
+        func issued(_ reader: String) async -> Bool {
+            for _ in 0..<10_000 {
+                if lock.withLock({ pending.contains { $0.reader == reader } }) { return true }
+                await Task.yield()
+            }
+            return lock.withLock { pending.contains { $0.reader == reader } }
+        }
+
+        /// Answers `reader`'s waiting read; nothing when it has none.
+        func answer(_ reader: String, _ snapshot: WatchmanJournalViewModel.Snapshot) {
+            let read = lock.withLock { () -> CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>? in
+                guard let index = pending.firstIndex(where: { $0.reader == reader }) else { return nil }
+                return pending.remove(at: index).read
+            }
+            read?.resume(returning: snapshot)
+        }
+
+        /// Answers every waiting read (a failed test's cleanup).
+        func answerAll(_ snapshot: WatchmanJournalViewModel.Snapshot) {
+            let reads = lock.withLock { () -> [CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>] in
+                defer { pending = [] }
+                return pending.map(\.read)
+            }
+            reads.forEach { $0.resume(returning: snapshot) }
         }
     }
 
