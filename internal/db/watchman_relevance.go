@@ -16,8 +16,14 @@ import (
 // WatchmanArmedAncestor is the nearest of targetID and its ancestors that is
 // armed itself (scope target); 0 when none is.
 func (db *DB) WatchmanArmedAncestor(targetID int64) (int64, error) {
+	return watchmanArmedAncestorOn(context.Background(), db, targetID)
+}
+
+// watchmanArmedAncestorOn is WatchmanArmedAncestor read through q (a write
+// transaction re-reads it in its own snapshot).
+func watchmanArmedAncestorOn(ctx context.Context, q Querier, targetID int64) (int64, error) {
 	var id sql.NullInt64
-	err := db.QueryRow(`WITH RECURSIVE up(id, depth) AS (
+	err := q.QueryRowContext(ctx, `WITH RECURSIVE up(id, depth) AS (
 			SELECT ?, 0 WHERE ? > 0
 			UNION
 			SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id WHERE t.parent_id IS NOT NULL AND up.depth < 64

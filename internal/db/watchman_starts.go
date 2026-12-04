@@ -133,34 +133,37 @@ func (db *DB) ParkWatchmanStartCard(ctx context.Context, c WatchmanStartCard, no
 	return true, nil
 }
 
-// ParkWatchmanCap settles a cap hit in one write transaction: unless the
-// target was disarmed meanwhile (nothing is written, the item stays), it
-// writes the cap card when none was written since `since` (ref ('start',
-// -newest start id), read in the same transaction) and finishes the
-// requesting item superseded. Concurrent cap hits yield exactly one card and
-// every requester is settled.
+// ParkWatchmanCap settles a cap hit in one write transaction. The cap is the
+// armed target's (the nearest armed ancestor of c.TargetID, read in the
+// transaction): unless none is left (a disarm meanwhile: nothing is written,
+// the item stays), it writes the cap card on that armed target when none was
+// written there since `since` (ref ('start', -newest start id in its
+// subtree), read in the same transaction) and finishes the requesting item
+// superseded. Concurrent cap hits, from any leaf under it, yield exactly one
+// card and every requester is settled.
 func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, since, now time.Time) (carded bool, err error) {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	armed, err := watchmanTargetArmedTx(ctx, tx, c.TargetID)
-	if err != nil || !armed {
+	root, err := watchmanArmedAncestorOn(ctx, tx, c.TargetID)
+	if err != nil || root == 0 {
 		return false, err
 	}
 	var cards int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_items
 		WHERE kind = 'drive' AND outcome = 'parked' AND category = ? AND target_id = ? AND created_at >= ?`,
-		WatchmanCardCap, c.TargetID, wmTime(since)).Scan(&cards); err != nil {
-		return false, fmt.Errorf("reading watchman cap cards of target %d: %w", c.TargetID, err)
+		WatchmanCardCap, root, wmTime(since)).Scan(&cards); err != nil {
+		return false, fmt.Errorf("reading watchman cap cards of target %d: %w", root, err)
 	}
 	if cards == 0 {
 		var latest int64
-		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM watchman_starts WHERE target_id = ?`, c.TargetID).Scan(&latest); err != nil {
-			return false, fmt.Errorf("reading the newest watchman start of target %d: %w", c.TargetID, err)
+		if err := tx.QueryRowContext(ctx, watchmanStartsUnderCTE+`
+			SELECT COALESCE(MAX(id), 0) FROM watchman_starts WHERE target_id IN (SELECT id FROM down)`, root).Scan(&latest); err != nil {
+			return false, fmt.Errorf("reading the newest watchman start under target %d: %w", root, err)
 		}
-		c.RefID, c.Category = -latest, WatchmanCardCap
+		c.TargetID, c.RefID, c.Category = root, -latest, WatchmanCardCap
 		if err := insertWatchmanStartCardTx(ctx, tx, c, now); err != nil {
 			return false, err
 		}

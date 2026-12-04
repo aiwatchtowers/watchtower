@@ -633,3 +633,156 @@ func TestWatchmanFixStartMade_ConfirmedStartOfTheItemSince(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, made)
 }
+
+// armedTree is an armed root R with leaves L1 and L2 under it, plus an
+// unrelated target, on one workbench.
+type armedTree struct {
+	d                    *DB
+	wb, r, l1, l2, other int64
+	now, since           time.Time
+}
+
+func newArmedTree(t *testing.T) *armedTree {
+	t.Helper()
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	a := &armedTree{d: d, wb: wb, now: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}
+	a.since = a.now.Add(-24 * time.Hour)
+	a.r = SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "root")
+	a.l1 = SeedTestWorkbenchTarget(t, d, wb, nullID(a.r), "leaf 1")
+	a.l2 = SeedTestWorkbenchTarget(t, d, wb, nullID(a.r), "leaf 2")
+	a.other = SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "other")
+	a.arm(t, a.r)
+	return a
+}
+
+func (a *armedTree) arm(t *testing.T, id int64) {
+	t.Helper()
+	require.NoError(t, a.d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: id, ArmedAt: a.now, ArmedBy: "cli"}))
+}
+
+func (a *armedTree) seed(t *testing.T, target int64) {
+	t.Helper()
+	_, err := a.d.Exec(`INSERT INTO watchman_starts (target_id, cause, started_at) VALUES (?, 'restart', ?)`, target, wmTime(a.now))
+	require.NoError(t, err)
+}
+
+func (a *armedTree) claim(t *testing.T, leaf, root int64) (int64, WatchmanClaim) {
+	t.Helper()
+	id, res, err := a.d.ClaimWatchmanStartArmed(context.Background(),
+		WatchmanStart{TargetID: leaf, RootID: root, Cause: WatchmanStartFix, StartedAt: a.now}, 10, a.since)
+	require.NoError(t, err)
+	return id, res
+}
+
+func (a *armedTree) rows(t *testing.T, target int64) int {
+	t.Helper()
+	var n int
+	require.NoError(t, a.d.QueryRow(`SELECT COUNT(*) FROM watchman_starts WHERE target_id = ?`, target).Scan(&n))
+	return n
+}
+
+func (a *armedTree) reparent(t *testing.T, id, parent int64) {
+	t.Helper()
+	_, err := a.d.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, parent, id)
+	require.NoError(t, err)
+}
+
+func TestWatchmanArmedAncestor_Nearest(t *testing.T) {
+	a := newArmedTree(t)
+	got, err := a.d.WatchmanArmedAncestor(a.l1)
+	require.NoError(t, err)
+	assert.Equal(t, a.r, got, "a leaf under an armed root resolves to the root")
+
+	a.arm(t, a.l1)
+	got, err = a.d.WatchmanArmedAncestor(a.l1)
+	require.NoError(t, err)
+	assert.Equal(t, a.l1, got, "an armed target is its own armed ancestor")
+
+	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
+	leaf := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(c), "leaf under child")
+	a.arm(t, c)
+	got, err = a.d.WatchmanArmedAncestor(leaf)
+	require.NoError(t, err)
+	assert.Equal(t, c, got, "the nested armed target wins over its armed parent")
+
+	got, err = a.d.WatchmanArmedAncestor(a.other)
+	require.NoError(t, err)
+	assert.Zero(t, got, "nothing armed")
+}
+
+func TestCountWatchmanStartsUnder_CountsSubtree(t *testing.T) {
+	a := newArmedTree(t)
+	for _, id := range []int64{a.r, a.l1, a.l2, a.other} {
+		a.seed(t, id)
+	}
+	n, err := a.d.CountWatchmanStartsUnder(a.r, a.since)
+	require.NoError(t, err)
+	assert.Equal(t, 3, n, "the root and both leaves; the unrelated target is not counted")
+	n, err = a.d.CountWatchmanStartsUnder(a.l1, a.since)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n, "a leaf's subtree is itself")
+	n, err = a.d.CountWatchmanStartsUnder(a.r, a.now.Add(time.Second))
+	require.NoError(t, err)
+	assert.Zero(t, n, "outside the window")
+}
+
+func TestClaimWatchmanStart_CapAcrossLeaves(t *testing.T) {
+	a := newArmedTree(t)
+	for i := 0; i < 10; i++ {
+		a.seed(t, []int64{a.r, a.l1}[i%2])
+	}
+	id, res := a.claim(t, a.l2, a.r)
+	assert.Equal(t, WatchmanClaimCapped, res, "10 starts split over R and L1 cap L2")
+	assert.Zero(t, id)
+	assert.Zero(t, a.rows(t, a.l2))
+}
+
+func TestClaimWatchmanStart_DisarmedAfterResolve(t *testing.T) {
+	a := newArmedTree(t)
+	_, err := a.d.DeleteWatchmanArming("target", a.r)
+	require.NoError(t, err)
+	id, res := a.claim(t, a.l1, a.r)
+	assert.Equal(t, WatchmanClaimDisarmed, res)
+	assert.Zero(t, id)
+	assert.Zero(t, a.rows(t, a.l1))
+}
+
+func TestClaimWatchmanStart_ReparentedAfterResolve(t *testing.T) {
+	a := newArmedTree(t)
+	a.reparent(t, a.l1, a.other) // other is not armed
+	id, res := a.claim(t, a.l1, a.r)
+	assert.Equal(t, WatchmanClaimDisarmed, res)
+	assert.Zero(t, id)
+	assert.Zero(t, a.rows(t, a.l1))
+	got, err := a.d.WatchmanArmedAncestor(a.l1)
+	require.NoError(t, err)
+	assert.Zero(t, got, "the next resolve finds no armed ancestor")
+}
+
+func TestClaimWatchmanStart_MovedToOtherArmedRoot(t *testing.T) {
+	a := newArmedTree(t)
+	r2 := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "root 2")
+	a.arm(t, r2)
+	a.reparent(t, a.l1, r2)
+	id, res := a.claim(t, a.l1, a.r)
+	assert.Equal(t, WatchmanClaimMoved, res)
+	assert.Zero(t, id)
+	assert.Zero(t, a.rows(t, a.l1))
+	n, err := a.d.CountWatchmanStartsUnder(r2, a.since)
+	require.NoError(t, err)
+	assert.Zero(t, n, "R2 is not charged for the refused claim")
+
+	for i := 0; i < 10; i++ {
+		a.seed(t, a.l2) // R's budget is spent; R2's is not
+	}
+	id, res = a.claim(t, a.l1, r2)
+	assert.Equal(t, WatchmanClaimMade, res, "the next pass resolves R2 and counts under it")
+	assert.NotZero(t, id)
+	n, err = a.d.CountWatchmanStartsUnder(r2, a.since)
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
+	var target int64
+	require.NoError(t, a.d.QueryRow(`SELECT target_id FROM watchman_starts WHERE id = ?`, id).Scan(&target))
+	assert.Equal(t, a.l1, target, "the row keeps the leaf")
+}
