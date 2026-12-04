@@ -140,14 +140,15 @@ func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 		w.onMounted(ext)
 	}
 	opts := claudeSessionOptions(w, ext)
+	release := func() {}
 	if w.claudeAI.mode.On || ai.ChatBuiltinsOn() {
 		sink := newRegistrySinkFor(buildToolRegistry(w.cfg, w.database), w.database, tools.Binding{
 			Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 			ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		}, w.warn)
-		// Held for the life of this `ai session` process (one token per
-		// process); the kernel frees it when the process ends.
-		sink.holdLease(chatLeaseDir(w.dbPath))
+		// Held until the backend closes (a provider switch, the session's
+		// end); the kernel frees it if the process dies first.
+		release = sink.holdLease(chatLeaseDir(w.dbPath))
 		if w.claudeAI.mode.On {
 			opts = withClaudeAI(opts, w, ext, sink)
 		}
@@ -155,7 +156,7 @@ func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 			opts = withChatBuiltins(opts, w.database, sink)
 		}
 	}
-	return chat.NewClaudeBackend(opts), nil
+	return &leasedBackend{Backend: chat.NewClaudeBackend(opts), release: release}, nil
 }
 
 // newClaudeQueryChatGate switches a one-shot Claude chat run onto the

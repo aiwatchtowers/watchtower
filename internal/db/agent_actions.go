@@ -401,3 +401,48 @@ func (db *DB) SetToolTrust(tool, surface, trust string) error {
 	}
 	return nil
 }
+
+// CountOpenSessionActions counts the rows a session token left open
+// (pending, approved or executing): its liveness lease file is removed only
+// when there are none (cmd/chat_session_lease.go).
+func (db *DB) CountOpenSessionActions(token string) (int, error) {
+	var n int
+	err := db.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE session_token = ?
+		AND status IN ('pending', 'approved', 'executing')`, token).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting open session actions: %w", err)
+	}
+	return n, nil
+}
+
+// keptRuleOutcomeSQL is a builtin_tool_call row's result_json after an
+// expiry: its Allow always outcome (the rule/rule_error keys the approve
+// stored) read from the row's current value inside the UPDATE itself, so
+// an approve landing just before the expiry is never overwritten; ” for
+// a row holding none.
+const keptRuleOutcomeSQL = `CASE
+		WHEN NOT json_valid(result_json) THEN ''
+		WHEN json_type(result_json) != 'object' THEN ''
+		WHEN json_type(result_json, '$.rule') IS NULL AND json_type(result_json, '$.rule_error') IS NULL THEN ''
+		ELSE json_remove(result_json, '$.result') END`
+
+// ExpireAgentActionKeepingRule fails a session call whose session will
+// never run it (from one of from) with errMsg, keeping its Allow always
+// outcome (keptRuleOutcomeSQL). False means the row was in another state.
+func (db *DB) ExpireAgentActionKeepingRule(id int64, from []string, errMsg string) (bool, error) {
+	if len(from) == 0 {
+		return false, fmt.Errorf("expiring agent action %d: no source statuses", id)
+	}
+	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(from)), ",")
+	args := []any{errMsg, now, id}
+	for _, s := range from {
+		args = append(args, s)
+	}
+	res, err := db.Exec(`UPDATE agent_actions SET status = 'failed', result_json = `+keptRuleOutcomeSQL+`,
+		error = ?, applied_at = ? WHERE id = ? AND status IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return false, fmt.Errorf("expiring agent action %d: %w", id, err)
+	}
+	return db.actionChanged(id, res)
+}

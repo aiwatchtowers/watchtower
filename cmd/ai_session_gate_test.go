@@ -176,7 +176,7 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	cfg.AI.ClaudeAI.DisabledConnectors = []string{"Gmail"}
 	opts = withChatBuiltins(withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink), w.database, sink)
 	assert.Equal(t, ai.ClaudeAISessionBuiltinTools, opts.Tools)
-	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent,Skill", opts.AllowedTools)
+	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent", opts.AllowedTools)
 	hidden = strings.Split(opts.DisallowedTools, ",")
 	for _, n := range []string{"Bash", "Edit", "Write", "Read", "WebFetch", "Artifact"} {
 		assert.NotContains(t, hidden, n)

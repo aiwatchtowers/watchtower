@@ -258,7 +258,7 @@ func TestClaudeSessionOptions_QC02PerToolAllowlist(t *testing.T) {
 	ai.SetChatBuiltinsForTest(t, true)
 	opts = claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db",
 		conv: &db.ChatConversation{}}, ext)
-	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent,Skill", opts.AllowedTools)
+	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent", opts.AllowedTools)
 	assert.Equal(t, ai.ChatDisallowedTools+",mcp__acme__createIssue", opts.DisallowedTools)
 	assert.Equal(t, ai.SessionBuiltinTools, opts.Tools)
 }

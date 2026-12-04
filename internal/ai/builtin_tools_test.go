@@ -270,10 +270,10 @@ func TestChatBuiltins_DenyListCoversSnapshot(t *testing.T) {
 		for run, r := range chatBuiltinRuns(t, on) {
 			hidden := strings.Split(r.deny, ",")
 			for _, n := range known {
-				if on && slices.Contains(chatToolAliases, n) {
+				if alias, ok := approvedToolAliases[n]; on && ok && slices.Contains(approved[run], alias) {
 					// Another name of an approved tool: denying it hides
 					// the approved one.
-					assert.NotContains(t, hidden, n, "on=%v %s: %q names an approved tool", on, run, n)
+					assert.NotContains(t, hidden, n, "on=%v %s: %q names approved %q", on, run, n, alias)
 					continue
 				}
 				if !slices.Contains(approved[run], n) {
@@ -284,11 +284,25 @@ func TestChatBuiltins_DenyListCoversSnapshot(t *testing.T) {
 	}
 }
 
+// approvedToolAliases pins, apart from production's chatToolAliases, every
+// other name of an approved chat tool the CLI matches a deny entry against:
+// Task is Agent's former name (live, claude 2.1.336: denying Task hid Agent).
+var approvedToolAliases = map[string]string{"Task": "Agent"}
+
+// TestChatBuiltins_AliasesPinned: Task is known to the deny snapshot, so
+// the alias rule above is exercised.
+func TestChatBuiltins_AliasesPinned(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	assert.Contains(t, knownBuiltins(t), "Task")
+	assert.NotContains(t, strings.Split(ChatDisallowedTools, ","), "Task")
+	assert.Contains(t, strings.Split(DisallowedTools, ","), "Task", "a run without the chat set still denies it")
+}
+
 // gatedBuiltins are the chat built-ins the gate decides: never in
 // --allowedTools, so a sub-agent's or a skill's call of one reaches the
 // gate like the parent's.
 var gatedBuiltins = []string{"Bash", "BashOutput", "KillShell", "Edit", "Write", "NotebookEdit", "WebFetch",
-	"Read", "Grep", "Glob", "LS"}
+	"Read", "Grep", "Glob", "LS", "Skill"}
 
 // TestAllowedTools_NeverPreAllowsGatedTools: no chat run's --allowedTools
 // names a gated built-in, with the chat built-ins on or off; on, it names
@@ -307,7 +321,7 @@ func TestAllowedTools_NeverPreAllowsGatedTools(t *testing.T) {
 			}
 		}
 	}
-	assert.Equal(t, "ToolSearch,WebSearch,TodoWrite,Agent,Skill", chatPreAllowed)
+	assert.Equal(t, "ToolSearch,WebSearch,TodoWrite,Agent", chatPreAllowed)
 }
 
 // TestBuildArgs_ToolsAllowlist: every one-shot spawn — fresh, resumed, or

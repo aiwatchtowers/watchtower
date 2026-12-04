@@ -147,9 +147,10 @@ func (c *Client) streamJSONArgs(args []string) []string {
 // streamInput is a stream-json child's stdin: one line per write,
 // serialised, and refused once closed (the run's result came, or it ended).
 type streamInput struct {
-	mu   sync.Mutex
-	w    io.WriteCloser
-	open bool
+	mu     sync.Mutex // one line at a time
+	w      io.WriteCloser
+	closed atomic.Bool
+	once   sync.Once
 }
 
 func newStreamInput(cmd *exec.Cmd) (*streamInput, error) {
@@ -157,14 +158,14 @@ func newStreamInput(cmd *exec.Cmd) (*streamInput, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating stdin pipe: %w", err)
 	}
-	return &streamInput{w: w, open: true}, nil
+	return &streamInput{w: w}, nil
 }
 
 // write sends one line (its newline added).
 func (in *streamInput) write(line string) error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	if !in.open {
+	if in.closed.Load() {
 		return errors.New("claude input is closed")
 	}
 	_, err := io.WriteString(in.w, line+"\n")
@@ -172,17 +173,16 @@ func (in *streamInput) write(line string) error {
 }
 
 // close ends the input once; nil (a run without stream-json input) is a
-// no-op.
+// no-op. It never waits for a write: a write blocked on a child that
+// stopped reading its input is interrupted (the pipe's close fails it).
 func (in *streamInput) close() {
 	if in == nil {
 		return
 	}
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	if in.open {
-		in.open = false
+	in.once.Do(func() {
+		in.closed.Store(true)
 		_ = in.w.Close()
-	}
+	})
 }
 
 // queryProgram is the program Query starts for args: the CLI itself, or on
@@ -312,7 +312,9 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 		defer close(lines)
 		for {
 			line, err := reader.Next()
-			if err != nil {
+			// Nothing after a lost protocol line is forwarded: a result
+			// read past it must not end the run as a success.
+			if err != nil || (protocolLost != nil && protocolLost.Load()) {
 				return
 			}
 			if len(line) == 0 {
@@ -380,6 +382,7 @@ func (c *Client) queryStreamJSON(ctx context.Context, systemPrompt, userMessage 
 
 	switch {
 	case protocolLost != nil && protocolLost.Load() && result == nil:
+		// A result handled before the loss stands; none after it is read.
 		return "", nil, errOversizedProtocolLine
 	case result != nil && result.IsError:
 		return "", nil, providers.ClaudeResultFailure(result.Type, result.Subtype, result.IsError, result.Error, result.Result, result.limit,

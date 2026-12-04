@@ -300,3 +300,32 @@ func TestExpireSessionCalls_AsksTheLease(t *testing.T) {
 		assert.Equal(t, want, status, id)
 	}
 }
+
+// An Allow always approve that lands between the expiry's read of the row
+// and its UPDATE keeps its rule outcome: the UPDATE reads result_json
+// itself (codex r1 P2-3).
+func TestBuiltinCall_ExpiryKeepsAnApproveThatLandedAfterTheRead(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	id := proposeBuiltinWithKey(t, reg, "Bash\x00curl")
+	stale, err := database.GetAgentAction(id) // the expiry's read: pending, no outcome yet
+	require.NoError(t, err)
+	_, _, err = reg.ApproveSeenAlways(context.Background(), id, nil, "")
+	require.NoError(t, err)
+	ok, err := reg.expireSessionRow(stale, []string{"pending", "approved"}, "session ended before approval")
+	require.NoError(t, err)
+	require.True(t, ok)
+	row, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.JSONEq(t, `{"rule":"saved"}`, row.ResultJSON)
+
+	// A connector call's result_json is still cleared; a builtin row with
+	// no outcome stays empty.
+	plain := proposeBuiltinWithKey(t, reg, "Bash\x00wget")
+	ok, err = reg.ExpireSessionCall(plain, sessionToken, "stopped")
+	require.NoError(t, err)
+	require.True(t, ok)
+	row, err = database.GetAgentAction(plain)
+	require.NoError(t, err)
+	assert.Empty(t, row.ResultJSON)
+}

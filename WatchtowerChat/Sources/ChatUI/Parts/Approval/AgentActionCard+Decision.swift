@@ -7,7 +7,8 @@ import WatchtowerDesign
 extension AgentActionCard {
     /// How a pending row offers Approve.
     public enum PendingApproval: Equatable {
-        /// A session-applied call: Approve while the chat session holds it and the card can read it.
+        /// A claude.ai connector call: Approve while the chat session holds it and the card can read it. A chat's
+        /// built-in call (`builtin_tool_call`), session-applied too, keeps the digest-pinned individual Approve.
         case session
         /// A Slack send the owner can edit: Approve & send once a workspace is chosen and the text is sendable.
         case slack(SlackSendProposal)
@@ -35,7 +36,7 @@ extension AgentActionCard {
     }
 
     public static func pendingApproval(for action: ChatAgentAction, editsSlack: Bool) -> PendingApproval {
-        if action.isSessionApplied { return .session }
+        if action.tool == ConnectorCallProposal.tool { return .session }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
         guard action.approveDigest != nil else { return .none }
@@ -199,7 +200,7 @@ extension AgentActionCard {
             // A claimed row is being executed by another process: there is nothing the owner can decide about it
             // until it lands. (A session call whose session is gone will not land: no spinner.)
             if action.isExecuting {
-                if !action.isSessionApplied || sessionHolds { ProgressView().controlSize(.small) }
+                if action.tool != ConnectorCallProposal.tool || sessionHolds { ProgressView().controlSize(.small) }
             } else {
                 if action.isPending {
                     if availability != .hidden { pendingButtons(connector: connector) }

@@ -204,7 +204,7 @@ func newRegistrySinkFor(reg *tools.Registry, database *db.DB, b tools.Binding, w
 // alone, as before leases.
 func (s *registrySink) holdLease(dir string) (release func()) {
 	s.leaseDir = dir
-	release, err := holdChatLease(dir, s.token)
+	release, err := holdChatLease(dir, s.token, s.database)
 	if err != nil {
 		fmt.Fprintf(s.warn, "chat gate: no liveness lease (%v); a concurrent run may expire this run's cards\n", err)
 		return func() {}
@@ -342,6 +342,9 @@ func (s *registrySink) ExpireOrphans(context.Context) error {
 		live = chatLeaseLiveness(s.leaseDir)
 	}
 	n, err := s.reg.ExpireSessionCalls(s.binding.ConversationID, s.now().Add(-sessionCallOrphanAge), live)
+	if s.leaseDir != "" && err == nil {
+		sweepChatLeases(s.leaseDir, s.database)
+	}
 	if n > 0 {
 		fmt.Fprintf(s.warn, "chat gate: %d call(s) an ended session left open marked failed\n", n)
 	}

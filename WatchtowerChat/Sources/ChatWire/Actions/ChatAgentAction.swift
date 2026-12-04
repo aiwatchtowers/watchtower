@@ -159,7 +159,9 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
 
     /// Go's `Tool.AppliedBySession` tools: a claude.ai connector call and a chat's built-in call
     /// (`builtin_tool_call`, #2595) — only the chat whose CLI request waits runs them, so they are out of Approve all
-    /// and an approved one waiting for its session offers no Retry.
+    /// and an approved one waiting for its session offers no Retry. A built-in card still offers its own
+    /// digest-pinned Approve (`AgentActionCard.pendingApproval` is `.plain` for it; only a connector call is
+    /// `.session`).
     public static let sessionAppliedTools: Set<String> = [ConnectorCallProposal.tool, builtinToolCallTool]
 
     /// Go's `tools.BuiltinToolCallTool`.

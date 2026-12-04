@@ -7,8 +7,8 @@ import (
 )
 
 // ChatToolRule is one "Allow always" rule of a chat's built-in tools
-// (chat_tool_rules): Tool is Bash, Edit, Read or WebFetch, Pattern what the
-// rule covers (a program, a folder or a host).
+// (chat_tool_rules): Tool is Bash, Edit, Read, WebFetch or Skill, Pattern
+// what the rule covers (a program, a folder, a host or a skill name).
 type ChatToolRule struct {
 	ID        int64  `json:"id"`
 	Tool      string `json:"tool"`

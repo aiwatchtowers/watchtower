@@ -3,10 +3,11 @@ package ai
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -119,22 +120,33 @@ func TestQuery_StreamJSONWithoutSandboxRefused(t *testing.T) {
 	assert.ErrorIs(t, got, ErrStreamJSONNoSandbox)
 }
 
-// writeReapedMockClaude is writeMockClaude whose every process (the stub
-// and anything it started) is killed when the test ends, and waited for:
-// a stub left blocked on its input never outlives its test.
+// writeReapedMockClaude is writeMockClaude whose process group (the stub
+// leads it: ConfigureChild) is killed when the test ends, with a bounded
+// wait for it to go: a stub left blocked on its input never outlives its
+// test. The stub records its pid first.
 func writeReapedMockClaude(t *testing.T, script string) string {
 	t.Helper()
-	path := writeMockClaude(t, script)
-	dir := filepath.Dir(path)
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "pid")
+	path := filepath.Join(dir, "claude")
+	require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho $$ > '"+pidFile+"'\n"+script), 0o755))
 	t.Cleanup(func() {
-		for {
-			_ = exec.Command("pkill", "-KILL", "-f", dir).Run()
-			out, _ := exec.Command("pgrep", "-f", dir).Output()
-			if strings.TrimSpace(string(out)) == "" {
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
+		raw, err := os.ReadFile(pidFile)
+		if err != nil {
+			return // never started
 		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err != nil || pid <= 1 {
+			return
+		}
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			if syscall.Kill(-pid, 0) != nil {
+				return // the group is gone
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Errorf("stub process group %d survived its test", pid)
 	})
 	return path
 }
@@ -217,4 +229,93 @@ read -r answer
 	defer cancel()
 	_, _, err := cl.QuerySync(ctx, "sys", "hi", "")
 	assert.ErrorIs(t, err, errOversizedProtocolLine)
+}
+
+// blockingGate answers every control request with a line far over a pipe's
+// buffer, from its own goroutine: written to a child that no longer reads
+// its input, the write blocks.
+type blockingGate struct{ recordingGate }
+
+func (g *blockingGate) Control(line string, write func(string) error) {
+	g.answered.Add(1)
+	go func() {
+		defer g.answered.Done()
+		_ = write(`{"type":"control_response","pad":"` + strings.Repeat("x", 4<<20) + `"}`)
+	}()
+}
+
+// A child that stops reading its input while a gate's answer is being
+// written: the run's end of input (after the result) never waits for that
+// write, the drain bound cuts the child, and the result stands
+// (codex r1 P2-4).
+func TestQuery_GatedCloseNeverWaitsForABlockedWrite(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	old := streamDrainGrace
+	streamDrainGrace = 50 * time.Millisecond
+	t.Cleanup(func() { streamDrainGrace = old })
+	cl := gatedChatClient(t, "")
+	g := &blockingGate{}
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: g, Wrap: unwrapped})
+	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
+printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"tu1"}}'
+sleep 0.2
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","result":"done","session_id":"s1"}'
+exec sleep 60
+`)
+	text, err := runGatedQuery(t, cl, "hi")
+	require.NoError(t, err)
+	assert.Contains(t, text, "done")
+	g.answered.Wait() // the blocked write was interrupted, not left hanging
+}
+
+// A result the child writes right after a lost protocol line is never read
+// as the run's success: forwarding stops at the loss (codex r1 P2-5).
+func TestQuerySync_GatedResultAfterLostLineIsNotASuccess(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	old := maxStreamLine
+	maxStreamLine = 256
+	t.Cleanup(func() { maxStreamLine = old })
+	big := strings.Repeat("x", 1024)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
+printf '%s\n%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"`+big+`"},"tool_use_id":"tu1"}}' '{"type":"result","subtype":"success","result":"done","session_id":"s1"}'
+exec sleep 60
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_, _, err := cl.QuerySync(ctx, "sys", "hi", "")
+	assert.ErrorIs(t, err, errOversizedProtocolLine)
+}
+
+// A stream-json run whose child writes a second result never hangs on the
+// session-id channel a caller left unread (live item-8 probe, 2026-12-04:
+// the run blocked 14 min on the second send).
+func TestQuery_GatedSecondResultNeverBlocks(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	cl := gatedChatClient(t, "")
+	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
+	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg
+printf '%s\n' '{"type":"result","subtype":"success","result":"one","session_id":"s1"}'
+printf '%s\n' '{"type":"result","subtype":"success","result":"two","session_id":"s1"}'
+exit 0
+`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	textCh, errCh, _ := cl.Query(ctx, "sys", "hi", "") // the session id is never read
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		for range textCh {
+		}
+		for range errCh {
+		}
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second): // a failure bound only: a passing run ends at once
+		cancel()
+		t.Fatal("the run hung on its second result")
+	}
 }

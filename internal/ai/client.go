@@ -615,9 +615,11 @@ const ClaudeAISessionBuiltinTools = ChatBuiltinTools + ",Artifact"
 
 // chatPreAllowed are the chat built-ins in --allowedTools (P5): they name no
 // path and run nothing on the Mac by themselves. No gated built-in is ever
-// pre-allowed (TestAllowedTools_NeverPreAllowsGatedTools): a sub-agent's or
-// a skill's call of Bash or Edit then reaches the gate like the parent's.
-const chatPreAllowed = "ToolSearch,WebSearch,TodoWrite,Agent,Skill"
+// pre-allowed (TestAllowedTools_NeverPreAllowsGatedTools): a sub-agent's
+// call of Bash or Edit then reaches the gate like the parent's. Skill is
+// gated (P5 amended, ask #2119): an active skill's own allowed-tools skip
+// the gate, so the Skill call itself gets the card.
+const chatPreAllowed = "ToolSearch,WebSearch,TodoWrite,Agent"
 
 // ChatDisallowedTools is the deny list of a chat run with the chat built-ins
 // on: every known built-in outside ChatBuiltinTools (defence in depth behind
@@ -1061,19 +1063,27 @@ func (c *Client) Query(ctx context.Context, systemPrompt, userMessage, _ string)
 
 			hint := limits.Observe(line)
 			if event.Type == "result" {
-				// The turn is over: ending the input ends the child.
-				in.close()
+				// The turn is over: ending the input ends the child. The
+				// drain bound is armed first, so nothing after the result
+				// can hold the run.
 				if in != nil && drain == nil {
 					drain = time.AfterFunc(streamDrainGrace, func() {
 						drainCut.Store(true)
 						cancelRun()
 					})
 				}
+				in.close()
 				event.limit = hint
 				captured := event
 				lastResult = &captured
+				// The first result's session id is the run's; a later
+				// result (a stream-json run may write more than one) must
+				// never block on a caller that read the first or none.
 				if event.SessionID != "" {
-					sidCh <- event.SessionID
+					select {
+					case sidCh <- event.SessionID:
+					default:
+					}
 				}
 			}
 

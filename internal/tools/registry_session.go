@@ -159,18 +159,18 @@ func (r *Registry) ExpireSessionCall(id int64, token, reason string) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	return r.db.TransitionAgentAction(id, []string{"pending", "approved"}, "failed", keptRuleOutcome(row), reason)
+	return r.expireSessionRow(row, []string{"pending", "approved"}, reason)
 }
 
-// keptRuleOutcome is the result_json an expired row keeps: a
-// builtin_tool_call row's Allow always outcome ({"rule"|"rule_error": …}),
-// "" for every other row. Only the approve writes it and the claim keeps
-// it, so the row read before the conditional transition still holds it.
-func keptRuleOutcome(row *db.AgentAction) string {
-	if row == nil || row.Tool != BuiltinToolCallTool {
-		return ""
+// expireSessionRow fails row (from one of from) with msg. A
+// builtin_tool_call row keeps its Allow always outcome, read inside the
+// UPDATE (an approve landing just before is kept); any other row's
+// result_json is cleared, as before.
+func (r *Registry) expireSessionRow(row *db.AgentAction, from []string, msg string) (bool, error) {
+	if row.Tool == BuiltinToolCallTool {
+		return r.db.ExpireAgentActionKeepingRule(row.ID, from, msg)
 	}
-	return withRuleOutcome(row.ResultJSON, "")
+	return r.db.TransitionAgentAction(row.ID, from, "failed", "", msg)
 }
 
 // SessionState is what a session token's liveness lease says about the
@@ -238,7 +238,7 @@ func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Tim
 			case state == SessionUnknown && !own && row.CreatedAt >= cutoff:
 				continue
 			}
-			ok, err := r.db.TransitionAgentAction(row.ID, []string{status}, "failed", keptRuleOutcome(&row), msg)
+			ok, err := r.expireSessionRow(&row, []string{status}, msg)
 			if err != nil {
 				return n, err
 			}

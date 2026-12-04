@@ -298,3 +298,27 @@ func TestBuiltinGate_StartSweepsOrphansWithoutClaudeAI(t *testing.T) {
 	assert.False(t, spawnedBefore, "the sweep runs before the first spawn")
 	assert.Equal(t, "failed", fx.sink.row(orphan).status)
 }
+
+// A Skill call files a builtin_tool_call card (P5 amended, ask #2119): the
+// card names the skill, warns about its own allowed tools and offers Allow
+// always for that one skill name.
+func TestBuiltinGate_SkillGetsACard(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		skill := `{"skill":"keybindings-help"}`
+		fx := builtinGateFake(t, nil, canUseTool("r1", "tu1", "Skill", "", skill))
+		h := startSession(t, NewClaudeBackend(fx.opts), nil)
+		h.next(EventSessionReady)
+		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "use the skill"})
+		h.until(EventToolWait)
+		row := fx.sink.row(1)
+		require.NotNil(t, row.builtin)
+		assert.Equal(t, BuiltinCall{TurnID: "t1", Tool: "Skill", Input: json.RawMessage(skill),
+			Cwd: fx.opts.Gate.Builtin.Cwd, AlwaysKey: connectorpolicy.AlwaysKey("Skill", "keybindings-help"),
+			AlwaysLabel: "Allow skill “keybindings-help” always",
+			Reason:      "runs the skill “keybindings-help”. " + connectorpolicy.SkillCardWarning}, *row.builtin)
+		require.True(t, fx.sink.approve(1, ""))
+		h.next(EventToolEnd)
+		h.next(EventTurnDone)
+		require.NoError(t, h.finish())
+	})
+}
