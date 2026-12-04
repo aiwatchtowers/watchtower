@@ -80,9 +80,12 @@ final class AgentToolsContractTests: XCTestCase {
         let block = AgentToolsContract.promptBlock(surface: .inboxTuning)
         XCTAssertEqual(block, try Self.goFixture("inbox_tuning"))
         XCTAssertEqual(AgentSurface.inboxTuning.rawValue, "inbox_tuning")
-        XCTAssertTrue(block.contains("an Inbox route waits for the owner's Accept on its card"))
+        XCTAssertTrue(block.contains("an Inbox route waits for the owner to approve the route"))
+        XCTAssertFalse(block.contains("Accept"), "the prompt serves the Mac and the iPhone: no device's control")
         XCTAssertTrue(block.contains("- draft_automation — "))
-        XCTAssertTrue(block.contains("- save_automation — "))
+        let save = try XCTUnwrap(block.split(separator: "\n").first { $0.hasPrefix("- save_automation — ") })
+        XCTAssertTrue(save.contains("the owner opens the draft from its card and saves it in the automation editor"))
+        XCTAssertFalse(save.contains("Approve on the card"), "Tune's save card has no Approve")
         XCTAssertTrue(Set(Self.named(block)).isSuperset(of: Self.named(AgentToolsContract.promptBlock(surface: .main))))
     }
 

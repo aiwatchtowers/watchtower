@@ -746,9 +746,12 @@ final class TargetChatViewModel {
     So "convert sub-items into sub-tasks" = emit one create_child_target per item.
 
     === TASK ACTIONS ===
-    Creating or changing tasks works ONLY through the blocks below. You have NO
-    todo list and NO task tool — never use any built-in to-do/task/sub-agent tool.
-    To create or change anything, output a fenced block exactly like:
+    Changes to THIS task and its vertical line (its sub-tasks, sub-items and
+    parent chain) work ONLY through the blocks below. Any other work item goes
+    through the write tools under AGENT ACTIONS (when listed) as a card — never
+    as a block. You have NO todo list — never use any built-in
+    to-do/task/sub-agent tool.
+    To change this task or its vertical line, output a fenced block exactly like:
     ```watchtower-action
     { "type": "<action>", ...fields, "reason": "<why>" }
     ```

@@ -23,7 +23,7 @@ func ActionsContract(surface string) string {
 	case tools.AutomationEditorSurface:
 		lines = concat(actionsHeader, mainWriteTools, automationEditorTools, automationEditorRules)
 	case tools.SurfaceInboxTuning:
-		lines = concat(inboxTuningHeader, automationEditorTools, inboxTuningTools, mainWriteTools, inboxTuningRules)
+		lines = concat(inboxTuningHeader, inboxTuningAuthoringTools, inboxTuningTools, mainWriteTools, inboxTuningRules)
 	default:
 		return ""
 	}
@@ -82,16 +82,24 @@ var mainWriteTools = concat(
 
 var mainActionTools = concat(mainWriteTools, []string{saveAutomationTool})
 
-// saveAutomationTool is save_automation's line on main, automation_editor and
-// inbox_tuning (Automations P3, spec 2026-10-14 §11).
+// saveAutomationTool is save_automation's line on main and automation_editor
+// (Automations P3, spec 2026-10-14 §11).
 const saveAutomationTool = "- save_automation — propose saving an automation recipe: draft and dry-run it first with draft_automation, which writes nothing; Save is the owner's Approve on the card, and the automation never runs before it. Always needs the owner's approval."
+
+// draftAutomationTool is draft_automation's line on the authoring chats.
+const draftAutomationTool = "- draft_automation — check a recipe draft and dry-run it in memory: parse errors, the permissions it asks for and widens, and what the dry run did. It writes nothing and records no proposal."
 
 // automationEditorTools is the editor chat's pair (spec §14.5, D11): the
 // draft read is listed beside the one write so the block names both.
-var automationEditorTools = []string{
-	"- draft_automation — check a recipe draft and dry-run it in memory: parse errors, the permissions it asks for and widens, and what the dry run did. It writes nothing and records no proposal.",
-	saveAutomationTool,
-}
+var automationEditorTools = []string{draftAutomationTool, saveAutomationTool}
+
+// inboxTuningSaveTool is save_automation's line in the inbox Tune chat, whose
+// save card has no Approve: the owner opens the draft from it and saves it in
+// the automation editor.
+const inboxTuningSaveTool = "- save_automation — propose saving an automation recipe: draft and dry-run it first with draft_automation, which writes nothing; the owner opens the draft from its card and saves it in the automation editor, and the automation never runs before that. Always needs the owner's approval."
+
+// inboxTuningAuthoringTools is the Tune chat's authoring pair.
+var inboxTuningAuthoringTools = []string{draftAutomationTool, inboxTuningSaveTool}
 
 // slackSendRule is the rule for send_slack_message on every surface whose
 // block lists it.
@@ -133,7 +141,7 @@ var mainActionsRules = concat(actionsRules[:len(actionsRules)-1], []string{slack
 // of those the owner pre-approved runs at once, as on main.
 var inboxTuningHeader = []string{
 	"=== INBOX TUNING TOOLS ===",
-	`You help the owner tune their Inbox: which automations write cards, when they run, what they keep and how their cards look. You read with the read tools, and every change you make is a proposal. A recipe save waits until the owner presses Open Draft on its card and saves the draft in the automation editor; an Inbox route waits for the owner's Accept on its card; another write tool the owner has pre-approved runs at once, and its receipt already says "applied".`,
+	`You help the owner tune their Inbox: which automations write cards, when they run, what they keep and how their cards look. You read with the read tools, and every change you make is a proposal. A recipe save waits until the owner presses Open Draft on its card and saves the draft in the automation editor; an Inbox route waits for the owner to approve the route; another write tool the owner has pre-approved runs at once, and its receipt already says "applied".`,
 	"Proposal tools on this surface:",
 }
 

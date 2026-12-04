@@ -147,4 +147,54 @@ final class TargetChatViewTests: XCTestCase {
         XCTAssertEqual(try TargetChatProposals(chatVM: chat, item: owner).inspect().findAll(MacAgentActionCard.self).count, 0)
         XCTAssertEqual(try TargetChatProposals(chatVM: chat, item: reply).inspect().findAll(MacAgentActionCard.self).count, 1)
     }
+
+    /// The target block of `AgentToolsContract` tells the model the owner can edit a Slack message on its card, so the
+    /// target chat's cards — a turn's and an interrupted turn's alike — approve with the owner's edits: the shared card
+    /// then draws the message editor and the workspace picker, and Approve rides `--patch`.
+    func testTargetChatCardsApproveWithTheOwnersEdits() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let (target, conv) = try Self.targetWithSlackProposal(manager)
+        // An envelope error ends the approve on an observable row error.
+        let runner = FakeCLIRunner(stdout: Data(#"{"ok":false,"error":"stop here"}"#.utf8))
+        let chat = TargetChatViewModel(target: target, viewModel: TargetsViewModel(dbManager: manager, tower: manager.fakeTower),
+                                       dbManager: manager, conversationID: conv, aiService: MockClaudeService(),
+                                       cliRunner: runner)
+        defer { chat.stop() }
+        chat.actionFeed.refresh()
+        let reply = try XCTUnwrap(chat.engine.messages.first { $0.message.isAssistant })
+        let card = try TargetChatProposals(chatVM: chat, item: reply).inspect().find(MacAgentActionCard.self).actualView()
+        XCTAssertTrue(card.services.approveEdited, "the turn's card offers the Slack editor and workspace picker")
+        let action = try XCTUnwrap(chat.actionFeed.rows.first)
+        XCTAssertTrue(MacAgentActionCard.targetChat(action, feed: chat.actionFeed).services.approveEdited,
+                      "an interrupted turn's card is built the same way")
+
+        let onApproveEdited = try XCTUnwrap(card.onApproveEdited)
+        onApproveEdited(#"{"text":"Shipped today"}"#)
+        await untilObserved { chat.actionFeed.rowErrors[action.id] != nil }
+        let call = try XCTUnwrap(runner.invocations.last)
+        XCTAssertEqual(Array(call.prefix(3)), ["actions", "approve", String(action.id)])
+        XCTAssertEqual(call.firstIndex(of: "--patch").map { call[$0 + 1] }, #"{"text":"Shipped today"}"#)
+    }
+
+    /// A target, its chat and one reply turn carrying a pending `send_slack_message` proposal. Sync, so the GRDB
+    /// calls resolve to their sync overloads inside an async test.
+    private static func targetWithSlackProposal(_ manager: DatabaseManager) throws -> (Target, Int64) {
+        let id = try manager.dbPool.write { db in
+            try TargetQueries.create(db, text: "ship feature", intent: "x",
+                                     periodStart: "2026-06-01", periodEnd: "2026-06-30")
+        }
+        let target = try XCTUnwrap(manager.dbPool.read { db in try TargetQueries.fetchByID(db, id: id) })
+        let conv = try manager.dbPool.write { db in
+            try ChatConversationQueries.create(db, title: "Task", contextType: "target", contextID: String(id)).id
+        }
+        let args = #"{"channel":"C1","text":"Shipped","workspace_id":"T1"}"#
+        try manager.dbPool.write { db in
+            _ = try ChatMessageQueries.beginEmbeddedTurn(db, conversationID: conv, ownerText: "tell the team", turnID: "t9",
+                                                         provider: nil, now: Date().timeIntervalSince1970)
+            _ = try TestDatabase.insertAgentAction(db, tool: "send_slack_message", external: true, argsJSON: args,
+                                                   surface: "target", conversationID: conv, turnID: "t9")
+        }
+        return (target, conv)
+    }
 }

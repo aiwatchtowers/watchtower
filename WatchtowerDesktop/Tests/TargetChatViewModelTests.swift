@@ -94,6 +94,12 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertTrue(prompt.contains("task's vertical line"))
         XCTAssertFalse(prompt.contains("task's subtree"))
         XCTAssertTrue(prompt.contains("NEVER into actions"))
+        // TASK ACTIONS scopes the blocks to the vertical line and sends other work to the write tools (ask #2094),
+        // and still bans the provider's own to-do/task tools.
+        XCTAssertTrue(prompt.contains("Changes to THIS task and its vertical line"))
+        XCTAssertTrue(prompt.contains("Any other work item goes\nthrough the write tools under AGENT ACTIONS"))
+        XCTAssertFalse(prompt.contains("Creating or changing tasks works ONLY through the blocks"))
+        XCTAssertTrue(prompt.contains("never use any built-in\nto-do/task/sub-agent tool"))
     }
 
     /// A reply carrying an execute-mode action block is applied immediately —

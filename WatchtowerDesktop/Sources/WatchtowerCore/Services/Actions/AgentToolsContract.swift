@@ -32,7 +32,7 @@ package enum AgentToolsContract {
             lines = header + mainWriteTools + automationEditorTools + Array(rules.dropLast()) + [slackSendRule]
                 + [draftFirstRule] + [rules[rules.count - 1]]
         case .inboxTuning:
-            lines = inboxTuningHeader + automationEditorTools + inboxTuningTools + mainWriteTools
+            lines = inboxTuningHeader + inboxTuningAuthoringTools + inboxTuningTools + mainWriteTools
                 + Array(rules.prefix(3)) + inboxTuningRules + Array(rules[3..<(rules.count - 1)]) + [slackSendRule]
                 + [rules[rules.count - 1]]
         }
@@ -96,17 +96,28 @@ package enum AgentToolsContract {
 
     private static let mainTools = mainWriteTools + [saveAutomationTool]
 
-    /// save_automation's line on main, automation_editor and inbox_tuning (Automations P3, spec 2026-10-14 §11).
+    /// save_automation's line on main and automation_editor (Automations P3, spec 2026-10-14 §11).
     private static let saveAutomationTool = "- save_automation — propose saving an automation recipe: draft and "
         + "dry-run it first with draft_automation, which writes nothing; Save is the owner's Approve on the card, and "
         + "the automation never runs before it. Always needs the owner's approval."
 
+    /// draft_automation's line on the authoring chats.
+    private static let draftAutomationTool = "- draft_automation — check a recipe draft and dry-run it in memory: "
+        + "parse errors, the permissions it asks for and widens, and what the dry run did. It writes nothing and "
+        + "records no proposal."
+
     /// The editor chat's pair (spec §14.5, D11): the draft read beside the one write.
-    private static let automationEditorTools = [
-        "- draft_automation — check a recipe draft and dry-run it in memory: parse errors, the permissions it asks "
-            + "for and widens, and what the dry run did. It writes nothing and records no proposal.",
-        saveAutomationTool
-    ]
+    private static let automationEditorTools = [draftAutomationTool, saveAutomationTool]
+
+    /// save_automation's line in the inbox Tune chat, whose save card has no Approve: the owner opens the draft from
+    /// it and saves it in the automation editor.
+    private static let inboxTuningSaveTool = "- save_automation — propose saving an automation recipe: draft and "
+        + "dry-run it first with draft_automation, which writes nothing; the owner opens the draft from its card and "
+        + "saves it in the automation editor, and the automation never runs before that. Always needs the owner's "
+        + "approval."
+
+    /// The Tune chat's authoring pair.
+    private static let inboxTuningAuthoringTools = [draftAutomationTool, inboxTuningSaveTool]
 
     /// The editor chat's rule, placed before the closing get_action line.
     private static let draftFirstRule = "- Always draft and dry-run first; Save is the owner's Approve on the card. "
@@ -147,7 +158,7 @@ package enum AgentToolsContract {
         "You help the owner tune their Inbox: which automations write cards, when they run, what they keep and how "
             + "their cards look. You read with the read tools, and every change you make is a proposal. A recipe save "
             + "waits until the owner presses Open Draft on its card and saves the draft in the automation editor; an "
-            + "Inbox route waits for the owner's Accept on its card; another write tool the owner has pre-approved "
+            + "Inbox route waits for the owner to approve the route; another write tool the owner has pre-approved "
             + "runs at once, and its receipt already says \"applied\".",
         "Proposal tools on this surface:"
     ]

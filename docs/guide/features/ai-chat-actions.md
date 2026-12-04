@@ -34,7 +34,7 @@ A failed card offers **Retry**, and a done card links to what was created or cha
 
 **What needs a click.** Anything that writes outside your Mac always waits for Approve, whatever the settings: every Jira tool, Slack send, Confluence edits. Two tools, `create_idea` and `remind_me`, run at once by default and just show what they did. **Settings → Profile → Assistant tools** lists every write tool with **Run without approval in:** checkboxes per place it is offered. External tools stay locked to Approve there.
 
-**Where each tool works.** Every chat that can act has the same tools: the main chat, a target's chat, the automation editor and Inbox Tune. A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. Draft-only chats (meeting, track, idea) offer no proposals at all.
+**Where each tool works.** All four chats that can act offer the main chat's tools: the main chat, a target's chat, the automation editor and Inbox Tune. Inbox Tune adds its own Inbox tools (recipe edits and folder moves). A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. Draft-only chats (meeting, track, idea) offer no proposals at all.
 
 ## Using it
 

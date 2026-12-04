@@ -80,6 +80,18 @@ func namedTools(block string) []string {
 	return named
 }
 
+// toolLine is the "- <name> — …" line a contract block lists for one tool.
+func toolLine(t *testing.T, block, name string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(block, "\n") {
+		if strings.HasPrefix(line, "- "+name+" — ") {
+			return line
+		}
+	}
+	t.Fatalf("no %s line in the block", name)
+	return ""
+}
+
 // The editor chat names main's write tools plus the authoring pair (spec
 // 2026-12-03-chat-workbench-parity-design §1, D1; asks #2068, #2078) and
 // keeps the draft-first rule; the target block lists save_automation with
@@ -126,11 +138,16 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	assert.Contains(t, block, "leaves the card following the automation's route")
 	assert.Contains(t, block, "the Needs approval built-in: its route is fixed")
 	assert.NotContains(t, block, "You cannot propose one here yet")
-	assert.Contains(t, block, "an Inbox route waits for the owner's Accept on its card",
-		"its own Inbox tools are no trust place (P8)")
+	assert.Contains(t, block, "an Inbox route waits for the owner to approve the route",
+		"its own Inbox tools are no trust place (P8); the words fit the Mac and the iPhone alike")
+	assert.NotContains(t, block, "Accept", "the iPhone's card has no Accept: name no device's control")
 	assert.Contains(t, block, "A recipe save waits until the owner presses Open Draft on its card",
 		"a pending save has no Approve: the card's press is Open Draft")
-	assert.NotContains(t, block, "Approve on its card", "no card here offers that press")
+	save := toolLine(t, block, "save_automation")
+	assert.Contains(t, save, "the owner opens the draft from its card and saves it in the automation editor")
+	for _, press := range []string{"Approve on the card", "Approve on its card"} {
+		assert.NotContains(t, save, press, "Tune's save card has no Approve: its press is Open Draft")
+	}
 	for _, other := range []string{"watchtower-action", "propose_tuning_edit"} {
 		assert.NotContains(t, block, other)
 	}
