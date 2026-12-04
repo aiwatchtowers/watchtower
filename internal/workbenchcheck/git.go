@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"watchtower/internal/gitbin"
 )
@@ -97,9 +98,6 @@ type gitState struct {
 	// asked is the refs the narrow read asked for (exact names, before
 	// git's case folding); nil when every branch was read.
 	asked map[string]bool
-	// filters keeps the folder's filter overrides for this state's content
-	// reads (gitbin.WithFilterMemo): one config read per run, not per diff.
-	filters *gitbin.FilterMemo
 	// tips memoises branchState: plan tasks share their feature's branch, so
 	// a board names far fewer branches than it has targets.
 	tips map[string]branchTip
@@ -133,7 +131,7 @@ func newGitState(ctx context.Context, o Options) *gitState { return newGitStateA
 // newGitStateAgainst is newGitState with base (a branch name) in place of the
 // default branch; "" = the default branch.
 func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
-	g := &gitState{o: o, filters: gitbin.NewFilterMemo()}
+	g := &gitState{o: o}
 	// No git call at all unless the folder is inside a repository, so a
 	// plain folder never spawns git; inside one, ExecRunner runs the git
 	// gitbin located, never the /usr/bin/git shim's install dialog.
@@ -287,9 +285,6 @@ func (r *Repository) OriginOnlyContained(ctx context.Context, branch string) boo
 func (g *gitState) baseName() string { return g.baseLabel }
 
 func (g *gitState) git(ctx context.Context, args ...string) (string, int, error) {
-	if g.filters != nil {
-		ctx = gitbin.WithFilterMemo(ctx, g.filters)
-	}
 	out, code, err := g.o.Run(ctx, g.o.Folder, nil, "git", args...)
 	if errors.Is(err, gitbin.ErrFilterGuard) && g.guardNote == "" {
 		g.guardNote = "squash-merge checks skipped: " + err.Error()
@@ -519,14 +514,14 @@ func (g *gitState) markMerged(ctx context.Context, refs map[string]refInfo, patt
 // info.sha "" with known=true when ref does not exist. A name the batch read
 // lists only in another case is resolved on its own too: on a
 // case-insensitive file system git resolves a loose ref by any case. So is
-// a ref a narrow read did not ask for: its absence says nothing.
+// a ref whose absence the read cannot vouch for (narrowMissTrusted).
 func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known bool) {
 	if refs := g.branchRefs(ctx); refs != nil {
 		info, ok := refs[ref]
 		if ok && info.sha != "" {
 			return info, true
 		}
-		if !ok && (g.asked == nil || g.asked[ref]) && !hasFoldedKey(refs, ref) {
+		if !ok && g.narrowMissTrusted(ref) && !hasFoldedKey(refs, ref) {
 			return refInfo{}, true
 		}
 	}
@@ -536,6 +531,25 @@ func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known 
 		return refInfo{sha: sha, committed: g.commitTime(ctx, sha), ahead: unknownCounts(n), behind: unknownCounts(n)}, known
 	}
 	return refInfo{}, known
+}
+
+// narrowMissTrusted: the ref read covers ref, so its absence there means no
+// ref of that name in any case. A full read covers every branch. A narrow
+// read covers an asked ref only when its name is ASCII: git's --ignore-case
+// folds ASCII letters alone, so on a case-insensitive file system a loose
+// ref such as refs/heads/бета, which refs/heads/Бета resolves to, never
+// comes back from the narrow read and is resolved on its own.
+func (g *gitState) narrowMissTrusted(ref string) bool {
+	return g.asked == nil || (g.asked[ref] && isASCII(ref))
+}
+
+func isASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
 }
 
 func hasFoldedKey(refs map[string]refInfo, ref string) bool {

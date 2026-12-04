@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -57,7 +56,7 @@ var ErrFilterGuard = errors.New("the folder's filter drivers could not be switch
 // content (contentReads), it also blanks every filter driver and git-lfs
 // extension command the folder's config names (lifting a driver's
 // `required`, so the read still answers), each key read fresh for this
-// call — or, under a WithFilterMemo ctx, once per run of its caller. Only the global and system scopes are the owner's and left alone;
+// call. Only the global and system scopes are the owner's and left alone;
 // everything else — the repository's config and its includes, an
 // inherited -c — is the folder's. So a repository-local `filter.lfs.*`
 // (`git lfs install --local`) is blanked too, and in such a repository an
@@ -83,7 +82,7 @@ func ReadArgsInGitDir(ctx context.Context, bin, dir, gitDir string, args ...stri
 func readArgsPinned(ctx context.Context, bin, dir, gitDir string, args []string) ([]string, error) {
 	argv := slices.Clone(readConfig)
 	if readsContent(args) {
-		overrides, err := filterMemoOf(ctx).overrides(ctx, bin, dir, gitDir)
+		overrides, err := filterOverrides(ctx, bin, dir, gitDir)
 		if err != nil {
 			return nil, err
 		}
@@ -93,57 +92,6 @@ func readArgsPinned(ctx context.Context, bin, dir, gitDir string, args []string)
 		argv = append(argv, "--git-dir="+gitDir)
 	}
 	return append(argv, args...), nil
-}
-
-// FilterMemo keeps the filter overrides ReadArgsIn and ReadArgsInGitDir list,
-// per (git binary, dir, git dir), for one caller's run (a drift check reads
-// the same folder's config before every diff otherwise, #2553). A caller
-// makes one per run and passes it down with WithFilterMemo; it is never
-// shared across runs, so the folder's config is read fresh at each run's
-// first content read. Only a successful listing is kept: a refused one is
-// tried again at the next read, as without a memo.
-type FilterMemo struct {
-	mu   sync.Mutex
-	read map[filterKey][]string
-}
-
-type filterKey struct{ bin, dir, gitDir string }
-
-// NewFilterMemo is an empty FilterMemo.
-func NewFilterMemo() *FilterMemo { return &FilterMemo{read: map[filterKey][]string{}} }
-
-type filterMemoKey struct{}
-
-// WithFilterMemo is ctx under which ReadArgsIn and ReadArgsInGitDir take
-// the filter overrides from m, listing them on m's first use per (bin, dir,
-// gitDir).
-func WithFilterMemo(ctx context.Context, m *FilterMemo) context.Context {
-	return context.WithValue(ctx, filterMemoKey{}, m)
-}
-
-// filterMemoOf is ctx's FilterMemo, nil without one.
-func filterMemoOf(ctx context.Context) *FilterMemo {
-	m, _ := ctx.Value(filterMemoKey{}).(*FilterMemo)
-	return m
-}
-
-// overrides is filterOverrides, kept per (bin, dir, gitDir) on a non-nil m.
-func (m *FilterMemo) overrides(ctx context.Context, bin, dir, gitDir string) ([]string, error) {
-	if m == nil {
-		return filterOverrides(ctx, bin, dir, gitDir)
-	}
-	key := filterKey{bin, dir, gitDir}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if out, ok := m.read[key]; ok {
-		return slices.Clone(out), nil
-	}
-	out, err := filterOverrides(ctx, bin, dir, gitDir)
-	if err != nil {
-		return nil, err
-	}
-	m.read[key] = out
-	return slices.Clone(out), nil
 }
 
 // contentReads are the subcommands that can run a filter driver on the

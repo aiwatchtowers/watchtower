@@ -349,12 +349,14 @@ type checker struct {
 // per folder, each once.
 func (c *checker) wantedOf(board []db.BoardNode) map[string][]string {
 	wanted := map[string][]string{}
+	seen := map[string]bool{}
 	walkBoard(board, func(n db.BoardNode) {
 		b := trimBranch(n.Target.Branch)
 		if b == "" || skipped(n, c.o.Now) || (c.o.OpenOnly && isClosed(n.Target.Status)) {
 			return
 		}
-		if path, removed := c.folderOf(n); !removed && !slices.Contains(wanted[path], b) {
+		if path, removed := c.folderOf(n); !removed && !seen[path+"\x00"+b] {
+			seen[path+"\x00"+b] = true
 			wanted[path] = append(wanted[path], b)
 		}
 	})

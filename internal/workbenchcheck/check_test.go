@@ -1107,59 +1107,6 @@ func TestCheck_TargetBranchKeepsUnicodeWhitespace(t *testing.T) {
 	}
 }
 
-// loggedGit makes ExecRunner's git a wrapper that appends each argv to a
-// log and runs the real git: it sees the calls gitbin makes on its own (the
-// filter-guard listing), which never pass through a Runner.
-func loggedGit(t *testing.T) (log string) {
-	t.Helper()
-	gitPath, ok := gitbin.Locate()
-	if !ok {
-		t.Skip("no git")
-	}
-	dir := t.TempDir()
-	fake, log := filepath.Join(dir, "git"), filepath.Join(dir, "calls")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log + "'\nexec '" + gitPath + "' \"$@\"\n"
-	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	prev := locateGit
-	t.Cleanup(func() { locateGit = prev })
-	locateGit = func() (string, bool) { return fake, true }
-	return log
-}
-
-// TestFilterGuardReadOncePerRun: three unmerged branches on the squash path
-// each run a diff, and the folder's filter overrides are listed once per run
-// (#2553), with findings unchanged.
-func TestFilterGuardReadOncePerRun(t *testing.T) {
-	dir := newRepo(t)
-	log := loggedGit(t)
-	board := []db.BoardNode{node(1, "in_progress", "open", time.Hour), node(2, "in_review", "squash", time.Hour),
-		node(3, "in_progress", "nearsquash", time.Hour)}
-	for run := 1; run <= 2; run++ {
-		r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow})
-		if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{2: {KindMergedOpen}, 3: {KindMergedOpen}}) {
-			t.Fatalf("run %d: findings %v", run, got)
-		}
-		b, err := os.ReadFile(log)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var diffs, listings int
-		for line := range strings.Lines(string(b)) {
-			switch {
-			case strings.Contains(line, "--get-regexp"):
-				listings++
-			case strings.Contains(line, " diff --no-color"):
-				diffs++
-			}
-		}
-		if diffs != 3*run || listings != run {
-			t.Fatalf("after run %d: %d diffs, %d filter listings; want %d and %d", run, diffs, listings, 3*run, run)
-		}
-	}
-}
-
 // forEachRefs records the for-each-ref calls a Check runs (ExecRunner
 // otherwise); refuse, when set, refuses a call it matches.
 func forEachRefs(calls *[][]string, refuse func(args []string) bool) Runner {
@@ -1202,9 +1149,10 @@ func boardPatterns(board []db.BoardNode) []string {
 	return out
 }
 
-// TestNarrowRefReadAsksBoardBranches: the one for-each-ref asks, case-
-// insensitively, only for the board's branches, and the findings are the
-// full read's (#2553).
+// TestNarrowRefReadAsksBoardBranches: every for-each-ref asks, case-
+// insensitively, only for the board's branches — one read where git has
+// %(ahead-behind), the fallback and --merged listings where it does not —
+// and the findings are the full read's (#2553).
 func TestNarrowRefReadAsksBoardBranches(t *testing.T) {
 	dir := newRepo(t)
 	board, want := gitRulesBoard()
@@ -1213,14 +1161,16 @@ func TestNarrowRefReadAsksBoardBranches(t *testing.T) {
 	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("findings %v, want %v", got, want)
 	}
-	if len(calls) != 1 {
-		t.Fatalf("want one for-each-ref, got %q", calls)
+	if len(calls) == 0 {
+		t.Fatal("no for-each-ref ran")
 	}
-	if !slices.Contains(calls[0], "--ignore-case") {
-		t.Fatalf("the narrow read must fold case: %q", calls[0])
-	}
-	if got, want := refPatterns(calls[0]), boardPatterns(board); !slices.Equal(got, want) {
-		t.Fatalf("patterns %q, want %q", got, want)
+	for _, c := range calls {
+		if !slices.Contains(c, "--ignore-case") {
+			t.Fatalf("the narrow read must fold case: %q", c)
+		}
+		if got, want := refPatterns(c), boardPatterns(board); !slices.Equal(got, want) {
+			t.Fatalf("patterns %q, want %q", got, want)
+		}
 	}
 }
 
@@ -1262,16 +1212,24 @@ func TestNarrowRefReadCaseFolded(t *testing.T) {
 		t.Skip("case-sensitive file system: git resolves refs by exact case")
 	}
 	var names []string
+	returned := false
 	run := func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
 		names = append(names, name+" "+strings.Join(args, " "))
 		out, code, err := ExecRunner(ctx, d, in, name, args...)
-		if len(args) > 0 && args[0] == "for-each-ref" && !strings.Contains(string(out), " refs/heads/feature/x ") {
-			t.Errorf("the narrow read did not return the ref in its own case: %q", out)
+		if err == nil && len(args) > 0 && args[0] == "for-each-ref" {
+			// Whatever the format (the ahead-behind record, the older one,
+			// a --merged listing), the ref comes back as a field of its own.
+			for line := range strings.Lines(string(out)) {
+				returned = returned || slices.Contains(strings.Split(strings.TrimSuffix(line, "\n"), " "), "refs/heads/feature/x")
+			}
 		}
 		return out, code, err
 	}
 	folded := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Feature/X", time.Hour)}, Options{Folder: dir, Now: testNow, Run: run})
 	exact := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "feature/x", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if !returned {
+		t.Error("the narrow read did not return refs/heads/feature/x in its own case")
+	}
 	if got, want := kinds(folded), kinds(exact); fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(want) != fmt.Sprint(map[int][]string{1: {KindDoneUnmerged}}) {
 		t.Fatalf("Feature/X %v, feature/x %v", got, want)
 	}
@@ -1315,7 +1273,66 @@ func TestNarrowRefReadFailureReadsAll(t *testing.T) {
 	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("findings %v, want %v", got, want)
 	}
+	if len(calls) == 0 {
+		t.Fatal("no for-each-ref ran")
+	}
 	if last := calls[len(calls)-1]; !slices.Equal(refPatterns(last), []string{"refs/heads", "refs/remotes/origin"}) {
 		t.Fatalf("want the full read after the refused narrow ones, got %q", calls)
+	}
+}
+
+// A board branch Бета whose loose ref is бета: git's --ignore-case folds
+// ASCII only, so the narrow read does not return it; the miss is not taken
+// for absence and the ref resolves on its own — never branch_missing, the
+// verdict of the ref's own spelling (review round 1).
+func TestNarrowRefReadNonASCIICase(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "checkout", "-q", "-b", "бета")
+	commitFile(t, dir, "y.txt", "y\n", "y")
+	gitRun(t, dir, "checkout", "-q", "main")
+	if _, err := os.Stat(filepath.Join(dir, ".git", "refs", "heads", "Бета")); err != nil {
+		t.Skip("case-sensitive file system: git resolves refs by exact case")
+	}
+	folded := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Бета", time.Hour)}, Options{Folder: dir, Now: testNow})
+	exact := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "бета", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if got, want := kinds(folded), kinds(exact); fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(want) != fmt.Sprint(map[int][]string{1: {KindDoneUnmerged}}) {
+		t.Fatalf("Бета %v, бета %v", got, want)
+	}
+}
+
+// A narrow read's miss is absence only for an ASCII name: an ASCII ref it
+// did not return is missing with no further git call, a non-ASCII one is
+// resolved on its own (rev-parse), and so is a ref it never asked for.
+func TestNarrowMissTrustedOnlyForASCII(t *testing.T) {
+	var resolved []string
+	run := func(_ context.Context, _ string, _ []byte, _ string, args ...string) ([]byte, int, error) {
+		switch args[0] {
+		case "for-each-ref":
+			return nil, 0, nil // the narrow read returns nothing
+		case "rev-parse":
+			resolved = append(resolved, args[len(args)-1])
+			return []byte("c0ffee\n"), 0, nil
+		case "log":
+			return []byte("0\n"), 0, nil
+		}
+		return nil, 128, os.ErrPermission
+	}
+	g := &gitState{o: Options{Folder: t.TempDir(), Run: run}, defaultName: "main", bases: []string{"base"},
+		wanted: []string{"abc", "Бета"}}
+	for _, c := range []struct {
+		ref      string
+		sha      string
+		resolves bool
+	}{
+		{"refs/heads/abc", "", false},
+		{"refs/remotes/origin/abc", "", false},
+		{"refs/heads/Бета", "c0ffee", true},
+		{"refs/heads/notasked", "c0ffee", true},
+	} {
+		resolved = nil
+		info, known := g.lookup(context.Background(), c.ref)
+		if !known || info.sha != c.sha || (len(resolved) > 0) != c.resolves {
+			t.Fatalf("%s: sha %q known %v, resolved %q; want sha %q, resolved %v", c.ref, info.sha, known, resolved, c.sha, c.resolves)
+		}
 	}
 }
