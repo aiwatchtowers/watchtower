@@ -108,8 +108,9 @@ type driftCache struct {
 	ancestor map[string]bool
 	gained   map[string][]string
 	// readable: a content read passed the filter guard in this run
-	// (contentReadable). It only lets stored squash answers be used; every
-	// real content read still lists the filter config itself.
+	// (contentReadable), and no refusal was seen since (gitState.git clears
+	// it). It only lets stored squash answers be used; every real content
+	// read still lists the filter config itself.
 	readable bool
 }
 
@@ -128,13 +129,10 @@ func (g *gitState) openCache(ctx context.Context) {
 	if resolved, err := filepath.EvalSymlinks(common); err == nil {
 		common = resolved
 	}
-	folder, err := filepath.Abs(g.o.Folder)
+	folder, err := folderIdentity(g.o.Folder)
 	if err != nil {
 		g.cacheNote = cacheNotSaved(err)
 		return
-	}
-	if resolved, err := filepath.EvalSymlinks(folder); err == nil {
-		folder = resolved
 	}
 	sum := sha256.Sum256([]byte(filepath.Clean(common) + "\x00" + filepath.Clean(folder)))
 	now := g.o.Now
@@ -154,6 +152,23 @@ func (g *gitState) openCache(ctx context.Context) {
 	}
 	c.refs = c.read()
 	g.cache = c
+}
+
+// folderIdentity is folder's physical absolute path: its symlinks resolved
+// before any ".." is applied (link/.. is the link target's parent, as for
+// git running there), which filepath.Abs would clean away first.
+func folderIdentity(folder string) (string, error) {
+	if !filepath.IsAbs(folder) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		folder = wd + string(filepath.Separator) + folder
+	}
+	if resolved, err := filepath.EvalSymlinks(folder); err == nil {
+		return resolved, nil
+	}
+	return filepath.Clean(folder), nil
 }
 
 // read is the file's entries; none when it is missing, unreadable, corrupt
@@ -354,23 +369,30 @@ func (c *driftCache) reflogKeyOf(ref string) (reflogKey, bool) {
 	return reflogKey{Size: st.Size(), MTime: st.ModTime().UnixNano()}, true
 }
 
-// plainRef: ref is no symbolic ref — its loose file, if any, does not start
-// with "ref: " (a packed ref cannot be symbolic). A read error is "no".
+// plainRef: ref is no symbolic ref — its loose file, if any, is a regular
+// file (core.preferSymlinkRefs writes a symbolic ref as a symlink) that does
+// not start with "ref:" (a packed ref cannot be symbolic). A read error is
+// "no".
 func (c *driftCache) plainRef(ref string) bool {
-	f, err := os.Open(filepath.Join(c.commonDir, filepath.FromSlash(ref)))
-	if errors.Is(err, fs.ErrNotExist) {
+	path := filepath.Join(c.commonDir, filepath.FromSlash(ref))
+	st, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return true
+	case err != nil || !st.Mode().IsRegular():
+		return false
 	}
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	head := make([]byte, 5)
+	head := make([]byte, 4)
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return false
 	}
-	return string(head[:n]) != "ref: "
+	return string(head[:n]) != "ref:"
 }
 
 // plainRefPath: every /-separated part of ref is a plain file name.

@@ -297,8 +297,13 @@ func (g *gitState) baseName() string { return g.baseLabel }
 
 func (g *gitState) git(ctx context.Context, args ...string) (string, int, error) {
 	out, code, err := g.o.Run(ctx, g.o.Folder, nil, "git", args...)
-	if errors.Is(err, gitbin.ErrFilterGuard) && g.guardNote == "" {
-		g.guardNote = "squash-merge checks skipped: " + err.Error()
+	if errors.Is(err, gitbin.ErrFilterGuard) {
+		if g.guardNote == "" {
+			g.guardNote = "squash-merge checks skipped: " + err.Error()
+		}
+		if g.cache != nil {
+			g.cache.readable = false // the next stored answer probes again
+		}
 	}
 	return string(out), code, err
 }

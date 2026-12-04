@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"watchtower/internal/db"
+	"watchtower/internal/gitbin"
 )
 
 // cutBranch makes branch name off main with one commit per file, and goes
@@ -100,12 +101,10 @@ func recordGit(calls *[]string) Runner {
 // runs for a branch whose verdict the cache answers. The filter-guard probe
 // (diff --quiet, once per run) is not one of them. With a git before 2.41
 // (no %(ahead-behind)) every not-contained branch's ahead is counted per
-// run, so there the list is empty: such tests assert only warm == cold.
+// run (rev-list --count), so there those calls alone are exempt.
 func perBranch(t *testing.T, dir string, calls []string) []string {
 	t.Helper()
-	if !hasAheadBehind(t, dir) {
-		return nil
-	}
+	counted := hasAheadBehind(t, dir)
 	var out []string
 	for _, c := range calls {
 		f := strings.Fields(c)
@@ -113,7 +112,7 @@ func perBranch(t *testing.T, dir string, calls []string) []string {
 		case f[0] == "diff" && !slices.Contains(f, "--quiet"),
 			f[0] == "cherry", f[0] == "patch-id", f[0] == "reflog",
 			f[0] == "merge-base" && f[1] != "--is-ancestor",
-			f[0] == "rev-list" && f[1] == "--count",
+			f[0] == "rev-list" && f[1] == "--count" && counted,
 			f[0] == "log" && f[1] == "-p":
 			out = append(out, c)
 		}
@@ -901,5 +900,121 @@ func TestDriftCache_PrunedEntryNotResurrected(t *testing.T) {
 	_, f := readCacheFile(t, cacheDir)
 	if f.Refs["refs/heads/gone"] != nil || f.Refs["refs/heads/open"] == nil {
 		t.Fatalf("want gone to stay pruned and open kept: %+v", f.Refs)
+	}
+}
+
+// A symbolic branch written as a symlink (core.preferSymlinkRefs) or as
+// "ref:" with no space is still symbolic: its reflog is never cached. (git
+// resolves the symlink one but does not list it, so the check finds it
+// missing: plainRef is asserted on it directly.)
+func TestDriftCache_SymlinkAndTightSymbolicRefs(t *testing.T) {
+	dir := smallRepo(t)
+	cutBranch(t, dir, "ffb", "ffb.txt")
+	gitRun(t, dir, "merge", "-q", "--ff-only", "ffb")
+	heads := filepath.Join(dir, ".git", "refs", "heads")
+	if err := os.Symlink("refs/heads/ffb", filepath.Join(heads, "slink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(heads, "tight"), []byte("ref:refs/heads/ffb\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimSpace(gitOut(t, dir, "rev-parse", "ffb"))
+	for _, b := range []string{"slink", "tight"} {
+		if got := strings.TrimSpace(gitOut(t, dir, "rev-parse", "refs/heads/"+b)); got != want {
+			t.Fatalf("%s resolves to %s, want ffb's %s", b, got, want)
+		}
+	}
+	c := &driftCache{commonDir: filepath.Join(dir, ".git")}
+	for ref, plain := range map[string]bool{"refs/heads/slink": false, "refs/heads/tight": false,
+		"refs/heads/ffb": true, "refs/heads/nowhere": true} {
+		if c.plainRef(ref) != plain {
+			t.Fatalf("plainRef(%s) = %v, want %v", ref, !plain, plain)
+		}
+	}
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "in_progress", "slink", time.Hour), node(2, "in_progress", "tight", time.Hour)}
+	warmEqualsCold(t, dir, cacheDir, board, nil)
+	var calls []string
+	warmEqualsCold(t, dir, cacheDir, board, &calls)
+	if !hasCall(calls, "reflog show --format=%H %gs refs/heads/tight") {
+		t.Fatalf("tight's reflog must be read every run: %q", calls)
+	}
+	if _, f := readCacheFile(t, cacheDir); f.Refs["refs/heads/tight"] != nil && f.Refs["refs/heads/tight"].Reflog != nil {
+		t.Fatalf("stored tight's reflog: %+v", f.Refs["refs/heads/tight"])
+	}
+}
+
+// A content read refused mid-run (a filter driver appeared) after the
+// probe passed: the next stored squash answer probes again and is unknown.
+func TestDriftCache_RefusalMidRunProbesAgain(t *testing.T) {
+	dir := smallRepo(t)
+	gitRun(t, dir, "checkout", "-q", "-b", "sq3", "main~1")
+	commitFile(t, dir, "q.txt", "q1\n", "q1")
+	commitFile(t, dir, "q.txt", "q1\nq2\n", "q2")
+	gitRun(t, dir, "checkout", "-q", "main")
+	for _, b := range []string{"sq2", "sq3"} {
+		gitRun(t, dir, "merge", "-q", "--squash", b)
+		gitRun(t, dir, "commit", "-q", "-m", "squash "+b)
+	}
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "in_progress", "sq2", time.Hour), node(2, "in_progress", "open", time.Hour),
+		node(3, "in_progress", "sq3", time.Hour)}
+	mustKinds(t, warmEqualsCold(t, dir, cacheDir, board, nil), map[int][]string{1: {KindMergedOpen}, 3: {KindMergedOpen}})
+	gitRun(t, dir, "checkout", "-q", "open")
+	commitFile(t, dir, "c2.txt", "c2\n", "c2") // open is read in full: a real diff
+	gitRun(t, dir, "checkout", "-q", "main")
+	refused, probes := false, 0
+	run := func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		if name == "git" && len(args) > 0 && args[0] == "diff" {
+			if slices.Contains(args, "--quiet") {
+				probes++
+			} else {
+				refused = true
+			}
+			if refused {
+				return nil, -1, fmt.Errorf("%w: a driver appeared", gitbin.ErrFilterGuard)
+			}
+		}
+		return ExecRunner(ctx, d, in, name, args...)
+	}
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, CacheDir: cacheDir, Run: run})
+	mustKinds(t, r, map[int][]string{1: {KindMergedOpen}})
+	if probes != 2 {
+		t.Fatalf("want a probe before sq2 and again before sq3, got %d", probes)
+	}
+}
+
+// The folder's identity resolves symlinks before "..": repo/link/.., with
+// link → repo/sub/deeper, is repo/sub (where git runs), not repo.
+func TestDriftCache_FolderIdentityResolvesLinksFirst(t *testing.T) {
+	dir := smallRepo(t)
+	deeper := filepath.Join(dir, "sub", "deeper")
+	if err := os.MkdirAll(deeper, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(deeper, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	viaLink, err := folderIdentity(dir + "/link/..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := folderIdentity(filepath.Join(dir, "sub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if viaLink != sub {
+		t.Fatalf("link/.. is %q, want %q", viaLink, sub)
+	}
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "done", "open", time.Hour)}
+	warmEqualsCold(t, dir+"/link/..", cacheDir, board, nil)
+	warmEqualsCold(t, filepath.Join(dir, "sub"), cacheDir, board, nil)
+	if files := cacheFiles(t, cacheDir); len(files) != 1 {
+		t.Fatalf("repo/link/.. and repo/sub are one folder: %v", files)
+	}
+	warmEqualsCold(t, dir, cacheDir, board, nil)
+	if files := cacheFiles(t, cacheDir); len(files) != 2 {
+		t.Fatalf("the repo root is another folder: %v", files)
 	}
 }
