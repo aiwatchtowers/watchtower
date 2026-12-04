@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -355,6 +356,22 @@ func TestPRText_BodyCappedByRunes(t *testing.T) {
 
 // The body travels in a 0600 file, not in argv, and the file is gone after
 // the call, whether gh succeeded or not.
+func TestCreatePR_BodyFilePathIsAbsolute(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := os.Mkdir("rel-tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "rel-tmp")
+	var got []string
+	if _, err := CreatePR(context.Background(), canned("https://github.com/acme/repo/pull/7\n", nil, &got), "/d", "f", "m", "t", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if p := got[len(got)-1]; !filepath.IsAbs(p) {
+		t.Fatalf("--body-file %q is not absolute", p)
+	}
+}
+
 func TestCreatePR_BodyThroughFile(t *testing.T) {
 	body := strings.Repeat("я", 65536)
 	for _, failure := range []error{nil, errors.New("gh failed")} {

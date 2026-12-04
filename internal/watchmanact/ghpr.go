@@ -9,8 +9,11 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+
+	"watchtower/internal/fsutil"
 )
 
 // RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
@@ -253,11 +256,18 @@ func MergePR(ctx context.Context, run RunFunc, dir string, number int, head stri
 func CreatePR(ctx context.Context, run RunFunc, dir, head, base, title, body string) (int, error) {
 	// The body goes through a file: one argv entry is capped (128 KiB on
 	// Linux) below what 65 536 multibyte runes need.
-	f, err := os.CreateTemp("", "watchman-pr-body-*") // mode 0600
+	f, err := os.CreateTemp("", fsutil.PRBodyTempPrefix+"*") // mode 0600
 	if err != nil {
 		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
 	}
-	defer os.Remove(f.Name())
+	// gh runs in dir: a relative TMPDIR would point somewhere else there.
+	path, err := filepath.Abs(f.Name())
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
+	}
+	defer os.Remove(path)
 	_, werr := f.WriteString(body)
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
@@ -265,7 +275,7 @@ func CreatePR(ctx context.Context, run RunFunc, dir, head, base, title, body str
 	if werr != nil {
 		return 0, fmt.Errorf("writing the PR body of %s: %w", head, werr)
 	}
-	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body-file", f.Name())
+	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body-file", path)
 	if err != nil {
 		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
 	}
