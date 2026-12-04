@@ -149,8 +149,8 @@ func TestSearchKnowledge_WorkbenchScopeErrors(t *testing.T) {
 
 	_, err := searchIn(t, reg, 0, `{"queries":["стейдж"],"workbench_scope":"only"}`)
 	require.ErrorAs(t, err, &ve)
-	assert.Equal(t, "workbench_scope works only in a workbench session (watchtower mcp --workbench N), "+
-		"a chat bound to a workbench or a chat project's chat", ve.Msg)
+	assert.Equal(t, "workbench_scope works only for a caller tied to a workbench (its sessions, a chat "+
+		"bound to it, its automations) or in a chat project's chat", ve.Msg)
 
 	_, err = searchIn(t, reg, p, `{"queries":["стейдж"],"workbench_scope":"all"}`)
 	require.ErrorAs(t, err, &ve)
@@ -293,5 +293,6 @@ func TestSearchKnowledge_ProjectDocSourceOutsideAProjectSessionIsRefused(t *test
 	_, err := reg.CallRead(context.Background(), "search_knowledge", json.RawMessage(`{"queries":["x"],"sources":["project_doc"]}`), Binding{})
 	var ve *ValidationError
 	require.ErrorAs(t, err, &ve)
-	assert.Contains(t, ve.Msg, "only from that workbench's own session")
+	assert.Contains(t, ve.Msg, "only by a caller tied to that workbench")
+	assert.NotContains(t, ve.Msg, "this chat", "no chat is calling")
 }

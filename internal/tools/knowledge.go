@@ -15,7 +15,7 @@ import (
 
 type searchKnowledgeArgs struct {
 	Queries []string `json:"queries" jsonschema:"1-5 search queries: the key terms, synonyms, both Russian and English variants, and word stems ending in * for Russian word forms (e.g. договор*)"`
-	Sources []string `json:"sources,omitempty" jsonschema:"optional filter: slack, gmail, imap, jira, linear, confluence, calendar, transcript, recap, digest, stream_digest, idea, chat_artifact (chat documents, tables, code and pages the owner added to knowledge), guide (the Watchtower user guide — use it for questions about the app itself), project_doc (the .md/.markdown/.txt files of the workbench's folders; only in a workbench session or a chat bound to a workbench, and only that workbench's)"`
+	Sources []string `json:"sources,omitempty" jsonschema:"optional filter: slack, gmail, imap, jira, linear, confluence, calendar, transcript, recap, digest, stream_digest, idea, chat_artifact (chat documents, tables, code and pages the owner added to knowledge), guide (the Watchtower user guide — use it for questions about the app itself), project_doc (the .md/.markdown/.txt files of a workbench's folders: a caller tied to a workbench — its sessions, a chat bound to a workbench, its automations — searches that workbench's, never another's)"`
 	From    string   `json:"from,omitempty" jsonschema:"only documents active on/after this date (YYYY-MM-DD)"`
 	To      string   `json:"to,omitempty" jsonschema:"only documents active on/before this date (YYYY-MM-DD)"`
 	Limit   int      `json:"limit,omitempty" jsonschema:"max documents, 0 = default (10), capped at 25"`
@@ -23,7 +23,7 @@ type searchKnowledgeArgs struct {
 	// --workbench N), a chat bound to a workbench (ask #2118) or a chat
 	// project's chat (--chat-project N); elsewhere a value is refused rather
 	// than ignored.
-	WorkbenchScope string `json:"workbench_scope,omitempty" jsonschema:"workbench sessions, chats bound to a workbench and chat-project chats only: boost (default) ranks hits from the workbench's or chat project's Slack channels, Jira projects and Confluence spaces first (marked in_scope) and drops nothing; only returns just those; off ignores them"`
+	WorkbenchScope string `json:"workbench_scope,omitempty" jsonschema:"for a caller tied to a workbench (its sessions, a chat bound to a workbench, its automations) or a chat project's chat: boost (default) ranks hits from the workbench's or chat project's Slack channels, Jira projects and Confluence spaces first (marked in_scope) and drops nothing; only returns just those; off ignores them"`
 }
 
 type getKnowledgeDocumentArgs struct {
@@ -41,11 +41,11 @@ func NewSearchKnowledge() *Tool {
 			"relevance. Pass several queries (synonyms, Russian and English variants, stems with *). Returns " +
 			"documents with snippets, a ref for get_knowledge_document, the best-matching chunk (open the " +
 			"document there with from_chunk) with its chunk_anchor (e.g. the Slack message ts), and a source " +
-			"anchor and permalink for links. In a workbench session, a chat bound to a workbench (a target's, an " +
-			"automation's or an ask's chat) or a chat project's chat, hits from its own Slack/Jira/Confluence sources " +
-			"rank first and carry in_scope (workbench_scope: only or off to change that); in a workbench session or a " +
-			"bound chat that workbench's folder text files (source project_doc) are searchable too — never another " +
-			"workbench's, and none in an unbound chat. " + kb.MediaReaderLine,
+			"anchor and permalink for links. For a caller tied to a workbench (its sessions, a chat bound to a " +
+			"workbench — a target's, an automation's or an ask's chat — or its automations) or a chat project's chat, " +
+			"hits from its own Slack/Jira/Confluence sources rank first and carry in_scope (workbench_scope: only or off " +
+			"to change that); a caller tied to a workbench also searches that workbench's folder text files (source " +
+			"project_doc) — never another workbench's, and none for any other caller. " + kb.MediaReaderLine,
 		InputSchema:       mustSchema[searchKnowledgeArgs]("search_knowledge"),
 		Access:            AccessRead,
 		seesChatWorkbench: true,
@@ -55,13 +55,13 @@ func NewSearchKnowledge() *Tool {
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, &ValidationError{Msg: "invalid arguments"}
 			}
-			// A workbench session, or a chat bound to that workbench (ask
-			// #2118), sees its own folder's files; every other caller
-			// (WorkbenchID 0) none of them (PROJ-08) — and is told so rather
-			// than handed an empty result that reads as "no match".
+			// A caller tied to a workbench (its session, a chat bound to it —
+			// ask #2118 — or its automation run) sees its own folder's files;
+			// every other caller (WorkbenchID 0) none of them (PROJ-08) — and
+			// is told so rather than handed an empty result that reads as "no
+			// match".
 			if call.Binding.WorkbenchID == 0 && slices.Contains(a.Sources, kb.WorkbenchDocSource) {
-				return nil, &ValidationError{Msg: "project_doc is searchable only from that workbench's own session " +
-					"(watchtower mcp --workbench N) or a chat bound to it; this chat is bound to no workbench"}
+				return nil, &ValidationError{Msg: projectDocRefusal(call.Binding)}
 			}
 			req := kb.Request{Queries: a.Queries, Sources: a.Sources, Limit: a.Limit, WorkbenchID: call.Binding.WorkbenchID}
 			var err error
@@ -92,6 +92,17 @@ func NewSearchKnowledge() *Tool {
 // scopeSources are the kb sources a workbench scope can hold documents of.
 var scopeSources = []string{"slack", "jira", "confluence"}
 
+// projectDocRefusal is the refusal of project_doc to a caller tied to no
+// workbench: a chat is told it is bound to none; any other caller (a plain
+// MCP client, a personal automation) gets the rule alone.
+func projectDocRefusal(b Binding) string {
+	msg := "project_doc is searchable only by a caller tied to that workbench (its sessions, a chat bound to it, its automations)"
+	if KnownChatSurface(b.Surface) {
+		msg += "; this chat is bound to no workbench"
+	}
+	return msg
+}
+
 // applyWorkbenchScope sets req's scope from the session's pinned sources —
 // its workbench's, or its chat project's: boost by default, only/off on
 // request. An explicit sources filter still applies on top (kb.Search
@@ -102,8 +113,8 @@ func applyWorkbenchScope(ctx context.Context, d *db.DB, b Binding, mode string, 
 	mode = strings.TrimSpace(mode)
 	if b.WorkbenchID == 0 && b.ChatProjectID == 0 {
 		if mode != "" {
-			return "", &ValidationError{Msg: arg + " works only in a workbench session (watchtower mcp --workbench N), " +
-				"a chat bound to a workbench or a chat project's chat"}
+			return "", &ValidationError{Msg: arg + " works only for a caller tied to a workbench (its sessions, a chat " +
+				"bound to it, its automations) or in a chat project's chat"}
 		}
 		return "", nil
 	}

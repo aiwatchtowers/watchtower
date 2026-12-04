@@ -259,15 +259,29 @@ func TestChatBinding_ReadDescriptionsNameTheBoundChat(t *testing.T) {
 	}
 	schema, err := json.Marshal(NewSearchKnowledge().InputSchema)
 	require.NoError(t, err)
-	assert.Contains(t, string(schema), "only in a workbench session or a chat bound to a workbench")
-	assert.Contains(t, string(schema), "chats bound to a workbench")
+	for _, param := range []string{"sources", "workbench_scope"} {
+		text, err := json.Marshal(NewSearchKnowledge().InputSchema.Properties[param])
+		require.NoError(t, err)
+		assert.Contains(t, string(text), "a chat bound to a workbench", param)
+		assert.Contains(t, string(text), "its automations", param)
+	}
+	assert.NotContains(t, string(schema), "only in a workbench session or a chat bound to a workbench",
+		"no exclusive list of callers")
 
 	d := openDB(t)
 	reg := New(d)
 	require.NoError(t, reg.Register(NewSearchKnowledge()))
-	_, err = reg.CallRead(context.Background(), "search_knowledge",
-		json.RawMessage(`{"queries":["x"],"sources":["project_doc"]}`), Binding{Surface: "main", ConversationID: 3})
 	var ve *ValidationError
+	args := json.RawMessage(`{"queries":["x"],"sources":["project_doc"]}`)
+	_, err = reg.CallRead(context.Background(), "search_knowledge", args, Binding{Surface: "main", ConversationID: 3})
 	require.ErrorAs(t, err, &ve)
 	assert.Contains(t, ve.Msg, "this chat is bound to no workbench")
+	// A plain MCP client or a personal automation is told the rule, not that
+	// it is a chat.
+	for _, b := range []Binding{{}, {Surface: AutomationSurface, ContextType: "automation_run", ContextID: "4"}} {
+		_, err = reg.CallRead(context.Background(), "search_knowledge", args, b)
+		require.ErrorAs(t, err, &ve, "%+v", b)
+		assert.Equal(t, "project_doc is searchable only by a caller tied to that workbench (its sessions, a chat bound to it, its automations)",
+			ve.Msg, "%+v", b)
+	}
 }

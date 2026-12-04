@@ -31,8 +31,9 @@ func NewListTargets() *Tool {
 	return &Tool{
 		Name: "list_targets",
 		Description: "List targets, optionally filtered by status, priority, level, or ownership: the owner's personal action " +
-			"items, or — in a workbench session or a chat bound to a workbench (a target's, an automation's or an " +
-			"ask's chat) — that workbench's board targets only, archived ones left out unless include_archived.",
+			"items, or — for a caller tied to a workbench (its sessions, a chat bound to a workbench — a target's, an " +
+			"automation's or an ask's chat — or its automations) — that workbench's board targets only, archived ones " +
+			"left out unless include_archived.",
 		InputSchema:       mustSchema[listTargetsArgs]("list_targets"),
 		Access:            AccessRead,
 		seesChatWorkbench: true,
