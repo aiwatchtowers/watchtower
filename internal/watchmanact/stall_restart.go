@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/logredact"
 	"watchtower/internal/sessionstate"
+	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -240,7 +241,7 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 		}
 		st.LastDelivery = ""
 		const failed = "The agent stalled and the restart failed: "
-		t.parkStallLogged(s, st, failed+why, failed+logged, now)
+		t.parkStallLogged(s, st, watchman.Clip(failed+why, errorTextLimit), failed+logged, now)
 		return
 	}
 	if err != nil { // started, only its record failed: the replacement runs
