@@ -36,3 +36,24 @@ func TestParkTextStoredAsALabelIsTheTwinsAnswer(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, twin)
 }
+
+// textAnswer never writes a review (or a folder suggestion), so a parked
+// review the owner answered later is his even when the label or note he
+// chose starts with the park prefix.
+func TestParkedReviewAnsweredByOwnerIsTheOwners(t *testing.T) {
+	e := newTwinEnv(t)
+	park := ParkedPrefix + "the owner decides the store"
+	askID, _ := e.reviewAsk(planDoc)
+	_, ok := textAnswer(asks.KindReview, asks.Payload{}, park)
+	require.False(t, ok, "the twin never writes a review's answer")
+
+	owner := `{"answers":[{"id":"a","labels":["` + park + `"]}],"note":"` + park + `","checklist":[],"comments":[]}`
+	_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = ? WHERE id = ?`, owner, askID)
+	require.NoError(t, err)
+	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked' WHERE ref_kind = 'ask' AND ref_id = ?`, askID)
+	require.NoError(t, err)
+
+	twin, err := e.db.WatchmanWroteAskAnswer(context.Background(), askID)
+	require.NoError(t, err)
+	assert.False(t, twin)
+}

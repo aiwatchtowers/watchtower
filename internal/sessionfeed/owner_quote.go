@@ -28,18 +28,35 @@ const (
 	quoteTrailingPunct = ".,;:?!…\"'«»“”„‘’)]}"
 )
 
-// quoteWords is s case-folded and split on whitespace, each word stripped
-// of the prose punctuation around it ("да," is "да"); a token with no
-// letter or digit left ("—", "…") is no word.
+// quoteDashes are the characters of a prose dash or ellipsis token.
+const quoteDashes = "—–‒―-…"
+
+// quoteWords is s case-folded and split on whitespace, each token stripped
+// of the prose punctuation around it ("да," is "да"). A token left empty or
+// made only of dashes and ellipses ("—", "--", "…") is prose and dropped;
+// any other token is kept, an operator such as "<" or "=" included, so
+// "retries > 3" is never "retries < 3".
 func quoteWords(s string) []string {
 	var out []string
 	for _, w := range strings.Fields(strings.ToLower(s)) {
 		w = strings.TrimRight(strings.TrimLeft(w, quoteLeadingPunct), quoteTrailingPunct)
-		if strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+		if strings.Trim(w, quoteDashes) != "" {
 			out = append(out, w)
 		}
 	}
 	return out
+}
+
+// wordCount is how many of tokens hold a letter or a digit: an operator
+// token is matched but is no word toward minQuoteWords.
+func wordCount(tokens []string) int {
+	n := 0
+	for _, w := range tokens {
+		if strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+			n++
+		}
+	}
+	return n
 }
 
 // containsRun reports whether words holds run as a contiguous sequence of
@@ -53,17 +70,17 @@ func containsRun(words, run []string) bool {
 	return false
 }
 
-// MatchOwnerQuote reports whether quote, case-folded and split into words,
-// is in one of the owner's turns: a run of whole words of at least
-// minQuoteWords words, or the whole turn (so a word cut in half never
-// matches). nil when matched; ErrQuoteTooShort when it is only a short run
+// MatchOwnerQuote reports whether quote, case-folded and split into tokens
+// (quoteWords), is in one of the owner's turns: a run of whole tokens
+// holding at least minQuoteWords words (wordCount), or the whole turn (so a
+// word cut in half never matches). nil when matched; ErrQuoteTooShort when it is only a short run
 // inside a longer turn; ErrQuoteNotFound otherwise.
 func MatchOwnerQuote(quote string, ownerTurns []string) error {
 	q := quoteWords(quote)
 	if len(q) == 0 {
 		return ErrQuoteTooShort
 	}
-	long := len(q) >= minQuoteWords
+	long := wordCount(q) >= minQuoteWords
 	fragment := false
 	for _, turn := range ownerTurns {
 		t := quoteWords(turn)
@@ -121,4 +138,10 @@ func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err 
 		}
 	}
 	return turns, missing, nil
+}
+
+// NormalizeQuote is s as the quote matcher sees it: its words, case-folded
+// and stripped of prose punctuation, joined by single spaces.
+func NormalizeQuote(s string) string {
+	return strings.Join(quoteWords(s), " ")
 }

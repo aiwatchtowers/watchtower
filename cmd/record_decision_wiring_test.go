@@ -102,3 +102,31 @@ func TestOwnerTurns_LaunchPromptDroppedInEveryConversation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"], "index 1 of a later conversation is the owner's")
 }
+
+// A replayed launch prompt that drifted — case, whitespace, quotes, a
+// trailing mark — is still the launch prompt: the drop compares texts as
+// the quote matcher does (SDEC-01).
+func TestOwnerTurns_DriftedLaunchReplayDropped(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	fx.transcript(t, "conv-1", feedUser("u1", "Keep the old schema everywhere"), feedAgent("a1", "m1", "on it"),
+		feedUser("u2", "ship the small fix first"), feedUser("u3", "  «keep the OLD schema   everywhere».\n"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ship the small fix first"}, turns)
+	fx.quoteRefused(t, "keep the old schema everywhere")
+}
+
+// A launch prompt drops only its own and later turns: an earlier owner
+// message whose text a later conversation's first turn repeats stays the
+// owner's (SDEC-01).
+func TestOwnerTurns_LaterLaunchDoesNotReachBack(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "start here please"), feedUser("u2", "keep the old schema"))
+	fx.transcript(t, "conv-2", feedUser("u3", "Keep the old schema."), feedUser("u4", "keep the old schema"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"keep the old schema"}, turns, "conv-1's turn stays, conv-2's repeat after its launch is dropped")
+	rc, err := fx.recordDecision(t, "keep the old schema")
+	require.NoError(t, err)
+	assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"])
+}

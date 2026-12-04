@@ -377,24 +377,27 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 
 // launchTurnDropped is the turns' texts less every launch prompt: the
 // first owner message of each conversation of the tab's ledger, and any
-// later turn with exactly that text. Whoever launched the tab — the owner's
-// start sheet, a work-on prompt, a parent agent's sub-session brief,
-// Watchman's next start — wrote it through the first-prompt env, and a
-// resumed conversation another tab started, a fork or a replayed history
-// carries that prompt at the start of a conversation that is not the tab's
-// first, or later in it. The row does not record whether there was one, so
-// each first turn is always dropped: the owner's first message after a
-// /clear cannot be quoted (a refusal at worst, never a forged owner).
+// later turn whose text, normalized as the quote matcher sees it
+// (sessionfeed.NormalizeQuote), equals one seen at or before it. Whoever
+// launched the tab — the owner's start sheet, a work-on prompt, a parent
+// agent's sub-session brief, Watchman's next start — wrote it through the
+// first-prompt env, and a resumed conversation another tab started, a fork
+// or a replayed history carries that prompt at the start of a conversation
+// that is not the tab's first, or later in it, maybe with drifted case,
+// spacing or quotes. turns come in ledger order, so a launch prompt never
+// drops an earlier owner message with the same text. The row does not
+// record whether there was one, so each first turn is always dropped: the
+// owner's first message after a /clear cannot be quoted (a refusal at
+// worst, never a forged owner).
 func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
 	launch := map[string]bool{}
-	for _, t := range turns {
-		if t.Index == 0 {
-			launch[t.Text] = true
-		}
-	}
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		if !launch[t.Text] {
+		key := sessionfeed.NormalizeQuote(t.Text)
+		if t.Index == 0 {
+			launch[key] = true
+		}
+		if !launch[key] {
 			out = append(out, t.Text)
 		}
 	}

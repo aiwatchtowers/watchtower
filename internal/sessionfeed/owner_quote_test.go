@@ -63,6 +63,26 @@ func TestMatchOwnerQuote_DashesAreNoWords(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("set retries to -1", []string{"set retries to 1"}), ErrQuoteNotFound, "a signed token stays a word")
 }
 
+// An operator with no letter or digit ("<", ">", "=", "+") is kept for the
+// match, so "> 3" is never "< 3", but it is no word for the 3-word minimum.
+// Only a token made of dashes or an ellipsis is prose and dropped.
+func TestMatchOwnerQuote_OperatorsAreKept(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("ship if retries > 3", []string{"ship if retries < 3"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("ship if retries < 3", []string{"ship if retries < 3"}))
+	assert.ErrorIs(t, MatchOwnerQuote("a = b", []string{"a + b"}), ErrQuoteNotFound)
+	assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema — then ship"}))
+	assert.NoError(t, MatchOwnerQuote("keep the old schema then ship", []string{"keep the old schema -- then ship …"}))
+	assert.ErrorIs(t, MatchOwnerQuote("нет — да", []string{"нет — да, бери свою таблицу"}), ErrQuoteTooShort)
+	assert.ErrorIs(t, MatchOwnerQuote("-1", []string{"1"}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("a < b", []string{"if a < b then stop"}), ErrQuoteTooShort, "an operator is no word")
+	assert.NoError(t, MatchOwnerQuote("a < b", []string{"a < b"}), "a whole turn")
+}
+
+func TestNormalizeQuote(t *testing.T) {
+	assert.Equal(t, "keep the schema", NormalizeQuote("  «Keep the  SCHEMA» — "))
+	assert.Equal(t, "retries < 3", NormalizeQuote("retries < 3."))
+}
+
 func TestMatchOwnerQuote_NotFound(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("бери чужую таблицу", []string{takeTableTurn}), ErrQuoteNotFound)
 	assert.ErrorIs(t, MatchOwnerQuote("бери свою таблицу", nil), ErrQuoteNotFound)

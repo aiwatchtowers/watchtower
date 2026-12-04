@@ -406,18 +406,22 @@ func wmTwinAnswered(a string) string {
 }
 
 // wmTwinNoteAnswer is true when ask a's answer is a park or hand-back text
-// where the twin writes one (watchmanact.textAnswer): it starts the note
-// (a check, or an ask without questions), the first question's free
-// answer, or one of its labels (a text equal to an offered option is stored
-// as that label). The same words elsewhere in an owner's answer do not
-// count.
+// where the twin writes one (watchmanact.textAnswer): it starts the note of
+// a check or of another kind's ask without questions, or the first
+// question's free answer or one of its labels (a text equal to an offered
+// option is stored as that label) of an ask that is neither a check nor a
+// review nor a folder suggestion. textAnswer never writes a review or a
+// folder suggestion, so neither counts; the same words elsewhere in an
+// owner's answer do not count either.
 func wmTwinNoteAnswer(a string) string {
 	starts := func(v string) string {
 		return `(instr(` + v + `, '` + WatchmanParkedPrefix + `') = 1 OR instr(` + v + `, '` + WatchmanHandedPrefix + `') = 1)`
 	}
 	field := func(path string) string { return `COALESCE(json_extract(` + a + `.answer, '` + path + `'), '')` }
 	label := `EXISTS (SELECT 1 FROM json_each(` + a + `.answer, '$.answers[0].labels') l WHERE l.type = 'text' AND ` + starts("l.value") + `)`
-	return `(json_valid(` + a + `.answer) AND (` + starts(field("$.note")) + ` OR ` + starts(field("$.answers[0].other")) + ` OR ` + label + `))`
+	question := `(` + a + `.kind != '` + AskKindCheck + `' AND (` + starts(field("$.answers[0].other")) + ` OR ` + label + `))`
+	return `(json_valid(` + a + `.answer) AND ` + a + `.kind NOT IN ('` + AskKindReview + `', '` + AskKindFolder + `') AND (` +
+		starts(field("$.note")) + ` OR ` + question + `))`
 }
 
 // WatchmanWroteAskAnswer reports whether the twin wrote ask askID's answer
