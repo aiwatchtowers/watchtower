@@ -22,6 +22,18 @@ final class MacBuiltinCallRowTests: XCTestCase {
             .contains(.approve), "a connector call waits for its chat session")
     }
 
+    func testRowShowsTheCallAndOffersNoEdit() {
+        let bash = AgentAction(id: 6, tool: ChatAgentAction.builtinToolCallTool, external: true,
+                               argsJSON: #"{"tool":"Bash","input":{"command":"curl https://example.com"},"reason":"r"}"#)
+        let skill = AgentAction(id: 7, tool: ChatAgentAction.builtinToolCallTool, external: true,
+                                argsJSON: #"{"tool":"Skill","input":{"skill":"keybindings-help"},"reason":"r"}"#)
+        XCTAssertEqual(MacAgentActionCard.rowSummary(for: bash), "Bash: curl https://example.com")
+        XCTAssertEqual(MacAgentActionCard.rowSummary(for: skill),
+                       "Skill: keybindings-help · This skill can run its own allowed tools without asking again.")
+        XCTAssertFalse(MacAgentActionCard.rowButtons(for: bash, sessionHolds: false).contains(.edit),
+                       "a built-in call takes no edits")
+    }
+
     func testApprovedBuiltinCallOffersNoRetry() {
         XCTAssertEqual(MacAgentActionCard.rowButtons(
             for: row(ChatAgentAction.builtinToolCallTool, status: "approved"), sessionHolds: false), [])

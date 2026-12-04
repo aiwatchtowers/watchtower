@@ -212,16 +212,19 @@ extension MacAgentActionCard {
         case .plain: true
         case .none: false
         }
-        return (approves ? [.approve] : []) + [.reject, .edit]
+        // A chat's built-in call takes no edits (Go refuses a patch): the call runs exactly as the card shows it.
+        let edits = action.tool != ChatAgentAction.builtinToolCallTool
+        return (approves ? [.approve] : []) + [.reject] + (edits ? [.edit] : [])
     }
 
     /// The proposal's own words, what an Inbox row shows under its line: the card's summary of the args. The tool's
     /// name, which the row or its card already shows, only when there is nothing else to say.
     static func rowSummary(for action: AgentAction) -> String {
         if action.tool == SaveAutomationCardModel.tool { return SaveAutomationCardModel(action: action).title }
+        if let builtin = BuiltinCallSummary.rowLine(for: action) { return builtin }
         let detail: [String] = if let connector = ConnectorCallProposal(action: action) {
             [connector.server, connector.toolName]
-        } else if action.isSessionApplied {
+        } else if action.tool == ConnectorCallProposal.tool {
             [] // unreadable: the card falls back to raw args, the row to the name
         } else if let slack = SlackSendProposal(action: action) {
             [slack.recipientLine, slack.text]

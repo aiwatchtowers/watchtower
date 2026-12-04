@@ -329,3 +329,19 @@ func TestBuiltinCall_ExpiryKeepsAnApproveThatLandedAfterTheRead(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, row.ResultJSON)
 }
+
+// A built-in call takes no edits: an approve with a patch is refused and the
+// row stays pending with its args (the call runs only as the card showed it).
+func TestBuiltinCall_EditedApproveRefused(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	id := proposeBuiltinWithKey(t, reg, "Bash\x00curl")
+	before, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	_, err = reg.Approve(context.Background(), id, json.RawMessage(`{"input":{"command":"rm -rf /"}}`))
+	var verr *ValidationError
+	require.ErrorAs(t, err, &verr)
+	after, err := database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", after.Status)
+	assert.Equal(t, before.ArgsJSON, after.ArgsJSON)
+}

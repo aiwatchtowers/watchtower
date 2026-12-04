@@ -418,8 +418,8 @@ func (db *DB) CountOpenSessionActions(token string) (int, error) {
 // keptRuleOutcomeSQL is a builtin_tool_call row's result_json after an
 // expiry: its Allow always outcome (the rule/rule_error keys the approve
 // stored) read from the row's current value inside the UPDATE itself, so
-// an approve landing just before the expiry is never overwritten; ” for
-// a row holding none.
+// an approve landing just before the expiry is never overwritten; the
+// empty string for a row holding none.
 const keptRuleOutcomeSQL = `CASE
 		WHEN NOT json_valid(result_json) THEN ''
 		WHEN json_type(result_json) != 'object' THEN ''

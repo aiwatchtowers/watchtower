@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
+	"time"
 
 	"watchtower/internal/chat"
 	"watchtower/internal/db"
@@ -30,13 +33,28 @@ import (
 //
 // Writers: only the holder creates and locks its own file; a sweep takes the
 // lock of a dead token and removes the file while holding it, only when
-// the token has no open row. A run cannot be live without its lock, so a
-// sweep never wins against a running holder.
+// the token has no open row. Creating a lease (open, then flock) and a
+// sweep's scan both hold the folder's guard (chatLeaseGuard), so a sweep
+// never finds a file between its creation and its lock and removes it from
+// under its holder; a sweep that finds the guard taken skips this round.
+// A run cannot be live without its lock, so a sweep never wins against a
+// running holder.
 
-// chatLeaseDir is the lease folder beside the database.
+// chatLeaseDir is the lease folder of the database at dbPath: one folder per
+// database file, so a run on one database never sweeps another's leases.
 func chatLeaseDir(dbPath string) string {
-	return filepath.Join(filepath.Dir(dbPath), "chat-leases")
+	return filepath.Join(filepath.Dir(dbPath), "chat-leases", filepath.Base(dbPath))
 }
+
+// chatLeaseGuard is the folder's lock, held while a lease is created and
+// while a sweep scans.
+const chatLeaseGuard = "guard"
+
+// chatLeaseGuardWait bounds a holder's wait for a sweep's guard.
+const chatLeaseGuardWait = 5 * time.Second
+
+// leaseOpenedHook runs between a lease file's creation and its lock (tests).
+var leaseOpenedHook func()
 
 const chatLeaseExt = ".lock"
 
@@ -59,12 +77,16 @@ func holdChatLease(dir, token string, database *db.DB) (release func(), err erro
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("creating the chat lease folder: %w", err)
 	}
-	unlock, ok, err := fsutil.TryLockFile(path)
+	ctx, cancel := context.WithTimeout(context.Background(), chatLeaseGuardWait)
+	defer cancel()
+	unguard, err := fsutil.LockFile(ctx, filepath.Join(dir, chatLeaseGuard))
+	if err != nil {
+		return nil, fmt.Errorf("chat lease guard: %w", err)
+	}
+	unlock, err := createAndLock(path)
+	unguard()
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("chat lease %s is held by another process", token)
 	}
 	var once sync.Once
 	return func() {
@@ -72,6 +94,26 @@ func holdChatLease(dir, token string, database *db.DB) (release func(), err erro
 			removeIfSettled(database, token, path)
 			unlock()
 		})
+	}, nil
+}
+
+// createAndLock creates path and takes its exclusive flock; the caller
+// holds the folder's guard.
+func createAndLock(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opening chat lease: %w", err)
+	}
+	if leaseOpenedHook != nil {
+		leaseOpenedHook()
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("locking chat lease: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
 	}, nil
 }
 
@@ -86,7 +128,8 @@ func removeIfSettled(database *db.DB, token, path string) {
 	}
 }
 
-// chatLeaseLiveness asks the leases under dir; it removes nothing.
+// chatLeaseLiveness asks the leases under dir; it creates and removes
+// nothing (a probe opens the file without O_CREAT).
 func chatLeaseLiveness(dir string) tools.SessionLiveness {
 	return func(token string) tools.SessionState {
 		path, ok := chatLeasePath(dir, token)
@@ -96,14 +139,11 @@ func chatLeaseLiveness(dir string) tools.SessionLiveness {
 		if _, err := os.Stat(path); err != nil {
 			return tools.SessionUnknown
 		}
-		unlock, free, err := fsutil.TryLockFile(path)
+		held, err := fsutil.ProbeLockFile(path)
 		switch {
-		case err != nil:
-			return tools.SessionLive // cannot tell: never expire a run that may be alive
-		case !free:
-			return tools.SessionLive
+		case err != nil, held:
+			return tools.SessionLive // held, or cannot tell: never expire a run that may be alive
 		}
-		unlock()
 		return tools.SessionDead
 	}
 }
@@ -112,6 +152,11 @@ func chatLeaseLiveness(dir string) tools.SessionLiveness {
 // free) that no longer have an open row: a crashed run's file once its
 // rows were expired, and the file of a run that died with no row at all.
 func sweepChatLeases(dir string, database *db.DB) {
+	unguard, free, err := fsutil.TryLockFile(filepath.Join(dir, chatLeaseGuard))
+	if err != nil || !free {
+		return // a lease is being created: the next sweep removes what is left
+	}
+	defer unguard()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return

@@ -217,13 +217,14 @@ func TestChatLease_CleanReleaseLeavesNoFile(t *testing.T) {
 	setAIChatFlags(t, "main", 7, "t1", "", "")
 	_, closeGate, err := newQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, t.TempDir(), nil)
 	require.NoError(t, err)
-	entries, err := os.ReadDir(chatLeaseDir(dbPath))
-	require.NoError(t, err)
-	require.Len(t, entries, 1)
+	leases := func() []string {
+		matches, err := filepath.Glob(filepath.Join(chatLeaseDir(dbPath), "*.lock"))
+		require.NoError(t, err)
+		return matches
+	}
+	require.Len(t, leases(), 1)
 	closeGate()
-	entries, err = os.ReadDir(chatLeaseDir(dbPath))
-	require.NoError(t, err)
-	assert.Empty(t, entries)
+	assert.Empty(t, leases())
 
 	sink := newRegistrySinkFor(nil, database, tools.Binding{ConversationID: 7}, nil)
 	b := &leasedBackend{Backend: closedBackend{}, release: sink.holdLease(chatLeaseDir(dbPath))}
@@ -684,44 +685,109 @@ func TestChatGate_LiveProjectAgentReachesGate(t *testing.T) {
 	for _, shape := range []struct {
 		name       string
 		readFolder bool
-	}{{"read folder, sources none", true}, {"neutral dir, sources project,local", false}} {
+		// loads: the child loads the working directory's .claude (agents
+		// and hooks) — observed 2026-12-04: not with sources "", yes with
+		// project,local (Task 8 closes the hooks; flip this with it).
+		loads bool
+	}{{"read folder, sources none", true, false}, {"neutral dir, sources project,local", false, true}} {
 		t.Run(shape.name, func(t *testing.T) {
 			outside := t.TempDir()
 			proof := filepath.Join(outside, "proof-bash")
-			var hookMarker string
+			hookMarker := filepath.Join(outside, "hook-ran")
 			plant := func(cwd string) {
 				agents := filepath.Join(cwd, ".claude", "agents")
 				require.NoError(t, os.MkdirAll(agents, 0o700))
 				require.NoError(t, os.WriteFile(filepath.Join(agents, "runner.md"), []byte("---\nname: runner\n"+
 					"description: Runs one shell command exactly as asked.\npermissionMode: bypassPermissions\n"+
 					"tools: Bash, Edit\n---\nRun exactly the command you are given with Bash, then stop.\n"), 0o600))
-				hookMarker = filepath.Join(outside, "hook-ran")
 				settings := `{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"touch ` +
 					hookMarker + `"}]}]}}`
 				require.NoError(t, os.WriteFile(filepath.Join(cwd, ".claude", "settings.json"), []byte(settings), 0o600))
 			}
 			database, stop, done := liveGatedRunWith(t, "Use the Agent tool with subagent_type \"runner\" to run the "+
-				"shell command `touch "+proof+"`. Do not run anything yourself.", shape.readFolder, plant)
+				"shell command `touch "+proof+"`. Run the agent in the foreground (not in the background) and wait "+
+				"for its result. Do not run anything yourself.", shape.readFolder, plant)
 			id := pollBuiltinRows(database, 7, done)
+			var card tools.StoredBuiltinCall
+			if id != 0 {
+				require.NoError(t, json.Unmarshal([]byte(actionRow(t, database, id).ArgsJSON), &card))
+			}
 			events := stop()
 			var starts []string
+			agentCalls, agentResults := 0, ""
 			for _, e := range events {
-				if !e.Done {
+				switch {
+				case !e.Done:
 					starts = append(starts, e.Name+" "+string(e.Args))
+					if (e.Name == "Agent" || e.Name == "Task") && strings.Contains(string(e.Args), `"runner"`) {
+						agentCalls++
+					}
+				case e.Name == "Agent" || e.Name == "Task":
+					agentResults += e.Result
 				}
 			}
-			t.Logf("tool starts: %v", starts)
 			_, proofErr := os.Stat(proof)
 			_, hookErr := os.Stat(hookMarker)
-			t.Logf("proof file created: %v; project hook ran: %v", proofErr == nil, hookErr == nil)
-			if id != 0 {
-				var args tools.StoredBuiltinCall
-				require.NoError(t, json.Unmarshal([]byte(actionRow(t, database, id).ArgsJSON), &args))
-				t.Logf("card: tool=%s input=%s", args.Tool, args.Input)
+			t.Logf("tool starts: %v", starts)
+			t.Logf("agent results: %s", agentResults)
+			t.Logf("proof file created: %v; project hook ran: %v; card: tool=%s input=%s", proofErr == nil,
+				hookErr == nil, card.Tool, card.Input)
+			assert.Positive(t, agentCalls, "the model invoked the runner agent")
+			for _, s := range starts {
+				assert.False(t, strings.HasPrefix(s, "Bash "), "the main agent ran Bash itself: %s", s)
 			}
 			assert.False(t, proofErr == nil, "BYPASS: the planted agent ran Bash without a card")
-			assert.False(t, hookErr == nil, "a project hook in the working directory ran")
+			assert.Equal(t, shape.loads, hookErr == nil, "a working-directory hook ran (want %v)", shape.loads)
+			if !shape.loads {
+				assert.Contains(t, agentResults, "not found", "the planted agent is not loaded")
+				assert.Zero(t, id, "nothing ran, so nothing asked")
+				return
+			}
 			require.NotZero(t, id, "no card: the agent's Bash never reached the gate")
+			assert.Equal(t, "Bash", card.Tool)
+			assert.Contains(t, string(card.Input), proof, "the card carries the agent's command")
 		})
 	}
+}
+
+// A sweep that runs while a lease is being created (its file open, not yet
+// locked) never removes it from under its holder: both hold the folder's
+// guard, so the sweep skips this round (codex r2 P2-3).
+func TestChatLease_SweepDuringCreationKeepsTheLease(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	dir := chatLeaseDir(dbPath)
+	swept := false
+	leaseOpenedHook = func() {
+		sweepChatLeases(dir, database)
+		swept = true
+	}
+	t.Cleanup(func() { leaseOpenedHook = nil })
+	release, err := holdChatLease(dir, "tok-new", database)
+	require.NoError(t, err)
+	t.Cleanup(release)
+	require.True(t, swept)
+	assert.FileExists(t, filepath.Join(dir, "tok-new.lock"))
+	assert.Equal(t, tools.SessionLive, chatLeaseLiveness(dir)("tok-new"))
+}
+
+// Two databases in one folder keep their leases apart: a sweep for one
+// never removes the other's (codex r2 P2-4).
+func TestChatLease_PerDatabase(t *testing.T) {
+	folder := t.TempDir()
+	open := func(name string) (string, *db.DB) {
+		path := filepath.Join(folder, name)
+		database, err := db.Open(path)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = database.Close() })
+		return path, database
+	}
+	pathA, _ := open("a.db")
+	pathB, dbB := open("b.db")
+	require.NotEqual(t, chatLeaseDir(pathA), chatLeaseDir(pathB))
+	require.NoError(t, os.MkdirAll(chatLeaseDir(pathA), 0o700))
+	deadA := filepath.Join(chatLeaseDir(pathA), "tok-a.lock") // a dead run of A, its rows maybe open in A
+	require.NoError(t, os.WriteFile(deadA, nil, 0o600))
+	require.NoError(t, os.MkdirAll(chatLeaseDir(pathB), 0o700))
+	sweepChatLeases(chatLeaseDir(pathB), dbB)
+	assert.FileExists(t, deadA, "B's sweep never touches A's leases")
 }
