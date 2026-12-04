@@ -716,9 +716,22 @@ func TestMerge_TwoSessionsOneBranchMergesOnce(t *testing.T) {
 	}
 }
 
+// secondSessionMerge queues an approved merge item of a second armed session
+// on the same target and branch (task/export at h1).
+func (e *mergeEnv) secondSessionMerge() int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
+		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
+	e.must(err)
+	second, _ := res.LastInsertId()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: second, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	return e.queueMerge(second, e.target, e.approvedRound(second, "h1"), "task/export", "h1")
+}
+
 // A marked item whose PR was retargeted and merged into another base parks
-// on a wrong base; a second item on the branch takes that call as settled:
-// it neither records the first as merged nor calls a merge.
+// "merged into"; a second item on the branch takes that call as settled:
+// it neither records the first as merged nor calls a merge, and parks on the
+// same merged PR itself.
 func TestMerge_MarkedMergedIntoAnotherBaseStaysParked(t *testing.T) {
 	e := newMergeEnv(t)
 	e.gh.pr.State, e.gh.pr.BaseRef = "MERGED", "release"
@@ -727,24 +740,54 @@ func TestMerge_MarkedMergedIntoAnotherBaseStaysParked(t *testing.T) {
 	e.run()
 	first := e.item(e.itemID)
 	wantOutcome(t, first, OutcomeParked)
-	if first.ParkReason != wrongBaseReason("release", "main") {
+	if !strings.HasPrefix(first.ParkReason, "the PR merged into ") || first.ParkReason != mergedElsewhereReason("release", "main") {
 		t.Fatalf("park reason = %q", first.ParkReason)
 	}
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Second', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, e.target, db.AgentStateStamp(time.Now()))
-	e.must(err)
-	second, _ := res.LastInsertId()
-	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: second, ArmedAt: time.Now(), ArmedBy: "cli"}))
-	other := e.queueMerge(second, e.target, e.approvedRound(second, "h1"), "task/export", "h1")
+	other := e.secondSessionMerge()
 	e.run()
 	e.wantNoMerge()
 	again := e.item(e.itemID)
 	wantOutcome(t, again, OutcomeParked)
 	if again.ParkReason != first.ParkReason || !isMergeMark(e.full(e.itemID).Error) {
-		t.Fatalf("first item = %+v, want its wrong-base park and mark kept", again)
+		t.Fatalf("first item = %+v, want its merged-elsewhere park and mark kept", again)
 	}
-	if o := e.item(other); o.Outcome == OutcomeMerged {
-		t.Fatalf("second item = %+v, want not merged", o)
+	o := e.item(other)
+	wantOutcome(t, o, OutcomeParked)
+	if o.ParkReason != mergedElsewhereReason("release", "main") {
+		t.Fatalf("second item park reason = %q", o.ParkReason)
+	}
+}
+
+// D5: a PR retargeted away from main after Watchman's merge call and then
+// pointed back is never merged by Watchman again: the later approved item on
+// it parks for the owner to merge by hand.
+func TestMerge_RetargetedBackToMainNeverMergedAgain(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.BaseRef = "release"
+	_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), e.itemID)
+	e.must(err)
+	e.run()
+	first := e.item(e.itemID)
+	wantOutcome(t, first, OutcomeParked)
+	if first.ParkReason != wrongBaseReason("release", "main") {
+		t.Fatalf("park reason = %q", first.ParkReason)
+	}
+	e.gh.mu.Lock()
+	e.gh.pr.BaseRef = "main" // the owner points #7 back at main
+	e.gh.mu.Unlock()
+	other := e.secondSessionMerge()
+	for range 3 {
+		e.run()
+		e.advance(ciDefer)
+	}
+	e.wantNoMerge()
+	o := e.item(other)
+	wantOutcome(t, o, OutcomeParked)
+	if o.ParkReason != reasonEarlierMergeCall {
+		t.Fatalf("second item park reason = %q, want %q", o.ParkReason, reasonEarlierMergeCall)
+	}
+	if again := e.item(e.itemID); again.ParkReason != first.ParkReason {
+		t.Fatalf("first item = %+v, want its park kept", again)
 	}
 }
 
@@ -1156,6 +1199,19 @@ func TestWATCHMAN01_MergeOnlyThroughGate(t *testing.T) {
 		"unarmed":       func(e *mergeEnv) { e.disarm() },
 		"draft":         func(e *mergeEnv) { e.gh.pr.IsDraft = true },
 		"conflicting":   func(e *mergeEnv) { e.gh.pr.Mergeable = "CONFLICTING" },
+		"retargeted back after an earlier merge call": func(e *mergeEnv) {
+			// An earlier item's merge call on #7 was released when #7 was
+			// retargeted away from main; #7 now targets main again.
+			prev, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+				RefKind: "round", RefID: e.round + 1000, Question: "task/export"})
+			e.must(err)
+			if !ok {
+				e.t.Fatal("earlier item not queued")
+			}
+			_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, error = ?, approved_head = 'h1' WHERE id = ?`,
+				wrongBaseReason("release", "main"), mergeMark(7, e.now()), prev)
+			e.must(err)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newMergeEnv(t)

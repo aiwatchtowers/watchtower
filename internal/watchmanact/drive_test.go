@@ -1646,7 +1646,7 @@ func TestDrive_FinalPRMergedIntoAnotherBaseParksOnce(t *testing.T) {
 	require.Equal(t, 1, e.run(), "one merge pass")
 	it := e.finalItem()
 	wantOutcome(t, *it, OutcomeParked)
-	assert.Equal(t, wrongBaseReason("release", "main"), it.ParkReason)
+	assert.Equal(t, mergedElsewhereReason("release", "main"), it.ParkReason)
 	assert.Empty(t, e.gh.mergeCalls())
 
 	for range 3 {

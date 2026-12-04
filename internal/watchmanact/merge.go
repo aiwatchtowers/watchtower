@@ -61,7 +61,11 @@ const (
 	reasonNoCI         = "CI never reported on the PR"
 	reasonPROpenFailed = "the PR could not be opened"
 	reasonGitHubDown   = "GitHub could not be reached"
-	fixParkPrefix      = "the PR could not be fixed: "
+	// reasonEarlierMergeCall parks an item whose PR carries an earlier
+	// item's merge call, released when the PR was retargeted away from the
+	// base: never merged by Watchman again (D5).
+	reasonEarlierMergeCall = "Watchman already called merge on this PR before it was retargeted; merge it by hand"
+	fixParkPrefix          = "the PR could not be fixed: "
 	// mergedBySomeoneElse is the rationale of a PR found merged that this
 	// item did not merge.
 	mergedBySomeoneElse = db.WatchmanMergedBySomeoneElse
@@ -71,9 +75,16 @@ const (
 	reasonMergeStuck = mergeRefusedPrefix + "the PR is still open a day after the merge call"
 )
 
-// wrongBaseReason parks a PR whose base is not the one it should merge into.
+// wrongBaseReason parks an open PR whose base is not the one it should
+// merge into.
 func wrongBaseReason(base, want string) string {
 	return fmt.Sprintf("%s%s, not %s", db.WatchmanParkWrongBasePrefix, base, want)
+}
+
+// mergedElsewhereReason parks a PR merged into another base than the one it
+// should merge into.
+func mergedElsewhereReason(base, want string) string {
+	return fmt.Sprintf("%s%s, not %s", db.WatchmanParkMergedWrongBasePrefix, base, want)
 }
 
 // The board columns a merged leaf lands in: merged into the umbrella, then
@@ -666,14 +677,14 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		j.park(ctx, park)
 		return
 	}
-	// A PR whose earlier merge call was settled on its close is never merged
-	// (reopened, it keeps its number): only another PR of the branch may be.
-	if closed, err := j.closedCallOn(ctx, pr.Number); err != nil || closed {
-		if err != nil {
-			j.fail(ctx, err)
-		} else {
-			j.park(ctx, reasonPRClosed)
-		}
+	// A PR whose earlier merge call was released on its close or on its
+	// retarget is never merged (reopened or pointed back, it keeps its
+	// number): only another PR of the branch may be.
+	if park, err := j.releasedCallOn(ctx, pr.Number); err != nil {
+		j.fail(ctx, err)
+		return
+	} else if park != "" {
+		j.park(ctx, park)
 		return
 	}
 	// The umbrella's leaves once more: the GitHub reads and the relevance
@@ -887,19 +898,24 @@ func (j *job) reconcileOtherCall(ctx context.Context, p mergePlace, other db.Wat
 	}
 }
 
-// closedCallOn reports whether a merge call on PR n of this item's branch
-// was settled on that PR's close (db.WatchmanClosedMergeCalls).
-func (j *job) closedCallOn(ctx context.Context, n int) (bool, error) {
-	closed, err := j.t.d.DB.WatchmanClosedMergeCalls(ctx, j.it.ID)
+// releasedCallOn reads whether a merge call on PR n of this item's branch
+// was released on that PR (db.WatchmanReleasedMergeCalls), as the reason
+// this item parks for: reasonPRClosed when that call settled on the PR's
+// close, reasonEarlierMergeCall when on its retarget; "" when none was.
+func (j *job) releasedCallOn(ctx context.Context, n int) (string, error) {
+	released, err := j.t.d.DB.WatchmanReleasedMergeCalls(ctx, j.it.ID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	for _, c := range closed {
+	for _, c := range released {
 		if m, ok := mergeMarkPR(c.Error); ok && m == n {
-			return true, nil
+			if c.ParkReason == reasonPRClosed {
+				return reasonPRClosed, nil
+			}
+			return reasonEarlierMergeCall, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // settleOtherMerged records merge item other merged by PR pr (read MERGED by
@@ -978,7 +994,7 @@ func prFate(pr *PRInfo, head string, since time.Time) (cur *PRInfo, moved bool) 
 // head, so the drive step does not read the same MERGED PR again and again.
 func (j *job) finishMerged(ctx context.Context, p mergePlace, pr *PRInfo, rationale string) {
 	if pr.BaseRef != p.def {
-		j.park(ctx, wrongBaseReason(pr.BaseRef, p.def))
+		j.park(ctx, mergedElsewhereReason(pr.BaseRef, p.def))
 		return
 	}
 	o := j.outcome(OutcomeMerged)

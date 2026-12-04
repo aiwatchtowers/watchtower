@@ -287,11 +287,19 @@ func WatchmanTargetArmedTx(ctx context.Context, tx *sql.Tx, targetID int64) (boo
 const WatchmanParkPRClosed = "the PR was closed"
 
 // WatchmanParkWrongBasePrefix leads the park reason of a merge item whose
-// PR targets (or merged into) another base than the one it should merge
-// into: terminal, and a merge call it carries is settled — its fate is
-// known, so it neither blocks another item's merge nor is reconciled as
-// merged by one.
+// PR, still open, targets another base than the one it should merge into:
+// terminal, and a merge call it carries is settled (it does not block
+// another item's merge) and released on its PR — that PR, pointed back at
+// the base, is never merged by Watchman again (WatchmanReleasedMergeCalls).
+// Rows written before WatchmanParkMergedWrongBasePrefix carry this prefix
+// for a PR merged into another base too, which fails safe.
 const WatchmanParkWrongBasePrefix = "the PR targets "
+
+// WatchmanParkMergedWrongBasePrefix leads the park reason of a merge item
+// whose PR was merged into another base than the one it should merge into:
+// terminal, and a merge call it carries is settled — its fate is known, so
+// it neither blocks another item's merge nor is reconciled as merged by one.
+const WatchmanParkMergedWrongBasePrefix = "the PR merged into "
 
 // watchmanSettleableSQL picks a merge item whose fate another pass may
 // record: not merged yet, and not leased by a live pass (done, queued,
@@ -362,26 +370,30 @@ func (db *DB) ParkWatchmanRoundWaitCard(ctx context.Context, workbenchID, target
 // WatchmanUnsettledMergeCalls are the merge items other than itemID on its
 // branch (question) in its workbench folder that carry a merge-call mark and
 // did not finish merged, parked on the PR's close or parked on a wrong base
-// (WatchmanParkWrongBasePrefix), oldest first: a merge
-// was called on that branch's PR and its fate is not recorded, so no second
-// merge may be called. A call settled on its PR's close releases the branch
-// only for another PR: WatchmanClosedMergeCalls lists those, and no merge is
-// called on a PR one of them names (a reopened PR keeps its number).
+// (WatchmanParkWrongBasePrefix, WatchmanParkMergedWrongBasePrefix), oldest
+// first: a merge was called on that branch's PR and its fate is not
+// recorded, so no second merge may be called. A call settled on its PR's
+// close or on its open retarget releases the branch only for another PR:
+// WatchmanReleasedMergeCalls lists those, and no merge is called on a PR one
+// of them names (a reopened or re-retargeted PR keeps its number).
 func (db *DB) WatchmanUnsettledMergeCalls(ctx context.Context, itemID int64) ([]WatchmanItem, error) {
 	return db.watchmanMergeCallsBeside(ctx, itemID, `wi.outcome != 'merged' AND NOT (wi.outcome = 'parked'
-		AND (wi.park_reason = :closed OR substr(wi.park_reason, 1, length(:wrongbase)) = :wrongbase))`)
+		AND (wi.park_reason = :closed OR substr(wi.park_reason, 1, length(:wrongbase)) = :wrongbase
+		  OR substr(wi.park_reason, 1, length(:mergedwrongbase)) = :mergedwrongbase))`)
 }
 
-// WatchmanClosedMergeCalls are the merge items other than itemID on its
-// branch in its workbench folder whose merge call was settled on its PR's
-// close (marked, parked WatchmanParkPRClosed), oldest first.
-func (db *DB) WatchmanClosedMergeCalls(ctx context.Context, itemID int64) ([]WatchmanItem, error) {
-	return db.watchmanMergeCallsBeside(ctx, itemID, `wi.outcome = 'parked' AND wi.park_reason = :closed`)
+// WatchmanReleasedMergeCalls are the merge items other than itemID on its
+// branch in its workbench folder whose merge call was released on its PR —
+// marked, parked WatchmanParkPRClosed or with WatchmanParkWrongBasePrefix
+// (retargeted while open) — oldest first.
+func (db *DB) WatchmanReleasedMergeCalls(ctx context.Context, itemID int64) ([]WatchmanItem, error) {
+	return db.watchmanMergeCallsBeside(ctx, itemID, `wi.outcome = 'parked'
+		AND (wi.park_reason = :closed OR substr(wi.park_reason, 1, length(:wrongbase)) = :wrongbase)`)
 }
 
 // watchmanMergeCallsBeside reads the marked merge items beside itemID (same
-// workbench, branch and folder) that match fate (SQL over wi, :closed and
-// :wrongbase bound).
+// workbench, branch and folder) that match fate (SQL over wi, :closed,
+// :wrongbase and :mergedwrongbase bound).
 func (db *DB) watchmanMergeCallsBeside(ctx context.Context, itemID int64, fate string) ([]WatchmanItem, error) {
 	var wb int64
 	if err := db.QueryRowContext(ctx, `SELECT workbench_id FROM watchman_items WHERE id = ?`, itemID).Scan(&wb); err != nil {
@@ -398,7 +410,8 @@ func (db *DB) watchmanMergeCallsBeside(ctx context.Context, itemID int64, fate s
 		  AND substr(wi.error, 1, length(:mark)) = :mark AND `+fate+`
 		ORDER BY wi.id`,
 		sql.Named("home", home), sql.Named("wb", wb), sql.Named("item", itemID), sql.Named("mark", WatchmanMergeCallPrefix),
-		sql.Named("closed", WatchmanParkPRClosed), sql.Named("wrongbase", WatchmanParkWrongBasePrefix))
+		sql.Named("closed", WatchmanParkPRClosed), sql.Named("wrongbase", WatchmanParkWrongBasePrefix),
+		sql.Named("mergedwrongbase", WatchmanParkMergedWrongBasePrefix))
 	if err != nil {
 		return nil, fmt.Errorf("reading the merge calls beside merge item %d: %w", itemID, err)
 	}
