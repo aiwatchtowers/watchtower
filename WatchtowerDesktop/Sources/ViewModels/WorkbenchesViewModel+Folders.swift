@@ -113,8 +113,10 @@ extension WorkbenchesViewModel {
             var all = benchFolders
             all[projectID] = bench
             applyBenchFolders(all)
+            if benchFolderErrors[projectID] != nil { benchFolderErrors[projectID] = nil }
         } catch {
             print("[WorkbenchFolders] reading the folders of workbench \(projectID) failed: \(error)")
+            benchFolderErrors[projectID] = "Couldn't read this bench's folders: \(error.localizedDescription)"
         }
     }
 
