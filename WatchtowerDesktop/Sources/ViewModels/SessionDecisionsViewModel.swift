@@ -46,6 +46,11 @@ final class SessionDecisionsViewModel: ObservableObject {
         didSet { if sessionFilter != oldValue { restartIfRunning() } }
     }
 
+    /// The decision whose Discuss chat this list's place shows instead of
+    /// the list; nil = the list. In memory only: the chat itself stays in
+    /// the app's chat center (`SessionDecisionDiscussCenter`).
+    @Published var discussing: SessionDecision?
+
     private let dbPool: DatabasePool
     private let tick: @Sendable (Duration) async -> Void
     // Cancelled by `stop()` and by deinit (the list's view went away).
@@ -88,6 +93,7 @@ final class SessionDecisionsViewModel: ObservableObject {
         let running = !tasks.isEmpty
         stop()
         self.scope = scope
+        discussing = nil
         filter = nil
         sessionFilter = nil
         apply(Snapshot(rows: [], counts: [:], sessions: []))

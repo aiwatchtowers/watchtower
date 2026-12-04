@@ -96,6 +96,16 @@ final class SessionDecisionsListViewTests: XCTestCase {
         XCTAssertEqual(discussed, [1])
     }
 
+    /// The Discuss chat's card is the row without Discuss.
+    func testCompactRowHasNoDiscuss() throws {
+        var actions = SessionDecisionActions()
+        actions.onDiscuss = { _ in }
+        let card = SessionDecisionRow(decision: decision(), showSession: false, showTarget: true, actions: actions,
+                                      compact: true)
+        XCTAssertThrowsError(try card.inspect().find(button: "Discuss"))
+        XCTAssertNoThrow(try card.inspect().find(text: decision().decision))
+    }
+
     func testFilterChipsAndLineCopy() throws {
         let rows = [decision(by: .agent), decision(by: .owner)]
         let list = SessionDecisionsListContent(

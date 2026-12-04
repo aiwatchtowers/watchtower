@@ -774,6 +774,7 @@ enum DesignShotFixtures {
         ApprovalCardShotFixtures.cleanUp()
         SignInWaitBuiltShots.cleanUp()
         AskExplainBuiltShotFixtures.cleanUp()
+        SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil

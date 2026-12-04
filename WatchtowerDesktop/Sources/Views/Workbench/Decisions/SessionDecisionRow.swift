@@ -63,20 +63,21 @@ struct SessionDecisionActions {
     var openAsk: ((Int64) -> Void)?
     /// The target chip: the Board with that target open; nil = plain chip.
     var openTarget: ((Int64) -> Void)?
-    /// **Discuss**: the embedded chat on this decision. Nil = the button
-    /// shows disabled (Task 7 of the plan wires it).
+    /// **Discuss**: the embedded chat on this decision
+    /// (`discussing(in:center:)`). Nil = the button shows disabled (no CLI).
     var onDiscuss: ((SessionDecision) -> Void)?
 }
 
 /// One decision (mockup `session-decisions-*`): who chip, the decision and
 /// its time, a muted "why" and "if wrong" line each, then the source (ask link or
 /// the owner's words), the session (workbench list), the target chip and
-/// a quiet **Discuss**.
+/// a quiet **Discuss**. `compact`: the Discuss chat's card, without Discuss.
 struct SessionDecisionRow: View {
     let decision: SessionDecision
     let showSession: Bool
     let showTarget: Bool
     let actions: SessionDecisionActions
+    var compact = false
     var now = Date()
 
     var body: some View {
@@ -111,13 +112,15 @@ struct SessionDecisionRow: View {
                     target(targetID)
                 }
                 Spacer(minLength: Spacing.compact)
-                Button(SessionDecisionCopy.discuss) {
-                    actions.onDiscuss?(decision)
+                if !compact {
+                    Button(SessionDecisionCopy.discuss) {
+                        actions.onDiscuss?(decision)
+                    }
+                    .buttonStyle(.kitQuiet)
+                    .font(.caption)
+                    .disabled(actions.onDiscuss == nil)
+                    .help("Talk this decision over with the assistant")
                 }
-                .buttonStyle(.kitQuiet)
-                .font(.caption)
-                .disabled(actions.onDiscuss == nil)
-                .help("Talk this decision over with the assistant")
             }
         }
         .padding(.horizontal, Spacing.medium)

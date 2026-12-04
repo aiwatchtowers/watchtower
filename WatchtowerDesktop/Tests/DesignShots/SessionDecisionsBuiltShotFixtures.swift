@@ -1,8 +1,11 @@
 import AppKit
 import DesignKit
+import GRDB
 import SwiftUI
 import WatchtowerCore
 @testable import WatchtowerDesktop
+import WatchtowerTestSupport
+import XCTest
 
 /// The session decisions list as built (board #2640), on the mockups' rows
 /// (`SessionDecisionsMockShotFixtures.rows`), for a by-eye comparison with
@@ -75,7 +78,82 @@ enum SessionDecisionsBuiltShotFixtures {
             },
             DesignShot(name: "session-decisions-built-empty", size: NSSize(width: 640, height: 0)) {
                 AnyView(BuiltShot(screen: .empty))
+            },
+            DesignShot(name: "session-decisions-built-discuss", prepare: { try await discussView() },
+                       size: NSSize(width: 440, height: 620))
+        ]
+    }
+
+    // MARK: - Discuss
+
+    /// The databases the Discuss shot made, removed by `cleanUp`.
+    private static var paths: [String] = []
+
+    static func cleanUp() {
+        paths.forEach { TestDatabase.cleanup(path: $0) }
+        paths = []
+    }
+
+    /// The mock's decision 2 with the mock's chat stored: the explanation,
+    /// the owner's follow-up and its reply, opened through the center.
+    private static func discussView() async throws -> AnyView {
+        let (pool, path) = try TestDatabase.createPool()
+        paths.append(path)
+        let (writes, _) = FakeChatTower.writes(pool)
+        let row = try XCTUnwrap(decisions.first { $0.id == 2 })
+        try await pool.write { db in
+            let bench = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
+            let target = try TestDatabase.insertWorkbenchTarget(db, projectID: bench, text: "Learn card")
+            try db.execute(sql: """
+                INSERT INTO session_decisions (id, workbench_id, target_id, decided_by, decision, why, if_wrong,
+                                               created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [row.id, bench, target, row.decidedBy.rawValue, row.decision, row.why, row.ifWrong,
+                                 row.createdAt])
+        }
+        let read = try await pool.read { try SessionDecisionQueries.decision($0, id: 2) }
+        let decision = try XCTUnwrap(read)
+        let conversationID = try await SessionDecisionDiscussSurface.conversationID(
+            decision: decision, dbPool: pool, writes: writes)
+        try await pool.write { db in
+            let start = Date().timeIntervalSince1970 - 600
+            for (offset, (role, text)) in DiscussSample.messages.enumerated() {
+                _ = try TestDatabase.insertChatMessage(db, conversationID: conversationID, role: role, text: text,
+                                                       createdAt: start + Double(offset))
             }
+        }
+        let ai = ScriptedAIService()
+        let chats = EmbeddedChatCenter(gate: EmbeddedStreamGate(limit: 3)) { spec, gate in
+            EmbeddedChatEngine(spec: spec,
+                               store: DatabaseEmbeddedChatStore(dbPool: pool, writes: writes,
+                                                                conversationID: spec.key.conversationID ?? 0),
+                               aiService: ai, gate: gate)
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: DesignShotFixtures.defaultsSuite))
+        let center = SessionDecisionDiscussCenter(dbPool: pool, defaults: defaults)
+        center.chats = chats
+        center.chatWrites = writes
+        center.configProvider = { "claude" }
+        await center.open(decision.id)
+        // The row as the list shows it: "ask #1801" and the target chip.
+        let shown = SessionDecision(
+            id: row.id, workbenchID: decision.workbenchID, sessionID: nil, targetID: 2619, askID: 1801,
+            decidedBy: row.decidedBy, decision: row.decision, why: row.why, ifWrong: row.ifWrong, ownerQuote: "",
+            createdAt: row.createdAt, sessionTitle: nil, targetTitle: "Learn card")
+        let actions = SessionDecisionActions(openAsk: { _ in }, openTarget: { _ in })
+        let pane = SessionDecisionDiscussPane(center: center, decision: shown, actions: actions) {}
+        return AnyView(pane.font(.callout).detailBackground())
+    }
+
+    private enum DiscussSample {
+        static let messages: [(String, String)] = [
+            ("assistant", "You and the agent settled this in ask #1801. The projects tab lists every workbench, "
+                + "so a Learn card that points there always has somewhere to land.\n\n"
+                + "If it is wrong, a user with no workbench yet sees an empty page, and the card promises "
+                + "something that is not there."),
+            ("user", "What if the user has no workbench?"),
+            ("assistant", "Then the tab shows its first-run empty state with a Create workbench button, so the link "
+                + "is never a dead end. The risk is only the extra click.")
         ]
     }
 
