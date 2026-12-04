@@ -2,7 +2,8 @@
 // status disagrees with the git work they are linked to (branch, pull
 // request), and in-progress work that has not moved for days. Mechanical —
 // no AI call, no database write, nothing written to the folder's
-// repository (PROJ-07, docs/inventory/workbench.md).
+// repository; its only write is its own verdict cache under
+// Options.CacheDir (PROJ-07, docs/inventory/workbench.md).
 package workbenchcheck
 
 import (
@@ -142,14 +143,21 @@ type Options struct {
 	// brief uses it too, so a session start never waits on the closed walk.
 	OpenOnly bool
 	Run      Runner // nil = ExecRunner
+	// CacheDir holds the verdict cache across runs, one file per repository
+	// (cache.go); "" = no cache. The check's only file write.
+	CacheDir string
 	// clock reads the time for the gh budget; nil = time.Now (tests set it).
 	clock func() time.Time
 }
 
 // addRunNotes adds what the git and pull-request passes learned while
 // walking the board: a filter guard that skipped the squash checks, and a
-// pull-request lookup that did not complete (then PRChecked is false).
+// pull-request lookup that did not complete (then PRChecked is false), and a
+// verdict cache that could not be saved (which it saves here).
 func addRunNotes(rep *Report, f *folderState) {
+	if note := f.g.saveCache(); note != "" {
+		rep.Notes = append(rep.Notes, f.note(note))
+	}
 	if f.g.guardNote != "" {
 		rep.Notes = append(rep.Notes, f.note(f.g.guardNote))
 	}

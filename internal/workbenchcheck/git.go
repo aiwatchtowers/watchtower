@@ -77,6 +77,7 @@ type gitState struct {
 	noGit       bool     // inside a repository, but no git binary was found
 	defaultName string   // e.g. "main"
 	bases       []string // resolved commits of origin/<default> and <default>, whichever exist
+	baseRefs    []string // bases[i]'s ref name, e.g. refs/remotes/origin/main
 	baseLabel   string   // e.g. "origin/main"
 	notes       []string
 	// guardNote is set once when a file-content read was refused because
@@ -113,6 +114,12 @@ type gitState struct {
 	// squash window past squashWindow, an empty cherry, a diff of several
 	// patches).
 	readFailed bool
+	// cache is the verdict cache across runs (Options.CacheDir); nil when
+	// off. cacheNote says why it is off although a CacheDir was given.
+	// pending is what the branch being read (readBranch) would store.
+	cache     *driftCache
+	cacheNote string
+	pending   *branchMemo
 }
 
 // refInfo is one branch ref as the batch read saw it.
@@ -170,6 +177,7 @@ func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
 				g.baseLabel = strings.TrimPrefix(strings.TrimPrefix(ref, "refs/remotes/"), "refs/heads/")
 			}
 			g.bases = append(g.bases, sha)
+			g.baseRefs = append(g.baseRefs, ref)
 		}
 	}
 	if ctx.Err() != nil {
@@ -179,6 +187,9 @@ func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
 		g.notes = append(g.notes, fmt.Sprintf("base branch %s could not be resolved locally or on origin; merge checks into it skipped", base))
 	} else if len(g.bases) == 0 {
 		g.notes = append(g.notes, fmt.Sprintf("default branch %s could not be resolved locally or on origin (renamed? run `git remote set-head origin -a`); branch checks skipped", g.defaultName))
+	}
+	if o.CacheDir != "" && g.ready() {
+		g.openCache(ctx)
 	}
 	return g
 }
@@ -603,12 +614,17 @@ func (g *gitState) branchState(ctx context.Context, branch string) branchTip {
 			g.tips = map[string]branchTip{}
 		}
 		g.tips[branch] = tip
+		// Only a verdict every git call of which succeeded is kept across
+		// runs: an unknown from a failure is asked again next time.
+		if !tip.failed {
+			g.cache.put(g.pending)
+		}
 	}
 	return tip
 }
 
 func (g *gitState) readBranch(ctx context.Context, branch string) branchTip {
-	g.readFailed = false
+	g.readFailed, g.pending = false, nil
 	tip := g.readBranchTip(ctx, branch)
 	tip.failed = g.readFailed
 	return tip
@@ -632,10 +648,15 @@ func (g *gitState) readBranchTip(ctx context.Context, branch string) branchTip {
 	}
 	sha := info.sha
 	tip := branchTip{state: tipFound, ahead: -1, committed: info.committed, originOnly: !local}
+	ref := "refs/heads/" + branch
+	if !local {
+		ref = "refs/remotes/origin/" + branch
+	}
+	g.pending = g.cache.begin(ref, sha)
 	allNotMerged := true
 	var rl branchReflog
-	for i, base := range g.bases {
-		v, ahead := g.mergedInto(ctx, branch, sha, base, local, &rl, info.ahead[i], info.behind[i])
+	for i := range g.bases {
+		v, ahead := g.mergedInto(ctx, branch, sha, i, local, &rl, info.ahead[i], info.behind[i])
 		if v == merged {
 			tip.merge = merged
 		}
@@ -709,7 +730,12 @@ func (g *gitState) reflogOf(ctx context.Context, branch, sha string) branchReflo
 //
 // ahead and behind are the batch read's counts (base..sha, sha..base), -1
 // when not known: then they are counted here.
-func (g *gitState) mergedInto(ctx context.Context, branch, sha, base string, local bool, rl *branchReflog, ahead, behind int) (verdict, int) {
+//
+// With the verdict cache on, what an earlier run learned for this tip and
+// base is reused while it still holds (reusable) and what this run learns
+// is put in g.pending; a tip base contains is decided afresh every run.
+func (g *gitState) mergedInto(ctx context.Context, branch, sha string, bi int, local bool, rl *branchReflog, ahead, behind int) (verdict, int) {
+	base := g.bases[bi]
 	if ahead < 0 {
 		var ok bool
 		if ahead, ok = g.count(ctx, base+".."+sha); !ok {
@@ -720,11 +746,13 @@ func (g *gitState) mergedInto(ctx context.Context, branch, sha, base string, loc
 	if ahead == 0 {
 		return g.containedVerdict(ctx, branch, sha, base, local, rl), 0
 	}
-	cherry := g.cherryMerged(ctx, sha, base, behind)
+	prev := g.reusable(ctx, g.pending.prevBase(g.baseRefs[bi]), base, ahead)
+	next := g.pending.nextBase(g.baseRefs[bi], base, ahead)
+	cherry := g.cherryMerged(ctx, sha, base, behind, prev, next)
 	if cherry == merged {
 		return merged, ahead
 	}
-	squash := g.squashMerged(ctx, sha, base)
+	squash := g.squashMerged(ctx, sha, base, prev, next)
 	switch {
 	case squash == merged:
 		return merged, ahead
@@ -751,7 +779,7 @@ func (g *gitState) count(ctx context.Context, revs string) (int, bool) {
 // branch's tip was itself committed on the branch (a fast-forward).
 func (g *gitState) containedVerdict(ctx context.Context, branch, sha, base string, local bool, rl *branchReflog) verdict {
 	if local && !rl.read {
-		*rl = g.reflogOf(ctx, branch, sha)
+		*rl = g.reflogCached(ctx, branch, sha)
 	}
 	if local && rl.ok && rl.tipHere {
 		return merged
@@ -825,7 +853,13 @@ func (g *gitState) firstParentLine(ctx context.Context, base string) map[string]
 // equivalent patch is already in base. It patch-ids every commit base gained
 // since the fork, so past squashWindow of them it is not run (unknown).
 // behind is that count when already known, else -1.
-func (g *gitState) cherryMerged(ctx context.Context, sha, base string, behind int) verdict {
+//
+// prev (an earlier run's answer for this tip, nil when none holds) answers
+// without git when base has not moved since, and when it was merged or had
+// no commit to compare: with the branch's own commits unchanged (reusable),
+// base gaining commits only adds patches to match. A "not merged" is asked
+// again once base moved. next records the answer.
+func (g *gitState) cherryMerged(ctx context.Context, sha, base string, behind int, prev, next *baseMemo) verdict {
 	if behind < 0 {
 		var ok bool
 		if behind, ok = g.count(ctx, sha+".."+base); !ok {
@@ -834,35 +868,78 @@ func (g *gitState) cherryMerged(ctx context.Context, sha, base string, behind in
 		}
 	}
 	if behind > squashWindow {
+		next.Cherry = cherrySkipped
 		return unknown // git cannot tell here: not a failure
+	}
+	if prev != nil && (prev.Cherry == cherryMerged || prev.Cherry == cherryEmpty ||
+		(prev.Cherry == cherryNotMerged && prev.Checked == base)) {
+		next.Cherry = prev.Cherry
+		return cherryVerdict(prev.Cherry)
 	}
 	out, _, err := g.git(ctx, "cherry", base, sha)
 	if err != nil {
 		g.fail()
 		return unknown
 	}
-	lines := strings.Fields(out)
-	if len(lines) == 0 {
-		return unknown
+	next.Cherry = cherryOf(strings.Fields(out))
+	return cherryVerdict(next.Cherry)
+}
+
+// cherryOf reads `git cherry`'s "<sign> <commit>" fields.
+func cherryOf(fields []string) string {
+	if len(fields) == 0 {
+		return cherryEmpty
 	}
-	for i := 0; i < len(lines); i += 2 {
-		if lines[i] != "-" {
-			return notMerged
+	for i := 0; i < len(fields); i += 2 {
+		if fields[i] != "-" {
+			return cherryNotMerged
 		}
 	}
-	return merged
+	return cherryMerged
+}
+
+func cherryVerdict(answer string) verdict {
+	switch answer {
+	case cherryMerged:
+		return merged
+	case cherryNotMerged:
+		return notMerged
+	}
+	return unknown // no commit to compare: git cannot tell
 }
 
 // squashMerged looks for the branch's whole diff, by patch id, among the
 // non-merge commits base gained since the two forked (at most squashWindow
 // of them, newest first).
-func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
+//
+// prev (an earlier run's answer for this tip, nil when none holds) keeps the
+// fork and the diff's patch id — the fork cannot move while the branch's own
+// commits stay the same (reusable) — and answers alone while base has not
+// moved; once it moved, squashGained or a fresh window read decides. next
+// records the answer.
+func (g *gitState) squashMerged(ctx context.Context, sha, base string, prev, next *baseMemo) verdict {
+	if prev != nil && prev.Squash != "" {
+		next.Squash, next.Fork, next.DiffID, next.Window = prev.Squash, prev.Fork, prev.DiffID, prev.Window
+		switch {
+		case prev.Squash == squashEmptyDiff:
+			return notMerged
+		case prev.Squash == squashSeveral:
+			return unknown
+		case prev.Checked == base:
+			return verdictOf(prev.Squash == squashMatch)
+		}
+		if v, ok := g.squashGained(ctx, prev, base, next); ok {
+			return v
+		}
+		return g.searchWindow(ctx, prev.Fork, prev.DiffID, base, next)
+	}
 	mb, _, err := g.git(ctx, "merge-base", base, sha)
 	if err != nil {
 		g.fail()
 		return unknown
 	}
 	fork := strings.TrimSpace(mb)
+	next.Fork = fork
 	// -U0 on both sides: patch-id hashes context lines, so a line main
 	// changed next to the branch's hunks would make an otherwise identical
 	// squash differ.
@@ -872,6 +949,7 @@ func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
 		return unknown
 	}
 	if strings.TrimSpace(diff) == "" {
+		next.Squash = squashEmptyDiff
 		return notMerged
 	}
 	want, ok := g.patchIDsOf(ctx, []byte(diff))
@@ -880,8 +958,18 @@ func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
 		return unknown
 	}
 	if len(want) != 1 {
+		next.Squash = squashSeveral
 		return unknown // several patches: git cannot tell, not a failure
 	}
+	for id := range want {
+		next.DiffID = id
+	}
+	return g.searchWindow(ctx, fork, next.DiffID, base, next)
+}
+
+// searchWindow looks for the patch id among the newest squashWindow
+// non-merge commits of fork..base.
+func (g *gitState) searchWindow(ctx context.Context, fork, id, base string, next *baseMemo) verdict {
 	window, _, err := g.git(ctx, "rev-list", "--no-merges", "--max-count="+strconv.Itoa(squashWindow), fork+".."+base)
 	if err != nil {
 		g.fail()
@@ -892,10 +980,13 @@ func (g *gitState) squashMerged(ctx context.Context, sha, base string) verdict {
 		g.fail()
 		return unknown
 	}
-	for id := range want {
-		return verdictOf(slices.ContainsFunc(commits, func(c string) bool { return g.commitPatch[c] == id }))
+	found := slices.ContainsFunc(commits, func(c string) bool { return g.commitPatch[c] == id })
+	next.Window = len(commits)
+	next.Squash = squashNone
+	if found {
+		next.Squash = squashMatch
 	}
-	return unknown
+	return verdictOf(found)
 }
 
 // readPatches fills commitPatch for the commits not read yet, with one
