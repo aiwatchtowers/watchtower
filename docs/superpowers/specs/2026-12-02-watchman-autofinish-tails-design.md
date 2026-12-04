@@ -13,10 +13,10 @@ Close the items the autofinish final review deferred (target #2568 intent, group
 
 - D1 — do the follow-ups now, as a separate session with a spec, a plan and reviews — ask #2035 ("Сделать сейчас").
 - D2 — umbrella procedure: task branches merge into one umbrella branch locally after every CI job has run locally; one PR from the umbrella into `main` — target procedure of #2568 / conversation.
-- D3 — the "armed root" for the start cap and the one-live-session rule is the **nearest** armed ancestor of the session's target (`WatchmanArmedAncestor`). Leaves share their armed target's budget; a nested target armed on its own keeps its own budget, as its drive does today — ask #2055 (pending).
-- D4 — repository filter drivers are switched off only for worktrees made by **unattended** starts (Watchman's fix, umbrella and restart places), except a local `filter.lfs.*` whose value is exactly git-lfs's standard one. A worktree the owner asked for keeps the owner's filters — ask #2055 (pending).
-- D5 — after a retarget away from `main` and back, Watchman never calls merge on that PR again; it parks and the owner merges by hand — ask #2055 (pending).
-- D6 — a purged session whose merge item is still queued on an armed target parks with the "session deleted" card instead of a silent supersede — ask #2055 (pending).
+- D3 — the "armed root" for the start cap and the one-live-session rule is the **nearest** armed ancestor of the session's target (`WatchmanArmedAncestor`). Leaves share their armed target's budget; a nested target armed on its own keeps its own budget, as its drive does today — ask #2055.
+- D4 — repository filter drivers are switched off only for worktrees made by **unattended** starts (Watchman's fix, umbrella and restart places), except a local `filter.lfs.*` whose value is exactly git-lfs's standard one. A worktree the owner asked for keeps the owner's filters — ask #2055.
+- D5 — after a retarget away from `main` and back, Watchman never calls merge on that PR again; it parks and the owner merges by hand — ask #2055.
+- D6 — a purged session whose merge item is still queued on an armed target parks with the "session deleted" card instead of a silent supersede — ask #2055.
 - D7 — `br-` worktree removal needs no new rule: the automatic repository pass already removes it (see §4) — ask #2055 summary; spec review ask #2046.
 
 ## Recon: what is still real
