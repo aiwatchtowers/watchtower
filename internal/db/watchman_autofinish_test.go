@@ -1108,8 +1108,9 @@ func TestNoteFixRequest_UnderLeaseAndTakenBack(t *testing.T) {
 	assert.False(t, at.Valid, "no earlier stamp: NULL again")
 }
 
-// A merge item carries the folder it was queued for (0 = the home folder),
-// and the final item's requeue takes its target's current folder.
+// A merge item carries the folder it was queued for (0 = the home folder);
+// a final item is queued only for the folder its caller read, and its
+// requeue takes the target's current folder.
 func TestWatchmanItem_FolderReadAndRequeued(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
@@ -1132,8 +1133,16 @@ func TestWatchmanItem_FolderReadAndRequeued(t *testing.T) {
 	}))
 	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded' WHERE id = ?`, id)
 	require.NoError(t, err)
+	// The caller read the old folder: the target moved since, nothing queued.
 	_, res, err = d.QueueWatchmanFinalMerge(ctx, WatchmanItem{WorkbenchID: wb, TargetID: tg, Question: "feature/x", ApprovedHead: "h1"}, now,
 		func(WatchmanItem) bool { return true })
+	require.NoError(t, err)
+	require.Equal(t, WatchmanFinalKept, res)
+	it, err = d.WatchmanItemByRef("target", tg, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "done", it.State, "nothing written")
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, WatchmanItem{WorkbenchID: wb, TargetID: tg, Question: "feature/x", ApprovedHead: "h1",
+		WorkbenchFolderID: folder}, now, func(WatchmanItem) bool { return true })
 	require.NoError(t, err)
 	require.Equal(t, WatchmanFinalQueued, res)
 	it, err = d.WatchmanItemByRef("target", tg, "merge")

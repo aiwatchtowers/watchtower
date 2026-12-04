@@ -483,3 +483,66 @@ func TestMerge_FixPlaceFailureCardNamesPlace(t *testing.T) {
 	e.wantParked(fixParkPrefix + card)
 	assert.Empty(t, e.briefs)
 }
+
+// No live session (a confirmed absence, nothing typed): the note is taken
+// back, so the request is a fresh one and the fix session path decides it.
+func TestMerge_FixNoSessionTakesNoteBack(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.live[900] = true // the start is refused for now
+	e.run()
+	assert.Empty(t, e.lines())
+	it := e.full(e.itemID)
+	assert.Equal(t, "queued", it.State)
+	assert.Empty(t, it.FixHead, "not noted")
+	assert.Zero(t, it.FixRequests)
+}
+
+// The note cannot be taken back after nothing was typed: the item stays
+// noted, types nothing and starts nothing, and ends in the fix park.
+func TestMerge_FixUnnoteFailureEndsInPark(t *testing.T) {
+	e := newFixStartEnv(t)
+	_, err := e.db.Exec(`CREATE TRIGGER unnote_fails BEFORE UPDATE ON watchman_items
+		WHEN NEW.fix_head = '' AND OLD.fix_head <> '' BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	e.must(err)
+	e.run()
+	it := e.full(e.itemID)
+	assert.Equal(t, "deciding", it.State)
+	assert.Equal(t, "h1", it.FixHead, "left noted")
+	assert.Empty(t, e.briefs)
+	_, err = e.db.Exec(`DROP TRIGGER unnote_fails`)
+	e.must(err)
+	e.advance(LeaseFor + time.Second)
+	e.run()
+	assert.Equal(t, "waiting_fix", e.full(e.itemID).State)
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantParked(fixParkPrefix + conflictLine("main"))
+	assert.Empty(t, e.briefs)
+	assert.Empty(t, e.lines())
+}
+
+// A fix session's retry on the wait that cannot make its place is kept as
+// the latest refusal: the 6 h park names it, the prompt stays the fix.
+func TestMerge_FixRetryPlaceFailureNamedInPark(t *testing.T) {
+	e := newFixStartEnv(t)
+	e.startErr = errors.New("boom")
+	e.run()
+	require.Len(t, e.briefs, 1)
+	require.Equal(t, "waiting_fix", e.full(e.itemID).State)
+
+	e.startErr = nil
+	e.gh.mu.Lock()
+	e.gh.makeErr = errors.New("disk full")
+	e.gh.mu.Unlock()
+	e.advance(StartRetryAfter)
+	e.run()
+	it := e.full(e.itemID)
+	require.Equal(t, "waiting_fix", it.State)
+	card := "Watchman could not make a place for task/export: making a worktree on task/export: disk full"
+	assert.Equal(t, card, it.Error)
+	assert.Equal(t, conflictLine("main"), it.FixReason, "the prompt is kept")
+
+	e.advance(fixWaitMax)
+	e.run()
+	e.wantParked(fixParkPrefix + card)
+}

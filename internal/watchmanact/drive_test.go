@@ -1662,12 +1662,19 @@ func TestDrive_FinalPRMergedIntoAnotherBaseParksOnce(t *testing.T) {
 
 // --- silent spots (spec 2026-12-02-watchman-autofinish-tails §6b, §6d) ----
 
-// driveCard is the target's drive card (nil = none).
+// driveCard is the target's place card (nil = none).
 func (e *driveEnv) driveCard() *db.WatchmanItem {
 	e.t.Helper()
-	card, err := e.db.WatchmanItemByRef("target", -e.target, "drive")
+	card, err := e.db.WatchmanItemByRef("session", -e.target, "drive")
 	e.must(err)
 	return card
+}
+
+// setMakeErr makes every worktree add fail with err (nil = succeed).
+func (e *driveEnv) setMakeErr(err error) {
+	e.gh.mu.Lock()
+	defer e.gh.mu.Unlock()
+	e.gh.makeErr = err
 }
 
 // placeFailCard is the drive card of an umbrella session place whose
@@ -1681,7 +1688,7 @@ func TestDrive_PlaceFailureCardsAfterMaxFailures(t *testing.T) {
 	e := newDriveEnv(t)
 	e.umbrella()
 	e.leaf("only", "done")
-	e.gh.makeErr = errors.New("disk full")
+	e.setMakeErr(errors.New("disk full"))
 	for i := 1; i < driveMaxFailures; i++ {
 		e.drive()
 		require.Nil(t, e.driveCard(), "no card after %d failures", i)
@@ -1695,7 +1702,7 @@ func TestDrive_PlaceFailureCardsAfterMaxFailures(t *testing.T) {
 	e.advance(driveLookEvery)
 	e.drive()
 	var n int
-	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive' AND ref_kind = 'target' AND ref_id = ?`, -e.target).Scan(&n))
+	e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'drive' AND ref_kind = 'session' AND ref_id = ?`, -e.target).Scan(&n))
 	assert.Equal(t, 1, n, "one card")
 	e.wantStarts()
 }
@@ -1706,22 +1713,18 @@ func TestDrive_PlaceSuccessResetsFailures(t *testing.T) {
 	e := newDriveEnv(t)
 	e.umbrella()
 	e.leaf("only", "done")
-	e.gh.makeErr = errors.New("disk full")
+	e.setMakeErr(errors.New("disk full"))
 	for i := 1; i < driveMaxFailures; i++ {
 		e.drive()
 		e.advance(driveLookEvery)
 	}
-	e.gh.mu.Lock()
-	e.gh.makeErr = nil
-	e.gh.mu.Unlock()
+	e.setMakeErr(nil)
 	e.drive()
 	require.Len(t, e.starts(), 1, "the place is made and the session starts")
 	var started int64
 	e.must(e.db.QueryRow(`SELECT MAX(id) FROM terminal_sessions`).Scan(&started))
 	e.finishSession(started)
-	e.gh.mu.Lock()
-	e.gh.makeErr = errors.New("disk full")
-	e.gh.mu.Unlock()
+	e.setMakeErr(errors.New("disk full"))
 	for i := 1; i < driveMaxFailures; i++ {
 		e.advance(driveLookEvery)
 		e.drive()
@@ -1738,7 +1741,7 @@ func TestDrive_PlaceFailureUnarmedNoCard(t *testing.T) {
 	e := newDriveEnv(t)
 	e.umbrella()
 	e.leaf("only", "done")
-	e.gh.makeErr = errors.New("disk full")
+	e.setMakeErr(errors.New("disk full"))
 	e.disarmTarget()
 	for i := 0; i <= driveMaxFailures; i++ {
 		e.drive()
@@ -1782,7 +1785,9 @@ func TestMerge_FolderDriftSupersedesUnmarked(t *testing.T) {
 	assert.Equal(t, rationaleFolderMoved, got.Rationale)
 	assert.Empty(t, e.gh.mergeCalls())
 
-	// The umbrella's Approve made in the new folder (its session there).
+	// The umbrella's Approve made in the new folder: its round item is moved
+	// there by hand, as if its session worked in that folder (a round item
+	// takes its session's folder when it is queued).
 	_, err := e.db.Exec(`UPDATE watchman_items SET workbench_folder_id = ? WHERE id = ?`, folder, round)
 	e.must(err)
 	e.advance(driveLookEvery)
@@ -1830,4 +1835,71 @@ func TestMerge_FolderHomeByIDIsNoDrift(t *testing.T) {
 	}))
 	e.run()
 	wantOutcome(t, *e.finalItem(), OutcomeMerged)
+}
+
+// An earlier read-failure card does not silence the place card: each has its
+// own once-per-target key.
+func TestDrive_PlaceCardAfterReadCard(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	_, err := e.db.ParkWatchmanDriveCard(context.Background(), e.wb, e.target, "Watchman could not read the umbrella", e.now())
+	e.must(err)
+	e.setMakeErr(errors.New("disk full"))
+	for i := 0; i <= driveMaxFailures; i++ {
+		e.drive()
+		e.advance(driveLookEvery)
+	}
+	card := e.driveCard()
+	require.NotNil(t, card)
+	assert.Equal(t, placeFailCard, card.ParkReason)
+	read, err := e.db.WatchmanItemByRef("target", -e.target, "drive")
+	e.must(err)
+	require.NotNil(t, read)
+	assert.Equal(t, "Watchman could not read the umbrella", read.ParkReason)
+}
+
+// A marked final item whose target moved parks even when its approving
+// round went stale meanwhile (never a silent supersede of a called merge).
+func TestMerge_FolderDriftMarkedStaleRoundParks(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	it := e.finalItem()
+	require.NotNil(t, it)
+	_, err := e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), it.ID)
+	e.must(err)
+	e.newRound("h1")
+	e.moveTarget()
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeParked)
+	assert.Equal(t, reasonFolderMoved, got.ParkReason)
+}
+
+// The target moves while gh pr merge is in flight: the item is parked with
+// its mark, and no leaf is moved (the leaves read now are the new folder's).
+func TestMerge_FolderMovedDuringMergeParksNoMoves(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	leaf := e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	var before sql.NullInt64
+	e.must(e.db.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, leaf).Scan(&before))
+	e.gh.onMerge = func() { e.moveTarget() }
+	e.run()
+	got := e.finalItem()
+	wantOutcome(t, *got, OutcomeParked)
+	assert.Equal(t, reasonFolderMoved, got.ParkReason)
+	assert.True(t, strings.HasPrefix(got.Error, db.WatchmanMergeCallPrefix), "the mark is kept: error %q", got.Error)
+	var after sql.NullInt64
+	e.must(e.db.QueryRow(`SELECT board_column_id FROM targets WHERE id = ?`, leaf).Scan(&after))
+	assert.Equal(t, before, after, "no leaf moved")
+	assert.Empty(t, e.finishedEntries())
 }

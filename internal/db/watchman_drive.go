@@ -187,7 +187,9 @@ const (
 // it.TargetID — kind merge, ref ('target', it.TargetID), the umbrella branch
 // in it.Question, the approved head in it.ApprovedHead and the approving
 // round in it.RoundID (the merge step checks it is still the session's
-// newest approved round) — in one write transaction that re-reads the
+// newest approved round), the target's folder the caller read in
+// it.WorkbenchFolderID (0 = none: the home folder; a target moved since gets
+// nothing written, WatchmanFinalKept) — in one write transaction that re-reads the
 // target's arming (a target taken back gets nothing). Only one open such
 // item can exist per target (the ref), so an existing one is reused: put
 // back in the queue when it is done, carries no merge-call mark (WATCHMAN-03;
@@ -213,6 +215,15 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		return 0, WatchmanFinalDisarmed, nil
 	}
 	it.RefKind, it.RefID, it.SessionID, it.CreatedAt = "target", it.TargetID, 0, now
+	// The approval the caller read is its folder's: a target moved since is
+	// not queued (the next pass reads the new folder's).
+	folder, err := watchmanMergeFolderTx(tx, it)
+	if err != nil {
+		return 0, WatchmanFinalKept, err
+	}
+	if folder.Int64 != it.WorkbenchFolderID {
+		return 0, WatchmanFinalKept, nil
+	}
 	id, inserted, err := QueueWatchmanMergeTx(tx, it)
 	if err != nil {
 		return 0, WatchmanFinalKept, err
@@ -232,12 +243,8 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		if len(q) > watchmanQuestionMax {
 			q = q[:watchmanQuestionMax]
 		}
-		// The target's folder is read again: an item superseded because
-		// its target moved to another folder resumes in the new one.
-		folder, err := watchmanMergeFolderTx(tx, it)
-		if err != nil {
-			return 0, WatchmanFinalKept, err
-		}
+		// An item superseded because its target moved to another folder
+		// resumes in the new one.
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'queued', outcome = '', attempts = 0,
 				lease_until = NULL, not_before = NULL, question = ?, approved_head = ?, choice = '', rationale = '',
 				park_reason = '', delivery = '', error = '', fix_reason = '', fix_head = '', fix_requested_at = NULL,
@@ -361,6 +368,15 @@ func (db *DB) InsertWatchmanTargetFinished(ctx context.Context, workbenchID, tar
 // card was already there or the target was taken back.
 func (db *DB) ParkWatchmanDriveCard(ctx context.Context, workbenchID, targetID int64, reason string, now time.Time) (bool, error) {
 	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, "target", -targetID, "parked", "", reason, now)
+}
+
+// ParkWatchmanPlaceCard parks the drive of targetID for the owner when its
+// umbrella session's place cannot be made (spec 2026-12-02 §6b), once per
+// target ever and apart from ParkWatchmanDriveCard's read-failure card: a
+// drive item ref ('session', -targetID), done parked with reason, written
+// only while the target is armed.
+func (db *DB) ParkWatchmanPlaceCard(ctx context.Context, workbenchID, targetID int64, reason string, now time.Time) (bool, error) {
+	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, "session", -targetID, "parked", "", reason, now)
 }
 
 // ParkWatchmanRoundWaitCard tells the owner, once per review round, that the

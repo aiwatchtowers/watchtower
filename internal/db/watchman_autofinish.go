@@ -159,13 +159,15 @@ func (db *DB) NoteDecidingWatchmanItemError(id int64, lease time.Time, errText s
 }
 
 // RewaitFixWatchmanItem puts a deciding merge item back to waiting_fix until
-// notBefore, the attempt not spent — one that looked at its PR during a fix
-// wait, or one whose fix request NoteFixRequestWatchmanItem recorded before
-// its line was typed; the fix's reason, head, count and fix_requested_at
-// stay as they are. False when the lease is stale.
-func (db *DB) RewaitFixWatchmanItem(id int64, lease, notBefore time.Time) (bool, error) {
-	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0), not_before = ?
-		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), id, wmTime(lease))
+// notBefore, the attempt not spent, its error set to errText — one that
+// looked at its PR during a fix wait (errText then carries the latest
+// refusal of a fix session's place, read by the wait's park), or one whose
+// fix request NoteFixRequestWatchmanItem recorded before its line was typed;
+// the fix's reason, head, count and fix_requested_at stay as they are. False
+// when the lease is stale.
+func (db *DB) RewaitFixWatchmanItem(id int64, lease, notBefore time.Time, errText string) (bool, error) {
+	res, err := db.Exec(`UPDATE watchman_items SET state = 'waiting_fix', lease_until = NULL, attempts = MAX(attempts - 1, 0), not_before = ?, error = ?
+		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmTime(notBefore), errText, id, wmTime(lease))
 	if err != nil {
 		return false, fmt.Errorf("putting watchman item %d back to wait for a fix: %w", id, err)
 	}
@@ -628,6 +630,50 @@ func watchmanMergeFolderTx(tx *sql.Tx, it WatchmanItem) (sql.NullInt64, error) {
 		return folder, fmt.Errorf("reading the folder of merge item %s/%d: %w", it.RefKind, it.RefID, err)
 	}
 	return folder, nil
+}
+
+// WatchmanFinalFolderMoved reports whether merge item itemID, an umbrella's
+// final item (ref 'target'), is queued for another workbench folder than its
+// target's current one (update_target, or the folder's removal, moved the
+// target since; spec 2026-12-02 §6d). The home folder matches by its id,
+// whether stored as NULL or by id. False for any other item.
+func (db *DB) WatchmanFinalFolderMoved(ctx context.Context, itemID int64) (bool, error) {
+	return watchmanFinalFolderMoved(ctx, db, itemID)
+}
+
+// WatchmanFinalFolderMovedTx is WatchmanFinalFolderMoved read inside tx (the
+// transaction that records the merge and its board moves).
+func WatchmanFinalFolderMovedTx(ctx context.Context, tx *sql.Tx, itemID int64) (bool, error) {
+	return watchmanFinalFolderMoved(ctx, tx, itemID)
+}
+
+func watchmanFinalFolderMoved(ctx context.Context, q Querier, itemID int64) (bool, error) {
+	var wb int64
+	var refKind string
+	var stored, cur sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT wi.workbench_id, wi.ref_kind, wi.workbench_folder_id, t.workbench_folder_id
+		FROM watchman_items wi LEFT JOIN targets t ON wi.ref_kind = 'target' AND t.id = wi.ref_id
+		WHERE wi.id = ?`, itemID).Scan(&wb, &refKind, &stored, &cur)
+	if err != nil {
+		return false, fmt.Errorf("reading the folder of merge item %d: %w", itemID, err)
+	}
+	if refKind != "target" || stored == cur {
+		return false, nil
+	}
+	var home int64
+	switch f, err := homeFolderOn(ctx, q, wb); {
+	case err == nil:
+		home = f.ID
+	case !errors.Is(err, ErrWorkbenchNotFound):
+		return false, fmt.Errorf("reading the home folder of workbench %d: %w", wb, err)
+	}
+	orHome := func(id sql.NullInt64) int64 {
+		if !id.Valid {
+			return home
+		}
+		return id.Int64
+	}
+	return orHome(stored) != orHome(cur), nil
 }
 
 // homeFolderOrZero is workbenchID's home folder id, 0 when it has none.

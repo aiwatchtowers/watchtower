@@ -61,6 +61,8 @@ type fakeGH struct {
 	listErrAfterMerge error
 	// onList runs on each PR read (a hook for races).
 	onList func()
+	// onMerge runs on gh pr merge, before it answers (a hook for races).
+	onMerge func()
 	// worktrees answers git worktree list --porcelain ("" = only the main
 	// checkout on main); worktreesErr fails it.
 	worktrees    string
@@ -140,10 +142,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 	f.mu.Lock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
 	f.calls = append(f.calls, cmd)
-	hook := f.onList
+	hook, mergeHook := f.onList, f.onMerge
 	f.mu.Unlock()
 	if strings.HasPrefix(cmd, "gh pr list") && hook != nil {
 		hook()
+	}
+	if strings.HasPrefix(cmd, "gh pr merge") && mergeHook != nil {
+		mergeHook()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2553,7 +2558,12 @@ func TestMerge_PurgedSessionParksWithCard(t *testing.T) {
 			wantOutcome(t, it, OutcomeParked)
 			assert.Equal(t, reasonSessionDeleted, it.ParkReason)
 			e.wantNoMerge()
-			assert.Zero(t, e.gh.called("gh"), "decided before any GitHub read")
+			if purge {
+				// Not owed (the purge emptied its rounds' session): parked before
+				// any GitHub read. A session being deleted is still owed and
+				// parks at the owner's-word check right before the merge.
+				assert.Zero(t, e.gh.called("gh"), "decided before any GitHub read")
+			}
 		})
 	}
 }
@@ -2575,4 +2585,52 @@ func TestMerge_PurgedSessionDisarmedSupersedes(t *testing.T) {
 	wantOutcome(t, it, OutcomeSuperseded)
 	assert.Empty(t, it.ParkReason)
 	e.wantNoMerge()
+}
+
+// --- fix round 1 (task 6) ------------------------------------------------
+
+// An owed item whose session is being deleted goes on: a merge Watchman
+// already called is reconciled and recorded merged, not parked (§6c
+// applies only when the item is not owed).
+func TestMerge_DeletingSessionMarkedItemReconciles(t *testing.T) {
+	e := newMergeEnv(t)
+	e.board()
+	_, err := e.db.Exec(`UPDATE targets SET status = 'in_review' WHERE id = ?`, e.target)
+	e.must(err)
+	e.gh.pr.State = "MERGED"
+	_, err = e.db.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, mergeMark(7, e.now()), e.itemID)
+	e.must(err)
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET delete_requested_at = '2026-12-01T10:00:00Z' WHERE id = ?`, e.session)
+	e.must(err)
+	e.run()
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeMerged)
+	assert.Equal(t, "PR #7 into main", it.Choice)
+	// A session being deleted has no leaves of its own to close
+	// (WatchmanSessionLeaves skips it, as every session read does).
+	assert.Equal(t, "in_review", e.targetStatus(e.target))
+	e.wantNoMerge()
+}
+
+// The host failed mid-delivery: the line may be in the session, so the note
+// stays and the line is never typed again; the wait parks after 6 h.
+func TestMerge_FixDeliveryErrorKeepsNote(t *testing.T) {
+	e := newMergeEnv(t)
+	e.gh.pr.Mergeable = "CONFLICTING"
+	e.port.mu.Lock()
+	e.port.deliverErr = errors.New("host closed")
+	e.port.mu.Unlock()
+	e.run()
+	require.Len(t, e.lines(), 1)
+	it := e.full(e.itemID)
+	assert.Equal(t, "waiting_fix", it.State)
+	assert.Equal(t, "h1", it.FixHead)
+	assert.Equal(t, 1, it.FixRequests)
+	e.advance(mergeDefer)
+	e.run()
+	assert.Len(t, e.lines(), 1, "never typed twice")
+	e.advance(fixWaitMax)
+	e.run()
+	wantOutcome(t, e.item(e.itemID), OutcomeParked)
+	assert.Equal(t, fixParkPrefix+conflictLine("main"), e.item(e.itemID).ParkReason)
 }

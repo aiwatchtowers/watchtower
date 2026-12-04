@@ -31,6 +31,9 @@ type twinSessions struct {
 	onDeliver func()
 	// outcome is what Deliver answers ("" = submitted).
 	outcome string
+	// deliverErr fails Deliver after the line was recorded (a host that
+	// failed mid-delivery).
+	deliverErr error
 }
 
 func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
@@ -45,10 +48,13 @@ func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, boo
 func (s *twinSessions) Deliver(_ context.Context, r askanswer.DeliverRequest) (askanswer.DeliverResult, error) {
 	s.mu.Lock()
 	s.lines = append(s.lines, r)
-	hook, outcome := s.onDeliver, s.outcome
+	hook, outcome, deliverErr := s.onDeliver, s.outcome, s.deliverErr
 	s.mu.Unlock()
 	if hook != nil {
 		hook()
+	}
+	if deliverErr != nil {
+		return askanswer.DeliverResult{}, deliverErr
 	}
 	if outcome == "" {
 		outcome = askanswer.DeliverSubmitted

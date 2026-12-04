@@ -198,7 +198,7 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 		}
 		return nil
 	}
-	return t.finishUmbrella(ctx, a, dir, branch, def, merges)
+	return t.finishUmbrella(ctx, a, dir, tg.WorkbenchFolderID.Int64, branch, def, merges)
 }
 
 // finishUmbrella brings umbrella into def. The subtree's merges are read in
@@ -219,9 +219,11 @@ func (t *Twin) finishTarget(ctx context.Context, a db.WatchmanArmedTarget) error
 //     decision on it, start an umbrella session to address its changes, or
 //     tell the owner once that it waits for his decision;
 //   - else the final merge on the still-valid Approve of the head GitHub
-//     has, when the newest item may resume; an umbrella session when there
-//     is no such Approve.
-func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir, umbrella, def string, merges []db.WatchmanItem) error {
+//     has, when the newest item may resume (queued for folderID, the
+//     target's folder these reads were made for: a target moved since gets
+//     nothing queued); an umbrella session when there is no such Approve.
+func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir string, folderID int64, umbrella, def string,
+	merges []db.WatchmanItem) error {
 	var items []db.WatchmanItem
 	for _, m := range merges {
 		if strings.TrimSpace(m.Question) == umbrella {
@@ -289,7 +291,7 @@ func (t *Twin) finishUmbrella(ctx context.Context, a db.WatchmanArmedTarget, dir
 		return t.startUmbrellaSession(ctx, a, dir, umbrella, def)
 	}
 	id, res, err := t.d.DB.QueueWatchmanFinalMerge(ctx, db.WatchmanItem{WorkbenchID: a.WorkbenchID, TargetID: a.TargetID,
-		Question: umbrella, ApprovedHead: ap.head, RoundID: ap.round}, t.d.Clock(),
+		Question: umbrella, ApprovedHead: ap.head, RoundID: ap.round, WorkbenchFolderID: folderID}, t.d.Clock(),
 		func(cur db.WatchmanItem) bool { return mayResume(cur, ap.head, a.ArmedAt) })
 	if err != nil {
 		return err
@@ -402,7 +404,8 @@ func (t *Twin) startUmbrellaSession(ctx context.Context, a db.WatchmanArmedTarge
 // (spec 2026-12-02 §6b), as readFailed settles a failed read: logged, and on
 // the driveMaxFailures-th failure in a row the drive parks once for the
 // owner with placeCard. The card is written only while the target is armed
-// and once per target (ParkWatchmanDriveCard).
+// and once per target, apart from the read-failure card
+// (ParkWatchmanPlaceCard).
 func (t *Twin) placeFailed(ctx context.Context, a db.WatchmanArmedTarget, branch string, placeErr error) error {
 	t.mu.Lock()
 	m := t.driveMemoOf(a.TargetID)
@@ -412,7 +415,7 @@ func (t *Twin) placeFailed(ctx context.Context, a db.WatchmanArmedTarget, branch
 	if fails < driveMaxFailures {
 		return fmt.Errorf("placing the umbrella session (try %d of %d): %w", fails, driveMaxFailures, placeErr)
 	}
-	if _, err := t.d.DB.ParkWatchmanDriveCard(ctx, a.WorkbenchID, a.TargetID, placeCard(branch, placeErr), t.d.Clock()); err != nil {
+	if _, err := t.d.DB.ParkWatchmanPlaceCard(ctx, a.WorkbenchID, a.TargetID, placeCard(branch, placeErr), t.d.Clock()); err != nil {
 		return err
 	}
 	return fmt.Errorf("placing the umbrella session: %w", placeErr)

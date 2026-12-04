@@ -279,7 +279,16 @@ func (a *Answerer) deliverAnswer(ctx context.Context, ask *db.OwnerAsk, line str
 // sessionID, as an answer's line goes: held while the session cannot take it,
 // in memory only and never into a launch started after now.
 func (a *Answerer) DeliverLine(ctx context.Context, sessionID int64, line string) string {
-	return a.deliver(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
+	d, _ := a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
+	return d
+}
+
+// DeliverLineUnsure is DeliverLine that also reports unsure: the session
+// host's Deliver failed, so the DeliveryNoSession it returns may follow a
+// paste that went through (a caller that must never type a line twice
+// treats the line as delivered).
+func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line string) (delivery string, unsure bool) {
+	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
 }
 
 // deliver is SessionLineDelivery.deliver for an answer (PROJ-12): no live
@@ -289,20 +298,27 @@ func (a *Answerer) DeliverLine(ctx context.Context, sessionID int64, line string
 // owner's draft is pasted and left typed, as on the Mac. A held line whose
 // launch is known (line.pinned) goes only into that launch.
 func (a *Answerer) deliver(ctx context.Context, line heldLine) string {
+	d, _ := a.deliverUnsure(ctx, line)
+	return d
+}
+
+// deliverUnsure is deliver, unsure when the host's Deliver failed (the line
+// may have been pasted before the failure).
+func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bool) {
 	live, ok, err := a.d.Sessions.Live(ctx, line.sessionID)
 	if err != nil {
 		log.Printf("askanswer: ask %d: session %d not read from the host", line.askID, line.sessionID)
 		a.hold(line)
-		return DeliveryHeld
+		return DeliveryHeld, false
 	}
 	if !ok || live.Exited || (line.pinned && live.Run != line.run) ||
 		(!line.pinned && !line.notAfter.IsZero() && live.StartedAt.After(line.notAfter)) {
-		return DeliveryNoSession
+		return DeliveryNoSession, false
 	}
 	line.run, line.pinned = live.Run, true
 	if s, _, fresh := ReadState(ctx, a.d.DB, line.sessionID, live, a.d.Clock()); !fresh || sessionstate.NeedsApproval(s) {
 		a.hold(line)
-		return DeliveryHeld
+		return DeliveryHeld, false
 	}
 	res, err := a.d.Sessions.Deliver(ctx, DeliverRequest{
 		SessionID: line.sessionID, Run: live.Run, Text: line.line, Settle: SubmitSettle,
@@ -310,7 +326,7 @@ func (a *Answerer) deliver(ctx context.Context, line heldLine) string {
 	})
 	if err != nil {
 		log.Printf("askanswer: ask %d: session %d did not take the line", line.askID, line.sessionID)
-		return DeliveryNoSession
+		return DeliveryNoSession, true
 	}
 	hooks := a.currentHooks()
 	switch res.Outcome {
@@ -318,19 +334,19 @@ func (a *Answerer) deliver(ctx context.Context, line heldLine) string {
 		if hooks.Submitted != nil {
 			hooks.Submitted(line.sessionID, a.d.Clock())
 		}
-		return DeliverySubmitted
+		return DeliverySubmitted, false
 	case DeliverTyped:
-		return DeliveryTyped
+		return DeliveryTyped, false
 	case DeliverHeld:
 		a.hold(line)
-		return DeliveryHeld
+		return DeliveryHeld, false
 	case DeliverNoPasteMode:
 		if hooks.NoPasteMode != nil {
-			return hooks.NoPasteMode(line.line)
+			return hooks.NoPasteMode(line.line), false
 		}
-		return DeliveryCannotType
+		return DeliveryCannotType, false
 	}
-	return DeliveryNoSession
+	return DeliveryNoSession, false
 }
 
 // lineCheck is the re-check after a line's paste (PROJ-12): the Return
