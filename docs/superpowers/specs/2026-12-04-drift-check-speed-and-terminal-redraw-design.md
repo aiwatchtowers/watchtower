@@ -9,9 +9,10 @@ its content when it is opened or switched to, without the owner scrolling.
 ## Decisions
 
 - Do both findings in this session — conversation ("давай их тоже сделаем", 2026-12-04).
-- Part A keeps every finding the check reports today; only the cost changes — conversation (the target's intent: "make it fast or cacheable").
-- Part A writes a verdict cache file (amends PROJ-07's "never writes") — proposed here, needs the owner's approval in this review.
-- Part B fixes the redraw gaps the code shows; no switch to Core Graphics and no feature flag — proposed here.
+- Part A makes the check fast or cacheable — target #2553's intent.
+- Part A reports exactly the findings a run without the cache reports (the squash window stays the newest 200, the cherry limit stays behind ≤ 200); only the cost changes — proposed in this spec, needs the owner's approval in ask #2104.
+- Part A writes a verdict cache file (amends PROJ-07's "never writes") — proposed in this spec, needs the owner's approval in ask #2104.
+- Part B fixes the redraw gaps the code shows; no switch to Core Graphics and no feature flag — proposed in this spec, needs the owner's approval in ask #2104.
 
 ## Part A — drift check speed (#2553)
 
@@ -43,33 +44,44 @@ The CLI (`workbench check`, the Stop hook, the brief) passes
 of one repository shares it. It holds:
 
 - `version` — the algorithm version; a different one discards the file.
-- per base (`origin/main`, `main`): `checked` — the base sha the entries were
-  last brought up to.
-- per branch ref (`refs/heads/x`, `refs/remotes/origin/x`): its tip sha, the
-  verdict per base (merged / not merged / unknown never stored), the ahead
-  count, the local reflog result (`tipHere`, `ownCommit`), the fork sha, the
-  patch id of the branch's whole diff and the patch ids of its own commits.
+- per base (`origin/main`, `main`): `checked` — the base tip sha the entries
+  were last brought up to.
+- per branch ref (`refs/heads/x`, `refs/remotes/origin/x`), keyed by
+  (ref, tip sha): the fork sha per base; the patch id of the branch's whole
+  diff (squash test); the patch ids of the branch's own commits not yet found
+  on the base (cherry test); the squash-matching base commit when one was
+  found; and for a local branch the reflog result (`tipHere`, `ownCommit`)
+  together with the reflog file's identity — size and mtime of
+  `<common dir>/logs/<ref>` (one `stat`, no git process; "absent" when the
+  file does not exist).
 
-A run loads the file once, then per branch:
+The invariant: **a run with the cache reports exactly what a run without it
+reports.** Merged-by-containment (merge commit, fast-forward) is never cached:
+`for-each-ref`'s ahead/behind decides it every run, as today. Per branch and
+base:
 
-1. Tip sha equal to the entry's and the base's `checked` sha equal to the
-   current base tip → the stored verdict is used, no git call.
-2. Tip equal, base moved forward (`checked` is an ancestor of the new base
-   tip — read from the first-parent map the check already loads, else one
-   `merge-base --is-ancestor`) → a stored "merged" stays merged; a stored
-   "not merged" is re-decided only from the commits the base gained:
-   ahead/behind still comes from `for-each-ref` (a fast-forward or merge
-   commit shows as ahead = 0 and goes through today's `containedVerdict`), and
-   the squash/rebase test compares the stored patch ids with the patch ids of
-   `checked..tip` — one `log -p` batch shared by every branch.
-3. Anything else (no entry, tip moved, base rewritten, version changed) →
-   today's full path, and its result is stored.
-
-The squash window: today a squash counts only within the newest 200 commits
-since the fork. With the cache, a branch already checked keeps being compared
-against every new base commit, so a squash older than 200 commits that the
-first run could not see is still never found, and a new one is always found.
-For a branch checked for the first time the 200 window stays.
+1. No entry, tip moved, base rewritten (`checked` is not an ancestor of the
+   base tip — read from the first-parent map the check already loads, else
+   one `merge-base --is-ancestor`), or version changed → today's full path;
+   its results are stored.
+2. Reflog result: reused only while the reflog file's size and mtime equal
+   the stored ones; otherwise one `reflog show` as today. A `stat` error other
+   than "does not exist" → no reuse.
+3. Cherry (rebase merge) — today it runs only while behind ≤ 200: the stored
+   unmatched patch ids are compared with the patch ids of the commits the
+   base gained (`<checked>..<base tip>`); matches are removed; empty → merged.
+   When behind > 200 the cherry test is skipped, exactly as today.
+4. Squash — today a match counts only among the newest 200 commits of
+   `<fork>..<base>` (`rev-list --max-count=200`):
+   - stored "no match": the old window had none, so only the commits the base
+     gained can match. If it gained fewer than 200, their patch ids are
+     compared with the stored diff patch id; if 200 or more, today's full
+     squash path runs.
+   - stored match at commit M: it still counts only while M is among the
+     newest 200 of `<fork>..<base tip>` — one `rev-list --count
+     M..<base tip>` (< 200 keeps it); otherwise today's full squash path.
+5. The patch ids of `<checked>..<base tip>` are read once per base with one
+   `log -p` batch shared by every branch (the existing `commitPatch` memo).
 
 **A2. Narrow ref read.** `for-each-ref` reads only the board's branch names
 (`refs/heads/<b>`, `refs/remotes/origin/<b>` patterns) instead of every ref.
@@ -92,13 +104,19 @@ checks the whole open board inside 4 s.
 Writers of the cache file: `workbench check` (CLI and Desktop poll), the Stop
 hook, the brief hook, and every other `Repository` user that passes a
 `CacheDir` (`sessioncleanup/unlock.go`, `sessionreport/refresh.go` keep no
-cache in v1 — they pass none). Each entry is a pure function of its key
-(branch, tip, base sha, version), so any writer's entry is correct. A write
+cache in v1 — they pass none). Each entry is a pure function of its key —
+(ref, tip sha, version) plus, per base, the `checked` sha it was brought up
+to, and for the reflog result the reflog file's size and mtime — so any
+writer's entry is correct for its key. A write
 re-reads the file, merges its entries over it (newer `checked` wins per base;
 per branch, the entry whose key matches the current tip wins), writes a temp
 file in the same directory and renames it. Two writers racing: the last
 rename wins; the loser's entries are recomputed next run. No lock, because a
 lost entry costs one recompute and never a wrong verdict.
+
+Pruning: a write drops entries for refs the run's `for-each-ref` did not
+return, and deletes any other `*.json` (and stray temp file) in the cache
+directory not modified for 30 days — a deleted repository's file goes then.
 
 ### Failure modes
 
@@ -106,24 +124,29 @@ lost entry costs one recompute and never a wrong verdict.
 |---|---|---|
 | Branch force-pushed or rebased | tip differs → full path | `TestDriftCache_TipMovedRecomputes` |
 | Default branch rewritten (force-push of main) | `checked` not an ancestor → that base's entries dropped, full path | `TestDriftCache_BaseRewrittenDropsEntries` |
-| New squash merge lands on main | step 2 matches the stored diff patch id → `merged_but_open` | `TestDriftCache_NewSquashFoundWarm` |
+| New squash merge lands on main | step 4 compares the base's new commits with the stored diff patch id → `merged_but_open` | `TestDriftCache_NewSquashFoundWarm` |
+| Squash match falls out of the newest 200 | `rev-list --count M..<base>` ≥ 200 → full path → same verdict as a cold run | `TestDriftCache_SquashWindowSameAsCold` |
+| Base gains ≥ 200 commits at once | full squash path | `TestDriftCache_BigBaseJumpFullPath` |
+| Rebase merge lands while behind ≤ 200 | step 3 empties the unmatched set → merged | `TestDriftCache_RebaseMergeFoundWarm` |
+| Reflog changed at the same tip (branch reset away and back, reflog expired) | reflog file size/mtime differ → `reflog show` again | `TestDriftCache_ReflogChangeRereads` |
+| Cache deleted or version bumped after findings | cold run gives the same findings (invariant) | `TestDriftCache_WarmEqualsCold` |
 | New merge commit / fast-forward | ahead = 0 from `for-each-ref` → `containedVerdict` as today | `TestDriftCache_MergeCommitFoundWarm` |
 | Branch deleted | not in `for-each-ref` → `branch_missing` as today; entry pruned on write | `TestDriftCache_DeletedBranchPruned` |
 | Corrupt, truncated or unreadable file | ignored, cold run, rewritten | `TestDriftCache_CorruptFileIgnored` |
 | Version bump | file discarded | `TestDriftCache_VersionMismatchDiscards` |
-| Cache dir not writable | the run's findings are unchanged and the failed write is ignored (no note, no stderr line in the hooks); every run is cold, as today | `TestDriftCache_UnwritableDirStillReports` |
+| Cache dir not writable | findings unchanged; `workbench check` adds the note "drift cache not saved: <reason>; every check runs in full" (the Desktop banner shows the report's notes); the hooks print nothing extra — a Stop hook prints only its decision | `TestDriftCache_UnwritableDirStillReports` |
 | Process killed mid-write | temp file never renamed; old file intact | covered by temp+rename; `TestDriftCache_WriteIsAtomic` |
 | Deadline mid-run | only finished verdicts stored; `incomplete` as today | `TestDriftCache_DeadlineStoresFinishedOnly` |
 | Two writers | last rename wins, both results valid | `TestDriftCache_ConcurrentWritersMerge` |
-| Warm and cold give the same report | property test over the fixture repo's branch kinds | `TestDriftCache_WarmEqualsCold` |
+| Warm and cold give the same report | for every branch kind of the fixture repo (merged by merge commit, fast-forward, rebase, squash, open, fresh, deleted) and after each base move, a run with the warm cache and one with an empty cache give equal reports | `TestDriftCache_WarmEqualsCold` |
 
 ### Guards (PROJ-07, `docs/inventory/workbench.md:685`)
 
 Amended text (owner approval in this review): "…never writes — no DB row, no
 ref, no object; its only write is its own verdict cache under
-`<workspace>/cache/drift` (2026-12-04, #2553)…" and the squash bullet gains
-"(newest 200 on a branch's first check; a cached branch is compared with every
-commit the default branch gains after it)".
+`<workspace>/cache/drift`, and a run with it reports exactly what a run
+without it reports (2026-12-04, #2553)…". The squash window (newest 200) and
+the cherry limit (behind ≤ 200) are unchanged.
 
 Guard tests (none is weakened; the cache is off unless `CacheDir` is set):
 
