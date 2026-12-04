@@ -12,6 +12,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchgit"
 )
 
 // Item outcomes the twin writes (watchman_items.outcome).
@@ -474,7 +475,8 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		return
 	}
 	brief := handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary)
-	_, err = t.d.StartSession(ctx, it.WorkbenchID, it.TargetID, brief)
+	// Unattended, as every start Watchman makes (startForTarget).
+	_, err = t.d.StartSession(workbenchgit.WithUnattendedCheckout(ctx), it.WorkbenchID, it.TargetID, brief)
 	switch {
 	case err == nil:
 		t.setStartError(it.ID, startingMark, "")

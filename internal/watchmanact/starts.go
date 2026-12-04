@@ -11,6 +11,7 @@ import (
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchgit"
 )
 
 // The start path's limits: at most MaxStartsPerDay automatic starts per target
@@ -234,10 +235,14 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	default: // an outcome this path does not know never launches
 		return false, 0, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
 	}
+	// A place Watchman makes is unattended: its checkout runs no filter
+	// driver of the repository's but git-lfs's standard one (spec
+	// 2026-12-02 §2a).
+	startCtx := workbenchgit.WithUnattendedCheckout(ctx)
 	if r.placed() {
-		sid, err = t.d.StartSessionIn(ctx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent, FolderID: r.FolderID})
+		sid, err = t.d.StartSessionIn(startCtx, StartPlace{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, Brief: r.Brief, Dir: r.Dir, Agent: r.Agent, FolderID: r.FolderID})
 	} else {
-		sid, err = t.d.StartSession(ctx, r.WorkbenchID, r.TargetID, r.Brief)
+		sid, err = t.d.StartSession(startCtx, r.WorkbenchID, r.TargetID, r.Brief)
 	}
 	// The session and the outcome are written together (one statement each
 	// way): a claim is linked only with its outcome, so a crash in between

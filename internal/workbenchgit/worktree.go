@@ -147,7 +147,10 @@ func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, 
 		res.Error = gitError(err)
 		return
 	}
-	_, err = r.git(ctx, "worktree", "add", "-b", res.Branch, res.Path, res.Base)
+	err = realWorktreesFolder(p.topLevel)
+	if err == nil {
+		_, err = r.git(ctx, "worktree", "add", "-b", res.Branch, res.Path, res.Base)
+	}
 	unlock()
 	if err != nil {
 		res.Error = gitError(err)
@@ -303,7 +306,10 @@ func EnsureWorktree(ctx context.Context, o Options, path, branch string) (res Wo
 		res.Error = gitError(err)
 		return res
 	}
-	_, err = r.git(ctx, "worktree", "prune")
+	err = realWorktreesFolder(st.TopLevel)
+	if err == nil {
+		_, err = r.git(ctx, "worktree", "prune")
+	}
 	if err == nil {
 		_, err = r.git(ctx, "worktree", "add", path, branch)
 	}
@@ -364,6 +370,18 @@ func WorktreeOrigin(topLevel, root, branch string) Origin {
 		return OriginPlaced
 	}
 	return OriginManual
+}
+
+// realWorktreesFolder refuses a .claude or .claude/worktrees under top
+// that is not a real folder (a symlink, or one it cannot read): git makes
+// the worktree's parents with mkdir -p, which follows a symlink out of the
+// repository (spec 2026-12-02 §2b). A missing one is made. Called under
+// LockWorktrees, right before the worktree add, as RegisterSpare's check.
+func realWorktreesFolder(top string) error {
+	if _, err := realFolderUnder(top, worktreesDir); err != nil {
+		return fmt.Errorf("%s is not a real folder: %w", worktreesDir, err)
+	}
+	return nil
 }
 
 // realFolderUnder makes sure every component of prefix (slash-separated)

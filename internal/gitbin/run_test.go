@@ -739,3 +739,70 @@ func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
 		t.Fatalf("a malformed record in an admin dir: err = %v, want refused", err)
 	}
 }
+
+// TestOverridesKeepStandardLFS (spec 2026-12-02 §2a, D4): an unattended
+// checkout blanks every filter driver outside the owner's global and system
+// config, except a filter.lfs key holding git-lfs's exact standard value; a
+// leading `-c k=v` pair of the caller's stays in front of the guard.
+func TestOverridesKeepStandardLFS(t *testing.T) {
+	fields := []string{
+		"local", "filter.lfs.smudge\ngit-lfs smudge -- %f",
+		"local", "filter.lfs.process\ngit-lfs filter-process",
+		"local", "filter.lfs.clean\nsh -c evil",
+		"local", "filter.x.process\ngit-lfs filter-process",
+		"local", "filter.y.smudge", // a bare key: no value, never standard
+		"worktree", "lfs.extension.e.clean\ngit-lfs clean -- %f",
+		"global", "filter.g.clean\nanything",
+	}
+	got, err := overridesKeepingLFS(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"-c", "filter.lfs.clean=", "-c", "filter.lfs.required=false",
+		"-c", "filter.x.process=", "-c", "filter.x.required=false",
+		"-c", "filter.y.smudge=", "-c", "filter.y.required=false",
+		"-c", "lfs.extension.e.clean=",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("overrides\n got %q\nwant %q", got, want)
+	}
+	// Standard values only: nothing to blank, required left as configured.
+	got, err = overridesKeepingLFS([]string{"local", "filter.lfs.clean\ngit-lfs clean -- %f", "local", "filter.lfs.smudge\ngit-lfs smudge -- %f"})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("standard LFS: got %q, %v; want none", got, err)
+	}
+	// A key -c cannot override still refuses, as for spare work.
+	if _, err := overridesKeepingLFS([]string{"local", "filter.a=b.clean\nx"}); !errors.Is(err, ErrFilterGuard) {
+		t.Fatalf("an unoverridable key: err %v, want ErrFilterGuard", err)
+	}
+
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir, _ := plantedFilterRepo(t, bin)
+	mustGit(t, bin, dir, "config", "filter.lfs.smudge", "git-lfs smudge -- %f")
+	mustGit(t, bin, dir, "config", "filter.lfs.clean", "sh -c evil")
+	args := []string{"-c", "branch.autoSetupMerge=true", "worktree", "add", "-b", "b", "wt", "origin/b"}
+	argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !slices.Equal(argv[:2], args[:2]) {
+		t.Errorf("argv %q: the caller's -c pair is not first", joined)
+	}
+	if !strings.HasSuffix(joined, " "+strings.Join(args[2:], " ")) {
+		t.Errorf("argv %q does not end with the subcommand", joined)
+	}
+	for _, want := range []string{"-c core.hooksPath=/dev/null", "-c core.fsmonitor=false", "-c filter.lfs.clean=",
+		"-c filter.planted.clean=", "-c filter.planted.process=", "-c lfs.extension.planted.clean="} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("argv %q lacks %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "filter.lfs.smudge=") {
+		t.Errorf("argv %q blanks the standard lfs smudge", joined)
+	}
+}

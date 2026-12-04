@@ -120,7 +120,18 @@ func readsContent(args []string) bool {
 // the repository the listing reads (--git-dir), not the one git would find
 // from dir: the config, config.worktree included, of exactly that git dir.
 func filterOverrides(ctx context.Context, bin, dir, gitDir string) ([]string, error) {
-	args := []string{"config", "--show-scope", "-z", "--name-only", "--get-regexp", filterDriverKeys}
+	fields, err := listFilterKeys(ctx, bin, dir, gitDir, "--name-only")
+	if err != nil || fields == nil {
+		return nil, err
+	}
+	return overridesFor(fields)
+}
+
+// listFilterKeys is `git config --show-scope -z [extra] --get-regexp` over
+// filterDriverKeys, split at its NULs; nil when no key is set. With
+// --name-only the fields are scope, key, …; without it scope, key NL value.
+func listFilterKeys(ctx context.Context, bin, dir, gitDir string, extra ...string) ([]string, error) {
+	args := append(append([]string{"config", "--show-scope", "-z"}, extra...), "--get-regexp", filterDriverKeys)
 	if gitDir != "" {
 		args = append([]string{"--git-dir=" + gitDir}, args...)
 	}
@@ -132,8 +143,63 @@ func filterOverrides(ctx context.Context, bin, dir, gitDir string) ([]string, er
 	case err != nil:
 		return nil, fmt.Errorf("%w: listing them: %w: %s", ErrFilterGuard, err, stderr)
 	}
-	// -z: scope NUL key NUL, per entry.
-	return overridesFor(strings.Split(strings.TrimSuffix(string(stdout), "\x00"), "\x00"))
+	// -z: scope NUL key NUL (or key NL value NUL), per entry.
+	return strings.Split(strings.TrimSuffix(string(stdout), "\x00"), "\x00"), nil
+}
+
+// standardLFS is git-lfs's own value of each filter.lfs key (`git lfs
+// install`): an unattended checkout keeps a repository-local key holding
+// exactly it (spec 2026-12-02 §2a, D4). A planted command changes the value,
+// so it never passes.
+var standardLFS = map[string]string{
+	"filter.lfs.clean":    "git-lfs clean -- %f",
+	"filter.lfs.smudge":   "git-lfs smudge -- %f",
+	"filter.lfs.process":  "git-lfs filter-process",
+	"filter.lfs.required": "true",
+}
+
+// overridesKeepingLFS is overridesFor over a listing with values (scope,
+// key NL value, …): every key outside the global and system config is
+// blanked, except a filter.lfs key whose value is exactly standardLFS's. A
+// key listed without a value (a bare boolean) is never standard.
+func overridesKeepingLFS(fields []string) ([]string, error) {
+	names := make([]string, 0, len(fields))
+	for i := 0; i+1 < len(fields); i += 2 {
+		key, value, hasValue := strings.Cut(fields[i+1], "\n")
+		if want, ok := standardLFS[key]; ok && hasValue && value == want && fields[i] != "global" && fields[i] != "system" {
+			continue
+		}
+		names = append(names, fields[i], key)
+	}
+	return overridesFor(names)
+}
+
+// UnattendedCheckoutArgsIn is the argv of a worktree add (and the checkout
+// it implies) no owner is watching — a place Watchman makes for a session
+// it starts or a branch it fixes (spec 2026-12-02 §2a): ReadArgs' guard (no
+// hook, no fsmonitor, no signature check) and every filter driver dir's
+// config names outside the owner's global and system config blanked
+// (BackgroundWriteArgsIn's rule), except a repository-local filter.lfs key
+// holding git-lfs's standard value (standardLFS), so a local `git lfs
+// install` still checks real content out. A leading `-c k=v` pair of the
+// caller's stays first, ahead of the guard, so the guard's own -c pairs win.
+// An error refuses the checkout rather than run it unprotected.
+func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
+	var lead []string
+	for len(args) > 1 && args[0] == "-c" {
+		lead, args = append(lead, args[0], args[1]), args[2:]
+	}
+	fields, err := listFilterKeys(ctx, bin, dir, "")
+	if err != nil {
+		return nil, err
+	}
+	overrides, err := overridesKeepingLFS(fields)
+	if err != nil {
+		return nil, err
+	}
+	argv := append(lead, readConfig...)
+	argv = append(argv, overrides...)
+	return append(argv, args...), nil
 }
 
 // overridesFor turns `git config --show-scope -z --name-only` fields (scope,

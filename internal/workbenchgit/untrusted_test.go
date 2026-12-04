@@ -51,19 +51,110 @@ func TestExecRunner_HooksOnlyForTheOwnersWrites(t *testing.T) {
 	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\necho \"$*\"\n"), 0o755))
 	const read = "-c core.fsmonitor=false -c core.hooksPath=/dev/null -c log.showSignature=false "
 	const owner = "-c core.fsmonitor=false "
-	for _, tc := range []struct{ args, want string }{
-		{"status --porcelain=v2", read},
-		{"stash list --format=%H", read},
-		{"for-each-ref refs/heads/", read},
-		{"switch --no-guess feature", owner},
-		{"switch -c topic", owner},
-		{"stash push --include-untracked -m m", owner},
-		{"stash apply --index abc", owner},
+	const lead = "-c branch.autoSetupMerge=true "
+	for _, tc := range []struct {
+		args, want string
+		unattended bool
+	}{
+		{args: "status --porcelain=v2", want: read},
+		{args: "stash list --format=%H", want: read},
+		{args: "for-each-ref refs/heads/", want: read},
+		{args: "switch --no-guess feature", want: owner},
+		{args: "switch -c topic", want: owner},
+		{args: "stash push --include-untracked -m m", want: owner},
+		{args: "stash apply --index abc", want: owner},
+		// A worktree add runs no hook whoever asked for it; an unattended
+		// one (spec 2026-12-02 §2a) keeps its caller's -c pair in front of
+		// the guard (this fake git lists no filter driver to blank).
+		{args: "worktree add -b wt/x p HEAD", want: read},
+		{args: "worktree add -b wt/x p HEAD", want: read, unattended: true},
+		{args: lead + "worktree add -b b p origin/b", want: read},
+		{args: "worktree add -b b p origin/b", want: lead + read, unattended: true},
 	} {
-		out, _, err := execRunner(context.Background(), t.TempDir(), nil, bin, strings.Fields(tc.args)...)
+		ctx := context.Background()
+		args := tc.args
+		if tc.unattended {
+			ctx = WithUnattendedCheckout(ctx)
+			if strings.HasPrefix(tc.want, lead) {
+				args = lead + args
+			}
+		}
+		out, _, err := execRunner(ctx, t.TempDir(), nil, bin, strings.Fields(args)...)
 		require.NoError(t, err)
-		assert.Equal(t, tc.want+tc.args, strings.TrimSpace(string(out)), tc.args)
+		assert.Equal(t, tc.want+tc.args, strings.TrimSpace(string(out)), args)
 	}
+}
+
+// plantCheckoutFilter names a filter driver in dir's own config (the shared
+// .git/config an agent session can write) and routes every file to it
+// through info/attributes; with process it names a process command too.
+// The returned marker appears when git runs the driver.
+func plantCheckoutFilter(t *testing.T, dir string, process bool) string {
+	t.Helper()
+	marker := filepath.Join(t.TempDir(), "filter-ran")
+	script := filepath.Join(t.TempDir(), "planted")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+marker+"'\ncat\n"), 0o755))
+	keys := []string{"clean", "smudge"}
+	if process {
+		keys = append(keys, "process")
+	}
+	for _, k := range keys {
+		gitIn(t, dir, "config", "filter.planted."+k, script)
+	}
+	gitIn(t, dir, "config", "filter.planted.required", "true")
+	common := gitIn(t, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	require.NoError(t, os.MkdirAll(filepath.Join(common, "info"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(common, "info", "attributes"), []byte("* filter=planted\n"), 0o644))
+	return marker
+}
+
+// An unattended worktree add (a place Watchman makes) runs no filter driver
+// the repository's own config names; the worktree is still made, with the
+// committed content.
+func TestUnattendedCreateWorktree_PlantedFilterNeverRuns(t *testing.T) {
+	dir := newRepo(t)
+	marker := plantCheckoutFilter(t, dir, true)
+	res := CreateWorktree(WithUnattendedCheckout(context.Background()), options(dir, &recorder{}), WorktreeRequest{Slug: "x"})
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, "hello\n", readFile(t, res.Path, "README.md"))
+	assert.NoFileExists(t, marker, "the folder's filter driver ran")
+}
+
+// The owner's own worktree keeps the owner's filters (D4: no change for the
+// owner).
+func TestOwnerCreateWorktree_FilterStillRuns(t *testing.T) {
+	dir := newRepo(t)
+	marker := plantCheckoutFilter(t, dir, false)
+	res := CreateWorktree(context.Background(), options(dir, &recorder{}), WorktreeRequest{Slug: "x"})
+	require.True(t, res.Created, "%+v", res)
+	assert.FileExists(t, marker, "the owner's worktree no longer runs the repository's filter")
+}
+
+// BranchWorktree under the unattended marker (Watchman's branch place) runs
+// no planted filter driver, for a local branch and for one made from
+// origin/<branch> (its leading -c pair kept: the upstream is still set).
+func TestBranchWorktree_PlantedFilterNeverRuns(t *testing.T) {
+	ctx := WithUnattendedCheckout(context.Background())
+	t.Run("local", func(t *testing.T) {
+		dir := newRepo(t)
+		marker := plantCheckoutFilter(t, dir, true)
+		res := BranchWorktree(ctx, Options{Folder: dir}, "feature")
+		require.True(t, res.Created, "%+v", res)
+		assert.Equal(t, "feature\n", readFile(t, res.Path, "feature.txt"))
+		assert.NoFileExists(t, marker, "the folder's filter driver ran")
+	})
+	t.Run("origin", func(t *testing.T) {
+		origin := newRepo(t)
+		clone := filepath.Join(t.TempDir(), "clone")
+		gitIn(t, filepath.Dir(clone), "clone", "-q", origin, clone)
+		gitIn(t, clone, "config", "branch.autoSetupMerge", "false")
+		marker := plantCheckoutFilter(t, clone, true)
+		res := BranchWorktree(ctx, Options{Folder: clone}, "feature")
+		require.True(t, res.Created, "%+v", res)
+		assert.Equal(t, "feature\n", readFile(t, res.Path, "feature.txt"))
+		assert.Equal(t, "origin/feature", gitIn(t, res.Path, "rev-parse", "--abbrev-ref", "feature@{upstream}"))
+		assert.NoFileExists(t, marker, "the folder's filter driver ran")
+	})
 }
 
 // A filter driver named in the folder's own config (with the repository's
