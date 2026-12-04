@@ -186,10 +186,10 @@ func TestQueryReserveCapable_EveryChatSurfaceNeedsConnections(t *testing.T) {
 	cfg.AI.Provider = "claude"
 	missing := t.TempDir()
 	for _, surface := range tools.ChatSurfaces() {
-		_, err := queryReserveCapable(cfg, missing, "chat", surface)("codex")
+		_, err := queryReserveCapable(cfg, missing, "chat", surface, "")("codex")
 		require.Error(t, err, surface)
 	}
-	ok, err := queryReserveCapable(cfg, missing, "", "main")("codex")
+	ok, err := queryReserveCapable(cfg, missing, "", "main", "")("codex")
 	require.NoError(t, err)
 	assert.True(t, ok)
 }
@@ -214,7 +214,7 @@ func TestQueryReserveCapable_EveryChatSurfaceRefusesAReserveThatCannotMount(t *t
 	require.NoError(t, database.Close())
 
 	for _, surface := range tools.ChatSurfaces() {
-		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface)("codex")
+		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface, "")("codex")
 		require.NoError(t, err, surface)
 		assert.False(t, ok, "%s: a reserve that drops the connection is refused", surface)
 	}
@@ -245,8 +245,23 @@ func TestQueryReserveCapable_UnmountableConnectionDoesNotBlockTheReserve(t *test
 	require.NoError(t, database.Close())
 
 	for _, surface := range tools.ChatSurfaces() {
-		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface)("codex")
+		ok, err := queryReserveCapable(cfg, dbPath, "chat", surface, "")("codex")
 		require.NoError(t, err, surface)
 		assert.True(t, ok, "%s: a connection that is never mounted does not block the reserve", surface)
 	}
+}
+
+// A folder turn with the chat tools whose reserve has no chat gate (claude
+// out of quota → codex): the reserve drops the tools, so its check reads no
+// Quick Connection — here the database path is a folder, so any read would
+// fail — and it is capable.
+func TestQueryReserveCapable_FolderTurnWithoutChatGateLoadsNoConnection(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.AI.Provider = "claude"
+	missing := t.TempDir()
+	ok, err := queryReserveCapable(cfg, missing, "chat", "main", "/work/acme")("codex")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	_, err = queryReserveCapable(cfg, missing, "chat", "main", "")("codex")
+	require.Error(t, err, "without a folder the reserve still needs the connections")
 }

@@ -68,6 +68,10 @@ const (
 	// CodeWorkDirUnsafe: the chat's working folder is not private (a symlink
 	// or another user's directory) — the owner must delete it.
 	CodeWorkDirUnsafe = "workdir_unsafe"
+	// CodeToolsUnverified: a reply with no text whose recorded tool calls
+	// could not be read (the Mac's embedded engine). A pre-approved tool may
+	// already have run, so the turn is never retried.
+	CodeToolsUnverified = "tools_unverified"
 )
 
 // Reasons a composed Tune turn (`ai query --persist --compose

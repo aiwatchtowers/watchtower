@@ -13,6 +13,13 @@ package enum EmbeddedChatReplay {
     /// a chat that mounts them (`historyTools`); a draft-only chat gets the
     /// bare count.
     package static let omittedHint = " — get_chat_history reads them, list_chat_artifacts lists the artifacts"
+    /// The context types whose history the chat-history reads refuse — Go's
+    /// `boundConversation` (`internal/tools/chat_history.go`) list, kept in
+    /// step by hand: their replay never names the reads.
+    package static let historyUnreadableContextTypes: Set<String> = [
+        "code_question", "spec_review_thread", "owner_ask_explain", "analytics_tuning", "inbox_tuning",
+        "review_reviewer"
+    ]
     package static let header =
         "=== CONVERSATION SO FAR (replayed from Watchtower's history; the earlier model session is not available) ==="
     package static let footer = "=== END OF CONVERSATION SO FAR — the owner's new message follows ==="

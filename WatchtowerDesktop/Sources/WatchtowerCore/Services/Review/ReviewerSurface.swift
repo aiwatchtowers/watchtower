@@ -3,8 +3,12 @@ import Foundation
 /// The independent reviewer beside Branch review (board #1025, business
 /// item 8, tech spec §6), on the shared embedded chat component.
 ///
-/// - Draft-only (review-rules "The assistant & chat contracts", AGENT-04):
-///   no tool mode; the provider's own read-only file tools read the folder
+/// - A tool-mode chat on the `main` surface (chat workbench parity, spec
+///   2026-12-03 §1, D2): the main chat's tool set with the branch thread as
+///   its context, every write a proposal the owner approves; a turn that
+///   reads the round's folder on a provider without the chat gate (codex)
+///   sends no tool mode (`ChatSurfaceSpec.turnToolMode`). The provider's
+///   own read-only file tools read the folder
 ///   the round was taken from, named by the round (`ai query
 ///   --read-folder-round N`, owner ask #611: the CLI reads the round's
 ///   recorded folder; `--read-folder` stays workbench folders only).
@@ -181,7 +185,7 @@ package enum ReviewerSurface {
                                                       branch: context.branch),
                                  conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { systemPrompt(context: context, reader: reader()) },
             turnPrompt: { turnPrompt(question: $0.text, map: map()) },

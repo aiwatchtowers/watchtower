@@ -59,6 +59,23 @@ func TestChatActionAnswer_RetryOfASessionCallIsRefused(t *testing.T) {
 	}
 }
 
+// The chat's Retry of a settled row (a chat proposal a workbench merge
+// closed) is refused changed before any apply: never answered "approved".
+func TestChatActionAnswer_RetryOfASettledRowIsRefused(t *testing.T) {
+	c := newChatEnv(t, false)
+	const reason = "workbench 2 (tools) was merged into workbench 1 (acme); ask the chat again"
+	id := c.failedChatAction("fake_send", reason)
+	if _, err := c.db.Exec(`UPDATE agent_actions SET dismissed_at = '2026-12-04T09:00:00Z' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	out := c.run("chat_action_answer", c.answer(id, "retry"))
+	wantOutcome(t, out, wire.StatusFailed, reasonChanged)
+	c.h.WaitChat()
+	if got := c.scalar(`SELECT error FROM agent_actions WHERE id = ?`, id); got != reason {
+		t.Fatalf("error %q", got)
+	}
+}
+
 func TestChatActionAnswer_RetryOfAnAppliedRowIsNotPending(t *testing.T) {
 	c := newChatEnv(t, false)
 	id, sum := c.chatAction("fake_send", "pending")

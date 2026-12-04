@@ -92,6 +92,31 @@ package enum AgentToolsContract {
             + "about one Slack message.",
         "- send_slack_message — propose a Slack message sent as the owner to a channel, a thread (pass a message "
             + "link), or a person (DM)."
+    ] + workbenchWriteTools
+
+    /// The workbench tools a chat may propose (spec 2026-12-03 §1), bound to the chat's workbench or named by
+    /// workbench_id. Go's `workbenchWriteTools`.
+    private static let workbenchWriteTools = [
+        "- create_targets — propose new targets on a workbench's board in one call; nest with parent_id "
+            + "or parent_key.",
+        "- update_target — propose changing a workbench target: status, progress, title, intent, "
+            + "priority, branch, pr, folder, parent or board column.",
+        "- add_comment — propose a comment on a workbench target, or a reply to a comment.",
+        "- resolve_comment — propose resolving a workbench comment thread, optionally with a one-line "
+            + "reply.",
+        "- ask_owner — propose filing an ask on a workbench (a document review, a check or a decision); "
+            + "read its answer later with get_ask.",
+        "- withdraw_ask — propose withdrawing an open ask of a workbench.",
+        "- reply_review_comment — propose an answer to a comment of a review round the owner sent "
+            + "(get_review).",
+        "- suggest_workbench_folder — propose an ask that offers to put a folder on a workbench.",
+        "- update_workbench — propose a new description for a workbench.",
+        "- add_workbench_source — propose recording a source on a workbench (a Slack channel, Jira "
+            + "project, Confluence space, person or link).",
+        "- remove_workbench_source — propose removing a source from a workbench (id from "
+            + "workbench_info).",
+        "- The workbench tools take workbench_id, the workbench's id from list_workbenches. In a chat "
+            + "bound to a workbench leave it out or pass that id; another workbench's id is refused."
     ]
 
     private static let mainTools = mainWriteTools + [saveAutomationTool]

@@ -239,7 +239,7 @@ func NewAddComment(sessionEnv func() string) *Tool {
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding add_comment args: %w", err)
 			}
-			label, err := commentAgentLabel(d, call.Binding, sessionEnv)
+			label, err := commentAgentLabel(d, call.Binding, callSessionEnv(call.Binding, sessionEnv))
 			if err != nil {
 				return nil, err
 			}
@@ -248,7 +248,7 @@ func NewAddComment(sessionEnv func() string) *Tool {
 				return nil, err
 			}
 			out := map[string]any{"comment_id": id}
-			linkCommentTarget(d, call.Binding, sessionEnv, out, id)
+			linkCommentTarget(d, call.Binding, callSessionEnv(call.Binding, sessionEnv), out, id)
 			return out, nil
 		},
 	}
@@ -340,7 +340,7 @@ func NewResolveComment(sessionEnv func() string) *Tool {
 			label := ""
 			if strings.TrimSpace(a.Reply) != "" {
 				var err error
-				if label, err = commentAgentLabel(d, call.Binding, sessionEnv); err != nil {
+				if label, err = commentAgentLabel(d, call.Binding, callSessionEnv(call.Binding, sessionEnv)); err != nil {
 					return nil, err
 				}
 			}

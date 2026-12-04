@@ -6,7 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+
+	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -15,12 +19,21 @@ import (
 )
 
 // WorkbenchSurface is the registry surface of `watchtower mcp --workbench N`.
-// Every workbench tool is visible there and nowhere else. The value is the
-// pre-rename "project": it is persisted as agent_actions.surface (spec
-// 2026-10-02 A1).
+// Every workbench tool is visible there. The value is the pre-rename
+// "project": it is persisted as agent_actions.surface (spec 2026-10-02 A1).
 const WorkbenchSurface = "project"
 
-var workbenchSurfaces = []string{WorkbenchSurface}
+// workbenchSurfaces are the surfaces of a workbench tool a chat may call too
+// (spec 2026-12-03-chat-workbench-parity-design §1, D1): the workbench and
+// every chat. In a chat it is a proposal like any chat write (never
+// DirectApply) and names its workbench by the chat's binding or by its
+// workbench_id argument (AcceptsWorkbenchArg).
+var workbenchSurfaces = append([]string{WorkbenchSurface}, AllChatSurfaces()...)
+
+// sessionToolSurfaces are the surfaces of a workbench tool that acts for the
+// calling terminal session (finish_session, start_session, send_to_session,
+// …): it refuses any caller without one, so no chat is offered it.
+var sessionToolSurfaces = []string{WorkbenchSurface}
 
 // maxBatchTargets caps one create_targets call — a whole plan, not a backlog.
 const maxBatchTargets = 100
@@ -49,7 +62,7 @@ func WorkbenchTools(deps WorkbenchDeps) []*Tool {
 // sessionEnv — tests inject their own.
 func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 	files, wake, sessions := deps.Files, deps.WakeWatchman, deps.Sessions
-	return []*Tool{
+	ts := []*Tool{
 		NewWorkbenchInfo(), NewWorkbenchBoard(), NewUpdateWorkbench(),
 		NewAddWorkbenchSource(), NewRemoveWorkbenchSource(),
 		NewCreateTargets(files, sessionEnv), NewUpdateTarget(files, sessionEnv),
@@ -61,6 +74,94 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 		NewSendToSession(sessionEnv, sessions), NewStartSession(sessionEnv, sessions), NewListSessions(sessions),
 		NewSuggestWorkbenchFolder(sessionEnv),
 	}
+	for _, t := range ts {
+		t.needsWorkbench = true
+		if !slices.Equal(t.Surfaces, sessionToolSurfaces) {
+			acceptWorkbenchArg(t)
+		}
+	}
+	return ts
+}
+
+// workbenchIDArg is the optional argument naming the workbench a chat's
+// workbench tool call acts in (AcceptsWorkbenchArg).
+const workbenchIDArg = "workbench_id"
+
+// acceptWorkbenchArg marks t as taking the workbench_id argument and adds it
+// to t's schema; the registry resolves, checks and strips it before the
+// tool's own Validate sees the args (workbenchArgOf).
+func acceptWorkbenchArg(t *Tool) {
+	t.AcceptsWorkbenchArg = true
+	if chat := chatWording.Replace(t.Description); chat != t.Description {
+		t.chatDescription = chat
+	}
+	if t.InputSchema.Properties == nil {
+		t.InputSchema.Properties = map[string]*jsonschema.Schema{}
+	}
+	t.InputSchema.Properties[workbenchIDArg] = &jsonschema.Schema{
+		Type: "integer", Minimum: jsonschema.Ptr(1.0),
+		Description: "The workbench to act in (its id from list_workbenches). Required in a chat that is not " +
+			"bound to a workbench; in a workbench session or a chat bound to one, leave it out or pass that " +
+			"workbench's id.",
+	}
+	// Last: the chat copy carries workbench_id too.
+	t.chatSchema = chatSchemaOf(t.InputSchema)
+}
+
+// chatWording turns a workbench tool's session wording into a chat's: in a
+// chat a write is a proposal the owner approves, and there is no terminal
+// session for an answer to reach or a folder to default to.
+var chatWording = strings.NewReplacer(
+	"Applied immediately.", "In a chat this records a proposal the owner approves on its card; when the owner "+
+		"pre-approved this tool on this surface it applies at once and the receipt says \"applied\".",
+	"Returns at once with the ask id — do not wait: the answer reaches this session as a typed line; read it with get_ask.",
+	"The ask is filed once the owner approves the card; read its answer later with get_ask.",
+	" (folder; default this session's)", " (folder)",
+	"; a branch or pr set without it takes this session's folder)", ")",
+)
+
+// chatParamWording is chatWording for parameter descriptions: a chat has
+// no terminal session whose folder a write could default to.
+var chatParamWording = strings.NewReplacer(
+	"; default with a branch or pr: this session's folder", "; omitted, a new target gets the home folder",
+	"; setting a branch or pr without it stores this session's folder", "; omitted, the target keeps its folder",
+)
+
+// chatSchemaOf is s as a chat lists it: a copy whose parameter descriptions
+// read chatParamWording, nested properties and array items included; nil
+// when no description changes. s itself (what calls are validated against)
+// is never modified.
+func chatSchemaOf(s *jsonschema.Schema) *jsonschema.Schema {
+	if s == nil {
+		return nil
+	}
+	var out *jsonschema.Schema
+	edit := func() *jsonschema.Schema {
+		if out == nil {
+			c := *s
+			out = &c
+		}
+		return out
+	}
+	if d := chatParamWording.Replace(s.Description); d != s.Description {
+		edit().Description = d
+	}
+	if items := chatSchemaOf(s.Items); items != nil {
+		edit().Items = items
+	}
+	var props map[string]*jsonschema.Schema
+	for name, p := range s.Properties {
+		if chat := chatSchemaOf(p); chat != nil {
+			if props == nil {
+				props = maps.Clone(s.Properties)
+			}
+			props[name] = chat
+		}
+	}
+	if props != nil {
+		edit().Properties = props
+	}
+	return out
 }
 
 // targetInWorkbench loads a target and fails unless it belongs to workbenchID —

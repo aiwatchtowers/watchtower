@@ -61,6 +61,12 @@ type Capabilities struct {
 	// Connect: browser | words | none — how the provider's agent can guide
 	// the owner through connecting a source.
 	Connect string `json:"connect"`
+	// ChatGate: every tool call of the provider's chat run can be held for
+	// the owner's answer (chat workbench parity spec 2026-12-03). Only such
+	// a provider runs a read-folder turn with the chat tools: a provider
+	// without it (codex's shell reads under its sandbox with no press) keeps
+	// a read-folder turn tool-free (`ai query` refuses the pair).
+	ChatGate bool `json:"chat_gate"`
 }
 
 // table is every provider's row, by provider id.
@@ -68,7 +74,7 @@ var table = map[string]Capabilities{
 	"claude": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "token", Usage: "split",
 		CostReported: true, Images: true, PDFs: true, WebSearch: true, ReadFolder: ReadFolderTools,
 		TurnCap: "native", Interrupt: "in_turn", WarmSession: true, ClaudeAITools: true,
-		ReservePeer: "codex", Quota: true, Connect: ConnectBrowser},
+		ReservePeer: "codex", Quota: true, Connect: ConnectBrowser, ChatGate: true},
 	// WebSearch: the chat session's codex runs search the cached index
 	// (codex.Client.SetWebSearch, ask #533); every other codex run has it off.
 	"codex": {Tools: ToolsWithConnections, ToolEvents: true, TextStream: "message", Usage: "split",
