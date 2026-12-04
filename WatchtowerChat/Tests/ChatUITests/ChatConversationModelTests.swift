@@ -270,6 +270,87 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertEqual(first.draft, "")
     }
 
+    func testPrewarmAndSendShareOneNewChat() async {
+        let fresh = ChatConversationModel(client: client, conversationID: nil)
+        let first = ChatComposerModel(conversation: fresh)
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.conversation(id: 12))
+        }
+        client.respond { _ in Self.started }
+        let prewarm = Task { await first.prepareConversation() }
+        guard case .new? = await client.nextOp() else { return XCTFail("chat_new") }
+        first.draft = "New topic"
+        let send = Task { await first.send() }
+        await Task.yield()
+        await gate.release()
+        let prepared = await prewarm.value
+        let sent = await send.value
+        XCTAssertEqual(prepared, 12)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(client.ops.filter { if case .new = $0 { true } else { false } }.count, 1, "one chat_new")
+        XCTAssertEqual(turnRequest(client.ops.last)?.conversationID, 12)
+        XCTAssertEqual(fresh.conversationID, 12)
+    }
+
+    func testSendOnATurnCreatingClientWaitsForThePrewarmedChat() async {
+        client.createsOnTurn = true
+        let fresh = ChatConversationModel(client: client, conversationID: nil)
+        let first = ChatComposerModel(conversation: fresh)
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.conversation(id: 12))
+        }
+        client.respond { _ in Self.started }
+        let prewarm = Task { await first.prepareConversation() }
+        guard case .new? = await client.nextOp() else { return XCTFail("chat_new") }
+        first.draft = "New topic"
+        let send = Task { await first.send() }
+        await Task.yield()
+        await gate.release()
+        _ = await prewarm.value
+        _ = await send.value
+        XCTAssertEqual(turnRequest(client.ops.last)?.conversationID, 12, "the turn goes into the prewarmed chat, not a second one")
+    }
+
+    func testLoadEarlierHidesAfterTheLastPage() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        XCTAssertTrue(conversation.hasEarlier)
+        let last = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: false)
+        client.respond { _ in .applied(.page(last)) }
+        await conversation.loadEarlier()
+        XCTAssertFalse(conversation.hasEarlier, "the last older page leaves nothing to load")
+        XCTAssertFalse(conversation.feedContext(composer: composer, partActions: ChatPartActions()).hasEarlier)
+        // A later snapshot of the newest page still says hasMore: the older pages already answered.
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        XCTAssertFalse(conversation.hasEarlier)
+    }
+
+    func testAnEmptyLastPageHidesLoadEarlier() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        client.respond { _ in .applied(.page(ChatPage(messages: [], hasMore: false))) }
+        await conversation.loadEarlier()
+        XCTAssertFalse(conversation.hasEarlier)
+    }
+
+    func testTheReadKeyMovesWhenAStreamingReplyCompletes() async {
+        let user = ChatUIFixtures.message(3, role: "user", text: "Why?")
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(2, text: "Hi."), user, ChatUIFixtures.message(4, status: ChatMessageStatus.pending)
+        ])))
+        XCTAssertEqual(conversation.readKey, 2, "a streaming reply is not read yet")
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(2, text: "Hi."), user, ChatUIFixtures.message(4, text: "Because.")
+        ])))
+        XCTAssertEqual(conversation.readKey, 4, "the same reply, now complete, changes the key so the read runs again")
+        await conversation.markRead()
+        XCTAssertEqual(client.ops.last, .read(conversationID: 7, messageID: 4))
+    }
+
     func testFixedTextLeavesTheDraftAlone() async {
         composer.draft = "my own words"
         await composer.sendFixed("Please try again.")
