@@ -42,9 +42,9 @@ The build folders of a linked worktree have three writers:
 ## Decisions
 
 - Prune the build of stale worktrees regardless of what happens to the worktree; make it a target and do it — ask #2103 ("заводим и делаем").
-- Threshold stays the existing 3 days (`idleFor`) rather than the 2 days floated in ask #2103: one idle rule for every prune, no new constant — target #2632's intent ("простоял 3 дня"), to be confirmed in this review.
-- A lane open in an IDE with no process inside the worktree and no build for 3 days loses its build (its next build is cold), like every other kept worktree under the 3-day rule — proposed by the author, to be confirmed in this review.
-- "The session is not alive" in ask #2103 is read as "no session works in this worktree" (W6 + no process), not "the session that once recorded it has ended" — this review.
+- Threshold stays the existing 3 days (`idleFor`) rather than the 2 days floated in ask #2103: one idle rule for every prune, no new constant — target #2632's intent ("простоял 3 дня"); approved in ask #2117.
+- A lane open in an IDE with no process inside the worktree and no build for 3 days loses its build (its next build is cold), like every other kept worktree under the 3-day rule — proposed by the author; approved in ask #2117.
+- "The session is not alive" in ask #2103 is read as "no session works in this worktree" (W6 + no process), not "the session that once recorded it has ended" — approved in ask #2117.
 
 ## Tests and guards
 
