@@ -521,8 +521,15 @@ func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known 
 		if ok && info.sha != "" {
 			return info, true
 		}
-		if !ok && g.narrowMissTrusted(ref) && !hasFoldedKey(refs, ref) {
-			return refInfo{}, true
+		if !ok && !hasFoldedKey(refs, ref) {
+			if g.narrowMissTrusted(ref) {
+				return refInfo{}, true
+			}
+			// Only the branch ref itself may answer: rev-parse's DWIM would
+			// otherwise take refs/tags/<ref> for it.
+			if exact, known := g.namesItself(ctx, ref); !exact {
+				return refInfo{}, known
+			}
 		}
 	}
 	sha, known := g.tipOf(ctx, ref)
@@ -541,6 +548,23 @@ func (g *gitState) lookup(ctx context.Context, ref string) (info refInfo, known 
 // comes back from the narrow read and is resolved on its own.
 func (g *gitState) narrowMissTrusted(ref string) bool {
 	return g.asked == nil || (g.asked[ref] && isASCII(ref))
+}
+
+// namesItself reports whether git resolves ref to the ref of that very name
+// (in any case: a loose ref on a case-insensitive file system) rather than
+// to another one its DWIM rules try (refs/tags/<ref>, refs/remotes/<ref>…).
+// known is false when git failed; a ref that resolves to nothing is
+// (false, true).
+func (g *gitState) namesItself(ctx context.Context, ref string) (exact, known bool) {
+	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref)
+	switch {
+	case err == nil:
+		// Only git's newline goes: a ref name may end with Unicode whitespace.
+		return strings.EqualFold(strings.TrimSuffix(out, "\n"), ref), true
+	case code == 1 && ctx.Err() == nil:
+		return false, true
+	}
+	return false, false
 }
 
 func isASCII(s string) bool {

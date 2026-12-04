@@ -739,3 +739,34 @@ func TestPinnedAdminDir_SkipsEntriesThatAreNoAdminDir(t *testing.T) {
 		t.Fatalf("a malformed record in an admin dir: err = %v, want refused", err)
 	}
 }
+
+// The folder's filter drivers are listed afresh for every content read: a
+// driver added to the repository's config between two reads of the same
+// folder, under the same ctx, is blanked in the second read's argv. No memo
+// may carry the first listing over (#2553 review: a mid-run config change
+// must never go unblanked).
+func TestReadArgsIn_ConfigChangeBetweenReadsIsBlanked(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	mustGit(t, bin, dir, "init", "-q")
+	ctx := context.Background()
+	first, err := ReadArgsIn(ctx, bin, dir, "diff", "--stat")
+	mustNoErr(t, err)
+	if strings.Contains(strings.Join(first, " "), "filter.late") {
+		t.Fatalf("no driver yet, argv %q", first)
+	}
+	mustGit(t, bin, dir, "config", "filter.late.clean", "cat")
+	second, err := ReadArgsIn(ctx, bin, dir, "diff", "--stat")
+	mustNoErr(t, err)
+	joined := strings.Join(second, " ")
+	for _, want := range []string{"-c filter.late.clean=", "-c filter.late.required=false"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("a driver added between reads is not blanked: argv %q lacks %q", joined, want)
+		}
+	}
+}

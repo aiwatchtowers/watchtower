@@ -1157,12 +1157,25 @@ func TestNarrowRefReadAsksBoardBranches(t *testing.T) {
 	dir := newRepo(t)
 	board, want := gitRulesBoard()
 	var calls [][]string
-	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: forEachRefs(&calls, nil)})
+	var firstOK *bool // did the first for-each-ref (with %(ahead-behind)) answer
+	record := forEachRefs(&calls, nil)
+	run := func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		out, code, err := record(ctx, d, in, name, args...)
+		if firstOK == nil && name == "git" && len(args) > 0 && args[0] == "for-each-ref" {
+			ok := err == nil
+			firstOK = &ok
+		}
+		return out, code, err
+	}
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: run})
 	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("findings %v, want %v", got, want)
 	}
 	if len(calls) == 0 {
 		t.Fatal("no for-each-ref ran")
+	}
+	if *firstOK && len(calls) != 1 {
+		t.Fatalf("git answered the ahead-behind read: want that one listing alone, got %q", calls)
 	}
 	for _, c := range calls {
 		if !slices.Contains(c, "--ignore-case") {
@@ -1311,6 +1324,9 @@ func TestNarrowMissTrustedOnlyForASCII(t *testing.T) {
 			return nil, 0, nil // the narrow read returns nothing
 		case "rev-parse":
 			resolved = append(resolved, args[len(args)-1])
+			if slices.Contains(args, "--symbolic-full-name") {
+				return []byte(args[len(args)-1] + "\n"), 0, nil // the ref itself
+			}
 			return []byte("c0ffee\n"), 0, nil
 		case "log":
 			return []byte("0\n"), 0, nil
@@ -1334,5 +1350,18 @@ func TestNarrowMissTrustedOnlyForASCII(t *testing.T) {
 		if !known || info.sha != c.sha || (len(resolved) > 0) != c.resolves {
 			t.Fatalf("%s: sha %q known %v, resolved %q; want sha %q, resolved %v", c.ref, info.sha, known, resolved, c.sha, c.resolves)
 		}
+	}
+}
+
+// A tag named refs/heads/<b> is not branch b: a non-ASCII board branch the
+// narrow read did not return, whose name rev-parse's DWIM resolves through
+// refs/tags/refs/heads/<b>, is missing — never the tag's commit (review
+// round 2).
+func TestNarrowRefReadNonASCIIMissIgnoresTags(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "tag", "refs/heads/ветка", "open")
+	r := Check(context.Background(), 1, []db.BoardNode{node(1, "in_progress", "ветка", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{1: {KindBranchMissing}}) {
+		t.Fatalf("a tag is not the branch: findings %v", got)
 	}
 }
