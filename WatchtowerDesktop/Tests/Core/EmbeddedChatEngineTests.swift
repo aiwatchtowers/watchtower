@@ -379,21 +379,45 @@ final class EmbeddedChatEngineTests: XCTestCase {
         return try XCTUnwrap(try rows().last)
     }
 
-    /// A turn with no prose whose recorded tool calls cannot be read fails
-    /// with that error and no Retry: its tools may have run.
-    func testUnreadableActionsFailTheTurnWithoutRetry() async throws {
+    /// A tool-mode turn with no prose whose recorded tool calls cannot be
+    /// read fails as `tools_unverified` with no Retry — live, and again when
+    /// the chat is reopened: a pre-approved tool may already have run.
+    func testUnreadableActionsFailTheTurnWithoutRetryEvenAfterReopen() async throws {
+        let engine = makeEngine(spec: spec(toolAccess: .actions(surface: "main")))
+        engine.send("q")
+        await engine.finished()
+        // The receipts table is gone: the lookup throws.
+        try await pool.write { db in try db.execute(sql: "DROP TABLE agent_actions") }
+        ai.emit(.done)
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+        let reply = try XCTUnwrap(try rows().last)
+        XCTAssertEqual(reply.status, "error")
+        XCTAssertEqual(reply.errorCode, "tools_unverified")
+        XCTAssertTrue(reply.errorMessage?.hasPrefix("Couldn't read what this reply's tools did") == true)
+        XCTAssertFalse(engine.canRetry)
+
+        let reopened = makeEngine(spec: spec(toolAccess: .actions(surface: "main")))
+        reopened.offerRetryOfStoredReply(hiddenPrompt: "EXPLAIN")
+        XCTAssertFalse(reopened.canRetry, "a reopened chat never reruns tools that may have run")
+    }
+
+    /// A turn without a tool mode recorded nothing: its empty reply keeps
+    /// the retryable empty-reply path, and no receipt is looked up.
+    func testToolLessEmptyReplyKeepsRetryWithoutAReceiptLookup() async throws {
         let store = FlakyStore()
         store.failActions = true
         let engine = makeEngine(store: store)
         engine.send("q")
         await engine.finished()
+        XCTAssertNil(ai.calls.last?.toolMode)
         ai.emit(.done)
         ai.finish()
         expectTrue(await waitIdle(engine))
         let reply = try XCTUnwrap(engine.messages.last?.message)
         XCTAssertEqual(reply.status, "error")
-        XCTAssertEqual(reply.errorMessage, EmbeddedChatEngine.actionsUnreadableMessage(FlakyStore.Failure()))
-        XCTAssertFalse(engine.canRetry)
+        XCTAssertEqual(reply.errorMessage, EmbeddedChatEngine.emptyReplyMessage)
+        XCTAssertTrue(engine.canRetry)
     }
 
     /// The configured provider is read at each turn's start, not when the

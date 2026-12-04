@@ -311,9 +311,12 @@ func routedQueryLeaf(actual *config.Config, dbPath string, opts transport.Option
 // toolsDroppedNote ends the system prompt of a folder turn whose chat tools
 // were dropped (routedQueryLeaf): the prompt the Desktop built still
 // describes the write tools and Quick Connections the turn was asked with.
-const toolsDroppedNote = "\n\n=== THIS TURN RUNS WITHOUT TOOLS ===\n" +
-	"The provider answering this turn only reads the folder: no Watchtower tool, no write or proposal and " +
-	"no Quick Connection is available, whatever the text above says. Answer from the folder and this conversation."
+// Only what was dropped is named: the leaf keeps the read-only Watchtower
+// tools (`watchtower mcp --db-path`) beside the folder.
+const toolsDroppedNote = "\n\n=== THIS TURN RUNS WITHOUT WRITE TOOLS ===\n" +
+	"The provider answering this turn has no write or proposal tool and no Quick Connection, whatever the text " +
+	"above says: you cannot change anything or propose a change. You can still read the folder and use the " +
+	"read-only Watchtower tools."
 
 // toolsDroppedLeaf is a leaf built without the run's chat tools: every
 // query's system prompt gets toolsDroppedNote.

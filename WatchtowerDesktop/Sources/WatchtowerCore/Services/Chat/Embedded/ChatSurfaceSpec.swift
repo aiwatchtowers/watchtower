@@ -296,6 +296,9 @@ package struct ChatSurfaceSpec {
     /// The catalog the surface reads provider rows from; nil = the app's
     /// one (`AIModelCatalog.shared`).
     package let catalog: AIModelCatalog?
+    /// The chat shows its own approval cards under the reply (the target
+    /// chat): a reply that only proposed points at them, not at the Inbox.
+    package let actionCardsInChat: Bool
     /// The turn runs with `ai query --owner-instructions`: the owner's chat
     /// instructions join the system prompt and a "remember:" message is
     /// stored. Explicit on every surface; false for setup assistants.
@@ -367,6 +370,7 @@ package struct ChatSurfaceSpec {
         systemPrompt: @escaping @MainActor () -> String,
         systemPromptWithTools: (@MainActor () -> String)? = nil,
         catalog: AIModelCatalog? = nil,
+        actionCardsInChat: Bool = false,
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
         historyInPrompt: Bool = true,
         compose: String? = nil,
@@ -385,6 +389,7 @@ package struct ChatSurfaceSpec {
         self.systemPrompt = systemPrompt
         self.systemPromptWithTools = systemPromptWithTools
         self.catalog = catalog
+        self.actionCardsInChat = actionCardsInChat
         self.turnPrompt = turnPrompt
         self.historyInPrompt = historyInPrompt
         self.compose = compose

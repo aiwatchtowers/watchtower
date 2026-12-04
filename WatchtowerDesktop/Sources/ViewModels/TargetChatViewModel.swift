@@ -283,6 +283,7 @@ final class TargetChatViewModel {
                 guard let self else { return Self.closedChat("system prompt", "") }
                 return Self.buildSystemPrompt(target: self.target, dbPool: dbPool, toolsAvailable: tools)
             },
+            actionCardsInChat: true,
             turnPrompt: { [weak self] input in self?.turnPrompt(input) ?? Self.closedChat("turn prompt", input.text) },
             postTurn: { [weak self] input in
                 guard let self else {
@@ -436,11 +437,12 @@ final class TargetChatViewModel {
             // Only drafts before a tool call: the notice below says why.
             displayText = "(no action proposed after the tool call)"
         } else {
-            // Only registry tool calls (their proposals were written by the
-            // chat-mode subprocess): name them, or this is an empty reply.
+            // Only registry tool calls (their receipts were written by the
+            // chat-mode subprocess): the engine names them by status —
+            // done, failed or waiting on the cards below — or fails the
+            // empty reply. The feed is refreshed so the cards show.
             actionFeed.refresh()
-            let proposed = actionFeed.cards(forTurn: input.turnID).count
-            displayText = proposed > 0 ? "(proposed \(proposed) change(s) below)" : ""
+            displayText = ""
         }
 
         let assistantMessageID = UUID(chatRowID: input.messageID)

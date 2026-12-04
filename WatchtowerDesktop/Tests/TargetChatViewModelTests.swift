@@ -1722,6 +1722,28 @@ final class TargetChatViewModelTests: XCTestCase {
     /// A turn whose only output was registry proposals (written by the MCP
     /// subprocess) is a completed turn that points at them — not an error.
     func testARegistryOnlyReplyCompletesAndPointsAtItsProposals() async throws {
+        let reply = try await registryOnlyReply(status: "pending")
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Proposed 1 change(s) — approve or reject them below.")
+    }
+
+    /// A pre-approved registry tool that ran is named as done, not as a
+    /// proposal.
+    func testARegistryOnlyReplyNamesAnAppliedTool() async throws {
+        let reply = try await registryOnlyReply(status: "applied")
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Done: create_target (r).")
+    }
+
+    /// A registry tool that failed is named as failed.
+    func testARegistryOnlyReplyNamesAFailedTool() async throws {
+        let reply = try await registryOnlyReply(status: "failed", error: "jira refused")
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Failed: create_target (jira refused).")
+    }
+
+    /// One target turn whose only output is a registry receipt in `status`.
+    private func registryOnlyReply(status: String, error: String = "") async throws -> ChatMessageRecord {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
@@ -1734,14 +1756,13 @@ final class TargetChatViewModelTests: XCTestCase {
         await chat.engine.finished()
         let turnID = try XCTUnwrap(chat.messages.last?.turnID)
         let otherPool = try DatabasePool(path: path)
-        try TestDatabase.insertAgentActionSync(otherPool, conversationID: convID, turnID: turnID)
+        _ = try await otherPool.write { db in
+            try TestDatabase.insertAgentAction(db, conversationID: convID, turnID: turnID, status: status, error: error)
+        }
         mock.release()
         try await waitForStreamEnd(chat)
-
-        let reply = try XCTUnwrap(chat.engine.messages.last { $0.message.isAssistant }?.message)
-        XCTAssertEqual(reply.status, "complete")
-        XCTAssertEqual(reply.text, "(proposed 1 change(s) below)")
         XCTAssertNil(chat.errorMessage)
+        return try XCTUnwrap(chat.engine.messages.last { $0.message.isAssistant }?.message)
     }
 }
 

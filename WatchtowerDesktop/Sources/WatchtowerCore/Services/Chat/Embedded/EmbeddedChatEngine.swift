@@ -211,6 +211,10 @@ package final class EmbeddedChatEngine {
         }
     }
 
+    /// Turns started with a tool mode (their tool calls may have recorded
+    /// actions); read once when the turn completes.
+    @ObservationIgnored private var toolModeTurns: Set<String> = []
+
     private struct RunningTurn {
         let request: TurnRequest
         let turn: LiveTurn
@@ -699,6 +703,7 @@ package final class EmbeddedChatEngine {
         // else the configured one now ("" when neither is known: no chat gate).
         let toolMode = spec.turnToolMode(turnID: turnID, options: options,
                                          provider: options.provider ?? currentProvider() ?? "")
+        if toolMode != nil { toolModeTurns.insert(turnID) }
         let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: toolMode) : nil
         let prompt = (replay ?? "") + spec.turnPrompt(input)
         let systemPrompt = Self.systemPrompt(spec.systemPrompt(hasToolMode: toolMode != nil), toolMode: toolMode)
@@ -728,8 +733,9 @@ package final class EmbeddedChatEngine {
     /// The reply of a turn whose tool calls recorded `actions` and that
     /// wrote no prose, one line per outcome: what ran (a tool the owner
     /// pre-approved), what failed, what waits for the owner in Needs
-    /// approval, what is being applied and what was rejected.
-    static func actionsOnlyText(_ actions: [AgentAction]) -> String {
+    /// approval (`cardsInChat`: on the cards below the reply), what is being
+    /// applied and what was rejected.
+    static func actionsOnlyText(_ actions: [AgentAction], cardsInChat: Bool = false) -> String {
         func named(_ list: [AgentAction], detail: (AgentAction) -> String) -> String {
             let parts = list.map { action in
                 let more = detail(action).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -746,7 +752,8 @@ package final class EmbeddedChatEngine {
         if !applied.isEmpty { lines.append("Done: \(named(applied) { $0.reason }).") }
         if !failed.isEmpty { lines.append("Failed: \(named(failed) { $0.error }).") }
         if !pending.isEmpty {
-            lines.append("Proposed \(pending.count) change(s) — approve or reject them in Inbox › Needs approval.")
+            let place = cardsInChat ? "below" : "in Inbox › Needs approval"
+            lines.append("Proposed \(pending.count) change(s) — approve or reject them \(place).")
         }
         if !running.isEmpty { lines.append("Applying \(running.count) change(s).") }
         if !rejected.isEmpty { lines.append("Rejected: \(named(rejected) { _ in "" }).") }
@@ -1054,20 +1061,26 @@ package final class EmbeddedChatEngine {
         // placeholder; a reply that still has nothing to show is an error.
         // A turn whose tool calls recorded proposals is not empty: failing it
         // would offer a Retry that proposes them again under a new turn id.
-        // A lookup that fails withholds Retry: the tools may have run.
+        // Only a turn that ran with a tool mode can have recorded any; a
+        // lookup that fails stores `tools_unverified`, which no Retry ever
+        // reruns, live or after a reopen: a pre-approved tool may have run.
+        let hadToolMode = toolModeTurns.remove(turn.turnID) != nil
         if result.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard hadToolMode else {
+                return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
+            }
             let actions: [AgentAction]
             do {
                 actions = try store.actions(turnID: turn.turnID)
             } catch {
                 log("reading the turn's actions: \(error)")
                 return await failTurn(turn, text: text, failure: .init(
-                    code: .internalError, message: Self.actionsUnreadableMessage(error), retryable: false))
+                    code: .toolsUnverified, message: Self.actionsUnreadableMessage(error), retryable: false))
             }
             guard !actions.isEmpty else {
                 return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
             }
-            result.displayText = Self.actionsOnlyText(actions)
+            result.displayText = Self.actionsOnlyText(actions, cardsInChat: spec.actionCardsInChat)
         }
         guard await persistFinal(turn, text: result.displayText, status: "complete", failure: nil) else {
             // The reply is not on disk: not a successful turn. What postTurn

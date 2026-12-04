@@ -4,7 +4,7 @@ import XCTest
 /// The chat error table the Mac and the iPhone share (spec §5).
 final class ChatErrorTextTests: XCTestCase {
     func testRetryableCodes() {
-        for code in ["auth", "quota_exhausted", "attachment_unsupported", "workdir_unsafe"] {
+        for code in ["auth", "quota_exhausted", "attachment_unsupported", "workdir_unsafe", "tools_unverified"] {
             XCTAssertFalse(ChatErrorText.isRetryable(code), code)
         }
         for code in ["rate_limit", "provider_unavailable", "session_lost", nil, "unknown"] {

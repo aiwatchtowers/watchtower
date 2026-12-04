@@ -178,6 +178,9 @@ func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
 	assert.NotContains(t, args, "--chat", "no chat tools on codex")
 	assert.NotContains(t, args, "trello", "no Quick Connection on codex")
 	assert.NotContains(t, args, "list_boards")
+	assert.Contains(t, args, "--db-path", "the read-only Watchtower tools stay mounted")
+	assert.Contains(t, toolsDroppedNote, "read-only Watchtower tools", "the note names only what was dropped")
+	assert.NotContains(t, toolsDroppedNote, "no Watchtower tool")
 	require.NoError(t, (&toolRouteProvider{readFolder: folder}).checkLeaf("codex"))
 	// The system prompt the turn sends ends with the no-tools note.
 	rec := &promptRecorder{}
