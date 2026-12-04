@@ -352,6 +352,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(AskExplainItemsMockShotFixtures.shots)
     }
 
+    /// The session decisions journal, design only (#2640).
+    func testSessionDecisionsShotsRender() throws {
+        try renderShots(SessionDecisionsMockShotFixtures.shots)
+    }
+
     /// The same states from the built views (#2412): an entry on each
     /// question and step, each item's chat with its card, plus the question
     /// view scrolled to question 3, that question's chat opened and closed
