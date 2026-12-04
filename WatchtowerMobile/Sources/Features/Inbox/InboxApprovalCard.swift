@@ -92,11 +92,12 @@ struct InboxApprovalCard: View {
         center: InboxCenter, card: InboxCard, grants: Grants, hubAway: Bool, hubName: String, now: Date, host: TowerHost = .mac
     ) -> ChatApprovalServices {
         let model = InboxApprovalModel(card: card, platform: .phone, grants: grants, now: now)
-        let press: (ApprovalVerb) -> Void = { verb in
+        let send: (ApprovalVerb, Bool) -> Void = { verb, always in
             // A recipe's card from an older tower names no proposal: the tower would refuse it.
-            guard let probe = model.request(verb, requestID: "") else { return }
+            guard let probe = model.request(verb, requestID: "", always: always) else { return }
             Task { await center.press { ActRequest(requestID: $0, target: probe.target, verb: probe.verb, params: probe.params) } }
         }
+        let press: (ApprovalVerb) -> Void = { send($0, false) }
         let row = pressRow(card)
         let targetRow = model.targetRow
         // Without a proposal to name nothing is offered as live: no Retry, Dismiss or Try again (the state's note
@@ -115,6 +116,9 @@ struct InboxApprovalCard: View {
                 InboxApprovalState.make(card: card, rowState: center.rowState(row), grants: grants, hubAway: hubAway,
                                         hubName: hubName, now: now, host: host)
             },
+            // A chat's built-in call: Allow always is `inbox.act` approve with `always` (#2595).
+            approveAlways: card.approval?.tool == BuiltinCallProposal.tool
+                ? { _ in if model.canApprove { send(.approve, true) } } : nil,
             retry: decidable ? { _ in if InboxApprovalState.mayRetry(card, grants: grants) { press(.retry) } } : nil,
             dismiss: decidable ? { _ in if grants.permissions { press(.dismiss) } } : nil,
             sessionHoldsCall: InboxApprovalState.sessionHolds,

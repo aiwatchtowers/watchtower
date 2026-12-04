@@ -176,6 +176,18 @@ package final class AgentActionFeed {
         await startWatchingIfTrack(id)
     }
 
+    /// Allow always on a chat's built-in call (#2595): the approve pinned to the digest the card showed, with the
+    /// rule its card offers saved in the same write (`actions approve --always`, or `inbox.act` `always`). A rule Go
+    /// could not save still allows the call once; the row's `result_json` carries the rule's error, which the card's
+    /// closed line shows ("Allowed once — the rule was not saved: …").
+    package func approveAlways(_ id: Int64, digest: String) async {
+        if let towerDecide {
+            await decide("approve", id) { await towerDecide(.approveAlways(argsSHA256: digest), id) }
+            return
+        }
+        await run("approve", id: id, extra: ["--args-sha256", digest, "--always"])
+    }
+
     /// The verb of a failed `tracks start` after an approved `create_track`:
     /// its error shows on the applied card.
     nonisolated package static let startVerb = "start"
@@ -242,6 +254,8 @@ package final class AgentActionFeed {
     /// feeds leave it nil and run `watchtower actions …`.
     package enum TowerDecision: Equatable, Sendable {
         case approve(argsSHA256: String, patch: String?)
+        /// Approve with the card's Allow always rule (`ActParams.always`).
+        case approveAlways(argsSHA256: String)
         case reject, retry, dismiss
     }
 

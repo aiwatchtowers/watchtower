@@ -148,7 +148,8 @@ struct InboxRefHooks {
             guard let action = feed.proposals.first(where: { $0.id == ref.id }) else { return nil }
             let buttons = MacAgentActionCard.rowButtons(
                 for: action, sessionHolds: sessionHoldsCall(action), offersRetry: !vm.isSupersededButtonRow(action))
-            return .action(summary: MacAgentActionCard.rowSummary(for: action), buttons: buttons)
+            let names = vm.workbenchNames
+            return .action(summary: MacAgentActionCard.rowSummary(for: action) { names[$0] }, buttons: buttons)
         }
     }
 

@@ -390,6 +390,9 @@ extension MacAgentActionCard {
             gestureError: feed.rowErrors[action.id]
         )
         card.onApproveEdited = { patch in Task { await feed.approve(action.id, shownArgs: action.argsJSON, patch: patch) } }
+        card.onApproveAlways = {
+            Task { await feed.approveAlways(action.id, digest: AgentActionFeed.argsSHA256(action.argsJSON)) }
+        }
         return card
     }
 }

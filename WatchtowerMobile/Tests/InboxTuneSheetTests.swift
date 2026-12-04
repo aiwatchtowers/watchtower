@@ -187,6 +187,39 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(hub.requests.first?.params.approvalVerb, .reject)
     }
 
+    /// A chat's built-in call held in a Tune turn draws the shared card (#2595): Allow always is `inbox.act` approve
+    /// with `always`; without the `permissions` grant it says Approve on the Mac and sends nothing.
+    func testBuiltinCallDrawsSharedCard() async throws {
+        var feed = feedWithApproval(tool: BuiltinCallProposal.tool)
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == DemoSeed.Inbox.slackProposal })
+        feed.cards[index].approval?.argsDisplay = #"{"tool":"Bash","input":{"command":"git log -5"},"cwd":"/work/acme","#
+            + #""always_label":"Allow always “git log”","reason":"runs a command"}"#
+        feed.cards[index].approval?.argsComplete = true
+        let hub = FakeInboxHub(feed: feed)
+        let inbox = try await startedInboxCenter(hub)
+        let proposal = TuneFeed.Proposal(actionID: 101, tool: BuiltinCallProposal.tool, status: "pending", messageID: 2)
+        guard case let .card(card)? = InboxTuneProposals.rows([proposal], inbox: inbox).first else { return XCTFail("its card") }
+        let action = ChatAgentAction(inboxCard: card)
+        XCTAssertEqual(AgentActionCard.builtinButtons(for: action, proposal: BuiltinCallProposal(action: action), canAlways: true),
+                       [.deny, .allowAlways("Allow always “git log”"), .allow])
+
+        let noGrant = Grants(permissions: false, typing: true)
+        let off = InboxApprovalCard.services(center: inbox, card: card, grants: noGrant, hubAway: false, hubName: "Acme Mac", now: now)
+        XCTAssertEqual(off.state?(action)?.approveNote, "Approve on the Mac")
+        off.approveAlways?(action)
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(hub.requests.isEmpty, "nothing goes without the grant")
+
+        let services = InboxApprovalCard.services(center: inbox, card: card, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        let always = try XCTUnwrap(services.approveAlways, "the shared card offers Allow always")
+        always(action)
+        try await pollBounded({ hub.requests.count == 1 }, "inbox.act sent")
+        let sent = try XCTUnwrap(hub.requests.first)
+        XCTAssertEqual(sent.params.approvalVerb, .approve)
+        XCTAssertEqual(sent.params.always, true)
+        XCTAssertEqual(TuneText.tool(BuiltinCallProposal.tool), "Built-in call")
+    }
+
     func testDecidedOnTheMacShowsTheOutcome() async throws {
         // Decided on the Mac: the Needs approval card is gone from the Inbox, the record carries the outcome.
         var feed = DemoSeed.Inbox.feed(now: now)

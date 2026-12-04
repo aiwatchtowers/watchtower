@@ -46,6 +46,9 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		}
 	default:
 	}
+	if a.req.Params.Always && a.req.Params.ApprovalVerb != api.ApprovalApprove {
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
+	}
 	switch v := a.req.Params.ApprovalVerb; v {
 	case api.ApprovalApprove, api.ApprovalRetry:
 		if hub && len(a.req.Params.Patch) > 0 {
@@ -87,9 +90,23 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 	if row.Status != "pending" {
 		return a.decided(row)
 	}
-	ok, err := reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+	var ok bool
+	if a.req.Params.Always {
+		// Allow always (#2595): the rule lands with the approval; one that
+		// cannot be saved still allows the call once, its error on the row
+		// (Approval.RuleError).
+		var ruleErr error
+		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		if ruleErr != nil {
+			log.Printf("inbox: action %d allowed once, its rule not saved: %v", id, ruleErr)
+		}
+	} else {
+		ok, err = reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+	}
 	var v *tools.ValidationError
 	switch {
+	case errors.Is(err, tools.ErrNoAlwaysRule):
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
 	case errors.Is(err, tools.ErrArgsChanged):
 		return api.ActResult{}, a.refuse(api.CodeArgsChanged, "")
 	case errors.Is(err, tools.ErrNotFound):

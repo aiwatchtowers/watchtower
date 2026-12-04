@@ -80,14 +80,15 @@ public struct InboxApprovalModel: Equatable, Sendable {
     }
 
     /// An approval verb, pinned to the arguments drawn; nil when no proposal
-    /// is named (`target`), since the tower would refuse it.
-    public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest? {
+    /// is named (`target`), since the tower would refuse it. `always`: an
+    /// approve with the built-in call card's Allow always rule (#2595).
+    public func request(_ verb: ApprovalVerb, requestID: String, always: Bool = false) -> ActRequest? {
         target.map { target in
             ActRequest(
                 requestID: requestID,
                 target: target,
                 verb: .approval,
-                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
+                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256, always: always ? true : nil)
             )
         }
     }

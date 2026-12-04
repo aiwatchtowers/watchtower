@@ -60,6 +60,7 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         let spec = SpecReviewThreadSurface.spec(context: context(), conversationID: conv, dbPool: dbManager.dbPool)
         XCTAssertEqual(spec.toolAccess, .actions(surface: "main"), "the main chat's tools (spec 2026-12-03 §1, D2)")
         XCTAssertTrue(spec.ownerInstructions)
+        XCTAssertTrue(spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(spec.key, EmbeddedChatKey(contextType: "spec_review_thread", contextID: "3:7:da:abc",
                                                  conversationID: conv))
         XCTAssertEqual(spec.runOptions(), ChatRunOptions(provider: "claude", purpose: "spec_review.discuss",

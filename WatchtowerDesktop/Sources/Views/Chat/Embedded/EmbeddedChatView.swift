@@ -239,6 +239,10 @@ struct EmbeddedChatFeed<Accessory: View> {
                 .foregroundStyle(Tone.warning)
         }
         accessory(item)
+        if item.message.isAssistant, let feed = engine.actionFeed {
+            EmbeddedChatActionCards(feed: feed, turnID: item.message.turnID,
+                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages)
+        }
         if engine.reviewedMessageID == item.id {
             ChatActionReviewView(actions: engine.reviewedActions)
         }
@@ -406,5 +410,26 @@ extension View {
                 center.markHidden(old)
                 center.markShown(new)
             }
+    }
+}
+
+/// The approval cards of one reply in a chat whose feed draws them (`ChatSurfaceSpec.feedDrawsActionCards`): the
+/// shared card on the conversation's action feed, as the target chat draws its own (decisions through `watchtower
+/// actions …`, Allow always included). The newest reply also takes a card whose turn names no reply here (a turn
+/// whose reply is not written yet).
+struct EmbeddedChatActionCards: View {
+    let feed: AgentActionFeed
+    let turnID: String
+    let takesUnattached: Bool
+    let messages: [ChatThreadItem]
+
+    var body: some View {
+        let unattached = takesUnattached
+            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: Set(messages.map(\.message.turnID)))
+            : []
+        let cards = (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
+        ForEach(cards) { action in
+            MacAgentActionCard.targetChat(action, feed: feed)
+        }
     }
 }

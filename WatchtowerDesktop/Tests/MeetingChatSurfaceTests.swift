@@ -201,6 +201,7 @@ final class MeetingChatSurfaceTests: XCTestCase {
         XCTAssertTrue(done)
 
         XCTAssertEqual(engine.spec.toolAccess, .actions(surface: "main"))
+        XCTAssertTrue(engine.spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(mock.toolModes.count, 1)
         let mode = try XCTUnwrap(mock.toolModes.first.flatMap { $0 })
         XCTAssertEqual([mode.surface, mode.contextType, mode.contextID], ["main", "meeting", "7"])

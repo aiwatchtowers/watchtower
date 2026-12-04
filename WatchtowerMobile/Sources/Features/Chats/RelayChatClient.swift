@@ -512,7 +512,8 @@ final class RelayChatClient: ChatClient {
         approvalFailures[action.id] = nil
         defer { answering.remove(action.id) }
         let fingerprint = Self.fingerprint(status: action.status, error: action.error, dismissedAt: action.dismissedAt)
-        let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest)
+        let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest,
+                                            always: decision == .approveAlways ? true : nil)
         switch await sender.request(params) {
         case .applied:
             break
@@ -529,6 +530,9 @@ final class RelayChatClient: ChatClient {
     static func mayAnswer(_ action: ChatAgentAction, _ decision: ChatApprovalDecision, retryDismiss: Bool) -> Bool {
         switch decision {
         case .approve: action.isPending && action.approveDigest != nil
+        // Only where the card offers a rule: a built-in call whose args reached this phone readable.
+        case .approveAlways:
+            action.isPending && action.approveDigest != nil && BuiltinCallProposal(action: action)?.alwaysLabel != nil
         case .reject: action.isPending
         case .retry: retryDismiss && AgentActionCard.settledOffer(for: action) == .retry
         case .dismiss: retryDismiss && AgentActionCard.settledOffer(for: action) == .dismiss
@@ -537,7 +541,7 @@ final class RelayChatClient: ChatClient {
 
     static func wire(_ decision: ChatApprovalDecision) -> ChatActionDecision {
         switch decision {
-        case .approve: .approve
+        case .approve, .approveAlways: .approve
         case .reject: .reject
         case .retry: .retry
         case .dismiss: .dismiss

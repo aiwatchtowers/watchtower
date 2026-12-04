@@ -166,6 +166,20 @@ func RuleOutcomeJSON(ruleErr error) string {
 	return string(b)
 }
 
+// RuleOutcomeOf reads an Allow always press's outcome off a row's
+// result_json: saved when the rule was written, ruleErr when it was not
+// (the call was allowed once); both zero when the row carries none.
+func RuleOutcomeOf(resultJSON string) (saved bool, ruleErr string) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal([]byte(resultJSON), &m) != nil {
+		return false, ""
+	}
+	var rule, errText string
+	_ = json.Unmarshal(m[ruleKey], &rule)
+	_ = json.Unmarshal(m[ruleErrorKey], &errText)
+	return rule == RuleOutcomeSaved, errText
+}
+
 // withRuleOutcome merges the rule outcome a row already carries (current,
 // its result_json) with the call's own result: "" when current holds no
 // outcome, so every other row keeps its result as is.

@@ -60,6 +60,9 @@ package final class ActionStripViewModel {
     /// Action id → "⚙ <automation> · run #<n>" for the rows an automation
     /// run proposed (`context_type='automation_run'`).
     package private(set) var actionLabels: [Int64: String] = [:]
+    /// Workbench names by id, read with the feed: a chat's workbench-tool proposal pins `workbench_id` in its args,
+    /// which its row and card name by the workbench's name (#2595).
+    package private(set) var workbenchNames: [Int64: String] = [:]
     /// `finished_at` of the latest successful `reaction-commands` daemon run
     /// — the cheat sheet's "last check". Nil until the phase has run once.
     package private(set) var lastReactionCheck: String?
@@ -246,6 +249,7 @@ package final class ActionStripViewModel {
                     buttons: buttons,
                     tasks: tasks,
                     labels: Self.labels(for: feed.proposals, runLabels: runLabels),
+                    workbenches: try WorkbenchQueries.fetchAll(db),
                     lastCheck: try PipelineRunQueries.lastSuccessfulFinish(db, pipeline: "reaction-commands"),
                     folders: try InboxFolderMenuSnapshot.read(db, nowUTC: nowUTC, disabledFeatures: disabledFeatures)
                 )
@@ -254,6 +258,7 @@ package final class ActionStripViewModel {
             let entriesBefore = folderEntries.map(\.id)
             feed = snapshot.feed
             actionLabels = snapshot.labels
+            workbenchNames = Dictionary(snapshot.workbenches.map { ($0.id, $0.name) }) { first, _ in first }
             lastReactionCheck = snapshot.lastCheck
             targetProposals = snapshot.buttons
             targetTasks = snapshot.tasks
@@ -448,6 +453,8 @@ package final class ActionStripViewModel {
                 json = encoded
             }
             params = ActParams(approvalVerb: .approve, argsSHA256: sha, patch: json)
+        case let .approveAlways(sha):
+            params = ActParams(approvalVerb: .approve, argsSHA256: sha, always: true)
         case .reject: params = ActParams(approvalVerb: .reject)
         case .retry: params = ActParams(approvalVerb: .retry)
         case .dismiss: params = ActParams(approvalVerb: .dismiss)
@@ -2023,6 +2030,13 @@ package final class ActionStripViewModel {
     /// `Approval.argsSHA256`): arguments changed since are refused `args_changed`.
     package func approve(_ id: Int64, digest: String) async {
         await actionFeed.approve(id, digest: digest)
+        await refresh()
+        adoptFeedError()
+    }
+
+    /// Allow always on a chat's built-in call, at the digest of the arguments the card drew.
+    package func approveAlways(_ id: Int64, shownArgs: String) async {
+        await actionFeed.approveAlways(id, digest: AgentActionFeed.argsSHA256(shownArgs))
         await refresh()
         adoptFeedError()
     }

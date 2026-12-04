@@ -239,21 +239,27 @@ public enum ChatActionDecision: String, Codable, Hashable, Sendable {
 
 /// `chat_action_answer`; needs the permissions grant too. `argsSHA256` is the hash of the args the phone showed:
 /// the hub refuses an approval whose args changed since (`changed`).
+///
+/// `always` (#2595) is a built-in call card's Allow always: with `approve`, the hub saves the rule the card offers with
+/// the approval. Nil (an absent key) is a plain answer; the hub refuses it on any other decision.
 public struct ChatActionAnswerParams: Codable, Hashable, Sendable {
     public let actionID: Int64
     public let decision: ChatActionDecision
     public let argsSHA256: String
+    public let always: Bool?
 
-    public init(actionID: Int64, decision: ChatActionDecision, argsSHA256: String) {
+    public init(actionID: Int64, decision: ChatActionDecision, argsSHA256: String, always: Bool? = nil) {
         self.actionID = actionID
         self.decision = decision
         self.argsSHA256 = argsSHA256
+        self.always = always
     }
 
     enum CodingKeys: String, CodingKey {
         case actionID = "actionId"
         case decision
         case argsSHA256 = "argsSha256"
+        case always
     }
 }
 

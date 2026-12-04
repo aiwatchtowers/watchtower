@@ -20,6 +20,7 @@ enum TuneText {
         switch tool {
         case "propose_inbox_route": "Route rule"
         case "save_automation": "Automation"
+        case BuiltinCallProposal.tool: "Built-in call"
         default: tool
         }
     }

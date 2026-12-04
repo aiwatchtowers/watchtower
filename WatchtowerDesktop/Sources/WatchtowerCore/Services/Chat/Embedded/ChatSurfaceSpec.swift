@@ -316,6 +316,12 @@ package struct ChatSurfaceSpec {
     /// The chat shows its own approval cards under the reply (the target
     /// chat): a reply that only proposed points at them, not at the Inbox.
     package let actionCardsInChat: Bool
+    /// The embedded feed draws the conversation's approval cards under each reply itself, from an action feed its
+    /// engine holds (`EmbeddedChatEngine.actionFeed`): the former draft-only chats (idea, track, meeting, "Not
+    /// clear?", spec review, reviewer, code question; #2595), so a turn paused on a card — a built-in call held for
+    /// the owner — is answerable where it was asked, not only in Needs approval. Off for a surface that draws its
+    /// cards itself (the target chat, the automation editor, the Inbox Tune chat).
+    package let feedDrawsActionCards: Bool
     /// The turn runs with `ai query --owner-instructions`: the owner's chat
     /// instructions join the system prompt and a "remember:" message is
     /// stored. Explicit on every surface; false for setup assistants.
@@ -391,6 +397,7 @@ package struct ChatSurfaceSpec {
         systemPromptWithTools: (@MainActor () -> String)? = nil,
         catalog: AIModelCatalog? = nil,
         actionCardsInChat: Bool = false,
+        feedDrawsActionCards: Bool = false,
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
         historyInPrompt: Bool = true,
         compose: String? = nil,
@@ -410,7 +417,8 @@ package struct ChatSurfaceSpec {
         self.systemPrompt = systemPrompt
         self.systemPromptWithTools = systemPromptWithTools
         self.catalog = catalog
-        self.actionCardsInChat = actionCardsInChat
+        self.actionCardsInChat = actionCardsInChat || feedDrawsActionCards
+        self.feedDrawsActionCards = feedDrawsActionCards
         self.turnPrompt = turnPrompt
         self.historyInPrompt = historyInPrompt
         self.compose = compose

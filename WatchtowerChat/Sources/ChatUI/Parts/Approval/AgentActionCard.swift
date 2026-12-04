@@ -155,8 +155,8 @@ public struct AgentActionCard: View {
     /// they are.
     static let payloadLineLimit = 12
 
-    static func bodyLines(for action: ChatAgentAction) -> [String] {
-        let lines = summaryLines(for: action)
+    static func bodyLines(for action: ChatAgentAction, workbenchName: ((Int64) -> String?)? = nil) -> [String] {
+        let lines = ActionSummaryLines.summaryLines(for: action, workbenchName: workbenchName)
         return action.argsStored ? lines : lines.filter { !$0.isEmpty }
     }
 
@@ -190,20 +190,30 @@ public struct AgentActionCard: View {
     }
 
     public var body: some View {
-        // One args decode per render for a connector card.
+        // One args decode per render for a connector card and for a built-in call's card.
         let connector = ConnectorCallProposal(action: action)
+        let builtin = BuiltinCallProposal(action: action)
+        let isBuiltin = action.tool == BuiltinCallProposal.tool
         let details = services.details?(action)
         let signInWaits = Self.signInWaits(action, services: services)
         style.approvalCard(AnyView(VStack(alignment: .leading, spacing: Spacing.regular) {
             if let contextLabel {
                 contextLine(contextLabel)
             }
-            style.approvalHeader(ChatApprovalHeader(
-                title: services.title?(action) ?? Self.cardTitle(for: action, fallback: fallbackTitle),
-                status: Self.statusLabel(for: action, sessionHolds: sessionHolds),
-                external: action.external, kind: Self.headerKind(action.status)
-            ))
-            content(details: details, connector: connector)
+            if isBuiltin {
+                builtinHeader(builtin)
+            } else {
+                style.approvalHeader(ChatApprovalHeader(
+                    title: services.title?(action) ?? Self.cardTitle(for: action, fallback: fallbackTitle),
+                    status: Self.statusLabel(for: action, sessionHolds: sessionHolds),
+                    external: action.external, kind: Self.headerKind(action.status)
+                ))
+            }
+            if isBuiltin {
+                BuiltinCallDetails(action: action, proposal: builtin, cutNote: hostText.builtinCallCut)
+            } else {
+                content(details: details, connector: connector)
+            }
             if let edit = Self.confluenceEdit(for: action) {
                 ConfluenceEditChangesView(edit: edit)
             }
@@ -211,13 +221,15 @@ public struct AgentActionCard: View {
                 SlackSendEditor(proposal: slack, text: slackTextBinding(slack), pick: slackPickBinding)
                     .disabled(inFlight)
             }
-            if !action.reason.isEmpty {
+            // A built-in card words its reason itself (`builtinLines`).
+            if !action.reason.isEmpty, !isBuiltin {
                 Text(action.reason).font(.caption).foregroundStyle(.secondary).italic()
             }
             outcome
             links
-            // A session-applied call's status line words its known errors.
-            if !action.error.isEmpty, !ConnectorCallProposal.labelCarriesError(action) {
+            // A session-applied call's status line words its known errors; a built-in card's closed line its own.
+            if !action.error.isEmpty, !ConnectorCallProposal.labelCarriesError(action),
+               !isBuiltin || Self.builtinShowsError(action, proposal: builtin) {
                 Text(action.error).font(.caption).foregroundStyle(.red)
             }
             if let shown = Self.shownGestureError(state, action: action) {
@@ -247,7 +259,7 @@ public struct AgentActionCard: View {
             // While the card's Reconnect Slack waits in the browser, its waiting line is the one action: no Retry
             // under it until the wait ends (the chat-card-waiting mockup).
             if !signInWaits {
-                decision(connector: connector)
+                decision(connector: connector, builtin: builtin)
             }
         }), outlined: outlined)
     }
@@ -270,7 +282,7 @@ public struct AgentActionCard: View {
                 style.approvalSlackText(slack.text)
             }
         } else {
-            ForEach(Self.bodyLines(for: action), id: \.self) { line in
+            ForEach(Self.bodyLines(for: action, workbenchName: services.workbenchName), id: \.self) { line in
                 // A payload's raw args can run to 4000 characters: bounded, as the phone's card always was.
                 Text(line)
                     .font(.callout)

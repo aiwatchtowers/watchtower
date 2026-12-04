@@ -268,6 +268,7 @@ struct ChatConversationView: View {
                 }
             },
             state: { action in client.approvalCard(action, permissions: permissions, host: host, retryDismiss: retryDismiss).state },
+            approveAlways: { action in Task { await client.decide(action, .approveAlways, permissions: permissions) } },
             retry: { action in Task { await client.decide(action, .retry, permissions: permissions, retryDismiss: retryDismiss) } },
             dismiss: { action in Task { await client.decide(action, .dismiss, permissions: permissions, retryDismiss: retryDismiss) } },
             sessionHoldsCall: { ConnectorCallProposal.sessionHolds($0, runningTurnID: runningTurnID) }

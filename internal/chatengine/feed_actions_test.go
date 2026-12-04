@@ -148,3 +148,13 @@ func TestChatengine_FeedActionCarriesDismissedAt(t *testing.T) {
 	require.NoError(t, json.Unmarshal(approvalPart(a).Payload, &payload))
 	assert.Equal(t, "2026-11-18T09:00:00Z", payload["dismissed_at"])
 }
+
+// TestChatengine_FeedActionCarriesTheRuleOutcome: an Allow always press's
+// outcome on a built-in call (#2595) reaches the phone's card — the rule
+// saved, or why it was not — while the call's own result stays on the Mac.
+func TestChatengine_FeedActionCarriesTheRuleOutcome(t *testing.T) {
+	a := feedActionOf(t, 1, "", `{"rule_error":"adding chat tool rule: disk full","result":{"stdout":"x"}}`, `{}`)
+	assert.Equal(t, map[string]string{"rule_error": "adding chat tool rule: disk full"}, a.Result)
+	a = feedActionOf(t, 1, "", `{"rule":"saved"}`, `{}`)
+	assert.Equal(t, map[string]string{"rule": "saved"}, a.Result)
+}
