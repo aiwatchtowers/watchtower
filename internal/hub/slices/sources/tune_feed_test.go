@@ -1,0 +1,486 @@
+package sources
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"watchtower/internal/chatengine"
+	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
+)
+
+// tuneSeed writes Inbox Tune rows as a composed `ai query --persist` turn
+// leaves them: linear rows (no parent, no leaf), each turn's owner row and
+// reply sharing its turn id.
+type tuneSeed struct {
+	t *testing.T
+	d *db.DB
+}
+
+func (s tuneSeed) conversation(folder string) int64 {
+	s.t.Helper()
+	return execID(s.t, s.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('', 'inbox_tuning', ?, 1, 1)`, folder)
+}
+
+func (s tuneSeed) turn(conv int64, turn, owner, reply, status string) (ownerID, replyID int64) {
+	s.t.Helper()
+	ownerID = execID(s.t, s.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', ?, 2, ?)`,
+		conv, owner, turn)
+	replyID = execID(s.t, s.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id, status)
+		VALUES (?, 'assistant', ?, 3, ?, ?)`, conv, reply, turn, status)
+	return ownerID, replyID
+}
+
+func (s tuneSeed) step(message int64, seq int, summary string) {
+	s.t.Helper()
+	exec(s.t, s.d, `INSERT INTO chat_turn_steps (message_id, seq, tool_id, name, ok, summary, started_at)
+		VALUES (?, ?, ?, 'inbox_overview', 1, ?, 3)`, message, seq, "tool-"+strconv.Itoa(seq), summary)
+}
+
+func (s tuneSeed) proposal(conv int64, turn, tool, status string) int64 {
+	s.t.Helper()
+	return execID(s.t, s.d, `INSERT INTO agent_actions (tool, args_json, surface, conversation_id, turn_id, status)
+		VALUES (?, '{}', 'inbox_tuning', ?, ?, ?)`, tool, conv, turn, status)
+}
+
+func (s tuneSeed) outcome(message, conv int64, outcome string, line int64) {
+	s.t.Helper()
+	var l any
+	if line != 0 {
+		l = line
+	}
+	exec(s.t, s.d, `INSERT INTO instruction_chat_outcomes (message_id, conversation_id, outcome, line_id, added_at)
+		VALUES (?, ?, ?, ?, '2026-11-30T10:00:00Z')`, message, conv, outcome, l)
+}
+
+func (s tuneSeed) ledger(message, conv int64, line string) int64 {
+	s.t.Helper()
+	return execID(s.t, s.d, `INSERT INTO instruction_chat_lines (line, conversation_id, message_id, added_at)
+		VALUES (?, ?, ?, '2026-11-30T10:00:00Z')`, line, conv, message)
+}
+
+// fakeTuneTurns is the runner's side of the record: which conversation's
+// running turn is the hub's own, and the hub child's last save_error line.
+type fakeTuneTurns struct {
+	hub    map[int64]string
+	notice map[int64]string
+}
+
+func (f fakeTuneTurns) HubTurn(conv int64) (turn, device string, ok bool) {
+	turn, ok = f.hub[conv]
+	if ok {
+		device = "phone-" + turn
+	}
+	return turn, device, ok
+}
+func (f fakeTuneTurns) Notice(conv int64) string { return f.notice[conv] }
+
+type tuneRig struct {
+	d       *db.DB
+	seed    tuneSeed
+	w       *ChatWatches
+	granted bool
+	on      bool
+	locks   string
+	turns   fakeTuneTurns
+}
+
+func newTuneRig(t *testing.T) *tuneRig {
+	t.Helper()
+	d := openDB(t)
+	return &tuneRig{d: d, seed: tuneSeed{t, d}, w: NewChatWatches(), granted: true, on: true, locks: t.TempDir(),
+		turns: fakeTuneTurns{hub: map[int64]string{}, notice: map[int64]string{}}}
+}
+
+func (r *tuneRig) lockPath(conv int64) (string, error) {
+	return filepath.Join(r.locks, "chat_turns", strconv.FormatInt(conv, 10)+".lock"), nil
+}
+
+func (r *tuneRig) source() *TuneFeedSource {
+	return TuneFeed(r.d, TuneFeedOptions{
+		Watches:   r.w,
+		Grant:     func() (bool, error) { return r.granted, nil },
+		Available: func() bool { return r.on },
+		LockPath:  r.lockPath,
+		Turns:     r.turns,
+		Now:       func() time.Time { return chatNow },
+	})
+}
+
+func (r *tuneRig) watch(conv int64) { r.w.Watch(conv, ChatPurposeOpen, chatNow.Add(ChatOpenWatch)) }
+
+// tuneFeedWire is the tune_feed payload as the phone decodes it.
+type tuneFeedWire struct {
+	Feed      chatengine.Feed `json:"feed"`
+	Running   bool            `json:"running"`
+	Stoppable bool            `json:"stoppable"`
+	TurnID    string          `json:"turn_id"`
+	StartedBy string          `json:"started_by"`
+	Proposals []struct {
+		ActionID  int64  `json:"action_id"`
+		Tool      string `json:"tool"`
+		Status    string `json:"status"`
+		MessageID int64  `json:"message_id"`
+	} `json:"proposals"`
+	Notice string `json:"notice"`
+	More   bool   `json:"more"`
+}
+
+func (r *tuneRig) records(t *testing.T) map[string]tuneFeedWire {
+	t.Helper()
+	items, err := r.source().Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]tuneFeedWire{}
+	for _, it := range items {
+		var f tuneFeedWire
+		if err := json.Unmarshal(it.Payload, &f); err != nil {
+			t.Fatalf("record %s: %v", it.ID, err)
+		}
+		if len(it.Payload) > MaxTuneFeedBytes {
+			t.Fatalf("record %s is %d bytes", it.ID, len(it.Payload))
+		}
+		out[it.ID] = f
+	}
+	return out
+}
+
+func partOf(m chatengine.FeedMessage, kind string) (chatengine.Part, bool) {
+	for _, p := range m.Parts {
+		if p.Kind == kind {
+			return p, true
+		}
+	}
+	return chatengine.Part{}, false
+}
+
+func TestTuneFeed_PublishedOnlyWhileWatchedAndGranted(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	r.seed.turn(conv, "hub-a", "Show me the noise", "Here it is", "complete")
+	if got := r.records(t); len(got) != 0 {
+		t.Fatalf("unwatched: %v", got)
+	}
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	if got.Feed.Conversation.ID != conv || len(got.Feed.Messages) != 2 {
+		t.Fatalf("watched: %+v", got)
+	}
+	r.granted = false
+	if got := r.records(t); len(got) != 0 {
+		t.Fatalf("no phone holds chat: %v", got)
+	}
+	r.granted = true
+	if got := r.records(t); len(got) != 0 {
+		t.Fatalf("a grant given later sees no old watch: %v", got)
+	}
+	r.w.Watch(conv, ChatPurposePrefetch, chatNow.Add(ChatPrefetchHold))
+	if got := r.records(t); len(got) != 1 {
+		t.Fatalf("a prefetch publishes: %v", got)
+	}
+	lapsed := chatNow.Add(ChatOpenWatch)
+	src := r.source()
+	src.o.Now = func() time.Time { return lapsed }
+	items, err := src.Items(context.Background())
+	if err != nil || len(items) != 0 {
+		t.Fatalf("a lapsed watch: %d items, %v", len(items), err)
+	}
+}
+
+// TestTuneFeed_RefusesANonTuneConversation: a main chat or any other
+// embedded chat is never published as a Tune record.
+func TestTuneFeed_RefusesANonTuneConversation(t *testing.T) {
+	r := newTuneRig(t)
+	main := execID(t, r.d, `INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('Main', 1, 1)`)
+	target := execID(t, r.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+		VALUES ('Target', 'target', '7', 1, 1)`)
+	for _, conv := range []int64{main, target} {
+		exec(t, r.d, `INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'secret', 2, 't')`, conv)
+		r.watch(conv)
+	}
+	r.watch(999)
+	if got := r.records(t); len(got) != 0 {
+		t.Fatalf("published %v", got)
+	}
+}
+
+func TestTuneFeed_RunningFollowsTheLock(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	r.seed.turn(conv, "mac-1", "Tune it", "", "partial")
+	r.watch(conv)
+	if got := r.records(t)[idStr(conv)]; got.Running {
+		t.Fatal("no lock file: running")
+	}
+	path, _ := r.lockPath(conv)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := fsutil.LockFile(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := r.records(t)[idStr(conv)]
+	if !got.Running || got.Stoppable || got.TurnID != "" || got.StartedBy != "" {
+		t.Fatalf("a Mac turn holds the lock: running %v stoppable %v turn %q", got.Running, got.Stoppable, got.TurnID)
+	}
+	r.turns.hub[conv] = "hub-K1"
+	if got := r.records(t)[idStr(conv)]; !got.Stoppable || got.TurnID != "hub-K1" || got.StartedBy != "phone-hub-K1" {
+		t.Fatalf("the hub's own turn is stoppable by its id, by the phone that sent it: %v %q %q", got.Stoppable, got.TurnID, got.StartedBy)
+	}
+	release()
+	delete(r.turns.hub, conv)
+	if got := r.records(t)[idStr(conv)]; got.Running {
+		t.Fatal("a freed lock (the child died) still reads running")
+	}
+}
+
+func TestTuneFeed_ProposalsOfTheConversation(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	other := r.seed.conversation("8")
+	_, reply := r.seed.turn(conv, "hub-a", "Route the noise", "Proposed", "complete")
+	first := r.seed.proposal(conv, "hub-a", "propose_inbox_route", "pending")
+	r.seed.proposal(other, "hub-b", "propose_inbox_route", "pending")
+	for range MaxTuneProposals + 4 {
+		r.seed.proposal(conv, "hub-a", "save_automation", "approved")
+	}
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	if len(got.Proposals) != MaxTuneProposals {
+		t.Fatalf("%d proposals, want the newest %d", len(got.Proposals), MaxTuneProposals)
+	}
+	for i, p := range got.Proposals {
+		if p.ActionID == first {
+			t.Fatal("the oldest proposal is kept over a newer one")
+		}
+		if p.MessageID != reply || p.Tool != "save_automation" || p.Status != "approved" {
+			t.Fatalf("proposal %d = %+v (reply %d)", i, p, reply)
+		}
+		if i > 0 && p.ActionID <= got.Proposals[i-1].ActionID {
+			t.Fatal("proposals are oldest first")
+		}
+	}
+	for _, m := range got.Feed.Messages {
+		if _, ok := partOf(m, chatengine.PartApproval); ok {
+			t.Fatal("a proposal is drawn in the strip, never as a message part")
+		}
+	}
+}
+
+func TestTuneFeed_WholeRecordStaysUnderTheBudget(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	big := strings.Repeat("x", 30_000)
+	var newest int64
+	for i := range 30 {
+		_, newest = r.seed.turn(conv, "t-"+strconv.Itoa(i), "ask "+strconv.Itoa(i), big, "complete")
+	}
+	for range 120 {
+		r.seed.proposal(conv, "t-29", "save_automation", "pending")
+	}
+	r.turns.notice[conv] = strings.Repeat("é", 5_000)
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	if !got.More {
+		t.Fatal("older messages were cut: more")
+	}
+	if last := got.Feed.Messages[len(got.Feed.Messages)-1]; last.ID != newest || last.Text != big {
+		t.Fatalf("the newest message %d is kept whole (got %d)", newest, last.ID)
+	}
+	if len(got.Notice) > MaxTuneNotice || !strings.HasPrefix(got.Notice, "éé") {
+		t.Fatalf("notice is %d bytes", len(got.Notice))
+	}
+	if len(got.Proposals) != MaxTuneProposals {
+		t.Fatalf("%d proposals", len(got.Proposals))
+	}
+}
+
+func TestTuneFeed_OversizedStepsAreCleared(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	_, reply := r.seed.turn(conv, "hub-a", "Look at everything", "Done", "complete")
+	for i := range 80 {
+		r.seed.step(reply, i, strings.Repeat("s", 9_000))
+	}
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	// chat_feed's last resort: the texts are cut first, then the largest
+	// steps cleared; the newest message itself stays.
+	last := got.Feed.Messages[len(got.Feed.Messages)-1]
+	if last.ID != reply || len(last.Steps) != 0 {
+		t.Fatalf("newest = %d, %d steps", last.ID, len(last.Steps))
+	}
+	if _, ok := partOf(last, chatengine.PartSteps); ok {
+		t.Fatal("the steps part is rebuilt without the cleared steps")
+	}
+}
+
+func TestTuneFeed_NoItemsWhileChatIsOff(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	r.watch(conv)
+	r.on = false
+	if got := r.records(t); len(got) != 0 {
+		t.Fatalf("chat off: %v", got)
+	}
+	r.on = true
+	if got := r.records(t); len(got) != 1 {
+		t.Fatalf("chat back on: %v", got)
+	}
+}
+
+func TestTuneFeed_OwnerMessageKeepsItsTextBesideTheMark(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	owner, _ := r.seed.turn(conv, "hub-a", "remember: keep replies short", "Noted", "complete")
+	line := r.seed.ledger(owner, conv, "keep replies short")
+	r.seed.outcome(owner, conv, "added", line)
+	r.watch(conv)
+	msg := r.records(t)[idStr(conv)].Feed.Messages[0]
+	text, ok := partOf(msg, chatengine.PartText)
+	if !ok || !strings.Contains(string(text.Payload), "remember: keep replies short") {
+		t.Fatalf("text part %+v", text)
+	}
+	mark, ok := partOf(msg, chatengine.PartRememberMark)
+	if !ok {
+		t.Fatalf("parts %+v: no remember mark", msg.Parts)
+	}
+	var p struct{ Rule, Outcome string }
+	if err := json.Unmarshal(mark.Payload, &p); err != nil || p.Rule != "keep replies short" || p.Outcome != "added" {
+		t.Fatalf("mark payload %s (%v)", mark.Payload, err)
+	}
+}
+
+func TestTuneFeed_RefusedRememberShowsItsLabel(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	full, _ := r.seed.turn(conv, "t1", "remember: one more rule", "ok", "complete")
+	r.seed.outcome(full, conv, "too_long", 0)
+	crashed, _ := r.seed.turn(conv, "t2", "remember: saved before the crash", "ok", "complete")
+	r.seed.ledger(crashed, conv, "saved before the crash")
+	unrecorded, _ := r.seed.turn(conv, "t3", "remember: never recorded", "ok", "complete")
+	knowledge, _ := r.seed.turn(conv, "t4", "decision: ship on Friday", "ok", "complete")
+	r.watch(conv)
+	marks := map[int64]chatengine.Part{}
+	for _, m := range r.records(t)[idStr(conv)].Feed.Messages {
+		if p, ok := partOf(m, chatengine.PartRememberMark); ok {
+			marks[m.ID] = p
+		}
+		if _, ok := partOf(m, chatengine.PartKnowledgeMark); ok {
+			t.Fatalf("message %d: a Tune chat saves no knowledge", m.ID)
+		}
+	}
+	outcome := func(p chatengine.Part) string {
+		var v struct{ Outcome string }
+		_ = json.Unmarshal(p.Payload, &v)
+		return v.Outcome
+	}
+	if p := marks[full]; outcome(p) != "too_long" || !strings.Contains(p.Fallback.Text, "full") {
+		t.Fatalf("full store: %s / %q", p.Payload, p.Fallback.Text)
+	}
+	if p := marks[crashed]; outcome(p) != "added" {
+		t.Fatalf("a ledger line without its outcome row reads as added: %s", p.Payload)
+	}
+	if _, ok := marks[unrecorded]; ok {
+		t.Fatal("no recorded outcome: no mark, never a promise")
+	}
+	if _, ok := marks[knowledge]; ok {
+		t.Fatal("not a remember line")
+	}
+}
+
+// TestTuneTurn_ErrorAfterStartShowsInTheFeed: a child that failed after
+// `started` wrote its error end itself; the record shows the error part,
+// and the hub child's save_error line rides as the notice.
+func TestTuneTurn_ErrorAfterStartShowsInTheFeed(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	_, reply := r.seed.turn(conv, "hub-a", "Tune it", "partial text", "error")
+	exec(t, r.d, `UPDATE chat_messages SET error_code = 'provider_unavailable', error_message = 'Claude is down' WHERE id = ?`, reply)
+	r.turns.notice[conv] = "Your Mac could not save the end of this reply"
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	last := got.Feed.Messages[len(got.Feed.Messages)-1]
+	if _, ok := partOf(last, chatengine.PartError); !ok || last.Status != "error" {
+		t.Fatalf("reply %+v", last)
+	}
+	if got.Notice != "Your Mac could not save the end of this reply" {
+		t.Fatalf("notice %q", got.Notice)
+	}
+}
+
+// TestTuneFeed_PayloadMatchesTheKitFixture: the record has the shape of the
+// shared fixture the phone's TuneWireTests decode.
+func TestTuneFeed_PayloadMatchesTheKitFixture(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	owner, reply := r.seed.turn(conv, "hub-a", "remember: keep replies short", "Noted.", "complete")
+	r.seed.outcome(owner, conv, "added", r.seed.ledger(owner, conv, "keep replies short"))
+	r.seed.step(reply, 0, "Read the Inbox")
+	r.seed.proposal(conv, "hub-a", "propose_inbox_route", "pending")
+	r.turns.notice[conv] = "Your Mac could not save the end of this reply"
+	r.turns.hub[conv] = "hub-a"
+	path, _ := r.lockPath(conv)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	release, err := fsutil.LockFile(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	r.watch(conv)
+	items, err := r.source().Items(context.Background())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("%d items, %v", len(items), err)
+	}
+	fixture := kitFixture(t, "chat/tune.json")["tune_feed"].(map[string]any)
+	assertWireShape(t, decode(t, items[0].Payload), fixture)
+}
+
+// TestTuneFeed_MultiByteTitleStillFits: a title within the grapheme cap can
+// still be over the byte budget (combining marks); the last fallback cuts
+// it by bytes.
+func TestTuneFeed_MultiByteTitleStillFits(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	grapheme := "e" + strings.Repeat("\u0301", 20_000)
+	exec(t, r.d, `UPDATE chat_conversations SET title = ? WHERE id = ?`, strings.Repeat(grapheme, 40), conv)
+	r.seed.turn(conv, "hub-a", "Hi", "Hello", "complete")
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)] // records fails on a record over the budget
+	if len(got.Feed.Messages) == 0 {
+		t.Fatal("no messages")
+	}
+}
+
+// TestTuneFeed_ReadsOnlyTheNewestPage: a long chat publishes its newest
+// PageSize messages with more, in order.
+func TestTuneFeed_ReadsOnlyTheNewestPage(t *testing.T) {
+	r := newTuneRig(t)
+	conv := r.seed.conversation("7")
+	var newest int64
+	for i := range chatengine.PageSize {
+		_, newest = r.seed.turn(conv, "t-"+strconv.Itoa(i), "q", "a", "complete")
+	}
+	r.watch(conv)
+	got := r.records(t)[idStr(conv)]
+	msgs := got.Feed.Messages
+	if len(msgs) != chatengine.PageSize || !got.More || msgs[len(msgs)-1].ID != newest {
+		t.Fatalf("%d messages, more %v, last %d (want %d)", len(msgs), got.More, msgs[len(msgs)-1].ID, newest)
+	}
+	for i := 1; i < len(msgs); i++ {
+		if msgs[i].ID <= msgs[i-1].ID || msgs[i].Siblings.Count != 1 {
+			t.Fatalf("message %d out of order or branched", i)
+		}
+	}
+}

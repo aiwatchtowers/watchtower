@@ -495,3 +495,40 @@ func mustAtoi(t *testing.T, s string) int {
 	require.NoError(t, err)
 	return n
 }
+
+// TestFolder02_RouteRefusedUnderAgent (FOLDER-02): `inbox folders route`,
+// run in-process through the cobra command, is refused under every agent
+// marker agentEnvMarkers lists (refuseUnderAgent, unchanged in
+// checkInboxFolderWrite), to an existing folder and to a new one: no route,
+// no folder and no revision bump. An agent's route is only ever a
+// propose_inbox_route proposal the owner approves.
+func TestFolder02_RouteRefusedUnderAgent(t *testing.T) {
+	c := newFoldersCLI(t)
+	a := c.automation("acme-digest", "")
+	release := c.create("Release")
+	rev := c.rev()
+	count := func(q string) int {
+		var n int
+		require.NoError(t, c.d.QueryRow(q).Scan(&n))
+		return n
+	}
+	folders := count(`SELECT COUNT(*) FROM inbox_folders`)
+	require.NotEmpty(t, agentEnvMarkers)
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			for _, args := range [][]string{
+				{"route", a, "--folder", release, "--expect-revision", rev},
+				{"route", a, "--new-title", "Digests", "--expect-revision", rev},
+			} {
+				out, _, err := runFolders(t, append(args, "--json")...)
+				require.Error(t, err, args)
+				assert.Contains(t, err.Error(), "refusing to change the Inbox menu under an AI agent ("+marker+" is set)", args)
+				assert.Empty(t, out, args)
+			}
+		})
+	}
+	assert.Zero(t, count(`SELECT COUNT(*) FROM inbox_folder_routes`), "no route written")
+	assert.Equal(t, folders, count(`SELECT COUNT(*) FROM inbox_folders`), "no folder created")
+	assert.Equal(t, rev, c.rev(), "the revision is unchanged")
+}

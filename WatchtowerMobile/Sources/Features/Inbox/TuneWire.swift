@@ -1,0 +1,159 @@
+import ChatWire
+import Foundation
+import WatchtowerKit
+import WatchtowerSync
+
+// The phone's types for the Inbox Tune kinds (inbox redesign spec, "Phone Tune over the hub"): each turn runs on
+// the Mac as its own Tune panel runs it, and the hub publishes the chat as the `tune_feed` record. They live here,
+// beside `ChatWireKitConformances.swift`, because ChatWire imports nothing of ours. The params are snake_case as the
+// hub reads them (`internal/hub/actions/handlers/tune.go`); `WatchtowerKit/Tests/Fixtures/chat/tune.json` pins both
+// sides (`TestTuneKinds_MatchTheKitFixture`, `TestTuneFeed_PayloadMatchesTheKitFixture`, `TuneWireTests`).
+
+/// `tune_start`: the newest Tune chat of any folder (`new` false), or a new one in `folderID`. A resend with the
+/// same `clientKey` answers the first conversation. Applied result: `conversation_id`.
+struct TuneStartParams: ActionParams {
+    static let actionKind = ActionKind.tuneStart
+
+    let folderID: Int64
+    let new: Bool
+    let clientKey: String
+
+    enum CodingKeys: String, CodingKey {
+        case folderID = "folderId"
+        case new, clientKey
+    }
+}
+
+/// `tune_turn`: one owner message. The hub's turn id is `hub-<clientKey>`, so a resend with the same key answers
+/// the first turn (`already: true`). Applied result: `conversation_id`, `turn_id`, `owner_message_id`, `already`.
+struct TuneTurnParams: ActionParams {
+    static let actionKind = ActionKind.tuneTurn
+
+    let conversationID: Int64
+    /// At most `ChatLimits.maxTextScalars` Unicode scalars, as the hub counts.
+    let text: String
+    let clientKey: String
+
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversationId"
+        case text, clientKey
+    }
+}
+
+/// `tune_cancel`: stops this phone's own running turn; a turn of the Mac or of another phone is `not_permitted`
+/// with the sentence to show. Applied result: `already`.
+struct TuneCancelParams: ActionParams {
+    static let actionKind = ActionKind.tuneCancel
+
+    let conversationID: Int64
+    let turnID: String
+
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversationId"
+        case turnID = "turnId"
+    }
+}
+
+/// `tune_feed_request`: publish the `tune_feed` record. `open` keeps it watched for 5 min (repeat every 60 s while
+/// the sheet stays open); `prefetch` for 2 min.
+struct TuneFeedRequestParams: ActionParams {
+    static let actionKind = ActionKind.tuneFeedRequest
+
+    let conversationID: Int64
+    let purpose: ChatFeedPurpose
+
+    enum CodingKeys: String, CodingKey {
+        case conversationID = "conversationId"
+        case purpose
+    }
+}
+
+/// The `tune_feed` slice, record `tune_feed-<conversation id>`: one watched Tune chat (Go
+/// `sources.TuneFeedPayload`). `feed` is ChatWire's `ChatFeed` with full parts on every message; an owner message's
+/// `remember_mark` carries the outcome its turn recorded.
+struct TuneFeed: SliceMirror {
+    /// One `agent_actions` proposal of the conversation, oldest first.
+    struct Proposal: Decodable, Hashable, Sendable {
+        let actionID: Int64
+        let tool: String
+        /// The proposal's `agent_actions` status (`pending`, `executed`, `declined`, …), shown as it is.
+        let status: String
+        /// The reply that proposed it.
+        let messageID: Int64
+
+        enum CodingKeys: String, CodingKey {
+            case actionID = "actionId"
+            case tool, status
+            case messageID = "messageId"
+        }
+    }
+
+    static let sliceKind = SliceKind.tuneFeed
+
+    let feed: ChatFeed
+    /// A turn holds the conversation, the Mac's or a phone's.
+    let running: Bool
+    /// The running turn is the hub's; only the phone that sent it (`startedBy`) shows Stop.
+    let stoppable: Bool
+    /// The hub's running turn, while `stoppable`.
+    let turnID: String?
+    /// The device id of the phone that sent the hub's running turn.
+    let startedBy: String?
+    let proposals: [Proposal]
+    /// The hub child's last save error, shown as it is.
+    let notice: String?
+    /// Older messages were cut to fit the record.
+    let more: Bool
+
+    init(
+        feed: ChatFeed,
+        running: Bool,
+        stoppable: Bool,
+        turnID: String?,
+        startedBy: String?,
+        proposals: [Proposal],
+        notice: String?,
+        more: Bool
+    ) {
+        self.feed = feed
+        self.running = running
+        self.stoppable = stoppable
+        self.turnID = turnID
+        self.startedBy = startedBy
+        self.proposals = proposals
+        self.notice = notice
+        self.more = more
+    }
+
+    /// The running turn's id when it is the hub's and was sent from `deviceID`: only then does this phone show Stop (the hub
+    /// refuses any other phone's Stop with `not_permitted`).
+    func ownTurnID(deviceID: String?) -> String? {
+        guard stoppable, let turnID, !turnID.isEmpty, let deviceID, let startedBy,
+              startedBy.caseInsensitiveCompare(deviceID) == .orderedSame else { return nil }
+        return turnID
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        feed = try c.decode(ChatFeed.self, forKey: .feed)
+        running = try c.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        stoppable = try c.decodeIfPresent(Bool.self, forKey: .stoppable) ?? false
+        turnID = try c.decodeIfPresent(String.self, forKey: .turnID)
+        startedBy = try c.decodeIfPresent(String.self, forKey: .startedBy)
+        // A Go nil slice encodes as null.
+        proposals = try c.decodeIfPresent([Proposal].self, forKey: .proposals) ?? []
+        notice = try c.decodeIfPresent(String.self, forKey: .notice)
+        more = try c.decodeIfPresent(Bool.self, forKey: .more) ?? false
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case feed, running, stoppable
+        case turnID = "turnId"
+        case startedBy, proposals, notice, more
+    }
+
+    /// `tune_feed-<conversation id>`.
+    static func recordName(conversationID: Int64) -> String {
+        SliceKind.tuneFeed.recordName(id: "\(conversationID)")
+    }
+}

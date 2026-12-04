@@ -22,7 +22,7 @@ final class SliceKindTests: XCTestCase {
                 "workbench", "workbench_target", "workbench_comment", "terminal_session",
                 "owner_ask", "session_report", "session_timeline", "ask_alert", "permission_request",
                 "session_chat", "chat_list", "chat_feed", "chat_page", "chat_search",
-                "inbox_folder", "inbox_card"
+                "inbox_folder", "inbox_card", "inbox_brief_day", "tune_feed"
             ]
         )
     }
@@ -38,6 +38,7 @@ final class SliceKindTests: XCTestCase {
     func testRecordNames() {
         XCTAssertEqual(SliceKind.deviceGrant.recordName(id: "D1"), "device_grant-D1")
         XCTAssertEqual(SliceKind.heartbeat.rawValue, HeartbeatPayload.recordName)
+        XCTAssertEqual(SliceKind.inboxBriefDay.recordName(id: "2026-11-15"), "inbox_brief_day-2026-11-15")
     }
 
     func testUnknownKindIsStoredButNotSurfaced() async throws {

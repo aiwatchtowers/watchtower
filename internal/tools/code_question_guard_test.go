@@ -116,6 +116,11 @@ func checkChatTableReader(t *testing.T, file string, src []byte, reader chatTabl
 	if !strings.Contains(string(src), "'analytics_tuning'") {
 		t.Errorf("%s reads the chat tables but does not filter 'analytics_tuning' conversations", file)
 	}
+	// The Inbox's Tune chat (inboxtune.ContextType, spec 2026-11-28 §4) is
+	// isolated the same way as Analytics' tuning chat.
+	if !strings.Contains(string(src), "'inbox_tuning'") {
+		t.Errorf("%s reads the chat tables but does not filter 'inbox_tuning' conversations", file)
+	}
 	if !strings.Contains(string(src), "'owner_ask_explain'") {
 		t.Errorf("%s reads the chat tables but does not filter 'owner_ask_explain' conversations", file)
 	}

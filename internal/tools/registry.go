@@ -168,6 +168,13 @@ type Tool struct {
 	// Like External it can never be granted execute trust and is never
 	// applied inline by a direct-apply session.
 	AlwaysAsk bool
+	// NoRetry marks a tool whose failed row is never run again: the
+	// proposal's args were computed against state that has since moved
+	// (propose_inbox_route's pinned revision, FOLDER-02), so a fresh
+	// proposal is the only way forward. The owner's Retry (inboxfeed
+	// RetryAction) refuses such a row and no card offers it; the tool's own
+	// Execute refuses Call.Retry, which covers `actions apply`.
+	NoRetry bool
 	// Surfaces lists the chat surfaces that may see the tool; empty = every
 	// surface.
 	Surfaces []string
@@ -320,6 +327,9 @@ type Registry struct {
 	order []string
 	// reads is the per-session company-data read budget (READ-01).
 	reads *readBudget
+	// beforeClaim, nil outside tests, runs in apply between its read of the
+	// row and its claim: the seam a test lands another Apply in.
+	beforeClaim func(id int64)
 }
 
 // New creates a registry backed by d.
@@ -383,17 +393,23 @@ func (r *Registry) List(surface string) []*Tool {
 }
 
 // visibleOn reports whether surface may see t; a surface-less tool is visible
-// everywhere.
+// everywhere but on a named-only surface.
 func visibleOn(t *Tool, surface string) bool {
 	if len(t.Surfaces) == 0 {
-		return true
+		return !namedOnlySurface(surface)
 	}
 	return slices.Contains(t.Surfaces, surface)
 }
 
+// namedOnlySurface is a surface that sees only the tools naming it: the inbox
+// Tune chat reads only its Inbox, automation and folder tools (spec
+// 2026-11-28-inbox-redesign-design §4), so the surface-less source reads
+// (messages, Jira, people, …) stay off it.
+func namedOnlySurface(surface string) bool { return surface == SurfaceInboxTuning }
+
 // VisibleOn reports whether surface may see t (a surface-less tool is
-// visible everywhere) — the check Propose makes, for a caller that wants it
-// before paying for the call's arguments.
+// visible everywhere but on a named-only surface) — the check Propose makes,
+// for a caller that wants it before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
 
 // All returns every registered tool in registration order.
@@ -456,7 +472,8 @@ func CheckTrustable(t *Tool) error {
 }
 
 // trustSurfaceErr refuses a surface that is no trust place for t: one t is
-// not on, the workbench (DEV-06) and the inbox (the owner's own press). The
+// not on, the workbench (DEV-06), the inbox (the owner's own press) and the
+// inbox Tune chat (every write waits for the owner's Approve, plan P8). The
 // automation surface is a trust place like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
 // are a separate table the registry reads first.
 func trustSurfaceErr(t *Tool, surface string) error {
@@ -465,6 +482,8 @@ func trustSurfaceErr(t *Tool, surface string) error {
 		return fmt.Errorf("%w: workbench tools always apply in their own workbench", ErrSurfaceNotOffered)
 	case surface == InboxSurface:
 		return fmt.Errorf("%w: inbox tools run only on the owner's press, which is the approval", ErrSurfaceNotOffered)
+	case surface == SurfaceInboxTuning:
+		return fmt.Errorf("%w: inbox tuning tools only file an approval card, and the owner's Approve is the approval", ErrSurfaceNotOffered)
 	case strings.TrimSpace(surface) == "" || !visibleOn(t, surface):
 		return fmt.Errorf("%w: %s is not on the %q surface", ErrSurfaceNotOffered, t.Name, surface)
 	}
@@ -474,7 +493,8 @@ func trustSurfaceErr(t *Tool, surface string) error {
 // TrustSurfaces is the surfaces of t a trust level is kept for: none for a
 // read tool, and for a write tool every surface but the workbench, whose
 // write tools apply under DirectApply and never read trust (DEV-06, target
-// 167), and the inbox, whose press is the owner's approval. The automation
+// 167), the inbox, whose press is the owner's approval, and the inbox Tune
+// chat, whose writes always wait for the owner's Approve (P8). The automation
 // surface is one (spec §6.2 step 4).
 func TrustSurfaces(t *Tool) []string {
 	out := make([]string, 0, len(t.Surfaces))
@@ -482,7 +502,7 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s != WorkbenchSurface && s != InboxSurface {
+		if s != WorkbenchSurface && s != InboxSurface && s != SurfaceInboxTuning {
 			out = append(out, s)
 		}
 	}
@@ -839,9 +859,10 @@ func (r *Registry) resolveTrust(t *Tool, args json.RawMessage, b Binding) (trust
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)
 	}
-	// The inbox is no trust place (trustSurfaceErr): a stray tool_trust row
-	// for it is never read, so its proposals always wait for Approve.
-	if t.External || t.AlwaysAsk || b.Surface == InboxSurface {
+	// The inbox and the inbox Tune chat are no trust places
+	// (trustSurfaceErr): a stray tool_trust row for either is never read, so
+	// their proposals always wait for Approve.
+	if t.External || t.AlwaysAsk || b.Surface == InboxSurface || b.Surface == SurfaceInboxTuning {
 		return TrustAsk, false, nil
 	}
 	if b.DirectApply {
@@ -1089,12 +1110,25 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	if row.Status != "approved" && row.Status != "failed" {
 		return nil, fmt.Errorf("%w: #%d is %s", ErrBadTransition, id, row.Status)
 	}
+	// A NoRetry tool's failed row is never run again, and its claim takes
+	// only `approved`: an Apply that read `approved` before another Apply
+	// failed the row must not re-run it (Call.Retry is false off that read).
+	claimFrom := []string{"approved", "failed"}
+	if known, ok := r.Get(row.Tool); ok && known.NoRetry {
+		if row.Status == "failed" {
+			return nil, fmt.Errorf("%w: #%d failed and %s is never retried; a fresh proposal is", ErrBadTransition, id, row.Tool)
+		}
+		claimFrom = []string{"approved"}
+	}
+	if r.beforeClaim != nil {
+		r.beforeClaim(id)
+	}
 	// Carry the row's existing error through the claim: TransitionAgentAction
 	// writes error unconditionally, so claiming `failed → executing` with ""
 	// would wipe a prior failure's text before the retry has even started —
 	// the audit trail (rows are never deleted) would lose the very thing it
 	// exists to keep if the retry then died mid-execute.
-	claimed, err := r.db.TransitionAgentAction(id, []string{"approved", "failed"}, "executing", "", row.Error)
+	claimed, err := r.db.TransitionAgentAction(id, claimFrom, "executing", "", row.Error)
 	if err != nil {
 		return nil, err
 	}

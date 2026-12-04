@@ -534,10 +534,9 @@ func TestSyncPRs_FailureSkipsTheRow(t *testing.T) {
 	d, a, _, id := syncFixture(t)
 	wb := proposal(t, d, id).WorkbenchID
 	local := propose(t, d, db.CoachProposal{Destination: DestRepoAgentsMD, WorkbenchID: wb, AfterText: "Be brief.\n"})
-	require.NoError(t, d.MarkCoachAccepted(local, "Be brief.\n", "main", "", nil, 0, judgeDecided))
+	require.NoError(t, d.MarkCoachAccepted(local, "Be brief.\n", "main", "", db.CoachBaseline{}, judgeDecided))
 	second := propose(t, d, db.CoachProposal{Destination: DestRepoWorkflow, WorkbenchID: wb, AfterText: "# W\n"})
-	require.NoError(t, d.MarkCoachAccepted(second, "# W\n", "coach/proposal-x", "https://github.com/acme/repo/pull/8",
-		nil, 0, judgeDecided))
+	require.NoError(t, d.MarkCoachAccepted(second, "# W\n", "coach/proposal-x", "https://github.com/acme/repo/pull/8", db.CoachBaseline{}, judgeDecided))
 
 	calls := 0
 	a.RepoPRState = func(_, url string) (string, time.Time, error) {
@@ -597,4 +596,36 @@ func TestJudge_PRRowWaitsForSyncPRs(t *testing.T) {
 	j, _ = runJudge(t, d, judgeDecided.Add(time.Hour+15*24*time.Hour))
 	assert.Equal(t, 1, j)
 	assert.Equal(t, "works", proposal(t, d, id).Verdict)
+}
+
+// A pull request still open past repoCommitWait whose row the judge decided
+// after SyncPRs read it: the sync's too_little_data misses, the row counts
+// as already decided — no error, not counted as changed, the verdict stands.
+func TestSyncPRs_VerdictAlreadyDecided(t *testing.T) {
+	d, a, f, id := syncFixture(t)
+	f.state = prOpen
+	now := judgeDecided.Add(repoCommitWait + time.Hour)
+	stale := proposal(t, d, id)
+	require.NoError(t, d.SetCoachVerdict(id, "no_effect", fl(3), nil, now))
+
+	changed, err := a.syncPR(stale, now)
+	require.NoError(t, err)
+	assert.False(t, changed, "nothing changed by this pass")
+	p := proposal(t, d, id)
+	assert.Equal(t, "no_effect", p.Verdict)
+	require.NotNil(t, p.VerdictValue)
+	assert.InDelta(t, 3.0, *p.VerdictValue, 1e-9)
+
+	// Through SyncPRs: decided inside the gh read, after the listing.
+	d, a, f, id = syncFixture(t)
+	a.RepoPRState = func(string, string) (string, time.Time, error) {
+		f.stateCalls++
+		require.NoError(t, d.SetCoachVerdict(id, "no_effect", fl(3), nil, now))
+		return prOpen, time.Time{}, nil
+	}
+	n, err := a.SyncPRs(now)
+	require.NoError(t, err)
+	assert.Zero(t, n)
+	assert.Equal(t, 1, f.stateCalls)
+	assert.Equal(t, "no_effect", proposal(t, d, id).Verdict)
 }

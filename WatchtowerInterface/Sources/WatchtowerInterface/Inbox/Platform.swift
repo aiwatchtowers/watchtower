@@ -72,7 +72,12 @@ enum InboxTime {
         return TowerText.daysSpan(Int((Double(s) / 86400).rounded()))
     }
 
-    private static func format(_ date: Date, _ pattern: String, _ timeZone: TimeZone) -> String {
+    static func isSameDay(_ date: Date, _ other: Date, timeZone: TimeZone) -> Bool {
+        calendar(timeZone).isDate(date, inSameDayAs: other)
+    }
+
+    /// `date` in the en_US_POSIX `pattern` in `timeZone`.
+    static func format(_ date: Date, _ pattern: String, _ timeZone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.calendar = calendar(timeZone)

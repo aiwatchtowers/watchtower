@@ -51,8 +51,7 @@ struct ChatConversationView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             screen(inputs: ChatsGateInputs.current(env, shot: shot, center: center, now: context.date))
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle(title)
         .sheet(item: $artifact) { artifact in
             NavigationStack {
                 ScrollView {
@@ -96,8 +95,14 @@ struct ChatConversationView: View {
             if let old { env.navigation.screenDisappeared(old) }
             if let new { env.navigation.screenAppeared(new) }
         }
-        .onAppear { if let alertScreen { env.navigation.screenAppeared(alertScreen) } }
-        .onDisappear { if let alertScreen { env.navigation.screenDisappeared(alertScreen) } }
+        .onAppear {
+            if let alertScreen { env.navigation.screenAppeared(alertScreen) }
+            center.composerAppeared(composer)
+        }
+        .onDisappear {
+            if let alertScreen { env.navigation.screenDisappeared(alertScreen) }
+            center.composerDisappeared(composer)
+        }
     }
 
     private var title: String {

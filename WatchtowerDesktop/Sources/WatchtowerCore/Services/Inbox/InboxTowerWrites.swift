@@ -12,7 +12,13 @@ package struct InboxTowerWrites: Sendable {
         case done(already: Bool)
         /// It did not land, or its tool failed: Go's sentence (or the
         /// client's for no answer), shown on the row with Retry.
-        case failed(String)
+        /// `mayHaveLanded` when it may have been sent with no final answer:
+        /// every `down` failure (no answer in time, but also a daemon that
+        /// never answered before the send — the client cannot tell them
+        /// apart), Go's `unknown`, an unreadable answer. False when Go refused
+        /// it or its tool failed, and for another interface version or an
+        /// unencodable request (never sent).
+        case failed(String, mayHaveLanded: Bool = false)
     }
 
     private let client: TowerClient
@@ -27,13 +33,22 @@ package struct InboxTowerWrites: Sendable {
         let outcome: TowerActOutcome<ActResult> = await client.act(.inboxAct, key: Self.key(target, verb, params)) {
             ActRequest(requestID: $0, target: target, verb: verb, params: params)
         }
+        return Self.outcome(outcome)
+    }
+
+    /// The client's answer as a row's outcome. Every `down` failure counts as
+    /// may-have-landed (it may come after the request went out); a version
+    /// failure or an unencodable request counts as never sent.
+    package static func outcome(_ outcome: TowerActOutcome<ActResult>) -> Outcome {
         switch outcome {
         case .ok(let result):
             if let error = result.error, !error.isEmpty { return .failed(error) }
             return .done(already: result.already == true)
         case .refused(let refusal): return .failed(refusal.sentence)
-        case .unknown: return .failed(TowerText.didntConfirmMac)
-        case .failed(let failure): return .failed(failure.sentence)
+        case .unknown: return .failed(TowerText.didntConfirmMac, mayHaveLanded: true)
+        case .failed(let failure):
+            let sent = failure.kind == .down || failure.sentence == TowerText.unreadableAnswer
+            return .failed(failure.sentence, mayHaveLanded: sent)
         }
     }
 

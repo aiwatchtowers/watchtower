@@ -661,6 +661,8 @@ final class WorkbenchesViewModel {
     /// Each workbench's folder rows and home (#2003), read with the list;
     /// FILES draws a root per live folder, Open Folder… matches any of them.
     var benchFolders: [Int64: BenchFolders] = [:]
+    /// `loadBenchFolders`' last failure per workbench, until a read succeeds.
+    var benchFolderErrors: [Int64: String] = [:]
     /// Live folders whose directory was gone at the last read (FILES says
     /// `Folder not found`), per workbench.
     var missingFolders: [Int64: Set<Int64>] = [:]

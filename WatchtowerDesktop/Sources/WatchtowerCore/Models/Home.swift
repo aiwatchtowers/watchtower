@@ -126,8 +126,11 @@ package enum HomeLink: Equatable, Sendable {
     case turnOn(featureID: String)
     /// The numbers' AI spend: Usage → Watchtower.
     case usageWatchtower
-    /// The Watchman row: the journal in the Inbox.
+    /// The Watchman tile: the journal in the Inbox.
     case watchmanJournal
+    /// The Watchman tile's Turn On: Settings → Profile → Watchman, where
+    /// learning starts.
+    case watchmanSettings
 }
 
 /// The Workbench zone's read (`HomeQueries.workbench`): the open asks and the
@@ -175,8 +178,8 @@ package struct HomeSnapshot: Equatable, Sendable {
     package let gettingReady: GettingReadyZone
     /// Shown on top of a `.shown` zone.
     package let firstSync: FirstSyncLine?
-    /// The left column: what waits, NOW and what follows. The all-clear is
-    /// its own; the right column never says it.
+    /// Brief of the day's local half: today's meetings, the targets due, the
+    /// next day (before today's brief exists, which comes from the Inbox).
     package let feed: HomeFeed
     /// The right column's Workbench zone: one block per workbench with a live
     /// session to look at or an open ask.
@@ -193,6 +196,8 @@ package struct HomeSnapshot: Equatable, Sendable {
     package let numbers: HomeNumbers?
     /// Last night's (or tonight's) Watchman counts; nil when it did nothing.
     package let watchman: WatchmanNightCounts?
+    /// Watchman is on for no workbench: the tile offers Turn On.
+    package let watchmanOff: Bool
 
     package init(
         gettingReady: GettingReadyZone,
@@ -204,7 +209,8 @@ package struct HomeSnapshot: Equatable, Sendable {
         links: [HomeLinkRow] = [],
         linksFailed: Bool = false,
         numbers: HomeNumbers? = nil,
-        watchman: WatchmanNightCounts? = nil
+        watchman: WatchmanNightCounts? = nil,
+        watchmanOff: Bool = false
     ) {
         self.gettingReady = gettingReady
         self.firstSync = firstSync
@@ -216,6 +222,7 @@ package struct HomeSnapshot: Equatable, Sendable {
         self.linksFailed = linksFailed
         self.numbers = numbers
         self.watchman = watchman
+        self.watchmanOff = watchmanOff
     }
 
     /// The Workbench zone shows: a block, the coach row or its read error.

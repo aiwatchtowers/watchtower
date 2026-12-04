@@ -92,8 +92,9 @@ func waitingRows(refs []ref, waits map[ref]bool) int {
 // owner, the due reminders and the built-in upgrade notices; the root counts
 // the ideas awaiting a verdict, the unread open messages while the Messages
 // entry stands in for Waiting for me, and 1 while the latest briefing is
-// unread.
-func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, messagesStandIn bool, notices int) (map[int64]int, error) {
+// today's (the client's today) and unread: a past unread day never counts
+// (plan P7, spec C2).
+func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, today string, messagesStandIn bool, notices int) (map[int64]int, error) {
 	nowUTC := now.UTC().Format(stampLayout)
 	queries := []struct {
 		name string
@@ -105,8 +106,8 @@ func legacyCounts(ctx context.Context, tx *sql.Tx, t tree, now time.Time, messag
 		{"reminders", `SELECT COUNT(*) FROM reminders WHERE status = 'pending' AND remind_at <= ?`, []any{nowUTC}, false},
 		{"ideas", `SELECT COUNT(*) FROM ideas WHERE (status = 'proposed' OR needs_review = 1)
 			AND (kind != 'decision' OR chat_born = 1)`, nil, true},
-		{"briefing", `SELECT COUNT(*) FROM (SELECT read_at FROM briefings ORDER BY created_at DESC, id DESC LIMIT 1)
-			WHERE read_at IS NULL OR read_at = ''`, nil, true},
+		{"briefing", `SELECT COUNT(*) FROM (SELECT date, read_at FROM briefings ORDER BY created_at DESC, id DESC LIMIT 1)
+			WHERE date = ? AND (read_at IS NULL OR read_at = '')`, []any{today}, true},
 	}
 	if messagesStandIn {
 		queries = append(queries, struct {
@@ -251,6 +252,52 @@ func refsOf(blocksJSON string) []ref {
 			}
 			if ok {
 				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
+// rowText is a list row's own words.
+type rowText struct{ Title, Subtitle string }
+
+// rowTexts is the title and subtitle of every list row that carries a ref,
+// the first row winning for a ref listed twice. It reads leniently: a
+// document refsOf calls unreadable has no refs, so none of its texts is
+// ever looked up.
+func rowTexts(blocksJSON string) map[ref]rowText {
+	var doc struct {
+		Blocks []struct {
+			Type string          `json:"type"`
+			Rows json.RawMessage `json:"rows"`
+		} `json:"blocks"`
+	}
+	if blocksJSON == "" || json.Unmarshal([]byte(blocksJSON), &doc) != nil {
+		return nil
+	}
+	out := map[ref]rowText{}
+	for _, b := range doc.Blocks {
+		if b.Type != "list" {
+			continue
+		}
+		var rows []json.RawMessage
+		if json.Unmarshal(b.Rows, &rows) != nil {
+			continue
+		}
+		for _, raw := range rows {
+			r, ok, valid := rowRef(raw)
+			if !ok || !valid {
+				continue
+			}
+			var words struct {
+				Title    string `json:"title"`
+				Subtitle string `json:"subtitle"`
+			}
+			if json.Unmarshal(raw, &words) != nil {
+				continue
+			}
+			if _, dup := out[r]; !dup {
+				out[r] = rowText{Title: words.Title, Subtitle: words.Subtitle}
 			}
 		}
 	}

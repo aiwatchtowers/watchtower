@@ -43,6 +43,10 @@
 - **Slice-asset keys (S12).** `SliceAssetStore` keeps each staged file's `AssetDescriptor` (with `K_asset`) in `hubstate.db`'s `slice_assets` (key `<record>/<file>`), never a `.desc` file; a `.desc` left by an earlier build is moved into a row at init.
 - **Workchat pastes (S9).** `WorkchatAttachmentStore` writes 0600 files in 0700 folders; a session's exit removes its folder, and the launch sweep removes every non-running session's folder whatever its age.
 
+## Inbox Tune turn locks (2026-12-02, #2427, ask #1997)
+
+- **`<db dir>/chat_turns/<conv>.lock`**: one empty flock file per Inbox Tune conversation, beside the database file (`chatstore.TurnLocksDirName`, `TurnLockPath`/`TurnLockPathFor`, which resolves the database path with `realpath` first). It carries no content: the name is the conversation id. The folder is created 0700 by the composed `ai query --compose inbox_tuning` child (Mac panel or hub), which holds the flock for its turn ([tuning-chat.md](tuning-chat.md)); the kernel frees it when the child dies. The Mac only probes it (`ChatTurnLockProbe`, `O_RDONLY|O_CLOEXEC` without `O_CREAT`) and never creates the file or the folder; a missing file reads as free. `chat.delete` of a Tune chat removes its lock file after the commit.
+
 ## Not in Stage A
 
 Stage B (spec §4; needs #603 Stage 2, the key): the sealed-file primitive and FILES-02, new recordings (S1, S2) and chat attachments (S8) sealed, `hubstate.db` keyed (S11), the memory vault in the database for new installs (G1, S10), and tokens and credentials into the encrypted database. Stage C (needs #603 Stage 3): the one-time step (spec §3) for existing installs, which also deletes the pre-redaction `watchtower.log*`/`daemon.log*` copies.

@@ -1711,3 +1711,216 @@ func TestRepoPass_KeepsBranchWorktreeWithLiveSession(t *testing.T) {
 		t.Fatal("the br- worktree with a live session went")
 	}
 }
+
+// recentOwnersBuild is a worktree under .claude/worktrees with an ignored
+// SwiftPM build, recorded by session 41 of the test workbench: not
+// finished, active a day before the pass's clock, working elsewhere — the
+// repository pass keeps it as session_recent (#2632). It returns the root,
+// the build folder and the owner's activity row to adjust.
+func recentOwnersBuild(a *autoFixture) (root, build string, owner *SessionActivity) {
+	a.t.Helper()
+	root = a.claudeWorktree("agent-5", "worktree-agent-5")
+	a.commit(root, ".gitignore", ".build/\n")
+	build = swiftBuild(a.t, filepath.Join(root, ".build"))
+	a.store.ledgerOwners = map[string][]int64{root: {41}}
+	a.store.activity = []SessionActivity{{ID: 41, WorkbenchID: testWorkbench, Title: "controller",
+		LastActive: a.clock().Add(-24 * time.Hour), AgentCwd: filepath.Join(a.base, "elsewhere")}}
+	return root, build, &a.store.activity[0]
+}
+
+// wantWorktreeStays fails unless root and its branch are still there.
+func wantWorktreeStays(t *testing.T, a *autoFixture, root, branch string) {
+	t.Helper()
+	if !a.listsWorktree(root) || !exists(filepath.Join(root, ".gitignore")) || !a.branchExists(branch) {
+		t.Fatal("the worktree or its work went")
+	}
+}
+
+// TestProj18_RepositoryPassPrunesTheBuildOfARecentOwnersIdleWorktree
+// (#2632): a worktree whose owner session was active a day ago, but works
+// elsewhere, is kept as session_recent, and its build idle for idleFor
+// goes; the worktree and its branch stay.
+func TestProj18_RepositoryPassPrunesTheBuildOfARecentOwnersIdleWorktree(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 1 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if exists(build) {
+		t.Fatal("the build stayed")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassKeepsTheBuildOfARecentOwnerWorkingInIt (#2632):
+// the owner session reported from inside the worktree within inUseWindow
+// (W6): the pass does not take the tree at all (passCandidates), so its
+// build stays. This is the plan-stage guard; W6 at the prune's own
+// re-check is TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild.
+func TestProj18_RepositoryPassKeepsTheBuildOfARecentOwnerWorkingInIt(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, owner := recentOwnersBuild(a)
+	owner.AgentCwd, owner.ReportedAt = root, a.clock().Add(-time.Hour)
+	rechecks := 0
+	a.rechecking = func() { rechecks++ }
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks != 0 {
+		t.Fatalf("the pass took a tree its session works in (%d re-checks)", rechecks)
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the build of a worktree its session works in went")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassKeepsTheBuildWhileAProcessRunsInIt (#2632): a
+// process working in the recent owner's worktree keeps its build.
+func TestProj18_RepositoryPassKeepsTheBuildWhileAProcessRunsInIt(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+	a.procs.list = []Proc{{PID: 4242, PPID: 77, UID: os.Getuid(), Start: "s", Exe: "/bin/zsh", Cwd: root}}
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the build of a worktree a process works in went")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassKeepsARecentOwnersFreshBuild (#2632): the pass
+// takes the idle tree, and the recent owner builds in it right before the
+// prune's re-check: a build used within idleFor stays (catchPruneIdle).
+func TestProj18_RepositoryPassKeepsARecentOwnersFreshBuild(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+	rechecks := 0
+	a.rechecking = func() {
+		if rechecks++; rechecks == 1 {
+			recent := a.clock().Add(-24 * time.Hour)
+			for _, dir := range []string{build, filepath.Join(build, "debug")} {
+				if err := os.Chtimes(dir, recent, recent); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks == 0 {
+		t.Fatal("the pass never re-checked the worktree before a prune")
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("a build used within idleFor went")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild (#2632):
+// the pass keeps the worktree as session_recent with nobody in it; the
+// owner session reports from inside right before the prune's re-check
+// (the first re-check of the pass) — its fresh facts see W6, and the build
+// stays.
+func TestProj18_RecentOwnerReportingInsideDuringThePruneKeepsTheBuild(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, owner := recentOwnersBuild(a)
+	rechecks := 0
+	a.rechecking = func() {
+		if rechecks++; rechecks == 1 {
+			owner.AgentCwd, owner.ReportedAt = root, a.clock()
+		}
+	}
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if rechecks == 0 {
+		t.Fatal("the pass never re-checked the worktree before a prune")
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the build went under a session that started working in it")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassPrunesTheBuildWhileItsOwnerIsLiveElsewhere
+// (#2632): the owner session is live in the session host but works in
+// another folder: the build of the idle worktree it recorded goes (the
+// last live check before the move holds a build only for a session that
+// works in it); the worktree and its branch stay.
+func TestProj18_RepositoryPassPrunesTheBuildWhileItsOwnerIsLiveElsewhere(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+	a.live[41] = true
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 1 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if exists(build) {
+		t.Fatal("the build stayed")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_RepositoryPassKeepsTheBuildOfALiveOwnerWorkingInIt (#2632):
+// the pass takes the tree while its live owner works elsewhere; the owner
+// moves into it after the prune's re-check, right before the build folder
+// is moved (the prune's ls-files of it): the last live check keeps the
+// build.
+func TestProj18_RepositoryPassKeepsTheBuildOfALiveOwnerWorkingInIt(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, owner := recentOwnersBuild(a)
+	a.live[41] = true
+	moved := false
+	a.git = &loggingGit{log: &opLog{}, before: func(args []string) *gitAnswer {
+		if lsFilesOfABuild(args) {
+			owner.AgentCwd, moved = root, true
+		}
+		return nil
+	}}
+
+	if _, err := a.run(time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !moved {
+		t.Fatal("the pass never reached the build folder's move")
+	}
+	if !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the build went under a live owner working in it")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}
+
+// TestProj18_OwnersSweepKeepsARecentOwnersBuild (#2632): the owner's own
+// sweep (Clean Up), asked to prune and naming the worktree, keeps it as
+// session_recent and never touches its build — only the repository pass
+// prunes one.
+func TestProj18_OwnersSweepKeepsARecentOwnersBuild(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root, build, _ := recentOwnersBuild(a)
+	a.store.rootOwners = a.store.ledgerOwners
+
+	res := a.apply(Request{Sweep: true, PruneBuilds: true}, []string{"worktree:" + root}, nil)
+	it := wantResultItem(t, res, "worktree:"+root, ActionKeep, ReasonSessionRecent, false)
+	if len(it.BuildsRemoved) > 0 || !exists(filepath.Join(build, buildMarker)) {
+		t.Fatal("the owner's sweep pruned")
+	}
+	wantWorktreeStays(t, a, root, "worktree-agent-5")
+}

@@ -16,9 +16,10 @@ import (
 	"watchtower/internal/slack"
 )
 
-// tokenLockTimeout bounds the wait for a Jira/Linear token lock (a refresh
-// in another process holds it for one request).
-const tokenLockTimeout = time.Minute
+// TokenLockTimeout bounds every wait for an account's token lock — the
+// purge's, a login's and a remove's or logout's: a refresh in another
+// process holds it for one request, a login for its check → save → ok.
+const TokenLockTimeout = time.Minute
 
 // ErrNoLongerDue is returned by Run for a scheduled row that, re-read just
 // before it would start, is cancelled or no longer due (a reconnect since the
@@ -35,6 +36,11 @@ var afterStep = func(db.PurgeStep) {}
 // afterSteps runs between Run's last step and its verify count; tests land a
 // left-behind row there.
 var afterSteps = func() {}
+
+// afterTokenLock runs once Run holds the account's token lock, before it
+// reads whether access returned; tests land an access proof there, as one
+// written while the purge waited for the lock.
+var afterTokenLock = func() {}
 
 // clock is Run's time source: the start's re-plan and the budget; a seam for
 // tests.
@@ -59,8 +65,9 @@ var purgeLeft = (*db.DB).PurgeLeft
 // done=false; the next cycle resumes the running row from the top of its
 // (idempotent) step list. A failed chunk is recorded on the row and returned;
 // the MaxChunkFailures-th failure in a row ends the row failed. When the
-// account proved access after the purge started (a Re-login during the run),
-// its token files are kept and FinishAccountPurge keeps the account. No
+// account proved access after the purge started (a Re-login during the run,
+// read once the purge holds the account's token lock), its token files are
+// kept and FinishAccountPurge keeps the account. No
 // remote revoke call is made: the grant is already dead, or there is no
 // network.
 func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
@@ -100,17 +107,43 @@ func Run(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge,
 	if paused, err := verify(ctx, d, p, steps, deadline); paused || err != nil {
 		return false, err
 	}
-	back, err := d.PurgeAccessReturned(p.ID)
-	if err != nil {
-		return false, err
-	}
-	if !back {
-		if err := deleteTokens(ctx, workspaceDir, p.Source, p.AccountID, nil); err != nil {
-			return false, fail(d, p.ID, err)
+	return finish(ctx, d, workspaceDir, p)
+}
+
+// finish ends a verified run in one hold of the account's token lock: it
+// reads whether access returned (PurgeAccessReturned) only once it holds the
+// lock — a Re-login that landed while the purge waited keeps the files —,
+// deletes the sign-in files when it did not, and closes the row
+// (FinishAccountPurge, whose own read of the same fact can only agree or,
+// for access written after the read by a writer outside the lock, keep the
+// account with its files gone: it then asks for a login). A shutdown while
+// waiting for the lock is a pause.
+func finish(ctx context.Context, d *db.DB, workspaceDir string, p db.AccountPurge) (bool, error) {
+	// dbErr is a ledger read or write failing in the hold: returned as is,
+	// not recorded as a failed chunk.
+	var dbErr error
+	err := deleteTokens(ctx, workspaceDir, p.Source, p.AccountID, func(del func() error) error {
+		afterTokenLock()
+		back, err := d.PurgeAccessReturned(p.ID)
+		if err != nil {
+			dbErr = err
+			return err
 		}
-	}
-	if _, err := d.FinishAccountPurge(p.ID, p.Source, p.AccountID); err != nil {
-		return false, err
+		if !back {
+			if err := del(); err != nil {
+				return err
+			}
+		}
+		_, dbErr = d.FinishAccountPurge(p.ID, p.Source, p.AccountID)
+		return dbErr
+	})
+	switch {
+	case dbErr != nil:
+		return false, dbErr
+	case err != nil && ctx.Err() != nil:
+		return false, nil //nolint:nilerr // shutdown while waiting for a token lock is a pause: resume next cycle
+	case err != nil:
+		return false, fail(d, p.ID, err)
 	}
 	return true, nil
 }
@@ -214,47 +247,43 @@ func fail(d *db.DB, id int64, err error) error {
 	return err
 }
 
-// DeleteSignInFiles removes the account's sign-in files as a purge does
-// (deleteTokens), under the same token lock (Slack, Jira, Linear; Google has
-// none), unless keep — asked under that lock — says to keep them. A Google,
-// Jira or Linear login whose ok write a purge refused (#2521) calls it, with
-// keep true unless the files still hold what it wrote: they may have landed
-// after the purge's own delete.
-func DeleteSignInFiles(ctx context.Context, dir, source string, id int64, keep func() bool) error {
-	return deleteTokens(ctx, dir, source, id, keep)
+// DeleteSignInFiles is test support for the cmd login race tests (another
+// package): it removes the account's sign-in files exactly as a purge does
+// (deleteTokens, under the same token lock). Production code does not call
+// it.
+func DeleteSignInFiles(ctx context.Context, dir, source string, id int64) error {
+	return deleteTokens(ctx, dir, source, id)
 }
 
 // deleteTokens removes the account's credential files, as the per-source
-// remove commands do; a missing file is fine. Slack, Jira and Linear tokens
-// are deleted under their cross-process token lock, so a refresh in another
-// process cannot write the file back. A non-nil keep is asked first, under
-// that lock: true keeps the files.
-func deleteTokens(ctx context.Context, dir, source string, id int64, keep func() bool) error {
-	unless := func(del func() error) func() error {
-		return func() error {
-			if keep != nil && keep() {
-				return nil
-			}
-			return del()
-		}
+// remove commands do; a missing file is fine. Every source's files are
+// deleted under its cross-process token lock: a Slack, Jira or Linear
+// refresh in another process cannot write the file back, and a login's one
+// lock hold (check → save → conditional ok → drop on refusal, PURGE-02)
+// never has its files deleted between its save and its ok (Google, #2559).
+// With hold (at most one), deleteTokens runs hold in that lock hold instead,
+// passing it the delete (del): hold decides whether to call it and does the
+// writes that go with it (Run's finish).
+func deleteTokens(ctx context.Context, dir, source string, id int64, holds ...func(del func() error) error) error {
+	hold := func(del func() error) error { return del() }
+	if len(holds) > 0 {
+		hold = holds[0]
 	}
 	switch source {
 	case "slack":
 		store := slack.NewTokenStore(dir, id)
-		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, unless(store.Delete)))
+		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, func() error { return hold(store.Delete) }))
 	case "google":
-		return wrapTokenErr(source, unless(func() error {
-			return errors.Join(
-				calendar.NewAccountTokenStore(dir, id).Delete(),
-				calendar.NewCredentialStore(dir, id).Delete(),
-			)
-		})())
+		store := calendar.NewAccountTokenStore(dir, id)
+		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, func() error {
+			return hold(func() error { return errors.Join(store.Delete(), calendar.NewCredentialStore(dir, id).Delete()) })
+		}))
 	case "jira":
 		store := jira.NewTokenStore(dir, id)
-		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, unless(withClientFile(store.Delete, dir, "jira", id))))
+		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, func() error { return hold(withClientFile(store.Delete, dir, "jira", id)) }))
 	case "linear":
 		store := linear.NewTokenStore(dir, id)
-		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, unless(withClientFile(store.Delete, dir, "linear", id))))
+		return wrapTokenErr(source, deleteLocked(ctx, store.Lock, func() error { return hold(withClientFile(store.Delete, dir, "linear", id)) }))
 	default:
 		return fmt.Errorf("purge: unknown source %q", source)
 	}
@@ -270,7 +299,7 @@ func withClientFile(deleteToken func() error, dir, vendor string, id int64) func
 }
 
 func deleteLocked(ctx context.Context, lock func(context.Context) (func(), error), del func() error) error {
-	lockCtx, cancel := context.WithTimeout(ctx, tokenLockTimeout)
+	lockCtx, cancel := context.WithTimeout(ctx, TokenLockTimeout)
 	defer cancel()
 	unlock, err := lock(lockCtx)
 	if err != nil {

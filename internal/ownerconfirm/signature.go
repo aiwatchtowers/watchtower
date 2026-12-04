@@ -26,10 +26,21 @@ const DesktopBundleID = "com.watchtower.desktop"
 const DevTrustUnsignedEnv = "WATCHTOWER_DEV_TRUST_UNSIGNED_DESKTOP"
 
 // codesignPath is the system tool; codesignTimeout bounds each call.
+// Dynamic validation of the app took over 2 s on an idle Mac and over 5 s
+// under load, so the bound is wide: it only keeps a stuck codesign from
+// hanging the gesture (Ask redials when the check outlasts the Desktop's
+// idle limit).
 var (
 	codesignPath    = "/usr/bin/codesign"
-	codesignTimeout = 5 * time.Second
+	codesignTimeout = 30 * time.Second
 )
+
+// ErrCheckDidNotFinish is the error of a signature check cut short by its
+// time limit or its context (a busy Mac, or the command cancelled): nothing is known about the peer, so the
+// gesture is refused, but the peer is not called an impostor. It wraps the
+// context's error, so a caller that keeps verdicts can tell it from a
+// failed check.
+var ErrCheckDidNotFinish = errors.New("the code-signature check did not finish (it ran out of time or was cancelled); try again")
 
 var teamIDPattern = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 
@@ -61,6 +72,9 @@ func VerifyDesktop(ctx context.Context, pid int) error {
 	}
 	req := desktopRequirement(team)
 	if _, err := codesign(ctx, "-v", "-R", req, strconv.Itoa(pid)); err != nil {
+		if errors.Is(err, ErrCheckDidNotFinish) {
+			return err // no verdict about the peer
+		}
 		return fmt.Errorf("process %d does not satisfy %s: %w", pid, req, err)
 	}
 	return nil
@@ -101,6 +115,9 @@ func cliRequirement(team string) string {
 func teamOf(ctx context.Context, pid int) (string, error) {
 	out, err := codesign(ctx, "-d", "--verbose=2", strconv.Itoa(pid))
 	if err != nil {
+		if errors.Is(err, ErrCheckDidNotFinish) {
+			return "", err // partial output proves nothing
+		}
 		if strings.Contains(out, "not signed") {
 			return "", nil
 		}
@@ -195,5 +212,8 @@ func codesign(ctx context.Context, args ...string) (string, error) {
 	c := exec.CommandContext(ctx, codesignPath, args...)
 	c.Stdout, c.Stderr = &out, &out
 	err := c.Run()
+	if err != nil && ctx.Err() != nil {
+		return out.String(), fmt.Errorf("%w: %w", ErrCheckDidNotFinish, ctx.Err())
+	}
 	return out.String(), err
 }

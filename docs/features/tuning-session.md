@@ -33,7 +33,7 @@ The eleven tools sit on the workbench surface (`Surfaces: [tools.WorkbenchSurfac
 
 `after` maps to the edit's replacement (`insertAfter`).
 
-**Retired.** The `tuning` chat surface is gone: `tools.SurfaceTuning`, the named-only surface rule, `mcp --chat --surface tuning`, the tuning actions contract and its pinned fixture, `chat.set_title`'s `if_empty`. `ai query --purpose tuning.chat` is refused. `tuning.ContextType` (`analytics_tuning`) stays, with the guards that keep the old conversations out of ideas mining, the `chat_artifact` source, chat history and the memory readers; `tuning.ChatPurpose` and the "Tuning chat" Usage name stay for the ledger rows already written. The old conversation rows are not deleted, migrated or shown (D7).
+**Retired.** The `tuning` chat surface is gone: `tools.SurfaceTuning`, the named-only surface rule for it (the Inbox's own Tune chat, `inbox_tuning`, keeps that rule, spec `2026-11-28-inbox-redesign-design` §4), `mcp --chat --surface tuning`, the tuning actions contract and its pinned fixture, `chat.set_title`'s `if_empty`. `ai query --purpose tuning.chat` is refused. `tuning.ContextType` (`analytics_tuning`) stays, with the guards that keep the old conversations out of ideas mining, the `chat_artifact` source, chat history and the memory readers; `tuning.ChatPurpose` and the "Tuning chat" Usage name stay for the ledger rows already written. The old conversation rows are not deleted, migrated or shown (D7).
 
 ## Destinations
 

@@ -899,11 +899,16 @@ final class StartSheetWiringTests: XCTestCase {
         let fixture = try await makeFixture()
         var replica = try snapshot(fixture.store)
         let live = try XCTUnwrap(replica.session(11))
-        let actions = SessionActionsModel(session: live, snapshot: replica, inFlight: [], now: now)
+        // Stop takes the typing grant (as Interrupt), not the start grant (#2577).
+        let typing = grant(typing: true, start: false)
+        func model(_ session: TerminalSessionState, _ replica: WorkbenchReplicaSnapshot) -> SessionActionsModel {
+            SessionActionsModel(session: session, snapshot: replica, inFlight: [], now: now, grant: typing, typingRequested: true)
+        }
+        let actions = model(live, replica)
         XCTAssertTrue(actions.canStop)
         XCTAssertFalse(actions.showsFinish)
 
-        let notLive = SessionActionsModel(session: try XCTUnwrap(replica.session(13)), snapshot: replica, inFlight: [], now: now)
+        let notLive = model(try XCTUnwrap(replica.session(13)), replica)
         XCTAssertFalse(notLive.canStop)
         XCTAssertFalse(notLive.hasActions, "no menu on a session that does not run")
 
@@ -915,14 +920,14 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(row.action.params, [:])
 
         replica = try snapshot(fixture.store)
-        let pending = SessionActionsModel(session: live, snapshot: replica, inFlight: [], now: now)
+        let pending = model(live, replica)
         XCTAssertFalse(pending.canStop, "one stop at a time")
         XCTAssertEqual(pending.stopRows.map(\.state), [.sending("Stopping…")])
-        let asleep = SessionActionsModel(session: live, snapshot: try snapshot(fixture.store, heartbeatAge: 3_600), inFlight: [], now: now)
+        let asleep = model(live, try snapshot(fixture.store, heartbeatAge: 3_600))
         XCTAssertEqual(asleep.stopRows.map(\.state), [.sending("Waiting for your tower")])
 
         try await echo(fixture, .failed, reason: .notFound, message: "This session no longer exists on the tower")
-        let refused = SessionActionsModel(session: live, snapshot: try snapshot(fixture.store), inFlight: [], now: now)
+        let refused = model(live, try snapshot(fixture.store))
         XCTAssertEqual(refused.stopRows.map(\.state), [.failed("This session no longer exists on the tower")])
         XCTAssertTrue(refused.canStop, "a refusal does not lock Stop")
         try fixture.starter.dismiss(try XCTUnwrap(refused.stopRows.first).pending)

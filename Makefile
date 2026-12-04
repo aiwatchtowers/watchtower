@@ -46,7 +46,7 @@ LINEAR_ID   ?= $(WATCHTOWER_LINEAR_CLIENT_ID)
 JIRA_SECRET ?= $(WATCHTOWER_JIRA_CLIENT_SECRET)
 LDFLAGS     := -ldflags "-X watchtower/cmd.Version=$(VERSION) -X watchtower/cmd.Commit=$(COMMIT) -X watchtower/cmd.BuildDate=$(BUILD_DATE) -X watchtower/cmd.BuildFlavor=$(BUILD_FLAVOR) -X watchtower/internal/auth.DefaultClientID=$(OAUTH_ID) -X watchtower/internal/auth.DefaultClientSecret=$(OAUTH_SECRET) -X watchtower/internal/auth.RetiredSharedClientID=$(RETIRED_SLACK_CLIENT_ID) -X watchtower/internal/calendar.DefaultGoogleClientID=$(GOOGLE_ID) -X watchtower/internal/calendar.DefaultGoogleClientSecret=$(GOOGLE_SECRET) -X watchtower/internal/jira.DefaultJiraClientID=$(JIRA_ID) -X watchtower/internal/jira.DefaultJiraClientSecret=$(JIRA_SECRET) -X watchtower/internal/linear.DefaultLinearClientID=$(LINEAR_ID) -X watchtower/internal/hub/identity.KeychainBuildFlag=false"
 
-.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-testflight testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging
+.PHONY: golangci-version-check build bridge-build test test-verbose test-cover cover-packages test-race race-packages test-codeindex-full lint lint-diff lint-swift lint-all install clean app app-dev dmg app-swap app-install test-swift test-swift-strict-pool kit-test chattext-test chat-test interface-test gen-interface gen-interface-check e2e-vectors test-scripts hooks leak-check periphery periphery-check periphery-baseline release-check editor-bridge-check mobile-gen mobile-dd-check mobile-build mobile-test mobile-run mobile-shots desktop-shots design-gallery mobile-archive mobile-testflight mobile-testflight-upload testflight cloudkit-check cloudkit-subscriptions-deployed relay-go relay-proto relay-interop relay-interop-kit relay-interop-kit-hub hub-smoke hub-staging
 
 build:
 	go build $(LDFLAGS) -o $(BINARY_NAME) .
@@ -314,8 +314,14 @@ design-gallery:
 # make mobile-archive on its own is dark (no relay origin): it is the build for
 # App Store review. MOBILE_ARCHIVE_SETTINGS is empty here; only
 # mobile-testflight fills it, with the staging origin (ask #1156).
-MOBILE_ARCHIVE := build/WatchtowerMobile.xcarchive
-MOBILE_EXPORT := build/WatchtowerMobile-export
+# MOBILE_OUT is where the archive and its exports go (default build/). /release
+# points it outside build/ (e.g. build-mobile/), because make app, running at
+# the same time, swaps build.next/ into build/ at its end and would move a
+# TestFlight archive there away mid-upload. MOBILE_NO_EXPORT=1 skips the local
+# .ipa export (mobile-testflight sets it: its upload export signs the same way).
+MOBILE_OUT ?= build
+MOBILE_ARCHIVE := $(MOBILE_OUT)/WatchtowerMobile.xcarchive
+MOBILE_EXPORT := $(MOBILE_OUT)/WatchtowerMobile-export
 ifndef MOBILE_BUILD_NUMBER
 MOBILE_BUILD_NUMBER := $(shell date -u +%s)
 endif
@@ -344,10 +350,10 @@ mobile-archive:
 		-archivePath $(MOBILE_ARCHIVE) $(MOBILE_ARCHIVE_AUTH) \
 		CURRENT_PROJECT_VERSION=$(MOBILE_BUILD_NUMBER) MARKETING_VERSION=$(MOBILE_VERSION) \
 		$(MOBILE_ARCHIVE_SETTINGS)
-	xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
+	$(if $(MOBILE_NO_EXPORT),,xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
 		-exportOptionsPlist WatchtowerMobile/ExportOptions.plist \
-		-exportPath $(MOBILE_EXPORT) $(MOBILE_ARCHIVE_AUTH)
-	@echo "Archived $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)): $(MOBILE_EXPORT)"
+		-exportPath $(MOBILE_EXPORT) $(MOBILE_ARCHIVE_AUTH))
+	@echo "Archived $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)): $(if $(MOBILE_NO_EXPORT),$(MOBILE_ARCHIVE),$(MOBILE_EXPORT))"
 
 # Archive and upload to App Store Connect; the build then shows up in
 # TestFlight once Apple has processed it. Authenticates with an App Store
@@ -404,15 +410,40 @@ mobile-testflight:
 	fi
 	@if [ -z "$(SKIP_CLOUDKIT_CHECK)" ]; then bash scripts/cloudkit-schema-check.sh; fi
 	origin=$$(bash scripts/testflight-relay-origin.sh "$(RELAY_TESTFLIGHT_ORIGIN_FILE)" "$(RELAY_TESTFLIGHT_DARK)") && \
-	$(MAKE) mobile-archive MOBILE_BUILD_NUMBER=$(MOBILE_BUILD_NUMBER) MOBILE_VERSION=$(MOBILE_VERSION) MOBILE_ARCHIVE_AUTH='$(ASC_AUTH)' \
+	$(MAKE) mobile-archive MOBILE_BUILD_NUMBER=$(MOBILE_BUILD_NUMBER) MOBILE_VERSION=$(MOBILE_VERSION) MOBILE_ARCHIVE_AUTH='$(ASC_AUTH)' MOBILE_NO_EXPORT=1 \
 		MOBILE_ARCHIVE_SETTINGS="WATCHTOWER_RELAY_ORIGIN=$$origin"
-	cp WatchtowerMobile/ExportOptions.plist build/ExportOptions-upload.plist
-	plutil -replace destination -string upload build/ExportOptions-upload.plist
+	$(if $(TESTFLIGHT_ARCHIVE_ONLY),@echo "Archived for TestFlight (not uploaded); make mobile-testflight-upload MOBILE_OUT=$(MOBILE_OUT) MOBILE_VERSION=$(MOBILE_VERSION) uploads it.",$(MAKE) mobile-testflight-upload SKIP_CLOUDKIT_CHECK=1)
+
+# Uploads the archive mobile-testflight made. TESTFLIGHT_ARCHIVE_ONLY=1 stops
+# mobile-testflight before this step, so /release archives while the Mac builds
+# and uploads only once the user has approved the release. Pass the same
+# MOBILE_OUT as the archive.
+mobile-testflight-upload:
+	@if [ -z "$(ASC_KEY_ID)" ] || [ -z "$(ASC_ISSUER_ID)" ]; then \
+		echo "error: ASC_KEY_ID and ASC_ISSUER_ID are not set."; \
+		echo "  Put them in ~/.appstoreconnect/watchtower.mk:"; \
+		echo "    ASC_KEY_ID := <key id>"; \
+		echo "    ASC_ISSUER_ID := <issuer id>"; \
+		echo "  (App Store Connect > Users and Access > Integrations > App Store Connect API)"; \
+		exit 1; \
+	fi
+	@if [ ! -f "$(ASC_KEY_PATH)" ]; then \
+		echo "error: API key not found at $(ASC_KEY_PATH)"; \
+		exit 1; \
+	fi
+	@if [ ! -d "$(MOBILE_ARCHIVE)" ]; then echo "error: no archive at $(MOBILE_ARCHIVE); make mobile-testflight TESTFLIGHT_ARCHIVE_ONLY=1 MOBILE_OUT=$(MOBILE_OUT) makes one"; exit 1; fi
+	@if [ -z "$(SKIP_CLOUDKIT_CHECK)" ]; then bash scripts/cloudkit-schema-check.sh; fi
+	@have=$$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' $(MOBILE_ARCHIVE)/Info.plist); \
+	if [ "$$have" != "$(MOBILE_VERSION)" ]; then \
+		echo "error: $(MOBILE_ARCHIVE) is version $$have, not $(MOBILE_VERSION) (a stale archive?); archive again or pass VERSION=$$have"; exit 1; \
+	fi
+	cp WatchtowerMobile/ExportOptions.plist $(MOBILE_OUT)/ExportOptions-upload.plist
+	plutil -replace destination -string upload $(MOBILE_OUT)/ExportOptions-upload.plist
 	xcodebuild -exportArchive -archivePath $(MOBILE_ARCHIVE) \
-		-exportOptionsPlist build/ExportOptions-upload.plist \
+		-exportOptionsPlist $(MOBILE_OUT)/ExportOptions-upload.plist \
 		-exportPath $(MOBILE_EXPORT)-upload $(ASC_AUTH)
-	@echo "Uploaded $(MOBILE_VERSION) ($(MOBILE_BUILD_NUMBER)); it appears in TestFlight after processing."
-	@echo "The .ipa is in build/WatchtowerMobile-export: upload it with Xcode Organizer or Transporter."
+	@plist=$(MOBILE_ARCHIVE)/Info.plist; \
+	echo "Uploaded $$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleShortVersionString' $$plist) ($$(/usr/libexec/PlistBuddy -c 'Print :ApplicationProperties:CFBundleVersion' $$plist)); it appears in TestFlight after processing."
 
 # The suites that spawn child processes, on a one-thread Swift concurrency
 # pool: a blocking pipe read or waitUntilExit on a pool thread (instead of

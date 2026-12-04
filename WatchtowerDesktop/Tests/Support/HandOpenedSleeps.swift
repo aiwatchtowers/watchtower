@@ -20,6 +20,13 @@ package final class HandOpenedSleeps: @unchecked Sendable {
 
     package init() {}
 
+    /// How many times `sleep()` was called in all.
+    package var callCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+
     package func sleep() async {
         let id = UUID()
         await withTaskCancellationHandler {

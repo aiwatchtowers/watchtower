@@ -66,7 +66,8 @@ func (p *canaryPort) Start(_ context.Context, r handlers.StartRequest) (handlers
 	return handlers.StartResult{SessionID: p.start, State: "starting"}, nil
 }
 
-func (*canaryPort) Stop(context.Context, int64) error { return nil }
+func (*canaryPort) Stop(context.Context, int64) error               { return nil }
+func (*canaryPort) StopLaunch(context.Context, int64, uint64) error { return nil }
 
 // The markers. Source markers never reach the sidecar; the session line is
 // the one action text the sidecar keeps in the clear (held_session_lines.line).

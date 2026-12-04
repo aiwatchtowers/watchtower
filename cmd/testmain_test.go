@@ -103,6 +103,31 @@ func TestMain(m *testing.M) {
 			}
 			policy.SetReaderForTesting(func() map[string]any { return forced })
 		}
+		// A composed Tune turn's wait for its turn lock (2 s shipped): the
+		// busy tests answer at once (test binary only).
+		if raw := os.Getenv(composeLockWaitEnv); raw != "" {
+			wait, err := time.ParseDuration(raw)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "testmain: %s: %v\n", composeLockWaitEnv, err)
+				os.Exit(1)
+			}
+			composeLockWait = wait
+		}
+		// The chat deleted after compose, before the start commit.
+		if os.Getenv(composeDeleteBeforeStartEnv) == "1" {
+			composeBeforeStartHook = func() {
+				d, err := db.Open(aiFlagDBPath)
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+				defer d.Close()
+				if _, err := d.Exec(`DELETE FROM chat_conversations WHERE id = ?`, aiFlagConversation); err != nil {
+					fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
+					os.Exit(1)
+				}
+			}
+		}
 		os.Exit(Execute())
 	}
 	// The test binary as a stdio MCP server, a Quick Connection's command

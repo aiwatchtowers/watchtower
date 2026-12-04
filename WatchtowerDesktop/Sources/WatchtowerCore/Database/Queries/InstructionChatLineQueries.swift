@@ -31,4 +31,41 @@ package enum InstructionChatLineQueries {
         }
         return result
     }
+
+    /// What the composed Tune turn recorded for each of the given owner
+    /// messages' `remember:` (`instruction_chat_outcomes`, written by the
+    /// `ai query --compose` child before its `started`), keyed by message
+    /// id. Messages without a row are absent: the caller falls back to the
+    /// ledger line (`forMessages`), which covers a crash between the two
+    /// writes.
+    package static func outcomes(_ db: Database, ids: [Int64]) throws -> [Int64: InstructionChatOutcome] {
+        guard !ids.isEmpty else { return [:] }
+        let rows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT message_id, outcome, line_id FROM instruction_chat_outcomes
+                WHERE message_id IN (\(databaseQuestionMarks(count: ids.count)))
+                """,
+            arguments: StatementArguments(ids)
+        )
+        var result: [Int64: InstructionChatOutcome] = [:]
+        for row in rows {
+            let messageID: Int64 = row["message_id"]
+            result[messageID] = InstructionChatOutcome(outcome: row["outcome"], lineID: row["line_id"])
+        }
+        return result
+    }
+}
+
+/// One `instruction_chat_outcomes` row: what a `remember:` came to
+/// (`added`, `already_present`, `too_long`, `empty`, `not_owner_text`,
+/// `failed`) and, for `added`, the line it wrote.
+package struct InstructionChatOutcome: Equatable, Sendable {
+    package let outcome: String
+    package let lineID: Int64?
+
+    package init(outcome: String, lineID: Int64?) {
+        self.outcome = outcome
+        self.lineID = lineID
+    }
 }

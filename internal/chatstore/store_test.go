@@ -626,7 +626,7 @@ func TestPrefix_RememberInLiveChatOnlyOwnerText(t *testing.T) {
 	require.NoError(t, st.PrefixErr)
 	assert.Equal(t, string(db.RememberAdded), st.RememberOutcome, "the owner's own words")
 
-	outcome, err := s.remember("the launch moved to Friday", conv, st.UserMessageID)
+	outcome, _, err := s.remember("the launch moved to Friday", conv, st.UserMessageID)
 	require.NoError(t, err)
 	assert.Equal(t, RememberNotOwnerText, outcome)
 	got, err := d.GetOwnerInstructions()

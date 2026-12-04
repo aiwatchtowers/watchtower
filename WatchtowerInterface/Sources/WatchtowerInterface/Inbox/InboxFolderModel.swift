@@ -3,9 +3,10 @@ import Foundation
 /// One folder's list (mobile Inbox spec §4.2, §7; mockup §1 and §6) in the
 /// feed's own order, which Go computes as the Mac lists it (pinned, then
 /// timed newest first, then the rest): never re-sorted here. The Mac draws
-/// it flat, as today; the phone groups it into Needs your decision (an
-/// approval, a reminder, a pinned card), Today and Earlier by the client's
-/// own zone, each group keeping the feed order. A folder deeper than three
+/// it flat, as today; the phone groups it into Waiting for you, Today and
+/// Earlier by `Card.group` as Go set it (the stamp in the client's zone only
+/// for an older tower's card, `InboxGrouping`), each group keeping the feed
+/// order. A folder deeper than three
 /// levels is listed in its level-3 ancestor. Cards hidden on `ok` are left
 /// out.
 public struct InboxFolderModel: Equatable, Sendable {
@@ -32,7 +33,7 @@ public struct InboxFolderModel: Equatable, Sendable {
         let tree = InboxFolderTree(feed.folders)
         folder = feed.folders.first { $0.id == folderID }
         cards = feed.cards
-            .filter { tree.drawnID(of: $0.folderID) == folderID && !hidden.isHidden($0.id) }
+            .filter { tree.drawnID(of: $0.folderID) == folderID && !hidden.isHidden(card: $0) }
             .map {
                 InboxCardModel(
                     card: $0, platform: platform, grants: grants, blocksReadable: blocksReadable($0),
@@ -49,21 +50,15 @@ public struct InboxFolderModel: Equatable, Sendable {
         }
     }
 
-    /// The phone's groups of `cards`, each in the feed's order.
+    /// The phone's groups of `cards` by `Card.group` (`InboxGrouping`), each
+    /// in the feed's order.
     static func groups(_ cards: [InboxCardModel], now: Date, timeZone: TimeZone) -> [InboxSection] {
-        let startOfToday = InboxTime.calendar(timeZone).startOfDay(for: now)
-        let timed = cards.filter { !waitsOnTheOwner($0.card) }
-        let isToday = { (card: InboxCardModel) in (InboxTime.parse(card.card.stamp) ?? .distantPast) >= startOfToday }
+        let group = { (card: InboxCardModel) in InboxGrouping.group(of: card.card, now: now, timeZone: timeZone) }
         return [
-            InboxSection(title: TowerText.needsYourDecision, cards: cards.filter { waitsOnTheOwner($0.card) }),
-            InboxSection(title: TowerText.today, cards: timed.filter(isToday)),
-            InboxSection(title: TowerText.earlier, cards: timed.filter { !isToday($0) })
+            InboxSection(title: TowerText.waitingForYou, cards: cards.filter { group($0) == .waiting }),
+            InboxSection(title: TowerText.today, cards: cards.filter { group($0) == .today }),
+            InboxSection(title: TowerText.earlier, cards: cards.filter { group($0) == .earlier })
         ].filter { !$0.cards.isEmpty }
-    }
-
-    /// The phone's Needs your decision: an approval, a reminder, a pinned card.
-    static func waitsOnTheOwner(_ card: Card) -> Bool {
-        card.pinned || card.approval != nil || card.cardKind == .approvalNative || card.cardKind == .reminder
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {

@@ -267,7 +267,11 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 	// A merge makes no model call: it takes no slot of the MaxDeciding pool
 	// and is leased even while the pool is full.
 	mergeOnly := func(it db.WatchmanItem) bool { return it.Kind == "merge" && eligible(it) }
-	started := 0
+	// Lease the whole pass first, then start the jobs: a job that fails fast
+	// requeues its item for now (not_before has whole seconds), and a lease
+	// after it would take the same item again in this pass — one attempt per
+	// item per pass; the job's wake runs the next one.
+	var leased []db.WatchmanItem
 	for {
 		n, err := t.d.DB.CountDecidingWatchmanItemsExcept(now, "merge")
 		if err != nil {
@@ -286,7 +290,9 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		if it == nil {
 			break
 		}
-		started++
+		leased = append(leased, *it)
+	}
+	for _, it := range leased {
 		t.wg.Add(1)
 		go func(it db.WatchmanItem) {
 			defer t.wg.Done()
@@ -300,9 +306,9 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 				return
 			}
 			t.handle(ctx, it)
-		}(*it)
+		}(it)
 	}
-	return started
+	return len(leased)
 }
 
 // Wait waits for the items RunOnce started.

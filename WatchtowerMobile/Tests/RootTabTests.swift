@@ -3,32 +3,37 @@ import UIKit
 import XCTest
 @testable import WatchtowerMobile
 
-/// The phone's tab bar (design pass spec §5, amending mobile POC spec §13
-/// A4; iPhone chat spec §6.1; mobile Inbox spec §7): Now, Inbox, Workbench, Chats and Calendar, in that order;
-/// Settings is pushed from Now's gear.
+/// The phone's tab bar (three tabs spec §1, §5): Inbox (Now merged in), Workbench, Chats and the Apps button, in
+/// that order; Settings is an Apps tile.
 @MainActor
 final class RootTabTests: XCTestCase {
-    func testExactlyFiveTabsInOrder() {
-        XCTAssertEqual(RootTabView.Tab.allCases.map(\.title), ["Now", "Inbox", "Workbench", "Chats", "Calendar"])
+    func testFourTabsInOrder() {
+        XCTAssertEqual(RootTabView.Tab.allCases.map(\.title), ["Inbox", "Workbench", "Chats", "Apps"])
         XCTAssertEqual(
-            RootTabView.Tab.allCases.map(\.systemImage), ["clock", "tray", "hammer", "bubble.left.and.bubble.right", "calendar"]
+            RootTabView.Tab.allCases.map(\.systemImage), ["tray", "hammer", "bubble.left.and.bubble.right", "square.grid.2x2"]
         )
     }
 
-    /// Switch to Relay… (iPhone chat mockup 1e) opens Settings → Towers → this hub on Now's stack.
+    /// A cold launch opens the Inbox (nothing persists the tab).
+    func testLaunchOpensTheInbox() {
+        XCTAssertEqual(AppNavigation().tab, .inbox)
+    }
+
+    /// Switch to Relay… (iPhone chat mockup 1e) opens Settings → Towers → this hub on the Apps stack.
     func testSwitchToRelayOpensThisHubInSettings() {
         let navigation = AppNavigation()
         navigation.tab = .chats
         navigation.showTowerSettings(hubID: "hub-a", detail: true)
-        XCTAssertEqual(navigation.tab, .now)
+        XCTAssertEqual(navigation.tab, .apps)
         var expected = NavigationPath()
-        expected.append(NowRoute.settings)
-        expected.append(NowRoute.macs)
+        expected.append(AppsRoute.settings)
+        expected.append(AppsRoute.macs)
         expected.append(MacDetailRoute(hubID: "hub-a"))
-        XCTAssertEqual(navigation.nowPath, expected)
+        XCTAssertEqual(navigation.appsPath, expected)
+        XCTAssertEqual(navigation.appsPath.count, 3)
 
         navigation.showTowerSettings(hubID: "hub-a", detail: false)
-        XCTAssertEqual(navigation.nowPath.count, 2, "without a detail screen for the hub, the list of towers")
+        XCTAssertEqual(navigation.appsPath.count, 2, "without a detail screen for the hub, the list of towers")
     }
 
     func testAChatOpensOnTheChatsTabFromItsRoot() {
@@ -41,10 +46,8 @@ final class RootTabTests: XCTestCase {
         XCTAssertEqual(navigation.chatsPath, [])
     }
 
-    func testSettingsIsReachedFromNow() {
-        // Settings, the Not delivered list (relay client Phase 1) and Settings → Macs from a refused Mac's term row
-        // (relay client Phase 5, S61) are pushed from Now.
-        XCTAssertEqual(NowRoute.allCases, [.settings, .notDelivered, .macs])
+    func testSettingsIsAnAppsTile() {
+        XCTAssertEqual(AppsRoute.allCases, [.calendar, .recordings, .macs, .settings])
         XCTAssertFalse(RootTabView.Tab.allCases.map(\.rawValue).contains("more"), "More is gone")
     }
 

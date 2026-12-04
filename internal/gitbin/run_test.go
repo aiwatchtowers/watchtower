@@ -1048,3 +1048,43 @@ func TestUnattendedProtocols_NeverWidensTheOwnersPolicy(t *testing.T) {
 		}
 	}
 }
+
+// The folder's filter drivers are listed afresh for every content read: a
+// driver added to the repository's config between two reads of the same
+// folder, under the same ctx, is blanked in the second read's argv. No memo
+// may carry the first listing over (#2553 review: a mid-run config change
+// must never go unblanked).
+func TestReadArgsIn_ConfigChangeBetweenReadsIsBlanked(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	dir := t.TempDir()
+	mustGit(t, bin, dir, "init", "-q")
+	ctx := context.Background()
+	first, err := ReadArgsIn(ctx, bin, dir, "diff", "--stat")
+	mustNoErr(t, err)
+	if slices.ContainsFunc(first, func(a string) bool { return strings.HasPrefix(a, "filter.late") }) {
+		t.Fatalf("no driver yet, argv %q", first)
+	}
+	mustGit(t, bin, dir, "config", "filter.late.clean", "cat")
+	second, err := ReadArgsIn(ctx, bin, dir, "diff", "--stat")
+	mustNoErr(t, err)
+	for _, want := range []string{"filter.late.clean=", "filter.late.required=false"} {
+		if !hasConfigPair(second, want) {
+			t.Fatalf("a driver added between reads is not blanked: argv %q lacks -c %q", second, want)
+		}
+	}
+}
+
+// hasConfigPair: argv holds "-c" followed by exactly kv.
+func hasConfigPair(argv []string, kv string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-c" && argv[i+1] == kv {
+			return true
+		}
+	}
+	return false
+}

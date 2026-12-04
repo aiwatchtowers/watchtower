@@ -248,14 +248,18 @@ final class ChatsGateModelTests: XCTestCase {
 /// the source is held to its one clock.
 final class ChatsTabOneClockTests: XCTestCase {
     func testTheChatsTabHasOneTimelineView() throws {
-        let file = URL(fileURLWithPath: #filePath)
+        let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // WatchtowerMobile
-            .appendingPathComponent("Sources/Features/Chats/ChatListView.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
+            .appendingPathComponent("Sources")
+        let source = try String(contentsOf: sources.appendingPathComponent("Features/Chats/ChatListView.swift"), encoding: .utf8)
         XCTAssertEqual(
             source.components(separatedBy: "TimelineView(").count - 1, 1, "ChatListView keeps exactly one TimelineView (the screen's clock)"
         )
-        XCTAssertTrue(source.contains("HubSwitcherChip(now: now)"), "the hub switcher takes the screen's now")
+        // The hub switcher is the header row's (three tabs spec §4), which takes the screen's now and has no clock.
+        XCTAssertTrue(source.contains("TabHeaderRow(now: now"), "the header row with the hub switcher takes the screen's now")
+        let header = try String(contentsOf: sources.appendingPathComponent("DesignSystem/TabRoot.swift"), encoding: .utf8)
+        XCTAssertFalse(header.contains("TimelineView("), "the header row runs on the clock it is given")
+        XCTAssertTrue(header.contains("HubSwitcherChip(now: now)"), "the header row hands its now to the hub switcher")
     }
 }

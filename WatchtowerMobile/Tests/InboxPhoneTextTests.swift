@@ -13,7 +13,6 @@ final class InboxPhoneTextTests: XCTestCase {
 
     func testEveryPhoneString() {
         XCTAssertEqual(InboxPhoneText.tabTitle, "Inbox")
-        XCTAssertEqual(InboxPhoneText.rootHeader, "Inbox")
         XCTAssertEqual(InboxPhoneText.needsApproval, "Needs approval")
         XCTAssertEqual(InboxPhoneText.notDelivered(hub: "Acme Mac"), "Not delivered — Acme Mac didn't get it.")
         XCTAssertEqual(InboxPhoneText.notDelivered(hub: ""), "Not delivered — your tower didn't get it.")
@@ -31,11 +30,18 @@ final class InboxPhoneTextTests: XCTestCase {
         XCTAssertEqual(
             InboxPhoneText.appliesWhenAwake(verbs: ["Done", "Approve"], hub: "Acme Mac"), "Done · Approve. They apply when Acme Mac wakes.")
         XCTAssertEqual(InboxPhoneText.appliesWhenAwake(verbs: [], hub: ""), "They apply when your tower wakes.")
-        XCTAssertEqual(InboxPhoneText.approvalsSummary(["Send a Slack message"]), "Send a Slack message")
-        XCTAssertEqual(
-            InboxPhoneText.approvalsSummary(["Send a Slack message", "Create a Jira issue", "Reply", "Remind"]),
-            "Send a Slack message · Create a Jira issue · 2 more"
-        )
+        XCTAssertEqual(InboxPhoneText.filterMenuLabel("Release acme 2.0"), "Release acme 2.0 ▾")
+        XCTAssertEqual(InboxPhoneText.threadFold(3, isFolded: true), "▸ 3 more threads")
+        XCTAssertEqual(InboxPhoneText.threadFold(1, isFolded: false), "▾ 1 more thread")
+        XCTAssertEqual(InboxPhoneText.earlierFold(9, isFolded: true), "▸ 9")
+        XCTAssertEqual(InboxPhoneText.earlierFold(9, isFolded: false), "▾ 9")
+        XCTAssertEqual(InboxPhoneText.filterEmpty, "Nothing here right now.")
+        XCTAssertEqual(InboxPhoneText.waitingCount(4), "4 waiting")
+        XCTAssertEqual(InboxPhoneText.later, "Later")
+        XCTAssertEqual(InboxPhoneText.markAsRead, "Mark as Read")
+        XCTAssertEqual(InboxPhoneText.historyHeader, "History")
+        XCTAssertEqual(InboxTowerText.openOnTower(.mac), "Open on the Mac")
+        XCTAssertEqual(InboxPhoneText.nothingForThisDay, "Nothing for this day.")
         let at = now.addingTimeInterval(-7_200)
         XCTAssertEqual(
             InboxPhoneText.cardHeader(automation: "Weekly mail roundup", run: 12, at: at, living: false, now: now),
@@ -76,19 +82,16 @@ final class InboxPhoneTextTests: XCTestCase {
 
     func testCardRowsMetaLines() throws {
         let feed = DemoSeed.Inbox.feed(now: now)
-        func row(_ id: String, preview: Bool = false) throws -> InboxCardRowModel {
+        func row(_ id: String) throws -> InboxCardRowModel {
             let card = try XCTUnwrap(feed.cards.first { $0.id == id })
             let model = InboxCardModel(card: card, platform: .phone, grants: .all, blocksReadable: true, now: now)
-            return InboxCardRowModel(model, now: now, showsPreview: preview)
+            return InboxCardRowModel(model, now: now)
         }
         let waiting = try row(DemoSeed.Inbox.waitingForMe)
         XCTAssertEqual(waiting.meta, "3 waiting · updated 6 min ago")
         XCTAssertEqual(waiting.waiting, 3)
-        XCTAssertTrue(waiting.unread)
         XCTAssertEqual(try row(DemoSeed.Inbox.roundup).meta, "ϟ run #12 · 2 h ago")
         XCTAssertEqual(try row(DemoSeed.Inbox.checklist).meta, "Updated 12 min ago · living")
-        XCTAssertNil(try row(DemoSeed.Inbox.checklist).preview, "the root shows no preview")
-        XCTAssertEqual(try row(DemoSeed.Inbox.checklist, preview: true).preview, "4 of 9 items green · 2 blockers")
         XCTAssertNil(try row(DemoSeed.Inbox.roundup).waiting)
     }
 
@@ -97,7 +100,7 @@ final class InboxPhoneTextTests: XCTestCase {
         card.legacy = LegacySection(kind: .morningBrief, items: [
             LegacyItem(refKind: .planItem, id: 7, title: "Standup", subtitle: "", preview: "", stamp: "2026-11-16T08:30:00Z", end: "",
                        unread: false, high: false, stopped: false, done: false, date: "")
-        ], attention: [])
+        ], attention: [], history: [], historyMore: false, dayTitle: "")
         XCTAssertEqual(InboxPlanTime.start(of: 7, in: card, timeZone: try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))), "09:30")
         XCTAssertEqual(InboxPlanTime.start(of: 7, in: card, timeZone: try XCTUnwrap(TimeZone(identifier: "America/New_York"))), "03:30")
         XCTAssertNil(InboxPlanTime.start(of: 8, in: card, timeZone: .current))
@@ -110,9 +113,8 @@ final class InboxPhoneTextTests: XCTestCase {
         let row = try XCTUnwrap(model.refRows.first)
         guard case let .document(document) = ArtifactDocument.decode(card.blocks) else { return XCTFail("the demo card reads") }
         let detail = InboxRowDetailModel(row: row, document: document)
-        XCTAssertEqual(detail.who, "Colleague A")
+        XCTAssertEqual(detail.who, "Colleague A in #acme-release", "Go's row title whole, never parsed")
         XCTAssertEqual(detail.initials, "CA")
-        XCTAssertEqual(detail.place, "#acme-release")
         XCTAssertEqual(detail.badge?.text, "26 h")
         XCTAssertEqual(detail.openTitle, "Open in Slack ↗")
         XCTAssertTrue(detail.text.hasPrefix("Can you sign off"))

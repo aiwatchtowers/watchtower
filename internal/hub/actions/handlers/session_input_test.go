@@ -124,6 +124,11 @@ type linePort struct {
 	// startGate, when set, holds Start until it is closed.
 	startGate chan struct{}
 	stops     []int64
+	// launches is the launch of each StopLaunch, by stops' order.
+	launches []uint64
+	// duringStop, when set, runs once inside the next StopLaunch; a non-nil
+	// answer is that StopLaunch's (nothing stopped).
+	duringStop func() error
 }
 
 func (p *linePort) Live(ctx context.Context, id int64) (LiveRun, bool, error) {
@@ -162,6 +167,29 @@ func (p *linePort) Stop(_ context.Context, id int64) error {
 	defer p.mu.Unlock()
 	p.stops = append(p.stops, id)
 	return nil
+}
+
+func (p *linePort) StopLaunch(_ context.Context, id int64, launch uint64) error {
+	p.mu.Lock()
+	f := p.duringStop
+	p.duringStop = nil
+	p.mu.Unlock()
+	if f != nil {
+		if err := f(); err != nil {
+			return err
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stops = append(p.stops, id)
+	p.launches = append(p.launches, launch)
+	return nil
+}
+
+func (p *linePort) launchCalls() []uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.launches)
 }
 
 func (p *linePort) stopCalls() []int64 {

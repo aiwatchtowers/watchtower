@@ -143,7 +143,7 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 	if h.d.Windows != nil {
 		var err error
 		if known, err = h.d.Windows.Published(ctx, sessionID); err != nil {
-			return failed(reasonWriteFailed, err.Error())
+			return writeFailed("session_chat_request: reading the published sessions", err, sessionUnreadableMessage)
 		}
 	}
 	if !known {

@@ -153,10 +153,18 @@ func TestChatArtifactSource_SkipsSpecReviewThreads(t *testing.T) {
 // TestChatArtifactSource_SkipsTuningChats: an artifact kept from a tuning
 // chat is never indexed: Changed, Keys and Build all leave it out.
 func TestChatArtifactSource_SkipsTuningChats(t *testing.T) {
+	for _, contextType := range []string{"analytics_tuning", "inbox_tuning"} {
+		t.Run(contextType, func(t *testing.T) { assertTuningChatArtifactSkipped(t, contextType) })
+	}
+}
+
+// assertTuningChatArtifactSkipped: Analytics' tuning chat and the Inbox's
+// Tune chat (spec 2026-11-28 §4) alike.
+func assertTuningChatArtifactSkipped(t *testing.T, contextType string) {
 	ctx := context.Background()
 	d := db.OpenTestDB(t)
 	seedChatArtifact(t, d, 1, "document", "Plan", "body")
-	exec(t, d, `UPDATE chat_conversations SET context_type = 'analytics_tuning', context_id = 'main' WHERE id = 5`)
+	exec(t, d, `UPDATE chat_conversations SET context_type = ?, context_id = 'main' WHERE id = 5`, contextType)
 	exec(t, d, `INSERT INTO chat_knowledge_artifacts (conversation_id, artifact_key, version, kept_at) VALUES (5, 'plan', 1, '2026-10-24T10:00:00Z')`)
 
 	src := chatArtifactSource{}

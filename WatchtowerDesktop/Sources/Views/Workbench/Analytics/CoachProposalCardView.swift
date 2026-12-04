@@ -46,18 +46,6 @@ struct CoachProposalCardView: View {
     let onEdit: () -> Void
     @State private var confirmDecline = false
 
-    static func metricLabel(_ metric: String) -> String {
-        switch metric {
-        case "corrections": "corrections"
-        case "task_hours": "time per task"
-        case "task_cost_usd": "cost per task"
-        case "owner_loop": "you in the loop"
-        case "spec_findings": "review findings"
-        case "review_comments": "review comments"
-        default: metric
-        }
-    }
-
     static func hasEdit(_ proposal: CoachProposal) -> Bool { proposal.destination != "claude_settings_allow" }
 
     var body: some View {
@@ -66,7 +54,7 @@ struct CoachProposalCardView: View {
         let busy = coach.pending.contains(proposal.id)
         VStack(alignment: .leading, spacing: Spacing.regular) {
             HStack(spacing: Spacing.compact) {
-                Chip(text: "moves: \(Self.metricLabel(proposal.metric))", color: Color.accentColor)
+                Chip(text: proposal.movesChip, color: Color.accentColor)
                 Chip(text: proposal.destinationLabel, color: .secondary)
             }
             Text(proposal.title).font(.headline)

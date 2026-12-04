@@ -140,14 +140,17 @@ extension AppState {
 
     /// A `save_automation` proposal's **Open Draft**: the recipe it proposes
     /// in the editor panel, unsaved — over the saved automation it replaces,
-    /// or as a new draft in its scope. Only the owner's press there saves.
+    /// or as a new draft in its scope. Only the owner's press there saves:
+    /// refused when the file changed since the proposal, and then the
+    /// proposal is settled as done (ask #1985). Opening or discarding the
+    /// draft leaves the proposal pending.
     func openSaveProposalDraft(_ model: SaveAutomationCardModel) {
         let savedID = model.isNew ? nil : savedAutomationID(path: model.path)
         switch SaveProposalDraftOpening(model: model, savedID: savedID, workbenches: inboxWorkbenches) {
         case .existing(let id):
-            openAutomationEditor(.existing(id, startText: model.recipeText))
+            openAutomationEditor(.existing(id, startText: model.recipeText), proposal: model.proposalLink)
         case .newDraft(let scope):
-            openAutomationDraft(text: model.recipeText, scope: scope)
+            openAutomationDraft(text: model.recipeText, scope: scope, proposal: model.proposalLink)
         case .workbenchGone(let id):
             actionStripViewModel?.lastError = "The workbench of this automation (#\(id)) is gone."
         }

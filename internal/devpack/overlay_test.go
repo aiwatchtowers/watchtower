@@ -216,7 +216,7 @@ func TestInstallWorkbench_OverlaysUnreadKeepsCopies(t *testing.T) {
 		t.Fatalf("unread status must not ask for a Repair: %+v %v", st.Skill, err)
 	}
 	unread.PresetNone = true // not even a preset removal writes
-	if _, err := SyncMethodology(unread); err != nil {
+	if _, err := SyncMethodology(t.Context(), unread); err != nil {
 		t.Fatalf("methodology: %v", err)
 	}
 	if readTestFile(t, rep.Skill.Path) != core || readTestFile(t, rep.Flow.Path) != flow {
@@ -292,7 +292,7 @@ func TestSyncMethodology_RendersTheFlowOverlay(t *testing.T) {
 	}
 	o.PresetNone = false
 	o.Overlays = Overlays{FlowSkillName: {"Plan first."}}
-	rep, err := SyncMethodology(o)
+	rep, err := SyncMethodology(t.Context(), o)
 	if err != nil {
 		t.Fatalf("methodology: %v", err)
 	}

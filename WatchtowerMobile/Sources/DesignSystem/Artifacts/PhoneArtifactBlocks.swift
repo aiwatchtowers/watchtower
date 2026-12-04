@@ -445,9 +445,42 @@ struct PhoneArtifactButtons: View {
                     .opacity(state.enabled ? 1 : PhoneOpacity.disabled)
                 }
             }
-            ForEach(Array(states.compactMap(\.note).enumerated()), id: \.offset) { _, note in
-                Text(note).font(TypeScale.meta).foregroundStyle(.secondary)
+            ForEach(Self.lines(buttons, states), id: \.index) { line in
+                VStack(alignment: .leading, spacing: Spacing.compact) {
+                    if let note = line.note {
+                        Text(note).font(TypeScale.meta).foregroundStyle(.secondary)
+                    }
+                    if let recovery = line.recovery {
+                        Button(recovery) { inputs.onRecover(line.index) }
+                            .buttonStyle(PhoneArtifactButtonStyle(primary: false))
+                            .accessibilityLabel(line.recoveryLabel)
+                    }
+                }
             }
+        }
+    }
+
+    /// One button's line under the row: its note, and its recovery (Refresh) beside it.
+    struct Line: Equatable {
+        let index: Int
+        let note: String?
+        let recovery: String?
+        /// The recovery as VoiceOver reads it: named by its button.
+        let recoveryLabel: String
+    }
+
+    /// The buttons' lines, each recovery kept with its own note. When more than one button offers a recovery, those
+    /// notes are named by their button ("Reply: Didn't confirm…"), so two Refreshes are told apart.
+    static func lines(_ buttons: [PhoneArtifactButton], _ states: [PhoneArtifactButtonState]) -> [Line] {
+        let shown = zip(buttons, states).filter { $0.1.note != nil || $0.1.recoveryTitle != nil }
+        let recoveries = shown.filter { $0.1.recoveryTitle != nil }.count
+        return shown.map { button, state in
+            let named = recoveries > 1 && state.recoveryTitle != nil
+            return Line(
+                index: button.index,
+                note: state.note.map { named ? "\(button.label): \($0)" : $0 },
+                recovery: state.recoveryTitle,
+                recoveryLabel: "\(state.recoveryTitle ?? "") \(button.label)")
         }
     }
 }

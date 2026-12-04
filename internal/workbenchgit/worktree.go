@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"watchtower/internal/gitdir"
 )
 
 // RefusedUnborn is the refusal for a repository with no commit to cut a
@@ -136,10 +138,10 @@ func openForWorktree(ctx context.Context, o Options) (res WorktreeResult, r *rep
 func (r *repo) placeWorktree(ctx context.Context, p paths, res *WorktreeResult, prefix, slug string) {
 	res.Branch = worktreeBranchRoot + slug
 	res.Path = filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), slug)
-	if err := ensureExcludeLine(p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
+	if err := ensureExcludeLine(ctx, p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
 		res.Warning = clip("adding the exclude line: " + err.Error())
 	}
-	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+	if err := ensureExcludeLine(ctx, p.commonDir, "include staging", includeStageExcludeLine); err != nil {
 		res.Warning = joinWarning(res.Warning, "adding the exclude line: "+err.Error())
 	}
 	unlock, err := LockWorktrees(ctx, p.commonDir)
@@ -230,19 +232,22 @@ func (r *repo) freeSlug(ctx context.Context, top, slug string, taken []string) (
 
 // ensureExcludeLine appends line, under a "# watchtower: <comment>" line,
 // to <commonDir>/info/exclude unless a line equal to it is already there;
-// the owner's lines are never rewritten.
-func ensureExcludeLine(commonDir, comment, line string) error {
+// the owner's lines are never rewritten. A line already present returns
+// after a lock-free read; an append runs under the exclude lock every
+// Watchtower writer of that file takes (gitdir.LockExclude), waited for with
+// ctx, and checks again under it.
+func ensureExcludeLine(ctx context.Context, commonDir, comment, line string) error {
 	file := filepath.Join(commonDir, "info", "exclude")
-	raw, err := os.ReadFile(file)
-	if err != nil && !os.IsNotExist(err) {
+	if _, has, err := readExcludeHas(file, line); err != nil || has {
 		return err
 	}
-	for l := range strings.SplitSeq(string(raw), "\n") {
-		if strings.TrimSpace(l) == line {
-			return nil
-		}
+	unlock, err := gitdir.LockExclude(ctx, commonDir)
+	if err != nil {
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+	defer unlock()
+	raw, has, err := readExcludeHas(file, line)
+	if err != nil || has {
 		return err
 	}
 	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
@@ -258,6 +263,21 @@ func ensureExcludeLine(commonDir, comment, line string) error {
 		werr = cerr
 	}
 	return werr
+}
+
+// readExcludeHas reads the exclude file (missing reads as empty) and reports
+// whether a line equal to line, spaces trimmed, is in it.
+func readExcludeHas(file, line string) (raw []byte, has bool, err error) {
+	raw, err = os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, false, err
+	}
+	for l := range strings.SplitSeq(string(raw), "\n") {
+		if strings.TrimSpace(l) == line {
+			return raw, true, nil
+		}
+	}
+	return raw, false, nil
 }
 
 // EnsureWorktree puts a placed session's worktree back at path from its

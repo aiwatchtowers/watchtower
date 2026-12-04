@@ -1106,3 +1106,395 @@ func TestCheck_TargetBranchKeepsUnicodeWhitespace(t *testing.T) {
 		}
 	}
 }
+
+// forEachRefs records the for-each-ref calls a Check runs (ExecRunner
+// otherwise); refuse, when set, refuses a call it matches.
+func forEachRefs(calls *[][]string, refuse func(args []string) bool) Runner {
+	return func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		if name == "git" && len(args) > 0 && args[0] == "for-each-ref" {
+			*calls = append(*calls, args)
+			if refuse != nil && refuse(args) {
+				return nil, 128, os.ErrPermission
+			}
+		}
+		return ExecRunner(ctx, d, in, name, args...)
+	}
+}
+
+// refPatterns is a for-each-ref call's patterns (its non-option arguments),
+// sorted.
+func refPatterns(args []string) []string {
+	var out []string
+	for _, a := range args[1:] {
+		if !strings.HasPrefix(a, "--") {
+			out = append(out, a)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// boardPatterns is refs/heads/<b> and refs/remotes/origin/<b> for each
+// distinct branch of board, sorted.
+func boardPatterns(board []db.BoardNode) []string {
+	var out []string
+	walkBoard(board, func(n db.BoardNode) {
+		for _, ref := range []string{"refs/heads/" + n.Target.Branch, "refs/remotes/origin/" + n.Target.Branch} {
+			if !slices.Contains(out, ref) {
+				out = append(out, ref)
+			}
+		}
+	})
+	slices.Sort(out)
+	return out
+}
+
+// TestNarrowRefReadAsksBoardBranches: every for-each-ref asks, case-
+// insensitively, only for the board's branches — one read where git has
+// %(ahead-behind), the fallback and --merged listings where it does not —
+// and the findings are the full read's (#2553).
+func TestNarrowRefReadAsksBoardBranches(t *testing.T) {
+	dir := newRepo(t)
+	board, want := gitRulesBoard()
+	var calls [][]string
+	var firstOK *bool // did the first for-each-ref (with %(ahead-behind)) answer
+	record := forEachRefs(&calls, nil)
+	run := func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		out, code, err := record(ctx, d, in, name, args...)
+		if firstOK == nil && name == "git" && len(args) > 0 && args[0] == "for-each-ref" {
+			ok := err == nil
+			firstOK = &ok
+		}
+		return out, code, err
+	}
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: run})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+	if len(calls) == 0 {
+		t.Fatal("no for-each-ref ran")
+	}
+	if *firstOK && len(calls) != 1 {
+		t.Fatalf("git answered the ahead-behind read: want that one listing alone, got %q", calls)
+	}
+	for _, c := range calls {
+		if !slices.Contains(c, "--ignore-case") {
+			t.Fatalf("the narrow read must fold case: %q", c)
+		}
+		if got, want := refPatterns(c), boardPatterns(board); !slices.Equal(got, want) {
+			t.Fatalf("patterns %q, want %q", got, want)
+		}
+	}
+}
+
+// TestNarrowRefReadOldGit: on a git before 2.41 (the ahead-behind atom
+// refused) the fallback read and the --merged listings ask for the same
+// branches, and the findings are unchanged.
+func TestNarrowRefReadOldGit(t *testing.T) {
+	dir := newRepo(t)
+	board, want := gitRulesBoard()
+	var calls [][]string
+	refuse := func(args []string) bool { return strings.Contains(strings.Join(args, " "), "%(ahead-behind") }
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: forEachRefs(&calls, refuse)})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+	var merged int
+	for _, c := range calls {
+		if !slices.Contains(c, "--ignore-case") || !slices.Equal(refPatterns(c), boardPatterns(board)) {
+			t.Fatalf("every read is narrowed: %q", c)
+		}
+		if slices.ContainsFunc(c, func(a string) bool { return strings.HasPrefix(a, "--merged=") }) {
+			merged++
+		}
+	}
+	if len(calls) != 3 || merged != 1 {
+		t.Fatalf("want the refused read, the fallback and one --merged listing (one base), got %q", calls)
+	}
+}
+
+// TestNarrowRefReadCaseFolded: a board branch Feature/X whose ref is
+// feature/x comes back from the narrow read in its own case, and gets the
+// verdict the board's own spelling gets — with no config read added.
+func TestNarrowRefReadCaseFolded(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "checkout", "-q", "-b", "feature/x")
+	commitFile(t, dir, "x.txt", "x\n", "x")
+	gitRun(t, dir, "checkout", "-q", "main")
+	if _, err := os.Stat(filepath.Join(dir, ".git", "refs", "heads", "Feature", "X")); err != nil {
+		t.Skip("case-sensitive file system: git resolves refs by exact case")
+	}
+	var names []string
+	returned := false
+	run := func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		names = append(names, name+" "+strings.Join(args, " "))
+		out, code, err := ExecRunner(ctx, d, in, name, args...)
+		if err == nil && len(args) > 0 && args[0] == "for-each-ref" {
+			// Whatever the format (the ahead-behind record, the older one,
+			// a --merged listing), the ref comes back as a field of its own.
+			for line := range strings.Lines(string(out)) {
+				returned = returned || slices.Contains(strings.Split(strings.TrimSuffix(line, "\n"), " "), "refs/heads/feature/x")
+			}
+		}
+		return out, code, err
+	}
+	folded := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Feature/X", time.Hour)}, Options{Folder: dir, Now: testNow, Run: run})
+	exact := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "feature/x", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if !returned {
+		t.Error("the narrow read did not return refs/heads/feature/x in its own case")
+	}
+	if got, want := kinds(folded), kinds(exact); fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(want) != fmt.Sprint(map[int][]string{1: {KindDoneUnmerged}}) {
+		t.Fatalf("Feature/X %v, feature/x %v", got, want)
+	}
+	for _, n := range names {
+		if strings.HasPrefix(n, "git config") {
+			t.Fatalf("no config read: %q", n)
+		}
+	}
+}
+
+// TestNoBranchesNoRefRead: a board whose checked targets carry no branch —
+// none at all, or only a closed one under OpenOnly — runs no for-each-ref.
+func TestNoBranchesNoRefRead(t *testing.T) {
+	dir := newRepo(t)
+	for name, c := range map[string]struct {
+		board []db.BoardNode
+		o     Options
+	}{
+		"no branch":         {[]db.BoardNode{node(1, "in_progress", "", time.Hour), node(2, "done", "", time.Hour)}, Options{}},
+		"closed, open only": {[]db.BoardNode{node(1, "in_progress", "", time.Hour), node(2, "done", "open", time.Hour)}, Options{OpenOnly: true}},
+		"done long ago":     {[]db.BoardNode{node(1, "done", "open", 30*24*time.Hour)}, Options{}},
+	} {
+		var calls [][]string
+		o := c.o
+		o.Folder, o.Now, o.Run = dir, testNow, forEachRefs(&calls, nil)
+		r := Check(context.Background(), 1, c.board, o)
+		if len(calls) != 0 || !r.Git {
+			t.Fatalf("%s: want a git check with no for-each-ref, got git=%v %q", name, r.Git, calls)
+		}
+	}
+}
+
+// A git that refuses the narrow read (--ignore-case: before 2.12) reads
+// every branch as before, with the same findings.
+func TestNarrowRefReadFailureReadsAll(t *testing.T) {
+	dir := newRepo(t)
+	board, want := gitRulesBoard()
+	var calls [][]string
+	refuse := func(args []string) bool { return slices.Contains(args, "--ignore-case") }
+	r := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow, Run: forEachRefs(&calls, refuse)})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("findings %v, want %v", got, want)
+	}
+	if len(calls) == 0 {
+		t.Fatal("no for-each-ref ran")
+	}
+	if last := calls[len(calls)-1]; !slices.Equal(refPatterns(last), []string{"refs/heads", "refs/remotes/origin"}) {
+		t.Fatalf("want the full read after the refused narrow ones, got %q", calls)
+	}
+}
+
+// A board branch Бета whose loose ref is бета: git's --ignore-case folds
+// ASCII only, so the narrow read does not return it; the miss is not taken
+// for absence and the ref resolves on its own — never branch_missing, the
+// verdict of the ref's own spelling (review round 1).
+func TestNarrowRefReadNonASCIICase(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "checkout", "-q", "-b", "бета")
+	commitFile(t, dir, "y.txt", "y\n", "y")
+	gitRun(t, dir, "checkout", "-q", "main")
+	if _, err := os.Stat(filepath.Join(dir, ".git", "refs", "heads", "Бета")); err != nil {
+		t.Skip("case-sensitive file system: git resolves refs by exact case")
+	}
+	folded := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Бета", time.Hour)}, Options{Folder: dir, Now: testNow})
+	exact := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "бета", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if got, want := kinds(folded), kinds(exact); fmt.Sprint(got) != fmt.Sprint(want) || fmt.Sprint(want) != fmt.Sprint(map[int][]string{1: {KindDoneUnmerged}}) {
+		t.Fatalf("Бета %v, бета %v", got, want)
+	}
+}
+
+// A narrow read's miss is absence only for an ASCII name: an ASCII ref it
+// did not return is missing with no further git call, a non-ASCII one is
+// resolved on its own (rev-parse), and so is a ref it never asked for.
+func TestNarrowMissTrustedOnlyForASCII(t *testing.T) {
+	var resolved []string
+	run := func(_ context.Context, _ string, _ []byte, _ string, args ...string) ([]byte, int, error) {
+		switch args[0] {
+		case "for-each-ref":
+			return nil, 0, nil // the narrow read returns nothing
+		case "rev-parse":
+			resolved = append(resolved, args[len(args)-1])
+			if slices.Contains(args, "--symbolic-full-name") {
+				return []byte(args[len(args)-1] + "\n"), 0, nil // the ref itself
+			}
+			return []byte("c0ffee\n"), 0, nil
+		case "log":
+			return []byte("0\n"), 0, nil
+		}
+		return nil, 128, os.ErrPermission
+	}
+	g := &gitState{o: Options{Folder: t.TempDir(), Run: run}, defaultName: "main", bases: []string{"base"},
+		wanted: []string{"abc", "Бета"}}
+	for _, c := range []struct {
+		ref      string
+		sha      string
+		resolves bool
+	}{
+		{"refs/heads/abc", "", false},
+		{"refs/remotes/origin/abc", "", false},
+		{"refs/heads/Бета", "c0ffee", true},
+		{"refs/heads/notasked", "c0ffee", true},
+	} {
+		resolved = nil
+		info, known := g.lookup(context.Background(), c.ref)
+		if !known || info.sha != c.sha || (len(resolved) > 0) != c.resolves {
+			t.Fatalf("%s: sha %q known %v, resolved %q; want sha %q, resolved %v", c.ref, info.sha, known, resolved, c.sha, c.resolves)
+		}
+	}
+}
+
+// A tag named refs/heads/<b> is not branch b: a non-ASCII board branch the
+// narrow read did not return, whose name rev-parse's DWIM resolves through
+// refs/tags/refs/heads/<b>, is missing — never the tag's commit (review
+// round 2).
+func TestNarrowRefReadNonASCIIMissIgnoresTags(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "tag", "refs/heads/ветка", "open")
+	r := Check(context.Background(), 1, []db.BoardNode{node(1, "in_progress", "ветка", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{1: {KindBranchMissing}}) {
+		t.Fatalf("a tag is not the branch: findings %v", got)
+	}
+}
+
+// namesItself takes the name rev-parse --symbolic-full-name prints for a
+// branch ref: the ref itself in any case, or the branch a symbolic branch
+// points at, answers; another ref git's DWIM found (a tag) is missing, and
+// a failed call is unknown (review round 3).
+func TestNamesItselfAcceptsBranchesOnly(t *testing.T) {
+	for printed, want := range map[string]bool{
+		"refs/heads/бета":                 true,
+		"refs/heads/БЕТА":                 true,
+		"refs/heads/topic":                true, // refs/heads/бета -> refs/heads/topic
+		"refs/remotes/origin/topic":       true,
+		"refs/tags/refs/heads/бета":       false,
+		"refs/remotes/refs/heads/бета":    false,
+		"refs/remotes/upstream/refs/бета": false,
+	} {
+		run := func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+			return []byte(printed + "\n"), 0, nil
+		}
+		g := &gitState{o: Options{Folder: t.TempDir(), Run: run}}
+		if exact, known := g.namesItself(context.Background(), "refs/heads/бета"); exact != want || !known {
+			t.Errorf("%s: exact %v known %v, want exact %v", printed, exact, known, want)
+		}
+	}
+	missing := func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+		return nil, 1, errors.New("exit status 1")
+	}
+	failed := func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+		return nil, 128, errors.New("exit status 128")
+	}
+	for name, c := range map[string]struct {
+		run   Runner
+		known bool
+	}{"no such ref": {missing, true}, "git failed": {failed, false}} {
+		g := &gitState{o: Options{Folder: t.TempDir(), Run: c.run}}
+		if exact, known := g.namesItself(context.Background(), "refs/heads/бета"); exact || known != c.known {
+			t.Errorf("%s: exact %v known %v, want false %v", name, exact, known, c.known)
+		}
+	}
+}
+
+// A non-ASCII board branch Бета that is a symbolic branch (refs/heads/бета
+// -> refs/heads/open) resolves through it as before Task 1, not as missing;
+// the narrow read cannot return it (git folds ASCII only), so this goes
+// through namesItself (review round 3).
+func TestNarrowRefReadSymbolicNonASCIIBranch(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "symbolic-ref", "refs/heads/бета", "refs/heads/open")
+	if _, err := os.Stat(filepath.Join(dir, ".git", "refs", "heads", "Бета")); err != nil {
+		t.Skip("case-sensitive file system: git resolves refs by exact case")
+	}
+	r := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Бета", time.Hour), node(2, "in_progress", "Бета", time.Hour)},
+		Options{Folder: dir, Now: testNow})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{}) {
+		// done with open work on the same branch: no done_but_unmerged;
+		// in progress and found: no branch_missing.
+		t.Fatalf("a symbolic branch is found, got %v", got)
+	}
+	r = Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Бета", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{1: {KindDoneUnmerged}}) {
+		t.Fatalf("the symbolic branch's work is open's: got %v", got)
+	}
+}
+
+// loggedGit makes ExecRunner's git a wrapper that appends each argv to a
+// log, one line per call, and runs the real git: it sees the filter-guard
+// listing and the -c pairs gitbin adds, which never pass through a Runner.
+func loggedGit(t *testing.T) (log string) {
+	t.Helper()
+	gitPath, ok := gitbin.Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "git")
+	log = filepath.Join(dir, "calls")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log + "'\nexec '" + gitPath + "' \"$@\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prev := locateGit
+	t.Cleanup(func() { locateGit = prev })
+	locateGit = func() (string, bool) { return fake, true }
+	return log
+}
+
+// hasConfigPair: argv (space-separated, as loggedGit logs it) holds "-c"
+// followed by exactly kv.
+func hasConfigPair(line, kv string) bool {
+	f := strings.Split(strings.TrimSuffix(line, "\n"), " ")
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "-c" && f[i+1] == kv {
+			return true
+		}
+	}
+	return false
+}
+
+// A filter driver added to the folder's config between two branches' squash
+// diffs within one check's repository state is blanked in the second diff:
+// the filter guard is listed for every content read, never kept for the run
+// (review: a per-run memo of it was dropped, #2553).
+func TestCheck_FilterDriverAddedMidRunIsBlanked(t *testing.T) {
+	dir := newRepo(t)
+	log := loggedGit(t)
+	ctx := context.Background()
+	repo := OpenRepository(ctx, dir, nil)
+	if got := repo.BranchMerge(ctx, "open"); got != BranchNotMerged {
+		t.Fatalf("open: %v", got)
+	}
+	gitRun(t, dir, "config", "filter.late.clean", "cat")
+	if got := repo.BranchMerge(ctx, "squash"); got != BranchMerged {
+		t.Fatalf("squash: %v", got)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diffs []string
+	for line := range strings.Lines(string(b)) {
+		if strings.Contains(line, " diff --no-color") {
+			diffs = append(diffs, line)
+		}
+	}
+	if len(diffs) != 2 {
+		t.Fatalf("want one squash diff per branch, got %q", diffs)
+	}
+	if hasConfigPair(diffs[0], "filter.late.clean=") {
+		t.Fatalf("no driver yet, first diff %q", diffs[0])
+	}
+	if !hasConfigPair(diffs[1], "filter.late.clean=") || !hasConfigPair(diffs[1], "filter.late.required=false") {
+		t.Fatalf("a driver added mid-run is not blanked: %q", diffs[1])
+	}
+}

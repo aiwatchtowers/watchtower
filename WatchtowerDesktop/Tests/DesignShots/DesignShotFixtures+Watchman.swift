@@ -9,7 +9,7 @@ import XCTest
 
 /// Design-only scenes for Watchman (#1824, spec
 /// `docs/superpowers/specs/2026-11-16-watchman-design.md` §2, §10, §11).
-/// The `journal-*` (the Correct… sheet too), `home-row`, `inbox-entry`,
+/// The `journal-*` (the Correct… sheet too), `home-row`,
 /// `settings-*`, `strip-*`, `target-panel-*` and `arm-first-time` frames draw
 /// the real views on fixture data; `tray-menu` draws the native menu as it
 /// reads, in the real copy; the rest are design-only (the strings are
@@ -37,7 +37,6 @@ enum WatchmanShotFixtures {
         case trayMenu = "tray-menu"
         case targetPanelArmed = "target-panel-armed"
         case targetPanelUnarmed = "target-panel-unarmed"
-        case inboxEntry = "inbox-entry"
         case settingsNotLearned = "settings-not-learned"
         case settingsRelabelling = "settings-relabelling"
         case journalNotRunning = "journal-not-running"
@@ -63,7 +62,6 @@ enum WatchmanShotFixtures {
                  .settingsAddLimit, .settingsProfileEdit: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
             case .targetPanelArmed, .targetPanelUnarmed: NSSize(width: 380, height: 0)
-            case .inboxEntry: NSSize(width: 420, height: 300)
             case .settingsNotLearned: NSSize(width: 640, height: 0)
             }
         }
@@ -111,7 +109,6 @@ enum WatchmanShotFixtures {
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
-            case .inboxEntry: InboxEntryMock()
             case .settingsNotLearned: WatchmanSettingsShot(json: WatchmanStatusFixtures.learning)
             case .settingsRelabelling: WatchmanSettingsShot(json: WatchmanStatusFixtures.relabelling, editing: WatchmanStatusFixtures.editing())
             }
@@ -552,28 +549,5 @@ private struct TrayMenuShot: View {
         .font(.body)
         .padding(.horizontal, Spacing.regular)
         .padding(.vertical, Spacing.tight)
-    }
-}
-
-// MARK: - Inbox source list
-
-/// The real `InboxFolderContentList` of the Inbox root with Watchman's row
-/// beside Morning brief, Track my threads and Idea finder; its literals
-/// mirror the format of the Go feed's journal card (`inboxfeed.watchmanCard`,
-/// pinned by `TestLegacy_WatchmanJournalCard`), not a feed read; its summary
-/// is what waits for the owner.
-private struct InboxEntryMock: View {
-    var body: some View {
-        let watchman = InboxFolderListRow(
-            id: InboxFolderEntry.watchman.id, kind: .legacy, title: WatchmanJournalCopy.title, summary: "2 waiting",
-            detail: "Night of 16 Nov · 14 decided · 2 unsure", unread: true)
-        let others = Copy.inboxOthers.map {
-            InboxFolderListRow(id: $0.id, kind: .legacy, title: $0.title, summary: $0.summary, detail: $0.detail)
-        }
-        return InboxFolderContentList(content: InboxFolderListContent(
-            folderKind: .root, folderTitle: Copy.inboxRoot, rows: [watchman] + others, selection: "watchman"
-        ))
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .detailBackground()
     }
 }

@@ -71,9 +71,9 @@ final class AppState {
     @ObservationIgnored private(set) lazy var homeCenter = HomeCenter(
         readiness: readinessCenter,
         environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
-        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard),
-        performer: AppHomeFeedPerformer(appState: self)
+        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard)
     )
+    @ObservationIgnored private(set) lazy var homeInbox = makeHomeInbox() // Waiting for you (`AppState+HomeInbox`)
 
     /// Home's Learn Watchtower zone (#718): the guide's cards and the seen
     /// state. Started with the main app's DB wiring, after `homeCenter`.
@@ -525,10 +525,10 @@ final class AppState {
     /// The tower's queued daemon start; a second Retry waits for it.
     @ObservationIgnored var towerDaemonStart: Task<Void, Never>?
     @ObservationIgnored var wireAppDatabaseOverride: ((DatabaseManager) -> Void)?
+    @ObservationIgnored var automationsRunnerOverride: (any CLIRunnerProtocol)? // tests: Automations' CLI
     /// `shutdownChat()`'s CLI fallback; tests record it instead.
     @ObservationIgnored var chatShutdownCLI: @MainActor () async -> Void = { await DaemonManager.chatShutdownBounded() }
-    /// Test seam: the readiness inputs without the live config, workspace
-    /// directory and stamps.
+    /// Test seam: the readiness inputs without the live config, workspace directory and stamps.
     @ObservationIgnored var readinessEnvironmentOverride: (any ReadinessEnvironment)?
     /// Test seams: Home's inputs, and the suite its Getting ready memory lives in.
     @ObservationIgnored var homeEnvironmentOverride: (any HomeEnvironment)?
@@ -1344,7 +1344,7 @@ final class AppState {
 
     func initAutomations(dbPool: DatabasePool) {
         guard automationsViewModel == nil else { return }
-        let runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
+        let runner: any CLIRunnerProtocol = automationsRunnerOverride ?? ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
         let cli = AutomationsCLI(runner: runner)
         let notifier = AutomationRunNotifier()
         let watch = AutomationFailureWatch(defaults: .standard, workspace: dbPool.path, notifier: notifier)

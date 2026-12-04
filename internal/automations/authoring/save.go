@@ -91,7 +91,7 @@ func NewSaveAutomation(d Deps) *tools.Tool {
 		InputSchema: saveSchema(),
 		Access:      tools.AccessWrite,
 		AlwaysAsk:   true,
-		Surfaces:    []string{"main", tools.AutomationEditorSurface},
+		Surfaces:    []string{"main", tools.AutomationEditorSurface, tools.SurfaceInboxTuning},
 		Validate: func(_ context.Context, database *db.DB, raw json.RawMessage) error {
 			_, r, err := parseSave(raw)
 			if err != nil {

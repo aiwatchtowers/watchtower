@@ -148,3 +148,67 @@ final class WorkbenchCLIFolderTests: XCTestCase {
         XCTAssertEqual(unread.summaryLines, [.init(text: "The other folders were not set up: database is locked", problem: true)])
     }
 }
+
+/// `workbench folder automations --json` (#2596): the five states, a state a
+/// newer CLI may send, the arrays and the argv.
+final class FolderAutomationsDecodingTests: XCTestCase {
+    private func decode(_ json: String) throws -> FolderAutomations {
+        try JSONDecoder().decode(FolderAutomations.self, from: Data(json.utf8))
+    }
+
+    func testEveryStateDecodes() throws {
+        let states: [(String, FolderAutomationsState)] = [
+            ("git", .git), ("local", .local), ("overridden", .overridden),
+            ("ignored_elsewhere", .ignoredElsewhere), ("not_git", .notGit)
+        ]
+        for (raw, state) in states {
+            let got = try decode(#"{"folder_id":5,"state":"\#(raw)","tracked":[],"staged_removal":[],"untracked":[]}"#)
+            XCTAssertEqual(got.state, state, raw)
+            XCTAssertEqual(got.folderID, 5)
+        }
+    }
+
+    func testANewerStateDecodesAsUnknown() throws {
+        let got = try decode(#"{"folder_id":5,"state":"something_new","tracked":[],"staged_removal":[],"untracked":[]}"#)
+        XCTAssertEqual(got.state, .unknown)
+    }
+
+    func testArraysAndOptionalFields() throws {
+        let empty = try decode(#"{"folder_id":5,"state":"git","tracked":[],"staged_removal":[],"untracked":[]}"#)
+        XCTAssertEqual(empty.tracked, [])
+        XCTAssertEqual(empty.stagedRemoval, [])
+        XCTAssertEqual(empty.untracked, [])
+        XCTAssertNil(empty.ignoredBy)
+        XCTAssertNil(empty.warning)
+
+        let full = try decode(#"{"folder_id":5,"state":"ignored_elsewhere","ignored_by":".gitignore:12:.watchtower/","#
+            + #""tracked":[".watchtower/automations/a.md"],"staged_removal":["b.md"],"untracked":["c.md"],"warning":"careful"}"#)
+        XCTAssertEqual(full, FolderAutomations(folderID: 5, state: .ignoredElsewhere, ignoredBy: ".gitignore:12:.watchtower/",
+                                               tracked: [".watchtower/automations/a.md"], stagedRemoval: ["b.md"],
+                                               untracked: ["c.md"], warning: "careful"))
+    }
+
+    func testArgvAndARefusal() async throws {
+        let ok = #"{"folder_id":5,"state":"local","tracked":[],"staged_removal":[],"untracked":[]}"#
+        let runner = FakeCLIRunner(stdout: Data(ok.utf8))
+        let cli = WorkbenchCLI(runner: runner)
+        _ = try await cli.folderAutomations(workbenchID: 7, folderID: 5)
+        _ = try await cli.folderAutomations(workbenchID: 7, folderID: 5, set: .local)
+        _ = try await cli.folderAutomations(workbenchID: 7, folderID: 5, untrack: true)
+        XCTAssertEqual(runner.invocations, [
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "5", "--json"],
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "5", "--set", "local", "--json"],
+            ["workbench", "folder", "automations", "--workbench", "7", "--folder", "5", "--untrack", "--json"]
+        ])
+
+        let refusal = #"{"ok":false,"error_code":"ignored_elsewhere","error":"ignored_elsewhere: .gitignore already ignores it"}"#
+        do {
+            _ = try await WorkbenchCLI(runner: FakeCLIRunner(stdout: Data(refusal.utf8)))
+                .folderAutomations(workbenchID: 7, folderID: 5, set: .git)
+            XCTFail("a refusal throws")
+        } catch let refused as FolderAutomationsRefusal {
+            XCTAssertEqual(refused.code, "ignored_elsewhere")
+            XCTAssertEqual(refused.localizedDescription, ".gitignore already ignores it", "the sentence without its code")
+        }
+    }
+}

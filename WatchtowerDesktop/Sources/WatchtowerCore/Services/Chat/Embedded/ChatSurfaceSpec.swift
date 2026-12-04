@@ -268,6 +268,19 @@ package struct ChatSurfaceSpec {
     /// Sent only while the conversation has no provider session yet.
     package let systemPrompt: @MainActor () -> String
     package let turnPrompt: @MainActor (ChatTurnInput) -> String
+    /// Whether the engine writes the Swift replay of the earlier turns
+    /// (`EmbeddedChatReplay`) ahead of `turnPrompt`. False for a surface
+    /// whose `ai query --compose` child builds the replay itself (the Inbox
+    /// Tune chat).
+    package let historyInPrompt: Bool
+    /// `--compose <surface>` (only `inbox_tuning`), static surface metadata:
+    /// the persisted turn's `ai query` builds the system prompt, the
+    /// per-turn blocks and the replay from the database itself, remembers a
+    /// `remember:` line in its own process and titles the chat (spec
+    /// 2026-11-28, "Where the prompt lives"). Such a conversation can also
+    /// get turns from another process (the phone's, through the hub), so the
+    /// engine re-derives its Retry from the newest stored reply.
+    package let compose: String?
     /// Runs once, only for a turn that streamed to its end (never a stopped
     /// or failed one). A result with no text to show still fails the turn.
     /// Async, so a surface that writes (the target chat's execute-mode
@@ -299,6 +312,8 @@ package struct ChatSurfaceSpec {
         ownerInstructions: Bool,
         systemPrompt: @escaping @MainActor () -> String,
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
+        historyInPrompt: Bool = true,
+        compose: String? = nil,
         postTurn: @escaping @MainActor (ChatPostTurnInput) async -> ChatPostTurnResult = ChatPostTurnResult.identity,
         willSend: @escaping @MainActor (String) -> Bool = { _ in true },
         mayContinue: @escaping @MainActor () -> Bool = { true },
@@ -313,6 +328,8 @@ package struct ChatSurfaceSpec {
         self.ownerInstructions = ownerInstructions
         self.systemPrompt = systemPrompt
         self.turnPrompt = turnPrompt
+        self.historyInPrompt = historyInPrompt
+        self.compose = compose
         self.postTurn = postTurn
         self.willSend = willSend
         self.mayContinue = mayContinue

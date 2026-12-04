@@ -36,8 +36,7 @@ struct SessionChatView: View {
             }
         }
         .background(Color(.systemBackground))
-        .navigationTitle("Subagent")
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle("Subagent")
         .toolbar {
             if let badge = agents?.badge {
                 ToolbarItem(placement: .topBarTrailing) {

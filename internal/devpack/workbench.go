@@ -297,14 +297,14 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 	legacyFolder := hadLegacyHooks || exists(legacySkillDir)
 	var errs []error
 	var err error
-	if rep.Excluded, err = EnsureGitExclude(o.Folder, workbenchExcludeLines); err != nil {
+	if rep.Excluded, err = EnsureGitExclude(ctx, o.Folder, workbenchExcludeLines); err != nil {
 		errs = append(errs, err)
 	}
 	rep.MCPRegistered, rep.LegacyMCPRemoved, err = registerWorkbenchMCP(ctx, o, legacyFolder || hooksErr != nil)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	errs = append(errs, installWorkbenchFiles(o, &rep, hadLegacyHooks)...)
+	errs = append(errs, installWorkbenchFiles(ctx, o, &rep, hadLegacyHooks)...)
 	return rep, errors.Join(errs...)
 }
 
@@ -312,7 +312,7 @@ func InstallWorkbench(ctx context.Context, o WorkbenchInstallOptions) (Workbench
 // skill in, the old one and its exclude line out, the hooks installed (the
 // legacy ones replaced in place), and the allow rules naming the old server
 // counted. Every step runs; the failures come back in order.
-func installWorkbenchFiles(o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
+func installWorkbenchFiles(ctx context.Context, o WorkbenchInstallOptions, rep *WorkbenchInstallReport, hadLegacyHooks bool) []error {
 	var errs []error
 	var err error
 	if err = skillDirsInside(o.Folder, o.skillsDir(), o.coreSkill(), o.flowSkill(), legacySkill()); err != nil {
@@ -325,7 +325,7 @@ func installWorkbenchFiles(o WorkbenchInstallOptions, rep *WorkbenchInstallRepor
 			errs = append(errs, err)
 		}
 	}
-	if err := RemoveGitExclude(o.Folder, goneExcludeLines(o.Folder, []string{legacySkillExcludeLine})); err != nil {
+	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, []string{legacySkillExcludeLine})); err != nil {
 		errs = append(errs, err)
 	}
 	var hookErr error
@@ -369,7 +369,7 @@ func RemoveWorkbench(ctx context.Context, o WorkbenchInstallOptions) error {
 		removeIfEmpty(filepath.Join(o.Folder, ".claude"))
 	}
 	lines := append(append([]string{}, workbenchExcludeLines...), legacySkillExcludeLine)
-	if err := RemoveGitExclude(o.Folder, goneExcludeLines(o.Folder, lines)); err != nil {
+	if err := RemoveGitExclude(ctx, o.Folder, goneExcludeLines(o.Folder, lines)); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

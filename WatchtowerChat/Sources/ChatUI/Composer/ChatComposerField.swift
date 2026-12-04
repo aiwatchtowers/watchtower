@@ -36,6 +36,9 @@ public struct ChatComposerFieldConfig {
     /// The Mac's paperclip opens a menu — "Paste …", titled by what the clipboard holds, and "Attach files…" —
     /// instead of the open panel (the Workchat, #2201 §4).
     public var pasteMenu = false
+    /// The round button is Stop only while this client may stop the running reply; otherwise Send, off while it runs
+    /// (the phone's Tune sheet: each device stops only its own turn).
+    public var stopOnlyWhenActive = false
 
     public init(
         placeholder: String,
@@ -327,6 +330,6 @@ public struct ChatComposerField: View {
 
     private var buttonMode: ComposerButtonMode {
         ComposerButtonMode.resolve(isStreaming: isStreaming, sendWhileStreaming: config.sendWhileStreaming,
-                                   canSend: canSend, canStop: onStop != nil)
+                                   canSend: canSend, canStop: onStop != nil, stopOnlyWhenActive: config.stopOnlyWhenActive)
     }
 }

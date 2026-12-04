@@ -1,8 +1,15 @@
 package db
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 )
+
+// purgeQuerier is a *sql.DB or a *sql.Tx.
+type purgeQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
 
 // AccountPurge is one row of the account_purges ledger (migration 00148,
 // board #601).
@@ -50,7 +57,11 @@ ORDER BY 1, 2`
 // ListPurgeAccounts returns every Slack, Google, Jira and Linear account with
 // its access facts.
 func (db *DB) ListPurgeAccounts() ([]PurgeAccount, error) {
-	rows, err := db.Query(listPurgeAccountsSQL)
+	return listPurgeAccounts(context.Background(), db.DB)
+}
+
+func listPurgeAccounts(ctx context.Context, q purgeQuerier) ([]PurgeAccount, error) {
+	rows, err := q.QueryContext(ctx, listPurgeAccountsSQL)
 	if err != nil {
 		return nil, fmt.Errorf("listing purge accounts: %w", err)
 	}
@@ -123,12 +134,16 @@ const accountPurgeColumns = `id, source, account_id, reason, scheduled_at, due_a
 // ListAccountPurges returns ledger rows newest first; openOnly keeps the
 // scheduled and running ones.
 func (db *DB) ListAccountPurges(openOnly bool) ([]AccountPurge, error) {
-	q := `SELECT ` + accountPurgeColumns + ` FROM account_purges`
+	return listAccountPurges(context.Background(), db.DB, openOnly)
+}
+
+func listAccountPurges(ctx context.Context, q purgeQuerier, openOnly bool) ([]AccountPurge, error) {
+	query := `SELECT ` + accountPurgeColumns + ` FROM account_purges`
 	if openOnly {
-		q += ` WHERE state IN ('scheduled', 'running')`
+		query += ` WHERE state IN ('scheduled', 'running')`
 	}
-	q += ` ORDER BY id DESC`
-	rows, err := db.Query(q)
+	query += ` ORDER BY id DESC`
+	rows, err := q.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("listing account purges: %w", err)
 	}
@@ -146,6 +161,27 @@ func (db *DB) ListAccountPurges(openOnly bool) ([]AccountPurge, error) {
 		return nil, fmt.Errorf("listing account purges: %w", err)
 	}
 	return out, nil
+}
+
+// PurgeSnapshot reads every account (ListPurgeAccounts) and the whole ledger
+// (ListAccountPurges(false)) in one read-only transaction, so a decision on
+// both — the purge hold — never sees a purge finished between its two reads
+// (#2559).
+func (db *DB) PurgeSnapshot(ctx context.Context) ([]PurgeAccount, []AccountPurge, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("reading the purge snapshot: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // read only: nothing to commit
+	accounts, err := listPurgeAccounts(ctx, tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	ledger, err := listAccountPurges(ctx, tx, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return accounts, ledger, nil
 }
 
 // AccountPurgeRunning reports whether the account has a running purge. The

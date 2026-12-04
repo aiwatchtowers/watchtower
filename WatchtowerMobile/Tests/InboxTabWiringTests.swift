@@ -33,14 +33,17 @@ final class InboxTabWiringTests: XCTestCase {
 
     private let ping = ArtifactRef(kind: .inboxItem, id: 301)
 
-    func testInboxIsTheSecondTab() {
-        XCTAssertEqual(RootTabView.Tab.allCases, [.now, .inbox, .workbench, .chats, .calendar])
+    func testInboxIsTheFirstTab() {
+        XCTAssertEqual(RootTabView.Tab.allCases, [.inbox, .workbench, .chats, .apps])
         XCTAssertEqual(RootTabView.Tab.inbox.title, "Inbox")
         XCTAssertEqual(RootTabView.Tab.inbox.systemImage, "tray")
         let navigation = AppNavigation()
-        navigation.inboxPath = [.folder(DemoSeed.Inbox.releaseID)]
+        navigation.tab = .inbox
+        navigation.inboxPath.append(InboxRoute.folder(DemoSeed.Inbox.releaseID))
+        navigation.inboxPath.append(AskRoute(id: 101))
         navigation.resetStacks()
-        XCTAssertEqual(navigation.inboxPath, [], "a hub switch starts the Inbox at its root")
+        XCTAssertTrue(navigation.inboxPath.isEmpty, "a hub switch starts the Inbox at its root")
+        XCTAssertEqual(navigation.tab, .inbox, "the tab is kept")
     }
 
     func testBadgeIsOrangeSumOfWaiting() throws {
@@ -48,12 +51,11 @@ final class InboxTabWiringTests: XCTestCase {
         XCTAssertEqual(center.badge(capability: "on"), 0, "nothing read yet")
         center.showForTour(feed: feed)
         let badge = center.badge(capability: "on")
-        XCTAssertEqual(badge, 5, "Needs approval's 2 and Waiting for me's 3")
+        XCTAssertEqual(badge, 7, "Needs approval's 4 and Waiting for me's 3")
         // Records an organization's policy left behind (POLICY-03 deletes them on the hub) or an older hub count nothing.
         XCTAssertEqual(center.badge(capability: InboxTabState.policyOffCapability), 0)
         XCTAssertEqual(center.badge(capability: nil), 0)
-        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 5)
-        XCTAssertEqual(RootTabView.Tab.now.badge(waitingCount: 9, inboxWaiting: badge), 9)
+        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 9 + badge, "Now's things and the Inbox's, summed")
         XCTAssertEqual(RootTabView.Tab.chats.badge(waitingCount: 9, inboxWaiting: 5), 0)
         RootTabView.configureTabBarAppearance()
         XCTAssertEqual(UITabBar.appearance().standardAppearance.stackedLayoutAppearance.normal.badgeBackgroundColor, .systemOrange)
@@ -66,6 +68,7 @@ final class InboxTabWiringTests: XCTestCase {
         }
         center.showForTour(feed: hidden)
         XCTAssertEqual(center.badge(capability: "on"), 3)
+        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 0, inboxWaiting: 3), 3, "the badge still counts the Inbox alone")
     }
 
     func testOptimisticHideThenTheHubWinsAfterTwoPublishes() async throws {
@@ -148,8 +151,7 @@ final class InboxTabWiringTests: XCTestCase {
         hub.transport.settle(actionID: "act-1", .applied(result: nil))
         await send.value
         XCTAssertFalse(center.hidden.isHidden(row.key), "a proposal keeps the row: it waits for the approval")
-        let detail = InboxRowDetailModel(row: row, document: try XCTUnwrap(Self.document(card)))
-        XCTAssertEqual(InboxText.replyIn(detail.place), "Reply in #acme-release")
+        XCTAssertEqual(InboxText.replyIn(""), "Reply", "the feed names no place: never \"Reply in \"")
     }
 
     func testMacOnlyActionsShowOnYourMac() throws {
@@ -179,7 +181,7 @@ final class InboxTabWiringTests: XCTestCase {
         let with = InboxApprovalModel(card: proposal, platform: .phone, grants: .all, now: now)
         XCTAssertTrue(with.canApprove)
         XCTAssertNil(with.approveNote)
-        XCTAssertEqual(with.approve(requestID: "r").params.argsSHA256, "args-101", "Approve pins the arguments drawn")
+        XCTAssertEqual(with.approve(requestID: "r")?.params.argsSHA256, "args-101", "Approve pins the arguments drawn")
 
         // The card draws without the grant (the disabled line in place of Approve).
         let model = try card(DemoSeed.Inbox.slackProposal, in: center, grants: Grants(permissions: false, typing: false))
@@ -232,11 +234,13 @@ final class InboxTabWiringTests: XCTestCase {
         await press.value
 
         XCTAssertEqual(InboxCardButtons.state(0, roundup, center: center).note, InboxText.didntConfirmPhone)
+        XCTAssertEqual(InboxCardButtons.state(0, roundup, center: center).recoveryTitle, InboxText.refresh, "Refresh drawn with the note")
         XCTAssertEqual(InboxText.didntConfirmPhone, "Didn't confirm — check on the Mac.")
         XCTAssertEqual(InboxText.refresh, "Refresh")
         let reads = center.reads
-        await center.refresh()
-        XCTAssertGreaterThan(center.reads, reads, "Refresh reads the Inbox again")
+        // The button's own Refresh, as the card screen wires it.
+        InboxCardButtons.inputs(roundup, center: center) { _ in PhoneRefRowActions() }.onRecover(0)
+        try await pollBounded({ center.reads > reads }, "Refresh reads the Inbox again")
         XCTAssertNil(center.rowState(InboxPress.buttonRow(roundup.id, 0)), "and the owner may press again")
     }
 
