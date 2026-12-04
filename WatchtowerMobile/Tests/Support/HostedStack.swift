@@ -7,15 +7,21 @@ import XCTest
 /// A live SwiftUI screen for a test: the view (with the app's environment and link model) as the root of a key window
 /// on the test host's scene, at the screen's size. `pump` turns the main run loop without waiting on the clock, so a
 /// change the test makes (a path set on `AppNavigation`) reaches UIKit's navigation controller within a bounded number
-/// of turns or the test fails.
+/// of turns or the test fails. While a stack is alive UIKit's animations are off for the whole process (pushes and
+/// pops end within those turns, not on the wall clock): every test that makes one calls `close()` (a `defer` right
+/// after it), which turns them back on.
 @MainActor
 final class HostedStack {
     /// The most run-loop turns `pump` takes.
     static let maxTurns = 20
 
     let window: UIWindow
+    private let animationsWereEnabled = UIView.areAnimationsEnabled
 
     init(_ view: some View, env: AppEnvironment, linking: LinkingViewModel) {
+        // A push or pop animates on the wall clock, which `pump`'s turns do not wait for: a slow runner found the
+        // stack still mid-transition (CI, #2543's PR). With animations off a transition ends within the turns.
+        UIView.setAnimationsEnabled(false)
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: UIScreen.main.bounds)
         if let scene {
@@ -54,10 +60,11 @@ final class HostedStack {
         return "depth \(navigation?.viewControllers.count ?? 0), transition \(navigation?.transitionCoordinator != nil)"
     }
 
-    /// Takes the window off the scene.
+    /// Takes the window off the scene and turns UIKit's animations back to what they were.
     func close() {
         window.isHidden = true
         window.rootViewController = nil
+        UIView.setAnimationsEnabled(animationsWereEnabled)
     }
 }
 
