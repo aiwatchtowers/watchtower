@@ -1018,3 +1018,77 @@ func TestDriftCache_FolderIdentityResolvesLinksFirst(t *testing.T) {
 		t.Fatalf("the repo root is another folder: %v", files)
 	}
 }
+
+// A refusal in one folder of the run voids another folder's passed probe:
+// two folder states of one repository (root and a subdirectory) share the
+// run's refusal count.
+func TestDriftCache_RefusalInOtherFolderProbesAgain(t *testing.T) {
+	dir := smallRepo(t)
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, "sub/a.txt", "a\n", "sub")
+	gitRun(t, dir, "checkout", "-q", "-b", "sq3", "main~1")
+	commitFile(t, dir, "q.txt", "q1\n", "q1")
+	commitFile(t, dir, "q.txt", "q1\nq2\n", "q2")
+	gitRun(t, dir, "checkout", "-q", "main")
+	for _, b := range []string{"sq2", "sq3"} {
+		gitRun(t, dir, "merge", "-q", "--squash", b)
+		gitRun(t, dir, "commit", "-q", "-m", "squash "+b)
+	}
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "in_progress", "sq2", time.Hour), node(2, "in_progress", "sq3", time.Hour)}
+	mustKinds(t, warmEqualsCold(t, dir, cacheDir, board, nil), map[int][]string{1: {KindMergedOpen}, 2: {KindMergedOpen}})
+
+	refused, probesA := false, 0
+	run := func(ctx context.Context, d string, in []byte, name string, args ...string) ([]byte, int, error) {
+		if name == "git" && len(args) > 0 && args[0] == "diff" {
+			if d == dir && slices.Contains(args, "--quiet") {
+				probesA++
+			}
+			if refused {
+				return nil, -1, fmt.Errorf("%w: a driver appeared", gitbin.ErrFilterGuard)
+			}
+		}
+		return ExecRunner(ctx, d, in, name, args...)
+	}
+	ctx := context.Background()
+	o := Options{Folder: dir, Now: testNow, Run: run, CacheDir: cacheDir, refusals: new(int)}
+	a := newGitState(ctx, o)
+	o.Folder = filepath.Join(dir, "sub")
+	b := newGitState(ctx, o)
+	if tip := a.branchState(ctx, "sq2"); tip.merge != merged {
+		t.Fatalf("sq2 in A: %+v", tip)
+	}
+	refused = true
+	if _, _, err := b.git(ctx, "diff", "--no-color", "main~1", "main"); !errors.Is(err, gitbin.ErrFilterGuard) {
+		t.Fatalf("B's read: %v", err)
+	}
+	if tip := a.branchState(ctx, "sq3"); tip.merge != unknown || !tip.failed {
+		t.Fatalf("sq3 in A after B's refusal: %+v", tip)
+	}
+	if probesA != 2 {
+		t.Fatalf("want A to probe again after B's refusal, got %d probes", probesA)
+	}
+}
+
+// A folder whose physical path cannot be resolved gets no cache (and the
+// note): a lexical fallback could take link/.. for another folder.
+func TestDriftCache_UnresolvedFolderNoCache(t *testing.T) {
+	if _, err := folderIdentity(filepath.Join(t.TempDir(), "gone", "deeper")); err == nil {
+		t.Fatal("a folder that does not resolve must be an error")
+	}
+	gitEnv(t)
+	repo := t.TempDir()
+	gitRun(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "README.md", "hello\n", "init")
+	common := filepath.Join(repo, ".git")
+	g := &gitState{o: Options{Folder: filepath.Join(t.TempDir(), "gone"), CacheDir: t.TempDir(), refusals: new(int),
+		Run: func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+			return []byte(common + "\n"), 0, nil
+		}}}
+	g.openCache(context.Background())
+	if g.cache != nil || !strings.HasPrefix(g.cacheNote, "drift cache not saved: ") {
+		t.Fatalf("cache %v note %q", g.cache, g.cacheNote)
+	}
+}

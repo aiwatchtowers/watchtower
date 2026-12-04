@@ -107,11 +107,13 @@ type driftCache struct {
 	// (known answers only), and the commits a base gained since one.
 	ancestor map[string]bool
 	gained   map[string][]string
-	// readable: a content read passed the filter guard in this run
-	// (contentReadable), and no refusal was seen since (gitState.git clears
-	// it). It only lets stored squash answers be used; every real content
-	// read still lists the filter config itself.
-	readable bool
+	// readable: a content read passed this folder's filter guard in this
+	// run (contentReadable) when the run had seen readableAt refusals; any
+	// refusal since, in any folder of the run (Options.refusals), voids it.
+	// It only lets stored squash answers be used; every real content read
+	// still lists the filter config itself.
+	readable   bool
+	readableAt int
 }
 
 // openCache keys the cache by the repository's common git directory and the
@@ -165,10 +167,8 @@ func folderIdentity(folder string) (string, error) {
 		}
 		folder = wd + string(filepath.Separator) + folder
 	}
-	if resolved, err := filepath.EvalSymlinks(folder); err == nil {
-		return resolved, nil
-	}
-	return filepath.Clean(folder), nil
+	// No lexical fallback: cleaning link/.. could name another folder.
+	return filepath.EvalSymlinks(folder)
 }
 
 // read is the file's entries; none when it is missing, unreadable, corrupt
@@ -342,12 +342,12 @@ func (g *gitState) reflogCached(ctx context.Context, branch, sha string) branchR
 // refusal fails the branch (and leaves the guard note) as the read itself
 // would have; it is asked again next time.
 func (g *gitState) contentReadable(ctx context.Context) bool {
-	if g.cache.readable {
+	if g.cache.readable && g.cache.readableAt == *g.o.refusals {
 		return true
 	}
 	base := g.bases[0]
 	_, _, err := g.git(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--quiet", base, base)
-	g.cache.readable = err == nil
+	g.cache.readable, g.cache.readableAt = err == nil, *g.o.refusals
 	return err == nil
 }
 

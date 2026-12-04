@@ -138,6 +138,9 @@ func newGitState(ctx context.Context, o Options) *gitState { return newGitStateA
 // newGitStateAgainst is newGitState with base (a branch name) in place of the
 // default branch; "" = the default branch.
 func newGitStateAgainst(ctx context.Context, o Options, base string) *gitState {
+	if o.refusals == nil {
+		o.refusals = new(int)
+	}
 	g := &gitState{o: o}
 	// No git call at all unless the folder is inside a repository, so a
 	// plain folder never spawns git; inside one, ExecRunner runs the git
@@ -301,8 +304,8 @@ func (g *gitState) git(ctx context.Context, args ...string) (string, int, error)
 		if g.guardNote == "" {
 			g.guardNote = "squash-merge checks skipped: " + err.Error()
 		}
-		if g.cache != nil {
-			g.cache.readable = false // the next stored answer probes again
+		if g.o.refusals != nil { // nil only in a hand-built test state
+			*g.o.refusals++ // every folder's next stored answer probes again
 		}
 	}
 	return string(out), code, err

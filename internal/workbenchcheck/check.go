@@ -146,6 +146,9 @@ type Options struct {
 	// CacheDir holds the verdict cache across runs, one file per repository
 	// (cache.go); "" = no cache. The check's only file write.
 	CacheDir string
+	// refusals counts filter-guard refusals across the run's folders
+	// (contentReadable); Check shares one, nil = the state's own.
+	refusals *int
 	// clock reads the time for the gh budget; nil = time.Now (tests set it).
 	clock func() time.Time
 }
@@ -239,6 +242,7 @@ func Check(ctx context.Context, workbenchID int64, board []db.BoardNode, o Optio
 		o.Run = ExecRunner
 	}
 	rep := Report{WorkbenchID: workbenchID, Findings: []Finding{}, Skipped: []FolderSkip{}}
+	o.refusals = new(int)
 	home := openFolder(ctx, o, o.Folder, true)
 	rep.Git = home.g.workTree
 	rep.Base = home.g.baseName()
