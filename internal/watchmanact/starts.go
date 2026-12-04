@@ -68,6 +68,15 @@ func knownAgent(kind string) string {
 	return ""
 }
 
+// errCapStale marks a cap hit whose card the cap park refused on fresh reads
+// (the target moved under another armed target, or its count is below the
+// cap now): no card, nothing settled, the request is tried again next pass.
+var errCapStale = errors.New("the cap changed since it was read")
+
+// beforeCapPark runs between canStart's count and the cap park; tests use
+// it to change the world there.
+var beforeCapPark = func() {}
+
 // errPlaceDeferred marks a start whose place could not be made now (the
 // worktree list unreadable, the branch not fetched, its worktree not made):
 // the start is asked again after StartRetryAfter, no attempt spent.
@@ -143,11 +152,16 @@ func worktreeOfBranch(porcelain, branch string) string {
 // owner one card.
 func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
 	ok, _, err = t.canStartCarded(ctx, r)
+	if errors.Is(err, errCapStale) {
+		return false, nil // no start now; the next pass reads again
+	}
 	return ok, err
 }
 
 // canStartCarded is canStart that also says whether a refusal left (or
 // already had) a card for the owner: the cap card, or the spent retries'.
+// errCapStale: the cap park found the cap changed on fresh reads — neither a
+// start nor a card; the caller tries again next pass, settling nothing.
 func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool, err error) {
 	root, err := t.armedRoot(r)
 	if err != nil || root == 0 {
@@ -189,6 +203,7 @@ func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root int64) (ok, c
 		return false, false, err
 	}
 	if n >= MaxStartsPerDay {
+		beforeCapPark()
 		carded, err = t.parkCap(ctx, r, now)
 		return false, carded, err
 	}
@@ -210,12 +225,19 @@ func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root int64) (ok, c
 
 // parkCap settles a cap hit on r.root (db.ParkWatchmanCap): one cap card a
 // day on that armed target, the requesting item superseded. Nothing is
-// written, and carded is false, when the target was disarmed or moved under
-// another armed target meanwhile, or the count there is below the cap: the
-// item stays open and the next pass decides again.
+// written when the target was disarmed meanwhile (carded false), or moved
+// under another armed target, or the count there is below the cap now
+// (errCapStale: the item stays open and the next pass decides again).
 func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded bool, err error) {
-	return t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RootID: r.root, ItemID: r.ItemID,
+	res, err := t.d.DB.ParkWatchmanCap(ctx, db.WatchmanStartCard{WorkbenchID: r.WorkbenchID, TargetID: r.TargetID, RootID: r.root, ItemID: r.ItemID,
 		ParkReason: "the target keeps restarting — last cause: " + r.CapCause}, MaxStartsPerDay, now.Add(-startWindow), now)
+	switch {
+	case err != nil:
+		return false, err
+	case res == db.WatchmanCapStale:
+		return false, errCapStale
+	}
+	return res == db.WatchmanCapCarded, nil
 }
 
 // lockStarts takes the in-process start lock of every key (a target id; a
@@ -275,6 +297,9 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	// launch, and nothing it finds stops the start).
 	t.oweSweep(r.TargetID)
 	if ok, _, err := t.canStartUnder(ctx, r, root); err != nil || !ok {
+		if errors.Is(err, errCapStale) {
+			err = nil // no start now; the next pass reads again
+		}
 		return false, 0, err
 	}
 	now := t.d.Clock()
@@ -291,8 +316,10 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 		return false, 0, nil
 	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
 		r.root = root
-		_, err := t.parkCap(ctx, r, now)
-		return false, 0, err
+		if _, err := t.parkCap(ctx, r, now); err != nil && !errors.Is(err, errCapStale) {
+			return false, 0, err
+		}
+		return false, 0, nil
 	default: // an outcome this path does not know never launches
 		return false, 0, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
 	}

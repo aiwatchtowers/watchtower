@@ -576,9 +576,10 @@ func TestStart_MovedBetweenResolveAndClaimNoStart(t *testing.T) {
 	assert.Equal(t, 1, n)
 }
 
-// D3 for the live check: a session live under armed child C does not block a
-// start on R's other leaf, and does block one on C's own leaf.
-func TestStart_LiveInArmedChildDoesNotBlockParent(t *testing.T) {
+// One live session per armed tree: a session live under armed child C
+// defers a start on R's other leaf (R's drive works on the whole tree, C's
+// leaves included) and one on C's own leaf; nothing launches.
+func TestStart_LiveInArmedChildBlocksParent(t *testing.T) {
 	e := newStartEnv(t)
 	l1 := e.leafUnder(e.target, "leaf 1")
 	c := e.leafUnder(e.target, "child")
@@ -594,11 +595,12 @@ func TestStart_LiveInArmedChildDoesNotBlockParent(t *testing.T) {
 		}, target, except)
 	}
 	r := e.req(0)
-	r.TargetID = cl
-	assert.False(t, e.start(r), "C's own leaf waits for C's live session")
 	r.TargetID = l1
-	assert.True(t, e.start(r), "R's leaf is not blocked by a session under armed C")
-	assert.Equal(t, 1, e.calls)
+	assert.False(t, e.start(r), "R's leaf waits for the session under armed C")
+	r.TargetID = cl
+	assert.False(t, e.start(r), "C's own leaf waits too")
+	assert.Zero(t, e.calls)
+	assert.Empty(t, e.capCardTargets())
 }
 
 // D3 the other way: 10 starts under armed child C do not spend R's budget.

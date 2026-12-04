@@ -359,6 +359,16 @@ const watchmanOwnSubtreeCTE = `WITH RECURSIVE down(id) AS (
 		WHERE NOT EXISTS (SELECT 1 FROM watchman_arming a WHERE a.scope = 'target' AND a.ref_id = t.id)
 	)`
 
+// watchmanTreeCTE is target ?1 and every descendant, armed or not, with no
+// workbench filter; UNION ends the walk on a row already seen. One live
+// session per armed tree reads it: a nested armed target's sessions block
+// its parent's starts too (the parent's drive works on the whole tree).
+const watchmanTreeCTE = `WITH RECURSIVE down(id) AS (
+		SELECT ?1
+		UNION
+		SELECT t.id FROM targets t JOIN down ON t.parent_id = down.id
+	)`
+
 func countWatchmanStartsUnder(ctx context.Context, q Querier, rootID int64, since time.Time) (int, error) {
 	var n int
 	if err := q.QueryRowContext(ctx, watchmanOwnSubtreeCTE+`

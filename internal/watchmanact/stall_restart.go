@@ -59,6 +59,9 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 	req := StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart, Replacing: s.SessionID,
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}
 	ok, carded, err := t.canStartCarded(ctx, req)
+	if errors.Is(err, errCapStale) {
+		return // the cap changed under the read: nothing settled, the next tick decides again
+	}
 	if err != nil {
 		log.Printf("watchman stall: session %d: %v", s.SessionID, err)
 		return
