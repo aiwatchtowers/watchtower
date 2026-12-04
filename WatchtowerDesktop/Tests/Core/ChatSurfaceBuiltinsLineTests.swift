@@ -1,6 +1,7 @@
 import ChatWire
 import XCTest
 @testable import WatchtowerCore
+import WatchtowerTestSupport
 
 /// The footer line of an embedded chat whose provider cannot hold the chat's tool calls (#2595 Task 9).
 @MainActor
