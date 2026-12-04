@@ -55,7 +55,7 @@ final class InboxTabWiringTests: XCTestCase {
         // Records an organization's policy left behind (POLICY-03 deletes them on the hub) or an older hub count nothing.
         XCTAssertEqual(center.badge(capability: InboxTabState.policyOffCapability), 0)
         XCTAssertEqual(center.badge(capability: nil), 0)
-        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 14, "Now's things and the Inbox's, summed")
+        XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: 9, inboxWaiting: badge), 9 + badge, "Now's things and the Inbox's, summed")
         XCTAssertEqual(RootTabView.Tab.chats.badge(waitingCount: 9, inboxWaiting: 5), 0)
         RootTabView.configureTabBarAppearance()
         XCTAssertEqual(UITabBar.appearance().standardAppearance.stackedLayoutAppearance.normal.badgeBackgroundColor, .systemOrange)
