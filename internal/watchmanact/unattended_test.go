@@ -42,7 +42,7 @@ func TestStarts_EveryWatchmanStartIsUnattended(t *testing.T) {
 			{Cause: db.WatchmanStartRestart, Dir: "/w/folder"},   // a stall restart
 		} {
 			r.WorkbenchID, r.TargetID, r.Brief, r.CapCause = e.wb, e.target, "go", "x"
-			require.True(t, e.start(r), "%+v", r)
+			require.True(t, e.mustStart(r), "%+v", r)
 		}
 		assert.Equal(t, []bool{true, true, true, true}, marked)
 	})

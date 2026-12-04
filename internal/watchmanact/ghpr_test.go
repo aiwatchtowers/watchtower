@@ -346,9 +346,18 @@ func TestRemoteBranchHead(t *testing.T) {
 }
 
 func TestPRText_BodyCappedByRunes(t *testing.T) {
-	_, body := PRText("s\n"+strings.Repeat("я", 65537), "task/x")
+	_, body := PRText("s\n"+strings.Repeat("a", 65537), "task/x")
 	if n := utf8.RuneCountInString(body); n != 65536 || !utf8.ValidString(body) {
 		t.Fatalf("body has %d runes (valid=%v), want 65536", n, utf8.ValidString(body))
+	}
+}
+
+// 65 536 three-byte runes would be ~196 KB in one argv entry: the byte cap
+// cuts on a rune boundary.
+func TestPRText_BodyCappedByBytes(t *testing.T) {
+	_, body := PRText("s\n"+strings.Repeat("\u4e2d", 65536), "task/x")
+	if len(body) > 100000 || !utf8.ValidString(body) || len(body) < 100000-3 {
+		t.Fatalf("body is %d bytes (valid=%v)", len(body), utf8.ValidString(body))
 	}
 }
 
@@ -359,7 +368,7 @@ func TestPRText(t *testing.T) {
 		{"  \n", "task/x", ""},
 		{strings.Repeat("é", 300), strings.Repeat("é", 256), ""},
 		{"s\n" + strings.Repeat("a", 65535) + "é", "s", strings.Repeat("a", 65535) + "é"},
-		{"s\n" + strings.Repeat("я", 65537), "s", strings.Repeat("я", 65536)},
+		{"s\n" + strings.Repeat("я", 65537), "s", strings.Repeat("я", 50000)},
 		{"s\n" + strings.Repeat("b", 70000), "s", strings.Repeat("b", 65536)},
 	} {
 		title, body := PRText(c.msg, "task/x")

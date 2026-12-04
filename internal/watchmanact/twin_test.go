@@ -1788,6 +1788,11 @@ func (e *twinEnv) pastBackoff() {
 // queueItem inserts a queued item as a wait point's writer would (the
 // production writers check the arming; these tests set it up themselves).
 func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error) {
+	return queueItemAt(d, it, time.Now())
+}
+
+// queueItemAt is queueItem with created_at stamped from at (a fixture clock).
+func queueItemAt(d *db.DB, it db.WatchmanItem, at time.Time) (id int64, inserted bool, err error) {
 	nullID := func(v int64) any {
 		if v == 0 {
 			return nil
@@ -1800,7 +1805,7 @@ func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error
 			THEN (SELECT workbench_folder_id FROM targets WHERE id = ?6)
 			ELSE (SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?2) END) ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
 		it.WorkbenchID, nullID(it.SessionID), nullID(it.TargetID), it.Kind, it.RefKind, it.RefID, it.Question,
-		time.Now().UTC().Format(time.RFC3339))
+		at.UTC().Format(time.RFC3339))
 	if err != nil {
 		return 0, false, err
 	}

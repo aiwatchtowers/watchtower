@@ -112,7 +112,7 @@ func askLimitReason(l watchman.HardLimit) string {
 // attempt that runs past it writes nothing (the item was retaken).
 func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 	j := &job{t: t, parent: ctx, it: it, lease: *it.LeaseUntil}
-	ctx, cancel := context.WithDeadline(ctx, j.lease)
+	ctx, cancel := context.WithTimeout(ctx, j.lease.Sub(j.now()))
 	defer cancel()
 	if it.Kind == "permission" {
 		j.permission(ctx)

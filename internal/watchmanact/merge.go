@@ -211,7 +211,7 @@ func (p mergePlace) mergeCase() mergeCase { return branchCase(p.branch, p.umbrel
 // task still wanted, then the merge.
 func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 	j := &job{t: t, parent: parent, it: it, lease: *it.LeaseUntil}
-	ctx, cancel := context.WithDeadline(parent, j.lease)
+	ctx, cancel := context.WithTimeout(parent, j.lease.Sub(j.now()))
 	defer cancel()
 	t.merging.Lock()
 	defer t.merging.Unlock()

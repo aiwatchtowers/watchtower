@@ -64,9 +64,27 @@ func (e *startEnv) req(item int64) StartReq {
 	return StartReq{WorkbenchID: e.wb, TargetID: e.target, ItemID: item, Cause: db.WatchmanStartDrive, Brief: "go", CapCause: "next leaf"}
 }
 
-func (e *startEnv) start(r StartReq) bool {
+// start runs the start path and returns whether it started and its error.
+func (e *startEnv) start(r StartReq) (bool, error) {
 	e.t.Helper()
-	ok, _, _ := e.twin.startForTarget(context.Background(), r)
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
+	return ok, err
+}
+
+// failStart is start for a path whose session start is made to fail: the
+// request is not started and the failure is reported.
+func (e *startEnv) failStart(r StartReq) {
+	e.t.Helper()
+	ok, err := e.start(r)
+	assert.False(e.t, ok)
+	assert.Error(e.t, err)
+}
+
+// mustStart is start for a path that does not fail: an error fails the test.
+func (e *startEnv) mustStart(r StartReq) bool {
+	e.t.Helper()
+	ok, err := e.start(r)
+	require.NoError(e.t, err)
 	return ok
 }
 
@@ -109,24 +127,24 @@ func (e *startEnv) driveCards(category string) []db.WatchmanItem {
 func TestStart_OneLivePerTarget(t *testing.T) {
 	e := newStartEnv(t)
 	e.live[77] = true
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Zero(t, e.calls)
 	// A restart replaces its own session: that one does not count.
 	r := e.req(0)
 	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
-	assert.True(t, e.start(r))
+	assert.True(t, e.mustStart(r))
 	assert.Equal(t, 1, e.calls)
 }
 
 func TestDrive_CapHitParksOnceWithCause(t *testing.T) {
 	e := newStartEnv(t)
 	for i := 0; i < MaxStartsPerDay; i++ {
-		require.True(t, e.start(e.req(0)), "start %d", i)
+		require.True(t, e.mustStart(e.req(0)), "start %d", i)
 	}
 	item := e.mergeItem(1)
 	r := e.req(item)
 	r.CapCause = "the next leaf"
-	assert.False(t, e.start(r), "the 11th start is refused")
+	assert.False(t, e.mustStart(r), "the 11th start is refused")
 	assert.Equal(t, MaxStartsPerDay, e.calls)
 	cards := e.driveCards(db.WatchmanCardCap)
 	require.Len(t, cards, 1)
@@ -135,7 +153,7 @@ func TestDrive_CapHitParksOnceWithCause(t *testing.T) {
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 
 	second := e.mergeItem(2)
-	assert.False(t, e.start(e.req(second)))
+	assert.False(t, e.mustStart(e.req(second)))
 	assert.Len(t, e.driveCards(db.WatchmanCardCap), 1, "a second cap hit the same day adds no card")
 	assert.Equal(t, "superseded", e.item(second).Outcome)
 }
@@ -144,7 +162,7 @@ func TestStart_DisarmedTargetNoStart(t *testing.T) {
 	e := newStartEnv(t)
 	_, err := e.db.DeleteWatchmanArming("target", e.target)
 	e.must(err)
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Zero(t, e.calls)
 	n, err := e.db.CountWatchmanStarts(e.target, e.now.Add(-startWindow))
 	e.must(err)
@@ -160,7 +178,7 @@ func TestStart_DisarmedAfterCanStartNoStart(t *testing.T) {
 	require.True(t, ok)
 	_, err = e.db.DeleteWatchmanArming("target", e.target)
 	e.must(err)
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Zero(t, e.calls)
 }
 
@@ -170,7 +188,7 @@ func TestStart_SecondLiveSessionBlocksARestart(t *testing.T) {
 	e.live[77], e.live[78] = true, true
 	r := e.req(0)
 	r.Cause, r.Replacing = db.WatchmanStartRestart, 77
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	assert.Zero(t, e.calls)
 }
 
@@ -183,7 +201,7 @@ func TestStart_DisarmBetweenCanStartAndClaim(t *testing.T) {
 		e.must(err)
 	}
 	item := e.mergeItem(1)
-	assert.False(t, e.start(e.req(item)))
+	assert.False(t, e.mustStart(e.req(item)))
 	assert.Zero(t, e.calls)
 	n, err := e.db.CountWatchmanStarts(e.target, e.now.Add(-startWindow))
 	e.must(err)
@@ -201,7 +219,7 @@ func TestStart_DisarmedAtCapWritesNoCard(t *testing.T) {
 		_, err := e.db.DeleteWatchmanArming("target", e.target)
 		e.must(err)
 	}
-	assert.False(t, e.start(e.req(0)))
+	assert.False(t, e.mustStart(e.req(0)))
 	assert.Empty(t, e.driveCards(db.WatchmanCardCap))
 }
 
@@ -218,7 +236,7 @@ func TestStart_RetriesCountOverTheRequestsLifetime(t *testing.T) {
 		require.True(t, ok)
 	}
 	e.startErr = errors.New("boom")
-	e.start(e.req(item))
+	e.mustStart(e.req(item))
 	assert.Equal(t, 1, e.calls)
 	require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1, "the third failure writes the card")
 }
@@ -235,13 +253,13 @@ func TestStart_CrashBeforeFinalCardWritesItNextPass(t *testing.T) {
 		e.must(err)
 		require.True(t, ok)
 	}
-	assert.False(t, e.start(e.req(item)))
+	assert.False(t, e.mustStart(e.req(item)))
 	assert.Zero(t, e.calls)
 	cards := e.driveCards(db.WatchmanCardStartFailed)
 	require.Len(t, cards, 1)
 	assert.Equal(t, "starting the next session: "+unconfirmedStart, cards[0].ParkReason)
 	assert.Equal(t, "superseded", e.item(item).Outcome)
-	assert.False(t, e.start(e.req(item)))
+	assert.False(t, e.mustStart(e.req(item)))
 	assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1, "once")
 }
 
@@ -277,11 +295,11 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	assert.Equal(t, 1, e.calls)
 
 	e.now = e.now.Add(StartRetryAfter - time.Second)
-	assert.False(t, e.start(r), "no retry before 10 minutes")
+	assert.False(t, e.mustStart(r), "no retry before 10 minutes")
 	assert.Equal(t, 1, e.calls)
 
 	e.now = e.now.Add(time.Second)
-	assert.False(t, e.start(r))
+	e.failStart(r)
 	assert.Equal(t, 2, e.calls)
 	assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed))
 
@@ -297,7 +315,7 @@ func TestStart_FailedStartRetriesAfter10mThenParks(t *testing.T) {
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 
 	e.now = e.now.Add(time.Hour)
-	assert.False(t, e.start(r), "retries are spent")
+	assert.False(t, e.mustStart(r), "retries are spent")
 	assert.Equal(t, 3, e.calls)
 	assert.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
 }
@@ -309,11 +327,11 @@ func TestStart_CapCheckedBeforeRetryPark(t *testing.T) {
 	e.startErr = errors.New("boom")
 	r := e.req(item)
 	r.Cause = db.WatchmanStartFix
-	e.start(r) // the 9th start fails
+	e.failStart(r) // the 9th start fails
 	e.now = e.now.Add(StartRetryAfter)
-	e.start(r) // the 10th fails: the cap is reached before a third try
+	e.failStart(r) // the 10th fails: the cap is reached before a third try
 	e.now = e.now.Add(StartRetryAfter)
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	assert.Equal(t, 2, e.calls)
 	assert.Len(t, e.driveCards(db.WatchmanCardCap), 1)
 	assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed), "a target at the cap never gets a start-failure card for the same cause")
@@ -327,7 +345,11 @@ func TestStart_FailParkParksRequestingItemOnly(t *testing.T) {
 	r := e.req(item)
 	r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
 	for i := 0; i < MaxAttempts; i++ {
-		e.start(r)
+		_, err := e.start(r)
+		_ = err // the last try gives up and parks instead of reporting
+		if i < MaxAttempts-1 {
+			assert.Error(t, err)
+		}
 		e.now = e.now.Add(StartRetryAfter)
 	}
 	assert.Equal(t, MaxAttempts, e.calls)
@@ -343,7 +365,10 @@ func TestStart_CapCardAfterStartFailureSameDay(t *testing.T) {
 	e.startErr = errors.New("boom")
 	failing := e.req(0)
 	for i := 0; i < MaxAttempts; i++ {
-		e.start(failing)
+		_, err := e.start(failing)
+		if i < MaxAttempts-1 {
+			assert.Error(t, err)
+		}
 		e.now = e.now.Add(StartRetryAfter)
 	}
 	require.Len(t, e.driveCards(db.WatchmanCardStartFailed), 1)
@@ -352,7 +377,7 @@ func TestStart_CapCardAfterStartFailureSameDay(t *testing.T) {
 	item := e.mergeItem(1)
 	r := e.req(item)
 	r.Cause = db.WatchmanStartFix
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	require.Len(t, e.driveCards(db.WatchmanCardCap), 1, "the failure card does not suppress the cap card")
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 }
@@ -365,7 +390,7 @@ func TestStart_CardsAreSeparateRows(t *testing.T) {
 	_, err := e.db.ParkWatchmanStartCard(context.Background(), db.WatchmanStartCard{WorkbenchID: e.wb, TargetID: e.target, RefID: -1,
 		Category: db.WatchmanCardCap, ParkReason: "the target keeps restarting — last cause: old"}, yesterday)
 	e.must(err)
-	assert.False(t, e.start(e.req(0)), "today's cap hit")
+	assert.False(t, e.mustStart(e.req(0)), "today's cap hit")
 	// The "Target finished" entry: ref ('target', T).
 	_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, state, outcome, category, created_at)
 		VALUES (?, ?, 'drive', 'target', ?, 'done', 'parked', 'finished', ?)`, e.wb, e.target, e.target, e.now.Format(time.RFC3339))
@@ -384,15 +409,15 @@ func TestStart_ClaimWithoutStartCountsAfterRestart(t *testing.T) {
 		db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive, StartedAt: e.now}, MaxStartsPerDay, e.now.Add(-startWindow))
 	e.must(err)
 	require.True(t, ok)
-	assert.False(t, e.start(e.req(0)), "the retry rule applies to the orphan claim")
+	assert.False(t, e.mustStart(e.req(0)), "the retry rule applies to the orphan claim")
 	assert.Zero(t, e.calls)
 	e.now = e.now.Add(StartRetryAfter)
-	assert.True(t, e.start(e.req(0)))
+	assert.True(t, e.mustStart(e.req(0)))
 }
 
 func TestStart_SuccessMarksTheStartMade(t *testing.T) {
 	e := newStartEnv(t)
-	require.True(t, e.start(e.req(0)))
+	require.True(t, e.mustStart(e.req(0)))
 	var ok int
 	var sid int64
 	e.must(e.db.QueryRow(`SELECT ok, session_id FROM watchman_starts WHERE target_id = ?`, e.target).Scan(&ok, &sid))
@@ -420,7 +445,7 @@ func TestStart_DisarmBeforeRecoveryWritesNothing(t *testing.T) {
 		}
 		r := e.req(item)
 		r.FailPark = failPark
-		assert.False(t, e.start(r))
+		assert.False(t, e.mustStart(r))
 		assert.Empty(t, e.driveCards(db.WatchmanCardStartFailed), "failPark %q", failPark)
 		assert.Equal(t, "", e.item(item).Outcome, "the item is untouched (failPark %q)", failPark)
 	}
@@ -438,7 +463,7 @@ func TestStart_FailParkRecoveryUsesUnconfirmedWording(t *testing.T) {
 	}
 	r := e.req(item)
 	r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	got := e.item(item)
 	assert.Equal(t, "parked", got.Outcome)
 	assert.Equal(t, "the PR could not be fixed: lint ("+unconfirmedStart+")", got.ParkReason)
@@ -491,7 +516,7 @@ func TestStart_SiblingLeafLiveBlocksRestart(t *testing.T) {
 	ok, err := e.twin.canStart(context.Background(), r)
 	require.NoError(t, err)
 	assert.False(t, ok)
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	assert.Zero(t, e.calls)
 	assert.Equal(t, []int64{e.target, e.target}, asked, "the live check runs on the armed root")
 }
@@ -504,14 +529,14 @@ func TestStart_CapSharedAcrossLeaves(t *testing.T) {
 	item := e.mergeItem(1)
 	r := e.req(item)
 	r.TargetID, r.Cause = l2, db.WatchmanStartFix
-	assert.False(t, e.start(r))
+	assert.False(t, e.mustStart(r))
 	assert.Zero(t, e.calls)
 	assert.Equal(t, []int64{e.target}, e.capCardTargets(), "one cap card, keyed on the armed root")
 	assert.Equal(t, "superseded", e.item(item).Outcome)
 
 	r2 := e.req(e.mergeItem(2))
 	r2.TargetID, r2.Cause = l1, db.WatchmanStartRestart
-	assert.False(t, e.start(r2))
+	assert.False(t, e.mustStart(r2))
 	assert.Len(t, e.capCardTargets(), 1, "a cap hit on a sibling leaf the same day adds no card")
 }
 
@@ -525,7 +550,7 @@ func TestStart_NestedArmedKeepsOwnBudget(t *testing.T) {
 	e.seedStarts(MaxStartsPerDay, e.target, l1)
 	r := e.req(0)
 	r.TargetID = cl
-	assert.True(t, e.start(r))
+	assert.True(t, e.mustStart(r))
 	assert.Equal(t, 1, e.calls)
 	assert.Empty(t, e.capCardTargets())
 }
@@ -570,7 +595,7 @@ func TestStart_MovedBetweenResolveAndClaimNoStart(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, n, "R2 is not charged")
 
-	assert.True(t, e.start(r), "the next pass resolves R2")
+	assert.True(t, e.mustStart(r), "the next pass resolves R2")
 	n, err = e.db.CountWatchmanStartsUnder(r2, e.now.Add(-startWindow))
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
@@ -596,9 +621,9 @@ func TestStart_LiveInArmedChildBlocksParent(t *testing.T) {
 	}
 	r := e.req(0)
 	r.TargetID = l1
-	assert.False(t, e.start(r), "R's leaf waits for the session under armed C")
+	assert.False(t, e.mustStart(r), "R's leaf waits for the session under armed C")
 	r.TargetID = cl
-	assert.False(t, e.start(r), "C's own leaf waits too")
+	assert.False(t, e.mustStart(r), "C's own leaf waits too")
 	assert.Zero(t, e.calls)
 	assert.Empty(t, e.capCardTargets())
 }
@@ -613,7 +638,7 @@ func TestStart_ArmedChildBudgetIsNotParents(t *testing.T) {
 	e.seedStarts(MaxStartsPerDay, cl)
 	r := e.req(0)
 	r.TargetID = l1
-	assert.True(t, e.start(r))
+	assert.True(t, e.mustStart(r))
 	assert.Equal(t, 1, e.calls)
 	assert.Empty(t, e.capCardTargets())
 }
@@ -636,11 +661,11 @@ func TestStart_LeafMovedDuringLaunchNoDuplicate(t *testing.T) {
 			e.must(err)
 			fix := r
 			fix.Cause = db.WatchmanStartFix // its own retry key: only the lock can refuse it
-			second = e.start(fix)
+			second = e.mustStart(fix)
 		}
 		return 500 + int64(launches), nil
 	}
-	assert.True(t, e.start(r))
+	assert.True(t, e.mustStart(r))
 	assert.False(t, second, "the second start for the leaf waits for the first")
 	assert.Equal(t, 1, launches)
 }
@@ -661,7 +686,7 @@ func TestStart_LiveInArmedParentBlocksChild(t *testing.T) {
 	for _, cause := range []string{db.WatchmanStartFix, db.WatchmanStartDrive} {
 		r := e.req(0)
 		r.TargetID, r.Cause = cl, cause
-		assert.False(t, e.start(r), "%s under C waits for R's live session", cause)
+		assert.False(t, e.mustStart(r), "%s under C waits for R's live session", cause)
 	}
 	assert.Zero(t, e.calls)
 	assert.Empty(t, e.capCardTargets())
@@ -689,9 +714,11 @@ func TestStart_OuterRootChangedBeforeClaimNoLaunch(t *testing.T) {
 	}
 	r := e.req(0)
 	r.TargetID, r.Cause = cl, db.WatchmanStartFix
-	assert.False(t, e.start(r), "the claim sees the new outer tree")
+	ok, err := e.start(r)
+	assert.False(t, ok, "the claim sees the new outer tree")
+	assert.Error(t, err)
 	assert.Zero(t, e.calls)
-	assert.False(t, e.start(r), "the next pass checks R3's tree")
+	assert.False(t, e.mustStart(r), "the next pass checks R3's tree")
 	assert.Zero(t, e.calls)
 	assert.Equal(t, []int64{e.target, r3}, asked)
 	n, err := e.db.CountWatchmanStartsUnder(c, e.now.Add(-startWindow))
@@ -715,7 +742,7 @@ func TestStart_CyclicAncestryNoStart(t *testing.T) {
 		ok, err := e.twin.canStart(context.Background(), r)
 		require.NoError(t, err)
 		assert.False(t, ok)
-		assert.False(t, e.start(r))
+		assert.False(t, e.mustStart(r))
 	}
 	assert.Zero(t, e.calls)
 }

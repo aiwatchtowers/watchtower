@@ -1240,8 +1240,8 @@ func TestWATCHMAN01_MergeOnlyThroughGate(t *testing.T) {
 		"retargeted back after an earlier merge call": func(e *mergeEnv) {
 			// An earlier item's merge call on #7 was released when #7 was
 			// retargeted away from main; #7 now targets main again.
-			prev, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
-				RefKind: "round", RefID: e.round + 1000, Question: "task/export"})
+			prev, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+				RefKind: "round", RefID: e.round + 1000, Question: "task/export"}, e.now())
 			e.must(err)
 			if !ok {
 				e.t.Fatal("earlier item not queued")
@@ -2393,8 +2393,8 @@ func TestMerge_GateHonoursWatchmansOwnDismissal(t *testing.T) {
 // (F7).
 func TestMerge_NoUmbrellaWaitsForAnotherItemsMergeCall(t *testing.T) {
 	e := newMergeEnv(t)
-	peer, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
-		RefKind: "round", RefID: 4242, Question: "task/export"})
+	peer, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "merge",
+		RefKind: "round", RefID: 4242, Question: "task/export"}, e.now())
 	e.must(err)
 	require.True(t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = ?, error = ?, approved_head = 'h1' WHERE id = ?`,

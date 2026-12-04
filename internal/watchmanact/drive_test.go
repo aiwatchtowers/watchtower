@@ -39,11 +39,11 @@ func newDriveEnv(t *testing.T) *driveEnv {
 	t.Helper()
 	e := &driveEnv{twinEnv: newTwinEnv(t), gh: &fakeGH{def: "main", local: "h1"},
 		// A lease's deadline is a context deadline: the fake clock starts at a
-		// fixed date and only moves forward. The date lies after any real
-		// "now" a test run can see: rows the db and queueItem stamp with the
-		// real clock must read as older than the fake now (a merge item's
-		// grace is measured from its created_at).
-		clock: time.Date(2030, 12, 1, 9, 0, 0, 0, time.UTC)}
+		// fixed date and only moves forward.
+		clock: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
+	// Rows the base fixture stamped with the real clock read as of the fake now.
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET created_at = ?`, e.clock.UTC().Format(time.RFC3339))
+	e.must(err)
 	e.disarm()
 	e.finishSession(e.session)
 	e.armTarget(e.target)
@@ -95,8 +95,8 @@ func (e *driveEnv) finishSession(id int64) {
 // newSession makes a live agent session bound to target (not armed itself).
 func (e *driveEnv) newSession(target int64) int64 {
 	e.t.Helper()
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?)`, e.wb, target, db.AgentStateStamp(e.now()))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at, created_at)
+		VALUES (?, 'claude', 'Started', '/tmp/acme', 'uuid', ?, 'working', ?, ?)`, e.wb, target, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
 	e.must(err)
 	id, _ := res.LastInsertId()
 	e.port.mu.Lock()
@@ -149,8 +149,8 @@ func (e *driveEnv) mergeOf(session, leaf int64, outcome, choice, branch string) 
 func (e *driveEnv) mergeRef(session, leaf, ref int64, outcome, choice, branch string) int64 {
 	e.t.Helper()
 	e.rounds++
-	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
-		RefID: ref, Question: branch})
+	id, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
+		RefID: ref, Question: branch}, e.now())
 	e.must(err)
 	require.True(e.t, ok)
 	// Finished in order, one second apart.
@@ -205,8 +205,8 @@ func (e *driveEnv) newRound(head string) {
 // carries the session's first round (approveUmbrella's) as every finish does.
 func (e *driveEnv) finalDone(outcome, head, park, errText string, decided time.Time) int64 {
 	e.t.Helper()
-	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target,
-		Question: "feature/x"})
+	id, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: e.target, Kind: "merge", RefKind: "target", RefID: e.target,
+		Question: "feature/x"}, e.now())
 	e.must(err)
 	require.True(e.t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, approved_head = ?, error = ?, fix_requests = 2,
@@ -352,7 +352,7 @@ func TestDrive_NoStartWhileMergePending(t *testing.T) {
 // agent session was started since).
 func TestDrive_ParkedHandoverBlocks(t *testing.T) {
 	handover := func(e *driveEnv, outcome, errText string) int64 {
-		id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99})
+		id, _, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, TargetID: e.target, Kind: "handover", RefKind: "ask", RefID: 99}, e.now())
 		e.must(err)
 		_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = ?, error = ?, decided_at = ? WHERE id = ?`, outcome, errText,
 			e.now().UTC().Add(time.Minute).Format(time.RFC3339), id)
@@ -939,7 +939,7 @@ func TestDrive_VoidedApproval(t *testing.T) {
 	// review queues the session's review_code item on ref with state,
 	// outcome and the round it decided.
 	review := func(e *driveEnv, refKind string, ref int64, state, outcome string, round int64) {
-		id, _, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, Kind: "review_code", RefKind: refKind, RefID: ref})
+		id, _, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: e.session, Kind: "review_code", RefKind: refKind, RefID: ref}, e.now())
 		e.must(err)
 		_, err = e.db.Exec(`UPDATE watchman_items SET state = ?, outcome = ?, round_id = NULLIF(?, 0) WHERE id = ?`, state, outcome, round, id)
 		e.must(err)
@@ -1184,16 +1184,16 @@ func (e *mergeEnv) peerCall(leaf int64, state string, armed bool) (session, item
 	_, err := e.db.Exec(`UPDATE targets SET status = 'done',
 		board_column_id = (SELECT id FROM workbench_board_columns WHERE title = ?) WHERE id = ?`, columnComplete, leaf)
 	e.must(err)
-	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at)
-		VALUES (?, 'claude', 'Peer', '/tmp/acme', 'uuid2', ?, 'waiting', ?)`, e.wb, leaf, db.AgentStateStamp(e.now()))
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id, agent_state, agent_state_at, created_at)
+		VALUES (?, 'claude', 'Peer', '/tmp/acme', 'uuid2', ?, 'waiting', ?, ?)`, e.wb, leaf, db.AgentStateStamp(e.now()), e.now().UTC().Format(time.RFC3339))
 	e.must(err)
 	session, _ = res.LastInsertId()
 	if armed {
 		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: session, ArmedAt: e.now(), ArmedBy: "cli"}))
 	}
 	round := e.approvedRound(session, "h1")
-	item, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
-		RefID: round, Question: "feature/x"})
+	item, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, SessionID: session, TargetID: leaf, Kind: "merge", RefKind: "round",
+		RefID: round, Question: "feature/x"}, e.now())
 	e.must(err)
 	require.True(e.t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET error = ?, approved_head = 'h1' WHERE id = ?`, mergeMark(7, e.now()), item)
@@ -1485,8 +1485,8 @@ func TestDrive_ChildFinalItemDoesNotFinishTheParent(t *testing.T) {
 	e.umbrella()
 	child := e.leaf("child", "done")
 	e.leafUnder(child, "grandchild", "done")
-	id, ok, err := queueItem(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: child, Kind: "merge", RefKind: "target", RefID: child,
-		Question: "feature/c"})
+	id, ok, err := queueItemAt(e.db, db.WatchmanItem{WorkbenchID: e.wb, TargetID: child, Kind: "merge", RefKind: "target", RefID: child,
+		Question: "feature/c"}, e.now())
 	e.must(err)
 	require.True(t, ok)
 	_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'merged', choice = 'PR #5 into feature/x', decided_at = ? WHERE id = ?`,
