@@ -17,7 +17,7 @@ Close the items the autofinish final review deferred (target #2568 intent, group
 - D4 — repository filter drivers are switched off only for worktrees made by **unattended** starts (Watchman's fix, umbrella and restart places), except a local `filter.lfs.*` whose value is exactly git-lfs's standard one. A worktree the owner asked for keeps the owner's filters — ask #2055.
 - D5 — after a retarget away from `main` and back, Watchman never calls merge on that PR again; it parks and the owner merges by hand — ask #2055.
 - D6 — a purged session whose merge item is still queued on an armed target parks with the "session deleted" card instead of a silent supersede — ask #2055.
-- D7 — `br-` worktree removal needs no new rule: the automatic repository pass already removes it (see §4) — ask #2055 summary; spec review ask #2046.
+- D7 — `br-` worktree removal needs no new rule: the automatic repository pass already removes it (see §4) — from the code check in this spec's recon (`internal/sessioncleanup/repopass.go`), reported to the owner in ask #2055's summary; confirmed by the owner's review of this spec.
 
 ## Recon: what is still real
 
@@ -63,11 +63,12 @@ Checked on b77e74591. Items that are not real are dropped.
 **Writers.** Only `claimWatchmanStart` writes `watchman_starts`. Drive, restart and fix starts race on the same root: `targetStarts` per root serializes them in-process, and the claim transaction (BEGIN IMMEDIATE) serializes them across processes.
 
 **Tests.**
-- db: `CountWatchmanStartsUnder` counts starts on sibling leaves and the root; a claim is refused at 10 across leaves; `WatchmanArmedRoot` picks the topmost armed ancestor.
+- db: `CountWatchmanStartsUnder` counts starts on sibling leaves and the root; a claim is refused at 10 across leaves; `WatchmanArmedAncestor` picks the nearest armed ancestor (the target itself when armed; a nested armed target over its armed parent).
 - watchmanact: a restart on L1 is refused while L2 is live; a fix start on L2 is refused after 10 starts split across R and L1.
 - Failure modes, each with a test:
   - db: disarm R between the resolve and the claim (the test calls the claim after disarming) → refused, no row.
   - db: move L1 under an unarmed parent between the resolve and the claim → refused, no row; and the next resolve returns 0 → no start.
+  - db: move L1 under another armed target R2 between the resolve and the claim (resolved root R) → refused "target moved", no row; R2's count is not charged. The next pass resolves R2 and counts under R2.
   - watchmanact: an ancestor read error (a fake DB hook) → no start, no card.
   - D3 nesting: R and its child C both armed; 10 starts under R outside C do not block a start on C's leaf.
 - The existing tests are re-run unchanged: `TestStart_OneLivePerTarget`, `TestStart_SecondLiveSessionBlocksARestart`, `TestDrive_CapHitParksOnceWithCause`, `TestStart_ConcurrentCapHitsWriteOneCard`, `TestCountWatchmanStarts_Window`, `TestClaimWatchmanStart_CapAndZeroTime`, `TestMerge_FixStartWaitsForOtherLiveSession`, `TestDrive_NoStartWhileASessionLives`.
