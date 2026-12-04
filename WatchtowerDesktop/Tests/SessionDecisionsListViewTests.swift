@@ -55,15 +55,17 @@ final class SessionDecisionsListViewTests: XCTestCase {
                              "a target's own panel shows no target chip")
     }
 
-    func testWhoChipAndReasonLine() throws {
+    func testWhoChipAndReasonLines() throws {
         XCTAssertNoThrow(try row(decision(by: .owner)).inspect().find(text: "You"))
         XCTAssertNoThrow(try row(decision(by: .watchman)).inspect().find(text: "Watchman"))
         XCTAssertNoThrow(try row(decision(by: .agent)).inspect().find(text: "Agent"))
-        XCTAssertNoThrow(try row(decision()).inspect().find(
-            text: "why: the app is single-user · if wrong: a second user gets a permission error"))
-        XCTAssertNoThrow(try row(decision(why: "")).inspect().find(
-            text: "if wrong: a second user gets a permission error"))
-        XCTAssertNil(SessionDecisionCopy.reasonLine(decision(why: "", ifWrong: "")))
+        // Each on its own line: a long why never hides if-wrong.
+        let both = row(decision())
+        XCTAssertNoThrow(try both.inspect().find(text: "why: the app is single-user"))
+        XCTAssertNoThrow(try both.inspect().find(text: "if wrong: a second user gets a permission error"))
+        XCTAssertEqual(SessionDecisionCopy.reasonLines(decision(why: "")),
+                       ["if wrong: a second user gets a permission error"])
+        XCTAssertEqual(SessionDecisionCopy.reasonLines(decision(why: "", ifWrong: "")), [])
     }
 
     func testAskSourceOpensTheAskAndQuoteShowsInQuotes() throws {
@@ -107,6 +109,16 @@ final class SessionDecisionsListViewTests: XCTestCase {
         XCTAssertNoThrow(try SessionDecisionsLine(total: 3, agent: 2) {}.inspect().find(text: "Decisions: 3 — agent 2"))
         XCTAssertThrowsError(try SessionDecisionsLine(total: 0, agent: 0) {}.inspect().find(ViewType.Button.self),
                              "no line when the session decided nothing")
+    }
+
+    /// A failed first read shows its error, never "No decisions yet".
+    func testFirstReadFailureShowsOnlyTheError() throws {
+        let list = SessionDecisionsListContent(
+            scope: .workbench(1), rows: [], counts: [:], loadError: "Could not read the decisions: disk I/O error",
+            filter: .constant(nil), sessionFilter: .constant(nil), actions: SessionDecisionActions(), hasRead: false
+        )
+        XCTAssertNoThrow(try list.inspect().find(text: "Could not read the decisions: disk I/O error"))
+        XCTAssertThrowsError(try list.inspect().find(text: "No decisions yet"))
     }
 
     func testEmptyStateWhenNoDecisions() throws {

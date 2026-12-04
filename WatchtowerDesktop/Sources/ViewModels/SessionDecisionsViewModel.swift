@@ -33,7 +33,7 @@ final class SessionDecisionsViewModel: ObservableObject {
     @Published private(set) var counts: [SessionDecision.DecidedBy: Int] = [:]
     /// The workbench list's session picker; empty in the other scopes.
     @Published private(set) var sessions: [SessionDecisionSessionOption] = []
-    /// The first read came back.
+    /// A read succeeded; until then a failed read shows only its error.
     @Published private(set) var loaded = false
     /// The last read failed; the rows are from an earlier one.
     @Published private(set) var loadError: String?
@@ -134,6 +134,12 @@ final class SessionDecisionsViewModel: ObservableObject {
     }
 
     private func apply(_ snapshot: Snapshot) {
+        // The picked session was deleted: back to All sessions (its rows
+        // stay, as "session removed"); the reset rereads.
+        if let picked = sessionFilter, !snapshot.sessions.contains(where: { $0.id == picked }) {
+            sessionFilter = nil
+            if !tasks.isEmpty { return }
+        }
         if rows != snapshot.rows { rows = snapshot.rows }
         if counts != snapshot.counts { counts = snapshot.counts }
         if sessions != snapshot.sessions { sessions = snapshot.sessions }
@@ -144,7 +150,6 @@ final class SessionDecisionsViewModel: ObservableObject {
     private func fail(_ error: Error) {
         NSLog("SessionDecisions: reading the decisions: %@", error.localizedDescription)
         loadError = "Could not read the decisions: \(error.localizedDescription)"
-        if !loaded { loaded = true }
     }
 
     /// One read for the current filters. Under a session pick the counts

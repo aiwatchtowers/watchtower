@@ -39,12 +39,12 @@ enum SessionDecisionCopy {
         "Decisions: \(total) — agent \(agent)"
     }
 
-    /// "why: … · if wrong: …", the empty parts left out; nil = both empty.
-    static func reasonLine(_ decision: SessionDecision) -> String? {
-        var parts: [String] = []
-        if !decision.why.isEmpty { parts.append("why: \(decision.why)") }
-        if !decision.ifWrong.isEmpty { parts.append("if wrong: \(decision.ifWrong)") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    /// "why: …" and "if wrong: …", each its own line; an empty one is left out.
+    static func reasonLines(_ decision: SessionDecision) -> [String] {
+        var lines: [String] = []
+        if !decision.why.isEmpty { lines.append("why: \(decision.why)") }
+        if !decision.ifWrong.isEmpty { lines.append("if wrong: \(decision.ifWrong)") }
+        return lines
     }
 
     /// The clock time on the day it was made, else the date and time.
@@ -69,7 +69,7 @@ struct SessionDecisionActions {
 }
 
 /// One decision (mockup `session-decisions-*`): who chip, the decision and
-/// its time, a muted "why · if wrong" line, then the source (ask link or
+/// its time, a muted "why" and "if wrong" line each, then the source (ask link or
 /// the owner's words), the session (workbench list), the target chip and
 /// a quiet **Discuss**.
 struct SessionDecisionRow: View {
@@ -94,12 +94,15 @@ struct SessionDecisionRow: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
-            if let reasons = SessionDecisionCopy.reasonLine(decision) {
-                Text(reasons)
+            // Each its own clamped line, so a long why never hides if-wrong;
+            // the tooltip carries the whole text.
+            ForEach(SessionDecisionCopy.reasonLines(decision), id: \.self) { line in
+                Text(line)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .help(line)
             }
             HStack(spacing: Spacing.compact) {
                 source

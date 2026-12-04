@@ -56,7 +56,8 @@ struct SessionDecisionsList: View {
                 filter: $vm.filter,
                 sessions: vm.sessions,
                 sessionFilter: $vm.sessionFilter,
-                actions: actions
+                actions: actions,
+                hasRead: vm.loaded
             )
             .id(Self.anchorID)
         } else if !vm.loaded, !hidesWhenEmpty {
@@ -75,6 +76,9 @@ struct SessionDecisionsListContent: View {
     var sessions: [SessionDecisionSessionOption] = []
     @Binding var sessionFilter: Int64?
     let actions: SessionDecisionActions
+    /// No read has succeeded yet: a failed first read shows only its error,
+    /// never "No decisions yet".
+    var hasRead = true
     var now = Date()
 
     private var total: Int { counts.values.reduce(0, +) }
@@ -94,7 +98,9 @@ struct SessionDecisionsListContent: View {
                     .font(.caption)
                     .foregroundStyle(Tone.warning)
             }
-            if total == 0, sessionFilter == nil {
+            if !hasRead {
+                EmptyView()
+            } else if total == 0, sessionFilter == nil {
                 emptyState
             } else {
                 filterChips

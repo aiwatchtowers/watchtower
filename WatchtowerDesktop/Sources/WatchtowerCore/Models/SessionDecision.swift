@@ -9,7 +9,7 @@ import GRDB
 /// target row is gone (`ON DELETE SET NULL`).
 package struct SessionDecision: FetchableRecord, Decodable, Identifiable, Equatable, Sendable {
     /// Who settled it, computed by Go at write (SDEC-01).
-    package enum DecidedBy: String, Decodable, CaseIterable, Sendable {
+    package enum DecidedBy: String, Decodable, Sendable {
         case owner, watchman, agent
     }
 
