@@ -161,14 +161,18 @@ func TestApprovalHook_DaemonThatCannotWakeIsNotLogged(t *testing.T) {
 // towerActDeps in cmd/sync.go, build the registry with buildToolRegistry on
 // the tower's handle — TestTowerActDeps_ApprovalWritersFireTheHook), so
 // installApprovalHook in buildToolRegistry covers every cmd process that
-// changes an approval. A new caller elsewhere must install the hook.
+// changes an approval. A new caller elsewhere must install the hook: the
+// workbench merge settles chat proposals (internal/workbenchfolders/merge.go,
+// db.SettleAgentActionsTx) and its one caller, `workbench merge`, installs it
+// (TestWorkbenchMergeTellsNeedsApprovalOfClosedProposals).
 func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	writers := map[string]bool{"InsertAgentAction": true, "InsertInboxButtonProposal": true,
 		"TransitionAgentAction": true, "DismissAgentAction": true, "ApproveAgentActionWithArgs": true,
-		"InsertReminder": true, "MarkReminderDone": true, "SnoozeReminder": true}
+		"InsertReminder": true, "MarkReminderDone": true, "SnoozeReminder": true, "SettleAgentActionsTx": true}
 	allowed := func(path string) bool {
 		return strings.HasPrefix(path, "internal/db/") || strings.HasPrefix(path, "internal/tools/") || path == "cmd/actions.go" ||
-			path == "internal/inboxfeed/act.go" || path == "internal/inboxfeed/act_approval.go"
+			path == "internal/inboxfeed/act.go" || path == "internal/inboxfeed/act_approval.go" ||
+			path == "internal/workbenchfolders/merge.go"
 	}
 	var callers []string
 	for _, root := range []string{"../cmd", "../internal"} {
@@ -197,4 +201,5 @@ func TestApprovalWriters_CalledOnlyThroughTheRegistry(t *testing.T) {
 	assert.Contains(t, callers, "internal/inboxfeed/act.go")
 	assert.Contains(t, callers, "internal/inboxfeed/act_approval.go")
 	assert.Contains(t, callers, "internal/tools/registry.go")
+	assert.Contains(t, callers, "internal/workbenchfolders/merge.go")
 }

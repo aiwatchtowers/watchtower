@@ -169,6 +169,9 @@ func runWorkbenchMerge(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return mergeRefused(cmd, &workbenchfolders.Refusal{Code: workbenchfolders.CodeNotFound, Detail: err.Error()})
 	}
+	// The merge closes chat proposals of the merged bench; Needs approval
+	// hears of them through the hook (this path builds no registry).
+	installApprovalHook(cfg, database)
 	rep, err := workbenchfolders.Merge(ctx, database, from.ID, into.ID, mergeLiveSessions(cfg, database))
 	if err != nil {
 		var r *workbenchfolders.Refusal

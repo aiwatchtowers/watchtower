@@ -499,3 +499,28 @@ func listFor(t *testing.T, reg *Registry, b Binding) []*Tool {
 	require.NoError(t, err)
 	return list
 }
+
+// A settled row (failed and dismissed — a chat proposal a workbench merge
+// closed) is never run again: Apply refuses it before any claim, and its
+// error stays the reason it was closed for.
+func TestApply_SettledRowIsNeverRetried(t *testing.T) {
+	fx := newWorkbenchFixture(t)
+	reg := workbenchRegistry(t, fx.d)
+	ctx := context.Background()
+	rc, err := reg.Propose(ctx, "update_target", json.RawMessage(fmt.Sprintf(
+		`{"target_id":%d,"status":"in_progress","reason":"r","workbench_id":%d}`, fx.aTarget, fx.a)), chatBinding("main", 0))
+	require.NoError(t, err)
+	const reason = "workbench 2 (tools) was merged into workbench 1 (acme); ask the chat again"
+	var notify func()
+	require.NoError(t, fx.d.WithTx(func(tx *sql.Tx) error {
+		_, notify, err = fx.d.SettleAgentActionsTx(tx, []int64{rc.ActionID}, []string{"pending", "approved"}, reason)
+		return err
+	}))
+	notify()
+	_, err = reg.Apply(ctx, rc.ActionID)
+	require.ErrorIs(t, err, ErrBadTransition)
+	row, err := fx.d.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, reason, row.Error, "the close's reason survives a Retry")
+}

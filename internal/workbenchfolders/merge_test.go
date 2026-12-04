@@ -587,8 +587,33 @@ func TestMergeClosesOpenChatProposals(t *testing.T) {
 	saveAutomation := insert("save_automation", "main", fmt.Sprintf(`{"slug":"x","recipe_text":"y","workbench_id":%d}`, b), "pending")
 	automationRun := insert("update_target", "automation", pinned(b), "pending")
 
-	_, err := Merge(ctx, d, b, a, nil)
+	// The hook reads the row from another connection: it sees "failed" only
+	// once the merge committed.
+	heard := map[string]string{}
+	d.SetApprovalHook(func(ref string) {
+		var status string
+		_, id, err := db.ParseApprovalRef(ref)
+		require.NoError(t, err)
+		require.NoError(t, d.QueryRow(`SELECT status FROM agent_actions WHERE id = ?`, id).Scan(&status))
+		heard[ref] = status
+	})
+	t.Cleanup(func() { d.SetApprovalHook(nil) })
+
+	rep, err := Merge(ctx, d, b, a, nil)
 	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{pending, approved}, rep.ClosedActions)
+	assert.Equal(t, map[string]string{db.ActionRef(pending): "failed", db.ActionRef(approved): "failed"}, heard,
+		"the approval hook hears of each closed row after the commit")
+	var awaiting int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id IN (?, ?) AND `+db.AwaitingOwnerClause,
+		pending, approved).Scan(&awaiting))
+	assert.Zero(t, awaiting, "a closed row waits on no one (Needs approval)")
+	for _, id := range []int64{pending, approved} {
+		r, err := d.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.NotEmpty(t, r.AppliedAt, "the next turn's ACTIONS block reads applied_at")
+		assert.NotEmpty(t, r.DismissedAt, "settled: no Retry")
+	}
 	type row struct{ args, status, errText string }
 	read := func(id int64) row {
 		var r row
