@@ -130,7 +130,7 @@ Shared files inside wave 1: `internal/watchmanact/merge.go` (Task 2; Task 3 touc
 - Modify: `internal/workbenchgit/run.go` (`execRunner` :103-140, a new ctx marker)
 - Modify: `internal/workbenchgit/worktree.go` (`placeWorktree` :136, `EnsureWorktree` :267)
 - Modify: `internal/workbenchgit/worktree_branch.go` (`BranchWorktree` :32)
-- Modify: `internal/watchmanact/merge.go` (`BranchWorktreeIn` :~1455), plus the start path a Watchman session's placement takes (find where `StartSession`/`StartSessionIn` reach `sessionstart` placement)
+- Modify: `internal/watchmanact/merge.go` (`BranchWorktreeIn` :~1455), `starts.go` (`startForTarget`), `twin_ask.go` (:477 handover start)
 - Test: `internal/gitbin/run_test.go`, `internal/workbenchgit/untrusted_test.go`, `internal/workbenchgit/worktree_test.go` (or the files holding `TestSpareBuildRefusesASymlinkedWorktreesFolder`)
 - Docs: `docs/features/workbench.md` ("Session place" v1 limit)
 
