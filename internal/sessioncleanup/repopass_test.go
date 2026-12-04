@@ -1635,3 +1635,79 @@ func TestAutoRun_RepositoryPassRestoresBeforeItsMeasureFails(t *testing.T) {
 		t.Fatalf("locked %v (held %v), want one short hold of %v", a.locked, a.held.Load(), want)
 	}
 }
+
+// branchWorktree is the worktree Watchman's BranchWorktree makes for an
+// existing branch: .claude/worktrees/br-<name>, on a local branch that
+// predates it (no -b) and is already on origin.
+func (f *fixture) branchWorktree(name, branch string) string {
+	f.t.Helper()
+	gitIn(f.t, f.repo, "branch", branch, "main")
+	gitIn(f.t, f.repo, "push", "-q", "origin", branch)
+	root := filepath.Join(f.repo, ".claude", "worktrees", name)
+	gitIn(f.t, f.repo, "worktree", "add", "-q", root, branch)
+	f.commit(root, name+".txt", "work\n")
+	gitIn(f.t, root, "push", "-q", "origin", branch)
+	return root
+}
+
+// TestRepoPass_RemovesIdleWatchmanBranchWorktree (#2568 §4): the worktree
+// Watchman makes for a branch (br-<name>, no wt/ branch) goes in the
+// automatic repository pass once it is clean, pushed, idle and owned by no
+// session. The pushed local branch goes with the worktree (PROJ-18 B1-B4)
+// and origin keeps it.
+func TestRepoPass_RemovesIdleWatchmanBranchWorktree(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.branchWorktree("br-task-x", "task/x")
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 1 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !a.gone(root) {
+		t.Fatal("the idle br- worktree stayed")
+	}
+	if a.branchExists("task/x") {
+		t.Fatal("the pushed local branch stayed")
+	}
+	if got := gitIn(t, a.repo, "ls-remote", "--heads", "origin", "task/x"); !strings.Contains(got, "refs/heads/task/x") {
+		t.Fatalf("origin lost the branch: %q", got)
+	}
+}
+
+// TestRepoPass_KeepsBranchWorktreeWithUnpushedCommit (#2568 §4): a local
+// commit not on origin keeps the br- worktree and its branch.
+func TestRepoPass_KeepsBranchWorktreeWithUnpushedCommit(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.branchWorktree("br-task-x", "task/x")
+	a.commit(root, "local.txt", "unpushed\n")
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 0 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !exists(root) || !a.listsWorktree(root) || !a.branchExists("task/x") {
+		t.Fatal("the br- worktree with an unpushed commit or its branch went")
+	}
+}
+
+// TestRepoPass_KeepsBranchWorktreeWithLiveSession (#2568 §4): a live
+// session whose cwd is inside the br- worktree keeps it.
+func TestRepoPass_KeepsBranchWorktreeWithLiveSession(t *testing.T) {
+	t.Parallel()
+	a := newRepoPassFixture(t)
+	root := a.branchWorktree("br-task-x", "task/x")
+	a.store.activity = []SessionActivity{
+		{ID: 31, WorkbenchID: testWorkbench, Title: "live", AgentCwd: filepath.Join(root, "sub"), Finished: true},
+	}
+	a.live = map[int64]bool{31: true}
+
+	res, err := a.run(time.Now())
+	if err != nil || res.RepoChanged != 0 || res.RepoFailed != 0 {
+		t.Fatalf("res %+v, err %v", res, err)
+	}
+	if !exists(root) || !a.listsWorktree(root) || !a.branchExists("task/x") {
+		t.Fatal("the br- worktree with a live session went")
+	}
+}
