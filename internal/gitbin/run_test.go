@@ -757,16 +757,25 @@ func TestReadArgsIn_ConfigChangeBetweenReadsIsBlanked(t *testing.T) {
 	ctx := context.Background()
 	first, err := ReadArgsIn(ctx, bin, dir, "diff", "--stat")
 	mustNoErr(t, err)
-	if strings.Contains(strings.Join(first, " "), "filter.late") {
+	if slices.ContainsFunc(first, func(a string) bool { return strings.HasPrefix(a, "filter.late") }) {
 		t.Fatalf("no driver yet, argv %q", first)
 	}
 	mustGit(t, bin, dir, "config", "filter.late.clean", "cat")
 	second, err := ReadArgsIn(ctx, bin, dir, "diff", "--stat")
 	mustNoErr(t, err)
-	joined := strings.Join(second, " ")
-	for _, want := range []string{"-c filter.late.clean=", "-c filter.late.required=false"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("a driver added between reads is not blanked: argv %q lacks %q", joined, want)
+	for _, want := range []string{"filter.late.clean=", "filter.late.required=false"} {
+		if !hasConfigPair(second, want) {
+			t.Fatalf("a driver added between reads is not blanked: argv %q lacks -c %q", second, want)
 		}
 	}
+}
+
+// hasConfigPair: argv holds "-c" followed by exactly kv.
+func hasConfigPair(argv []string, kv string) bool {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == "-c" && argv[i+1] == kv {
+			return true
+		}
+	}
+	return false
 }

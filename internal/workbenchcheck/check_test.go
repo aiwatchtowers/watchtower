@@ -1365,3 +1365,136 @@ func TestNarrowRefReadNonASCIIMissIgnoresTags(t *testing.T) {
 		t.Fatalf("a tag is not the branch: findings %v", got)
 	}
 }
+
+// namesItself takes the name rev-parse --symbolic-full-name prints for a
+// branch ref: the ref itself in any case, or the branch a symbolic branch
+// points at, answers; another ref git's DWIM found (a tag) is missing, and
+// a failed call is unknown (review round 3).
+func TestNamesItselfAcceptsBranchesOnly(t *testing.T) {
+	for printed, want := range map[string]bool{
+		"refs/heads/бета":                 true,
+		"refs/heads/БЕТА":                 true,
+		"refs/heads/topic":                true, // refs/heads/бета -> refs/heads/topic
+		"refs/remotes/origin/topic":       true,
+		"refs/tags/refs/heads/бета":       false,
+		"refs/remotes/refs/heads/бета":    false,
+		"refs/remotes/upstream/refs/бета": false,
+	} {
+		run := func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+			return []byte(printed + "\n"), 0, nil
+		}
+		g := &gitState{o: Options{Folder: t.TempDir(), Run: run}}
+		if exact, known := g.namesItself(context.Background(), "refs/heads/бета"); exact != want || !known {
+			t.Errorf("%s: exact %v known %v, want exact %v", printed, exact, known, want)
+		}
+	}
+	missing := func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+		return nil, 1, errors.New("exit status 1")
+	}
+	failed := func(context.Context, string, []byte, string, ...string) ([]byte, int, error) {
+		return nil, 128, errors.New("exit status 128")
+	}
+	for name, c := range map[string]struct {
+		run   Runner
+		known bool
+	}{"no such ref": {missing, true}, "git failed": {failed, false}} {
+		g := &gitState{o: Options{Folder: t.TempDir(), Run: c.run}}
+		if exact, known := g.namesItself(context.Background(), "refs/heads/бета"); exact || known != c.known {
+			t.Errorf("%s: exact %v known %v, want false %v", name, exact, known, c.known)
+		}
+	}
+}
+
+// A non-ASCII board branch Бета that is a symbolic branch (refs/heads/бета
+// -> refs/heads/open) resolves through it as before Task 1, not as missing;
+// the narrow read cannot return it (git folds ASCII only), so this goes
+// through namesItself (review round 3).
+func TestNarrowRefReadSymbolicNonASCIIBranch(t *testing.T) {
+	dir := newRepo(t)
+	gitRun(t, dir, "symbolic-ref", "refs/heads/бета", "refs/heads/open")
+	if _, err := os.Stat(filepath.Join(dir, ".git", "refs", "heads", "Бета")); err != nil {
+		t.Skip("case-sensitive file system: git resolves refs by exact case")
+	}
+	r := Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Бета", time.Hour), node(2, "in_progress", "Бета", time.Hour)},
+		Options{Folder: dir, Now: testNow})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{}) {
+		// done with open work on the same branch: no done_but_unmerged;
+		// in progress and found: no branch_missing.
+		t.Fatalf("a symbolic branch is found, got %v", got)
+	}
+	r = Check(context.Background(), 1, []db.BoardNode{node(1, "done", "Бета", time.Hour)}, Options{Folder: dir, Now: testNow})
+	if got := kinds(r); fmt.Sprint(got) != fmt.Sprint(map[int][]string{1: {KindDoneUnmerged}}) {
+		t.Fatalf("the symbolic branch's work is open's: got %v", got)
+	}
+}
+
+// loggedGit makes ExecRunner's git a wrapper that appends each argv to a
+// log, one line per call, and runs the real git: it sees the filter-guard
+// listing and the -c pairs gitbin adds, which never pass through a Runner.
+func loggedGit(t *testing.T) (log string) {
+	t.Helper()
+	gitPath, ok := gitbin.Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "git")
+	log = filepath.Join(dir, "calls")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + log + "'\nexec '" + gitPath + "' \"$@\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prev := locateGit
+	t.Cleanup(func() { locateGit = prev })
+	locateGit = func() (string, bool) { return fake, true }
+	return log
+}
+
+// hasConfigPair: argv (space-separated, as loggedGit logs it) holds "-c"
+// followed by exactly kv.
+func hasConfigPair(line, kv string) bool {
+	f := strings.Split(strings.TrimSuffix(line, "\n"), " ")
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "-c" && f[i+1] == kv {
+			return true
+		}
+	}
+	return false
+}
+
+// A filter driver added to the folder's config between two branches' squash
+// diffs within one check's repository state is blanked in the second diff:
+// the filter guard is listed for every content read, never kept for the run
+// (review: a per-run memo of it was dropped, #2553).
+func TestCheck_FilterDriverAddedMidRunIsBlanked(t *testing.T) {
+	dir := newRepo(t)
+	log := loggedGit(t)
+	ctx := context.Background()
+	repo := OpenRepository(ctx, dir, nil)
+	if got := repo.BranchMerge(ctx, "open"); got != BranchNotMerged {
+		t.Fatalf("open: %v", got)
+	}
+	gitRun(t, dir, "config", "filter.late.clean", "cat")
+	if got := repo.BranchMerge(ctx, "squash"); got != BranchMerged {
+		t.Fatalf("squash: %v", got)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diffs []string
+	for line := range strings.Lines(string(b)) {
+		if strings.Contains(line, " diff --no-color") {
+			diffs = append(diffs, line)
+		}
+	}
+	if len(diffs) != 2 {
+		t.Fatalf("want one squash diff per branch, got %q", diffs)
+	}
+	if hasConfigPair(diffs[0], "filter.late.clean=") {
+		t.Fatalf("no driver yet, first diff %q", diffs[0])
+	}
+	if !hasConfigPair(diffs[1], "filter.late.clean=") || !hasConfigPair(diffs[1], "filter.late.required=false") {
+		t.Fatalf("a driver added mid-run is not blanked: %q", diffs[1])
+	}
+}

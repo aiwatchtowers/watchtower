@@ -550,17 +550,20 @@ func (g *gitState) narrowMissTrusted(ref string) bool {
 	return g.asked == nil || (g.asked[ref] && isASCII(ref))
 }
 
-// namesItself reports whether git resolves ref to the ref of that very name
-// (in any case: a loose ref on a case-insensitive file system) rather than
-// to another one its DWIM rules try (refs/tags/<ref>, refs/remotes/<ref>…).
-// known is false when git failed; a ref that resolves to nothing is
-// (false, true).
+// namesItself reports whether git resolves ref to a branch — the ref of
+// that very name (in any case: a loose ref on a case-insensitive file
+// system), or the local or origin branch a symbolic branch of that name
+// points at — rather than to another ref its DWIM rules try
+// (refs/tags/<ref>…). known is false when git failed; a ref that resolves
+// to nothing is (false, true).
 func (g *gitState) namesItself(ctx context.Context, ref string) (exact, known bool) {
 	out, code, err := g.git(ctx, "rev-parse", "--verify", "--quiet", "--symbolic-full-name", ref)
 	switch {
 	case err == nil:
 		// Only git's newline goes: a ref name may end with Unicode whitespace.
-		return strings.EqualFold(strings.TrimSuffix(out, "\n"), ref), true
+		name := strings.TrimSuffix(out, "\n")
+		return strings.EqualFold(name, ref) || strings.HasPrefix(name, "refs/heads/") ||
+			strings.HasPrefix(name, "refs/remotes/origin/"), true
 	case code == 1 && ctx.Err() == nil:
 		return false, true
 	}
