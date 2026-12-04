@@ -2790,7 +2790,7 @@ owner never saw.
 
 ## SDEC-01 — a decision's `decided_by` is derived by Go, never from the agent's words
 
-**Status:** Enforced from the `record_decision` task of the session decisions plan (`docs/superpowers/plans/2026-12-04-session-decisions.md`); the column, its CHECK and the insert are in place with migration `00219` (#2640, owner approved in ask #2123)
+**Status:** Enforced (Go; migration `00219` and the `record_decision` tool, #2640, owner approved in ask #2123)
 
 **Observable:** `session_decisions.decided_by` is `owner`, `watchman` or `agent` (a CHECK), and is set by Go at write time, never taken from tool arguments (`record_decision` has no such argument). `owner` = the decision's `ask_id` names an ask filed by this session, answered and not answered by the twin, or an `owner_quote` verified against an owner turn of the session's transcripts (a substring of one owner turn with at least 3 words, or equal to a whole owner turn); `watchman` = this session's ask answered by the twin; `agent` = neither. An unverified quote, an open ask, another session's or workbench's ask, or both sources at once are refused, never stored.
 
@@ -2798,7 +2798,9 @@ owner never saw.
 
 **Test guards:**
 - `internal/db/session_decisions_test.go::TestInsertSessionDecision_CheckRejectsUnknownDecidedBy` (the column's domain)
-- the `record_decision` derivation guard is added with that tool (`internal/tools/workbench_decisions_test.go`)
+- `internal/tools/workbench_decisions_test.go::TestRecordDecision_DecidedByArgRejected` (a call naming `decided_by` is refused, nothing written)
+- `internal/tools/workbench_decisions_test.go`: `TestRecordDecision_AgentByDefault`, `…_AnsweredOwnAskIsOwner`, `…_TwinAnsweredAskIsWatchman`, `…_OpenAskRefused`, `…_OtherSessionAskRefused`, `…_OtherWorkbenchAskRefused`, `…_AutomationAskRefused`, `…_QuoteMatchedIsOwner`, `…_QuoteMissingRefused`, `…_QuoteTooShortRefused`, `…_AskAndQuoteTogetherRefused` (the derivation)
+- `internal/sessionfeed/owner_quote_test.go`: `TestMatchOwnerQuote_*`, `TestOwnerTurns_SkipsAgentAndAskAnswerLines` (owner turns only, the quote rule)
 
 **Locked since:** 2026-12-04
 
@@ -3111,6 +3113,7 @@ owner never saw.
   "~" figure; the sweep never signals processes; the one-time sweep hint plans in the background only after the Workbench page stayed on screen 30 s, one hint plan app-wide at a time, stopped after 5 minutes or when the page is left; when the worktrees take 1 GB or less it is snoozed for 7 days (`projects.cleanupHintCheckedAt.<id>`), and only when every worktree was measured — otherwise it checks again at the next launch; a future stamp counts as due, a failed or timed-out plan waits for the next launch, and once the banner went up or the sweep sheet was opened (`projects.cleanupHintShown.<id>`) it never runs for that workbench again.
 
 ## Changelog
+- 2026-12-04 (session decisions journal, #2640, ask #2123): **SDEC-01 enforced** by the `record_decision` tool; its derivation guards listed. No guard relaxed.
 - 2026-12-04 (session decisions journal, #2640, ask #2123): **SDEC-01 and SDEC-02 added** with migration `00219` (`session_decisions`); guards `TestSDEC02_SessionDecisionsAreAppendOnly`, `TestSDEC02_MergeRekeysSessionDecisions`. The folder merge gains a plain re-key entry. No existing contract changed.
 - 2026-12-03 (workbench automations in git or only on this Mac, board #2596, spec `docs/superpowers/specs/2026-12-03-workbench-automations-local-design.md`): **PROJ-25 added** — a bench folder's `.watchtower/automations/` exclude line survives `workbench folder remove`, `integrate remove` and workbench delete; guard `TestProj25_FolderRemoveKeepsAutomationsExclude`. No other contract changed.
 - 2026-12-02 (Inbox redesign Task 21, docs for Tasks 20a and 20b, #2427, owner decision ask #1997): extension only — **PROJ-22 unchanged, no guard relaxed or renamed**. **PROJ-22(b)** gains a second ledger: `instruction_chat_outcomes` (migration 00217, one row per owner message: `added`, `already_present`, `too_long`, `empty`, `not_owner_text` or `failed`; `db.RecordRememberOutcome`, an upsert by `message_id`) records what each `remember:` line of an Inbox Tune turn did, written by the composed `ai query --compose inbox_tuning` child in-process before `started`, so no client guesses the outcome from the text. The (b) rule itself holds: the line is the owner's own words, verbatim, written once by that child (`chatstore.Store.RememberOwnerLine`, `TestQueryCompose_RememberWritesTheLineOnce`, `TestQueryCompose_RememberOwnWordsAcceptedInALiveSlackChat`), and the Mac's Tune panel shows the recorded outcome (falling back to the ledger line, read as added) with Undo and Open in Settings, making no remember call of its own (`InboxTuningPanelComposeTests`: `testRememberUndoAfterAMacSend`, `testRememberFullStoreLabel`, `testPhoneTurnRememberMarkShows`). The phone shows the outcome without Undo. PROJ-22(a) is unchanged: the composed turn's owner instructions are appended once (`TestQueryCompose_OwnerInstructionsAppearOnce`).

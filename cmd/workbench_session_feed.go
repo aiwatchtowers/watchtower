@@ -18,6 +18,7 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
+	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
 
@@ -336,8 +337,35 @@ func sessionFeedConversations(ctx context.Context, database *db.DB, sess *db.Ter
 	if !ok {
 		return nil, fmt.Errorf("session %d is not an agent session", sess.ID)
 	}
-	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String,
-		sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()})
+	return a.Conversations(ctx, database, sess.ID, sess.FolderPath, sess.TranscriptPath.String, sessionFeedDirs())
+}
+
+// sessionFeedDirs are where this process finds the agents' transcripts.
+func sessionFeedDirs() sessionfeed.Dirs {
+	return sessionfeed.Dirs{ClaudeProjects: filepath.Join(agentsClaudeDir(), "projects"), CodexHome: terminalCodexHome()}
+}
+
+// sessionOwnerTurns is record_decision's owner_quote reader: the owner's
+// messages from every transcript the tab had (its whole ledger, resolved like
+// the feed's conversations), naming the ids whose transcript is gone.
+func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
+	return func(ctx context.Context, sess *db.TerminalSession) ([]string, []string, error) {
+		a, ok := sessionagent.Of(sess.Kind)
+		if !ok {
+			return nil, nil, fmt.Errorf("session %d is not an agent session", sess.ID)
+		}
+		// The tool's row leaves the stored transcript path unread.
+		loaded, err := sessionagent.LoadSession(database, sess.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("loading session %d: %w", sess.ID, err)
+		}
+		convs, err := sessionfeed.SessionConversationsAll(ctx, database, sess.ID, a.Kind() == agentkind.Codex,
+			loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
+		if err != nil {
+			return nil, nil, fmt.Errorf("listing session %d's transcripts: %w", sess.ID, err)
+		}
+		return sessionfeed.OwnerTurns(convs)
+	}
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

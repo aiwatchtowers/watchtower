@@ -37,6 +37,9 @@ type WorkbenchDeps struct {
 	// Sessions reaches the session host, the daemon and the CLI for agent
 	// messages and sub-sessions.
 	Sessions SessionDeps
+	// OwnerTurns reads the owner's messages of a session for
+	// record_decision's owner_quote; nil = an owner_quote is refused.
+	OwnerTurns OwnerTurnsFunc
 }
 
 // WorkbenchTools returns every workbench tool (surface "project"), in the order
@@ -57,7 +60,7 @@ func workbenchTools(deps WorkbenchDeps, sessionEnv func() string) []*Tool {
 		NewAskOwner(sessionEnv, deps.LaunchSpecReview, wake), NewGetAsk(), NewGetReview(), NewGetSpecReview(),
 		NewAnnotateChanges(sessionEnv), NewReplyReviewComment(), NewAnswerReviewQuestion(sessionEnv),
 		NewListAsks(sessionEnv), NewWithdrawAsk(),
-		NewFinishSession(sessionEnv, wake, sessions), NewSetSessionTarget(sessionEnv),
+		NewFinishSession(sessionEnv, wake, sessions), NewRecordDecision(sessionEnv, deps.OwnerTurns), NewSetSessionTarget(sessionEnv),
 		NewSendToSession(sessionEnv, sessions), NewStartSession(sessionEnv, sessions), NewListSessions(sessions),
 		NewSuggestWorkbenchFolder(sessionEnv),
 	}

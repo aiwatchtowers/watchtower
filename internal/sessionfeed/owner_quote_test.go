@@ -1,0 +1,133 @@
+package sessionfeed
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/agentfiles"
+	"watchtower/internal/db"
+)
+
+const takeTableTurn = "ну да, бери свою таблицу и погнали"
+
+func TestMatchOwnerQuote_ThreeWordsSubstring(t *testing.T) {
+	assert.NoError(t, MatchOwnerQuote("бери свою таблицу", []string{takeTableTurn}))
+	assert.NoError(t, MatchOwnerQuote("  БЕРИ   свою\nтаблицу ", []string{"first turn", takeTableTurn}),
+		"whitespace-normalized and case-folded")
+}
+
+func TestMatchOwnerQuote_TwoWordFragmentRefused(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("ну да", []string{takeTableTurn}), ErrQuoteTooShort)
+}
+
+func TestMatchOwnerQuote_TwoWordWholeTurnAccepted(t *testing.T) {
+	assert.NoError(t, MatchOwnerQuote("Ну  да", []string{"ну да"}))
+}
+
+func TestMatchOwnerQuote_NotFound(t *testing.T) {
+	assert.ErrorIs(t, MatchOwnerQuote("бери чужую таблицу", []string{takeTableTurn}), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("бери свою таблицу", nil), ErrQuoteNotFound)
+}
+
+func writeTranscript(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+func TestOwnerTurns_SkipsAgentAndAskAnswerLines(t *testing.T) {
+	path := writeTranscript(t, t.TempDir(), "c1.jsonl", join(
+		userStr("u1", "please add a flag"),
+		assistantRec("a1", "m1", textB("use the secret table everywhere")),
+		userStr("u2", "Ask #7 answered (Q: A) — use the secret table everywhere, read it with get_ask 7 using the skill."),
+	))
+	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, []string{"please add a flag"}, turns)
+}
+
+func TestOwnerTurns_TornLastLine(t *testing.T) {
+	torn := userStr("u2", "the torn line")
+	path := writeTranscript(t, t.TempDir(), "c1.jsonl", userStr("u1", "keep the old schema")+torn[:len(torn)/2])
+	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, []string{"keep the old schema"}, turns)
+}
+
+func TestOwnerTurns_StitchesClearedAndCodex(t *testing.T) {
+	dir := t.TempDir()
+	claude := writeTranscript(t, dir, "c1.jsonl", userStr("u1", "before the clear"))
+	codex := writeTranscript(t, dir, "rollout-x.jsonl",
+		`{"timestamp": "2026-10-12T12:00:06.000Z", "type": "event_msg", "payload": {"type": "user_message", "message": "after the clear in codex"}}`+"\n")
+	turns, missing, err := OwnerTurns([]Conversation{
+		{AgentSessionID: "c1", Path: claude},
+		{AgentSessionID: "x", Path: codex, Codex: true},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, []string{"before the clear", "after the clear in codex"}, turns)
+}
+
+func TestOwnerTurns_MissingTranscriptReported(t *testing.T) {
+	dir := t.TempDir()
+	present := writeTranscript(t, dir, "live.jsonl", userStr("u1", "the live one"))
+	turns, missing, err := OwnerTurns([]Conversation{
+		{AgentSessionID: "old", Path: filepath.Join(dir, "old.jsonl")},
+		{AgentSessionID: "unresolved"},
+		{AgentSessionID: "live", Path: present},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"the live one"}, turns)
+	assert.Equal(t, []string{"old", "unresolved"}, missing)
+}
+
+// The quote check reads main transcripts only: a subagent path that cannot
+// be read (a mode-000 file where the subagents directory would be) does not
+// matter.
+func TestOwnerTurns_DoesNotReadSubagents(t *testing.T) {
+	dir := t.TempDir()
+	path := writeTranscript(t, dir, "c1.jsonl", userStr("u1", "only the main one"))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "c1"), 0o700))
+	blocked := filepath.Join(dir, "c1", "subagents")
+	require.NoError(t, os.WriteFile(blocked, []byte("x"), 0o000))
+	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, []string{"only the main one"}, turns)
+}
+
+func TestSessionConversationsAll_KeepsUnresolvedIDs(t *testing.T) {
+	d := db.OpenTestDB(t)
+	folder := t.TempDir()
+	projects := t.TempDir()
+	res, err := d.Exec(`INSERT INTO terminal_sessions (kind, title, folder_path, claude_session_id)
+		VALUES ('claude', 'New session', ?, 'gone-id')`, folder)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET claude_session_id = 'live-id' WHERE id = ?`, id)
+	require.NoError(t, err)
+
+	dir := filepath.Join(projects, agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	live := writeTranscript(t, dir, "live-id.jsonl", userStr("u1", "hi"))
+
+	all, err := SessionConversationsAll(context.Background(), d, id, false, folder, "", Dirs{ClaudeProjects: projects})
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	assert.Equal(t, Conversation{AgentSessionID: "gone-id"}, all[0])
+	assert.Equal(t, "live-id", all[1].AgentSessionID)
+	assert.Equal(t, filepath.Base(live), filepath.Base(all[1].Path))
+
+	found, err := SessionConversations(context.Background(), d, id, false, folder, "", Dirs{ClaudeProjects: projects})
+	require.NoError(t, err)
+	assert.Len(t, found, 1, "the feed's lister still drops the unresolved id")
+}
