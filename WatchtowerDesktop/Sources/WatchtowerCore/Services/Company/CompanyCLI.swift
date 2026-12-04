@@ -247,6 +247,17 @@ package struct CompanyCheckResult: Decodable, Equatable, Sendable {
 
     package init(result: String) { self.result = result }
 
+    /// A rejection that is Watchtower's own, not the vendor's verdict on the
+    /// client (`refusedGrant` in cmd/company_check.go): the sign-in lacks a
+    /// service the account syncs, its purge runs, it is another login than
+    /// the account's, another account holds its address, or the account was
+    /// removed during the sign-in. Its message says what to do.
+    package var isWatchtowerRefusal: Bool { Self.watchtowerRefusalCodes.contains(code) }
+
+    private static let watchtowerRefusalCodes: Set<String> = [
+        "grant_too_narrow", "purge_running", "other_login", "account_exists", "account_gone"
+    ]
+
     enum CodingKeys: String, CodingKey {
         case result, slug, accountID = "account_id", email, domain, site, code, message, checked
         case adminConsentURL = "admin_consent_url", confluence, draftError = "draft_error", notGranted = "not_granted"
