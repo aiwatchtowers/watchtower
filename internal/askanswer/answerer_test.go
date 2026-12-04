@@ -861,6 +861,9 @@ func TestAnswerer_DeliverLineUnsure(t *testing.T) {
 	if DeliverLostAfterPaste != sessionhost.LostAfterPaste {
 		t.Fatalf("DeliverLostAfterPaste = %q, the host says %q", DeliverLostAfterPaste, sessionhost.LostAfterPaste)
 	}
+	if DeliverReturnLost != sessionhost.ReturnLost {
+		t.Fatalf("DeliverReturnLost = %q, the host says %q", DeliverReturnLost, sessionhost.ReturnLost)
+	}
 	for _, c := range []struct {
 		name   string
 		result DeliverResult
@@ -869,6 +872,7 @@ func TestAnswerer_DeliverLineUnsure(t *testing.T) {
 	}{
 		{name: "no session before the paste", result: DeliverResult{Outcome: DeliverNoSession}},
 		{name: "lost after the paste", result: DeliverResult{Outcome: DeliverNoSession, Reason: DeliverLostAfterPaste}, unsure: true},
+		{name: "return write failed after the paste", result: DeliverResult{Outcome: DeliverNoSession, Reason: DeliverReturnLost}, unsure: true},
 		{name: "not sent to the host", err: fmt.Errorf("%w: no connection", ErrDeliverNotSent)},
 		{name: "host failed after the request", err: errors.New("delivering into session: EOF"), unsure: true},
 	} {

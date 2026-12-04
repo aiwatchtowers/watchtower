@@ -55,6 +55,11 @@ const (
 // may be in the session.
 const DeliverLostAfterPaste = "lost_after_paste"
 
+// DeliverReturnLost is a no_session's reason when the paste went in and the
+// Return's write failed (sessionhost.ReturnLost): the line may be in the
+// session.
+const DeliverReturnLost = "return_lost"
+
 // ErrDeliverNotSent marks a Deliver error from before anything went to the
 // session host (the session not read, no connection): nothing was pasted.
 var ErrDeliverNotSent = errors.New("the line was not sent to the session host")
@@ -296,8 +301,9 @@ func (a *Answerer) DeliverLine(ctx context.Context, sessionID int64, line string
 // DeliverLineUnsure is DeliverLine that also reports unsure: the
 // DeliveryNoSession it returns may follow a paste that went through — the
 // session host's Deliver failed after the line was sent (any error but
-// ErrDeliverNotSent), or the run was lost after the paste
-// (DeliverLostAfterPaste). A caller that must never type a line twice treats
+// ErrDeliverNotSent), the run was lost after the paste
+// (DeliverLostAfterPaste), or the Return's write failed after it
+// (DeliverReturnLost). A caller that must never type a line twice treats
 // such a line as delivered.
 func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line string) (delivery string, unsure bool) {
 	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
@@ -358,7 +364,8 @@ func (a *Answerer) deliverUnsure(ctx context.Context, line heldLine) (string, bo
 		}
 		return DeliveryCannotType, false
 	}
-	return DeliveryNoSession, res.Outcome == DeliverNoSession && res.Reason == DeliverLostAfterPaste
+	pasted := res.Reason == DeliverLostAfterPaste || res.Reason == DeliverReturnLost
+	return DeliveryNoSession, res.Outcome == DeliverNoSession && pasted
 }
 
 // lineCheck is the re-check after a line's paste (PROJ-12): the Return

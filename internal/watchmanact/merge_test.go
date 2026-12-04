@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
@@ -2582,6 +2583,28 @@ func TestMerge_PurgedSessionDisarmedSupersedes(t *testing.T) {
 	e.wantNoMerge()
 }
 
+// The session is purged between mergeOwed's session read and its round
+// read: the purge clears the round's session id, so the round is no longer
+// owed, and the item still parks with the deletion card instead of a
+// silent supersede.
+func TestMerge_PurgedBetweenOwedReadsParks(t *testing.T) {
+	e := newMergeEnv(t)
+	purged := false
+	beforeRoundOwed = func() {
+		if !purged {
+			purged = true
+			e.purgeSession(true)
+		}
+	}
+	t.Cleanup(func() { beforeRoundOwed = func() {} })
+	e.run()
+	require.True(t, purged, "the hook ran")
+	it := e.item(e.itemID)
+	wantOutcome(t, it, OutcomeParked)
+	assert.Equal(t, reasonSessionDeleted, it.ParkReason)
+	e.wantNoMerge()
+}
+
 // --- fix round 1 (task 6) ------------------------------------------------
 
 // An owed item whose session is being deleted goes on: a merge Watchman
@@ -2607,13 +2630,29 @@ func TestMerge_DeletingSessionMarkedItemReconciles(t *testing.T) {
 	e.wantNoMerge()
 }
 
-// The host failed mid-delivery: the line may be in the session, so the note
-// stays and the line is never typed again; the wait parks after 6 h.
+// The host failed mid-delivery, or the PTY refused the Return after the
+// paste went in (no_session with return_lost): the line may be in the
+// session, so the note stays and the line is never typed again; the wait
+// parks after 6 h.
 func TestMerge_FixDeliveryErrorKeepsNote(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(*twinSessions)
+	}{
+		{name: "host failed", set: func(p *twinSessions) { p.deliverErr = errors.New("host closed") }},
+		{name: "return refused", set: func(p *twinSessions) {
+			p.outcome, p.reason = askanswer.DeliverNoSession, askanswer.DeliverReturnLost
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) { fixDeliveryKeepsNote(t, c.set) })
+	}
+}
+
+func fixDeliveryKeepsNote(t *testing.T, set func(*twinSessions)) {
 	e := newMergeEnv(t)
 	e.gh.pr.Mergeable = "CONFLICTING"
 	e.port.mu.Lock()
-	e.port.deliverErr = errors.New("host closed")
+	set(e.port)
 	e.port.mu.Unlock()
 	e.run()
 	require.Len(t, e.lines(), 1)

@@ -354,11 +354,24 @@ func (j *job) mergeOwed(ctx context.Context) (owed bool, park string, err error)
 	if gone && !isMergeMark(j.it.Error) {
 		return false, reasonSessionDeleted, nil
 	}
+	beforeRoundOwed()
 	if owed, err = j.roundOwed(); err != nil || owed {
 		return owed, "", err
 	}
+	if !gone && j.it.RefKind == "round" && j.it.SessionID != 0 {
+		// A purge after the first read clears the round's session id, so
+		// roundOwed says not owed: read again, or the item would be
+		// superseded with no card for the deletion.
+		if gone, err = j.t.sessionGone(ctx, j.it.SessionID); err != nil {
+			return false, "", err
+		}
+	}
 	return false, parkIf(gone, reasonSessionDeleted), nil
 }
+
+// beforeRoundOwed runs between mergeOwed's session read and its round read;
+// tests use it to purge the session in between.
+var beforeRoundOwed = func() {}
 
 // roundOwed reports whether the round the item rests on — a round's item its
 // own, an umbrella's final item the approving round it carries (none: not
