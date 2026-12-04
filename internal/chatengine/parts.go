@@ -443,7 +443,7 @@ func ErrorText(code, provider string) string {
 	case "workdir_unsafe":
 		return "Watchtower's chat folder isn't private. Delete it, then send your message again."
 	case "tools_unverified":
-		return "This reply's tools may have run, and Watchtower couldn't check what they did. Look in Inbox › Needs approval before asking again."
+		return "The assistant may already have made changes, and Watchtower couldn't check them. Check the item it was working on, and Inbox › Needs approval for anything still waiting, before asking again."
 	}
 	return "Something went wrong while answering."
 }

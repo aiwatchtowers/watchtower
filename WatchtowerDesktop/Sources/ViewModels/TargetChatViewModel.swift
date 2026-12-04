@@ -440,8 +440,8 @@ final class TargetChatViewModel {
             // Only registry tool calls (their receipts were written by the
             // chat-mode subprocess): the engine names them by status —
             // done, failed or waiting on the cards below — or fails the
-            // empty reply. The feed is refreshed so the cards show.
-            actionFeed.refresh()
+            // empty reply. Their cards show at the turn's end
+            // (`turnFinished` refreshes the feed).
             displayText = ""
         }
 

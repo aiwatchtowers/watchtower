@@ -402,6 +402,42 @@ final class EmbeddedChatEngineTests: XCTestCase {
         XCTAssertFalse(reopened.canRetry, "a reopened chat never reruns tools that may have run")
     }
 
+    /// Whether a turn ran with a tool mode lives and ends with that turn: a
+    /// tool-mode turn that failed leaves nothing behind, so its Retry —
+    /// started on a provider without the chat gate, so without a tool mode
+    /// — has its empty reply judged as tool-less (retryable, no receipt
+    /// lookup), not as the failed turn's.
+    func testToolModeFlagEndsWithItsTurn() async throws {
+        ProviderCatalogFixture.seedShared()
+        var configured = "claude"
+        let store = FlakyStore()
+        store.failActions = true
+        let base = spec(toolAccess: .actions(surface: "main"))
+        let folderRun = { @MainActor () -> ChatRunOptions in ChatRunOptions(readFolder: "/work/acme") }
+        let folderSpec = ChatSurfaceSpec(key: base.key, persistence: .memory, toolAccess: base.toolAccess,
+                                         ownerInstructions: false, systemPrompt: { "SYSTEM" }, emptyHint: "",
+                                         runOptions: folderRun)
+        let clock = self.clock
+        let engine = EmbeddedChatEngine(spec: folderSpec, store: store, aiService: ai, gate: gate,
+                                        currentProvider: { configured }, clock: { clock.now })
+        engine.send("q")
+        await engine.finished()
+        XCTAssertNotNil(ai.calls.last?.toolMode)
+        ai.finish(throwing: WatchtowerAIError.exitCode(1, "crashed"))
+        expectTrue(await waitIdle(engine))
+        XCTAssertTrue(engine.canRetry)
+
+        configured = "codex"
+        engine.retry()
+        await engine.finished()
+        XCTAssertNil(ai.calls.last?.toolMode)
+        ai.emit(.done)
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+        XCTAssertEqual(engine.messages.last?.message.errorMessage, EmbeddedChatEngine.emptyReplyMessage)
+        XCTAssertTrue(engine.canRetry)
+    }
+
     /// A turn without a tool mode recorded nothing: its empty reply keeps
     /// the retryable empty-reply path, and no receipt is looked up.
     func testToolLessEmptyReplyKeepsRetryWithoutAReceiptLookup() async throws {

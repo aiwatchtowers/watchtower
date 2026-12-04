@@ -211,10 +211,6 @@ package final class EmbeddedChatEngine {
         }
     }
 
-    /// Turns started with a tool mode (their tool calls may have recorded
-    /// actions); read once when the turn completes.
-    @ObservationIgnored private var toolModeTurns: Set<String> = []
-
     private struct RunningTurn {
         let request: TurnRequest
         let turn: LiveTurn
@@ -231,6 +227,10 @@ package final class EmbeddedChatEngine {
         /// The reply's text when its latest tool step started: what follows
         /// it is `ChatPostTurnInput.finalText`.
         var textAtLastStep = ""
+        /// The turn's process ran with a tool mode, so its tool calls may
+        /// have recorded actions (`StreamCursor.hadToolMode`); it lives and
+        /// ends with the turn.
+        var hadToolMode = false
     }
 
     package init(
@@ -610,7 +610,7 @@ package final class EmbeddedChatEngine {
                 let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
                                                ownerText: request.ownerText, compose: spec.compose,
                                                expectReply: request.retriesReplyID)
-                let opened = StreamCursor(makeStream(request, turnID: turnID, options: options, persist: persist))
+                let opened = makeStream(request, turnID: turnID, options: options, persist: persist)
                 ids = try await opened.started()
                 cursor = opened
             } else {
@@ -686,7 +686,7 @@ package final class EmbeddedChatEngine {
     /// Go replay does.
     private func makeStream(
         _ request: TurnRequest, turnID: String, options: ChatRunOptions, persist: ChatQueryPersist?
-    ) -> AsyncThrowingStream<StreamEvent, Error> {
+    ) -> StreamCursor {
         let input = ChatTurnInput(text: request.promptText,
                                   previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
                                   alreadyApplied: request.alreadyApplied)
@@ -695,26 +695,26 @@ package final class EmbeddedChatEngine {
             let prompt = (replay ?? "") + spec.turnPrompt(input)
             // A connect run is a memory chat: it never persists, and its
             // socket and token go in the child's environment only.
-            return aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
-                                    model: options.model, provider: options.provider, connectArgs: connectArgs,
-                                    extraEnvironment: spec.extraEnvironment())
+            return StreamCursor(aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
+                                                 model: options.model, provider: options.provider,
+                                                 connectArgs: connectArgs, extraEnvironment: spec.extraEnvironment()))
         }
         // The turn's provider, as `ai query` resolves it: the run's pick,
         // else the configured one now ("" when neither is known: no chat gate).
         let toolMode = spec.turnToolMode(turnID: turnID, options: options,
                                          provider: options.provider ?? currentProvider() ?? "")
-        if toolMode != nil { toolModeTurns.insert(turnID) }
         let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: toolMode) : nil
         let prompt = (replay ?? "") + spec.turnPrompt(input)
         let systemPrompt = Self.systemPrompt(spec.systemPrompt(hasToolMode: toolMode != nil), toolMode: toolMode)
         if let persist {
-            return aiService.stream(prompt: prompt, systemPrompt: systemPrompt, dbPath: store.dbPath,
-                                    model: options.model, provider: options.provider, toolMode: toolMode,
-                                    readFolder: options.readFolder, ownerInstructions: spec.ownerInstructions,
-                                    purpose: options.purpose, readFolderAskID: options.readFolderAskID,
-                                    readFolderRoundID: options.readFolderRoundID, persist: persist)
+            return StreamCursor(aiService.stream(
+                prompt: prompt, systemPrompt: systemPrompt, dbPath: store.dbPath,
+                model: options.model, provider: options.provider, toolMode: toolMode,
+                readFolder: options.readFolder, ownerInstructions: spec.ownerInstructions,
+                purpose: options.purpose, readFolderAskID: options.readFolderAskID,
+                readFolderRoundID: options.readFolderRoundID, persist: persist), hadToolMode: toolMode != nil)
         }
-        return aiService.stream(
+        return StreamCursor(aiService.stream(
             prompt: prompt,
             systemPrompt: systemPrompt,
             sessionID: nil,
@@ -727,7 +727,7 @@ package final class EmbeddedChatEngine {
             purpose: options.purpose,
             readFolderAskID: options.readFolderAskID,
             readFolderRoundID: options.readFolderRoundID
-        )
+        ), hadToolMode: toolMode != nil)
     }
 
     /// The reply of a turn whose tool calls recorded `actions` and that
@@ -787,7 +787,8 @@ package final class EmbeddedChatEngine {
     }
 
     private func startStream(_ request: TurnRequest, turn: LiveTurn, options: ChatRunOptions, cursor: StreamCursor?) {
-        let cursor = cursor ?? StreamCursor(makeStream(request, turnID: turn.turnID, options: options, persist: nil))
+        let cursor = cursor ?? makeStream(request, turnID: turn.turnID, options: options, persist: nil)
+        running?.hadToolMode = cursor.hadToolMode
         streamTask = Task { [weak self] in
             await self?.consume(cursor, turn: turn)
         }
@@ -1064,9 +1065,8 @@ package final class EmbeddedChatEngine {
         // Only a turn that ran with a tool mode can have recorded any; a
         // lookup that fails stores `tools_unverified`, which no Retry ever
         // reruns, live or after a reopen: a pre-approved tool may have run.
-        let hadToolMode = toolModeTurns.remove(turn.turnID) != nil
         if result.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            guard hadToolMode else {
+            guard current.hadToolMode else {
                 return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
             }
             let actions: [AgentAction]
@@ -1267,9 +1267,12 @@ package final class EmbeddedChatEngine {
 @MainActor
 private final class StreamCursor {
     private var iterator: AsyncThrowingStream<StreamEvent, Error>.AsyncIterator
+    /// The process runs with a tool mode (see `RunningTurn.hadToolMode`).
+    let hadToolMode: Bool
 
-    init(_ stream: AsyncThrowingStream<StreamEvent, Error>) {
+    init(_ stream: AsyncThrowingStream<StreamEvent, Error>, hadToolMode: Bool = false) {
         iterator = stream.makeAsyncIterator()
+        self.hadToolMode = hadToolMode
     }
 
     func next() async throws -> StreamEvent? {

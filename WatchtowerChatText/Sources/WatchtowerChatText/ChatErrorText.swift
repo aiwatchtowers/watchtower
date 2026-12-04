@@ -23,7 +23,8 @@ public enum ChatErrorText {
         case "workdir_unsafe": "Watchtower's chat folder isn't private. Delete it, then send your message again."
         // A reply whose tool calls could not be read: a pre-approved tool may have run, so no Retry.
         case "tools_unverified":
-            "This reply's tools may have run, and Watchtower couldn't check what they did. Look in Inbox › Needs approval before asking again."
+            "The assistant may already have made changes, and Watchtower couldn't check them. "
+            + "Check the item it was working on, and Inbox › Needs approval for anything still waiting, before asking again."
         default: "Something went wrong while answering."
         }
     }
