@@ -367,5 +367,145 @@
       }
     ],
     "expect": "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n- #1 builtin_tool_call: rejected — stopped before it ran\n- #2 builtin_tool_call: rejected — denied\n- #3 builtin_tool_call: failed — expired: the chat ended first\n- #4 builtin_tool_call: rejected — expired: not answered in time\n- #5 builtin_tool_call: failed — interrupted: it may have run in part; rule not saved: disk full\n- #6 builtin_tool_call: failed — interrupted: it may have run in part\n- #7 builtin_tool_call: failed\n- #8 builtin_tool_call: applied\n- #9 builtin_tool_call: applied — rule not saved: x\n- #10 builtin_tool_call: applied"
+  },
+  {
+    "name": "built-in calls: the tool's own output never reads as a gate reason, and every gate reason has fixed words",
+    "conversation_id": 1,
+    "after": 1700000000.0,
+    "rows": [
+      {
+        "id": 1,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:11Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "{\"result\":\"stopped\"}",
+        "error": "stopped"
+      },
+      {
+        "id": 2,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:12Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "{\"result\":\"interrupted\",\"rule\":\"saved\"}",
+        "error": "interrupted"
+      },
+      {
+        "id": 3,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:13Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "\"session ended before approval\"",
+        "error": "session ended before approval"
+      },
+      {
+        "id": 4,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:14Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "null",
+        "error": "stopped"
+      },
+      {
+        "id": 5,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:15Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "",
+        "error": "the session ended before the approved call was sent"
+      },
+      {
+        "id": 6,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:16Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "",
+        "error": "the approved call could not be started: database is locked"
+      },
+      {
+        "id": 7,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:17Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "",
+        "error": "the approved call has no input"
+      },
+      {
+        "id": 8,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:18Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "",
+        "error": "reading the approved input: unexpected end of JSON input"
+      },
+      {
+        "id": 9,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:19Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "",
+        "error": "the approved input could not be sent: json: unsupported value"
+      },
+      {
+        "id": 10,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:20Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "{\"rule\":\"saved\"}",
+        "error": "the connector call failed"
+      },
+      {
+        "id": 11,
+        "tool": "builtin_tool_call",
+        "status": "applied",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:21Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "{\"rule\":\"saved\",\"result\":1e400}",
+        "error": ""
+      },
+      {
+        "id": 12,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:22Z",
+        "decided_at": "2023-11-14T22:13:40Z",
+        "applied_at": "2023-11-14T22:13:41Z",
+        "result_json": "{\"result\":{\"n\":1e400},\"rule_error\":\"disk full\"}",
+        "error": "stopped"
+      }
+    ],
+    "expect": "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n- #1 builtin_tool_call: failed\n- #2 builtin_tool_call: failed — rule saved\n- #3 builtin_tool_call: failed\n- #4 builtin_tool_call: failed\n- #5 builtin_tool_call: failed — not sent: the chat ended first\n- #6 builtin_tool_call: failed — not sent: it could not be started\n- #7 builtin_tool_call: failed — not sent: it could not be started\n- #8 builtin_tool_call: failed — not sent: it could not be started\n- #9 builtin_tool_call: failed — not sent: the approved input could not be sent\n- #10 builtin_tool_call: failed — failed with no output; rule saved\n- #11 builtin_tool_call: applied — rule saved\n- #12 builtin_tool_call: failed — rule not saved: disk full"
   }
 ]

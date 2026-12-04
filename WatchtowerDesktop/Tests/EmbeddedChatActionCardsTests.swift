@@ -187,17 +187,23 @@ final class EmbeddedChatActionCardsTests: XCTestCase {
         feed.stop()
     }
 
-    /// Only a row that can pin a workbench has its args decoded (#2595 fix round 3).
+    /// Only a row that can pin a workbench has its args decoded (#2595 fix rounds 3, 4). The built-in and connector
+    /// rows name `"workbench_id"` literally in their args, so only their tool exclusion keeps them from the decode.
     func testOnlyPinnableRowsAreDecoded() {
-        let builtin = AgentAction(id: 1, tool: BuiltinCallProposal.tool, argsJSON: #"{"tool":"Write","input":{"content":"\"workbench_id\": 3"}}"#)
+        let builtin = AgentAction(id: 1, tool: BuiltinCallProposal.tool,
+                                  argsJSON: #"{"tool":"Bash","input":{"command":"ls","workbench_id":3}}"#)
+        let connector = AgentAction(id: 4, tool: ConnectorCallProposal.tool,
+                                    argsJSON: #"{"server":"claude.ai Linear","input":{"filter":{"workbench_id":5}}}"#)
         let plain = AgentAction(id: 2, tool: "create_target", argsJSON: #"{"text":"Ship it"}"#)
         let pinned = AgentAction(id: 3, tool: "create_target", argsJSON: #"{"text":"Ship it","workbench_id":7}"#)
+        XCTAssertTrue(builtin.argsJSON.contains(#""workbench_id""#))
+        XCTAssertTrue(connector.argsJSON.contains(#""workbench_id""#))
         var decoded: [Int64] = []
-        let ids = AgentActionFeed.workbenchIDs([builtin, plain, pinned]) { row in
+        let ids = AgentActionFeed.workbenchIDs([builtin, connector, plain, pinned]) { row in
             decoded.append(row.id)
             return ActionSummaryLines.workbenchID(of: row)
         }
-        XCTAssertEqual(decoded, [3], "only the row that names workbench_id is decoded")
+        XCTAssertEqual(decoded, [3], "only the row that can pin a workbench is decoded")
         XCTAssertEqual(ids, [7])
     }
 }

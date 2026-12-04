@@ -240,9 +240,41 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     /// What an Allow always press did, read off the row's result (`rule`, `rule_error`) whatever became of the call:
     /// the one decode of `resultJSON` a card's render needs (pass it to `state`, `closedLine`, `ruleLine`).
     public static func ruleOutcome(of action: ChatAgentAction) -> RuleOutcome {
-        let result = action.result
-        let error = (result["rule_error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return RuleOutcome(saved: result["rule"] as? String == "saved", error: error)
+        let keys = ResultKeys.read(action.resultJSON)
+        let error = keys?.ruleError.flatMap { $0.isEmpty ? nil : $0 }
+        return RuleOutcome(saved: keys?.rule == "saved", error: error)
+    }
+
+    /// A built-in row's result keys (Go `chatstore.builtinResultKeys`): `rule` and `rule_error` each only as a string,
+    /// and whether the row carries the tool's own output (`result`). The output is never converted, so one JSON
+    /// can not decode (1e400) drops nothing else.
+    public struct ResultKeys: Decodable, Equatable, Sendable {
+        public let rule: String?
+        public let ruleError: String?
+        public let carriesOutput: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case rule, ruleError = "rule_error", result
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            rule = try? container.decodeIfPresent(String.self, forKey: .rule)
+            ruleError = try? container.decodeIfPresent(String.self, forKey: .ruleError)
+            carriesOutput = container.contains(.result)
+        }
+
+        private init() {
+            rule = nil
+            ruleError = nil
+            carriesOutput = false
+        }
+
+        /// The keys of `json`: none for "" (a row with no result), nil when it is not a JSON object.
+        public static func read(_ json: String) -> Self? {
+            if json.isEmpty { return Self() }
+            return try? JSONDecoder().decode(Self.self, from: Data(json.utf8))
+        }
     }
 
     /// The rule's own line under a closed card whose state line does not say it (a call stopped or interrupted after

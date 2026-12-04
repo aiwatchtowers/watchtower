@@ -291,4 +291,20 @@ final class BuiltinCallProposalTests: XCTestCase {
         XCTAssertEqual(diff.stat, "(+1 −1)", "the line's own \\r changed")
         XCTAssertEqual(EditDiff.lines(before: nil, after: "a\r\n").stat, "(+1 −0)")
     }
+
+    /// The rule keys are read without converting the tool's output (#2595 fix round 4): an output no JSON number
+    /// holds (1e400) still leaves "rule saved", and a non-string rule key is skipped alone.
+    func testRuleOutcomeSkipsTheOutput() {
+        func outcome(_ result: String) -> BuiltinCallProposal.RuleOutcome {
+            BuiltinCallProposal.ruleOutcome(of: ChatAgentAction(id: 3, tool: BuiltinCallProposal.tool,
+                                                                status: "applied", resultJSON: result))
+        }
+        XCTAssertEqual(outcome(#"{"rule":"saved","result":1e400}"#), .init(saved: true, error: nil))
+        XCTAssertEqual(outcome(#"{"rule":5,"rule_error":"disk full","result":{"n":1e400}}"#),
+                       .init(saved: false, error: "disk full"))
+        XCTAssertEqual(outcome("not json"), .init(saved: false, error: nil))
+        XCTAssertEqual(BuiltinCallProposal.ResultKeys.read(#"{"result":"stopped"}"#)?.carriesOutput, true)
+        XCTAssertEqual(BuiltinCallProposal.ResultKeys.read("")?.carriesOutput, false)
+        XCTAssertNil(BuiltinCallProposal.ResultKeys.read("null"))
+    }
 }
