@@ -3695,6 +3695,7 @@ CREATE TABLE IF NOT EXISTS session_decisions (
 );
 CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
+CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
 
 -- Database maintenance (00145, #850): compaction state for `watchtower db compact`.
 -- Keys: last_compacted_version, compacted_at (RFC 3339 UTC), compact_failures,

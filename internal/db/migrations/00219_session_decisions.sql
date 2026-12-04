@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS session_decisions (
 );
 CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
+CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
 
 -- +goose Down
 DROP TABLE IF EXISTS session_decisions;
