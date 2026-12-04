@@ -103,6 +103,19 @@ package struct CoachProposal: Decodable, Equatable, Identifiable, Sendable {
     /// The pull request a Roll Back of a merged edit opened to undo it
     /// (§4.5); "" otherwise.
     package var revertPRURL = ""
+    /// Coach v2 (#2594): the per-signal measure the edit is judged on
+    /// ("" = decided before v2, judged on `metric`), and its argument
+    /// (`denied`: the tool or verb).
+    package var signal = ""
+    package var signalArg = ""
+    /// The workbench-wide `metric` at Accept and at the verdict, shown as
+    /// context beside the signal; nil before v2 or until measured.
+    package var contextBaseline: Double?
+    package var contextValue: Double?
+
+    /// The signal in the owner's words, from the Swift table (never the
+    /// CLI's `signal_label`), so Home and the Analytics pane agree.
+    package var signalLabel: String { CoachSignalLabel.label(signal, arg: signalArg) }
 
     enum CodingKeys: String, CodingKey {
         case id, title, why, destination, kind, metric, before, after, evidence, sources, status
@@ -112,6 +125,8 @@ package struct CoachProposal: Decodable, Equatable, Identifiable, Sendable {
         case revertsID = "reverts_id", conversationID = "conversation_id"
         case writtenBranch = "written_branch", measureFrom = "measure_from", folderBranch = "folder_branch"
         case prURL = "pr_url", revertPRURL = "revert_pr_url"
+        case signal, signalArg = "signal_arg"
+        case contextBaseline = "context_baseline", contextValue = "context_value"
     }
 }
 
@@ -150,7 +165,11 @@ extension CoachProposal {
             measureFrom: try c.decodeIfPresent(String.self, forKey: .measureFrom),
             folderBranch: try c.decodeIfPresent(String.self, forKey: .folderBranch),
             prURL: try c.decodeIfPresent(String.self, forKey: .prURL) ?? "",
-            revertPRURL: try c.decodeIfPresent(String.self, forKey: .revertPRURL) ?? "")
+            revertPRURL: try c.decodeIfPresent(String.self, forKey: .revertPRURL) ?? "",
+            signal: try c.decodeIfPresent(String.self, forKey: .signal) ?? "",
+            signalArg: try c.decodeIfPresent(String.self, forKey: .signalArg) ?? "",
+            contextBaseline: try c.decodeIfPresent(Double.self, forKey: .contextBaseline),
+            contextValue: try c.decodeIfPresent(Double.self, forKey: .contextValue))
     }
 }
 

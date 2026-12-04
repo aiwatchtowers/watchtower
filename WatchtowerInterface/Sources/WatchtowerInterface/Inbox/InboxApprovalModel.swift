@@ -15,13 +15,20 @@ public struct InboxApprovalModel: Equatable, Sendable {
     }
 
     public let cardID: String
+    /// What an `approval` act names: the proposal's own card `a<id>` (the
+    /// tower decides only `a<id>`, `inboxfeed` `KindAction`). A recipe's
+    /// artifact carrying the proposal (`o<id>`) names it by the id Go picked
+    /// (`Approval.actionID`), never by a row of its document. nil when an
+    /// older tower sent none: nothing can be decided here, so no decision is
+    /// offered (`canApprove`, `canReject`, `canRetry` are false).
+    public let target: String?
     public let approval: Approval?
     public let canApprove: Bool
     /// Why Approve is not offered on the phone: "Approve on the Mac" without
     /// the grant, "Open Draft — on your Mac" for a save_automation.
     public let approveNote: String?
     public let canReject: Bool
-    /// Retry of a failed row; never on a superseded one (the CLI refuses it).
+    /// Retry of a failed row; never on a superseded one (the CLI refuses it), nor on a no-retry tool's.
     public let canRetry: Bool
     public let canEdit: Bool
     /// "Edit on your Mac" on the phone for a proposal the Mac's Edit… changes.
@@ -30,13 +37,15 @@ public struct InboxApprovalModel: Equatable, Sendable {
 
     public init(card: Card, platform: Platform, grants: Grants, now: Date = Date()) {
         cardID = card.id
+        target = Self.target(of: card)
         approval = card.approval
         let status = card.approval?.status ?? ""
         let pending = status == "pending"
         let failed = status == "failed"
         let mayDecide = platform == .mac || grants.permissions
         let draftOnMac = platform == .phone && card.approval?.tool == "save_automation"
-        canApprove = pending && mayDecide && !draftOnMac
+        let decidable = target != nil
+        canApprove = pending && mayDecide && !draftOnMac && decidable
         if !pending || platform == .mac {
             approveNote = nil
         } else if draftOnMac {
@@ -44,27 +53,42 @@ public struct InboxApprovalModel: Equatable, Sendable {
         } else {
             approveNote = grants.permissions ? nil : TowerText.approveOnTheMac
         }
-        canReject = pending
-        canRetry = failed && mayDecide && card.approval?.superseded != true
+        canReject = pending && decidable
+        canRetry = failed && mayDecide && card.approval?.superseded != true && decidable
+            && !Self.noRetryTools.contains(card.approval?.tool ?? "")
         let editable = card.approval?.editOnMac == true && pending
         canEdit = editable && platform == .mac
         editNote = editable && platform == .phone ? TowerText.editOnYourMac : nil
         targetRow = Self.targetRow(card.approval, status: status, now: now)
     }
 
-    /// Approve, pinned to the arguments drawn.
-    public func approve(requestID: String) -> ActRequest {
+    /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`; ChatWire's `ChatAgentAction.noRetryTools`):
+    /// a failed row of these tools offers no Retry and the tower refuses one; it offers Dismiss with "Ask Tune to
+    /// propose it again." (propose_inbox_route, FOLDER-02).
+    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
+
+    /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
+    public static func target(of card: Card) -> String? {
+        guard card.cardKind != .approvalNative else { return card.id }
+        return card.approval?.actionID.flatMap { $0 > 0 ? "a\($0)" : nil }
+    }
+
+    /// Approve, pinned to the arguments drawn; nil without a `target`.
+    public func approve(requestID: String) -> ActRequest? {
         request(.approve, requestID: requestID)
     }
 
-    /// An approval verb, pinned to the arguments drawn.
-    public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest {
-        ActRequest(
-            requestID: requestID,
-            target: cardID,
-            verb: .approval,
-            params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
-        )
+    /// An approval verb, pinned to the arguments drawn; nil when no proposal
+    /// is named (`target`), since the tower would refuse it.
+    public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest? {
+        target.map { target in
+            ActRequest(
+                requestID: requestID,
+                target: target,
+                verb: .approval,
+                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
+            )
+        }
     }
 
     /// A creating target past `target_until` reads as stuck by the client's

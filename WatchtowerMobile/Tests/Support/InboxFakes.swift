@@ -9,6 +9,7 @@ import XCTest
 final class FakeInboxHub: @unchecked Sendable {
     private let lock = NSLock()
     private var held = InboxRecords()
+    private var heldDays: [Data] = []
     private var sent: [ActRequest] = []
     private var failing = false
 
@@ -21,10 +22,15 @@ final class FakeInboxHub: @unchecked Sendable {
         if let feed { publish(feed) }
     }
 
-    /// Replaces the records with `feed`'s (each folder with its `more`).
-    func publish(_ feed: Feed) {
+    /// Replaces the records with `feed`'s (each folder with its `more`) and the past brief days' `briefDays` (plus
+    /// `rawBriefDays`, records as Go wrote them).
+    func publish(_ feed: Feed, briefDays: [InboxCard] = [], rawBriefDays: [Data] = []) {
         let records = (try? Self.records(feed)) ?? InboxRecords()
-        lock.withLock { held = records }
+        let days = briefDays.compactMap { try? JSONEncoder().encode($0) } + rawBriefDays
+        lock.withLock {
+            held = records
+            heldDays = days
+        }
     }
 
     var requests: [ActRequest] { lock.withLock { sent } }
@@ -35,6 +41,13 @@ final class FakeInboxHub: @unchecked Sendable {
             return try lock.withLock {
                 if self.failing { throw CocoaError(.fileReadCorruptFile) }
                 return self.held
+            }
+        },
+        briefDays: { [weak self] in
+            guard let self else { return [] }
+            return try lock.withLock {
+                if self.failing { throw CocoaError(.fileReadCorruptFile) }
+                return self.heldDays
             }
         },
         enqueue: { [weak self] request in
@@ -51,10 +64,13 @@ final class FakeInboxHub: @unchecked Sendable {
     /// the feed's order (`card_ids`), the cards order-free.
     static func records(_ feed: Feed) throws -> InboxRecords {
         let encoder = JSONEncoder()
-        let more = Dictionary((feed.more ?? []).map { ($0.folderID, $0.count) }) { first, _ in first }
+        // As the hub writes a folder record: its More entries summed, with the waiting ones they cut.
+        let more = Dictionary((feed.more ?? []).map { ($0.folderID, $0.count) }, uniquingKeysWith: +)
+        let moreWaiting = Dictionary((feed.more ?? []).map { ($0.folderID, $0.waiting) }, uniquingKeysWith: +)
         let folders = try feed.folders.map { folder -> Data in
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: try encoder.encode(folder)) as? [String: Any])
             if let count = more[folder.id] { object["more"] = count }
+            if let waiting = moreWaiting[folder.id], waiting > 0 { object["more_waiting"] = waiting }
             object["card_ids"] = feed.cards.filter { $0.folderID == folder.id }.map(\.id)
             return try JSONSerialization.data(withJSONObject: object)
         }

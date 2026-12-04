@@ -82,6 +82,9 @@ public final class ChatComposerModel {
     /// The last send the engine never answered, and what it carried: Send again with the same content reuses its
     /// `client_key`, so the engine answers the first turn instead of starting a second (final review M1).
     @ObservationIgnored private var unanswered: (key: String, content: SentContent)?
+    /// The client key of this composer's own send while its echo is awaited (a fixed answer has none): the shell
+    /// knows the composer that sent a turn is still on screen to settle its own field.
+    @ObservationIgnored public private(set) var inFlightKey: String?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
 
@@ -183,10 +186,12 @@ public final class ChatComposerModel {
             screenContext: screenContext,
             clientKey: clientKey,
             projectID: createsOnTurn ? projectID : nil,
-            draft: ChatTurnDraft(text: draft, quotes: quotes.map(\.quote))
+            draft: ChatTurnDraft(text: draft, quotes: quotes.map(\.quote), quoteIDs: quotes.map(\.id))
         )
         unanswered = (clientKey, content)
+        inFlightKey = clientKey
         let echo = await conversation.sendTurn(request)
+        inFlightKey = nil
         if case .applied(.turn(let started))? = echo, let created = started.conversationID, conversation.conversationID == nil {
             conversation.adopt(created)
         }

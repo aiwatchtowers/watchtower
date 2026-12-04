@@ -67,6 +67,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(InboxBuilderBShotFixtures.shots)
     }
 
+    /// The Inbox's list, card pane and "Inbox ⌄" menu (#2427, mockup §1–§3, §7).
+    func testInboxListShotsRender() throws {
+        try renderShots(InboxListShotFixtures.shots)
+    }
+
     /// Jira board search and filters alone (spec 2026-12-01 §2).
     func testJiraBoardSearchShotsRender() throws {
         try renderShots(JiraBoardSearchShotFixtures.shots)
@@ -90,6 +95,11 @@ final class DesignShotsTests: XCTestCase {
         })
     }
 
+    /// Home's shots alone (H2, Inbox redesign Task 15).
+    func testHomeShotsRender() throws {
+        try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("home-") })
+    }
+
     /// The tuning session panel's four states (spec 2026-11-28 §2.3).
     func testTuningSessionShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("tuning-session-") })
@@ -106,6 +116,11 @@ final class DesignShotsTests: XCTestCase {
     /// The coach's pull-request states (spec 2026-11-19 §4.6).
     func testCoachRepoPRsShotsRender() throws {
         try renderShots(CoachRepoPRsShotFixtures.shots)
+    }
+
+    /// The coach v2 Accepted edits rows (#2594).
+    func testCoachSignalsShotsRender() throws {
+        try renderShots(CoachSignalsShotFixtures.shots)
     }
 
     /// The Workchat agents list and live steps spec's mockups (#2065).

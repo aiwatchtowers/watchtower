@@ -49,9 +49,24 @@ final class RelayPayloadTests: XCTestCase {
                 "permission_answer", "session_interrupt", "session_chat_request", "automation_run",
                 "chat_new", "chat_turn", "chat_cancel", "chat_feed_request", "chat_page", "chat_search", "chat_read",
                 "chat_branch_select", "chat_manage", "chat_action_answer",
-                "chat_entity_search", "chat_skills_list", "inbox_act"
+                "chat_entity_search", "chat_skills_list", "inbox_act",
+                "tune_start", "tune_turn", "tune_cancel", "tune_feed_request"
             ]
         )
+    }
+
+    /// The Tune kinds are Go's: the shared contract fixture's effect table (`action_effect_kinds`, pinned to the hub's
+    /// registered handlers by `TestNudgeTableMatchesTheSharedFixture` and `TestNudgeTableCoversEveryRegisteredKind`)
+    /// lists exactly these raw values.
+    func testTuneKindsAreTheHubsKindStrings() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let url = tests.appendingPathComponent("Fixtures/link/hub_contract_cases.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let cases = try XCTUnwrap(root["action_effect_kinds"] as? [[String: Any]])
+        let hubTune = Set(cases.compactMap { $0["action_kind"] as? String }.filter { $0.hasPrefix("tune_") })
+        let tune: [ActionKind] = [.tuneStart, .tuneTurn, .tuneCancel, .tuneFeedRequest]
+        XCTAssertEqual(Set(tune.map(\.rawValue)), hubTune)
+        XCTAssertEqual(Set(ActionKind.allCases.filter { $0.rawValue.hasPrefix("tune_") }), Set(tune))
     }
 
     /// The digest mark-as-read actions ship no params — entity id only. The

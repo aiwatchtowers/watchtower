@@ -44,27 +44,24 @@ final class InboxTabHostedTests: XCTestCase {
     }
 
     /// Every route Now's stack pushed (`NowStackScreen`) and the Not delivered list push their own screen (the
-    /// drawn view's `ScreenID`) on the live Inbox stack and pop back to its root. The root's Waiting for you
-    /// counts what the Inbox tab's badge counts.
+    /// drawn view's `ScreenID`) on the live Inbox stack and pop back to its root.
     func testInboxStackCarriesNowsDestinations() async throws {
         let root = try await demo(DemoSeed.primary)
         let host = HostedStack(InboxTabView(), env: root.env, linking: root.linking)
         defer { host.close() }
         XCTAssertTrue(host.pump { host.navigationController?.viewControllers.count == 1 }, "the Inbox root")
+        // Ask #2053: Now's Waiting for you counts Now's own things; the Inbox's list below keeps its own groups and
+        // the header row carries its "All ▾" filter (the root hides the navigation bar).
+        let env = root.env
+        let nowCount = env.workbenchReplica.waitingCount
+        XCTAssertGreaterThan(nowCount, 0, "the demo has asks waiting")
+        let filter = InboxPhoneText.filterMenuLabel(InboxText.filterAll)
         var labels: [String] = []
         XCTAssertTrue(host.pump {
             labels = HostedStack.accessibilityLabels(in: host.window)
-            return labels.contains { $0.contains(InboxPhoneText.needsApproval) }
-        }, "the demo Inbox shows Needs approval under Waiting for you: \(labels)")
-        let env = root.env
-        let badge = RootTabView.Tab.inbox.badge(
-            waitingCount: env.workbenchReplica.waitingCount, inboxWaiting: env.inbox.badge(capability: InboxCapability.on)
-        )
-        XCTAssertGreaterThan(env.inbox.badge(capability: InboxCapability.on), 0, "the demo Inbox waits on the owner")
-        XCTAssertTrue(
-            labels.contains(SectionHeader.spokenLabel(InboxRootScreen.waitingTitle, count: badge)),
-            "Waiting for you counts the tab badge, \(badge): \(labels)"
-        )
+            return labels.contains(SectionHeader.spokenLabel(InboxRootScreen.waitingTitle, count: nowCount))
+                && labels.contains { $0.contains(filter) }
+        }, "Now's Waiting for you counts \(nowCount) and the header shows \(filter): \(labels)")
 
         let routes: [(route: any Hashable, screen: String)] = [
             (InboxRoute.notDelivered, "screen.notDelivered"),

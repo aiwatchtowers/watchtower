@@ -45,7 +45,7 @@ package enum TestInboxFeeds {
     /// A ref row's facts: shown, and waiting when `waits`.
     package static func ref(_ kind: RefKind, _ id: Int64, waits: Bool = true, reply: Bool = false) -> RefFacts {
         RefFacts(kind: kind, id: id, open: true, waits: waits, reply: reply, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
     }
 
     private static func card(_ entry: Entry, folder: Int64) -> Card {
@@ -75,7 +75,7 @@ package enum TestInboxFeeds {
 
     private static func plain(_ id: String, _ folder: Int64, _ kind: CardKind, unread: Bool, refs: [RefFacts] = []) -> Card {
         Card(id: id, folderID: folder, cardKind: kind, title: id, sourceLine: "", preview: "",
-             stamp: "2026-11-16T10:00:00Z", living: false, unread: unread, priority: "medium", pinned: false,
+             stamp: "2026-11-16T10:00:00Z", living: false, unread: unread, priority: "medium", pinned: false, waiting: 0, group: .today,
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: [], refFacts: refs)
     }
 
@@ -87,7 +87,7 @@ package enum TestInboxFeeds {
             .map { ref($0.refKind, $0.id, waits: $0.refKind == .inboxItem || $0.unread) }
         var card = plain(id, folder, .legacy, unread: unread, refs: refs)
         card.title = title
-        card.legacy = LegacySection(kind: kind, items: items, attention: [])
+        card.legacy = LegacySection(kind: kind, items: items, attention: [], history: [], historyMore: false, dayTitle: "")
         return card
     }
 

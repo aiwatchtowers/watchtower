@@ -1,46 +1,22 @@
 import AppKit
-import GRDB
 import SwiftUI
 import XCTest
 @testable import WatchtowerDesktop
 @testable import WatchtowerCore
 
-/// Inbox builder B (plan Task 1): every state of the folder menu, the
-/// folder list, Needs approval, Waiting for me, the native row actions, the
-/// ⋯ menus and the editor's folder line, drawn on plain values before any
-/// wiring. Compared with the mockups `docs/design/mockups/inbox-builder/b-01
+/// Inbox builder B (plan Task 1): Needs approval, Waiting for me, the native
+/// row actions, the ⋯ menus and the editor's folder line, drawn on plain
+/// values before any wiring. Compared with the mockups `docs/design/mockups/inbox-builder/b-01
 /// … b-04`. Rows with a `ref` are list rows drawn by A's `ArtifactView`
 /// with the Desktop's native actions through `InboxRefHooks` (Task 13); the
 /// Changed row is a stand-in over A's row model (Task 15 re-renders it from
-/// `AutomationSaveConfirmation`). Sample data only.
+/// `AutomationSaveConfirmation`). The folder menu's states are drawn inside
+/// the "Inbox ⌄" menu since the Inbox redesign (`InboxFolderMenuShotFixtures`).
+/// Sample data only.
 @MainActor
 enum InboxBuilderBShotFixtures {
     static var shots: [DesignShot] {
-        menuShots + listShots + approvalShots + rowShots + menusShots + editorShots
-    }
-
-    // MARK: - Folder menu
-
-    /// Drawn from `InboxFolderMenuModel` since Task 11
-    /// (`InboxFolderMenuShotFixtures`); the menu's other uses below stay on
-    /// plain rows.
-    private static var menuShots: [DesignShot] {
-        let names = ["inbox-b-menu-hidden-shown", "inbox-b-menu-new-folder", "inbox-b-menu-drag",
-                     "inbox-b-menu-changed", "inbox-b-menu-cli-unavailable", "inbox-b-menu-write-refused",
-                     "inbox-b-menu-move-pending", "inbox-b-folder-delete-confirm"]
-        return [
-            DesignShot(name: "inbox-b-menu-root", prepare: {
-                await InboxFoldersShotFixtures.root()
-            }, size: NSSize(width: 1180, height: 640))
-        ] + names.map { name in
-            DesignShot(name: name, prepare: {
-                do {
-                    return menuColumn(try await InboxFolderMenuShotFixtures.content(name))
-                } catch {
-                    return DesignShotFixtures.failure(error)
-                }
-            }, size: NSSize(width: 260, height: 300))
-        }
+        approvalShots + rowShots + menusShots + editorShots
     }
 
     private static let root = InboxFolderRow(id: 1, kind: .root, title: "Inbox", icon: "", depth: 0, count: 9)
@@ -54,49 +30,6 @@ enum InboxBuilderBShotFixtures {
     }
 
     private static var fullTree: [InboxFolderRow] { [root, approvals, release(depth: 1, count: 2), blockers, team] }
-
-    private static func menuColumn(_ content: InboxFolderMenuContent) -> AnyView {
-        AnyView(InboxFolderMenu(content: content)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .detailBackground())
-    }
-
-    // MARK: - Folder lists
-
-    private static func rootList(selection: String?, readError: String? = nil) -> InboxFolderListContent {
-        InboxFolderListContent(folderKind: .root, folderTitle: "Inbox", rows: [
-            InboxFolderListRow(id: "waiting", kind: .artifact, title: "Waiting for me", summary: "4 waiting",
-                               detail: "updated 6 min ago · after every sync", unread: true),
-            InboxFolderListRow(id: "day", kind: .legacy, title: "Morning brief", summary: "today",
-                               detail: "Your day · Fri 6 Nov", unread: true),
-            InboxFolderListRow(id: "tracks", kind: .legacy, title: "Track my threads", summary: "2 unread",
-                               detail: "updated 1 h ago"),
-            InboxFolderListRow(id: "ideas", kind: .legacy, title: "Idea finder", summary: "1 to judge",
-                               detail: "updated 3 h ago"),
-            InboxFolderListRow(id: "weekly", kind: .artifact, title: "Weekly mail roundup", detail: "run #12 · 2 h ago",
-                               unread: true)
-        ], selection: selection, readError: readError)
-    }
-
-    private static var listShots: [DesignShot] {
-        [
-            DesignShot(name: "inbox-b-read-failed", size: NSSize(width: 320, height: 340)) {
-                listColumn(rootList(selection: "waiting", readError: "database is locked"))
-            },
-            DesignShot(name: "inbox-b-root-empty", size: NSSize(width: 420, height: 300)) {
-                listColumn(InboxFolderListContent(folderKind: .root, folderTitle: "Inbox"))
-            },
-            DesignShot(name: "inbox-b-folder-empty", size: NSSize(width: 420, height: 300)) {
-                listColumn(InboxFolderListContent(folderKind: .owner, folderTitle: "Release acme 2.0"))
-            }
-        ]
-    }
-
-    private static func listColumn(_ content: InboxFolderListContent) -> AnyView {
-        AnyView(InboxFolderContentList(content: content)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .detailBackground())
-    }
 
     // MARK: - Needs approval
 
@@ -230,7 +163,6 @@ enum InboxBuilderBShotFixtures {
                     .detailBackground())
             }
         } + [
-            DesignShot(name: "inbox-b-waiting-not-run", size: NSSize(width: 980, height: 360)) { waitingNotRun() },
             DesignShot(name: "inbox-b-waiting-empty", size: NSSize(width: 660, height: 300)) { waitingEmpty() }
         ]
     }
@@ -258,37 +190,6 @@ enum InboxBuilderBShotFixtures {
         .padding(Spacing.medium)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
-    }
-
-    /// Before Waiting for me's first run: the root lists the Messages legacy
-    /// entry in its place, and its message card (`InboxMessagePane`) has
-    /// Reply… like a row.
-    private static func waitingNotRun() -> AnyView {
-        let list = InboxFolderListContent(folderKind: .root, folderTitle: "Inbox", rows: [
-            InboxFolderListRow(id: "messages", kind: .legacy, title: "Messages", summary: "4 waiting",
-                               detail: "Mentions, DMs and replies", unread: true),
-            InboxFolderListRow(id: "day", kind: .legacy, title: "Morning brief", summary: "today",
-                               detail: "Your day · Fri 6 Nov", unread: true)
-        ], selection: "messages")
-        let now = Date()
-        let values: [String: (any DatabaseValueConvertible)?] = [
-            "id": 1, "trigger_type": "mention", "snippet": "Can you check the checklist?", "channel_id": "1:C001",
-            "permalink": "https://acme.slack.com/archives/C001/p1700000000000100",
-            "why_matters": "Colleague A needs it before the release tag.",
-            "created_at": ISO8601DateFormatter().string(from: now.addingTimeInterval(-2 * 86400))
-        ]
-        let row = HomeFeedInboxRow(item: InboxItem(row: Row(values)), stamp: now.addingTimeInterval(-2 * 86400),
-                                   who: "Colleague A", whereText: "#acme-release")
-        return AnyView(HStack(spacing: 0) {
-            InboxFolderContentList(content: list).frame(width: 300)
-            Divider()
-            InboxCardColumn {
-                InboxMessagePane(row: row, onDone: {}, onHide: {}, onSnooze: { _ in }, onCommand: { _ in },
-                                 navScreens: [], now: now, reply: pingActions())
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .detailBackground())
     }
 
     /// Waiting for me with nothing open: its list block's own empty line,
@@ -461,7 +362,7 @@ enum InboxBuilderBShotFixtures {
             + #""new":"{\"schedule\":\"0 9 * * 1-5\"}"}]"#)
     }
 
-    /// A new recipe from + New Artifact… in Release.
+    /// A new recipe from + New Automation in Release.
     private static func newRecipeColumn() -> AutomationDraftColumnModel {
         column(isNew: true, changes: "[]")
     }

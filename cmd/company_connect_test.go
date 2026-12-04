@@ -14,8 +14,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1014,4 +1016,180 @@ func TestCompanyChainServe_RetryOneVendor(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, accounts, 1)
 	env.requireRebound(t, accounts[0].ID, 1, "acme")
+}
+
+const chainConnectAcmeSlack = `{"cmd":"company_connect","flow":"f1","slug":"acme","vendors":["slack"]}`
+
+// The company chain's Slack step holds its early purge check (the team's
+// rows, before the sign-in) against the account write (#2560): a purge
+// that starts after that check and runs to its end while the consent is
+// open fails the step, with nothing stored. A purge that finished before
+// the check is a Re-login after it: the row is re-bound.
+func TestCompanyChainServe_HoldsEarlyPurgeCheck(t *testing.T) {
+	// A visible row, and a hidden (removed) one: the check of either holds.
+	for _, status := range []string{"", "removed"} {
+		t.Run("purge after the check refused/status="+status, func(t *testing.T) { chainPurgeAfterEarlyCheckRefused(t, status) })
+	}
+	t.Run("purge before the check revives", func(t *testing.T) {
+		env := newConnectEnv(t)
+		id := env.seedAccount(t, connTeam, connRetiredID)
+		startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+		backdatePurge(t, env.db, "slack", id)
+		h := startChainServe(t, env, okLogins(&calls{}))
+
+		h.send(t, chainConnectAcmeSlack)
+		h.expectVendor(t, "slack", chainWaiting)
+		<-h.openedCh
+		h.callback(t, "code-1")
+
+		h.expectVendor(t, "slack", chainConnected)
+		assert.Equal(t, map[string]any{"slack": "connected"}, h.expect(t, "company_done")["states"])
+		env.requireRebound(t, id, 1, "acme")
+		assert.True(t, env.store(id).Exists())
+	})
+}
+
+func chainPurgeAfterEarlyCheckRefused(t *testing.T, status string) {
+	env := newConnectEnv(t)
+	id := env.seedAccount(t, connTeam, connRetiredID)
+	if status != "" {
+		_, err := env.db.Exec(`UPDATE slack_accounts SET status = ? WHERE id = ?`, status, id)
+		require.NoError(t, err)
+	}
+	// The early check's clock moved before the purge (the
+	// second-precision clock cannot order them otherwise); the sign-in
+	// opens after the purge started, so Opened alone would let it pass.
+	onLoginPurgeCheckAt(t, "slack", id, 1, func(string) string { return earlierCheck })
+	stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+	require.NoError(t, company.NewStore(env.cfg.WorkspaceDir()).Save("acme", chainBundle()))
+	h := startConnectServeLogged(t, env, fixedGrant(connGrant(connNewID)), slackconnect.Listen, io.Discard,
+		func(d *slackConnectDeps) {
+			d.chainLogins = okLogins(&calls{})
+			d.clock = openedClock{at: time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC)}
+		})
+
+	h.send(t, chainConnectAcmeSlack)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+	backdatePurge(t, env.db, "slack", id) // started 2026-01-01T00:00:00Z
+	h.callback(t, "code-1")
+
+	failed := h.expectVendor(t, "slack", chainFailed)
+	assert.Equal(t, "Slack data of Acme is being deleted; try again in a minute", failed["message"])
+	assert.Equal(t, map[string]any{"slack": "failed"}, h.expect(t, "company_done")["states"])
+	assert.False(t, env.store(id).Exists(), "no token left after the purge's delete")
+	assert.Equal(t, "purged", env.account(t, id).Status)
+}
+
+// With two hidden rows of the team, the chain's early check is the first
+// row's — the earliest (#2560). The rows' checks get distinct clocks: the
+// first before the purges, the second after them. Keeping the second would
+// let the purges (started between the two) pass as older than the login.
+func TestCompanyChainServe_HoldsFirstHiddenRowCheck(t *testing.T) {
+	env := newConnectEnv(t)
+	ids := []int64{env.seedAccount(t, connTeam, connRetiredID), env.seedAccount(t, connTeam, connRetiredID)}
+	for _, id := range ids {
+		_, err := env.db.Exec(`UPDATE slack_accounts SET status = 'removed' WHERE id = ?`, id)
+		require.NoError(t, err)
+	}
+	orig := afterLoginPurgeCheck
+	t.Cleanup(func() { afterLoginPurgeCheck = orig })
+	clocks := []string{earlierCheck, "2026-01-01T00:00:10Z"} // the purges start at 00:00:00
+	checks := 0
+	afterLoginPurgeCheck = func(_ string, _ int64, checkedAt string) string {
+		if checks++; checks <= len(clocks) {
+			return clocks[checks-1]
+		}
+		return checkedAt
+	}
+	stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+	require.NoError(t, company.NewStore(env.cfg.WorkspaceDir()).Save("acme", chainBundle()))
+	h := startConnectServeLogged(t, env, fixedGrant(connGrant(connNewID)), slackconnect.Listen, io.Discard,
+		func(d *slackConnectDeps) {
+			d.chainLogins = okLogins(&calls{})
+			d.clock = openedClock{at: time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC)}
+		})
+
+	h.send(t, chainConnectAcmeSlack)
+	h.expectVendor(t, "slack", chainWaiting)
+	<-h.openedCh
+	for _, id := range ids {
+		startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+		backdatePurge(t, env.db, "slack", id)
+	}
+	h.callback(t, "code-1")
+
+	failed := h.expectVendor(t, "slack", chainFailed)
+	assert.Contains(t, failed["message"], "is being deleted")
+	assert.Equal(t, map[string]any{"slack": "failed"}, h.expect(t, "company_done")["states"])
+	for _, id := range ids {
+		assert.False(t, env.store(id).Exists(), "account %d", id)
+		assert.Equal(t, "purged", env.account(t, id).Status)
+	}
+}
+
+// The one-shot chain's Slack step (`company connect --slug`) runs the same
+// team-row purge preflight as serve's (#2560): a running purge is refused
+// before any sign-in opens; a purge that starts after the preflight and
+// finishes during the consent refuses the write; a purge that finished
+// before the preflight lets the step re-bind the row.
+func TestCompanySlackOnce_PurgePreflight(t *testing.T) {
+	setup := func(t *testing.T) (connectEnv, int64) {
+		env := newConnectEnv(t)
+		id := env.seedAccount(t, connTeam, connRetiredID)
+		stubSlackIdentityServer(t, connUser, connTeam, "Acme", "acme")
+		require.NoError(t, company.NewStore(env.cfg.WorkspaceDir()).Save("acme", chainBundle()))
+		return env, id
+	}
+	t.Run("running purge refused before the sign-in", func(t *testing.T) {
+		env, id := setup(t)
+		startRunningPurge(t, env.db, "slack", id)
+		deps := oneShotSlackDeps(t, "code=c1")
+		open := deps.openBrowser
+		deps.openBrowser = func(u string) {
+			t.Error("no sign-in opens for a refused step")
+			open(u) // the flow still ends: a regression fails, never hangs
+		}
+		_, err := companySlackOnce(context.Background(), env.cfg, env.db, deps, "acme", io.Discard)
+		require.ErrorIs(t, err, errLoginDuringPurge)
+		assert.Equal(t, "Slack data of Acme is being deleted; try again in a minute", err.Error())
+	})
+	t.Run("purge after the preflight refused", func(t *testing.T) {
+		env, id := setup(t)
+		// The preflight's clock moved before the purge (the second-precision
+		// clock cannot order them otherwise); the sign-in opens after the
+		// purge started, so Opened alone would let it pass.
+		// Only a check before the sign-in opens is moved.
+		var opened atomic.Bool
+		onLoginPurgeCheckAt(t, "slack", id, 1, func(checkedAt string) string {
+			if opened.Load() {
+				return checkedAt
+			}
+			return earlierCheck
+		})
+		deps := oneShotSlackDeps(t, "code=c1")
+		deps.clock = openedClock{at: time.Date(2026, 1, 1, 0, 0, 30, 0, time.UTC)}
+		open := deps.openBrowser
+		deps.openBrowser = func(u string) {
+			opened.Store(true)
+			startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+			backdatePurge(t, env.db, "slack", id) // started 2026-01-01T00:00:00Z
+			open(u)
+		}
+		_, err := companySlackOnce(context.Background(), env.cfg, env.db, deps, "acme", io.Discard)
+		require.ErrorIs(t, err, errLoginDuringPurge)
+		assert.False(t, env.store(id).Exists(), "no token left after the purge's delete")
+		assert.Equal(t, "purged", env.account(t, id).Status)
+	})
+	t.Run("purge before the preflight revives", func(t *testing.T) {
+		env, id := setup(t)
+		startAndFinishPurge(t, env.db, env.cfg.WorkspaceDir(), "slack", id)
+		backdatePurge(t, env.db, "slack", id)
+		label, err := companySlackOnce(context.Background(), env.cfg, env.db, oneShotSlackDeps(t, "code=c1"), "acme", io.Discard)
+		require.NoError(t, err)
+		assert.Equal(t, "Acme", label)
+		env.requireRebound(t, id, 1, "acme")
+		assert.True(t, env.store(id).Exists())
+	})
 }

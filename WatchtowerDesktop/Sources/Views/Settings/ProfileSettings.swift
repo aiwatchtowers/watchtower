@@ -48,6 +48,7 @@ struct ProfileSettings: View {
                     .id(SettingsAnchor.instructions)
                 if let watchman = appState.watchmanCenter {
                     Section(WatchmanSettingsCopy.sectionTitle) { WatchmanSettingsSection(center: watchman) }
+                        .id(SettingsAnchor.watchman)
                 }
                 AssistantToolsSettingsSection()
                 ClaudeAIConnectorsSection(

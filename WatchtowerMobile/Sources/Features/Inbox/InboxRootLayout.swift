@@ -2,61 +2,44 @@ import SwiftUI
 import WatchtowerInterface
 import WatchtowerKit
 
-/// A part of the Inbox root, top to bottom (three tabs spec §2).
+/// A part of the Inbox root, top to bottom (three tabs spec §2; ask #2053 for the list under Now's parts).
 enum InboxRootSection: Hashable {
-    /// The hub switcher and the freshness line.
+    /// The hub switcher, the freshness line, the "All ▾" filter and Tune.
     case header
     /// Now's Relay banner, outbox and background-AI line (`NowTopBlocks`).
     case nowTop
-    /// Waiting for you: Now's cards, then the Inbox's Needs approval.
+    /// Now's own Waiting for you: the sessions' asks, permission prompts and failed runs.
     case waiting
     case working
     case nextMeeting
     case ended
-    /// The rest of the Inbox: its outbox lines, folders and root entries, or its state's message.
+    /// The Inbox's list (Inbox redesign, final.html §5) with its own Waiting for you, Today and Earlier groups, or its
+    /// state's message.
     case inbox
 }
 
-/// The Inbox root's parts and Waiting for you's numbers, from what is on screen. The Inbox's own states (loading,
-/// empty, an older hub, the organization's policy) touch only `.inbox` and the Needs approval row, never Now's parts.
+/// The Inbox root's parts, from what is on screen. The Inbox's own states (loading, empty, an older hub, the
+/// organization's policy) touch only `.inbox` and the header's filter, never Now's parts.
 enum InboxRootLayout {
-    /// Every part in order; Working, the next meeting and Ended only while they hold something. The next meeting sits
-    /// right under Working (ask #1949).
-    static func sections(hasWorking: Bool, hasMeeting: Bool, hasEnded: Bool) -> [InboxRootSection] {
-        var sections: [InboxRootSection] = [.header, .nowTop, .waiting]
+    /// Every part in order; Now's Waiting for you, Working, the next meeting and Ended only while they hold something.
+    /// Two Waiting for you sections, Now's and the Inbox list's (ask #2053): Now's goes when it has no card, so an
+    /// empty one never says "nothing is waiting" over the Inbox's waiting cards. The next meeting sits right under
+    /// Working (ask #1949).
+    static func sections(hasWaiting: Bool, hasWorking: Bool, hasMeeting: Bool, hasEnded: Bool) -> [InboxRootSection] {
+        var sections: [InboxRootSection] = [.header, .nowTop]
+        if hasWaiting { sections.append(.waiting) }
         if hasWorking { sections.append(.working) }
         if hasMeeting { sections.append(.nextMeeting) }
         if hasEnded { sections.append(.ended) }
         sections.append(.inbox)
         return sections
     }
-
-    /// Needs approval shows under Now's cards only while the Inbox draws its list (ready, or the Mac away with the
-    /// cards as of its last publish); a state's message has no feed to take it from.
-    static func showsApprovals(_ state: InboxTabState) -> Bool {
-        switch state {
-        case .ready, .macAway: true
-        case .loading, .empty, .tooOld, .policyOff: false
-        }
-    }
-
-    /// Waiting for you's count, the Inbox tab's badge (`RootTabView.Tab.badge`): Now's waiting things and what waits
-    /// in the Inbox (`InboxCenter.badge(capability:)` — Needs approval and the folders' rows that wait on the owner).
-    static func waitingCount(now: Int, inboxWaiting: Int) -> Int {
-        RootTabView.Tab.inbox.badge(waitingCount: now, inboxWaiting: inboxWaiting)
-    }
-
-    /// One "Nothing is waiting for you" line, only while the section draws nothing (spec §2.3): none of Now's cards
-    /// and no Needs approval row. The header's count is the tab badge and may count the Inbox's folder rows below,
-    /// so it does not decide the line.
-    static func showsEmptyWaiting(nowCards: Int, approvalsRow: Bool) -> Bool {
-        nowCards == 0 && !approvalsRow
-    }
 }
 
-/// The Inbox root with Now merged in (three tabs spec §2, mockup Main): nothing but `InboxRootLayout.sections` in one
-/// scroll view. `now` is Now's clock (the tab's 30 s tick, ahead by the screenshot tour's offset); Working keeps its
-/// own 1 s clock.
+/// The Inbox root with Now merged in (three tabs spec §2, mockup Main) over the Inbox's list (ask #2053): nothing but
+/// `InboxRootLayout.sections` in one scroll view. `now` is Now's clock (the tab's 30 s tick, ahead by the screenshot
+/// tour's offset); Working keeps its own 1 s clock. The root hides the navigation bar (`tabRoot`), so the list's
+/// "All ▾" filter and Tune sit in the header row.
 struct InboxRootScreen: View {
     static let waitingTitle = "Waiting for you"
 
@@ -66,32 +49,48 @@ struct InboxRootScreen: View {
     let inputs: InboxInputs
     let now: Date
     var nowShot: NowShot?
+    /// The tour's rows drawn swiped open.
+    var revealed: [String: HorizontalEdge] = [:]
+    @State private var filter: InboxListFilter = .all
 
     var body: some View {
         let state = InboxTabState.resolve(
             capability: inputs.capability, fetched: center.fetched, feed: center.feed, hubName: TowerText.label(inputs.hubName),
             macAway: inputs.macAway
         )
+        let menu = center.feed.map { InboxFilterMenu(feed: $0, hidden: center.hidden, now: inputs.now) }
+        let shown = menu?.shown(filter) ?? .all
         // One model per tick for every part but Working, which ticks its timers on its own clock.
         let model = NowModel.live(env, linking: linking, now: now)
         let meeting = NextMeetingCardModel(events: env.calendarReplica.snapshot.events, now: now, calendar: .current)
-        let approvals = InboxRootLayout.showsApprovals(state)
-            ? center.feed.flatMap { Self.approvalsRow(in: $0, hidden: center.hidden) } : nil
-        let sections = InboxRootLayout.sections(hasWorking: !model.working.isEmpty, hasMeeting: meeting != nil, hasEnded: !model.ended.isEmpty)
+        let sections = InboxRootLayout.sections(
+            hasWaiting: !model.waitingForYou.isEmpty, hasWorking: !model.working.isEmpty, hasMeeting: meeting != nil,
+            hasEnded: !model.ended.isEmpty
+        )
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(sections, id: \.self) { section in
                     switch section {
                     case .header:
                         // The Relay banner below says when Relay does not answer.
-                        TabHeaderRow(now: now, showsFreshness: true, showsOffline: false)
-                            .padding(.horizontal, Spacing.large)
+                        TabHeaderRow(now: now, showsFreshness: true, showsOffline: false) {
+                            HStack(spacing: Spacing.regular) {
+                                InboxTuneInlineButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
+                                if let menu, state.showsList {
+                                    InboxFilterPicker(menu: menu, filter: Binding { shown } set: { filter = $0 })
+                                }
+                            }
+                        }
+                        .padding(.horizontal, Spacing.large)
                     case .nowTop:
                         NowTopBlocks(model: model, banner: nowShot?.banner, termRows: nowShot?.termRows)
                             .padding(.horizontal, Spacing.large)
                     case .waiting:
-                        waiting(model, approvals: approvals)
-                            .padding(.horizontal, Spacing.large)
+                        VStack(alignment: .leading, spacing: 0) {
+                            SectionHeader(Self.waitingTitle, count: model.waitingCount, tone: model.waitingHeaderTone, style: .title)
+                            NowWaitingCards(model: model)
+                        }
+                        .padding(.horizontal, Spacing.large)
                     case .working:
                         NowWorkingList(clockOffset: nowShot?.clockOffset ?? 0)
                             .padding(.horizontal, Spacing.large)
@@ -107,7 +106,7 @@ struct InboxRootScreen: View {
                         NowEndedList(model: model, now: now)
                             .padding(.horizontal, Spacing.large)
                     case .inbox:
-                        inbox(state)
+                        inbox(state, filter: shown)
                     }
                 }
             }
@@ -115,33 +114,8 @@ struct InboxRootScreen: View {
         }
     }
 
-    /// The header with the tab badge's count, one empty line while the section draws nothing, Now's cards, then
-    /// Needs approval with its own count.
-    private func waiting(_ model: NowModel, approvals: ApprovalsRow?) -> some View {
-        let nowCount = model.waitingCount ?? 0
-        let inboxCount = center.badge(capability: inputs.capability)
-        let total = InboxRootLayout.waitingCount(now: nowCount, inboxWaiting: inboxCount)
-        return VStack(alignment: .leading, spacing: 0) {
-            SectionHeader(Self.waitingTitle, count: total > 0 ? total : nil, tone: model.waitingHeaderTone, style: .title)
-            if InboxRootLayout.showsEmptyWaiting(nowCards: nowCount, approvalsRow: approvals != nil) {
-                Text(NowModel.emptyWaitingText)
-                    .font(TypeScale.rowTitle)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, Spacing.small)
-            }
-            NowWaitingCards(model: model)
-            if let approvals {
-                NavigationLink(value: InboxRoute.folder(approvals.row.folder.id)) {
-                    InboxApprovalsRow(row: approvals)
-                }
-                .buttonStyle(.plain)
-                .padding(.top, nowCount > 0 ? Spacing.regular : 0)
-            }
-        }
-    }
-
     /// The Inbox's own part (mockup §6): the "as of" line while the Mac is away, then the list or the state's message.
-    private func inbox(_ state: InboxTabState) -> some View {
+    private func inbox(_ state: InboxTabState, filter: InboxListFilter) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if case let .macAway(_, asOf) = state {
                 // The cards stay as of the hub's last publish (mockup §6 Mac away).
@@ -153,7 +127,7 @@ struct InboxRootScreen: View {
             switch state {
             case .ready, .macAway:
                 if let feed = center.feed {
-                    InboxRootList(center: center, feed: feed, inputs: inputs)
+                    InboxRootList(center: center, feed: feed, inputs: inputs, filter: filter, revealed: revealed)
                 }
             case .loading:
                 InboxStateMessage(state: state, spinner: true)
@@ -161,24 +135,5 @@ struct InboxRootScreen: View {
                 InboxStateMessage(state: state, spinner: false)
             }
         }
-    }
-
-    /// Needs approval while it holds something: its folder row and the first proposals' titles.
-    struct ApprovalsRow {
-        let row: InboxFolderRow
-        let titles: [String]
-
-        /// What the row shows in orange: its waiting approvals, else every card in it.
-        var count: Int { row.waiting > 0 ? row.waiting : row.count }
-    }
-
-    /// Needs approval's row in `feed`, nil while the phone does not list the folder (it holds nothing, or is hidden).
-    static func approvalsRow(in feed: Feed, hidden: InboxHiddenRows) -> ApprovalsRow? {
-        let root = InboxRootModel(feed: feed, platform: .phone)
-        guard let row = root.rows.first(where: { $0.folder.kind == .approvals }) else { return nil }
-        let titles = feed.cards
-            .filter { $0.folderID == row.folder.id && !hidden.isHidden($0.id) }
-            .map { $0.approval?.title ?? $0.title }
-        return ApprovalsRow(row: row, titles: titles)
     }
 }

@@ -2170,7 +2170,32 @@
       "action_kind": "inbox_act",
       "slice_kinds": [
         "inbox_card",
-        "inbox_folder"
+        "inbox_folder",
+        "inbox_brief_day"
+      ]
+    },
+    {
+      "action_kind": "tune_start",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "tune_turn",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "tune_cancel",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "tune_feed_request",
+      "slice_kinds": [
+        "tune_feed"
       ]
     }
   ],

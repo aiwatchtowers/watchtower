@@ -32,9 +32,12 @@ func TestReadNeedsApprovalTx_SpansEveryAutomation(t *testing.T) {
 	require.NoError(t, err)
 	failed, err := d.InsertAgentAction(AgentAction{Tool: "create_target", ArgsJSON: `{}`, Status: "failed"})
 	require.NoError(t, err)
-	// A failed row the owner dismissed still waits in the Inbox's rule
-	// (db's own openActionClause leaves it out).
-	_, err = d.Exec(`UPDATE agent_actions SET dismissed_at = ? WHERE id = ?`, stamp(0), failed)
+	// A failed row the owner dismissed no longer waits, whatever its tool
+	// (owner-approved 2026-11-30, ask #1971), in the Inbox's rule as in
+	// openActionClause.
+	dismissed, err := d.InsertAgentAction(AgentAction{Tool: "propose_inbox_route", ArgsJSON: `{}`, Status: "failed"})
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE agent_actions SET dismissed_at = ? WHERE id = ?`, stamp(0), dismissed)
 	require.NoError(t, err)
 	approved, err := d.InsertAgentAction(AgentAction{Tool: "create_target", ArgsJSON: `{}`, Status: "approved"})
 	require.NoError(t, err)
@@ -60,7 +63,8 @@ func TestReadNeedsApprovalTx_SpansEveryAutomation(t *testing.T) {
 	for _, a := range view.Open {
 		refs = append(refs, a.Ref())
 	}
-	assert.ElementsMatch(t, []string{ActionRef(pending), ActionRef(failed), ReminderRef(due)}, refs)
+	assert.ElementsMatch(t, []string{ActionRef(pending), ActionRef(failed), ReminderRef(due)}, refs,
+		"a dismissed failed row is not open")
 	require.Len(t, view.Cards, 3)
 	assert.Equal(t, builtin, view.Cards[ActionRef(pending)].AutomationID)
 	assert.Equal(t, other, view.Cards[ReminderRef(due)].AutomationID, "every automation's artifacts")

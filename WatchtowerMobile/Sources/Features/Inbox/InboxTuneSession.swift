@@ -1,0 +1,217 @@
+import ChatUI
+import ChatWire
+import Foundation
+import Observation
+import WatchtowerChatText
+import WatchtowerKit
+import WatchtowerSync
+
+/// What an open Tune sheet shows: the chat, or why it cannot (this phone not allowed chat, or chat off on the hub —
+/// the Chats tab's own titles and lines).
+enum InboxTuneContent: Equatable {
+    case chat
+    case blocked(title: String, line: String)
+}
+
+/// One open Tune sheet, made when its button is pressed and kept for the sheet's life: its folder (captured then, so
+/// a feed that changes under it never blanks the sheet), the client over the Tune kinds, and the conversation and
+/// composer on it. It follows the hub's gate (`follow`): reachability, Send held while the Mac is away, the chat
+/// asked for once the hub answers, and the content replaced (messages dropped) when this phone may no longer see it.
+@MainActor
+@Observable
+final class InboxTuneSession: Identifiable {
+    let id = UUID()
+    let folderID: Int64
+    let client: TuneChatClient
+    let conversation: ChatConversationModel
+    let composer: ChatComposerModel
+    private(set) var content = InboxTuneContent.chat
+    /// The artifact the viewer shows (a reply's artifact button).
+    var artifact: ChatArtifactContent?
+    @ObservationIgnored private weak var center: ChatsCenter?
+    @ObservationIgnored private var visible = false
+    @ObservationIgnored private var starting = false
+    /// The last `tune_start` was refused or failed: its reason is the composer's line, and Send starts it again.
+    @ObservationIgnored private var startFailed = false
+    /// The hub answers now, and which tower it is (`follow`): Send's hold reads them.
+    @ObservationIgnored private var online = false
+    @ObservationIgnored private var host = TowerHost.mac
+    /// The kept draft's text the composer last took: while the owner has not typed past it, the composer follows the
+    /// kept draft (a relaunch's restore, an applied send's settle).
+    @ObservationIgnored private var followed = ""
+
+    init(center: ChatsCenter, folderID: Int64, client: TuneChatClient, conversation: ChatConversationModel) {
+        self.center = center
+        self.folderID = folderID
+        self.client = client
+        self.conversation = conversation
+        composer = ChatComposerModel(conversation: conversation)
+        conversation.onConversationCreated = { [weak self] id in self?.adopted(id) }
+    }
+
+    /// The chat's id is known: the composer takes its kept draft (what was typed, or a send a relaunch gave back
+    /// with its reason as `notice`), and Send is held while a send of it is still on its way.
+    private func adopted(_ id: Int64) {
+        // What was typed while the chat opened goes beside the kept draft (as a relaunch's restore merges), and is kept.
+        // No send runs here: Send only ever starts the chat while it is not open (`send`).
+        let typed = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let kept = center?.drafts.draft(id).text ?? ""
+        let merged = typed.isEmpty ? kept : kept.isEmpty || kept == composer.draft ? composer.draft : kept + "\n\n" + composer.draft
+        composer.draft = merged
+        followed = merged
+        keepDraft()
+        updateHold()
+    }
+
+    /// A conversation's kept draft changed (`ChatDraftStore.onChange`): the composer follows it while it still shows
+    /// the text it last took, so a restore merges in and an applied send leaves, and what the owner typed since stays.
+    func draftChanged(_ id: Int64) {
+        guard id == conversation.conversationID, let kept = center?.drafts.draft(id).text else { return }
+        if composer.draft == followed, composer.draft != kept { composer.draft = kept }
+        followed = kept
+        updateHold()
+    }
+
+    /// The center's snapshot moved: the record, and Send's hold (a send recovered after a relaunch, or settled).
+    func snapshotChanged() {
+        client.snapshotChanged()
+        updateHold()
+    }
+
+    /// Why Send waits: the hub away; the chat opening (`tune_start` on its way); a send of this chat still on its
+    /// way (`ChatsCenter.hold`, as the Chats tab's), so the same text never goes twice. After a refused or failed
+    /// start nothing holds: the composer's line says why, and Send starts the chat again (`send`) — it never sends
+    /// the turn then, so a turn goes out only through an open chat, kept in `chat_outgoing` before it is queued.
+    var currentHold: String? {
+        guard online else { return ChatText.waitingForHub(host) }
+        guard let id = conversation.conversationID else { return startFailed && !starting ? nil : ChatText.opening(host) }
+        return center?.hold(id, composerSending: composer.isSending, host: host)
+    }
+
+    /// The composer's Send: the turn while the chat is open, else only the chat's start again.
+    func send() {
+        guard conversation.conversationID != nil else {
+            startChat()
+            return
+        }
+        Task { await composer.send() }
+    }
+
+    /// `tune_start` for the newest Tune chat; one at a time.
+    private func startChat() {
+        guard !starting else { return }
+        starting = true
+        startFailed = false
+        updateHold()
+        Task {
+            startFailed = await composer.prepareConversation() == nil
+            starting = false
+            updateHold()
+        }
+    }
+
+    func updateHold() {
+        let hold = currentHold
+        if composer.hold != hold { composer.hold = hold }
+    }
+
+    /// Why the last send came back after a relaunch; cleared by the next edit.
+    var notice: String? {
+        conversation.conversationID.flatMap { center?.drafts.draft($0).notice }
+    }
+
+    /// The composer's text, kept with the chat (the next edit clears a relaunch's notice).
+    func keepDraft() {
+        guard let id = conversation.conversationID else { return }
+        center?.keepDraft(id, text: composer.draft, quotes: [])
+    }
+
+    /// The sheet is on screen (or left it): the conversation's subscriptions follow.
+    func setVisible(_ visible: Bool) {
+        self.visible = visible
+        if visible, content == .chat { conversation.start() } else { conversation.stop() }
+        registerComposer()
+    }
+
+    /// While the chat is on screen its composer settles its own field after a send; otherwise (closed, or blocked
+    /// with no composer shown) an applied send settles the kept draft.
+    private func registerComposer() {
+        if visible, content == .chat { center?.composerAppeared(composer) } else { center?.composerDisappeared(composer) }
+    }
+
+    static func content(_ inputs: ChatsGateInputs) -> InboxTuneContent {
+        guard InboxTune.contentAllowed(grant: inputs.grant) else {
+            return .blocked(title: ChatsGateModel.notAllowedTitle,
+                            line: ChatsGateModel.notAllowedLine(inputs.host, refusal: inputs.refusal))
+        }
+        let gate = ChatsGateModel(inputs)
+        switch gate.state {
+        case .needsUpdate, .turnedOff, .needsRelay, .notAllowed, .unavailable:
+            return .blocked(title: gate.title ?? ChatsGateModel.unavailableTitle, line: gate.line ?? "")
+        default:
+            guard inputs.heartbeat == nil || inputs.heartbeat?.capabilities?.inboxTuneOn == true else {
+                return .blocked(title: ChatsGateModel.unavailableTitle, line: ChatText.unavailableLine(inputs.host))
+            }
+            return .chat
+        }
+    }
+
+    /// The hub's gate moved.
+    func follow(_ inputs: ChatsGateInputs) {
+        let gate = ChatsGateModel(inputs)
+        let next = Self.content(inputs)
+        if next != content {
+            content = next
+            if next == .chat {
+                if visible { conversation.start() }
+            } else {
+                // Chat went off or this phone lost it: nothing of the chat stays on screen, the viewer included.
+                conversation.stop()
+                conversation.store = ChatFeedStore()
+                artifact = nil
+            }
+            registerComposer()
+        }
+        client.setGate(gate, host: inputs.host)
+        online = gate.online
+        host = inputs.host
+        updateHold()
+        guard content == .chat, gate.online, conversation.conversationID == nil else { return }
+        startChat()
+    }
+
+    /// The feed's context: copy, links, artifacts and fixed answers — no regenerate, edit, quote, retry, continue,
+    /// sources or branches.
+    func feedContext(openURL: @escaping (URL) -> Void, copy: @escaping (String) -> Void) -> ChatFeedContext {
+        let composer = composer
+        var actions = ChatPartActions(
+            // A card's answer goes only when Send could: never queued behind a hold, never noted or put in the field
+            // without an attempt.
+            sendFixedText: { text in
+                guard composer.hold == nil else { return }
+                Task { await composer.sendFixed(text) }
+            },
+            openURL: openURL,
+            copy: copy
+        )
+        actions.openArtifact = { [weak self] in self?.artifact = $0 }
+        actions.canRetry = { _ in false }
+        actions.offersContinue = false
+        actions.showsSources = false
+        var rows = ChatRowActions()
+        rows.copy = copy
+        rows.allowsEdit = false
+        rows.allowsRegenerate = false
+        return ChatFeedContext(
+            isTurnRunning: conversation.isTurnRunning, partActions: actions, rowActions: rows,
+            runningTurnID: conversation.runningTurnID
+        )
+    }
+
+    /// The composer's field: the placeholder, and Stop only on this phone's own turn (never a dead one).
+    static let fieldConfig: ChatComposerFieldConfig = {
+        var config = ChatComposerFieldConfig(placeholder: TuneText.placeholder)
+        config.stopOnlyWhenActive = true
+        return config
+    }()
+}

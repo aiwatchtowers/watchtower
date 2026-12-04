@@ -33,7 +33,7 @@ Rules you teach through [Catch Up](catch-up.md) feedback are applied to the brie
 
 ### When a day card is read
 
-Opening a day card marks its briefing read, the same mark **I'm caught up** in [Catch Up](catch-up.md) sets. A read day leaves the Inbox's **Morning brief** entries, except today's, which stays until the next day. The sidebar badge counts one while the latest briefing is unread.
+Opening a day card marks its briefing read, the same mark **I'm caught up** in [Catch Up](catch-up.md) sets. The Inbox's root keeps one **Morning brief** entry: today's, or else the newest day; past days sit behind **History** on its card (30 days, **Older…** for more). Today's unread briefing adds one to the root's unread number, never to the sidebar badge.
 
 ## Using it
 
@@ -70,7 +70,7 @@ since: 0.24.0
 action: nav:automations
 -->
 
-- In the Inbox, the root lists a **Morning brief** entry for today and for every day you haven't read yet. A day you've read leaves the list; a briefing notification and Home's **Briefing** link still open it.
+- In the Inbox, open the root's **Morning brief** entry for today, or **History** on its card for an earlier day. A briefing notification, Home's **Briefing** link and **Whole brief ›** on Home open it too.
 - Click an item to jump to its track, digest, target or person. Items that suggest new work show **Make a Task**, which creates the target and opens it.
 - The card's header has **Discuss in Chat**.
 - Change the time with **Time** under **When** on the **Morning brief** card (Automations → **Built in**). To change what the briefing says, use **Edit in Chat** there; see [Built-in automations](automations-built-in.md).

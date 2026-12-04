@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
@@ -266,7 +267,27 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,
 		ContextType: mcpFlagContextType, ContextID: mcpFlagContextID, ChatProjectID: mcpFlagChatProject,
 	}
+	if err := checkTuningBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
+		return tools.Binding{}, err
+	}
 	return b, nil
+}
+
+// checkTuningBinding is what the Inbox's Tune chat must name: its
+// conversation and its context type. `ai query` checks it too, so a turn
+// missing either fails before the provider starts instead of running without
+// its MCP child. Other surfaces pass.
+func checkTuningBinding(surface string, conversation int64, contextType string) error {
+	if surface != tools.SurfaceInboxTuning {
+		return nil
+	}
+	if conversation <= 0 {
+		return fmt.Errorf("--surface %s needs --conversation N", surface)
+	}
+	if contextType != inboxtune.ContextType {
+		return fmt.Errorf("--surface %s needs --context-type %s", surface, inboxtune.ContextType)
+	}
+	return nil
 }
 
 // mcpAutomationOptions is `watchtower mcp --chat --surface automation

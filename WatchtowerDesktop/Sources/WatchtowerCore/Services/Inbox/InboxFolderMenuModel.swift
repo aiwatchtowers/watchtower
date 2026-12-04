@@ -231,7 +231,8 @@ package final class InboxFolderMenuModel {
             depths[folder.id] = depth
             return InboxFolderRow(
                 id: folder.id, kind: folder.kind, title: folder.title, icon: folder.icon, depth: depth,
-                count: snapshot.counts[folder.id] ?? 0, hidden: folder.hidden,
+                count: snapshot.counts[folder.id] ?? 0,
+                waiting: towerFeed?.folders.first { $0.id == folder.id }?.waiting ?? 0, hidden: folder.hidden,
                 isExpanded: !collapsed.contains(folder.id))
         }
         return InboxFolderMenuContent(

@@ -119,13 +119,17 @@ const openActionClause = `(status = 'pending'
 // own predicate, APPROVAL-01): pending or failed, never a workbench's
 // direct-apply audit row unless External, never an Inbox button's
 // one-press row, never a failed session call settled with anything but the
-// unknown-outcome error that the owner has not dismissed yet. An
-// unqualified WHERE clause over agent_actions with no `?`. It differs from
-// openActionClause (the needs-approval built-in's own run) only on a
-// dismissed failed row, which waits here and not there.
+// unknown-outcome error that the owner has not dismissed yet, and never a
+// failed row the owner dismissed, whatever its tool (owner-approved
+// 2026-11-30, ask #1971: a dismissed failed row no longer counts; today a
+// connector call's unknown outcome and a NoRetry tool's failure are the
+// rows Dismiss stamps). An unqualified WHERE clause over agent_actions with
+// no `?`; it now waits on the same rows as openActionClause (the
+// needs-approval built-in's own run).
 const AwaitingOwnerClause = `status IN ('pending','failed') AND ` + approvalRowClause + `
 	AND NOT (status = 'failed' AND tool = 'claude_ai_connector_call'
-		AND NOT (error = 'session ended while the call ran; outcome unknown' AND dismissed_at = ''))`
+		AND NOT (error = 'session ended while the call ran; outcome unknown' AND dismissed_at = ''))
+	AND NOT (status = 'failed' AND dismissed_at != '')`
 
 // openReminderClause is REMIND-01's due set: pending and remind_at <= ?.
 const openReminderClause = `status = 'pending' AND remind_at <= ?`

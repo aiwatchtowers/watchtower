@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -214,6 +216,220 @@ func TestVerifyDesktopDevOverrideStillChecksTheIdentifier(t *testing.T) {
 
 	fakeCodesign(t, "not set", 3)
 	assert.Error(t, VerifyDesktop(context.Background(), 7), "a failed identifier check refuses")
+}
+
+// A codesign that has not answered when the check's context ends is cut
+// short: the check refuses with ErrCheckDidNotFinish wrapping the context's
+// error, never with a verdict about the peer, so the tower socket does not
+// keep it and Ask does not call the Desktop an impostor.
+func TestVerifyDesktopCutShortIsNotAFailedCheck(t *testing.T) {
+	dir := t.TempDir()
+	started := filepath.Join(dir, "started")
+	require.NoError(t, syscall.Mkfifo(started, 0o600))
+	script := filepath.Join(dir, "codesign")
+	body := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-d\" ]; then echo \"TeamIdentifier=ABCDE12345\" >&2; exit 0; fi\n" +
+		"echo up > '" + started + "'\n" +
+		"exec sleep 600\n" // exec: the killed process is the sleep itself, nothing is orphaned
+	require.NoError(t, os.WriteFile(script, []byte(body), 0o700))
+	orig := codesignPath
+	t.Cleanup(func() { codesignPath = orig })
+	codesignPath = script
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		if f, err := os.Open(started); err == nil { // blocks until the -v call is running
+			_, _ = f.Read(make([]byte, 1)) // its echo is written: closing now cannot SIGPIPE it
+			_ = f.Close()
+		}
+		cancel()
+	}()
+	err := VerifyDesktop(ctx, 4242)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCheckDidNotFinish)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// codesign's own time limit ends the check as DeadlineExceeded, also when
+// the cut call is the CLI's own `-d` (its partial output proves nothing).
+func TestVerifyDesktopPastTheCodesignLimitDidNotFinish(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "codesign")
+	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\necho 'code object is not signed at all' >&2\nexec sleep 600\n"), 0o700))
+	origPath, origLimit := codesignPath, codesignTimeout
+	t.Cleanup(func() { codesignPath, codesignTimeout = origPath, origLimit })
+	codesignPath, codesignTimeout = script, 50*time.Millisecond
+
+	err := VerifyDesktop(context.Background(), 4242)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCheckDidNotFinish)
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.NotErrorIs(t, err, ErrDevBuild, "a cut-short -d is not an unsigned CLI")
+	assert.NotContains(t, err.Error(), "does not satisfy")
+}
+
+// slowCheckServer serves Ask after a check counted as slow: it closes the
+// first connection once the peer was verified (the Desktop's idle close),
+// then on the second hands the request line to got (nothing when the client
+// hangs up first) and confirms it. verified is closed by the test's
+// VerifyPeer.
+func slowCheckServer(t *testing.T, path string, verified <-chan struct{}) (got <-chan []byte) {
+	t.Helper()
+	orig := idleConnWindow
+	t.Cleanup(func() { idleConnWindow = orig })
+	idleConnWindow = -1 // every check counts as slow
+	l, err := net.Listen("unix", path)
+	require.NoError(t, err)
+	lines := make(chan []byte, 1)
+	done, quit := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(quit); _ = l.Close(); <-done })
+	go func() {
+		defer close(done)
+		defer close(lines)
+		first, err := l.Accept()
+		if err != nil {
+			return
+		}
+		select { // the client read its token: closing now cannot race it
+		case <-verified:
+		case <-quit: // Ask gave up before the check
+			_ = first.Close()
+			return
+		}
+		_ = first.Close()
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		line, _ := bufio.NewReader(c).ReadBytes('\n')
+		if len(line) > 0 {
+			lines <- line
+			_, _ = c.Write([]byte(`{"decision":"confirmed"}` + "\n"))
+		}
+	}()
+	return lines
+}
+
+// verifyOnce is a VerifyPeer that passes, records the pid and closes
+// verified; run, when set, runs inside it.
+func verifyOnce(t *testing.T, run func()) (verified chan struct{}, seen *int) {
+	t.Helper()
+	orig := VerifyPeer
+	t.Cleanup(func() { VerifyPeer = orig })
+	verified, seen = make(chan struct{}), new(int)
+	VerifyPeer = func(_ context.Context, pid int) error {
+		*seen = pid
+		if run != nil {
+			run()
+		}
+		close(verified)
+		return nil
+	}
+	return verified, seen
+}
+
+// A check slower than the Desktop's idle limit: the Desktop has closed the
+// first connection, so Ask sends the request on a second one served by the
+// same process.
+func TestAskAfterASlowCheckAsksOnANewConnection(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the audit token is read on macOS only")
+	}
+	path := shortSocket(t)
+	verified, seen := verifyOnce(t, nil)
+	got := slowCheckServer(t, path, verified)
+
+	rep, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.NoError(t, err)
+	assert.Equal(t, Confirmed, rep.Decision)
+	var req Request
+	require.NoError(t, json.Unmarshal(<-got, &req))
+	assert.Equal(t, []string{"actions", "approve", "5"}, req.Args)
+	assert.Equal(t, os.Getpid(), *seen)
+}
+
+// The second connection is served by another process image under the same
+// pid (a reused pid: same pid, another pid version): refused, and the
+// request is never written to it.
+func TestAskRefusesARedialServedByAnotherProcess(t *testing.T) {
+	path := shortSocket(t)
+	verified, _ := verifyOnce(t, nil)
+	got := slowCheckServer(t, path, verified)
+	orig := readPeerToken
+	t.Cleanup(func() { readPeerToken = orig })
+	calls := 0
+	readPeerToken = func(net.Conn) (PeerToken, error) {
+		calls++
+		var tok PeerToken
+		tok[20] = 42          // the pid, the same both times
+		tok[28] = byte(calls) // the pid version, not
+		return tok, nil
+	}
+
+	_, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrUntrustedPeer)
+	require.Equal(t, 2, calls, "Ask dialed again")
+	assert.Nil(t, <-got, "the request reached the second process")
+}
+
+// A context that ends during the redial is the context's error, not "no
+// Desktop".
+func TestAskWhoseContextEndsBeforeTheRedialSaysSo(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the audit token is read on macOS only")
+	}
+	path := shortSocket(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	verified, _ := verifyOnce(t, cancel)
+	slowCheckServer(t, path, verified) // no second connection: the cleanup's close ends it
+
+	_, err := Ask(ctx, path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, ErrNoDesktop)
+}
+
+// A peer whose token names no pid is refused before any check.
+func TestAskRefusesAPeerWithoutAPid(t *testing.T) {
+	path := shortSocket(t)
+	got := make(chan Request, 1)
+	served := serveOnce(t, path, `{"decision":"confirmed"}`, got)
+	seen := trustPeer(t, nil)
+	orig := readPeerToken
+	t.Cleanup(func() { readPeerToken = orig })
+	readPeerToken = func(net.Conn) (PeerToken, error) { return PeerToken{}, nil }
+
+	_, err := Ask(context.Background(), path, Request{Verb: "x"})
+	assert.ErrorIs(t, err, ErrUntrustedPeer)
+	assert.Zero(t, *seen, "no check ran")
+	<-served
+	assert.Empty(t, got)
+}
+
+// Ask refuses when the check did not finish, without the request reaching
+// the listener, and says so instead of ErrUntrustedPeer.
+func TestAskWhoseSignatureCheckDidNotFinishIsNotAnUntrustedPeer(t *testing.T) {
+	path := shortSocket(t)
+	got := make(chan Request, 1)
+	served := serveOnce(t, path, `{"decision":"confirmed"}`, got)
+	cut := fmt.Errorf("%w: %w", ErrCheckDidNotFinish, context.DeadlineExceeded)
+	trustPeer(t, cut) // what VerifyDesktop returns for a cut-short check, unwrapped
+
+	_, err := Ask(context.Background(), path, Request{Verb: "x", Args: []string{"actions", "approve", "5"}})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCheckDidNotFinish)
+	assert.NotErrorIs(t, err, ErrUntrustedPeer)
+	assert.NotContains(t, err.Error(), "not the signed Watchtower app")
+	<-served
+	select {
+	case <-got:
+		t.Fatal("the request was sent before the peer was checked")
+	default:
+	}
 }
 
 func TestVerifyDesktopFailsClosedWithoutCodesign(t *testing.T) {

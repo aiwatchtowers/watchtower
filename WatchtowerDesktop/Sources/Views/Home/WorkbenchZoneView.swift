@@ -1,9 +1,10 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Home's Workbench zone: per workbench, the live sessions to look at (state
-/// dot and caption from `SessionStatePresentation`) and the open asks, then
-/// the coach's newest open proposal as the last row. A failed read says so.
+/// Home's Workbench tile, one height with the other tiles: per workbench,
+/// the live sessions to look at (state dot and caption from
+/// `SessionStatePresentation`) and the open asks, then the coach's newest
+/// open proposal as the last row. A failed read says so.
 struct WorkbenchZoneView: View {
     let blocks: [HomeWorkbenchBlock]
     let coach: HomeCoachProposal?
@@ -17,7 +18,7 @@ struct WorkbenchZoneView: View {
     var coachNote: String?
 
     var body: some View {
-        HomeZone(title: "Workbench") {
+        HomeZone(title: "Workbench", minHeight: HomeTile.minHeight) {
             Button("Open →") { onLink(.workbenches) }
         } content: {
             if failed {

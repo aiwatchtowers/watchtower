@@ -5,12 +5,15 @@ import WatchtowerInterface
 /// A card's screen (mockups §2, §4, §5): the header line, the blocks through `PhoneArtifactView` with each button's
 /// state and each ref row's native actions, or the text when there are no blocks (with the newer-version banner
 /// when the blocks do not read here); Dismiss and Done at the bottom of an artifact, which mark only the drawn
-/// version; the ⋯ menu with Run Now. Opening an unread card marks it read, by its hash too.
+/// version; the ⋯ menu with Run Now; the brief's History. Opening an unread card marks it read, by its hash too. A past
+/// brief day opens from its record (`InboxCenter.card`).
 struct InboxCardDetailView: View {
     let center: InboxCenter
     let cardID: String
     let inputs: InboxInputs
     var shot: InboxShot?
+    /// What the screen says once its card is gone (`goneLine`); nil leaves the screen.
+    var gone: String?
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @Environment(AppEnvironment.self) private var env
@@ -19,7 +22,7 @@ struct InboxCardDetailView: View {
     @State private var markedRead = false
 
     var body: some View {
-        if let card = center.feed?.cards.first(where: { $0.id == cardID }), !center.hidden.isHidden(cardID) {
+        if let card = center.card(cardID), !center.hidden.isHidden(card: card) {
             let model = InboxCardModel(
                 card: card, platform: .phone, grants: inputs.grants, blocksReadable: InboxCardDocument.readable(card), now: inputs.now,
                 hidden: center.hidden
@@ -29,24 +32,40 @@ struct InboxCardDetailView: View {
                     showsMenu = shot?.showsCardMenu ?? false
                     markRead(model)
                 }
+        } else if let gone {
+            Text(gone)
+                .font(TypeScale.rowTitle)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Color.clear.onAppear { dismiss() }
         }
     }
 
+    private static let historyAnchor = "history"
+
+    /// Opening an unread card the tower marks read sends `read` once (its drawn hash): an artifact, today's brief
+    /// or a past brief day (spec "Brief history"), as the list's Mark as Read swipe does.
+    static func marksReadOnOpen(_ card: InboxCard) -> Bool {
+        card.unread && InboxSwipeActions.marksRead(card)
+    }
+
+    /// A past brief day whose record the hub deleted meanwhile has nothing for this day (spec failure table); back
+    /// returns to the brief. Any other gone card leaves its screen.
+    static func goneLine(_ route: InboxRoute) -> String? {
+        if case .briefDay = route { return InboxPhoneText.nothingForThisDay }
+        return nil
+    }
+
     private func screen(_ model: InboxCardModel) -> some View {
         let header = InboxCardHeader(model, now: inputs.now)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.small) {
-                Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
-                if center.rowState(model.id) == .unknown {
-                    InboxUnconfirmedCard(center: center, card: model).padding(.horizontal, Spacing.small)
-                }
-                content(model)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                scrollContent(model, header: header)
             }
-            .padding(.top, Spacing.compact)
-            .padding(.bottom, Spacing.large)
-            .opacity(showsMenu ? PhoneOpacity.disabled : 1)
+            .onAppear {
+                if shot?.scrollsToHistory == true { proxy.scrollTo(Self.historyAnchor, anchor: .top) }
+            }
         }
         .pushedTitle(header.showsTitle ? model.title : "")
         .toolbar {
@@ -67,19 +86,64 @@ struct InboxCardDetailView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Waiting for me lists rows that are done one by one (mockup §2): no Done for the whole card.
-            if model.card.cardKind == .artifact, !header.showsTitle {
+            if Self.showsArtifactBar(model.card, header: header) {
                 bar(model)
             }
         }
         .sheet(item: $replying) { row in
-            InboxReplySheet(center: center, cardID: model.id, row: row, place: InboxRowDetailModel(row: row, document: document(model)).place)
+            InboxReplySheet(center: center, cardID: model.id, row: row)
         }
+    }
+
+    private func scrollContent(_ model: InboxCardModel, header: InboxCardHeader) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            // A decision card carries its own context line.
+            if !InboxCardRowModel.isDecision(model.card) {
+                Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
+            }
+            if Self.showsUnconfirmedBanner(model.card, center.rowState(model.id)) {
+                InboxUnconfirmedCard(center: center, card: model).padding(.horizontal, Spacing.small)
+            }
+            content(model)
+            if model.card.legacy?.kind == .morningBrief {
+                InboxBriefHistorySection(history: InboxBriefHistory(card: model.card, recorded: Set(center.briefDays.keys), host: inputs.host))
+                    .id(Self.historyAnchor)
+            }
+        }
+        .padding(.top, Spacing.compact)
+        .padding(.bottom, Spacing.large)
+        .opacity(showsMenu ? PhoneOpacity.disabled : 1)
+    }
+
+    /// "Run … now · Didn't confirm" over a card whose own press (Run now) the hub could not confirm. Never over a
+    /// decision card: its press state lives on the proposal it names, and its card shows Didn't confirm with Refresh.
+    static func showsUnconfirmedBanner(_ card: InboxCard, _ state: InboxRowState?) -> Bool {
+        InboxListView.showsUnconfirmed(card, state)
+    }
+
+    /// Dismiss and Done under an artifact: they close the drawn version (`closeOutput`). Waiting for me lists rows
+    /// that are done one by one (mockup §2), and a recipe's artifact carrying a proposal is decided by its decision
+    /// card, never closed: neither has the bar.
+    static func showsArtifactBar(_ card: InboxCard, header: InboxCardHeader) -> Bool {
+        artifactBar(card, showsTitle: header.showsTitle)
+    }
+
+    /// The card has Done: its screen draws the artifact bar (the list's Done swipe, `InboxSwipeActions`).
+    static func hasDone(_ card: InboxCard) -> Bool {
+        artifactBar(card, showsTitle: InboxCardHeader.showsTitle(card))
+    }
+
+    private static func artifactBar(_ card: InboxCard, showsTitle: Bool) -> Bool {
+        card.cardKind == .artifact && !showsTitle && !InboxCardRowModel.isDecision(card)
     }
 
     @ViewBuilder
     private func content(_ model: InboxCardModel) -> some View {
-        if let banner = model.unsupportedBanner {
+        if InboxCardRowModel.isDecision(model.card) {
+            // An approval or a reminder opened from the list (mockup final.html §5 "Card"): its decision card, with
+            // Approve and Reject (or Done and Snooze) as Needs approval draws them.
+            InboxApprovalCard(center: center, card: model, inputs: inputs).padding(.horizontal, Spacing.small)
+        } else if let banner = model.unsupportedBanner {
             Text(banner)
                 .font(TypeScale.meta)
                 .card()
@@ -126,7 +190,7 @@ struct InboxCardDetailView: View {
     // MARK: - Presses
 
     private func markRead(_ model: InboxCardModel) {
-        guard !markedRead, model.card.unread, model.card.cardKind == .artifact, shot == nil else { return }
+        guard !markedRead, Self.marksReadOnOpen(model.card), shot == nil else { return }
         markedRead = true
         Task {
             await center.press { model.request(.read, requestID: $0) }
@@ -237,10 +301,28 @@ enum InboxCardButtons {
             state.label = InboxPhoneText.retryTitle(label: action.label)
             state.note = sentence
         case let .refused(sentence, _)?: state.note = sentence
-        case .unknown?: state.note = InboxText.didntConfirmPhone
+        case .unknown?:
+            // Never sent again: Refresh, drawn with the note, forgets this button's press alone.
+            state.note = InboxText.didntConfirmPhone
+            state.recoveryTitle = InboxText.refresh
         case nil: break
         }
         return state
+    }
+
+    /// The renderer's inputs for a card screen: each button's state, its recovery (Refresh after Didn't confirm,
+    /// `refreshRows`), and the ref rows' actions.
+    @MainActor
+    static func inputs(_ model: InboxCardModel, center: InboxCenter, refRow: @escaping (ArtifactRef) -> PhoneRefRowActions) -> PhoneArtifactInputs {
+        var inputs = PhoneArtifactInputs(refRow: refRow)
+        inputs.buttonState = { state($0, model, center: center) }
+        inputs.onRecover = { index in Task { await center.refresh(rows: refreshRows(index, model)) } }
+        return inputs
+    }
+
+    /// The rows a button's Refresh forgets: that button's press alone (`InboxPress.buttonRow`).
+    static func refreshRows(_ index: Int, _ model: InboxCardModel) -> [String] {
+        [InboxPress.buttonRow(model.id, index)]
     }
 }
 
@@ -250,7 +332,7 @@ extension InboxCardDetailView {
         let actions = InboxRefRowActions(
             center: center, card: model, now: inputs.now, revealed: { shot?.revealed[$0] }, onReply: { replying = $0 }, openURL: { openURL($0) }
         )
-        return PhoneArtifactInputs(buttonState: { InboxCardButtons.state($0, model, center: center) }, refRow: { actions($0) })
+        return InboxCardButtons.inputs(model, center: center) { actions($0) }
     }
 }
 
@@ -264,14 +346,18 @@ struct InboxCardHeader: Equatable {
     init(_ model: InboxCardModel, now: Date) {
         let card = model.card
         let at = InboxCardRowModel.date(card.stamp)
-        let waits = card.refFacts.contains { $0.open && $0.waits }
-        showsTitle = (card.pinned && waits) || card.legacy?.kind == .tracks || card.legacy?.kind == .ideas
+        showsTitle = Self.showsTitle(card)
         if showsTitle {
-            line = InboxCardRowModel(model, now: now, showsPreview: false).meta
+            line = InboxCardRowModel(model, now: now).meta
         } else if let automation = card.automation, let at {
             line = InboxPhoneText.cardHeader(automation: automation.name, run: automation.runID, at: at, living: card.living, now: now)
         } else {
             line = model.sourceLine
         }
+    }
+
+    /// Waiting for me (pinned, with rows waiting), Track my threads and Idea finder take their title as the screen's.
+    static func showsTitle(_ card: InboxCard) -> Bool {
+        (card.pinned && card.refFacts.contains { $0.open && $0.waits }) || card.legacy?.kind == .tracks || card.legacy?.kind == .ideas
     }
 }

@@ -46,7 +46,7 @@ func (h *Handlers) board(ctx context.Context, r actions.Request) actions.Outcome
 		case errors.As(err, &ref):
 			return failed(ref.reason, ref.message)
 		case err != nil:
-			return failed(reasonWriteFailed, err.Error())
+			return writeFailed("board", err, "")
 		}
 		return o
 	})

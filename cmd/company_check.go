@@ -415,7 +415,7 @@ func signInCheckCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 // bundle with the account's Workspace domain, and lands the grant on the
 // same user's row (Gmail address) or a new one tied to the company.
 func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB, store company.Store, p companyCheckPlan, companyName string) (companyCheckResult, error) {
-	grant, err := googleCompanyConsent(cmd, p.next.Google, true, true)
+	grant, err := googleCompanyConsent(cmd, p.next.Google, true, true, "")
 	if err != nil {
 		return classifySignInError(cmd.Context(), err), nil
 	}
@@ -430,7 +430,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 		return companyCheckResult{}, err
 	}
 	// Refusals of the grant come before anything is stored.
-	_, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, "")
+	matched, checkedAt, err := googleCompanyGrantRow(database, grant, accountID, grant.since)
 	if err != nil {
 		return refusedGrant(err)
 	}
@@ -448,7 +448,7 @@ func checkGoogleCompany(cmd *cobra.Command, cfg *config.Config, database *db.DB,
 	if err := storeCompanyCheck(store, database, p); err != nil {
 		return companyCheckResult{}, err
 	}
-	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", accountID, checkedAt)
+	id, err := recordGoogleCompanyGrant(cmd, cfg, database, grant, p.slug, "", matched, accountID == 0 && matched != 0, checkedAt)
 	if err != nil {
 		// A late refusal (a purge started since the check above) is a
 		// rejected result too; the company stored above stays (#2521).
@@ -479,6 +479,13 @@ func refusedGrant(err error) (companyCheckResult, error) {
 		return companyCheckResult{Result: checkRejected, Code: "other_login", Message: err.Error()}, nil
 	case errors.Is(err, errGrantAccountExists):
 		return companyCheckResult{Result: checkRejected, Code: "account_exists", Message: err.Error()}, nil
+	case errors.Is(err, errGoogleAccountGone):
+		// Its own code: the Desktop shows this refusal's message as a local
+		// failure, not as Google's verdict on the client.
+		return companyCheckResult{Result: checkRejected, Code: "account_gone", Message: err.Error()}, nil
+	case errors.Is(err, context.Canceled):
+		// A stop while the grant waited for the account's token lock.
+		return companyCheckResult{Result: checkCancelled, Message: "the sign-in was stopped"}, nil
 	}
 	return companyCheckResult{}, err
 }

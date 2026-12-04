@@ -19,7 +19,8 @@ extension AgentActionCard {
     /// What a row no longer pending offers.
     public enum SettledOffer: Equatable {
         case retry
-        /// A session call whose outcome is unknown (`ConnectorCallProposal.awaitsDismissal`).
+        /// A session call whose outcome is unknown (`ConnectorCallProposal.awaitsDismissal`), or a failed row of a
+        /// no-retry tool (`ChatAgentAction.awaitsNoRetryDismissal`).
         case dismiss
         case none
     }
@@ -46,7 +47,13 @@ extension AgentActionCard {
 
     public static func settledOffer(for action: ChatAgentAction) -> SettledOffer {
         if action.canRetry { return .retry }
-        return ConnectorCallProposal.awaitsDismissal(action) ? .dismiss : .none
+        return ConnectorCallProposal.awaitsDismissal(action) || action.awaitsNoRetryDismissal ? .dismiss : .none
+    }
+
+    /// The line beside Dismiss: what the owner does next for a failed no-retry row (ask Tune again), else check the
+    /// connector whose call's outcome is unknown.
+    public static func dismissNote(for action: ChatAgentAction) -> String {
+        action.awaitsNoRetryDismissal ? ChatAgentAction.askAgainNote : ConnectorCallProposal.dismissNote
     }
 
     /// The settled offer this card draws: none where its capability is not wired (the phone has no Retry or Dismiss).
@@ -266,9 +273,9 @@ extension AgentActionCard {
             Button(Self.retryLabel) { services.retry?(action) }
                 .accessibilityIdentifier("agentAction.retry")
         case .offer(.dismiss):
-            Text(ConnectorCallProposal.dismissNote).font(.caption).foregroundStyle(.secondary)
+            Text(Self.dismissNote(for: action)).font(.caption).foregroundStyle(.secondary)
             Button(Self.dismissLabel) { services.dismiss?(action) }
-                .help("Take this call off the Inbox badge")
+                .help(action.awaitsNoRetryDismissal ? "Take this card off the Inbox badge" : "Take this call off the Inbox badge")
                 .accessibilityIdentifier("agentAction.dismissOutcomeUnknown")
         case let .note(note):
             Text(note).font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("agentAction.settledNote")

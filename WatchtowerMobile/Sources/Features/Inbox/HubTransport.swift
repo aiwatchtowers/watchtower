@@ -74,6 +74,9 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     typealias Enqueue = @Sendable (_ request: ActRequest) async throws -> String
 
     private let records: @Sendable () throws -> InboxRecords
+    /// The `inbox_brief_day-<date>` payloads: the 7 newest past brief days, each the full day card (Inbox redesign
+    /// C7). Read on their own, never with the feed.
+    private let briefDayRecords: @Sendable () async throws -> [Data]
     private let enqueue: Enqueue
     private let lock = NSLock()
     /// The press waiting for each action id.
@@ -87,8 +90,13 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     private var watchers: [UUID: AsyncThrowingStream<ChangedEvent, Error>.Continuation] = [:]
     private static let logger = Logger(subsystem: "WatchtowerMobile", category: "HubTransport")
 
-    init(records: @escaping @Sendable () throws -> InboxRecords, enqueue: @escaping Enqueue) {
+    init(
+        records: @escaping @Sendable () throws -> InboxRecords,
+        briefDays: @escaping @Sendable () async throws -> [Data] = { [] },
+        enqueue: @escaping Enqueue
+    ) {
         self.records = records
+        briefDayRecords = briefDays
         self.enqueue = enqueue
     }
 
@@ -96,6 +104,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
     convenience init(store: ReplicaStore, outbox: ActionOutbox) {
         self.init(
             records: { try Self.read(store) },
+            briefDays: { try store.reader.read { db in try store.payloads(of: .inboxBriefDay, from: db) } },
             enqueue: { request in
                 try await outbox.enqueue(kind: .inboxAct, entityRecordName: nil, params: try Self.wireParams(request))
             }
@@ -221,7 +230,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
 
     // MARK: - The feed
 
-    /// The records back into the generated `Feed`: folders by position (`more` read off each folder record), cards
+    /// The records back into the generated `Feed`: folders by position (`more` and `more_waiting` read off each folder record), cards
     /// in the feed's own order from each folder record's `card_ids` (the replica keeps no publish order). A card no
     /// folder lists (an older hub's records) sorts after them in `inboxfeed.Limit`'s order — Needs approval's open
     /// entries, the pinned cards, then newest first. Records that do not decode are left out.
@@ -237,7 +246,8 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
             let extra = try? decoder.decode(RecordExtra.self, from: payload)
             folders.append((folder, extra?.cardIDs ?? []))
             if let count = extra?.more, count > 0 {
-                more.append(FolderMore(folderID: folder.id, count: count))
+                // `more_waiting`: how many of the cut cards wait (none from an older hub), for "N more waiting".
+                more.append(FolderMore(folderID: folder.id, count: count, group: "", waiting: extra?.moreWaiting ?? 0))
             }
         }
         folders.sort { ($0.folder.position, $0.folder.id) < ($1.folder.position, $1.folder.id) }
@@ -281,13 +291,15 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
         return card.pinned ? 2 : 3
     }
 
-    /// What a folder record carries beside the generated `Folder`: `more` and `card_ids`.
+    /// What a folder record carries beside the generated `Folder`: `more`, `more_waiting` and `card_ids`.
     private struct RecordExtra: Decodable {
         let more: Int?
+        let moreWaiting: Int?
         let cardIDs: [String]?
 
         enum CodingKeys: String, CodingKey {
             case more
+            case moreWaiting = "more_waiting"
             case cardIDs = "card_ids"
         }
     }
@@ -297,6 +309,22 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
         try store.reader.read { db in
             InboxRecords(folders: try store.payloads(of: .inboxFolder, from: db), cards: try store.payloads(of: .inboxCard, from: db))
         }
+    }
+
+    /// The past brief days the hub keeps for the phone, by date ("2026-11-27" of `brief-2026-11-27`). Records that
+    /// do not decode, or are not a day's card, are left out and logged. A replica that cannot be read throws (the
+    /// center logs it once per streak): a failed read is never an empty one (which deletes the days).
+    func briefDays() async throws -> [String: InboxCard] {
+        let payloads = try await briefDayRecords()
+        var days: [String: InboxCard] = [:]
+        for payload in payloads {
+            guard let card = try? JSONDecoder().decode(InboxCard.self, from: payload), let date = InboxBriefHistory.date(of: card.id) else {
+                Self.logger.warning("an inbox brief day record does not decode")
+                continue
+            }
+            days[date] = card
+        }
+        return days
     }
 
     /// The `inbox_act` params: the generated request as JSON.

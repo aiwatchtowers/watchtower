@@ -34,6 +34,7 @@ struct InboxCardButtons: View {
     }
 
     @State private var picking: AgentPick?
+    @Environment(\.inboxShownPrimaries) private var shownPrimaries
 
     var body: some View {
         let actions = drawsOwnActions ? InboxCardAction.ownActions(card) : []
@@ -56,6 +57,13 @@ struct InboxCardButtons: View {
             commonRow
         }
         .controlSize(.small)
+        // ⌘↩ in the Inbox list presses the prominent action as drawn.
+        // A card drawn from blocks registers its own (`InboxArtifactCard`).
+        .modifier(ShowsPrimary(
+            vm: drawsOwnActions ? shownPrimaries : nil, key: ShownPrimary.cardKey("o\(card.id)"),
+            press: InboxCardAction.shownPrimary(actions, card: card,
+                                                isDisabled: { isDisabled($0, buttons: buttons) },
+                                                press: { press($0, buttons: buttons) })))
     }
 
     // MARK: - The card's own buttons

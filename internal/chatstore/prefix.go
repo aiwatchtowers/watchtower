@@ -12,6 +12,9 @@ import (
 const (
 	RememberEmpty        = "empty"
 	RememberNotOwnerText = "not_owner_text"
+	// RememberFailed: the line could not be stored (a database error); a
+	// composed Tune turn records it (instruction_chat_outcomes), best effort.
+	RememberFailed = "failed"
 )
 
 // runPrefixes is the Mac's onOwnerMessageStored for a new owner row
@@ -21,7 +24,7 @@ const (
 // failure never undoes the turn, it lands in st.PrefixErr.
 func (s *Store) runPrefixes(st *Started, text string) {
 	if line, ok := instructions.ParseRemember(text); ok {
-		st.RememberOutcome, st.PrefixErr = s.remember(line, st.ConversationID, st.UserMessageID)
+		st.RememberOutcome, _, st.PrefixErr = s.remember(line, st.ConversationID, st.UserMessageID)
 	}
 	if kind, body, ok := ideas.ParseKnowledgePrefix(text); ok && body != "" {
 		id, err := s.db.CreateIdeaFromChat(kind, body, st.ConversationID, st.UserMessageID)
@@ -32,20 +35,35 @@ func (s *Store) runPrefixes(st *Started, text string) {
 	}
 }
 
-func (s *Store) remember(line string, conv, messageID int64) (string, error) {
+// RememberOwnerLine is runPrefixes' remember half alone, for an owner row
+// an embedded turn wrote (a composed Tune turn, `ai query --compose`): when
+// text carries the remember prefix, the line runs the code `instructions
+// remember` runs. ok is false without the prefix. lineID is the ledger row
+// of an added line, 0 otherwise. No knowledge prefix: the Tune chat saves
+// none.
+func (s *Store) RememberOwnerLine(conv, messageID int64, text string) (outcome string, lineID int64, ok bool, err error) {
+	line, ok := instructions.ParseRemember(text)
+	if !ok {
+		return "", 0, false, nil
+	}
+	outcome, lineID, err = s.remember(line, conv, messageID)
+	return outcome, lineID, true, err
+}
+
+func (s *Store) remember(line string, conv, messageID int64) (string, int64, error) {
 	if line == "" {
-		return RememberEmpty, nil
+		return RememberEmpty, 0, nil
 	}
 	own, err := s.db.LiveSlackOwnerLineOK(conv, messageID, line)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if !own {
-		return RememberNotOwnerText, nil
+		return RememberNotOwnerText, 0, nil
 	}
-	_, outcome, err := s.db.RememberChatLine(line, conv, messageID, s.now(), instructions.MaxRunes)
+	row, outcome, err := s.db.RememberChatLine(line, conv, messageID, s.now(), instructions.MaxRunes)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
-	return string(outcome), nil
+	return string(outcome), row.ID, nil
 }

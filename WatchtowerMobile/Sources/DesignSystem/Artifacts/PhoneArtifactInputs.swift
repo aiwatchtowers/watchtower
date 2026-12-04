@@ -11,6 +11,8 @@ struct PhoneArtifactButtonState: Equatable {
     var busyLabel: String?
     /// The line drawn under the buttons ("Didn't finish", a refusal).
     var note: String?
+    /// A button drawn with its note that recovers the press (Refresh after Didn't confirm); `onRecover` runs it.
+    var recoveryTitle: String?
 }
 
 /// One entry of a ref row's context menu: a verb, a submenu (Snooze ▸), or a line that says why the rest are not
@@ -49,6 +51,8 @@ struct PhoneRefRowActions {
 struct PhoneArtifactInputs {
     var buttonState: (Int) -> PhoneArtifactButtonState = { _ in PhoneArtifactButtonState() }
     var refRow: (ArtifactRef) -> PhoneRefRowActions = { _ in PhoneRefRowActions() }
+    /// A button's recovery (`PhoneArtifactButtonState.recoveryTitle`), by the button's index.
+    var onRecover: (Int) -> Void = { _ in }
 }
 
 extension EnvironmentValues {

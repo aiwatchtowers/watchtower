@@ -42,30 +42,29 @@ final class ArtifactCardTests: XCTestCase {
     // MARK: - Same-hash vs changed rewrites
 
     /// A same-hash rewrite moves only `written_at`: the unread count, the
-    /// order, the read state and Home's feed stay as they were. A changed
+    /// order, the read state and the unread listing stay as they were. A changed
     /// one makes the card unread and moves it to the top: one more unread.
     func testSameHashRewriteIsNeverNews() throws {
         let queue = try TestDatabase.create()
         let seeded = try queue.write { db in try seed(db) }
-        let calendar = Calendar(identifier: .gregorian)
-        func state() throws -> (count: Int, order: [Int64], home: [Int64], living: AutomationOutputCard?) {
+        func state() throws -> (count: Int, order: [Int64], unread: [Int64], living: AutomationOutputCard?) {
             try queue.read { db in
                 let cards = try AutomationQueries.fetchInboxOutputs(db, includeRead: true)
                 return (try AutomationQueries.inboxOutputCount(db), cards.map(\.id),
-                        HomeFeedQueries.read(db, now: now, calendar: calendar).outputs.map(\.id),
+                        try AutomationQueries.fetchInboxOutputs(db, includeRead: false).map(\.id),
                         cards.first { $0.id == seeded.living })
             }
         }
         let before = try state()
         XCTAssertEqual(before.count, 1)
         XCTAssertEqual(before.order, [seeded.feed, seeded.living])
-        XCTAssertEqual(before.home, [seeded.feed], "Home lists unread cards only")
+        XCTAssertEqual(before.unread, [seeded.feed], "the unread listing has unread cards only")
 
         try queue.write { db in try rewrite(db, seeded, hash: "h1", at: "2026-10-16T11:00:00Z") }
         let same = try state()
         XCTAssertEqual(same.count, before.count)
         XCTAssertEqual(same.order, before.order, "a same-hash rewrite does not move the card")
-        XCTAssertEqual(same.home, before.home)
+        XCTAssertEqual(same.unread, before.unread)
         XCTAssertEqual(same.living?.isUnread, false)
         XCTAssertEqual(same.living?.changedAt, before.living?.changedAt)
         XCTAssertEqual(same.living?.writtenAt, AutomationDates.parse("2026-10-16T11:00:00Z"))
@@ -74,7 +73,7 @@ final class ArtifactCardTests: XCTestCase {
         let changed = try state()
         XCTAssertEqual(changed.count, before.count + 1)
         XCTAssertEqual(changed.order, [seeded.living, seeded.feed])
-        XCTAssertEqual(changed.home, [seeded.living, seeded.feed])
+        XCTAssertEqual(changed.unread, [seeded.living, seeded.feed])
         XCTAssertEqual(changed.living?.isUnread, true)
         XCTAssertEqual(changed.living?.changedAt, AutomationDates.parse("2026-10-16T11:30:00Z"))
     }
