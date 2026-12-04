@@ -96,6 +96,9 @@ enum AskExplainSurface {
             toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { AskExplainPrompt.system(ask: ask, item: item, target: target) },
+            systemPromptWithTools: { AskExplainPrompt.system(ask: ask, item: item, target: target, hasToolMode: true) },
+            // The chat gate is read from the catalog the folder access is.
+            catalog: catalog,
             emptyHint: AskExplainCopy.emptyHint,
             runOptions: runOptions
         )

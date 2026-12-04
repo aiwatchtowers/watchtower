@@ -115,13 +115,6 @@ package struct ProviderCapabilities: Decodable, Equatable, Sendable {
     /// read yet, takes — the honest default.
     package static let none = Self()
 
-    /// Provider id's row in the app's one catalog (`AIModelCatalog.shared`);
-    /// `.none` for an unknown id or before the catalog is read.
-    @MainActor
-    package static func of(_ provider: String) -> Self {
-        AIModelCatalog.shared.capabilities(for: provider)
-    }
-
     /// The transport runs the watchtower tools.
     package var hasTools: Bool { !tools.isEmpty && tools != "none" }
     /// The owner's Quick Connections reach the transport.

@@ -80,6 +80,11 @@ final class TrackChatSkillsPromptTests: XCTestCase {
         XCTAssertEqual(mock.toolModes,
                        [ChatToolMode(surface: "main", conversationID: conv, turnID: try XCTUnwrap(mock.toolModes.first??.turnID),
                                      contextType: "track", contextID: String(track.id))])
+        let system = try XCTUnwrap(mock.systemPrompts.first.flatMap { $0 })
+        XCTAssertTrue(system.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertFalse(system.contains(ChatPromptRules.noLiveSourcesRule))
+        XCTAssertTrue(TrackChatSurface.buildSystemPrompt(track: track, dbPool: dbManager.dbPool, skillsDir: nil)
+            .contains(ChatPromptRules.noLiveSourcesRule), "a turn without a tool mode keeps today's wording")
         XCTAssertNotNil(mock.systemPrompts.first.flatMap { $0 }, "the first turn carries the track prompt")
     }
 }

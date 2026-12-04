@@ -44,6 +44,7 @@ enum IdeaChatSurface {
             toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(idea: idea, mentions: mentions, dbPool: dbPool) },
+            systemPromptWithTools: { buildSystemPrompt(idea: idea, mentions: mentions, dbPool: dbPool, hasToolMode: true) },
             // Every turn carries the system prompt (no session is resumed,
             // #604 G11), so the idea context is there.
             turnPrompt: { $0.text },
@@ -94,7 +95,8 @@ enum IdeaChatSurface {
         idea: Idea,
         mentions: [IdeaMention],
         dbPool: DatabasePool,
-        skillsDir: String? = SkillsCatalog.defaultDir()
+        skillsDir: String? = SkillsCatalog.defaultDir(),
+        hasToolMode: Bool = false
     ) -> String {
         let brief = (try? dbPool.read { db in try SecretaryProfileQueries.fetch(db) }) ?? ""
         let style = (try? dbPool.read { db in try SecretaryProfileQueries.fetchStyle(db).text }) ?? ""
@@ -129,7 +131,7 @@ enum IdeaChatSurface {
         Never ask for a database path, never ask the user to authorize Slack, and never use claude.ai connectors \
         (the Slack connector or any other) — the data is already local and these tools are already connected. \
         If a lookup returns nothing, say so plainly rather than blaming access.
-        \(ChatPromptRules.noLiveSourcesRule)
+        \(ChatPromptRules.sourcesRule(hasToolMode: hasToolMode))
 
         === RESPONSE STYLE ===
         - Match the user's language in conversation.

@@ -205,7 +205,10 @@ final class MeetingChatSurfaceTests: XCTestCase {
         let mode = try XCTUnwrap(mock.toolModes.first.flatMap { $0 })
         XCTAssertEqual([mode.surface, mode.contextType, mode.contextID], ["main", "meeting", "7"])
         XCTAssertEqual(mode.conversationID, engine.spec.key.conversationID)
-        XCTAssertTrue(try XCTUnwrap(mock.systemPrompts.first.flatMap { $0 }).contains("=== AGENT ACTIONS ==="))
+        let system = try XCTUnwrap(mock.systemPrompts.first.flatMap { $0 })
+        XCTAssertTrue(system.contains("=== AGENT ACTIONS ==="))
+        XCTAssertTrue(system.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertFalse(system.contains(ChatPromptRules.noLiveSourcesRule), "no 'no live access' claim beside the tools")
     }
 
     /// A stored session id is never resumed (#604 G11): the turn sends the

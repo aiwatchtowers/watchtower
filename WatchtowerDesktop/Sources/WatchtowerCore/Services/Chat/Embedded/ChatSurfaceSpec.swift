@@ -251,15 +251,18 @@ package struct ChatSurfaceSpec {
 
         /// The tool mode of one turn run by `provider` (the turn's
         /// `--provider`, else the configured one); only
-        /// `.actionsIfChatGate` reads it.
+        /// `.actionsIfChatGate` reads it, from `catalog`'s row (the surface's
+        /// own catalog, the app's one by default).
         @MainActor
-        package func toolMode(key: EmbeddedChatKey, turnID: String, provider: String) -> ChatToolMode? {
+        package func toolMode(
+            key: EmbeddedChatKey, turnID: String, provider: String, catalog: AIModelCatalog = .shared
+        ) -> ChatToolMode? {
             guard let conversationID = key.conversationID else { return nil }
             switch self {
             case .draftOnly, .connect:
                 return nil
             case .actionsIfChatGate(let surface):
-                guard ProviderCapabilities.of(provider).chatGate else { return nil }
+                guard catalog.capabilities(for: provider).chatGate else { return nil }
                 return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
                                     contextType: key.contextType, contextID: key.contextID)
             case .actions(let surface):
@@ -282,11 +285,17 @@ package struct ChatSurfaceSpec {
     /// §1, P2): codex's shell reads under its sandbox with no press, so it
     /// never gets the chat tools beside a folder. An unknown provider, or a
     /// catalog not read yet, has no gate: such a turn reads without tools.
+    /// The chat gate is read from the surface's catalog (`catalog`, the
+    /// app's one when nil) — the one its folder access was read from.
     @MainActor
     package func turnToolMode(turnID: String, options: ChatRunOptions, provider: String) -> ChatToolMode? {
-        if options.readsFolder, !ProviderCapabilities.of(provider).chatGate { return nil }
-        return toolAccess.toolMode(key: key, turnID: turnID, provider: provider)
+        let catalog = catalog ?? .shared
+        if options.readsFolder, !catalog.capabilities(for: provider).chatGate { return nil }
+        return toolAccess.toolMode(key: key, turnID: turnID, provider: provider, catalog: catalog)
     }
+    /// The catalog the surface reads provider rows from; nil = the app's
+    /// one (`AIModelCatalog.shared`).
+    package let catalog: AIModelCatalog?
     /// The turn runs with `ai query --owner-instructions`: the owner's chat
     /// instructions join the system prompt and a "remember:" message is
     /// stored. Explicit on every surface; false for setup assistants.
@@ -300,6 +309,18 @@ package struct ChatSurfaceSpec {
     }
     /// Sent only while the conversation has no provider session yet.
     package let systemPrompt: @MainActor () -> String
+    /// The system prompt of a turn that has a tool mode, when its wording of
+    /// what the assistant may do differs (writes are proposals, Quick
+    /// Connections may be used); nil = `systemPrompt` for every turn.
+    package let systemPromptWithTools: (@MainActor () -> String)?
+
+    /// The system prompt the turn sends: `systemPromptWithTools` for a turn
+    /// with a tool mode, else `systemPrompt`.
+    @MainActor
+    package func systemPrompt(hasToolMode: Bool) -> String {
+        if hasToolMode, let systemPromptWithTools { return systemPromptWithTools() }
+        return systemPrompt()
+    }
     package let turnPrompt: @MainActor (ChatTurnInput) -> String
     /// Whether the engine writes the Swift replay of the earlier turns
     /// (`EmbeddedChatReplay`) ahead of `turnPrompt`. False for a surface
@@ -344,6 +365,8 @@ package struct ChatSurfaceSpec {
         toolAccess: ToolAccess,
         ownerInstructions: Bool,
         systemPrompt: @escaping @MainActor () -> String,
+        systemPromptWithTools: (@MainActor () -> String)? = nil,
+        catalog: AIModelCatalog? = nil,
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
         historyInPrompt: Bool = true,
         compose: String? = nil,
@@ -360,6 +383,8 @@ package struct ChatSurfaceSpec {
         self.toolAccess = toolAccess
         self.ownerInstructions = ownerInstructions
         self.systemPrompt = systemPrompt
+        self.systemPromptWithTools = systemPromptWithTools
+        self.catalog = catalog
         self.turnPrompt = turnPrompt
         self.historyInPrompt = historyInPrompt
         self.compose = compose

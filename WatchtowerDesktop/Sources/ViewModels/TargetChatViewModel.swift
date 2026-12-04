@@ -203,7 +203,7 @@ final class TargetChatViewModel {
             store: DatabaseEmbeddedChatStore(dbPool: dbManager.dbPool, writes: writes, conversationID: conversationID),
             aiService: aiService ?? WatchtowerAIService(),
             gate: EmbeddedStreamGate(),
-            provider: Constants.aiProviderID()
+            currentProvider: Constants.aiProviderID
         )
         engine.update(spec: makeSpec(conversationID: conversationID))
         // The tab container keeps this engine as long as it keeps this VM:

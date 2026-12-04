@@ -141,7 +141,10 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private let aiService: any AIServiceProtocol
     @ObservationIgnored private let gate: EmbeddedStreamGate
     @ObservationIgnored private let draftMirror: EmbeddedDraftMirror?
-    @ObservationIgnored private let provider: String?
+    /// The configured provider, read when each turn starts (the owner may
+    /// switch it in Settings while a cached engine lives on); a turn's own
+    /// `--provider` (`ChatRunOptions.provider`) wins over it.
+    @ObservationIgnored private let currentProvider: @MainActor () -> String?
     @ObservationIgnored private let inactivityTimeout: TimeInterval
     @ObservationIgnored private let clock: () -> Date
     /// The history could not be read: sending would replay a wrong one, so
@@ -233,6 +236,8 @@ package final class EmbeddedChatEngine {
         gate: EmbeddedStreamGate,
         draftMirror: EmbeddedDraftMirror? = nil,
         provider: String? = nil,
+        // Overrides `provider`: the configured provider as of each turn.
+        currentProvider: (@MainActor () -> String?)? = nil,
         // A turn that streams nothing this long ends as an error, so a hung
         // `ai query` cannot hold one of the app-wide slots for good.
         inactivityTimeout: TimeInterval = 600,
@@ -243,7 +248,7 @@ package final class EmbeddedChatEngine {
         self.aiService = aiService
         self.gate = gate
         self.draftMirror = draftMirror
-        self.provider = provider
+        self.currentProvider = currentProvider ?? { provider }
         self.inactivityTimeout = inactivityTimeout
         self.clock = clock
         loadHistory()
@@ -593,7 +598,7 @@ package final class EmbeddedChatEngine {
     /// and the turn begins at its `started`.
     private func writeRowsAndStart(_ request: TurnRequest, turnID: String, options: ChatRunOptions) async {
         let store = self.store
-        let provider = options.provider ?? self.provider
+        let provider = options.provider ?? currentProvider()
         let ids: (ownerID: Int64?, assistantID: Int64)
         var cursor: StreamCursor?
         do {
@@ -681,9 +686,9 @@ package final class EmbeddedChatEngine {
         let input = ChatTurnInput(text: request.promptText,
                                   previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
                                   alreadyApplied: request.alreadyApplied)
-        let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText) : nil
-        let prompt = (replay ?? "") + spec.turnPrompt(input)
         if let connectArgs = spec.toolAccess.connectArgs {
+            let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: nil) : nil
+            let prompt = (replay ?? "") + spec.turnPrompt(input)
             // A connect run is a memory chat: it never persists, and its
             // socket and token go in the child's environment only.
             return aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
@@ -691,9 +696,12 @@ package final class EmbeddedChatEngine {
                                     extraEnvironment: spec.extraEnvironment())
         }
         // The turn's provider, as `ai query` resolves it: the run's pick,
-        // else the configured one ("" when neither is known: no chat gate).
-        let toolMode = spec.turnToolMode(turnID: turnID, options: options, provider: options.provider ?? provider ?? "")
-        let systemPrompt = Self.systemPrompt(spec.systemPrompt(), toolMode: toolMode)
+        // else the configured one now ("" when neither is known: no chat gate).
+        let toolMode = spec.turnToolMode(turnID: turnID, options: options,
+                                         provider: options.provider ?? currentProvider() ?? "")
+        let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: toolMode) : nil
+        let prompt = (replay ?? "") + spec.turnPrompt(input)
+        let systemPrompt = Self.systemPrompt(spec.systemPrompt(hasToolMode: toolMode != nil), toolMode: toolMode)
         if let persist {
             return aiService.stream(prompt: prompt, systemPrompt: systemPrompt, dbPath: store.dbPath,
                                     model: options.model, provider: options.provider, toolMode: toolMode,
@@ -715,6 +723,33 @@ package final class EmbeddedChatEngine {
             readFolderAskID: options.readFolderAskID,
             readFolderRoundID: options.readFolderRoundID
         )
+    }
+
+    /// The reply of a turn that only proposed changes (its write tools
+    /// recorded `count` proposals and it wrote no prose).
+    static func proposedOnlyText(_ count: Int) -> String {
+        "(proposed \(count) change(s) — approve or reject them in Inbox › Needs approval)"
+    }
+
+    /// The proposals this turn's tool calls recorded; 0 when none, or when
+    /// they cannot be read (logged: the turn then fails as an empty reply).
+    private func recordedProposals(turnID: String) -> Int {
+        do {
+            return try store.actions(turnID: turnID).count
+        } catch {
+            log("reading the turn's proposals: \(error)")
+            return 0
+        }
+    }
+
+    /// Whether the replay's omitted-count hint names the chat-history reads:
+    /// only when this turn mounts them (it has a tool mode on a surface
+    /// whose set holds them) and Go's `boundConversation` reads the
+    /// conversation (its context type is not one whose history stays out of
+    /// tools); otherwise the bare count (CHAT inventory, 2026-11-16).
+    static func namesHistoryReads(_ spec: ChatSurfaceSpec, toolMode: ChatToolMode?) -> Bool {
+        guard toolMode != nil, spec.toolAccess.readsChatHistory else { return false }
+        return !EmbeddedChatReplay.historyUnreadableContextTypes.contains(spec.key.contextType)
     }
 
     /// A turn with the `main` tool mode — a chat that took the main chat's
@@ -886,11 +921,11 @@ package final class EmbeddedChatEngine {
 
     /// The earlier turns of this chat as a replay block; nil on the first
     /// turn. A failed read sends the turn without them, logged.
-    private func replayBlock(before turnID: String, prompt: String) -> String? {
+    private func replayBlock(before turnID: String, prompt: String, toolMode: ChatToolMode?) -> String? {
         do {
             return EmbeddedChatReplay.block(
                 messages: try store.loadMessages(), before: turnID, prompt: prompt,
-                historyTools: spec.key.conversationID != nil && spec.toolAccess.readsChatHistory
+                historyTools: Self.namesHistoryReads(spec, toolMode: toolMode)
             )
         } catch {
             log("reading the history to replay: \(error)")
@@ -996,13 +1031,19 @@ package final class EmbeddedChatEngine {
 
     private func finalizeCompleted(_ current: RunningTurn, reply text: String) async -> TurnOutcome {
         let turn = current.turn
-        let result = await spec.postTurn(ChatPostTurnInput(
+        var result = await spec.postTurn(ChatPostTurnInput(
             reply: text, finalText: ChatPostTurnInput.textAfter(current.textAtLastStep, in: text),
             turnID: turn.turnID, messageID: turn.messageID, alreadyApplied: current.request.alreadyApplied))
         // An action surface may answer with tool proposals only and show a
         // placeholder; a reply that still has nothing to show is an error.
+        // A turn whose tool calls recorded proposals is not empty: failing it
+        // would offer a Retry that proposes them again under a new turn id.
         if result.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
+            let proposed = recordedProposals(turnID: turn.turnID)
+            guard proposed > 0 else {
+                return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
+            }
+            result.displayText = Self.proposedOnlyText(proposed)
         }
         guard await persistFinal(turn, text: result.displayText, status: "complete", failure: nil) else {
             // The reply is not on disk: not a successful turn. What postTurn

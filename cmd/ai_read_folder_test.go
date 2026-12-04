@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/ai"
 	"watchtower/internal/chat"
 	"watchtower/internal/codex"
 	"watchtower/internal/config"
@@ -44,6 +45,7 @@ func newReadFolderFixture(t *testing.T) readFolderFixture {
 	// "<cwd>|<--disallowedTools>|<--setting-sources>|<--tools>".
 	stub := filepath.Join(dir, "claude")
 	require.NoError(t, os.WriteFile(stub, []byte(`#!/bin/sh
+printf '%s\n' "$@" > "$(dirname "$0")/last-args"
 dis=""; src="unset"; tools="unset"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -135,25 +137,53 @@ func TestAIQueryReadFolder_ClaudeAcceptsToolsChat(t *testing.T) {
 	require.Len(t, parts, 4)
 	assert.Equal(t, f.folder, parts[0], "cwd is the folder")
 	assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "the folder's reads, as without the tools")
+	args, err := os.ReadFile(filepath.Join(filepath.Dir(f.config), "last-args"))
+	require.NoError(t, err)
+	assert.Contains(t, string(args), `"--chat","--surface","main","--conversation","1","--turn","t1"`,
+		"the MCP child runs the chat tools: %s", args)
 }
 
-// With fallback routing on, a reserve without the chat gate is refused for a
-// read-folder run with the chat tools: the switch never hands codex the
-// folder and the tools together. Without the tools it still reads.
-func TestAIQuery_ReadFolderToolsChatRoutedLeafWithoutChatGateIsRefused(t *testing.T) {
-	p := &toolRouteProvider{readFolder: t.TempDir(), toolsChat: true}
-	err := p.checkLeaf("codex")
-	var failure *providers.Failure
-	require.ErrorAs(t, err, &failure)
-	assert.Equal(t, providers.Capability, failure.Category)
-	assert.Equal(t, "codex", failure.Provider)
-	_, reason, retry := queryErrorClass(err)
-	assert.Equal(t, "required_capability_missing", reason)
-	assert.False(t, retry)
+// With fallback routing on, a folder turn with the chat tools that falls
+// over to a reserve without the chat gate (claude out of quota → codex) runs
+// there as a plain read-folder run: the leaf is built without the chat tools
+// and without the owner's Quick Connections, and checkLeaf accepts it. On
+// claude the same leaf keeps both.
+func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "codex"}}
+	dbPath := cfg.DBPath()
+	database, err := db.Open(dbPath)
+	require.NoError(t, err)
+	_, err = database.InsertExternalConnection(db.ExternalConnection{Name: "trello", Kind: "stdio", Command: "npx", Enabled: true})
+	require.NoError(t, err)
+	require.NoError(t, database.Close())
+	oldTools, oldSurface, oldModel := aiFlagTools, aiFlagSurface, aiFlagModel
+	t.Cleanup(func() { aiFlagTools, aiFlagSurface, aiFlagModel = oldTools, oldSurface, oldModel })
+	aiFlagTools, aiFlagSurface, aiFlagModel = "chat", "main", ""
+	folder := t.TempDir()
 
-	require.NoError(t, p.checkLeaf("claude"), "claude has the gate")
-	p.toolsChat = false
-	require.NoError(t, p.checkLeaf("codex"), "a tool-free folder run reads on codex as before")
+	leaf, cleanup, err := routedQueryLeaf(cfg, dbPath, transport.Options{ReadFolder: folder}, "chat")
+	require.NoError(t, err)
+	cleanup()
+	args := strings.Join(leaf.(*codex.Client).ArgsForTest("sys", "user"), " ")
+	assert.Contains(t, args, folder, "codex still reads the folder")
+	assert.NotContains(t, args, "--chat", "no chat tools on codex")
+	assert.NotContains(t, args, "trello", "no Quick Connection on codex")
+	require.NoError(t, (&toolRouteProvider{readFolder: folder}).checkLeaf("codex"))
+
+	// Without a folder the codex leaf keeps the chat tools.
+	leaf, cleanup, err = routedQueryLeaf(cfg, dbPath, transport.Options{}, "chat")
+	require.NoError(t, err)
+	cleanup()
+	assert.Contains(t, strings.Join(leaf.(*codex.Client).ArgsForTest("sys", "user"), " "), "--chat")
+
+	// On claude (the chat gate) the folder leaf keeps the chat tools.
+	cfg.AI.Provider = "claude"
+	leaf, cleanup, err = routedQueryLeaf(cfg, dbPath, transport.Options{ReadFolder: folder}, "chat")
+	require.NoError(t, err)
+	cleanup()
+	assert.Contains(t, strings.Join(leaf.(*ai.Client).ArgsForTest("sys", "user"), " "), "--chat")
 }
 
 // TestAIQueryReadFolder_RunsClaudeInTheFolder: a workbench folder, named

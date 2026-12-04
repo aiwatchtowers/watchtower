@@ -97,6 +97,12 @@ final class IdeaChatSurfaceTests: XCTestCase {
         XCTAssertEqual(mock.toolModes.count, 1)
         let mode = try XCTUnwrap(mock.toolModes.first.flatMap { $0 })
         XCTAssertEqual([mode.surface, mode.contextType, mode.contextID], ["main", "idea", String(idea.id)])
+        // The tool-mode turn's prompt says writes are proposals; it does not
+        // claim the tools are read-only sources only (no live access).
+        let system = try XCTUnwrap(mock.systemPrompts.first.flatMap { $0 })
+        XCTAssertTrue(system.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertFalse(system.contains(ChatPromptRules.noLiveSourcesRule))
+        XCTAssertTrue(system.contains("=== AGENT ACTIONS ==="))
     }
 
     /// A stored session id is never resumed (#604 G11): the turn sends the

@@ -13,7 +13,8 @@ import WatchtowerInterface
 ///   as the provider is picked per turn. A codex turn stays a plain
 ///   read-folder run — its shell reads under the sandbox with no press, so
 ///   it gets no chat tool mode and no Quick Connections; ollama and an
-///   unknown provider get none either.
+///   unknown provider get none either — by the spec (§1: `nil otherwise`),
+///   unlike the other former draft-only chats, whose ollama turns do.
 /// - Reading more of the folder (owner decision 1, confirmed 2026-10-03 —
 ///   ruling R55): the provider's own read-only file tools, run in the
 ///   workbench folder by `ai query --read-folder` when its capability row

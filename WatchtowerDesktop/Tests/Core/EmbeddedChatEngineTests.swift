@@ -329,6 +329,79 @@ final class EmbeddedChatEngineTests: XCTestCase {
         XCTAssertEqual(try rows().last?.errorMessage, EmbeddedChatEngine.emptyReplyMessage)
     }
 
+    /// A tool-mode turn whose tool calls recorded a proposal but wrote no
+    /// prose is not an empty reply: it completes with a line naming the
+    /// proposals, and offers no Retry that would propose them again.
+    func testProposalOnlyTurnCompletesWithoutRetry() async throws {
+        let engine = makeEngine(spec: spec(toolAccess: .actions(surface: "main")))
+        engine.send("make a task of it")
+        await engine.finished()
+        let turnID = try XCTUnwrap(ai.calls.first?.toolMode?.turnID)
+        try TestDatabase.insertAgentActionSync(pool, conversationID: conversationID, turnID: turnID)
+        ai.emit(.done)
+        ai.finish()
+        expectTrue(await waitIdle(engine))
+        let reply = try XCTUnwrap(try rows().last)
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, EmbeddedChatEngine.proposedOnlyText(1))
+        XCTAssertFalse(engine.canRetry, "a Retry would propose it again under a new turn id")
+    }
+
+    /// The configured provider is read at each turn's start, not when the
+    /// cached engine was made: a folder turn after the owner switched to a
+    /// provider without the chat gate sends no tool mode, and the switch back
+    /// sends it again.
+    func testFolderTurnFollowsTheConfiguredProviderAtTurnStart() async throws {
+        ProviderCatalogFixture.seedShared()
+        var configured = "claude"
+        let base = spec(toolAccess: .actions(surface: "main"))
+        let folderRun = { @MainActor () -> ChatRunOptions in ChatRunOptions(readFolder: "/work/acme") }
+        let folderSpec = ChatSurfaceSpec(key: base.key, persistence: base.persistence, toolAccess: base.toolAccess,
+                                         ownerInstructions: false, systemPrompt: { "SYSTEM" }, emptyHint: "",
+                                         runOptions: folderRun)
+        let clock = self.clock
+        let engine = EmbeddedChatEngine(
+            spec: folderSpec, store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: conversationID),
+            aiService: ai, gate: gate, currentProvider: { configured }, clock: { clock.now })
+        let turn = { (text: String) async in
+            let before = self.ai.calls.count
+            engine.send(text)
+            await engine.finished()
+            _ = await waitForCondition { self.ai.calls.count == before + 1 }
+            self.ai.emit(.text("ok"), .turnComplete("ok"), .done)
+            self.ai.finish()
+            _ = await self.waitIdle(engine)
+        }
+        await turn("one")
+        configured = "codex"
+        await turn("two")
+        configured = "claude"
+        await turn("three")
+        XCTAssertEqual(ai.calls.map { $0.toolMode?.surface }, ["main", nil, "main"])
+        XCTAssertEqual(ai.calls.map(\.provider), [nil, nil, nil], "the CLI resolves the configured provider itself")
+    }
+
+    /// The replay names the chat-history reads only for a turn that mounts
+    /// them on a conversation the reads accept; a code question (whose
+    /// history stays out of tools) or a turn without a tool mode gets the
+    /// bare count.
+    func testReplayNamesHistoryReadsOnlyWhenTheTurnCanUseThem() {
+        let mode = ChatToolMode(surface: "main", conversationID: 1, turnID: "t")
+        func spec(_ contextType: String, _ access: ChatSurfaceSpec.ToolAccess) -> ChatSurfaceSpec {
+            ChatSurfaceSpec(key: EmbeddedChatKey(contextType: contextType, contextID: "1", conversationID: 1),
+                            persistence: .database(conversationID: 1), toolAccess: access, ownerInstructions: false,
+                            systemPrompt: { "" }, emptyHint: "")
+        }
+        XCTAssertTrue(EmbeddedChatEngine.namesHistoryReads(spec("idea", .actions(surface: "main")), toolMode: mode))
+        XCTAssertFalse(EmbeddedChatEngine.namesHistoryReads(spec("idea", .actions(surface: "main")), toolMode: nil),
+                       "a turn without a tool mode has no history reads")
+        for unreadable in ["code_question", "spec_review_thread", "owner_ask_explain", "review_reviewer"] {
+            XCTAssertFalse(EmbeddedChatEngine.namesHistoryReads(spec(unreadable, .actions(surface: "main")), toolMode: mode),
+                           "\(unreadable): boundConversation refuses its history")
+        }
+        XCTAssertFalse(EmbeddedChatEngine.namesHistoryReads(spec("setup", .draftOnly), toolMode: mode))
+    }
+
     func testRetryRerunsTheTurnWithoutASecondOwnerRow() async throws {
         let engine = makeEngine()
         engine.send("the question")

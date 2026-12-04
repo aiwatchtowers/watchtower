@@ -204,6 +204,12 @@ final class AskExplainSurfaceTests: XCTestCase {
         XCTAssertNil(options.provider, "the config's provider")
         XCTAssertEqual(spec.systemPrompt(),
                        AskExplainPrompt.system(ask: ask, item: .question(2), target: (title: "Feature", intent: "Ship it")))
+        // The rule on changes follows the turn's tool mode.
+        XCTAssertTrue(spec.systemPrompt(hasToolMode: false).contains("- Never change anything.\n"))
+        let withTools = spec.systemPrompt(hasToolMode: true)
+        XCTAssertFalse(withTools.contains("- Never change anything.\n"))
+        XCTAssertTrue(withTools.contains("a write tool only records a proposal the owner approves"))
+        XCTAssertTrue(spec.catalog === fx.catalog, "the chat gate is read from the catalog the folder access is")
         XCTAssertEqual(spec.emptyHint, AskExplainCopy.emptyHint)
     }
 

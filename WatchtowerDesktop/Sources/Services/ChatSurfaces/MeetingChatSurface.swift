@@ -70,6 +70,9 @@ enum MeetingChatSurface {
             toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(transcript: transcript, recapContent: recapContent, dbPool: dbPool) },
+            systemPromptWithTools: {
+                buildSystemPrompt(transcript: transcript, recapContent: recapContent, dbPool: dbPool, hasToolMode: true)
+            },
             // Every turn carries the system prompt (no session is resumed,
             // #604 G11), so the meeting context is there.
             turnPrompt: { $0.text },
@@ -140,7 +143,8 @@ enum MeetingChatSurface {
         dbPool: DatabasePool,
         memoryChatEnabled: Bool = Constants.memorySurfacesChatEnabled(),
         memoryVaultDir: String? = Constants.memoryVaultDir(),
-        skillsDir: String? = SkillsCatalog.defaultDir()
+        skillsDir: String? = SkillsCatalog.defaultDir(),
+        hasToolMode: Bool = false
     ) -> String {
         let excerpt = String(transcript.transcriptText.prefix(transcriptExcerptLimit))
         let truncated = transcript.transcriptText.count > transcriptExcerptLimit
@@ -181,7 +185,7 @@ enum MeetingChatSurface {
         - get_transcript / list_transcripts — the full transcript text of this and other recordings.
         - list_messages, get_person / list_people, get_target / list_tracks — surrounding work context.
         Never ask for a database path; the data is already local and the tools are already connected.
-        \(ChatPromptRules.noLiveSourcesRule)
+        \(ChatPromptRules.sourcesRule(hasToolMode: hasToolMode))
 
         === RESPONSE STYLE ===
         - Match the user's language in conversation.

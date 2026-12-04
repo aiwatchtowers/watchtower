@@ -79,7 +79,7 @@ final class EmbeddedChatEngineFactory {
         }
         let engine = EmbeddedChatEngine(spec: spec, store: store, aiService: WatchtowerAIService(), gate: gate,
                                         draftMirror: spec.persistence == .memory ? nil : draftMirror,
-                                        provider: Constants.aiProviderID())
+                                        currentProvider: Constants.aiProviderID)
         engine.onOwnerMessageStored = ownerMessageHandler(
             spec: spec, remember: { [weak remember] in remember?.center },
             knowledge: { [weak remember] in remember?.knowledge })

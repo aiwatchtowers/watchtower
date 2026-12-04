@@ -42,6 +42,7 @@ enum TrackChatSurface {
             toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(track: track, dbPool: dbPool) },
+            systemPromptWithTools: { buildSystemPrompt(track: track, dbPool: dbPool, hasToolMode: true) },
             emptyHint: "Ask about this track, who's involved, or related discussions.",
             starterPrompts: starterPrompts
         )
@@ -77,7 +78,8 @@ enum TrackChatSurface {
         dbPool: DatabasePool,
         memoryChatEnabled: Bool = Constants.memorySurfacesChatEnabled(),
         memoryVaultDir: String? = Constants.memoryVaultDir(),
-        skillsDir: String? = SkillsCatalog.defaultDir()
+        skillsDir: String? = SkillsCatalog.defaultDir(),
+        hasToolMode: Bool = false
     ) -> String {
         let ws: Workspace? = try? dbPool.read { db in
             try WorkspaceQueries.fetchWorkspace(db)
@@ -135,7 +137,7 @@ enum TrackChatSurface {
         newest first. Pass this track's channel ids (listed above) as `channel` to scan its traffic.
         - get_person / list_people — people cards; list_targets / get_target, list_tracks, \
         list_digests, list_jira_issues — work context.
-        \(ChatPromptRules.noLiveSourcesRule)
+        \(ChatPromptRules.sourcesRule(hasToolMode: hasToolMode))
 
         === WORKSPACE ===
         Slack team ID: \(teamID)

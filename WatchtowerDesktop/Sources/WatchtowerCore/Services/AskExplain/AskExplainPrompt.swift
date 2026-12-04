@@ -19,15 +19,29 @@ package enum AskExplainPrompt {
     /// The whole ask, fenced, plus one line outside the fence naming the item
     /// the chat was opened from (spec 2026-11-27 D9). The line is built from
     /// `item` only, never from the agent's text.
-    package static func system(ask: OwnerAsk, item: AskExplainItem, target: (title: String, intent: String)?) -> String {
+    /// `hasToolMode`: the turn carries the main chat's tool mode, so its
+    /// writes are proposals the owner approves (spec 2026-12-03 §1).
+    package static func system(
+        ask: OwnerAsk, item: AskExplainItem, target: (title: String, intent: String)?, hasToolMode: Bool = false
+    ) -> String {
         let place = item.isStep ? "step \(item.number) of the check below" : "question \(item.number) of the ask below"
         return system(
-            ask: ask, target: target,
+            ask: ask, target: target, hasToolMode: hasToolMode,
             itemLine: "The owner opened this chat from \(place) (numbered as listed there). "
                 + "Explain that one; use the rest of the ask as context.\n\n")
     }
 
-    private static func system(ask: OwnerAsk, target: (title: String, intent: String)?, itemLine: String) -> String {
+    /// The rule on changes: none at all without a tool mode; with one, only
+    /// proposals the owner approves.
+    static func changeRule(hasToolMode: Bool) -> String {
+        hasToolMode
+            ? "- Never change anything yourself: a write tool only records a proposal the owner approves, and only when the owner asks for it."
+            : "- Never change anything."
+    }
+
+    private static func system(
+        ask: OwnerAsk, target: (title: String, intent: String)?, hasToolMode: Bool = false, itemLine: String
+    ) -> String {
         var data = "Title: \(ask.title)\n"
         if !ask.summary.isEmpty { data += "Summary: \(ask.summary)\n" }
         if !ask.changes.isEmpty { data += "What changed since the previous round: \(ask.changes)\n" }
@@ -65,7 +79,7 @@ package enum AskExplainPrompt {
         Rules:
         - Answer in the language the ask is written in.
         - You explain; you never decide for the owner, and you never pick an option for them. You may say what the agent recommended and why.
-        - Never change anything.
+        \(changeRule(hasToolMode: hasToolMode))
         - If you can read the workbench's files (read only), look things up in them to explain.
         - If you cannot and the ask is not enough, say so.
 

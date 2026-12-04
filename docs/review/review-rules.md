@@ -127,7 +127,8 @@ contracts did NOT move:
 
 - **Draft-only surfaces** (the Setup assistant and other memory surfaces; since the chat
   workbench parity spec, 2026-12-03 D2, the meeting, track, idea, "Not clear?", spec review
-  thread, reviewer and code question chats are action surfaces on `main`, AGENT-04): the assistant
+  thread, reviewer and code question chats are action surfaces on `main`, AGENT-04 — a folder turn
+  of theirs on a provider without the chat gate, codex, stays tool-free): the assistant
   discusses and drafts but never acts on the world. The only writes are learning side-effects
   (belief evidence, learned rules), never actions.
 - **Action surfaces** (target/task chat, setup panels): the assistant acts on local state, but
