@@ -17,7 +17,7 @@ Close the items the autofinish final review deferred (target #2568 intent, group
 - D4 — repository filter drivers are switched off only for worktrees made by **unattended** starts (Watchman's fix, umbrella and restart places), except a local `filter.lfs.*` whose value is exactly git-lfs's standard one. A worktree the owner asked for keeps the owner's filters — ask #2055.
 - D5 — after a retarget away from `main` and back, Watchman never calls merge on that PR again; it parks and the owner merges by hand — ask #2055.
 - D6 — a purged session whose merge item is still queued on an armed target parks with the "session deleted" card instead of a silent supersede — ask #2055.
-- D7 — `br-` worktree removal needs no new rule: the automatic repository pass already removes it (see §4) — from the code check in this spec's recon (`internal/sessioncleanup/repopass.go`), reported to the owner in ask #2055's summary; confirmed by the owner's review of this spec.
+- D7 (pending the owner's approval of this spec) — `br-` worktree removal needs no new rule: the automatic repository pass already removes it (see §4) — from the code check in this spec's recon (`internal/sessioncleanup/repopass.go`), reported to the owner in ask #2055's summary.
 
 ## Recon: what is still real
 
