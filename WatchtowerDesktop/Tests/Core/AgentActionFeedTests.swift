@@ -204,6 +204,27 @@ final class AgentActionFeedTests: XCTestCase {
         XCTAssertEqual(runner.invocations.map { Array($0[3...4]) }, [["--args-sha256", rowDigest], ["--args-sha256", rowDigest]])
     }
 
+    /// A Slack send is approved on its own card (its text edits and workspace pick ride that Approve's `--patch`):
+    /// Approve all leaves it pending instead of approving the stored draft.
+    func testApproveAllLeavesSlackSendsToTheirOwnCard() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await pool.write { db in
+            try TestDatabase.insertAgentAction(db, turnID: "t")
+            try TestDatabase.insertAgentAction(db, tool: "send_slack_message", external: true,
+                                               argsJSON: #"{"text":"draft"}"#, turnID: "t")
+            try TestDatabase.insertAgentAction(db, tool: "create_jira_issue", external: true, turnID: "t")
+        }
+        let runner = FakeCLIRunner(stdout: Data(#"{"ok":true,"applied_ok":true,"error":""}"#.utf8))
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: runner)
+        feed.start(conversationID: 1)
+        await waitForRows(feed, count: 3)
+        XCTAssertEqual(feed.bulkApprovable(forTurn: "t").map(\.id).sorted(), [1, 3])
+        await feed.approveAllPending(forTurn: "t")
+        XCTAssertEqual(runner.invocations.map { $0[2] }.sorted(), ["1", "3"], "the Slack send waits for its own Approve")
+        feed.stop()
+    }
+
     // MARK: - Cross-process writes
 
     /// Every `agent_actions` row is written by a `watchtower` SUBPROCESS — the

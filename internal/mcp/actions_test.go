@@ -86,11 +86,13 @@ func TestChatMode_ListsWriteToolsPerSurface(t *testing.T) {
 		t.Fatalf("main surface tools = %v", main)
 	}
 	target := toolNames(t, newChatSession(t, seedDB(t), chatRegistry(t, database), tools.Binding{Surface: "target"}))
-	if target["create_target"] {
-		t.Fatalf("create_target must not be offered on the target surface (TGT-BRIEF-01)")
+	// TGT-BRIEF-01 axis 3 relaxed (owner ask #2094, "Снять: создаёт любые задачи по карточке"): the target chat
+	// carries main's tools, each a proposal on its card unless the owner trusts it on target.
+	if !target["create_target"] {
+		t.Fatalf("create_target missing on the target surface (main's set since ask #2094)")
 	}
-	if target["connect_jira_board"] {
-		t.Fatalf("connect_jira_board is main-chat only (TGT-BRIEF-01 axis 3) and must not be offered on the target surface")
+	if !target["connect_jira_board"] {
+		t.Fatalf("connect_jira_board missing on the target surface (main's set since ask #2094)")
 	}
 	if !target["create_jira_issue"] {
 		t.Fatalf("create_jira_issue missing on the target surface")

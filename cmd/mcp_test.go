@@ -294,7 +294,7 @@ func resetMCPChatBindingFlags(t *testing.T) {
 
 // The "change it in words" chat (spec 2026-10-14 §14.5) starts the chat
 // server on automation_editor, bound to one automation, and mounts the
-// authoring pair there.
+// authoring pair there, beside main's whole set (spec 2026-12-03 §1).
 func TestMCP_SurfaceFlagAcceptsAutomationEditor(t *testing.T) {
 	resetMCPFlags(t)
 	resetMCPChatBindingFlags(t)
@@ -306,7 +306,7 @@ func TestMCP_SurfaceFlagAcceptsAutomationEditor(t *testing.T) {
 	names, _ := localToolNames(t, database, opts)
 	assert.True(t, names["draft_automation"])
 	assert.True(t, names["save_automation"])
-	assert.False(t, names["create_target"], "no other write tool on automation_editor")
+	assert.True(t, names["create_target"], "main's write tools are on automation_editor too")
 }
 
 // Any surface value other than main, target, automation (the P6 agent()

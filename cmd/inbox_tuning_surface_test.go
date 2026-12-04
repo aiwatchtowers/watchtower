@@ -86,13 +86,14 @@ func TestAIQuery_RuntimeBRefusesInboxTuning(t *testing.T) {
 	assert.Nil(t, client)
 }
 
-// The inbox Tune chat's server mounts exactly its two reads, the automation
-// and folder reads, draft_automation, save_automation (C17) and
-// propose_inbox_route (FOLDER-02, AlwaysAsk): no surface-less source read and
-// no other write. save_automation takes no
-// trust there, ask included (C16: TrustAsk passes the AlwaysAsk check and
-// reaches trustSurfaceErr).
-func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
+// The inbox Tune chat's server mounts main's whole set plus its own Inbox
+// tools (spec 2026-12-03-chat-workbench-parity-design §1, asks #2068, #2078;
+// before it, exactly its nine tools): its two reads, the automation and
+// folder reads, draft_automation, save_automation (C17) and
+// propose_inbox_route (FOLDER-02, AlwaysAsk). Its own writes take no trust
+// there, ask included (C16: TrustAsk passes the AlwaysAsk check and reaches
+// trustSurfaceErr); a write it shares with main does.
+func TestBuildToolRegistry_InboxTuningSurfaceMainSetPlusInboxTools(t *testing.T) {
 	database, err := db.Open(":memory:")
 	require.NoError(t, err)
 	database.SetMaxOpenConns(1)
@@ -102,20 +103,21 @@ func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
 		require.NoError(t, reg.Register(dt))
 	}
 
-	want := []string{"inbox_overview", "inbox_presses", "list_automations", "get_automation",
+	own := []string{"inbox_overview", "inbox_presses", "list_automations", "get_automation",
 		"list_automation_runs", "list_inbox_folders", "draft_automation", "save_automation", "propose_inbox_route"}
-	var got []string
-	for name := range surfaceToolNames(reg, tools.SurfaceInboxTuning) {
-		got = append(got, name)
+	assert.ElementsMatch(t, own, tools.InboxTuningOwnTools())
+	got := surfaceToolNames(reg, tools.SurfaceInboxTuning)
+	main := surfaceToolNames(reg, "main")
+	for name := range main {
+		assert.True(t, got[name], "%s is on main but not on inbox_tuning", name)
 	}
-	assert.ElementsMatch(t, want, got)
-	assert.ElementsMatch(t, []string{"save_automation", "propose_inbox_route"},
-		surfaceNamesOf(reg, tools.SurfaceInboxTuning, tools.AccessWrite))
+	for _, name := range own {
+		assert.True(t, got[name], "%s missing on inbox_tuning", name)
+	}
 	route, ok := reg.Get("propose_inbox_route")
 	require.True(t, ok)
 	assert.True(t, route.AlwaysAsk, "FOLDER-02: a route always waits for the owner's Approve")
 	assert.Equal(t, []string{tools.SurfaceInboxTuning}, route.Surfaces)
-	main := surfaceToolNames(reg, "main")
 	for _, name := range []string{"inbox_overview", "inbox_presses", "propose_inbox_route"} {
 		assert.False(t, main[name], "%s leaked onto main", name)
 	}
@@ -128,6 +130,26 @@ func TestBuildToolRegistry_InboxTuningSurfaceTools(t *testing.T) {
 	save, ok := reg.Get("save_automation")
 	require.True(t, ok)
 	assert.NotContains(t, tools.TrustSurfaces(save), tools.SurfaceInboxTuning)
+	require.NoError(t, reg.SetTrust("create_target", tools.SurfaceInboxTuning, tools.TrustExecute),
+		"a tool shared with main takes trust on inbox_tuning")
+}
+
+// TrustSurfaces keeps a level on inbox_tuning for a tool it shares with main
+// (spec 2026-12-03 §1) and none for one of its own Inbox tools (plan P8).
+func TestTrustSurfaces_InboxTuningOnlyForMainTools(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	ct, ok := reg.Get("create_target")
+	require.True(t, ok)
+	assert.Contains(t, tools.TrustSurfaces(ct), tools.SurfaceInboxTuning)
+	for _, name := range []string{"propose_inbox_route", "save_automation"} {
+		tl, ok := reg.Get(name)
+		require.True(t, ok, name)
+		assert.NotContains(t, tools.TrustSurfaces(tl), tools.SurfaceInboxTuning, name)
+	}
 }
 
 // TestBuildToolRegistry_NoRetryToolsMatchFixture pins the real registry's

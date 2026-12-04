@@ -145,18 +145,19 @@ func TestLoop_MaxIterationsCap(t *testing.T) {
 }
 
 // A tool named but not visible on the binding's surface is refused at dispatch
-// (never proposed), matching the MCP adapter's mount boundary — create_target is
-// main-only, so a target-surface call must not reach Propose.
+// (never proposed), matching the MCP adapter's mount boundary — brief_context is
+// reaction-only, so a target-surface call must not reach Propose. (create_target
+// served here until owner ask #2094 put main's set on the target surface.)
 func TestLoop_OutOfSurfaceToolRejected(t *testing.T) {
-	reg := &fakeReg{tools: map[string]*tools.Tool{"create_target": tools.NewCreateTarget()}}
-	srv, _ := scriptedServer(t, toolCallResp("create_target", `{"text":"x","reason":"y"}`), finalResp("done"))
+	reg := &fakeReg{tools: map[string]*tools.Tool{"brief_context": tools.NewBriefContext()}}
+	srv, _ := scriptedServer(t, toolCallResp("brief_context", `{"summary":"x","reason":"y"}`), finalResp("done"))
 	c := clientWith(reg, srv.URL)
-	c.binding = tools.Binding{Surface: "target"} // create_target is {main}
+	c.binding = tools.Binding{Surface: "target"} // brief_context is {reaction}
 
-	text, _, err := c.run(context.Background(), "", "make a target", nil)
+	text, _, err := c.run(context.Background(), "", "summarise this", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "done", text)
-	assert.Empty(t, reg.proposed, "a main-only tool must not be proposed from the target surface")
+	assert.Empty(t, reg.proposed, "a tool off the surface must not be proposed from the target surface")
 }
 
 // At the iteration cap the run fails with a budget failure, the category of

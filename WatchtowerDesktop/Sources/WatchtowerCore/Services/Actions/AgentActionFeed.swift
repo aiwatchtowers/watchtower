@@ -264,9 +264,11 @@ package final class AgentActionFeed {
 
     /// The rows "Approve all" covers. A session-applied call is left to its
     /// own card, which offers Approve only while its chat session holds it
-    /// and the call is readable.
+    /// and the call is readable. A Slack send is left to its own
+    /// **Approve & send** too: the owner's text edits and workspace pick live
+    /// on its card, and a bulk approve of the stored args would drop them.
     package func bulkApprovable(forTurn turnID: String) -> [AgentAction] {
-        cards(forTurn: turnID).filter { $0.isPending && !$0.isSessionApplied }
+        cards(forTurn: turnID).filter { $0.isPending && !$0.isSessionApplied && $0.tool != SlackSendProposal.tool }
     }
 
     /// One owner gesture over several rows: each row keeps its own error, so a
