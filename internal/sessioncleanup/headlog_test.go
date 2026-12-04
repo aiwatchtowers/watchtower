@@ -640,6 +640,7 @@ func TestHeadLogMovesBranchReadsTheOperationOnly(t *testing.T) {
 		"Branch: renamed refs/heads/a to refs/heads/b":      true,
 		"commit: Document refs/heads/main":                  false,
 		"commit: returning to refs/heads/main":              false,
+		"switch to refs/heads/owner":                        true,
 		"commit (amend): returning to refs/heads/main":      false,
 		"reset: moving to HEAD":                             false,
 		"merge feat/x: Fast-forward":                        false,
@@ -648,4 +649,41 @@ func TestHeadLogMovesBranchReadsTheOperationOnly(t *testing.T) {
 			t.Errorf("movesBranch(%q) = %v, want %v", msg, got, want)
 		}
 	}
+}
+
+// The worktree's own branch renamed before its first checkout: the start
+// is no evidence for the new name, which is kept.
+func TestHeadLogStartBranchRenamedBeforeACheckoutIsKept(t *testing.T) {
+	t.Parallel()
+	for _, switchAway := range []bool{false, true} {
+		f := newFixture(t)
+		t0 := time.Now().Add(-50 * time.Minute)
+		wt := f.sessionWorktree("wt", "draft", t0)
+		gitAt(t, wt, t0.Add(time.Minute), "branch", "-m", "draft", "final")
+		if switchAway {
+			gitAt(t, wt, t0.Add(2*time.Minute), "checkout", "-q", "-b", "next")
+			gitAt(t, wt, t0.Add(3*time.Minute), "checkout", "-q", "final")
+		}
+		p := f.plan(Request{})
+		if hasItem(p, "branch:final") {
+			wantItem(t, p, "branch:final", ActionKeep, ReasonNotThisSession)
+		}
+	}
+}
+
+// After a rename, a branch made later under the old name at the same sha
+// and second is not taken for the one the session switched to.
+func TestHeadLogOldNameAfterARenameIsNoEvidence(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "checkout", "-q", "-b", "draft")
+	gitAt(t, wt, t1, "branch", "-m", "draft", "final")
+	gitAt(t, f.repo, t1, "branch", "draft", "main")
+	gitAt(t, wt, t1.Add(time.Minute), "checkout", "-q", "feat/wt")
+	gitAt(t, wt, t1.Add(2*time.Minute), "checkout", "-q", "draft")
+	gitAt(t, wt, t1.Add(3*time.Minute), "checkout", "-q", "feat/wt")
+	wantItem(t, f.plan(Request{}), "branch:draft", ActionKeep, ReasonNotThisSession)
 }

@@ -37,13 +37,15 @@ type headEntry struct {
 // checkout (or the end, with no checkout) may have moved HEAD to another
 // branch without a checkout entry — a rebase, a rename — so the branch
 // read as the start (that checkout's <a>, or the current branch) may not
-// be the one the worktree started on.
+// be the one the worktree started on. startRenamed is true when that
+// branch was renamed before the first checkout: the start is no evidence.
 type headLog struct {
-	entries     []headEntry
-	candidates  []string
-	bad         int
-	start       int
-	startUnsure bool
+	entries      []headEntry
+	candidates   []string
+	bad          int
+	start        int
+	startUnsure  bool
+	startRenamed bool // the branch the worktree started on was renamed: no evidence
 }
 
 // headLogBranches is source §2c of the auto cleanup spec (2026-11-10): the
@@ -98,7 +100,7 @@ func headLogBranches(ctx context.Context, r *repoState, wt worktree) (named, swi
 	if err != nil || !found {
 		return named, switchedTo, false, false, err
 	}
-	if own.startUnsure && !r.onlyBornWith(own.entries[own.start]) {
+	if own.startRenamed || own.startUnsure && !r.onlyBornWith(own.entries[own.start]) {
 		own.entries[own.start].to = "" // the start is a guess: no evidence for any branch
 	}
 	created := map[string]headEntry{}
@@ -289,6 +291,19 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 			}
 		} else {
 			e.names = refNames(msg)
+			if from, ok := renamedFrom(msg); ok {
+				// The switches to the old name are no evidence any more:
+				// a branch made later under that name was never switched
+				// to here, and the renamed one is not followed (kept).
+				for i := range log.entries {
+					if log.entries[i].to == from {
+						log.entries[i].to = ""
+					}
+				}
+				if first >= 0 {
+					log.startRenamed = true
+				}
+			}
 		}
 		log.entries = append(log.entries, e)
 	}
@@ -304,13 +319,24 @@ func readHeadLog(path, current string) (log headLog, found bool, err error) {
 
 // movesBranch: msg is a HEAD log entry that may leave HEAD on another
 // branch without a `checkout: moving` entry — a rebase (`rebase (finish):
-// returning to refs/heads/<name>`, `rebase: checkout <name>`), a pull or
-// other command that returns to a branch, a rename of the checked-out
-// branch. A commit's subject is not read.
+// returning to refs/heads/<name>`, `rebase: checkout <name>`), a rename of
+// the checked-out branch, any other operation naming a full branch ref
+// (`symbolic-ref -m`). A commit's subject is not read.
 func movesBranch(msg string) bool {
 	op, _, _ := strings.Cut(msg, ":")
-	return strings.HasPrefix(op, "rebase") || strings.HasPrefix(msg, "Branch: renamed ") ||
-		(!strings.HasPrefix(op, "commit") && strings.Contains(msg, "returning to refs/heads/"))
+	return strings.HasPrefix(op, "rebase") ||
+		(!strings.HasPrefix(op, "commit") && strings.Contains(msg, "refs/heads/"))
+}
+
+// renamedFrom is the old name of git's log of a rename of the checked-out
+// branch, `Branch: renamed refs/heads/<from> to refs/heads/<to>`.
+func renamedFrom(msg string) (string, bool) {
+	rest, ok := strings.CutPrefix(msg, "Branch: renamed refs/heads/")
+	if !ok {
+		return "", false
+	}
+	from, _, ok := strings.Cut(rest, " to refs/heads/")
+	return from, ok && from != ""
 }
 
 // refNames are the branches a reflog message names by full ref
