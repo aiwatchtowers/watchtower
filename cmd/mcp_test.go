@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -50,11 +51,13 @@ func resetMCPFlags(t *testing.T) {
 	t.Helper()
 	chat, project, chatProject, agent := mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent
 	surface, run, runTools, ready := mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile
+	chatWorkbench := mcpFlagChatWorkbench
 	t.Cleanup(func() {
 		mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = chat, project, chatProject, agent
 		mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = surface, run, runTools, ready
+		mcpFlagChatWorkbench = chatWorkbench
 	})
-	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent = false, 0, 0, ""
+	mcpFlagChat, mcpFlagWorkbench, mcpFlagChatProject, mcpFlagAgent, mcpFlagChatWorkbench = false, 0, 0, "", 0
 	mcpFlagSurface, mcpFlagAutomationRun, mcpFlagAutomationTools, mcpFlagAutomationReadyFile = "main", 0, nil, ""
 }
 
@@ -544,4 +547,119 @@ func TestMCPWorkbenchOptions_TerminalSessionID(t *testing.T) {
 	require.NoError(t, err, "a failed terminal session read never stops the server start")
 	assert.NotEmpty(t, opts)
 	assert.Contains(t, stderr.String(), "proposals will not cite the session")
+}
+
+// seedMCPWorkbenchTarget creates a workbench and one target on its board.
+func seedMCPWorkbenchTarget(t *testing.T, database *db.DB) (wb, target int64) {
+	t.Helper()
+	folder, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+	require.NoError(t, err)
+	wb, err = database.CreateWorkbench("acme", folder)
+	require.NoError(t, err)
+	return wb, db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "Acme feature")
+}
+
+// Spec 2026-12-03 §1 (asks #2068, #2069, #2078): `mcp --chat` binds a chat to
+// its context's workbench — a target chat to its target's — re-read on every
+// call. Bound, the workbench tools need no workbench_id and file proposals;
+// once the workbench is deleted they need one again and the chat's other
+// tools keep working. The session tools are never mounted on a chat.
+func TestMCPChatMode_BindsTheChatsWorkbench(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	wb, target := seedMCPWorkbenchTarget(t, database)
+
+	mcpFlagChat, mcpFlagSurface, mcpFlagConversation = true, "target", 7
+	mcpFlagContextType, mcpFlagContextID = "target", strconv.FormatInt(target, 10)
+	opts, err := mcpModeOptions(cfg, database, "t1", nil)
+	require.NoError(t, err)
+	names, ls := localToolNames(t, database, opts)
+	for _, name := range []string{"workbench_board", "update_target", "ask_owner", "list_workbenches"} {
+		assert.True(t, names[name], "%s is mounted on a chat", name)
+	}
+	for _, name := range []string{"finish_session", "start_session", "send_to_session"} {
+		assert.False(t, names[name], "%s acts for a terminal session", name)
+	}
+
+	text, isErr, err := ls.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	require.False(t, isErr, text)
+	text, isErr, err = ls.Call(context.Background(), "update_target", map[string]any{
+		"target_id": target, "status": "in_progress", "reason": "started"})
+	require.NoError(t, err)
+	require.False(t, isErr, text)
+	assert.Contains(t, text, `"status": "pending"`, "a chat's workbench write is a proposal")
+	got, err := database.GetTargetByID(int(target))
+	require.NoError(t, err)
+	assert.Equal(t, "todo", got.Status)
+
+	require.NoError(t, database.DeleteWorkbench(wb))
+	text, isErr, err = ls.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	assert.True(t, isErr)
+	assert.Contains(t, text, "name the workbench: call list_workbenches")
+	text, isErr, err = ls.Call(context.Background(), "list_targets", map[string]any{})
+	require.NoError(t, err)
+	assert.False(t, isErr, "the chat's other tools keep working: %s", text)
+}
+
+// --chat-workbench N binds a chat with no context (the New automation chat)
+// to workbench N while it exists; it needs --chat and a workbench id.
+func TestMCPChatMode_ChatWorkbenchHint(t *testing.T) {
+	resetMCPFlags(t)
+	resetMCPChatBindingFlags(t)
+	database := openMCPTestDB(t)
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	wb, _ := seedMCPWorkbenchTarget(t, database)
+
+	mcpFlagChatWorkbench = wb
+	_, err := mcpModeOptions(cfg, database, "", nil)
+	assert.ErrorContains(t, err, "--chat-workbench requires --chat")
+	mcpFlagChat, mcpFlagChatWorkbench = true, -1
+	_, err = mcpModeOptions(cfg, database, "t1", nil)
+	assert.ErrorContains(t, err, "must be a workbench id")
+
+	mcpFlagSurface, mcpFlagConversation, mcpFlagChatWorkbench = tools.AutomationEditorSurface, 7, wb
+	opts, err := mcpModeOptions(cfg, database, "t1", nil)
+	require.NoError(t, err)
+	_, ls := localToolNames(t, database, opts)
+	text, isErr, err := ls.Call(context.Background(), "workbench_board", map[string]any{})
+	require.NoError(t, err)
+	assert.False(t, isErr, text)
+}
+
+// `ai query` and `ai session` pass --chat-workbench on to the MCP server; the
+// in-process loop's binding resolves the same workbench.
+func TestChatWorkbench_PassedToMCPAndRuntimeB(t *testing.T) {
+	aiFlagChatWorkbench = 3
+	t.Cleanup(func() { aiFlagChatWorkbench = 0 })
+	args := chatMCPArgs()
+	i := slices.Index(args, "--chat-workbench")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, "3", args[i+1])
+	aiFlagChatWorkbench = 0
+	assert.NotContains(t, chatMCPArgs(), "--chat-workbench")
+
+	// `ai session` hands its hint to its MCP child too.
+	conv := &db.ChatConversation{ID: 5}
+	assert.NotContains(t, sessionMCPArgs("main", conv, "/tmp/turn", 0), "--chat-workbench")
+	aiSessionFlagChatWorkbench = 4
+	t.Cleanup(func() { aiSessionFlagChatWorkbench = 0 })
+	args = sessionMCPArgs("main", conv, "/tmp/turn", 0)
+	i = slices.Index(args, "--chat-workbench")
+	require.GreaterOrEqual(t, i, 0)
+	assert.Equal(t, "4", args[i+1])
+
+	database := openMCPTestDB(t)
+	wb, target := seedMCPWorkbenchTarget(t, database)
+	w := sessionWiring{database: database, conv: &db.ChatConversation{ID: 5, ContextType: "target",
+		ContextID: strconv.FormatInt(target, 10)}}
+	b := sessionToolBinding(w)
+	require.NotNil(t, b.WorkbenchIDFunc)
+	got, err := b.WorkbenchIDFunc()
+	require.NoError(t, err)
+	assert.Equal(t, wb, got)
+	assert.False(t, b.DirectApply)
 }

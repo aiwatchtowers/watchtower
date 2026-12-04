@@ -96,7 +96,7 @@ func NewStartSession(sessionEnv func() string, deps SessionDeps) *Tool {
 			"without Watchtower's install is refused (`not_installed`). Applied immediately.",
 		InputSchema: mustSchema[startSessionArgs]("start_session"),
 		Access:      AccessWrite,
-		Surfaces:    workbenchSurfaces,
+		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a startSessionArgs
 			if err := decodeStrict(raw, &a); err != nil {

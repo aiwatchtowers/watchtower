@@ -171,8 +171,8 @@ const reasonNoRetry = "ask Tune to propose it again."
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row, a session-applied call and a failed row of a NoRetry tool are
-// refused (*ActionRefusal). A missing
+// row, a session-applied call, a failed row of a NoRetry tool and a settled
+// (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
 	row, err := d.GetAgentAction(id)
@@ -195,6 +195,12 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	}
 	if known && t.NoRetry && row.Status == "failed" {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonNoRetry}
+	}
+	// A dismissed failed row is settled (db.TransitionAgentAction never moves
+	// it — a chat proposal a workbench merge closed): the state changed under
+	// the press. Registry.Apply refuses it too, for a press that raced it.
+	if row.Status == "failed" && row.DismissedAt != "" {
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeChanged}
 	}
 	switch row.Status {
 	case "approved", "failed":

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,9 +89,22 @@ func countActions(t *testing.T, d *db.DB) int {
 	return len(rows)
 }
 
+// Every workbench tool is on the project surface, never External, and scopes
+// its writes. Since spec 2026-12-03 §1 (asks #2068, #2069, #2078) every one
+// that does not act for the calling terminal session is on every chat too,
+// taking workbench_id; the session tools stay on the project surface only.
 func TestProjectTools_AllOnProjectSurfaceNeverExternal(t *testing.T) {
+	sessionTools := []string{"finish_session", "set_session_target", "annotate_changes", "send_to_session",
+		"start_session", "answer_review_question"}
 	for _, tool := range WorkbenchTools(WorkbenchDeps{}) {
-		assert.Equal(t, []string{"project"}, tool.Surfaces, tool.Name)
+		if slices.Contains(sessionTools, tool.Name) {
+			assert.Equal(t, []string{"project"}, tool.Surfaces, tool.Name)
+			assert.False(t, tool.AcceptsWorkbenchArg, tool.Name)
+		} else {
+			assert.Equal(t, append([]string{"project"}, AllChatSurfaces()...), tool.Surfaces, tool.Name)
+			assert.True(t, tool.AcceptsWorkbenchArg, tool.Name)
+			assert.Contains(t, tool.InputSchema.Properties, "workbench_id", tool.Name)
+		}
 		assert.False(t, tool.External, "%s must stay on this machine (DEV-06)", tool.Name)
 		if tool.Access == AccessWrite {
 			assert.NotNil(t, tool.Scope, "%s must scope its writes to the bound project", tool.Name)

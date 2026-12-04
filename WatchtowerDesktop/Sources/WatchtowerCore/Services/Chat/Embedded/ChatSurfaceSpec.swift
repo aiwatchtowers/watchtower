@@ -222,8 +222,9 @@ package struct ChatSurfaceSpec {
         case actionsIfChatGate(surface: String)
         /// An action surface whose conversation names no context to the CLI
         /// (no `--context-type`/`--context-id`): the "New automation" chat,
-        /// which has no automation yet.
-        case actionsWithoutContext(surface: String)
+        /// which has no automation yet. `workbenchID` is the workbench it is
+        /// made for (`--chat-workbench`), nil for a personal one.
+        case actionsWithoutContext(surface: String, workbenchID: Int64? = nil)
         /// The connect assistant (agent connect spec §5.2): `ai query --tools
         /// connect` with the run's service and mode. Not a chat surface: no
         /// conversation and no `--tool-mode` (AGENT-04's `chat_surfaces.txt`
@@ -237,7 +238,7 @@ package struct ChatSurfaceSpec {
             switch self {
             case .draftOnly, .connect:
                 return false
-            case .actions(let surface), .actionsWithoutContext(let surface), .actionsIfChatGate(let surface):
+            case .actions(let surface), .actionsWithoutContext(let surface, _), .actionsIfChatGate(let surface):
                 return ["main", "target", "automation_editor"].contains(surface)
             }
         }
@@ -268,8 +269,9 @@ package struct ChatSurfaceSpec {
             case .actions(let surface):
                 return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
                                     contextType: key.contextType, contextID: key.contextID)
-            case .actionsWithoutContext(let surface):
-                return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID)
+            case let .actionsWithoutContext(surface, workbenchID):
+                return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
+                                    workbenchID: workbenchID)
             }
         }
     }
