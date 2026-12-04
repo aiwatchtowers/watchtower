@@ -35,19 +35,22 @@ const (
 	// owner's.
 	specReviewPrefix         = "Spec review of ask #"
 	specReviewQuestionPrefix = "Owner's thread on spec review ask #"
-	// The lines the agent-message deliverer types into a sender's session
-	// about its message (sessionmsg.FailureLine, TypedLine): Watchtower's
-	// words. "[Message to #N …" names the receiver; the second form is a
-	// receiver whose row was deleted.
-	deliveryNoticePrefix        = "[Message to #"
-	deliveryNoticeDeletedPrefix = "[Message to a deleted session "
-	briefPrefix                 = "Watchtower workbench #"
-	interruptStart              = "[Request interrupted"
+	// deliveryNoticePattern is the lines the agent-message deliverer types
+	// into a sender's session about its message, in their exact producer
+	// formats: sessionmsg.FailureLine ("[Message to #N not delivered: …",
+	// "[Message to a deleted session not delivered: …") and TypedLine
+	// ("[Message to #N was typed into the session but not submitted…").
+	// Watchtower's words; "[Message to #release] …" is the owner's.
+	deliveryNoticePattern = `\[Message to (?:#\d+|a deleted session) (?:not delivered: |was typed into the session but not submitted)`
+	briefPrefix           = "Watchtower workbench #"
+	interruptStart        = "[Request interrupted"
+	// askAnswerPattern is the ask answer line (asks.DeliveryLine).
+	askAnswerPattern = `Ask #(\d+) answered `
 )
 
 var (
 	reminderRe    = regexp.MustCompile(`(?s)<system-reminder>.*?</system-reminder>`)
-	askRe         = regexp.MustCompile(`^Ask #(\d+) answered `)
+	askRe         = regexp.MustCompile(`^` + askAnswerPattern)
 	cmdNameRe     = regexp.MustCompile(`(?s)<command-name>(.*?)</command-name>`)
 	mateOpenRe    = regexp.MustCompile(`(?s)^<teammate-message\b([^>]*)>`)
 	mateSummaryRe = regexp.MustCompile(`summary="([^"]*)"`)
@@ -542,38 +545,68 @@ func classifyUserText(uuid, text string) (Entry, bool) {
 	return e, true
 }
 
-// watchtowerPrefixes are the fixed starts of the lines Watchtower types into
-// a session, with the via their entry gets: one table for the classifier and
-// the owner-quote evidence check (typedByOthers).
-var watchtowerPrefixes = []struct{ prefix, via string }{
-	{reviewPrefix, ViaReview},
-	{specReviewPrefix, ViaReview},
-	{specReviewQuestionPrefix, ViaReview},
-	{deliveryNoticePrefix, ViaDelivery},
-	{deliveryNoticeDeletedPrefix, ViaDelivery},
-	{handoffPrefix, ViaHandoff},
-	{watchmanPrefix, ViaWatchman},
+// marker is a fixed piece of a line Watchtower types into a session:
+// `start` matches it at the start of a record (the classifier), `anywhere`
+// anywhere in it (the owner-quote evidence check, typedByOthers).
+type marker struct {
+	start, anywhere *regexp.Regexp
+	via             string
+}
+
+func newMarker(pattern, via string) marker {
+	return marker{start: regexp.MustCompile(`^` + pattern), anywhere: regexp.MustCompile(pattern), via: via}
+}
+
+// watchtowerMarkers are the lines Watchtower types into a session, with the
+// via their entry gets: one table for the classifier and the evidence check.
+var watchtowerMarkers = []marker{
+	newMarker(regexp.QuoteMeta(reviewPrefix), ViaReview),
+	newMarker(regexp.QuoteMeta(specReviewPrefix), ViaReview),
+	newMarker(regexp.QuoteMeta(specReviewQuestionPrefix), ViaReview),
+	newMarker(deliveryNoticePattern, ViaDelivery),
+	newMarker(regexp.QuoteMeta(handoffPrefix), ViaHandoff),
+	newMarker(regexp.QuoteMeta(watchmanPrefix), ViaWatchman),
+}
+
+// otherMarkers are the rest of what the classifier reads as someone else's
+// words, found anywhere: another agent's message, a finished sub-session
+// (peer.go's fixed starts), an ask answer, the brief, a Claude Code notice.
+var otherMarkers = []*regexp.Regexp{
+	regexp.MustCompile(regexp.QuoteMeta(`[Message from #`)),
+	regexp.MustCompile(regexp.QuoteMeta(`[Sub-session #`)),
+	regexp.MustCompile(askAnswerPattern),
+	regexp.MustCompile(regexp.QuoteMeta(briefPrefix)),
+	regexp.MustCompile(regexp.QuoteMeta(taskOpen)),
+	regexp.MustCompile(regexp.QuoteMeta(mateOpen)),
 }
 
 // watchtowerVia is the via of a line Watchtower typed; false for any other.
 func watchtowerVia(text string) (string, bool) {
-	for _, p := range watchtowerPrefixes {
-		if strings.HasPrefix(text, p.prefix) {
-			return p.via, true
+	for _, m := range watchtowerMarkers {
+		if m.start.MatchString(text) {
+			return m.via, true
 		}
 	}
 	return "", false
 }
 
-// typedByOthers reports whether text starts the way the classifier reads as
-// someone else's words: a Claude Code notice, another agent's message or a
-// finished sub-session, an ask answer, the brief, or a line Watchtower typed.
+// typedByOthers reports whether text holds, anywhere, a marker of someone
+// else's words: a line Watchtower typed, another agent's message or a
+// finished sub-session, an ask answer, the brief or a Claude Code notice.
+// A delivered line is pasted at the cursor, beside the owner's draft and
+// with no line break (PROJ-12), so a record is searched whole.
 func typedByOthers(text string) bool {
-	if _, _, ok := parsePeerLine(text); ok {
-		return true
+	for _, m := range watchtowerMarkers {
+		if m.anywhere.MatchString(text) {
+			return true
+		}
 	}
-	_, watchtower := watchtowerVia(text)
-	return watchtower || isNotice(text) || askRe.MatchString(text) || strings.HasPrefix(text, briefPrefix)
+	for _, re := range otherMarkers {
+		if re.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }
 
 // maxEventTitleRunes caps an event title.

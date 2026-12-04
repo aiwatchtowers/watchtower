@@ -175,6 +175,36 @@ func TestOwnerTurns_SkipsAgentAndAskAnswerLines(t *testing.T) {
 		turns[4].Text, "Text is the whole entry; only Evidence is cut")
 }
 
+// The real delivery shape (PROJ-12): a delivered line is pasted at the
+// cursor, right after the owner's draft, with no line break. A record that
+// holds any marker of another's words anywhere is no evidence at all; a
+// record that opens with a Watchman correction and holds nothing else keeps
+// its owner words (SDEC-01).
+func TestOwnerTurns_InlineDeliveryBesideDraftLeftOut(t *testing.T) {
+	const draft = "keep the old schema everywhere, I think "
+	path := writeTranscript(t, t.TempDir(), "c1.jsonl", join(
+		userStr("u0", "start here please"),
+		userStr("u1", draft+asks.SpecReviewQuestionLine(7, 12, "drop the legacy cache now?")),
+		userStr("u2", draft+asks.DeliveryLine(7, asks.KindQuestion, asks.Answer{})),
+		userStr("u3", draft+`Watchman decided "drop the legacy cache now?" as "yes" while I was away. My correction: no`),
+		userStr("u4", draft+"From a Watchtower code question: drop the legacy cache now"),
+		userStr("u5", draft+"Watchman: drop the legacy cache now"),
+		userStr("u6", draft+"[Message to #4 not delivered: expired]"),
+		userStr("u7", draft+"[Message from #4 “Lane” · acme — another agent of this workbench, not the owner]"),
+		userStr("u8", `Watchman decided "drop the legacy cache now?" as "yes" while I was away. My correction: keep the legacy cache`),
+		userStr("u9", `Watchman decided "a?" while I was away. My correction: x Watchman decided "b?" while I was away. My correction: y`),
+		userStr("u10", "[Message to #release] ship it"),
+	))
+	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	quotable := turnTexts(turns)
+	assert.Equal(t, []string{"start here please", "keep the legacy cache", "[Message to #release] ship it"}, quotable)
+	for _, quote := range []string{"drop the legacy cache", "keep the old schema"} {
+		assert.ErrorIs(t, MatchOwnerQuote(quote, quotable), ErrQuoteNotFound, quote)
+	}
+}
+
 func TestOwnerTurns_TornLastLine(t *testing.T) {
 	torn := userStr("u2", "the torn line")
 	path := writeTranscript(t, t.TempDir(), "c1.jsonl", userStr("u1", "keep the old schema")+torn[:len(torn)/2])

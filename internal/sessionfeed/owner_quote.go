@@ -161,11 +161,9 @@ func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err 
 }
 
 // Owner entries the feed shows on the owner's side whose text is not all
-// the owner's typing.
+// the owner's typing (besides typedByOthers' markers, which also catch a
+// teammate envelope the parser kept whole).
 const (
-	// A teammate envelope the parser did not unwrap (unwrapMateEnvelope
-	// keeps a malformed one as owner text): another session's words.
-	mateTag = "<teammate-message"
 	// The output of a command the owner ran with "!" (Claude Code writes it
 	// as a user line): whatever the command printed, files the agent wrote
 	// included.
@@ -184,31 +182,34 @@ const (
 // ownerEvidence is the part of an owner entry's text that counts as the
 // owner's words for a quote; ok is false when none of it does. The text is
 // read with its pastes unwrapped (a bracketed paste of another's line is
-// still that line), and the whole record is left out when any of its lines
-// starts the way the classifier reads as someone else's words
-// (typedByOthers) — a Watchtower line typed after the owner's draft lands in
-// the draft's record — or holds a teammate envelope or a "!" command's output.
+// still that line), and the whole record is left out when it holds, ANYWHERE,
+// a marker of someone else's words (typedByOthers: Watchtower's lines are
+// pasted at the cursor beside the owner's draft, with no line break), a
+// teammate envelope, a "!" command's output, or a Watchman correction that
+// does not open the record. The one cut: a record that opens with a
+// correction and holds no other marker keeps only the owner's words after
+// its last marker. False refusals are the accepted cost.
 func ownerEvidence(text string) (string, bool) {
 	flat := unwrapPasted(text)
-	if strings.Contains(flat, mateTag) {
+	if typedByOthers(flat) || strings.Contains(flat, mateEnvelopeLead) ||
+		strings.Contains(flat, bashStdout) || strings.Contains(flat, bashStderr) {
 		return "", false
 	}
-	for _, line := range strings.Split(flat, "\n") {
-		line = strings.TrimSpace(line)
-		if typedByOthers(line) || strings.HasPrefix(line, mateEnvelopeLead) ||
-			strings.HasPrefix(line, bashStdout) || strings.HasPrefix(line, bashStderr) {
+	if !strings.HasPrefix(flat, correctionLead) {
+		if strings.Contains(flat, correctionLead) || strings.Contains(flat, correctionMarker) {
 			return "", false
 		}
+		return flat, true
 	}
-	if strings.HasPrefix(flat, correctionLead) {
-		i := strings.LastIndex(flat, correctionMarker)
-		if i < 0 {
-			return "", false
-		}
-		words := strings.TrimSpace(flat[i+len(correctionMarker):])
-		return words, words != ""
+	if strings.Count(flat, correctionLead) > 1 {
+		return "", false
 	}
-	return flat, true
+	i := strings.LastIndex(flat, correctionMarker)
+	if i < 0 {
+		return "", false
+	}
+	words := strings.TrimSpace(flat[i+len(correctionMarker):])
+	return words, words != ""
 }
 
 // NormalizeQuote is s as the quote matcher sees it: its tokens (quoteWords),

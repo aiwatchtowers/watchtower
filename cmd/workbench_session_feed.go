@@ -390,35 +390,61 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 // record whether there was one) cannot be quoted — a refusal at worst,
 // never a forged owner.
 func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
-	launch := map[string]bool{}
+	var launch [2]map[string]bool
+	for k := range launch {
+		launch[k] = map[string]bool{}
+	}
 	for _, t := range turns {
 		if t.Index == 0 {
-			launch[launchKey(t.Text)] = true
+			for k, key := range launchKeys(t.Text) {
+				launch[k][key] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		if t.Evidence != "" && !launch[launchKey(t.Text)] {
+		if t.Evidence == "" {
+			continue
+		}
+		keys := launchKeys(t.Text)
+		if !launch[0][keys[0]] && !launch[1][keys[1]] {
 			out = append(out, t.Evidence)
 		}
 	}
 	return out
 }
 
-// launchKey is the text's letters and digits only: every other rune turns
-// into a space before the split, then the words are case-folded as the quote
-// matcher folds them (sessionfeed.NormalizeQuote) and joined by single
-// spaces, so a replay whose symbols or spacing drifted ("schema ." vs
-// "schema.", "A->B" vs "A -> B") keys alike. Looser than the matcher, so it
-// only drops more.
-func launchKey(s string) string {
+// launchKeys are a text's two launch fingerprints, letters and digits only,
+// words case-folded as the quote matcher folds them
+// (sessionfeed.NormalizeQuote) and joined by single spaces. A replay is a
+// launch when either matches the same fingerprint of a launch prompt:
+//   - [0] drops every other rune inside a word ("Don't" is "dont", "schema."
+//     is "schema") and every token with no letter or digit ("schema ." is
+//     "schema");
+//   - [1] turns every other rune into a space before the split ("A->B" and
+//     "A -> B" are both "a b").
+//
+// Each is looser than the matcher, so they only drop more.
+func launchKeys(s string) [2]string {
+	alnum := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	var words []string
+	for _, w := range strings.Fields(sessionfeed.NormalizeQuote(s)) {
+		if w = strings.Map(func(r rune) rune {
+			if alnum(r) {
+				return r
+			}
+			return -1
+		}, w); w != "" {
+			words = append(words, w)
+		}
+	}
 	spaced := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+		if alnum(r) {
 			return r
 		}
 		return ' '
 	}, s)
-	return sessionfeed.NormalizeQuote(spaced)
+	return [2]string{strings.Join(words, " "), sessionfeed.NormalizeQuote(spaced)}
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

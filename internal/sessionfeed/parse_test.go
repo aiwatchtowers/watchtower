@@ -116,14 +116,16 @@ func TestParse_SpecReviewAndDeliveryLinesAreWatchtower(t *testing.T) {
 		userStr("u5", "[Message to a deleted session not delivered: expired]"),
 		userStr("u6", "the spec review of ask #9 is fine"),
 		userStr("u7", "[Message to reviewers] keep the old schema"),
+		userStr("u8", "[Message to #release] ship it"),
 	), 0)
-	require.Len(t, res.Entries, 7)
+	require.Len(t, res.Entries, 8)
 	for i, via := range []string{ViaReview, ViaReview, ViaDelivery, ViaDelivery, ViaDelivery} {
 		assert.Equal(t, KindWatchtower, res.Entries[i].Kind, res.Entries[i].Text)
 		assert.Equal(t, via, res.Entries[i].Via, res.Entries[i].Text)
 	}
 	assert.Equal(t, KindOwner, res.Entries[5].Kind)
 	assert.Equal(t, KindOwner, res.Entries[6].Kind, "only the deliverer's own formats are delivery notes")
+	assert.Equal(t, KindOwner, res.Entries[7].Kind, "a #name is no receiver id")
 }
 
 func TestParse_Brief(t *testing.T) {

@@ -119,14 +119,29 @@ func TestOwnerTurns_DriftedLaunchReplayDropped(t *testing.T) {
 	fx.quoteRefused(t, "keep the old schema everywhere")
 }
 
-func TestLaunchKey(t *testing.T) {
-	assert.Equal(t, "schema", launchKey("schema ."))
-	assert.Equal(t, launchKey("schema."), launchKey("schema ."))
-	assert.Equal(t, "keep the old schema", launchKey("* Keep the `old` -> schema!"))
-	assert.Equal(t, "strasse 42", launchKey("STRASSE #42"), "words fold as the quote matcher folds them")
-	assert.Empty(t, launchKey("— *** ->"))
-	assert.Equal(t, "a b", launchKey("A->B"))
-	assert.Equal(t, "a b", launchKey("A -> B"))
+func TestLaunchKeys(t *testing.T) {
+	assert.Equal(t, [2]string{"schema", "schema"}, launchKeys("schema ."))
+	assert.Equal(t, launchKeys("schema."), launchKeys("schema ."))
+	assert.Equal(t, "keep the old schema", launchKeys("* Keep the `old` -> schema!")[0])
+	assert.Equal(t, "strasse 42", launchKeys("STRASSE #42")[0], "words fold as the quote matcher folds them")
+	assert.Equal(t, [2]string{"", ""}, launchKeys("— *** ->"))
+	assert.Equal(t, "a b", launchKeys("A->B")[1])
+	assert.Equal(t, "a b", launchKeys("A -> B")[1])
+	assert.Equal(t, "dont", launchKeys("Don't")[0])
+	assert.Equal(t, "dont", launchKeys("Dont")[0])
+}
+
+// Either fingerprint drops a replay: "Don't" vs "Dont" by the first,
+// "A->B" vs "A -> B" by the second (SDEC-01).
+func TestOwnerTurns_LaunchReplayDroppedByEitherKey(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1", "conv-2")
+	fx.transcript(t, "conv-1", feedUser("u1", "Don't touch the old schema, route A->B first"),
+		feedUser("u2", "ship the small fix first"), feedUser("u3", "Dont touch the old schema, route A->B first"))
+	fx.transcript(t, "conv-2", feedUser("u4", "keep the cache, route C->D now"),
+		feedUser("u5", "keep the cache, route C -> D now"), feedUser("u6", "on to the next step"))
+	turns, _, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ship the small fix first", "on to the next step"}, turns)
 }
 
 // The lines Watchtower types into a session that are not ask answers —
@@ -153,6 +168,18 @@ func TestRecordDecisionWiring_WatchtowerTypedLinesAreNotOwnerWords(t *testing.T)
 		"pasted agent message": {"<pasted_content id=\"p1\">\n" + sessionmsg.Body(4, "[Message from #4 “Lane” · acme — another agent of this workbench, not the owner]", "keep the old schema everywhere") + "\n</pasted_content id=\"p1\">",
 			"keep the old schema"},
 		"pasted spec review question": {"<pasted_content id=\"p2\">\n" + asks.SpecReviewQuestionLine(9, 4, "keep the old schema everywhere?") + "\n</pasted_content id=\"p2\">",
+			"keep the old schema"},
+		// The real delivery shape (PROJ-12): pasted at the cursor, right
+		// after the owner's draft, with no line break.
+		"inline draft and spec review question": {"my draft words here " + asks.SpecReviewQuestionLine(9, 4, "keep the old schema everywhere?"),
+			"keep the old schema"},
+		"inline draft and ask answer": {"my draft words here " + asks.DeliveryLine(7, asks.KindQuestion, asks.Answer{}),
+			"read it with"},
+		"inline draft and watchman correction": {`my draft words here Watchman decided "keep the old schema?" as "yes" while I was away. My correction: drop it now please`,
+			"keep the old schema"},
+		"inline draft and code hand-off": {"my draft words here From a Watchtower code question: keep the old schema everywhere",
+			"keep the old schema"},
+		"inline draft and watchman line": {"my draft words here Watchman: keep the old schema everywhere",
 			"keep the old schema"},
 		"draft then spec review question": {"my draft words here\n" + asks.SpecReviewQuestionLine(9, 4, "keep the old schema everywhere?"),
 			"keep the old schema"},
