@@ -143,7 +143,9 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	require.NoError(t, err, "the chat's other tools keep working")
 	_, err = reg.CallRead(context.Background(), "workbench_board", json.RawMessage(`{}`), b)
 	assert.Equal(t, "name the workbench: call list_workbenches and pass its id as workbench_id", refusal(t, err))
-	assert.NotEmpty(t, reg.ListFor(b), "the tool list is still served")
+	listed, err := reg.ListFor(b)
+	require.NoError(t, err, "a deleted workbench is no read error")
+	assert.NotEmpty(t, listed, "the tool list is still served")
 }
 
 // A chat's workbench is the workbench tools' alone: in a chat bound to a
@@ -196,5 +198,7 @@ func TestChatBinding_ResolveErrorFailsClosed(t *testing.T) {
 	_, err = reg.CallRead(ctx, "workbench_board", json.RawMessage(fmt.Sprintf(`{"workbench_id":%d}`, fx.b)), b)
 	require.ErrorIs(t, err, readErr)
 	require.ErrorIs(t, reg.WorkbenchAlive(ctx, b), readErr)
-	assert.NotEmpty(t, reg.ListFor(b), "the tool list is still served; each call fails")
+	listed, err := reg.ListFor(b)
+	require.ErrorIs(t, err, readErr, "the read error reaches the caller to log")
+	assert.NotEmpty(t, listed, "the tool list is still served; each call fails")
 }

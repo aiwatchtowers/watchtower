@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -103,18 +104,65 @@ func acceptWorkbenchArg(t *Tool) {
 			"bound to a workbench; in a workbench session or a chat bound to one, leave it out or pass that " +
 			"workbench's id.",
 	}
+	// Last: the chat copy carries workbench_id too.
+	t.chatSchema = chatSchemaOf(t.InputSchema)
 }
 
 // chatWording turns a workbench tool's session wording into a chat's: in a
 // chat a write is a proposal the owner approves, and there is no terminal
 // session for an answer to reach or a folder to default to.
 var chatWording = strings.NewReplacer(
-	"Applied immediately.", "In a chat this records a proposal: nothing changes before the owner approves its card.",
+	"Applied immediately.", "In a chat this records a proposal the owner approves on its card; when the owner "+
+		"pre-approved this tool on this surface it applies at once and the receipt says \"applied\".",
 	"Returns at once with the ask id — do not wait: the answer reaches this session as a typed line; read it with get_ask.",
 	"The ask is filed once the owner approves the card; read its answer later with get_ask.",
 	" (folder; default this session's)", " (folder)",
 	"; a branch or pr set without it takes this session's folder)", ")",
 )
+
+// chatParamWording is chatWording for parameter descriptions: a chat has
+// no terminal session whose folder a write could default to.
+var chatParamWording = strings.NewReplacer(
+	"; default with a branch or pr: this session's folder", "; omitted, a new target gets the home folder",
+	"; setting a branch or pr without it stores this session's folder", "; omitted, the target keeps its folder",
+)
+
+// chatSchemaOf is s as a chat lists it: a copy whose parameter descriptions
+// read chatParamWording, nested properties and array items included; nil
+// when no description changes. s itself (what calls are validated against)
+// is never modified.
+func chatSchemaOf(s *jsonschema.Schema) *jsonschema.Schema {
+	if s == nil {
+		return nil
+	}
+	var out *jsonschema.Schema
+	edit := func() *jsonschema.Schema {
+		if out == nil {
+			c := *s
+			out = &c
+		}
+		return out
+	}
+	if d := chatParamWording.Replace(s.Description); d != s.Description {
+		edit().Description = d
+	}
+	if items := chatSchemaOf(s.Items); items != nil {
+		edit().Items = items
+	}
+	var props map[string]*jsonschema.Schema
+	for name, p := range s.Properties {
+		if chat := chatSchemaOf(p); chat != nil {
+			if props == nil {
+				props = maps.Clone(s.Properties)
+			}
+			props[name] = chat
+		}
+	}
+	if props != nil {
+		edit().Properties = props
+	}
+	return out
+}
 
 // targetInWorkbench loads a target and fails unless it belongs to workbenchID —
 // a target of another workbench, of no workbench, or a missing one all read as

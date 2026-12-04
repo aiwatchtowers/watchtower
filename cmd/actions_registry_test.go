@@ -507,7 +507,9 @@ func TestBuildToolRegistry_ChatContractNamesItsWorkbenchWrites(t *testing.T) {
 	for _, surface := range tools.AllChatSurfaces() {
 		contract := chat.ActionsContract(surface)
 		var named int
-		for _, tl := range reg.ListFor(tools.Binding{Surface: surface}) {
+		listed, err := reg.ListFor(tools.Binding{Surface: surface})
+		require.NoError(t, err)
+		for _, tl := range listed {
 			if tl.AcceptsWorkbenchArg && tl.Access == tools.AccessWrite {
 				named++
 				assert.Contains(t, contract, "- "+tl.Name+" — ", "%s on %s", tl.Name, surface)

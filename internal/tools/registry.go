@@ -214,6 +214,10 @@ type Tool struct {
 	// (ListFor): a workbench tool's text speaks to a terminal session, where
 	// a write applies at once; in a chat it is a proposal.
 	chatDescription string
+	// chatSchema, when set, is InputSchema as a chat surface lists it: the
+	// same parameters, worded for a chat (chatSchemaOf). Calls are still
+	// validated against InputSchema.
+	chatSchema *jsonschema.Schema
 	// needsWorkbench marks a workbench tool (WorkbenchTools): it works only
 	// in a workbench, so a binding with none is offered it only when it takes
 	// workbench_id (ListFor).
@@ -439,8 +443,9 @@ func (r *Registry) List(surface string) []*Tool {
 // runtime-B loop list through it. A binding whose workbench cannot be read
 // lists as one with none — the same tools a bound chat sees, since every
 // workbench tool on a chat takes workbench_id — and each call then fails on
-// that read (live).
-func (r *Registry) ListFor(b Binding) []*Tool {
+// that read (live). That read's error is returned beside the list, which is
+// still the one to serve, for the caller to log.
+func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
 	b, err := b.live()
 	if err != nil {
 		b.WorkbenchID = 0
@@ -450,16 +455,22 @@ func (r *Registry) ListFor(b Binding) []*Tool {
 		out = slices.DeleteFunc(out, func(t *Tool) bool { return t.needsWorkbench && !t.AcceptsWorkbenchArg })
 	}
 	if !KnownChatSurface(b.Surface) {
-		return out
+		return out, err
 	}
 	for i, t := range out {
-		if t.chatDescription != "" {
-			chat := *t
-			chat.Description = t.chatDescription
-			out[i] = &chat
+		if t.chatDescription == "" && t.chatSchema == nil {
+			continue
 		}
+		chat := *t
+		if t.chatDescription != "" {
+			chat.Description = t.chatDescription
+		}
+		if t.chatSchema != nil {
+			chat.InputSchema = t.chatSchema
+		}
+		out[i] = &chat
 	}
-	return out
+	return out, err
 }
 
 // visibleOn reports whether surface may see t; a surface-less tool is visible

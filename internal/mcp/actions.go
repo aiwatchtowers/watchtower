@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strconv"
 	"strings"
 
@@ -43,7 +44,11 @@ type getActionArgs struct {
 // hooks narrow the mounted set and gate each call (an automation agent()'s
 // server); their zero value changes nothing.
 func registerRegistry(s *mcpsdk.Server, database *db.DB, reg *tools.Registry, binding tools.Binding, mountWrites bool, hooks callHooks) {
-	for _, t := range reg.ListFor(binding) {
+	list, err := reg.ListFor(binding)
+	if err != nil {
+		log.Printf("watchtower mcp: %v; listing the tools as with no workbench, each call fails until it reads", err)
+	}
+	for _, t := range list {
 		tool := t
 		if hooks.filter != nil && !hooks.filter(tool) {
 			continue

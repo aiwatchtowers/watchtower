@@ -409,8 +409,9 @@ const chatContextsStep = "chat_conversations"
 // row stays B's: audit rows outlive their workbench (inventory). A chat's
 // proposal of a workbench tool names its bench in args_json's pinned
 // workbench_id (tools.pinWorkbenchArg) rather than its context; a pending or
-// approved one is re-pinned to the surviving bench, so its Apply still
-// passes the registry's re-check. The ask
+// approved one is closed as failed (closeChatProposals), never re-pinned:
+// the owner approved those arguments (AGENT-07), and B's paths and folder
+// names need not mean the same on A. The ask
 // explain chats' queued follow-ups (`chat_queued_drafts`, keyed by the
 // chat's surface key) move with them.
 func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
@@ -420,13 +421,8 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		strconv.FormatInt(m.into, 10), strconv.FormatInt(m.from, 10)); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
-	// Only a chat row pins workbench_id: a workbench session's call drops it
-	// and no other tool's arguments carry the key (strict decoders).
-	if _, err := tx.ExecContext(ctx, `UPDATE agent_actions SET args_json = json_set(args_json, '$.workbench_id', ?)
-		WHERE status IN ('pending', 'approved') AND json_valid(args_json)
-		AND json_type(args_json, '$.workbench_id') = 'integer' AND json_extract(args_json, '$.workbench_id') = ?`,
-		m.into, m.from); err != nil {
-		return err //nolint:wrapcheck // Merge names the step
+	if err := closeChatProposals(ctx, tx, m); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1)
 		WHERE context_type IN ('code_question', ?, ?) AND substr(context_id, 1, length(?)) = ?`,
@@ -451,6 +447,47 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		into, from, m.fromHome, from, from, from)
 	return err //nolint:wrapcheck // Merge names the step
 }
+
+// ChatPinnedTools are the workbench write tools a chat may propose — the
+// tools whose chat rows carry a pinned workbench_id (tools.pinWorkbenchArg;
+// internal/tools pins this list to the registry). ChatSurfaces are the
+// surfaces such a row is proposed on (tools.AllChatSurfaces, pinned there
+// too). This package cannot import tools (tools imports it).
+var (
+	ChatPinnedTools = []string{"add_comment", "add_workbench_source", "ask_owner", "create_targets",
+		"remove_workbench_source", "reply_review_comment", "resolve_comment", "suggest_workbench_folder",
+		"update_target", "update_workbench", "withdraw_ask"}
+	ChatSurfaces = []string{"main", "target", "automation_editor", "inbox_tuning"}
+)
+
+// closeChatProposals closes, as failed with the reason, every pending or
+// approved chat proposal of a workbench tool pinned to the merged bench: its
+// Apply would fail on the gone bench, and re-pinning would change what the
+// owner approved. An executing row is its Apply's (that Apply fails on the
+// gone bench); a decided row is history; any other row is not touched.
+func closeChatProposals(ctx context.Context, tx *sql.Tx, m *merger) error {
+	reason := fmt.Sprintf("workbench %d (%s) was merged into workbench %d (%s); ask the chat again",
+		m.from, m.fromName, m.into, m.intoName)
+	args := []any{reason}
+	for _, v := range ChatSurfaces {
+		args = append(args, v)
+	}
+	for _, v := range ChatPinnedTools {
+		args = append(args, v)
+	}
+	args = append(args, m.from)
+	//nolint:gosec // G202: only "?" placeholders are joined in; every value is a bound arg.
+	_, err := tx.ExecContext(ctx, `UPDATE agent_actions SET status = 'failed', error = ?,
+		decided_at = CASE WHEN decided_at = '' THEN strftime('%Y-%m-%dT%H:%M:%SZ', 'now') ELSE decided_at END
+		WHERE status IN ('pending', 'approved')
+		AND surface IN (`+placeholders(len(ChatSurfaces))+`) AND tool IN (`+placeholders(len(ChatPinnedTools))+`)
+		AND json_valid(args_json) AND json_type(args_json, '$.workbench_id') = 'integer'
+		AND json_extract(args_json, '$.workbench_id') = ?`, args...)
+	return err //nolint:wrapcheck // Merge names the step
+}
+
+// placeholders is n comma-separated "?".
+func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
 
 // moveAutomations moves the merged bench's recipes; a slug the surviving
 // bench already holds becomes <folder name>/<slug> (the indexer's own name

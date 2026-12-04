@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/workbenchfiles"
+	"watchtower/internal/workbenchfolders"
 )
 
 // seedWorkbench creates a project bound to a fresh temp folder and returns its id.
@@ -208,7 +211,7 @@ func TestListFor_UnboundChatOffersWorkbenchToolsWithArg(t *testing.T) {
 	require.NoError(t, reg.Register(NewListWorkbenches()))
 	names := func(b Binding) map[string]*Tool {
 		out := map[string]*Tool{}
-		for _, tl := range reg.ListFor(b) {
+		for _, tl := range listFor(t, reg, b) {
 			out[tl.Name] = tl
 		}
 		return out
@@ -430,7 +433,7 @@ func TestListFor_ChatGetsProposalWording(t *testing.T) {
 	fx := newWorkbenchFixture(t)
 	reg := askRegistry(t, fx.d, "")
 	for _, surface := range AllChatSurfaces() {
-		for _, tl := range reg.ListFor(chatBinding(surface, 0)) {
+		for _, tl := range listFor(t, reg, chatBinding(surface, 0)) {
 			if !tl.AcceptsWorkbenchArg {
 				continue
 			}
@@ -438,10 +441,16 @@ func TestListFor_ChatGetsProposalWording(t *testing.T) {
 			assert.NotContains(t, tl.Description, "this session", "%s on %s", tl.Name, surface)
 			if tl.Access == AccessWrite {
 				assert.Contains(t, tl.Description, "records a proposal", "%s on %s", tl.Name, surface)
+				assert.Contains(t, tl.Description, "pre-approved this tool on this surface it applies at once",
+					"%s on %s: the trusted outcome too", tl.Name, surface)
 			}
+			schema, err := json.Marshal(tl.InputSchema)
+			require.NoError(t, err)
+			assert.NotContains(t, string(schema), "this session", "%s on %s: parameter text", tl.Name, surface)
+			assert.Contains(t, string(schema), `"workbench_id"`, "%s on %s", tl.Name, surface)
 		}
 	}
-	for _, tl := range reg.ListFor(directBinding(fx.a)) {
+	for _, tl := range listFor(t, reg, directBinding(fx.a)) {
 		if tl.Name == "update_target" {
 			assert.Contains(t, tl.Description, "Applied immediately.", "a session keeps its wording")
 		}
@@ -449,4 +458,44 @@ func TestListFor_ChatGetsProposalWording(t *testing.T) {
 	got, ok := reg.Get("update_target")
 	require.True(t, ok)
 	assert.Contains(t, got.Description, "Applied immediately.", "the chat copy leaves the registered tool alone")
+	assert.Contains(t, got.InputSchema.Properties["folder"].Description, "this session's folder")
+
+	// The folder parameters say what an omitted folder means in a chat.
+	chatTool := func(name string) *Tool {
+		for _, tl := range listFor(t, reg, chatBinding("main", 0)) {
+			if tl.Name == name {
+				return tl
+			}
+		}
+		t.Fatalf("%s not listed", name)
+		return nil
+	}
+	assert.Contains(t, chatTool("update_target").InputSchema.Properties["folder"].Description,
+		"omitted, the target keeps its folder")
+	assert.Contains(t, chatTool("create_targets").InputSchema.Properties["items"].Items.Properties["folder"].Description,
+		"omitted, a new target gets the home folder")
+}
+
+// A workbench merge closes the chat proposals it can recognise by the tool
+// and surface lists workbenchfolders keeps (it cannot import this package):
+// they are exactly the workbench write tools that take workbench_id and the
+// chat surfaces, the rows admitProposal pins.
+func TestChatPinnedTools_MatchTheMergesLists(t *testing.T) {
+	var pinned []string
+	for _, tl := range workbenchTools(WorkbenchDeps{Files: workbenchfiles.New(t.TempDir())}, func() string { return "" }) {
+		if tl.AcceptsWorkbenchArg && tl.Access == AccessWrite {
+			pinned = append(pinned, tl.Name)
+		}
+	}
+	slices.Sort(pinned)
+	assert.Equal(t, pinned, slices.Sorted(slices.Values(workbenchfolders.ChatPinnedTools)))
+	assert.ElementsMatch(t, AllChatSurfaces(), workbenchfolders.ChatSurfaces)
+}
+
+// listFor is reg.ListFor for a binding whose workbench reads.
+func listFor(t *testing.T, reg *Registry, b Binding) []*Tool {
+	t.Helper()
+	list, err := reg.ListFor(b)
+	require.NoError(t, err)
+	return list
 }
