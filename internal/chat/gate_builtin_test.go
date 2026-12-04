@@ -48,7 +48,7 @@ func TestBuiltinGate_AsksWithABuiltinCard(t *testing.T) {
 		row := fx.sink.row(1)
 		require.NotNil(t, row.builtin, "a built-in card, not a connector call")
 		assert.Equal(t, BuiltinCall{TurnID: "t1", Tool: "Bash", Input: json.RawMessage(curlInput),
-			Cwd: fx.opts.Gate.Builtin.Cwd, AlwaysKey: connectorpolicy.AlwaysKey("Bash", "curl"),
+			Cwd: fx.opts.WorkDir, AlwaysKey: connectorpolicy.AlwaysKey("Bash", "curl"),
 			AlwaysLabel: "Allow any “curl” command always", Reason: "runs a command"}, *row.builtin)
 
 		require.True(t, fx.sink.approve(1, ""))
@@ -313,7 +313,7 @@ func TestBuiltinGate_SkillGetsACard(t *testing.T) {
 		row := fx.sink.row(1)
 		require.NotNil(t, row.builtin)
 		assert.Equal(t, BuiltinCall{TurnID: "t1", Tool: "Skill", Input: json.RawMessage(skill),
-			Cwd: fx.opts.Gate.Builtin.Cwd, AlwaysKey: connectorpolicy.AlwaysKey("Skill", "keybindings-help"),
+			Cwd: fx.opts.WorkDir, AlwaysKey: connectorpolicy.AlwaysKey("Skill", "keybindings-help"),
 			AlwaysLabel: "Allow skill “keybindings-help” always",
 			Reason:      "runs the skill “keybindings-help”. " + connectorpolicy.SkillCardWarning}, *row.builtin)
 		require.True(t, fx.sink.approve(1, ""))

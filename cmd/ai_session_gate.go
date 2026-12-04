@@ -374,7 +374,7 @@ func newQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Wri
 	builtin, loadRules := chatBuiltinContext(database, readFolder)
 	g, err := chat.NewStreamGate(chat.GateOptions{
 		Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
-		Builtin: builtin, LoadRules: loadRules,
+		Builtin: builtin, LoadRules: loadRules, WorkDir: ai.QueryWorkDir(readFolder),
 		ApprovalTimeout: aiSessionApprovalTimeout, PollInterval: aiSessionGatePoll, Now: aiSessionGateNow,
 	}, aiFlagTurn, warn)
 	if err == nil {

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"watchtower/internal/chat/connectorpolicy"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
+	"watchtower/internal/fsutil"
 	"watchtower/internal/tools"
 )
 
@@ -821,4 +823,76 @@ func TestChatLease_SweepCountsRowsWithoutTheGuard(t *testing.T) {
 	require.NoError(t, holdErr, "the starting run waited for the sweep's count")
 	assert.NoFileExists(t, filepath.Join(dir, "tok-dead.lock"), "the dead lease is still removed")
 	assert.Equal(t, tools.SessionLive, chatLeaseLiveness(dir)("tok-starting"))
+}
+
+// A one-shot chat run without a read folder records where its child runs
+// (ai.QueryWorkDir: the temp dir) on its built-in cards, not the empty
+// folder grant (codex r4 P2).
+func TestOneShotChatRun_CardRecordsTheChildsWorkDir(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	setAIChatFlags(t, "main", 7, "t1", "", "")
+	g, closeGate, err := newQueryChatGate(&config.Config{ActiveWorkspace: "test-ws"}, dbPath, "", nil)
+	require.NoError(t, err)
+	t.Cleanup(closeGate)
+	t.Cleanup(g.Ended)
+	g.Control(`{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash",`+
+		`"input":{"command":"curl https://example.com"},"tool_use_id":"tu1"}}`, func(string) error { return nil })
+	id := waitForBuiltinRow(t, database, 7)
+	var args tools.StoredBuiltinCall
+	require.NoError(t, json.Unmarshal([]byte(actionRow(t, database, id).ArgsJSON), &args))
+	assert.Equal(t, os.TempDir(), args.Cwd)
+	assert.Equal(t, ai.QueryWorkDir(""), args.Cwd)
+}
+
+// A creator whose new file is held for a moment (a probe's transient lock)
+// retries within its wait instead of running without a lease (codex r4 P1).
+func TestChatLease_BrieflyHeldFileIsRetried(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	dir := chatLeaseDir(dbPath)
+	var probe *os.File
+	leaseOpenedHook = func() {
+		if probe != nil {
+			return
+		}
+		f, err := os.OpenFile(filepath.Join(dir, "tok-new.lock"), os.O_RDWR, 0)
+		require.NoError(t, err)
+		require.NoError(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)) // the probe's lock
+		probe = f
+	}
+	retried := false
+	leaseRetryHook = func() {
+		retried = true
+		_ = probe.Close() // the probe lets go
+	}
+	t.Cleanup(func() { leaseOpenedHook, leaseRetryHook = nil, nil })
+	release, err := holdChatLease(dir, "tok-new", database)
+	require.NoError(t, err, "the creator ran without a lease")
+	t.Cleanup(release)
+	assert.True(t, retried)
+	assert.Equal(t, tools.SessionLive, chatLeaseLiveness(dir)("tok-new"))
+}
+
+// The sweep counts a candidate's rows while it holds the candidate's lock,
+// so the file cannot change hands between the count and the unlink
+// (codex r4 P1).
+func TestChatLease_SweepCountsWhileTheCandidateIsLocked(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	dir := chatLeaseDir(dbPath)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, "tok-dead.lock")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	old := leaseOpenRows
+	t.Cleanup(func() { leaseOpenRows = old })
+	counts, unlockedCounts := 0, 0
+	leaseOpenRows = func(d *db.DB, token string) (int, error) {
+		counts++
+		if held, err := fsutil.ProbeLockFile(path); err != nil || !held {
+			unlockedCounts++
+		}
+		return old(d, token)
+	}
+	sweepChatLeases(dir, database)
+	assert.Positive(t, counts)
+	assert.Zero(t, unlockedCounts, "a count ran with the candidate unlocked")
+	assert.NoFileExists(t, path)
 }

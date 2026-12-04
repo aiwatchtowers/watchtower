@@ -131,7 +131,12 @@ type GateOptions struct {
 	// LoadRules reads the owner's Allow always rules before each built-in
 	// decision, so a rule pressed mid-session matches the next call; nil
 	// keeps Builtin.Rules. A failed read decides with no rule (a card).
-	LoadRules       func() ([]db.ChatToolRule, error)
+	LoadRules func() ([]db.ChatToolRule, error)
+	// WorkDir is the child's effective working directory, recorded on each
+	// built-in card as the folder the call runs in — apart from Builtin's
+	// folder grants. The warm backend fills it from its own WorkDir; ""
+	// records Builtin.Cwd.
+	WorkDir         string
 	ApprovalTimeout time.Duration    // default GateApprovalTimeout
 	PollInterval    time.Duration    // default 1 s
 	Now             func() time.Time // default time.Now
@@ -235,6 +240,14 @@ type gate struct {
 	// haltedHook, a test seam, runs in halt right after the critical section
 	// that sets halted; nil outside tests.
 	haltedHook func()
+}
+
+// workDir is the folder a built-in card says the call runs in.
+func (g *gate) workDir() string {
+	if g.opts.WorkDir != "" {
+		return g.opts.WorkDir
+	}
+	return g.policy.Builtin.Cwd
 }
 
 // newGate validates opts and binds the policy to the session.
@@ -460,7 +473,7 @@ func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait, d connecto
 	var err error
 	if g.builtinCall(req.policyCall()) {
 		id, err = g.opts.Sink.ProposeBuiltinCall(context.Background(), BuiltinCall{
-			TurnID: turn, Tool: req.ToolName, Input: req.Input, Cwd: g.policy.Builtin.Cwd,
+			TurnID: turn, Tool: req.ToolName, Input: req.Input, Cwd: g.workDir(),
 			AlwaysKey: d.AlwaysKey, AlwaysLabel: d.AlwaysLabel, TouchesCredentials: d.TouchesCredentials,
 			Reason: builtinCallReason(d),
 		})

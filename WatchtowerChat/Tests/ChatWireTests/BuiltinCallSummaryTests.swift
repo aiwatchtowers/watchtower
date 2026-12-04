@@ -41,8 +41,40 @@ final class BuiltinCallSummaryTests: XCTestCase {
         let notebook = full("NotebookEdit", #"{"notebook_path":"/src/acme/n.ipynb","new_source":"print(1)"}"#)
         XCTAssertEqual(BuiltinCallSummary.lines(for: notebook)?[1], "Source:\nprint(1)")
         let read = full("Read", #"{"file_path":"/etc/hosts","offset":10}"#)
-        XCTAssertEqual(BuiltinCallSummary.lines(for: read)?[1], "Call: \(read.argsJSON)")
+        XCTAssertEqual(BuiltinCallSummary.lines(for: read), ["Read: /etc/hosts", "offset: 10", "In: /src/acme"])
         XCTAssertEqual(BuiltinCallSummary.rowLine(for: writeA), "Write: /src/acme/a.txt", "the row keeps the headline")
+    }
+
+    /// Every input key is on the card (round 5, AGENT-07): two calls that differ only in a key the formatter does not
+    /// lay out — a NotebookEdit's cell, a Bash call's background flag — never look alike; a NotebookEdit delete shows
+    /// its edit mode, not an empty source; WebFetch lists its whole url under the host.
+    func testCardShowsEveryInputKey() {
+        func full(_ tool: String, _ input: String) -> [String] {
+            BuiltinCallSummary.lines(for: ChatAgentAction(
+                id: 3, tool: ChatAgentAction.builtinToolCallTool, external: true,
+                argsJSON: #"{"tool":"\#(tool)","input":\#(input),"reason":"r"}"#)) ?? []
+        }
+        let cellA = full("NotebookEdit", #"{"notebook_path":"/n.ipynb","new_source":"x","cell_id":"a"}"#)
+        let cellB = full("NotebookEdit", #"{"notebook_path":"/n.ipynb","new_source":"x","cell_id":"b"}"#)
+        XCTAssertNotEqual(cellA, cellB)
+        XCTAssertEqual(cellA, ["NotebookEdit: /n.ipynb", "Source:\nx", #"cell_id: "a""#])
+        XCTAssertNotEqual(full("Bash", #"{"command":"make","run_in_background":true}"#),
+                          full("Bash", #"{"command":"make","run_in_background":false}"#))
+        XCTAssertEqual(full("Bash", #"{"command":"make","run_in_background":true,"timeout":600000}"#),
+                       ["Bash: make", "run_in_background: true", "timeout: 600000"])
+        XCTAssertEqual(full("NotebookEdit", #"{"notebook_path":"/n.ipynb","cell_id":"a","edit_mode":"delete"}"#),
+                       ["NotebookEdit: /n.ipynb", #"cell_id: "a""#, #"edit_mode: "delete""#])
+        XCTAssertEqual(full("WebFetch", #"{"url":"https://docs.example.com/a","prompt":"sum"}"#),
+                       ["WebFetch: docs.example.com", #"prompt: "sum""#, #"url: "https://docs.example.com/a""#])
+    }
+
+    /// A card's lines decode the row's args once.
+    func testLinesDecodeArgsOnce() {
+        let edit = ChatAgentAction(id: 3, tool: ChatAgentAction.builtinToolCallTool, external: true,
+                                   argsJSON: #"{"tool":"Edit","input":{"file_path":"/a","old_string":"x","new_string":"y"}}"#)
+        let before = ChatAgentAction.argsDecodes.count
+        _ = BuiltinCallSummary.lines(for: edit)
+        XCTAssertEqual(ChatAgentAction.argsDecodes.count - before, 1)
     }
 
     func testRowLineIsClipped() {

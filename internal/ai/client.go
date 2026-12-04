@@ -542,9 +542,13 @@ func (c *Client) settingSources() string {
 // directory so the Node-based CLI never inherits a parent CWD inside
 // ~/Documents or ~/Desktop (macOS Files & Folders prompts attributed to
 // Watchtower).
-func (c *Client) workDir() string {
-	if c.readFolder != "" {
-		return c.readFolder
+func (c *Client) workDir() string { return QueryWorkDir(c.readFolder) }
+
+// QueryWorkDir is where a one-shot run with readFolder ("" = none) runs its
+// CLI child; a gated chat run records it on its built-in cards.
+func QueryWorkDir(readFolder string) string {
+	if readFolder != "" {
+		return readFolder
 	}
 	return os.TempDir()
 }

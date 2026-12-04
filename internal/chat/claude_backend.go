@@ -299,7 +299,11 @@ func NewClaudeBackend(opts ClaudeOptions) Backend {
 	turnID := func() string { s, _ := b.curTurn.Load().(string); return s }
 	b.tr = NewClaudeTranslator(turnID)
 	if opts.Gate != nil {
-		b.gate, b.gateErr = newGate(*opts.Gate, turnID, opts.Warn)
+		gopts := *opts.Gate
+		if gopts.WorkDir == "" {
+			gopts.WorkDir = opts.WorkDir // the child's cwd (defaulted above), recorded on built-in cards
+		}
+		b.gate, b.gateErr = newGate(gopts, turnID, opts.Warn)
 	}
 	if opts.ClaudeAI.On {
 		b.statusWaits = map[string]chan mcpStatusAnswer{}
