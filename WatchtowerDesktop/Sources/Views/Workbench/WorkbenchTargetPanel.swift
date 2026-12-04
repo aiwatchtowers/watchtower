@@ -43,20 +43,20 @@ struct WorkbenchTargetPanel: View {
 
     var body: some View {
         // The target's decisions (board #2640), live while the panel is
-        // open; Discuss shows its chat in place of the body and composer.
+        // open; Discuss shows its chat in place of the body and the comment
+        // field (the panel's error row stays).
         SessionDecisionsHost(dbPool: vm.dbPool, scope: .target(Int64(target.id))) { decisions in
+            let discussing = decisions.discussing != nil && decisionDiscuss != nil
             VStack(alignment: .leading, spacing: 0) {
                 header
                 Divider()
                 SessionDecisionDiscussLayer(decisions: decisions, center: decisionDiscuss, actions: decisionActions) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ScrollView {
-                            content(decisions)
-                        }
-                        Divider()
-                        WorkbenchPanelComposer(vm: vm)
+                    ScrollView {
+                        content(decisions)
                     }
                 }
+                if !discussing { Divider() }
+                WorkbenchPanelComposer(vm: vm, showsField: !discussing)
             }
         }
         .onAppear { titleDraft = target.text }

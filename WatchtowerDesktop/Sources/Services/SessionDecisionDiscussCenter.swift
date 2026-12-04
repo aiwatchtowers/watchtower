@@ -5,8 +5,8 @@ import WatchtowerCore
 
 /// The Discuss chats on session decisions (board #2640), app-wide: the
 /// chat itself lives in the embedded chat center by its key, so leaving a
-/// list or its place never stops a reply; this keeps each open chat's
-/// surface and a failed open's error, by decision id. Which decision a
+/// list or its place never stops a reply; this keeps each shown chat's
+/// key and a failed open's error, by decision id. Which decision a
 /// list shows the chat of is the list's own (`SessionDecisionsViewModel.discussing`).
 ///
 /// Modelled on the ask "Not clear?" chat (`OwnerAsksViewModel.openExplain`):
@@ -34,9 +34,11 @@ final class SessionDecisionDiscussCenter {
     /// Failed opens Retry cannot mend (the decision is gone with its
     /// workbench): their failure shows without Retry.
     private(set) var final: Set<Int64> = []
-    /// Each opened chat's surface by decision id, once its conversation is
-    /// known.
-    private var specs: [Int64: ChatSurfaceSpec] = [:]
+    /// Each shown chat's key by decision id, once its conversation is
+    /// known: only the key, so the surface (its prompt holds the ask, up to
+    /// a whole review document) lives no longer than its engine. Dropped by
+    /// `close`.
+    private var keys: [Int64: EmbeddedChatKey] = [:]
     /// Bumped as an engine is made: what `engine(for:)` observes.
     private var builds: [Int64: Int] = [:]
 
@@ -65,7 +67,7 @@ final class SessionDecisionDiscussCenter {
             NSLog("SessionDecisionDiscussCenter: opening the chat of decision %lld: %@", id, error.localizedDescription)
             errors[id] = error.localizedDescription
             if error is DecisionGone {
-                specs[id] = nil
+                keys[id] = nil
                 final.insert(id)
             }
             return
@@ -75,6 +77,16 @@ final class SessionDecisionDiscussCenter {
             // The history may have been read only now (its first read failed).
             offerRetry(engine)
         }
+    }
+
+    /// The chat left the screen (Back, or its place went): its key and
+    /// error are forgotten; the engine, and a turn it runs, stay in the chat
+    /// center by key until the next open finds them again.
+    func close(_ id: Int64) {
+        keys[id] = nil
+        errors[id] = nil
+        final.remove(id)
+        builds[id] = nil
     }
 
     /// Whether a failed open offers Retry: not once the decision is gone.
@@ -87,8 +99,8 @@ final class SessionDecisionDiscussCenter {
     /// open makes it again). Only reads: safe in a view's body.
     func engine(for id: Int64) -> EmbeddedChatEngine? {
         _ = builds[id]  // a rebuild shows
-        guard let chats, let spec = specs[id] else { return nil }
-        return chats.loaded(spec.key)
+        guard let chats, let key = keys[id] else { return nil }
+        return chats.loaded(key)
     }
 
     /// The chat from `spec`. An engine still held under the decision's old
@@ -97,7 +109,7 @@ final class SessionDecisionDiscussCenter {
     /// this open, its history stays.
     private func ensureEngine(_ spec: ChatSurfaceSpec, id: Int64) -> EmbeddedChatEngine? {
         guard let chats else { return nil }
-        specs[id] = spec
+        keys[id] = spec.key
         _ = chats.adopt(spec)
         let kept = chats.loaded(spec.key) != nil
         let engine = chats.engine(for: spec)
@@ -136,11 +148,10 @@ final class SessionDecisionDiscussCenter {
     /// of the prompt rather than the chat closed.
     private func makeSpec(_ id: Int64) async throws -> ChatSurfaceSpec {
         let hidden = hiddenSessions()
-        let read = try await dbPool.read { db -> (SessionDecision, String, OwnerAsk?, Target?)? in
+        let read = try await dbPool.read { db -> (SessionDecision, String?, OwnerAsk?, Target?)? in
             guard let decision = try SessionDecisionQueries.decision(db, id: id),
-                  let workbench = try WorkbenchQueries.fetch(db, id: decision.workbenchID) else { return nil }
-            let folder = try SessionDecisionDiscussSurface.readFolder(
-                db, decision: decision, homeFolder: workbench.folderPath, hiddenSessions: hidden)
+                  try WorkbenchQueries.fetch(db, id: decision.workbenchID) != nil else { return nil }
+            let folder = try SessionDecisionDiscussSurface.readFolder(db, decision: decision, hiddenSessions: hidden)
             var ask: OwnerAsk?
             do {
                 ask = try decision.askID.flatMap { try OwnerAskQueries.ask(db, id: $0, projectID: decision.workbenchID) }
@@ -181,5 +192,24 @@ final class SessionDecisionDiscussCenter {
 
     private struct DecisionGone: LocalizedError {
         var errorDescription: String? { "This decision no longer exists." }
+    }
+}
+
+/// A Discuss pane's Retry, tied to the pane: leaving it (Back, or its place
+/// going) cancels an open still finding the conversation, so it makes no
+/// engine and starts no turn. A turn already started is the engine's and
+/// keeps running.
+@MainActor
+final class SessionDecisionDiscussOpener {
+    private(set) var task: Task<Void, Never>?
+
+    func open(_ id: Int64, in center: SessionDecisionDiscussCenter) {
+        task?.cancel()
+        task = Task { await center.open(id) }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
     }
 }

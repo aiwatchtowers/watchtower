@@ -57,6 +57,8 @@ struct SessionDecisionDiscussPane: View {
     let decision: SessionDecision
     let actions: SessionDecisionActions
     let onBack: () -> Void
+    /// Retry's open, cancelled with the pane.
+    @State private var opener = SessionDecisionDiscussOpener()
 
     var body: some View {
         let engine = center.engine(for: decision.id)
@@ -65,6 +67,10 @@ struct SessionDecisionDiscussPane: View {
             if let engine { chat(engine) }
         }
         .task(id: decision.id) { await center.open(decision.id) }
+        .onDisappear {
+            opener.cancel()
+            center.close(decision.id)
+        }
     }
 
     /// One state of the pane under the strip and the card, which are drawn
@@ -111,8 +117,8 @@ struct SessionDecisionDiscussPane: View {
     /// Retry, unless the decision is gone: the line then stays, Back leaves it.
     private var retryIfItCanHelp: (() -> Void)? {
         guard center.offersRetry(decision.id) else { return nil }
-        let (center, id) = (center, decision.id)
-        return { Task { await center.open(id) } }
+        let (center, id, opener) = (center, decision.id, opener)
+        return { opener.open(id, in: center) }
     }
 }
 

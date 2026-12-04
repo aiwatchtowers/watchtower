@@ -32,14 +32,16 @@ enum SessionDecisionDiscussSurface {
     }
 
     /// The folder the assistant reads for `decision`: the folder its session
-    /// was started in, else the workbench's first live folder, else
-    /// `homeFolder`. Only a live folder of the decision's own workbench
-    /// counts. A session being deleted (PROJ-17) counts as gone: one marked
-    /// for its cleanup, and one in its delete's Undo window
-    /// (`hiddenSessions`). Read at each open.
+    /// was started in, else the workbench's first live folder; nil when the
+    /// workbench has none (a legacy bench whose only folder row 00209 marked
+    /// removed, its path owned by another bench): the assistant then answers
+    /// from the decision alone, never from a path another workbench owns.
+    /// Only a live folder of the decision's own workbench counts. A session
+    /// being deleted (PROJ-17) counts as gone: one marked for its cleanup,
+    /// and one in its delete's Undo window (`hiddenSessions`). Read at each open.
     nonisolated static func readFolder(
-        _ db: Database, decision: SessionDecision, homeFolder: String, hiddenSessions: Set<Int64> = []
-    ) throws -> String {
+        _ db: Database, decision: SessionDecision, hiddenSessions: Set<Int64> = []
+    ) throws -> String? {
         let liveSession = decision.sessionID.flatMap { hiddenSessions.contains($0) ? nil : $0 }
         let sessionFolderID = try liveSession.flatMap {
             try Int64.fetchOne(db, sql: """
@@ -51,7 +53,7 @@ enum SessionDecisionDiscussSurface {
         if let sessionFolderID, let folder = live.first(where: { $0.id == sessionFolderID }) {
             return folder.folderPath
         }
-        return live.first?.folderPath ?? homeFolder
+        return live.first?.folderPath
     }
 
     static func spec(
@@ -59,14 +61,14 @@ enum SessionDecisionDiscussSurface {
         ask: OwnerAsk?,
         target: (title: String, intent: String)?,
         conversationID: Int64,
-        folder: String,
+        folder: String?,
         configProvider: @escaping @MainActor () -> String? = { ConfigService().aiProvider },
         catalog: AIModelCatalog = .shared
     ) -> ChatSurfaceSpec {
         // Read when each turn starts: the provider the turn runs on decides.
         let runOptions = { @MainActor () -> ChatRunOptions in
             let provider = AIProvider.fromConfig(configProvider())
-            let reads = !folder.isEmpty && catalog.capabilities(for: provider.rawValue).readsFolder
+            let reads = folder?.isEmpty == false && catalog.capabilities(for: provider.rawValue).readsFolder
             return ChatRunOptions(readFolder: reads ? folder : nil, purpose: SessionDecisionDiscussKey.purpose)
         }
         return ChatSurfaceSpec(

@@ -228,6 +228,10 @@ struct SessionDecisionsScreen: View {
             .focusEffectDisabled()
             .focused($focused)
             .onAppear { focused = true }
+            // Back from a chat gives the page the keys again, so Esc closes it.
+            .onChange(of: decisions.discussing == nil) { _, isList in
+                if isList { focused = true }
+            }
             // Esc leaves an open chat first, then the screen.
             .onExitCommand {
                 if decisions.discussing != nil {

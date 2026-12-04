@@ -14,6 +14,7 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
     private var path = ""
     private let ai = ScriptedAIService()
     private var writes: ChatWrites!
+    private var tower: FakeChatTower!
     private var chats: EmbeddedChatCenter!
     private var center: SessionDecisionDiscussCenter!
     private var catalog: AIModelCatalog!
@@ -21,7 +22,7 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
 
     override func setUp() async throws {
         (pool, path) = try TestDatabase.createPool()
-        (writes, _) = FakeChatTower.writes(pool)
+        (writes, tower) = FakeChatTower.writes(pool)
         workbench = try await pool.write { try TestDatabase.insertWorkbench($0, name: "acme", folder: "/tmp/acme-home") }
         let (pool, writes, ai) = try (XCTUnwrap(pool), XCTUnwrap(writes), ai)
         chats = EmbeddedChatCenter(gate: EmbeddedStreamGate(limit: 3)) { spec, gate in
@@ -178,6 +179,50 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         XCTAssertTrue(SessionDecisionDiscussPrompt.system(decision: watchman, ask: nil, target: nil).contains("Watchman"))
     }
 
+    /// Watchman settled it: the ask's answers and note are Watchman's,
+    /// never "the owner's".
+    func testWatchmanAnswersAreNotTheOwners() throws {
+        let workbench = workbench
+        let payload = #"{"questions":[{"id":"q1","question":"Retry?","options":[{"label":"Once"},{"label":"Never"}]}]}"#
+        let answer = try OwnerAskAnswer(answers: [.init(id: "q1", labels: ["Once"])], note: "usual rule").encoded()
+        let askID = try pool.write {
+            try TestDatabase.insertOwnerAsk($0, projectID: workbench, title: "Flaky upload", payload: payload,
+                                            status: "answered", answer: answer)
+        }
+        let ask = try XCTUnwrap(try pool.read { try OwnerAskQueries.ask($0, id: askID, projectID: workbench) })
+        let twin = SessionDecisionDiscussPrompt.system(decision: try insertDecision(askID: askID, by: "watchman"),
+                                                       ask: ask, target: nil)
+        XCTAssertTrue(twin.contains("Questions and Watchman's answers:"))
+        XCTAssertTrue(twin.contains("Watchman's note: usual rule"))
+        XCTAssertFalse(twin.contains("the owner's answers"), twin)
+        XCTAssertFalse(twin.contains("The owner's note"), twin)
+        let owner = SessionDecisionDiscussPrompt.system(decision: try insertDecision(askID: askID, by: "owner"),
+                                                        ask: ask, target: nil)
+        XCTAssertTrue(owner.contains("Questions and the owner's answers:"))
+        XCTAssertTrue(owner.contains("The owner's note: usual rule"))
+    }
+
+    /// A review's "changes" verdict carries its request in margin comments.
+    func testReviewCommentsReachThePrompt() throws {
+        let workbench = workbench
+        let anchor = CommentAnchor(quote: "retry forever", prefix: "", suffix: "", heading: "Uploads")
+        let headed = CommentAnchor(quote: "", prefix: "", suffix: "", heading: "Errors")
+        let answer = try OwnerAskAnswer(verdict: .changes, comments: [
+            .init(anchor: anchor, body: "Cap it at one retry"), .init(anchor: headed, body: "Report the failure")
+        ]).encoded()
+        let askID = try pool.write {
+            try TestDatabase.insertOwnerAsk($0, projectID: workbench, kind: "review", title: "Upload spec",
+                                            docPath: "docs/spec.md", status: "answered", answer: answer)
+        }
+        let ask = try XCTUnwrap(try pool.read { try OwnerAskQueries.ask($0, id: askID, projectID: workbench) })
+        let prompt = SessionDecisionDiscussPrompt.system(decision: try insertDecision(askID: askID, by: "owner"),
+                                                         ask: ask, target: nil)
+        XCTAssertTrue(prompt.contains("Review verdict: changes"))
+        XCTAssertTrue(prompt.contains("The owner's review comments:"))
+        XCTAssertTrue(prompt.contains(#"- On "retry forever": Cap it at one retry"#))
+        XCTAssertTrue(prompt.contains("- On Errors: Report the failure"))
+    }
+
     /// The agent's text is data: a fence inside it never closes the block.
     func testPromptFencesTheAgentsText() throws {
         let decision = try insertDecision(decision: "Use ```` fences ```` here")
@@ -192,10 +237,9 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         let session = try insertSession(folderID: second)
         let fromSession = try insertDecision(sessionID: session)
         let noSession = try insertDecision()
-        func folder(_ decision: SessionDecision, hidden: Set<Int64> = []) throws -> String {
+        func folder(_ decision: SessionDecision, hidden: Set<Int64> = []) throws -> String? {
             try pool.read {
-                try SessionDecisionDiscussSurface.readFolder($0, decision: decision, homeFolder: "/tmp/fallback",
-                                                             hiddenSessions: hidden)
+                try SessionDecisionDiscussSurface.readFolder($0, decision: decision, hiddenSessions: hidden)
             }
         }
         XCTAssertEqual(try folder(fromSession), "/tmp/acme-second", "the session's folder")
@@ -210,7 +254,18 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         try pool.write { try $0.execute(sql: "UPDATE terminal_sessions SET delete_requested_at = '2026-12-04'") }
         XCTAssertEqual(try folder(fromSession), "/tmp/acme-home", "a session being deleted counts as gone")
         try pool.write { try $0.execute(sql: "UPDATE workbench_folders SET removed_at = '2026-12-04'") }
-        XCTAssertEqual(try folder(noSession), "/tmp/fallback", "no live folder: the workbench's own path")
+        XCTAssertNil(try folder(noSession), "no live folder of its own: none, never a path another bench owns")
+    }
+
+    /// A workbench with no live folder: the turn runs without one, on the
+    /// decision alone.
+    func testWorkbenchWithoutALiveFolderReadsNoFolder() async throws {
+        try await pool.write { try $0.execute(sql: "UPDATE workbench_folders SET removed_at = '2026-12-04'") }
+        let decision = try insertDecision()
+        await center.open(decision.id)
+        await center.engine(for: decision.id)?.started()
+        XCTAssertEqual(ai.calls.count, 1)
+        XCTAssertNil(ai.calls.first?.readFolder)
     }
 
     // MARK: - Center
@@ -251,6 +306,72 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
         XCTAssertNil(center.engine(for: decision.id))
         XCTAssertTrue(ai.calls.isEmpty)
         XCTAssertNil(center.errors[decision.id])
+    }
+
+    /// Retry, then Back before chat.new answered: the open is the pane's
+    /// and goes with it — no engine, no turn.
+    func testRetryThenBackMakesNoEngine() async throws {
+        let decision = try insertDecision()
+        let (stream, release) = AsyncStream<Void>.makeStream()
+        let (reached, reach) = AsyncStream<Void>.makeStream()
+        tower.beforeApply = { command in
+            guard command == .chatNew else { return }
+            reach.yield()
+            for await _ in stream {}
+        }
+        let opener = SessionDecisionDiscussOpener()
+        opener.open(decision.id, in: center)
+        var waiting = reached.makeAsyncIterator()
+        _ = await waiting.next()
+        let task = try XCTUnwrap(opener.task)
+        opener.cancel()  // Back: the pane's onDisappear
+        center.close(decision.id)
+        release.finish()
+        await task.value
+        XCTAssertNil(center.engine(for: decision.id))
+        XCTAssertEqual(chats.count, 0)
+        XCTAssertTrue(ai.calls.isEmpty)
+        XCTAssertNil(center.errors[decision.id])
+    }
+
+    /// Back forgets the chat's key and error; the engine stays in the chat
+    /// center by key, and the next open finds it.
+    func testCloseForgetsTheChatButNotItsEngine() async throws {
+        let decision = try insertDecision()
+        await center.open(decision.id)
+        let engine = try XCTUnwrap(center.engine(for: decision.id))
+        center.close(decision.id)
+        XCTAssertNil(center.engine(for: decision.id))
+        XCTAssertTrue(chats.loaded(engine.spec.key) === engine)
+        await center.open(decision.id)
+        XCTAssertTrue(center.engine(for: decision.id) === engine)
+    }
+
+    /// Back while the explanation streams, then back to the chat: the same
+    /// engine carries the reply on, and no second turn starts.
+    func testLeavingMidStreamKeepsTheReply() async throws {
+        let decision = try insertDecision()
+        await center.open(decision.id)
+        let engine = try XCTUnwrap(center.engine(for: decision.id))
+        await engine.started()
+        ai.emit(.text("The lock file is "))
+        _ = await waitForCondition { engine.liveTurn?.text.isEmpty == false }
+
+        center.close(decision.id)
+        XCTAssertTrue(engine.isBusy, "leaving never stops the turn")
+        await center.open(decision.id)
+        XCTAssertTrue(center.engine(for: decision.id) === engine)
+        XCTAssertTrue(engine.isBusy)
+
+        ai.emit(.text("private to you."), .done)
+        ai.finish()
+        _ = await waitForCondition { !engine.isBusy }
+        await engine.finished()
+        XCTAssertEqual(ai.calls.count, 1, "no second turn")
+        let conversationID = try XCTUnwrap(engine.spec.key.conversationID)
+        let rows = try await pool.read { try ChatMessageQueries.fetchByConversation($0, conversationID: conversationID) }
+        XCTAssertEqual(rows.last?.status, "complete")
+        XCTAssertEqual(rows.last?.text, "The lock file is private to you.")
     }
 
     func testOpenOfAGoneDecisionIsFinal() async throws {

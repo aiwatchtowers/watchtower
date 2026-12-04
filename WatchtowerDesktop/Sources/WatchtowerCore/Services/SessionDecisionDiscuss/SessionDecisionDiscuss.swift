@@ -43,7 +43,7 @@ package enum SessionDecisionDiscussPrompt {
         if !decision.ifWrong.isEmpty { data += "If it is wrong: \(decision.ifWrong)\n" }
         data += "Who decided: \(who(decision.decidedBy))\n"
         if !decision.ownerQuote.isEmpty { data += "The owner's words that settled it: \(decision.ownerQuote)\n" }
-        if let ask { data += askBlock(ask) }
+        if let ask { data += askBlock(ask, byWatchman: decision.decidedBy == .watchman) }
         if let target {
             data += "\nTarget: \(target.title)\n"
             if !target.intent.isEmpty { data += "Intent: \(target.intent)\n" }
@@ -74,14 +74,17 @@ package enum SessionDecisionDiscussPrompt {
         }
     }
 
-    /// The linked ask: what it asked and what the owner answered.
-    private static func askBlock(_ ask: OwnerAsk) -> String {
+    /// The linked ask: what it asked and what was answered — by the owner,
+    /// or by Watchman when the twin settled it for them.
+    private static func askBlock(_ ask: OwnerAsk, byWatchman: Bool) -> String {
+        let (who, whose) = byWatchman ? ("Watchman", "Watchman's") : ("The owner", "the owner's")
+        let whoseLine = byWatchman ? "Watchman's" : "The owner's"
         var data = "\nThe ask that settled it (#\(ask.id)): \(ask.title)\n"
         if !ask.summary.isEmpty { data += "Summary: \(ask.summary)\n" }
         let answer = ask.answer
         let questions = ask.payload.questions
         if !questions.isEmpty {
-            data += "Questions and the owner's answers:\n"
+            data += "Questions and \(whose) answers:\n"
             for (index, question) in questions.enumerated() {
                 data += "\(index + 1). \(question.question)\n"
                 let picked = answer?.answers.first { $0.id == question.id }
@@ -91,7 +94,7 @@ package enum SessionDecisionDiscussPrompt {
         }
         let steps = ask.payload.checklist
         if !steps.isEmpty {
-            data += "Steps checked and the owner's marks:\n"
+            data += "Steps checked and \(whose) marks:\n"
             for (index, step) in steps.enumerated() {
                 let mark = answer?.checklist.first { $0.id == step.id }
                 let note = mark.map { $0.note.isEmpty ? "" : " (\($0.note))" } ?? ""
@@ -99,8 +102,17 @@ package enum SessionDecisionDiscussPrompt {
             }
         }
         if let verdict = answer?.verdict { data += "Review verdict: \(verdict.rawValue)\n" }
-        if answer?.dismissed == true { data += "The owner closed the ask without answering it.\n" }
-        if let note = answer?.note, !note.isEmpty { data += "The owner's note: \(note)\n" }
+        let comments = answer?.comments ?? []
+        if !comments.isEmpty {
+            // A "changes" verdict may carry its whole request here.
+            data += "\(whoseLine) review comments:\n"
+            for comment in comments {
+                let place = comment.quote.isEmpty ? comment.heading : "\"\(comment.quote)\""
+                data += "- \(place.isEmpty ? "" : "On \(place): ")\(comment.body)\n"
+            }
+        }
+        if answer?.dismissed == true { data += "\(who) closed the ask without answering it.\n" }
+        if let note = answer?.note, !note.isEmpty { data += "\(whoseLine) note: \(note)\n" }
         return data
     }
 
