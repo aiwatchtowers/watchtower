@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -269,7 +270,7 @@ func TestCreatePR_ParsesNumber(t *testing.T) {
 	if err != nil || n != 345 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
-	if strings.Join(got, " ") != "gh pr create --head feat --base main --title=-t --body=" {
+	if strings.Join(got, " ") != "gh pr create --head feat --base main --title=-t --body-file "+got[len(got)-1] {
 		t.Fatalf("args: %v", got)
 	}
 	n, err = CreatePR(context.Background(), canned("https://github.com/acme/42-tools/pull/345\n", nil, nil), "/d", "f", "m", "t", "b")
@@ -352,12 +353,45 @@ func TestPRText_BodyCappedByRunes(t *testing.T) {
 	}
 }
 
-// 65 536 three-byte runes would be ~196 KB in one argv entry: the byte cap
-// cuts on a rune boundary.
-func TestPRText_BodyCappedByBytes(t *testing.T) {
-	_, body := PRText("s\n"+strings.Repeat("\u4e2d", 65536), "task/x")
-	if len(body) > 100000 || !utf8.ValidString(body) || len(body) < 100000-3 {
-		t.Fatalf("body is %d bytes (valid=%v)", len(body), utf8.ValidString(body))
+// The body travels in a 0600 file, not in argv, and the file is gone after
+// the call, whether gh succeeded or not.
+func TestCreatePR_BodyThroughFile(t *testing.T) {
+	body := strings.Repeat("я", 65536)
+	for _, failure := range []error{nil, errors.New("gh failed")} {
+		var args []string
+		var path, content string
+		var mode os.FileMode
+		run := func(_ context.Context, _ string, name string, a ...string) ([]byte, error) {
+			args = append([]string{name}, a...)
+			for i, x := range a {
+				if x == "--body-file" {
+					path = a[i+1]
+					b, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					content = string(b)
+					st, _ := os.Stat(path)
+					mode = st.Mode().Perm()
+				}
+			}
+			return []byte("https://github.com/acme/repo/pull/7\n"), failure
+		}
+		_, err := CreatePR(context.Background(), run, "/d", "feat", "main", "t", body)
+		if (err != nil) != (failure != nil) {
+			t.Fatalf("err = %v, failure %v", err, failure)
+		}
+		if path == "" || content != body || mode != 0o600 {
+			t.Fatalf("file %q: body ok=%v mode %v", path, content == body, mode)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("the body file was left behind: %v", err)
+		}
+		for _, a := range args {
+			if strings.Contains(a, "яяя") || strings.HasPrefix(a, "--body=") {
+				t.Fatalf("the body is in argv: %.40q", a)
+			}
+		}
 	}
 }
 
@@ -368,7 +402,7 @@ func TestPRText(t *testing.T) {
 		{"  \n", "task/x", ""},
 		{strings.Repeat("é", 300), strings.Repeat("é", 256), ""},
 		{"s\n" + strings.Repeat("a", 65535) + "é", "s", strings.Repeat("a", 65535) + "é"},
-		{"s\n" + strings.Repeat("я", 65537), "s", strings.Repeat("я", 50000)},
+		{"s\n" + strings.Repeat("я", 65537), "s", strings.Repeat("я", 65536)},
 		{"s\n" + strings.Repeat("b", 70000), "s", strings.Repeat("b", 65536)},
 	} {
 		title, body := PRText(c.msg, "task/x")

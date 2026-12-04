@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 // RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
@@ -251,7 +251,21 @@ func MergePR(ctx context.Context, run RunFunc, dir string, number int, head stri
 // (never --fill: that reads local history under head's name, which an
 // origin-only branch does not have) and returns its number.
 func CreatePR(ctx context.Context, run RunFunc, dir, head, base, title, body string) (int, error) {
-	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body="+body)
+	// The body goes through a file: one argv entry is capped (128 KiB on
+	// Linux) below what 65 536 multibyte runes need.
+	f, err := os.CreateTemp("", "watchman-pr-body-*") // mode 0600
+	if err != nil {
+		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
+	}
+	defer os.Remove(f.Name())
+	_, werr := f.WriteString(body)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return 0, fmt.Errorf("writing the PR body of %s: %w", head, werr)
+	}
+	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body-file", f.Name())
 	if err != nil {
 		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
 	}
@@ -302,9 +316,6 @@ func CommitMessage(ctx context.Context, run RunFunc, dir, sha string) (string, e
 const (
 	prTitleMax = 256
 	prBodyMax  = 65536
-	// prBodyMaxBytes keeps the body, passed as one argv entry, under Linux's
-	// 128 KiB limit for a single argument (65 536 multibyte runes can pass it).
-	prBodyMaxBytes = 100000
 )
 
 // PRText is the title and body of a PR opened for commit message msg: its
@@ -322,13 +333,6 @@ func PRText(msg, branch string) (title, body string) {
 	body = strings.TrimSpace(body)
 	if r := []rune(body); len(r) > prBodyMax {
 		body = string(r[:prBodyMax])
-	}
-	if len(body) > prBodyMaxBytes {
-		cut := prBodyMaxBytes
-		for cut > 0 && !utf8.RuneStart(body[cut]) {
-			cut--
-		}
-		body = body[:cut]
 	}
 	return title, body
 }

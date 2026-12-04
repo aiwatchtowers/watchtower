@@ -346,9 +346,10 @@ func TestStart_FailParkParksRequestingItemOnly(t *testing.T) {
 	r.Cause, r.FailPark = db.WatchmanStartFix, "the PR could not be fixed: lint"
 	for i := 0; i < MaxAttempts; i++ {
 		_, err := e.start(r)
-		_ = err // the last try gives up and parks instead of reporting
 		if i < MaxAttempts-1 {
 			assert.Error(t, err)
+		} else {
+			assert.NoError(t, err, "the last try gives up and parks instead of reporting")
 		}
 		e.now = e.now.Add(StartRetryAfter)
 	}
@@ -368,6 +369,8 @@ func TestStart_CapCardAfterStartFailureSameDay(t *testing.T) {
 		_, err := e.start(failing)
 		if i < MaxAttempts-1 {
 			assert.Error(t, err)
+		} else {
+			assert.NoError(t, err, "the last try gives up and cards instead of reporting")
 		}
 		e.now = e.now.Add(StartRetryAfter)
 	}

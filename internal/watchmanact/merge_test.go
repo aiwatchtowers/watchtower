@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -137,6 +138,18 @@ func (f *fakeGH) fetch(ctx context.Context, dir, branch string) error {
 }
 
 func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte, error) {
+	// A PR body travels in a file (`--body-file <path>`); the call is recorded
+	// with the file's text as `--body=<text>`, so a test reads what was sent.
+	for i, a := range args {
+		if a == "--body-file" && i+1 < len(args) {
+			b, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return nil, err
+			}
+			args = append(append([]string{}, args[:i]...), "--body="+string(b))
+			break
+		}
+	}
 	f.mu.Lock()
 	cmd := strings.Join(append([]string{name}, args...), " ")
 	f.calls = append(f.calls, cmd)
