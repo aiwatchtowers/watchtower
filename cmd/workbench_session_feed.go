@@ -373,9 +373,12 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 	}
 }
 
-// launchTurnDropped is the turns' texts less every launch prompt: the
-// first owner message of each conversation of the tab's ledger, and any
-// other turn whose launchKey equals one of theirs — in any order. Whoever
+// launchTurnDropped is the turns' evidence (sessionfeed.OwnerTurn.Evidence;
+// a turn without any is left out) less every launch prompt: the first owner
+// message of each conversation of the tab's ledger, and any other turn whose
+// launchKey equals one of theirs — in any order. Launch prompts are keyed on
+// the whole text, before any cut to the owner's words (a Watchman correction
+// that started the tab is a launch prompt as a whole). Whoever
 // launched the tab — the owner's start sheet, a work-on prompt, a parent
 // agent's sub-session brief, Watchman's next start — wrote it through the
 // first-prompt env, and a resumed conversation another tab started, a fork
@@ -395,31 +398,27 @@ func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
 	}
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		if !launch[launchKey(t.Text)] {
-			out = append(out, t.Text)
+		if t.Evidence != "" && !launch[launchKey(t.Text)] {
+			out = append(out, t.Evidence)
 		}
 	}
 	return out
 }
 
-// launchKey is the text's letters and digits only, case-folded as the quote
-// matcher folds them (sessionfeed.NormalizeQuote), its words joined by single
-// spaces: every other rune and every token without a letter or a digit is
-// dropped, so a replay whose symbols or spacing drifted ("schema ." vs
-// "schema.") keys alike. Looser than the matcher, so it only drops more.
+// launchKey is the text's letters and digits only: every other rune turns
+// into a space before the split, then the words are case-folded as the quote
+// matcher folds them (sessionfeed.NormalizeQuote) and joined by single
+// spaces, so a replay whose symbols or spacing drifted ("schema ." vs
+// "schema.", "A->B" vs "A -> B") keys alike. Looser than the matcher, so it
+// only drops more.
 func launchKey(s string) string {
-	var words []string
-	for _, w := range strings.Fields(sessionfeed.NormalizeQuote(s)) {
-		if w = strings.Map(func(r rune) rune {
-			if unicode.IsLetter(r) || unicode.IsDigit(r) {
-				return r
-			}
-			return -1
-		}, w); w != "" {
-			words = append(words, w)
+	spaced := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
 		}
-	}
-	return strings.Join(words, " ")
+		return ' '
+	}, s)
+	return sessionfeed.NormalizeQuote(spaced)
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

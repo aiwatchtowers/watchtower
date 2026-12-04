@@ -111,20 +111,23 @@ func MatchOwnerQuote(quote string, ownerTurns []string) error {
 }
 
 // OwnerTurn is one owner message of a transcript: its conversation (agent
-// session id), its position among that conversation's owner messages, and
-// its text.
+// session id), its position among that conversation's owner messages, its
+// whole text as the feed shows it, and the part of it that counts as the
+// owner's words for a quote (ownerEvidence; "" = none). A launch prompt is
+// recognised by Text, never by Evidence, and only Evidence is quoted.
 type OwnerTurn struct {
 	Conversation string
 	Index        int
 	Text         string
+	Evidence     string
 }
 
 // OwnerTurns reads the owner's messages from the main transcript of every
 // conversation, in order, with Parse / ParseCodex: owner entries only, never
 // agent, Watchtower, brief, peer, event or ask-answer lines, and never a
-// subagent transcript. An owner entry that holds text the owner did not type
-// is left out or cut to the owner's words (ownerEvidence) — the feed still
-// shows it whole. A conversation with no path, or whose file is gone or
+// subagent transcript. Every owner entry is listed, with Evidence empty or
+// cut to the owner's words when it holds text the owner did not type
+// (ownerEvidence) — the feed still shows it whole. A conversation with no path, or whose file is gone or
 // not a regular file, is listed in missing by its agent session id; err is
 // only a read or decode failure of a file that exists.
 func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err error) {
@@ -149,11 +152,8 @@ func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err 
 			if e.Kind != KindOwner {
 				continue
 			}
-			// Index counts every owner entry, so the launch prompt stays
-			// index 0 whatever its text.
-			if text, ok := ownerEvidence(e.Text); ok {
-				turns = append(turns, OwnerTurn{Conversation: c.AgentSessionID, Index: n, Text: text})
-			}
+			evidence, _ := ownerEvidence(e.Text)
+			turns = append(turns, OwnerTurn{Conversation: c.AgentSessionID, Index: n, Text: e.Text, Evidence: evidence})
 			n++
 		}
 	}
@@ -182,21 +182,33 @@ const (
 )
 
 // ownerEvidence is the part of an owner entry's text that counts as the
-// owner's words for a quote; ok is false when none of it does.
+// owner's words for a quote; ok is false when none of it does. The text is
+// read with its pastes unwrapped (a bracketed paste of another's line is
+// still that line), and the whole record is left out when any of its lines
+// starts the way the classifier reads as someone else's words
+// (typedByOthers) — a Watchtower line typed after the owner's draft lands in
+// the draft's record — or holds a teammate envelope or a "!" command's output.
 func ownerEvidence(text string) (string, bool) {
-	switch {
-	case strings.HasPrefix(text, mateEnvelopeLead), strings.Contains(text, mateTag),
-		strings.HasPrefix(text, bashStdout), strings.HasPrefix(text, bashStderr):
+	flat := unwrapPasted(text)
+	if strings.Contains(flat, mateTag) {
 		return "", false
-	case strings.HasPrefix(text, correctionLead):
-		i := strings.LastIndex(text, correctionMarker)
+	}
+	for _, line := range strings.Split(flat, "\n") {
+		line = strings.TrimSpace(line)
+		if typedByOthers(line) || strings.HasPrefix(line, mateEnvelopeLead) ||
+			strings.HasPrefix(line, bashStdout) || strings.HasPrefix(line, bashStderr) {
+			return "", false
+		}
+	}
+	if strings.HasPrefix(flat, correctionLead) {
+		i := strings.LastIndex(flat, correctionMarker)
 		if i < 0 {
 			return "", false
 		}
-		words := strings.TrimSpace(text[i+len(correctionMarker):])
+		words := strings.TrimSpace(flat[i+len(correctionMarker):])
 		return words, words != ""
 	}
-	return text, true
+	return flat, true
 }
 
 // NormalizeQuote is s as the quote matcher sees it: its tokens (quoteWords),

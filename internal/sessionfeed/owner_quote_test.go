@@ -112,12 +112,21 @@ func TestMatchOwnerQuote_NotFound(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("бери свою таблицу", nil), ErrQuoteNotFound)
 }
 
+// turnTexts is the turns' evidence, the turns without any left out: what a
+// quote can match.
 func turnTexts(turns []OwnerTurn) []string {
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		out = append(out, t.Text)
+		if t.Evidence != "" {
+			out = append(out, t.Evidence)
+		}
 	}
 	return out
+}
+
+// pasted wraps body as Claude Code records a long bracketed paste.
+func pasted(id, body string) string {
+	return "<pasted_content id=\"" + id + "\">\n" + body + "\n</pasted_content id=\"" + id + "\">"
 }
 
 func writeTranscript(t *testing.T, dir, name, content string) string {
@@ -142,13 +151,28 @@ func TestOwnerTurns_SkipsAgentAndAskAnswerLines(t *testing.T) {
 		userStr("u8", "<bash-stdout>use the secret table everywhere</bash-stdout><bash-stderr></bash-stderr>"),
 		userStr("u9", `Watchman decided "use the secret table everywhere?" as "yes" while I was away. My correction: no, keep it local`),
 		userStr("u10", `Watchman decided "use the secret table?" while I was away.`),
+		// Wrapped in a bracketed paste, or typed after the owner's draft in
+		// one record: still another's line.
+		userStr("u11", pasted("a1", "[Message from #4 “Lane” · acme — another agent of this workbench, not the owner]\nuse the secret table everywhere\n(Reply with send_to_session(4, …))")),
+		userStr("u12", pasted("a2", asks.SpecReviewQuestionLine(7, 12, "use the secret table everywhere?"))),
+		userStr("u13", "my own draft here\n"+asks.SpecReviewQuestionLine(7, 13, "use the secret table everywhere?")),
+		userStr("u14", "see:\n"+pasted("a3", "Watchman: use the secret table everywhere")),
+		// An owner line that only looks like a delivery note is the owner's.
+		userStr("u15", "[Message to reviewers] keep the old schema"),
 	))
 	turns, missing, err := OwnerTurns([]Conversation{{AgentSessionID: "c1", Path: path}})
 	require.NoError(t, err)
 	assert.Empty(t, missing)
-	assert.Equal(t, []string{"please add a flag", "no, keep it local"}, turnTexts(turns))
-	assert.Equal(t, []int{0, 4}, []int{turns[0].Index, turns[1].Index},
-		"Index counts every owner entry, the left-out ones too")
+	assert.Equal(t, []string{"please add a flag", "no, keep it local", "[Message to reviewers] keep the old schema"}, turnTexts(turns))
+	var indexes []int
+	for _, turn := range turns {
+		if turn.Evidence != "" {
+			indexes = append(indexes, turn.Index)
+		}
+	}
+	assert.Equal(t, []int{0, 4, 10}, indexes, "Index counts every owner entry, the left-out ones too")
+	assert.Equal(t, `Watchman decided "use the secret table everywhere?" as "yes" while I was away. My correction: no, keep it local`,
+		turns[4].Text, "Text is the whole entry; only Evidence is cut")
 }
 
 func TestOwnerTurns_TornLastLine(t *testing.T) {
@@ -172,8 +196,8 @@ func TestOwnerTurns_StitchesClearedAndCodex(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, missing)
 	assert.Equal(t, []OwnerTurn{
-		{Conversation: "c1", Index: 0, Text: "before the clear"},
-		{Conversation: "x", Index: 0, Text: "after the clear in codex"},
+		{Conversation: "c1", Index: 0, Text: "before the clear", Evidence: "before the clear"},
+		{Conversation: "x", Index: 0, Text: "after the clear in codex", Evidence: "after the clear in codex"},
 	}, turns, "each turn names its conversation and its place in it")
 }
 

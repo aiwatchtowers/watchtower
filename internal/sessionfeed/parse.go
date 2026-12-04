@@ -35,12 +35,14 @@ const (
 	// owner's.
 	specReviewPrefix         = "Spec review of ask #"
 	specReviewQuestionPrefix = "Owner's thread on spec review ask #"
-	// deliveryNoticePrefix opens the lines the agent-message deliverer types
-	// into a sender's session about its message (sessionmsg.FailureLine,
-	// TypedLine): Watchtower's words.
-	deliveryNoticePrefix = "[Message to "
-	briefPrefix          = "Watchtower workbench #"
-	interruptStart       = "[Request interrupted"
+	// The lines the agent-message deliverer types into a sender's session
+	// about its message (sessionmsg.FailureLine, TypedLine): Watchtower's
+	// words. "[Message to #N …" names the receiver; the second form is a
+	// receiver whose row was deleted.
+	deliveryNoticePrefix        = "[Message to #"
+	deliveryNoticeDeletedPrefix = "[Message to a deleted session "
+	briefPrefix                 = "Watchtower workbench #"
+	interruptStart              = "[Request interrupted"
 )
 
 var (
@@ -527,22 +529,51 @@ func classifyUserText(uuid, text string) (Entry, bool) {
 	case askRe.MatchString(text):
 		id, _ := strconv.ParseInt(askRe.FindStringSubmatch(text)[1], 10, 64)
 		e.Kind, e.AskID = KindAskAnswer, id
-	case strings.HasPrefix(text, reviewPrefix),
-		strings.HasPrefix(text, specReviewPrefix), strings.HasPrefix(text, specReviewQuestionPrefix):
-		e.Kind, e.Via = KindWatchtower, ViaReview
-	case strings.HasPrefix(text, deliveryNoticePrefix):
-		e.Kind, e.Via = KindWatchtower, ViaDelivery
-	case strings.HasPrefix(text, handoffPrefix):
-		e.Kind, e.Via = KindWatchtower, ViaHandoff
-	case strings.HasPrefix(text, watchmanPrefix):
-		e.Kind, e.Via = KindWatchtower, ViaWatchman
 	default:
+		if via, ok := watchtowerVia(text); ok {
+			e.Kind, e.Via = KindWatchtower, via
+			break
+		}
 		// Unwrapped only now: a paste is the owner's text, never a notice or a command record.
 		if e.Text = strings.TrimSpace(unwrapPasted(text)); e.Text == "" {
 			return Entry{}, false
 		}
 	}
 	return e, true
+}
+
+// watchtowerPrefixes are the fixed starts of the lines Watchtower types into
+// a session, with the via their entry gets: one table for the classifier and
+// the owner-quote evidence check (typedByOthers).
+var watchtowerPrefixes = []struct{ prefix, via string }{
+	{reviewPrefix, ViaReview},
+	{specReviewPrefix, ViaReview},
+	{specReviewQuestionPrefix, ViaReview},
+	{deliveryNoticePrefix, ViaDelivery},
+	{deliveryNoticeDeletedPrefix, ViaDelivery},
+	{handoffPrefix, ViaHandoff},
+	{watchmanPrefix, ViaWatchman},
+}
+
+// watchtowerVia is the via of a line Watchtower typed; false for any other.
+func watchtowerVia(text string) (string, bool) {
+	for _, p := range watchtowerPrefixes {
+		if strings.HasPrefix(text, p.prefix) {
+			return p.via, true
+		}
+	}
+	return "", false
+}
+
+// typedByOthers reports whether text starts the way the classifier reads as
+// someone else's words: a Claude Code notice, another agent's message or a
+// finished sub-session, an ask answer, the brief, or a line Watchtower typed.
+func typedByOthers(text string) bool {
+	if _, _, ok := parsePeerLine(text); ok {
+		return true
+	}
+	_, watchtower := watchtowerVia(text)
+	return watchtower || isNotice(text) || askRe.MatchString(text) || strings.HasPrefix(text, briefPrefix)
 }
 
 // maxEventTitleRunes caps an event title.

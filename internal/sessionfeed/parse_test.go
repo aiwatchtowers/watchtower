@@ -113,14 +113,17 @@ func TestParse_SpecReviewAndDeliveryLinesAreWatchtower(t *testing.T) {
 		userStr("u2", asks.SpecReviewQuestionLine(9, 4, "keep the old schema?")),
 		userStr("u3", "[Message to #5 not delivered: expired]"),
 		userStr("u4", "[Message to #5 was typed into the session but not submitted; it waits in its prompt.]"),
-		userStr("u5", "the spec review of ask #9 is fine"),
+		userStr("u5", "[Message to a deleted session not delivered: expired]"),
+		userStr("u6", "the spec review of ask #9 is fine"),
+		userStr("u7", "[Message to reviewers] keep the old schema"),
 	), 0)
-	require.Len(t, res.Entries, 5)
-	for i, via := range []string{ViaReview, ViaReview, ViaDelivery, ViaDelivery} {
+	require.Len(t, res.Entries, 7)
+	for i, via := range []string{ViaReview, ViaReview, ViaDelivery, ViaDelivery, ViaDelivery} {
 		assert.Equal(t, KindWatchtower, res.Entries[i].Kind, res.Entries[i].Text)
 		assert.Equal(t, via, res.Entries[i].Via, res.Entries[i].Text)
 	}
-	assert.Equal(t, KindOwner, res.Entries[4].Kind)
+	assert.Equal(t, KindOwner, res.Entries[5].Kind)
+	assert.Equal(t, KindOwner, res.Entries[6].Kind, "only the deliverer's own formats are delivery notes")
 }
 
 func TestParse_Brief(t *testing.T) {
