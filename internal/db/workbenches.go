@@ -432,7 +432,10 @@ func (db *DB) DeleteWorkbench(id int64) error {
 		if err := deleteWorkbenchSpecReviewThreads(tx, id); err != nil {
 			return err
 		}
-		return deleteWorkbenchAskExplainChats(tx, id)
+		if err := deleteWorkbenchAskExplainChats(tx, id); err != nil {
+			return err
+		}
+		return deleteWorkbenchSessionDecisionDiscussChats(tx, id)
 	})
 }
 
