@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import Observation
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -110,6 +111,14 @@ private final class WriteGate: @unchecked Sendable {
         lock.unlock()
         resumed.forEach { $0.resume() }
     }
+}
+
+/// Set once by an observation's onChange (any thread).
+private final class ObservedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 /// The deferred session delete with its batched Undo (board #480, PROJ-17,
@@ -450,6 +459,59 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         reload.open()
         await vm.deleteCommitTask?.value
         XCTAssertEqual(vm.sessionErrors[p], "Could not delete the session: database is locked")
+    }
+
+    /// A failed delete write brings the session back to the decisions
+    /// list (PROJ-17): the end of the commit is an observable change of
+    /// `deletingSessionIDs`, so the screen that feeds it to its model (the
+    /// host's body) reads it again and the session returns to the picker
+    /// and its rows.
+    func testFailedCommitBringsTheSessionBackToTheDecisionsList() async throws {
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await pool.write {
+            try $0.execute(sql: """
+                INSERT INTO session_decisions (workbench_id, session_id, decided_by, decision)
+                VALUES (?, ?, 'agent', 'Cache the list')
+                """, arguments: [p, row.id])
+        }
+        let vm = makeVM()
+        let write = WriteGate()
+        defer { write.open() }
+        let (reached, didReach) = AsyncStream<Void>.makeStream()
+        vm.commitDeleteRequests = { _, _ in
+            didReach.yield()
+            await write.wait()
+            throw WriteRefused()
+        }
+        await vm.reload()
+        let ticks = SessionDecisionTicks()
+        let decisions = SessionDecisionsViewModel(dbPool: pool, scope: .workbench(p)) { _ in await ticks.wait() }
+        decisions.start()
+        defer {
+            decisions.stop()
+            ticks.open()
+        }
+        while !decisions.loaded { await Task.yield() }
+        XCTAssertEqual(decisions.sessions.map(\.id), [row.id])
+
+        await vm.delete(row)
+        gate.open()
+        var iterator = reached.makeAsyncIterator()
+        _ = await iterator.next()
+        // The window ended; the write is in flight: still hidden.
+        decisions.hiddenSessions = vm.deletingSessionIDs
+        XCTAssertTrue(decisions.sessions.isEmpty)
+        XCTAssertNil(decisions.rows.first?.sessionTitle)
+
+        let changed = ObservedFlag()
+        withObservationTracking { _ = vm.deletingSessionIDs } onChange: { changed.set() }
+        write.open()
+        await vm.deleteCommitTask?.value
+        XCTAssertTrue(changed.isSet, "the failed write is an observable change: the screen reads the set again")
+        decisions.hiddenSessions = vm.deletingSessionIDs
+        XCTAssertEqual(decisions.sessions.map(\.id), [row.id])
+        XCTAssertEqual(decisions.rows.first?.sessionTitle, "Session A")
     }
 
     /// Undo in the window: the session is back for the explain chat too.

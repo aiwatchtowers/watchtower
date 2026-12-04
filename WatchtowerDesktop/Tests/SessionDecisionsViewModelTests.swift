@@ -204,6 +204,26 @@ final class SessionDecisionsViewModelTests: XCTestCase {
         XCTAssertNil(vm.discussing)
     }
 
+    /// A change of the hidden sessions republishes the last good read but is
+    /// no read: the error of a failed reread stays on screen.
+    func testHiddenSessionsChangeKeepsTheReadError() async throws {
+        let (pool, workbench, session) = try makePool()
+        try insert(pool, workbench: workbench, session: session, by: "agent", decision: "Cache the list")
+        let vm = makeModel(pool, scope: .workbench(workbench))
+        vm.start()
+        await waitUntil { vm.rows.count == 1 && self.ticks.waiting }
+        try await pool.write { try $0.execute(sql: "DROP TABLE session_decisions") }
+        ticks.open()
+        await waitUntil { vm.loadError != nil }
+        let error = vm.loadError
+
+        vm.hiddenSessions = [session]
+        XCTAssertEqual(vm.loadError, error, "republishing is no successful read")
+        XCTAssertTrue(vm.loaded)
+        XCTAssertNil(vm.rows.first?.sessionTitle, "the last good read is shown under the hidden sessions")
+        vm.stop()
+    }
+
     /// A first read that fails leaves the model not loaded, with its error.
     func testFirstReadFailureIsNotLoaded() async throws {
         let (pool, _, session) = try makePool()

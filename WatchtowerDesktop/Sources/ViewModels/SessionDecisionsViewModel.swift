@@ -55,10 +55,10 @@ final class SessionDecisionsViewModel: ObservableObject {
     /// (PROJ-17; `WorkbenchesViewModel.deletingSessionIDs`, set by the
     /// host): their `delete_requested_at` may not be written yet, so they
     /// leave the picker and their rows read as "session removed" from here.
-    /// A change (a delete, its Undo) applies the last read again, with no
-    /// database read.
+    /// A change (a delete, its Undo) publishes the last read again, with no
+    /// database read (a read error stays).
     var hiddenSessions: Set<Int64> = [] {
-        didSet { if hiddenSessions != oldValue, let lastRead { apply(lastRead) } }
+        didSet { if hiddenSessions != oldValue, let lastRead { publish(lastRead) } }
     }
 
     private let dbPool: DatabasePool
@@ -151,20 +151,30 @@ final class SessionDecisionsViewModel: ObservableObject {
         })
     }
 
+    /// A read that succeeded: published, and the list is loaded with no error.
     private func apply(_ read: Snapshot) {
         lastRead = read
+        guard publish(read) else { return }
+        if loadError != nil { loadError = nil }
+        if !loaded { loaded = true }
+    }
+
+    /// Shows `read` under the hidden sessions; false when a pick reset
+    /// rereads instead. Never touches `loaded` or `loadError`: a change of
+    /// the hidden sessions republishes the last read, which is no new read.
+    @discardableResult
+    private func publish(_ read: Snapshot) -> Bool {
         let snapshot = Self.hiding(hiddenSessions, in: read)
         // The picked session was deleted: back to All sessions (its rows
         // stay, as "session removed"); the reset rereads.
         if let picked = sessionFilter, !snapshot.sessions.contains(where: { $0.id == picked }) {
             sessionFilter = nil
-            if !tasks.isEmpty { return }
+            if !tasks.isEmpty { return false }
         }
         if rows != snapshot.rows { rows = snapshot.rows }
         if counts != snapshot.counts { counts = snapshot.counts }
         if sessions != snapshot.sessions { sessions = snapshot.sessions }
-        if loadError != nil { loadError = nil }
-        if !loaded { loaded = true }
+        return true
     }
 
     /// `snapshot` with `hidden` sessions gone: out of the picker, and their
