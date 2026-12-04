@@ -65,7 +65,13 @@ const (
 	// item's merge call, released when the PR was retargeted away from the
 	// base: never merged by Watchman again (D5).
 	reasonEarlierMergeCall = "Watchman already called merge on this PR before it was retargeted; merge it by hand"
-	fixParkPrefix          = "the PR could not be fixed: "
+	// reasonFolderMoved parks a final item whose target moved to another
+	// workbench folder after its merge call (spec 2026-12-02 §6d).
+	reasonFolderMoved = "the target moved to another folder after the merge call"
+	// rationaleFolderMoved is the rationale of a final item superseded
+	// because its target moved to another folder before any merge call.
+	rationaleFolderMoved = "the target moved to another folder"
+	fixParkPrefix        = "the PR could not be fixed: "
 	// mergedBySomeoneElse is the rationale of a PR found merged that this
 	// item did not merge.
 	mergedBySomeoneElse = db.WatchmanMergedBySomeoneElse
@@ -225,13 +231,16 @@ func (t *Twin) handleMerge(parent context.Context, it db.WatchmanItem) {
 		j.park(ctx, failedReason(it.Error))
 		return
 	}
-	owed, err := j.mergeOwed()
-	if err != nil {
+	owed, park, err := j.mergeOwed(ctx)
+	switch {
+	case err != nil:
 		j.fail(ctx, err)
 		return
-	}
-	if !owed {
-		j.finishMerge(ctx, mergePlace{}, j.outcome(OutcomeSuperseded), "")
+	case park != "":
+		j.park(ctx, park)
+		return
+	case !owed:
+		j.finishMerge(ctx, mergePlace{}, j.supersede(), "")
 		return
 	}
 	p, err := t.mergePlaceOf(ctx, it)
@@ -308,16 +317,67 @@ func (j *job) unfinishedBesidesMine(ctx context.Context, p mergePlace) (int, err
 }
 
 // mergeOwed reports whether the item is still Watchman's to merge: its
-// session or target is armed and the round it rests on — a round's item its
-// own, an umbrella's final item the approving round it carries (none: not
-// owed) — is still that session's newest round in any state, sent and
-// approved (a newer round, even one the owner opened and has not sent,
-// supersedes it).
-func (j *job) mergeOwed() (bool, error) {
+// session or target is armed (checked first: an item that is not is
+// superseded, never parked — WATCHMAN-04), and its round is still owed
+// (roundOwed; a newer round, even one the owner opened and has not sent,
+// supersedes it). park is set instead of a supersede (spec 2026-12-02 §6c,
+// §6d) for a final item whose merge was called before its target moved to
+// another folder (reasonFolderMoved; moved before any call it is superseded
+// and the drive queues it again in the new folder), and for a round's item
+// whose session is gone or being deleted (reasonSessionDeleted, one card
+// where a silent supersede would be). The one exception: an item carrying a
+// merge-call mark that is still owed goes on, so that merge is reconciled.
+func (j *job) mergeOwed(ctx context.Context) (owed bool, park string, err error) {
 	armed, err := j.t.d.DB.WatchmanItemArmed(j.it.SessionID, j.it.TargetID)
 	if err != nil || !armed {
-		return false, err
+		return false, "", err
 	}
+	// Before the round: a merge already called on a target that moved parks
+	// even when its approving round went stale meanwhile.
+	if j.it.RefKind == "target" {
+		moved, err := j.t.d.DB.WatchmanFinalFolderMoved(ctx, j.it.ID)
+		if err != nil || moved {
+			j.folderMoved = moved
+			return false, parkIf(moved && isMergeMark(j.it.Error), reasonFolderMoved), err
+		}
+	}
+	// A round's session that was purged (its rounds' session emptied) or is
+	// being deleted is the owner's to hear about: parked at once — no PR
+	// opened, no fix asked for — unless a merge was already called, which is
+	// reconciled while the item is still owed.
+	gone := false
+	if j.it.RefKind == "round" && j.it.SessionID != 0 {
+		if gone, err = j.t.sessionGone(ctx, j.it.SessionID); err != nil {
+			return false, "", err
+		}
+	}
+	if gone && !isMergeMark(j.it.Error) {
+		return false, reasonSessionDeleted, nil
+	}
+	beforeRoundOwed()
+	if owed, err = j.roundOwed(); err != nil || owed {
+		return owed, "", err
+	}
+	if !gone && j.it.RefKind == "round" && j.it.SessionID != 0 {
+		// A purge after the first read clears the round's session id, so
+		// roundOwed says not owed: read again, or the item would be
+		// superseded with no card for the deletion.
+		if gone, err = j.t.sessionGone(ctx, j.it.SessionID); err != nil {
+			return false, "", err
+		}
+	}
+	return false, parkIf(gone, reasonSessionDeleted), nil
+}
+
+// beforeRoundOwed runs between mergeOwed's session read and its round read;
+// tests use it to purge the session in between.
+var beforeRoundOwed = func() {}
+
+// roundOwed reports whether the round the item rests on — a round's item its
+// own, an umbrella's final item the approving round it carries (none: not
+// owed) — is still that session's newest round in any state, sent and
+// approved.
+func (j *job) roundOwed() (bool, error) {
 	switch {
 	case j.it.RefKind == "round":
 		return j.t.roundStillApproved(j.it.WorkbenchID, j.it.SessionID, j.it.RefID)
@@ -331,6 +391,35 @@ func (j *job) mergeOwed() (bool, error) {
 		return false, err
 	}
 	return j.t.roundStillApproved(j.it.WorkbenchID, r.SessionID.Int64, r.ID)
+}
+
+// supersede is the outcome of an item mergeOwed says is not owed: a final
+// item whose target moved to another folder carries rationaleFolderMoved, so
+// the drive queues it again in the new folder (mayResume).
+func (j *job) supersede() db.WatchmanOutcome {
+	o := j.outcome(OutcomeSuperseded)
+	if j.folderMoved {
+		o.Rationale = rationaleFolderMoved
+	}
+	return o
+}
+
+// parkIf is reason when cond holds, else "".
+func parkIf(cond bool, reason string) string {
+	if cond {
+		return reason
+	}
+	return ""
+}
+
+// sessionGone reports whether session id's row is gone (purged) or being
+// deleted.
+func (t *Twin) sessionGone(ctx context.Context, id int64) (bool, error) {
+	at, err := t.d.DB.TerminalDeleteRequestedAt(ctx, id)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return true, nil
+	}
+	return at != "", err
 }
 
 // roundStillApproved reports whether round is still session's newest round
@@ -672,13 +761,16 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	// The arming once more, right before the merge (WATCHMAN-04).
-	owed, err := j.mergeOwed()
-	if err != nil {
+	owed, park, err := j.mergeOwed(ctx)
+	switch {
+	case err != nil:
 		j.fail(ctx, err)
 		return
-	}
-	if !owed {
-		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+	case park != "":
+		j.park(ctx, park)
+		return
+	case !owed:
+		j.finishMerge(ctx, p, j.supersede(), "")
 		return
 	}
 	// And the owner's word on the task, right before the merge too.
@@ -1092,11 +1184,19 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 		asked = *j.it.FixRequestedAt
 	}
 	if j.now().Sub(asked) >= fixWaitMax {
-		j.park(ctx, fixParkPrefix+j.it.FixReason)
+		reason := j.it.FixReason
+		if strings.HasPrefix(j.it.Error, placeCardPrefix) {
+			reason = j.it.Error // the latest retry could not make its place
+		}
+		j.park(ctx, fixParkPrefix+reason)
 		return
 	}
 	// A fix session whose start failed is tried again (the start path spaces
-	// the tries and ends them on the third failure).
+	// the tries and ends them on the third failure). The latest retry's
+	// place error is kept in the item's error for the park above (fix_reason
+	// stays the prompt, fix_requested_at the deadline); a retry that got
+	// past its place drops it.
+	errText := j.it.Error
 	if j.it.TargetID != 0 {
 		n, _, _, err := j.t.d.DB.WatchmanFailedStarts(j.it.TargetID, db.WatchmanStartFix, j.it.ID, j.now().Add(-startWindow))
 		if err != nil {
@@ -1104,13 +1204,28 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 			return
 		}
 		if n > 0 {
-			if _, err := j.t.startFixSession(ctx, j, p, j.it.FixReason); err != nil {
+			_, err := j.t.startFixSession(ctx, j, p, j.it.FixReason)
+			if err != nil {
 				log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+			}
+			switch {
+			case isMergeMark(errText):
+			case errors.Is(err, errPlaceDeferred):
+				errText = placeCard(p.branch, err)
+			case strings.HasPrefix(errText, placeCardPrefix):
+				errText = ""
 			}
 		}
 	}
+	j.rewaitFix(errText)
+}
+
+// rewaitFix puts the item back to wait for the fix it already recorded, for
+// mergeDefer, its error set to errText. A failed write leaves the item deciding; the next lease finds
+// its fix_head and waits again, typing nothing.
+func (j *job) rewaitFix(errText string) {
 	notBefore := j.now().Add(mergeDefer)
-	ok, err := j.t.d.DB.RewaitFixWatchmanItem(j.it.ID, j.lease, notBefore)
+	ok, err := j.t.d.DB.RewaitFixWatchmanItem(j.it.ID, j.lease, notBefore, errText)
 	switch {
 	case err != nil:
 		log.Printf("watchman twin: %v", err)
@@ -1123,9 +1238,10 @@ func (j *job) waitFix(ctx context.Context, p mergePlace) {
 
 // requestFix asks the agent to fix the PR (or the umbrella merge) at head and
 // then waits for the head to move. The line goes into the session when it is
-// live; when no session can take it (none live, or one this host cannot type
-// into) a fix session is started on the item's target through the capped
-// start path, its first prompt the reason and the fix suffix. With
+// live, at most once per head (deliverFix); when no session can take it
+// (none live, or one this host cannot type into) a fix session is started on
+// the item's target through the capped start path, its first prompt the
+// reason and the fix suffix. With
 // maxFixRequests already asked on the branch since it last merged (counted
 // across its merge items), or no target to start on, it parks "the PR could
 // not be fixed: <reason>". A start that is refused at the daily cap or fails
@@ -1166,19 +1282,19 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 		}
 	}
 	// Without a start, a refusal on earlier passes ends like a wait that never
-	// saw a push.
+	// saw a push — naming the place error when the last refusal was one.
 	if !delivered && j.it.FixRequestedAt != nil && j.now().Sub(since) >= fixWaitMax {
+		if strings.HasPrefix(j.it.FixReason, placeCardPrefix) {
+			reason = j.it.FixReason
+		}
 		j.park(ctx, fixParkPrefix+reason)
 		return
 	}
 	if !delivered && j.it.SessionID != 0 {
-		switch t.d.Answerer.DeliverLine(ctx, j.it.SessionID, fixLine(reason, p.branch)) {
-		case askanswer.DeliverySubmitted, askanswer.DeliveryTyped, askanswer.DeliveryHeld:
-			delivered = true
-		case askanswer.DeliveryCannotType:
-			// A live session this host cannot type into would refuse a second
-			// session on its target anyway.
-			j.park(ctx, fixParkPrefix+reason)
+		if typed := t.deliverFix(ctx, j, p, reason, head); typed != fixNotTyped {
+			if typed == fixTyped {
+				j.rewaitFix(j.it.Error) // the note counted the request and holds its head
+			}
 			return
 		}
 	}
@@ -1197,6 +1313,64 @@ func (t *Twin) requestFix(ctx context.Context, j *job, p mergePlace, reason, hea
 	default:
 		t.wakeAt(notBefore)
 	}
+}
+
+// What deliverFix did with the fix line.
+type fixDelivery int
+
+const (
+	// fixNotTyped: no live session took it; the caller starts a fix session.
+	fixNotTyped fixDelivery = iota
+	// fixTyped: typed, submitted or held for the session; the caller waits.
+	fixTyped
+	// fixSettled: nothing more for the caller (parked, or the note could not
+	// be written or taken back: logged, the item left deciding until its
+	// lease runs out).
+	fixSettled
+)
+
+// deliverFix types the fix line into the item's session, at most once per
+// head (spec 2026-12-02 §6a): the request is noted under the lease first
+// (NoteFixRequestWatchmanItem), so a pass that leases the item again — the
+// wait's write failed, or the daemon died after the note — finds fix_head
+// set and goes to the wait instead of typing the line again; a line lost in
+// such a crash ends in the wait's 6 h park. A note that cannot be written,
+// or a stale lease, types nothing. When nothing was typed the note is taken
+// back (UnnoteFixRequestWatchmanItem), so the request is decided afresh: a
+// fix session started, or, for a live session this host cannot type into
+// (which would refuse a second session on its target anyway), parked. A
+// delivery whose host failed mid-way may have typed it: the note stays.
+func (t *Twin) deliverFix(ctx context.Context, j *job, p mergePlace, reason, head string) fixDelivery {
+	if ok, err := t.d.DB.NoteFixRequestWatchmanItem(j.it.ID, j.lease, reason, head, j.now()); err != nil || !ok {
+		if err == nil {
+			err = errLeaseLost
+		}
+		log.Printf("watchman twin: item %d: noting the fix request, nothing typed: %v", j.it.ID, err)
+		return fixSettled
+	}
+	res, unsure := t.d.Answerer.DeliverLineUnsure(ctx, j.it.SessionID, fixLine(reason, p.branch))
+	switch {
+	case res == askanswer.DeliverySubmitted, res == askanswer.DeliveryTyped, res == askanswer.DeliveryHeld:
+		return fixTyped
+	case unsure:
+		// The host failed mid-delivery: the line may be in the session. The
+		// note stays, so it is never typed again; the wait parks after 6 h.
+		log.Printf("watchman twin: item %d: the fix line may have been typed; waiting on it", j.it.ID)
+		return fixTyped
+	}
+	if ok, err := t.d.DB.UnnoteFixRequestWatchmanItem(j.it.ID, j.lease, j.it.FixRequestedAt); err != nil || !ok {
+		if err == nil {
+			err = errLeaseLost
+		}
+		// Left noted: the next lease waits on it and parks after fixWaitMax.
+		log.Printf("watchman twin: item %d: taking back the fix request: %v", j.it.ID, err)
+		return fixSettled
+	}
+	if res == askanswer.DeliveryCannotType {
+		j.park(ctx, fixParkPrefix+reason)
+		return fixSettled
+	}
+	return fixNotTyped
 }
 
 // fixStartReady starts a fix session for the item and reports whether the
@@ -1230,6 +1404,7 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 		return false
 	}
 	started, err := t.startFixSession(ctx, j, p, reason)
+	deferReason := reason
 	switch {
 	case started:
 		if err != nil {
@@ -1238,8 +1413,10 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 		return true
 	case errors.Is(err, errPlaceDeferred):
 		// No place on the branch now (the worktree list, the fetch or the
-		// worktree failed): asked again like a refused start, nothing spent.
+		// worktree failed): asked again like a refused start, nothing spent;
+		// the refusal's reason is the place error, which the 6 h park shows.
 		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+		deferReason = placeCard(p.branch, err)
 	case err != nil:
 		// A failed start with tries left is retried by waitFix; an error before
 		// any start was claimed is the item's own failure.
@@ -1258,7 +1435,7 @@ func (t *Twin) fixStartReady(ctx context.Context, j *job, p mergePlace, reason s
 	// refusal.
 	now := j.now()
 	notBefore := now.Add(StartRetryAfter)
-	switch ok, err := t.d.DB.DeferFixStartWatchmanItem(j.it.ID, j.lease, notBefore, reason, now); {
+	switch ok, err := t.d.DB.DeferFixStartWatchmanItem(j.it.ID, j.lease, notBefore, deferReason, now); {
 	case err != nil:
 		log.Printf("watchman twin: %v", err)
 	case ok:
@@ -1346,7 +1523,10 @@ type leafMove struct {
 // umbrella → the session's in-progress and in-review leaves to Complete;
 // into main → them to Done and, for the umbrella's own merge, its Complete
 // leaves to Done. Each move is a compare-and-set on the status read, so a
-// leaf the owner moved meanwhile is left alone. into "" moves nothing.
+// leaf the owner moved meanwhile is left alone. into "" moves nothing. A
+// final item found merged after its target moved to another folder moves
+// nothing: parked reasonFolderMoved when Watchman called the merge, else
+// superseded (rationaleFolderMoved), in the same transaction.
 func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcome, into string) {
 	var moves []leafMove
 	if into != "" {
@@ -1358,7 +1538,30 @@ func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcom
 			return
 		}
 	}
+	movedAway := false
 	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+		if o.Outcome == OutcomeMerged && j.it.RefKind == "target" {
+			// The target moved to another folder while the merge was in
+			// flight: the leaves now read are the new folder's. Parked, the
+			// mark kept, nothing moved (spec 2026-12-02 §6d).
+			moved, err := db.WatchmanFinalFolderMovedTx(ctx, tx, j.it.ID)
+			if err != nil {
+				return err
+			}
+			if moved {
+				// Watchman's own call parks; a PR merged by someone else
+				// supersedes, so an Approve in the new folder can queue it
+				// again (mergeOwed's rule).
+				movedAway = true
+				o2 := j.outcome(OutcomeSuperseded)
+				o2.Rationale = rationaleFolderMoved
+				if isMergeMark(j.it.Error) {
+					o2 = j.outcome(OutcomeParked)
+					o2.ParkReason = reasonFolderMoved
+				}
+				return j.finishTx(tx, o2)
+			}
+		}
 		if err := j.finishTx(tx, o); err != nil {
 			return err
 		}
@@ -1376,6 +1579,8 @@ func (j *job) finishMerge(ctx context.Context, p mergePlace, o db.WatchmanOutcom
 		j.release()
 	case err != nil:
 		j.fail(ctx, err)
+	case movedAway:
+		log.Printf("watchman twin: item %d: the target moved to another folder before the merge was recorded; nothing moved", j.it.ID)
 	case o.Outcome == OutcomeMerged:
 		j.t.afterMerge(ctx, j.it, into)
 	}

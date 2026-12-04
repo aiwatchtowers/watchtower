@@ -350,6 +350,9 @@ type job struct {
 	// answered: a handover whose ask the twin already answered as a
 	// question; its decision finishes the item without writing the ask.
 	answered bool
+	// folderMoved: mergeOwed found a final merge item's target moved to
+	// another folder (supersede marks it).
+	folderMoved bool
 }
 
 func (j *job) now() time.Time { return j.t.d.Clock() }

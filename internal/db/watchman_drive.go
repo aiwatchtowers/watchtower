@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -187,13 +188,17 @@ const (
 // it.TargetID — kind merge, ref ('target', it.TargetID), the umbrella branch
 // in it.Question, the approved head in it.ApprovedHead and the approving
 // round in it.RoundID (the merge step checks it is still the session's
-// newest approved round) — in one write transaction that re-reads the
+// newest approved round), the target's folder the caller read in
+// it.WorkbenchFolderID (0 = none: the home folder; a target moved since, or
+// an approving round whose merge item is another folder's, gets nothing
+// written, WatchmanFinalKept) — in one write transaction that re-reads the
 // target's arming (a target taken back gets nothing). Only one open such
 // item can exist per target (the ref), so an existing one is reused: put
 // back in the queue when it is done, carries no merge-call mark (WATCHMAN-03;
 // never merged twice) and requeue accepts it as read in this transaction;
-// else kept. The fix-request count stays with the item, so the branch's fix
-// budget holds across a requeue. One exception: an item that finished merged
+// else kept; a requeued item takes its target's current folder. The
+// fix-request count stays with the item, so the branch's fix budget holds
+// across a requeue. One exception: an item that finished merged
 // on another head (the umbrella landed, then newer work was approved on it)
 // is moved off the ref as history — ref_id -<its id>, everything else kept,
 // its merge-call mark and its PR included, so that PR is never merged again —
@@ -212,6 +217,23 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		return 0, WatchmanFinalDisarmed, nil
 	}
 	it.RefKind, it.RefID, it.SessionID, it.CreatedAt = "target", it.TargetID, 0, now
+	// The approval the caller read is its folder's: a target moved since is
+	// not queued (the next pass reads the new folder's).
+	folder, err := watchmanMergeFolderTx(tx, it)
+	if err != nil {
+		return 0, WatchmanFinalKept, err
+	}
+	if folder.Int64 != it.WorkbenchFolderID {
+		return 0, WatchmanFinalKept, nil
+	}
+	// And the approving round's merge item is the target's folder's: the
+	// caller's merges and its target were read apart.
+	if it.RoundID != 0 {
+		same, err := watchmanRoundItemInTargetFolderTx(ctx, tx, it.WorkbenchID, it.RoundID, it.TargetID)
+		if err != nil || !same {
+			return 0, WatchmanFinalKept, err
+		}
+	}
 	id, inserted, err := QueueWatchmanMergeTx(tx, it)
 	if err != nil {
 		return 0, WatchmanFinalKept, err
@@ -231,11 +253,13 @@ func (db *DB) QueueWatchmanFinalMerge(ctx context.Context, it WatchmanItem, now 
 		if len(q) > watchmanQuestionMax {
 			q = q[:watchmanQuestionMax]
 		}
+		// An item superseded because its target moved to another folder
+		// resumes in the new one.
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET state = 'queued', outcome = '', attempts = 0,
 				lease_until = NULL, not_before = NULL, question = ?, approved_head = ?, choice = '', rationale = '',
 				park_reason = '', delivery = '', error = '', fix_reason = '', fix_head = '', fix_requested_at = NULL,
-				decided_at = NULL, owner_done_at = NULL, created_at = ?, round_id = ?
-			WHERE id = ? AND state = 'done'`, string(q), it.ApprovedHead, wmTime(now), wmNullID(it.RoundID), id); err != nil {
+				decided_at = NULL, owner_done_at = NULL, created_at = ?, round_id = ?, workbench_folder_id = ?
+			WHERE id = ? AND state = 'done'`, string(q), it.ApprovedHead, wmTime(now), wmNullID(it.RoundID), folder, id); err != nil {
 			return 0, WatchmanFinalKept, fmt.Errorf("requeueing the final merge item %d: %w", id, err)
 		}
 	} else if _, err := tx.ExecContext(ctx, `UPDATE watchman_items SET round_id = ? WHERE id = ?`, wmNullID(it.RoundID), id); err != nil {
@@ -354,6 +378,40 @@ func (db *DB) InsertWatchmanTargetFinished(ctx context.Context, workbenchID, tar
 // card was already there or the target was taken back.
 func (db *DB) ParkWatchmanDriveCard(ctx context.Context, workbenchID, targetID int64, reason string, now time.Time) (bool, error) {
 	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, "target", -targetID, "parked", "", reason, now)
+}
+
+// watchmanRoundItemInTargetFolderTx reports whether review round round's
+// merge item was queued for targetID's current workbench folder (the home
+// folder matched by id, whether stored as NULL or by id). No such item:
+// false.
+func watchmanRoundItemInTargetFolderTx(ctx context.Context, tx *sql.Tx, workbenchID, round, targetID int64) (bool, error) {
+	var home int64
+	switch f, err := homeFolderOn(ctx, tx, workbenchID); {
+	case err == nil:
+		home = f.ID
+	case !errors.Is(err, ErrWorkbenchNotFound):
+		return false, fmt.Errorf("reading the home folder of workbench %d: %w", workbenchID, err)
+	}
+	var same bool
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(wi.workbench_folder_id, ?1) = COALESCE(t.workbench_folder_id, ?1)
+		FROM watchman_items wi, targets t
+		WHERE wi.ref_kind = 'round' AND wi.ref_id = ?2 AND wi.kind = 'merge' AND t.id = ?3`, home, round, targetID).Scan(&same)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the folder of round %d's merge item: %w", round, err)
+	}
+	return same, nil
+}
+
+// ParkWatchmanPlaceCard parks the drive of targetID for the owner when its
+// umbrella session's place cannot be made (spec 2026-12-02 §6b), once per
+// target ever and apart from ParkWatchmanDriveCard's read-failure card: a
+// drive item ref ('session', -targetID), done parked with reason, written
+// only while the target is armed.
+func (db *DB) ParkWatchmanPlaceCard(ctx context.Context, workbenchID, targetID int64, reason string, now time.Time) (bool, error) {
+	return db.insertWatchmanDriveEntry(ctx, workbenchID, targetID, "session", -targetID, "parked", "", reason, now)
 }
 
 // ParkWatchmanRoundWaitCard tells the owner, once per review round, that the

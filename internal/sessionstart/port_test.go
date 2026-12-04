@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
@@ -490,4 +491,21 @@ func TestPortRunsNeverStartsAHost(t *testing.T) {
 	}
 	_, err = os.Stat(mark)
 	assert.True(t, os.IsNotExist(err), "Runs started a session host (stat: %v)", err)
+}
+
+// An error before the request reaches the host (here: the port closed, so
+// the session cannot be read) wraps askanswer.ErrDeliverNotSent: nothing was
+// pasted. The host's own error after the request went does not.
+func TestPortDeliverMarksErrorsBeforeTheHost(t *testing.T) {
+	w := newWorld(t)
+	p := w.port()
+	sid, info := w.startedSession(p)
+	_, err := p.Deliver(context.Background(), handlers.DeliverRequest{SessionID: sid, Run: info.Launch, Text: "\n"})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, askanswer.ErrDeliverNotSent, "the host answered: the line may count as sent")
+
+	require.NoError(t, p.Close())
+	_, err = p.Deliver(context.Background(), handlers.DeliverRequest{SessionID: sid, Run: info.Launch, Text: "x"})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, askanswer.ErrDeliverNotSent)
 }

@@ -1043,3 +1043,148 @@ func mapKeys(m map[int64]int64) []int64 {
 	}
 	return out
 }
+
+// The fix request's note (spec 2026-12-02 §6a): written under the lease with
+// the state left deciding, counted once, taken back to the previous stamp;
+// a stale lease writes nothing either way.
+func TestNoteFixRequest_UnderLeaseAndTakenBack(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	var id int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		id, _, err = QueueWatchmanMergeTx(tx, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 1})
+		return err
+	}))
+	lease := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	refused := lease.Add(-time.Hour)
+	_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding', attempts = 1, lease_until = ?, fix_requested_at = ? WHERE id = ?`,
+		wmTime(lease), wmTime(refused), id)
+	require.NoError(t, err)
+	row := func() (state, reason, head string, reqs int, at sql.NullString) {
+		require.NoError(t, d.QueryRow(`SELECT state, fix_reason, fix_head, fix_requests, fix_requested_at FROM watchman_items WHERE id = ?`, id).
+			Scan(&state, &reason, &head, &reqs, &at))
+		return
+	}
+
+	ok, err := d.NoteFixRequestWatchmanItem(id, lease.Add(time.Second), "conflict", "h1", lease)
+	require.NoError(t, err)
+	assert.False(t, ok, "a stale lease notes nothing")
+	_, _, head, _, _ := row()
+	assert.Empty(t, head)
+
+	ok, err = d.NoteFixRequestWatchmanItem(id, lease, "conflict", "h1", lease)
+	require.NoError(t, err)
+	require.True(t, ok)
+	state, reason, head, reqs, at := row()
+	assert.Equal(t, "deciding", state, "the state stays deciding")
+	assert.Equal(t, "conflict", reason)
+	assert.Equal(t, "h1", head)
+	assert.Equal(t, 1, reqs)
+	assert.Equal(t, wmTime(lease), at.String)
+	it, err := d.WatchmanItemByRef("round", 1, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "h1", it.FixHead, "a lease reads the note")
+
+	ok, err = d.UnnoteFixRequestWatchmanItem(id, lease.Add(time.Second), &refused)
+	require.NoError(t, err)
+	assert.False(t, ok, "a stale lease takes nothing back")
+	ok, err = d.UnnoteFixRequestWatchmanItem(id, lease, &refused)
+	require.NoError(t, err)
+	require.True(t, ok)
+	state, _, head, reqs, at = row()
+	assert.Equal(t, "deciding", state)
+	assert.Empty(t, head, "a fresh request again")
+	assert.Zero(t, reqs)
+	assert.Equal(t, wmTime(refused), at.String, "the earlier refusal's stamp is back")
+
+	ok, err = d.NoteFixRequestWatchmanItem(id, lease, "conflict", "h1", lease)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = d.UnnoteFixRequestWatchmanItem(id, lease, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, _, _, _, at = row()
+	assert.False(t, at.Valid, "no earlier stamp: NULL again")
+}
+
+// A merge item carries the folder it was queued for (0 = the home folder);
+// a final item is queued only for the folder its caller read, and its
+// requeue takes the target's current folder.
+func TestWatchmanItem_FolderReadAndRequeued(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	tg := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "umbrella")
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: tg, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	id, res, err := d.QueueWatchmanFinalMerge(ctx, WatchmanItem{WorkbenchID: wb, TargetID: tg, Question: "feature/x", ApprovedHead: "h1"}, now, nil)
+	require.NoError(t, err)
+	require.Equal(t, WatchmanFinalQueued, res)
+	it, err := d.WatchmanItemByRef("target", tg, "merge")
+	require.NoError(t, err)
+	assert.Zero(t, it.WorkbenchFolderID)
+
+	res2, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, wb)
+	require.NoError(t, err)
+	folder, _ := res2.LastInsertId()
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		return d.SetTargetFolderTx(tx, tg, sql.NullInt64{Int64: folder, Valid: true})
+	}))
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'superseded' WHERE id = ?`, id)
+	require.NoError(t, err)
+	// The caller read the old folder: the target moved since, nothing queued.
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, WatchmanItem{WorkbenchID: wb, TargetID: tg, Question: "feature/x", ApprovedHead: "h1"}, now,
+		func(WatchmanItem) bool { return true })
+	require.NoError(t, err)
+	require.Equal(t, WatchmanFinalKept, res)
+	it, err = d.WatchmanItemByRef("target", tg, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "done", it.State, "nothing written")
+	_, res, err = d.QueueWatchmanFinalMerge(ctx, WatchmanItem{WorkbenchID: wb, TargetID: tg, Question: "feature/x", ApprovedHead: "h1",
+		WorkbenchFolderID: folder}, now, func(WatchmanItem) bool { return true })
+	require.NoError(t, err)
+	require.Equal(t, WatchmanFinalQueued, res)
+	it, err = d.WatchmanItemByRef("target", tg, "merge")
+	require.NoError(t, err)
+	assert.Equal(t, "queued", it.State)
+	assert.Equal(t, folder, it.WorkbenchFolderID, "requeued for the target's current folder")
+}
+
+// The final item is queued only when its approving round's merge item is the
+// target's current folder's (the caller read its merges and its target
+// apart): another folder's approval writes nothing.
+func TestQueueWatchmanFinalMerge_RoundItemFolderMustMatch(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	tg := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "umbrella")
+	require.NoError(t, d.UpsertWatchmanArming(WatchmanArming{Scope: "target", RefID: tg, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	ctx := context.Background()
+	var round int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		round, _, err = QueueWatchmanMergeTx(tx, WatchmanItem{WorkbenchID: wb, RefKind: "round", RefID: 77, Question: "feature/x"})
+		return err
+	}))
+	res, err := d.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name) VALUES (?, '/tmp/other', 1, 'owner', 'other')`, wb)
+	require.NoError(t, err)
+	folder, _ := res.LastInsertId()
+	_, err = d.Exec(`UPDATE watchman_items SET workbench_folder_id = ? WHERE id = ?`, folder, round)
+	require.NoError(t, err)
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	final := WatchmanItem{WorkbenchID: wb, TargetID: tg, Question: "feature/x", ApprovedHead: "h1", RoundID: 77}
+	_, got, err := d.QueueWatchmanFinalMerge(ctx, final, now, nil)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalKept, got)
+	it, err := d.WatchmanItemByRef("target", tg, "merge")
+	require.NoError(t, err)
+	assert.Nil(t, it, "nothing written")
+
+	home, err := d.HomeFolderID(ctx, wb)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE watchman_items SET workbench_folder_id = ? WHERE id = ?`, home, round)
+	require.NoError(t, err)
+	_, got, err = d.QueueWatchmanFinalMerge(ctx, final, now, nil)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanFinalQueued, got, "the home folder by id matches a target with none")
+}
