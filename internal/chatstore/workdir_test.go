@@ -1,7 +1,6 @@
 package chatstore
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -13,20 +12,19 @@ import (
 	"watchtower/internal/tower/api"
 )
 
-// inlineWorkDirRemoval runs removeWorkDirs and removeOrphanWorkDirs on the
-// caller's goroutine for t.
+// inlineWorkDirRemoval runs removeWorkDirs on the caller's goroutine for
+// t.
 func inlineWorkDirRemoval(t *testing.T) {
 	t.Helper()
-	prev, prevOrphans := removeWorkDirs, removeOrphanWorkDirs
-	removeWorkDirs = func(dbPath string, convs []int64) {
+	prev := removeWorkDirs
+	removeWorkDirs = func(d *db.DB, convs []int64) {
+		file, err := chat.DatabaseFile(d)
+		require.NoError(t, err)
 		for _, c := range convs {
-			require.NoError(t, chat.RemoveChatWorkDir(dbPath, c))
+			require.NoError(t, chat.RemoveChatWorkDir(file, c))
 		}
 	}
-	removeOrphanWorkDirs = func(d *db.DB, dbPath string) {
-		require.NoError(t, chat.RemoveOrphanChatWorkDirs(d, dbPath))
-	}
-	t.Cleanup(func() { removeWorkDirs, removeOrphanWorkDirs = prev, prevOrphans })
+	t.Cleanup(func() { removeWorkDirs = prev })
 }
 
 // TestChatWorkDir_DeleteCommandsRemoveTheFolder: every tower command that
@@ -36,7 +34,8 @@ func inlineWorkDirRemoval(t *testing.T) {
 func TestChatWorkDir_DeleteCommandsRemoveTheFolder(t *testing.T) {
 	inlineWorkDirRemoval(t)
 	tw, d, _ := chatTower(t)
-	ws := dbFile(context.Background(), d)
+	ws, err := chat.DatabaseFile(d)
+	require.NoError(t, err)
 	require.NotEmpty(t, ws)
 	for _, row := range []string{
 		`(2, 'T', 'target', '7', 1, 1)`,               // chat.delete
@@ -78,20 +77,29 @@ func TestChatWorkDir_DeleteCommandsRemoveTheFolder(t *testing.T) {
 func TestChatWorkDir_MeetingDeleteRemovesItsChatFolder(t *testing.T) {
 	inlineWorkDirRemoval(t)
 	tw, d, _ := chatTower(t)
-	ws := dbFile(context.Background(), d)
-	_, err := d.Exec(`INSERT INTO meeting_transcripts (id, title, transcript_text) VALUES (1, 'Sync', 'hello')`)
+	ws, err := chat.DatabaseFile(d)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO meeting_transcripts (id, title, transcript_text) VALUES (1, 'Sync', 'hello')`)
 	require.NoError(t, err)
 	_, err = d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
 		VALUES (2, 'M', 'meeting', '1', 1, 1)`)
 	require.NoError(t, err)
 	_, err = d.Exec(`INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (3, 'Other', 1, 1)`)
 	require.NoError(t, err)
-	for _, c := range []int64{2, 3} {
+	for _, c := range []int64{2, 3, 40, 41} {
 		_, err := chat.EnsureChatWorkDir(ws, c)
 		require.NoError(t, err)
 	}
+	// Orphans of chats deleted elsewhere: one a run still holds. The
+	// meeting's delete names its own chat, so neither is touched — nor
+	// waited for (#2595 fix round 2, codex P2-6).
+	release, err := chat.HoldChatWorkDir(ws, 41)
+	require.NoError(t, err)
+	t.Cleanup(release)
 	resp := callChat(t, tw, "meetings.delete", "m1", json.RawMessage(`{"transcript_id":1}`), "socket")
 	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
 	assert.NoDirExists(t, chat.ChatWorkDir(ws, 2))
 	assert.DirExists(t, chat.ChatWorkDir(ws, 3), "a live chat keeps its folder")
+	assert.DirExists(t, chat.ChatWorkDir(ws, 40), "an orphan the delete did not make")
+	assert.DirExists(t, chat.ChatWorkDir(ws, 41))
 }

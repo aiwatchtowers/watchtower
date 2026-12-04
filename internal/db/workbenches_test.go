@@ -617,3 +617,30 @@ func TestProjectFolder_RefusesLineBreaks(t *testing.T) {
 func TestWorkbenchFolderTakenMessageIsTheDesktopContract(t *testing.T) {
 	assert.Equal(t, "folder is already bound to a workbench", ErrWorkbenchFolderTaken.Error())
 }
+
+// TestDeleteWorkbenchChatsNamesWhatWent (#2595 fix round 2, codex P2-6): the
+// delete returns exactly the chats it took with it — the code questions,
+// spec review threads and "Not clear?" chats of this workbench — so the
+// caller removes only their chat-work folders; another workbench's chat
+// and an unbound chat are not named.
+func TestDeleteWorkbenchChatsNamesWhatWent(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	insert := func(ctxType, ctxID string) int64 {
+		res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+			VALUES ('q', ?, ?, 0, 0)`, ctxType, ctxID)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	q := insert("code_question", fmt.Sprintf("%d:a.go:1", pid))
+	thread := insert(SpecReviewThreadContextType, fmt.Sprintf("%d:7", pid))
+	explain := insert(AskExplainContextType, fmt.Sprintf("%d:5", pid))
+	insert("code_question", fmt.Sprintf("%d1:a.go:1", pid))
+	insert("target", fmt.Sprintf("%d", pid))
+
+	chats, err := d.DeleteWorkbenchChats(pid)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{q, thread, explain}, chats)
+}

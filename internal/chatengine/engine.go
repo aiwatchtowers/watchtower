@@ -458,10 +458,16 @@ func (e *Engine) delete(ctx context.Context, conv int64) error {
 // it has. A daemon that stops meanwhile leaves the folder to the next
 // start's sweep (chat.SweepChatWorkDirs).
 func (e *Engine) removeWorkDir(conv int64) {
-	if e.c.DBPath == "" {
+	// Beside the file the handle has open, as the session made it — never
+	// the configured name (a link, a relative path).
+	dbPath, err := chat.DatabaseFile(e.c.DB)
+	if err != nil {
+		log.Printf("chatengine: chat %d deleted, its work folder was not removed (%s)", conv, errClass(err))
 		return
 	}
-	dbPath := e.c.DBPath
+	if dbPath == "" {
+		return
+	}
 	go func() {
 		if err := chat.RemoveChatWorkDir(dbPath, conv); err != nil {
 			log.Printf("chatengine: chat %d deleted, its work folder was not removed (%s)", conv, errClass(err))

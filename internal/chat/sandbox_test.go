@@ -363,6 +363,31 @@ func TestChildSandbox_WithCwdOnlyReopensAFolderInsideAProtectedOne(t *testing.T)
 	assert.Empty(t, s.cwds, "WithCwd copies")
 }
 
+// A link inside a protected folder that leads back to the folder itself
+// (~/Documents/x → ~/Documents) reopens nothing: only a resolved folder
+// strictly inside a protected one is allowed, and the link's own path —
+// lexically inside — is never taken for it (#2595 fix round 2, opus M-B).
+func TestChildSandbox_LinkBackToAProtectedFolderReopensNothing(t *testing.T) {
+	home := sandboxTestHome(t)
+	s := &ChildSandbox{exec: "/x/sandbox-exec", roots: protectedRoots, homes: []string{home}}
+	docs := filepath.Join(home, "Documents")
+	require.NoError(t, os.MkdirAll(docs, 0o700))
+	back := filepath.Join(docs, "x")
+	require.NoError(t, os.Symlink(docs, back))
+	up := filepath.Join(docs, "up")
+	require.NoError(t, os.Symlink(home, up))
+	for _, cwd := range []string{back, up, filepath.Join(back, "x")} {
+		got := s.WithCwd(cwd)
+		assert.Empty(t, got.cwds, "%q reopens nothing", cwd)
+		_, argv := got.command("/bin/claude", nil)
+		for k, v := range sandboxParams(argv) {
+			if strings.HasPrefix(k, "C") {
+				assert.NotEqual(t, docs, v, "%q: ~/Documents never allowed (%s)", cwd, k)
+			}
+		}
+	}
+}
+
 // A credential folder linked into the chat's allowed folder is denied where
 // it lands: the secrets' aliases are found again with the folder walkable
 // (#2595 fix round 1, P1-4).

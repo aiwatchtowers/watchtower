@@ -1283,7 +1283,7 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	}
 	// The own folders of chats deleted while no delete could remove them
 	// (a crash mid-delete, a run that outlived the delete's wait).
-	if n, err := chat.SweepChatWorkDirs(write, chat.DatabaseFile(write)); err != nil {
+	if n, err := sweepChatWorkDirs(write); err != nil {
 		logger.Printf("chat: the work folder sweep failed (%s)", chatStartClass(err))
 	} else if n > 0 {
 		logger.Printf("chat: removed %d work folder(s) of deleted chats", n)

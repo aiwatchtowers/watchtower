@@ -187,7 +187,7 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	place, err := resolveChatPlace(database, 9, "target", ctxID, 0, "", nil)
 	require.NoError(t, err)
 	place.release()
-	assert.Equal(t, chatPlace{cwd: folder, folder: true}, withoutRelease(place))
+	assert.Equal(t, chatPlace{cwd: folder, dbFile: dbPath, folder: true}, withoutRelease(place))
 	assert.NoDirExists(t, chat.ChatWorkDir(dbPath, 9), "a workbench chat makes no folder of its own")
 
 	require.NoError(t, database.DeleteWorkbench(wb))
@@ -195,7 +195,7 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(place.release)
 	own := chat.ChatWorkDir(dbPath, 9)
-	assert.Equal(t, chatPlace{cwd: own, own: true}, withoutRelease(place))
+	assert.Equal(t, chatPlace{cwd: own, dbFile: dbPath, own: true}, withoutRelease(place))
 	assert.DirExists(t, own)
 	b := place.builtin()
 	assert.Equal(t, own, b.Cwd)
@@ -315,8 +315,7 @@ func TestChatLease_UnlinkBetweenOpenAndLockIsRetaken(t *testing.T) {
 // removes the own folder of a conversation that no longer exists and keeps
 // a live one's.
 func TestChatWorkDir_SweepAtDaemonStartRemovesOrphans(t *testing.T) {
-	_, database := gateTestDB(t)
-	ws := chat.DatabaseFile(database) // as the daemon calls it
+	ws, database := gateTestDB(t)
 	res, err := database.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
 	require.NoError(t, err)
 	live, err := res.LastInsertId()
@@ -325,7 +324,7 @@ func TestChatWorkDir_SweepAtDaemonStartRemovesOrphans(t *testing.T) {
 		_, err := chat.EnsureChatWorkDir(ws, conv)
 		require.NoError(t, err)
 	}
-	n, err := chat.SweepChatWorkDirs(database, ws)
+	n, err := sweepChatWorkDirs(database) // as the daemon calls it
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
 	assert.DirExists(t, chat.ChatWorkDir(ws, live))
@@ -525,4 +524,90 @@ func TestChatLease_FilelessDatabaseLeavesNoFolder(t *testing.T) {
 		_, err := os.Lstat(filepath.Join(wd, name))
 		assert.ErrorIs(t, err, os.ErrNotExist, "%s written under %s", name, wd)
 	}
+}
+
+// mcpRecordingStub is argvRecordingStub that also keeps the mcp-config the
+// child was given (inline, or read from its /dev/fd pipe) in $DIR/mcp.
+const mcpRecordingStub = `#!/bin/sh
+printf '%s\n' "$@" > "$DIR/argv"
+pwd -P > "$DIR/cwd"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --mcp-config) case "$2" in /dev/fd/*) cat "$2" ;; *) printf '%s' "$2" ;; esac > "$DIR/mcp" ;;
+  esac
+  shift
+done
+read -r msg
+printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}'
+printf '%s\n' '{"type":"result","subtype":"success","result":"done","session_id":"s1"}'
+`
+
+// TestChatChild_RelativeDBPathReachesMCPAbsolute (#2595 fix round 2, codex
+// P2-2): a chat child runs in the chat's folder, so a database named by a
+// relative path reaches its MCP server as the file the handle has open,
+// absolute — never a path `watchtower mcp` would resolve in that folder
+// (another, empty database there). Both the one-shot run and the warm
+// session.
+func TestChatChild_RelativeDBPathReachesMCPAbsolute(t *testing.T) {
+	t.Run("one-shot", func(t *testing.T) {
+		noSandbox(t)
+		dir := t.TempDir()
+		t.Cleanup(func() { reapProcessesOf(t, dir) })
+		bin := filepath.Join(dir, "claude")
+		require.NoError(t, os.WriteFile(bin, []byte(mcpRecordingStub), 0o755))
+		home := physical(t, t.TempDir())
+		t.Chdir(home)
+		database, err := db.Open("watchtower.db")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = database.Close() })
+		setAIChatFlags(t, "main", 7, "turn-1", "", "")
+		client := ai.NewClient("sonnet", "watchtower.db", bin)
+		client.SetMCPArgs([]string{"--chat", "--surface", "main"})
+		client.SetChildEnv(append(os.Environ(), "DIR="+dir))
+		q, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
+			cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: "watchtower.db", warn: io.Discard})
+		require.NoError(t, err)
+		t.Cleanup(closeGate)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		t.Cleanup(cancel)
+		chunks, errc, _ := q.Query(ctx, "sys", "hi", "")
+		for range chunks {
+		}
+		require.NoError(t, <-errc)
+		assert.NotEqual(t, home, readLines(t, filepath.Join(dir, "cwd"))[0], "the child runs elsewhere")
+		mcp, err := os.ReadFile(filepath.Join(dir, "mcp"))
+		require.NoError(t, err)
+		assert.Contains(t, string(mcp), `"--db-path","`+filepath.Join(home, "watchtower.db")+`"`)
+	})
+	t.Run("warm", func(t *testing.T) {
+		writeActionsConfig(t)
+		home := physical(t, t.TempDir())
+		t.Chdir(home)
+		seed, err := db.Open("watchtower.db")
+		require.NoError(t, err)
+		res, err := seed.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+		require.NoError(t, err)
+		conv, err := res.LastInsertId()
+		require.NoError(t, err)
+		require.NoError(t, seed.Close())
+		cfg, database, dbPath, c, err := openAISessionConversation(conv, "watchtower.db")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = database.Close() })
+		assert.Equal(t, filepath.Join(home, "watchtower.db"), dbPath)
+		opts := claudeSessionOptions(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, conv: c, warn: io.Discard}, nil)
+		assert.Contains(t, opts.MCPConfig, `"--db-path","`+filepath.Join(home, "watchtower.db")+`"`)
+	})
+}
+
+// TestChatPlace_UnreadableDatabaseFileFailsTheRun (#2595 fix round 2, codex
+// P2-5): a handle whose file cannot be read fails the run's start — never
+// taken for a database with no file, which would put the chat in the shared
+// neutral folder.
+func TestChatPlace_UnreadableDatabaseFileFailsTheRun(t *testing.T) {
+	_, database := gateTestDB(t)
+	require.NoError(t, database.Close())
+	_, err := resolveChatPlace(database, 7, "", "", 0, "", io.Discard)
+	require.Error(t, err)
+	_, err = sweepChatWorkDirs(database)
+	require.Error(t, err)
 }

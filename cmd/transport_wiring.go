@@ -170,7 +170,7 @@ func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
 		}, w.warn)
 		// Held until the backend closes (a provider switch, the session's
 		// end); the kernel frees it if the process dies first.
-		releaseLease := sink.holdLease(chatLeaseDirOf(w.database))
+		releaseLease := sink.holdLease(place.leaseDir())
 		release = func() { releaseLease(); place.release() }
 		if w.claudeAI.mode.On {
 			opts = withClaudeAI(opts, w, ext, sink)
@@ -208,6 +208,9 @@ func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func
 		return nil, nil, fmt.Errorf("preparing the chat's folder: %w", err)
 	}
 	cleanup := func() { place.release(); _ = database.Close() }
+	// The child runs in another folder: its MCP server gets the file the
+	// handle has open, never a relative path.
+	c.SetDBPath(place.dbFile)
 	if w.readFolder == "" {
 		c.SetChatWorkDir(place.cwd)
 	}

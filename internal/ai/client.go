@@ -369,6 +369,16 @@ func (c *Client) SetReadFolder(dir string) { c.readFolder = dir }
 // (SetReadFolder) still decides where the child runs.
 func (c *Client) SetChatWorkDir(dir string) { c.chatWorkDir = dir }
 
+// SetDBPath points the MCP server's --db-path at path (the database file a
+// chat run's handle has open, absolute: the child runs in the chat's
+// folder, where a relative path names another file). A client built with
+// no database stays without its MCP server.
+func (c *Client) SetDBPath(path string) {
+	if c.dbPath != "" && path != "" {
+		c.dbPath = path
+	}
+}
+
 // ArgsForTest returns the argv a QuerySync would run (tests outside this
 // package: cmd's spec reviewer wiring). Nothing is written to disk: the
 // prompt and a secret-bearing config travel as /dev/fd payloads.

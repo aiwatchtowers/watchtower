@@ -94,8 +94,25 @@ func TestChatWorkDir_OneFolderPerDatabase(t *testing.T) {
 	assert.DirExists(t, ChatWorkDir(b, conv), "a's sweep never touches b's folder")
 	physical, err := filepath.EvalSymlinks(b)
 	require.NoError(t, err)
-	assert.Equal(t, physical, DatabaseFile(db2), "the opened file, absolute")
-	assert.Empty(t, DatabaseFile(db.OpenTestDB(t)), "an in-memory database has no file")
+	file, err := DatabaseFile(db2)
+	require.NoError(t, err)
+	assert.Equal(t, physical, file, "the opened file, absolute")
+	file, err = DatabaseFile(db.OpenTestDB(t))
+	require.NoError(t, err)
+	assert.Empty(t, file, "an in-memory database has no file")
+}
+
+// A failed read of the handle's file is an error, never taken for a
+// database with no file — which would send the run to the shared neutral
+// folder and skip every clean-up (#2595 fix round 2, codex P2-5).
+func TestChatWorkDir_DatabaseFileErrorIsNotFileless(t *testing.T) {
+	d, err := db.Open(testDBPath(t))
+	require.NoError(t, err)
+	require.NoError(t, d.Close())
+	file, err := DatabaseFile(d)
+	require.Error(t, err)
+	assert.Empty(t, file)
+	require.Error(t, RemoveFreeChatWorkDirs(d, []int64{1}), "a clean-up fails loudly")
 }
 
 // A chat-work level that is a link (or another user's) is never walked:
@@ -121,7 +138,6 @@ func TestChatWorkDir_LinkedParentIsNeverFollowed(t *testing.T) {
 			require.ErrorAs(t, RemoveChatWorkDir(ws, 77), &wd)
 			_, err = SweepChatWorkDirs(d, ws)
 			require.ErrorAs(t, err, &wd)
-			require.ErrorAs(t, RemoveOrphanChatWorkDirs(d, ws), &wd)
 			assert.FileExists(t, filepath.Join(victim, "keep.txt"), "nothing outside the tree goes")
 		})
 	}
@@ -143,39 +159,92 @@ func TestChatWorkDir_RemovalSkipsAFolderRecreatedUnderIt(t *testing.T) {
 		release = r
 	}
 	t.Cleanup(func() { chatWorkDirOpenedHook = nil })
-	removed, err := removeIfFree(dir)
+	removed, err := removeIfFree(ws, 14)
 	require.NoError(t, err)
 	assert.False(t, removed)
 	assert.DirExists(t, dir, "the run's folder is never removed under it")
 	release()
 }
 
-// A delete that does not name its conversations (a meeting's, an idea's, a
-// workbench's) removes every orphan folder of its database, waiting for a
-// run as RemoveChatWorkDir does, and leaves the live chats' folders.
-func TestChatWorkDir_RemoveOrphansAfterAnUnnamedDelete(t *testing.T) {
+// A CLI delete (a workbench's) removes the folders of the chats it
+// deleted without waiting: a held one is left for the daemon's sweep, and
+// another chat's folder — even an orphan — is never touched (#2595 fix
+// round 2, codex P2-6).
+func TestChatWorkDir_RemoveFreeTakesOnlyTheNamedChats(t *testing.T) {
 	dbPath := testDBPath(t)
 	d, err := db.Open(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = d.Close() })
-	live := insertConversation(t, d)
-	for _, c := range []int64{live, live + 1, live + 2} {
-		_, err := EnsureChatWorkDir(dbPath, c)
+	file, err := DatabaseFile(d)
+	require.NoError(t, err)
+	for _, c := range []int64{5, 6, 7} {
+		_, err := EnsureChatWorkDir(file, c)
 		require.NoError(t, err)
 	}
-	release, err := HoldChatWorkDir(dbPath, live+2)
+	release, err := HoldChatWorkDir(file, 6)
 	require.NoError(t, err)
-	polled, tick := fakeWorkDirClock(t, 200*time.Millisecond)
-	done := make(chan error, 1)
-	go func() { done <- RemoveOrphanChatWorkDirs(d, dbPath) }()
-	<-polled
-	assert.NoDirExists(t, ChatWorkDir(dbPath, live+1))
-	assert.DirExists(t, ChatWorkDir(dbPath, live+2), "waited for its run")
-	release()
-	tick <- time.Time{}
-	require.NoError(t, <-done)
-	assert.NoDirExists(t, ChatWorkDir(dbPath, live+2))
-	assert.DirExists(t, ChatWorkDir(dbPath, live))
+	t.Cleanup(release)
+	require.NoError(t, RemoveFreeChatWorkDirs(d, []int64{5, 6}))
+	assert.NoDirExists(t, ChatWorkDir(file, 5))
+	assert.DirExists(t, ChatWorkDir(file, 6), "held: left for the sweep")
+	assert.DirExists(t, ChatWorkDir(file, 7), "an orphan it did not delete")
+}
+
+// A chat-work level swapped for a link while a delete waits for a run is
+// refused on the next try: nothing outside the tree is removed (#2595 fix
+// round 2, codex P1-1 / opus M-A).
+func TestChatWorkDir_ParentSwappedBetweenTriesIsRefused(t *testing.T) {
+	for _, level := range []string{"chat-work", "chat-work/watchtower.db"} {
+		t.Run(level, func(t *testing.T) {
+			ws := testDBPath(t)
+			release, err := HoldChatWorkDir(ws, 31)
+			require.NoError(t, err)
+			elsewhere := t.TempDir()
+			victim := filepath.Join(elsewhere, "watchtower.db", "31")
+			if level != "chat-work" {
+				victim = filepath.Join(elsewhere, "31")
+			}
+			require.NoError(t, os.MkdirAll(victim, 0o700))
+			require.NoError(t, os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("x"), 0o600))
+			polled, tick := fakeWorkDirClock(t, 200*time.Millisecond)
+			done := make(chan error, 1)
+			go func() { done <- RemoveChatWorkDir(ws, 31) }()
+			<-polled // the first try found it held
+			release()
+			swapped := filepath.Join(filepath.Dir(ws), level)
+			require.NoError(t, os.Rename(swapped, swapped+".moved"))
+			require.NoError(t, os.Symlink(elsewhere, swapped))
+			tick <- time.Time{}
+			var wd *WorkDirError
+			require.ErrorAs(t, <-done, &wd)
+			assert.FileExists(t, filepath.Join(victim, "keep.txt"), "nothing outside the tree goes")
+		})
+	}
+}
+
+// A level swapped for a link after the removal's check but before its open
+// of the conversation's folder is noticed: the removal works from the
+// checked folder's descriptor, never the path again.
+func TestChatWorkDir_RemovalWorksFromTheCheckedFolder(t *testing.T) {
+	ws := testDBPath(t)
+	dir, err := EnsureChatWorkDir(ws, 32)
+	require.NoError(t, err)
+	elsewhere := t.TempDir()
+	victim := filepath.Join(elsewhere, "32")
+	require.NoError(t, os.MkdirAll(victim, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("x"), 0o600))
+	root := chatWorkRoot(ws)
+	chatWorkDirOpenedHook = func(string) {
+		chatWorkDirOpenedHook = nil
+		require.NoError(t, os.Rename(root, root+".moved"))
+		require.NoError(t, os.Symlink(elsewhere, root))
+	}
+	t.Cleanup(func() { chatWorkDirOpenedHook = nil })
+	_, err = removeIfFree(ws, 32)
+	require.NoError(t, err)
+	assert.FileExists(t, filepath.Join(victim, "keep.txt"), "nothing outside the tree goes")
+	assert.NoDirExists(t, filepath.Join(root+".moved", "32"), "the checked folder's own chat went")
+	_ = dir
 }
 
 // A run with no folder of its own works in the neutral dir only while it is
@@ -344,7 +413,7 @@ func TestChatWorkDir_HoldRetakesAFolderRemovedBeforeItsLock(t *testing.T) {
 	t.Cleanup(release)
 	assert.Equal(t, 2, opened)
 	assert.DirExists(t, dir)
-	removed, err := removeIfFree(dir)
+	removed, err := removeIfFree(ws, 12)
 	require.NoError(t, err)
 	assert.False(t, removed, "the run holds the folder at the path")
 }
@@ -358,11 +427,11 @@ func TestChatWorkDir_TwoRunsShareTheFolder(t *testing.T) {
 	b, err := HoldChatWorkDir(ws, 13)
 	require.NoError(t, err)
 	a()
-	removed, err := removeIfFree(ChatWorkDir(ws, 13))
+	removed, err := removeIfFree(ws, 13)
 	require.NoError(t, err)
 	assert.False(t, removed)
 	b()
-	removed, err = removeIfFree(ChatWorkDir(ws, 13))
+	removed, err = removeIfFree(ws, 13)
 	require.NoError(t, err)
 	assert.True(t, removed)
 }

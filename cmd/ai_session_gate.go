@@ -364,7 +364,7 @@ func newQueryChatGate(cfg *config.Config, database *db.DB, place chatPlace, warn
 	}, warn)
 	// The lease is taken before the sweep, so a run starting beside this
 	// one sees it live, and freed only after the run (closeGate).
-	releaseLease := sink.holdLease(chatLeaseDirOf(database))
+	releaseLease := sink.holdLease(place.leaseDir())
 	g, err := chat.NewStreamGate(chat.GateOptions{
 		Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
 		Builtin: place.builtin(), LoadRules: database.ListChatToolRules, WorkDir: place.cwd,

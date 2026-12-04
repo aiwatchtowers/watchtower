@@ -538,14 +538,16 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 	for _, h := range hints {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", h)
 	}
-	if err := database.DeleteWorkbench(id); err != nil {
+	chats, err := database.DeleteWorkbenchChats(id)
+	if err != nil {
 		return err
 	}
 	releasePlacement() // the row is gone: a prep that takes the lock now marks nothing ready
 	// Its code questions, spec review threads and "Not clear?" chats went
-	// with it: their own chat-work folders go now. A CLI run does not wait
-	// for a chat still running in one (the daemon's start-up sweep takes it).
-	if _, werr := chat.SweepChatWorkDirs(database, chat.DatabaseFile(database)); werr != nil {
+	// with it: their own chat-work folders go now (only theirs). A CLI run
+	// does not wait for a chat still running in one (the daemon's start-up
+	// sweep takes it).
+	if werr := chat.RemoveFreeChatWorkDirs(database, chats); werr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: removing the workbench's chat folders failed: %v (the workbench is deleted anyway)\n", werr)
 	}
 	// The rows are gone; the target images' stored copies go next (PROJ-02).

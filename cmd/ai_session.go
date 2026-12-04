@@ -146,6 +146,17 @@ func openAISessionConversation(convID int64, dbPathFlag string) (*config.Config,
 	if err != nil {
 		return nil, nil, "", nil, fmt.Errorf("opening database: %w", err)
 	}
+	// The file the handle has open, absolute: the session's children (the
+	// MCP servers) run in the chat's folder, where a relative --db-path
+	// would name another database.
+	file, err := chat.DatabaseFile(database)
+	if err != nil {
+		_ = database.Close()
+		return nil, nil, "", nil, err
+	}
+	if file != "" {
+		dbPath = file
+	}
 	conv, err := database.GetChatConversation(convID)
 	if err == nil && conv == nil {
 		err = fmt.Errorf("conversation %d not found", convID)

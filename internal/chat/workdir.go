@@ -19,7 +19,7 @@ import (
 // <db dir>/chat-work/<db file name>/<conversation id> — one folder per
 // database file, as the chat leases are, so a sweep on one database never
 // touches another's — created at the turn's start and removed with its
-// conversation (RemoveChatWorkDir, RemoveOrphanChatWorkDirs) or, when that
+// conversation (RemoveChatWorkDir, RemoveFreeChatWorkDirs) or, when that
 // never happened, at the next daemon start (SweepChatWorkDirs).
 //
 // Writers of a chat's own folder: its chat child (the files the model
@@ -35,12 +35,14 @@ import (
 //     above);
 //   - a meeting's delete (chatstore meetings.delete, DeleteMeetingTranscriptTx),
 //     an idea's delete and a chat idea's undo (inboxfeed: DeleteIdeaTx,
-//     UndoChatIdeaTx): these do not name their conversations, so they
-//     remove every orphan folder of the database (RemoveOrphanChatWorkDirs);
+//     UndoChatIdeaTx): each returns the chats it deleted, and only their
+//     folders go (RemoveChatWorkDir);
 //   - a workbench's delete with its code questions, spec review threads and
-//     "Not clear?" chats (db.DeleteWorkbench, from cmd's workbench delete):
-//     a CLI run, so it sweeps without waiting (SweepChatWorkDirs) and a
-//     folder still in use waits for the next daemon start.
+//     "Not clear?" chats (db.DeleteWorkbenchChats, from cmd's workbench
+//     delete): a CLI run, so it removes theirs without waiting
+//     (RemoveFreeChatWorkDirs) and a folder still in use waits for the next
+//     daemon start.
+// No delete scans the whole folder: only the start-up sweep does.
 // The start-up sweep catches what any of them missed (a crash between the
 // commit and the clean-up). A run holds a shared flock on the folder itself
 // for as long as its child may write there; the clean-ups remove the folder
@@ -87,19 +89,24 @@ func ChatWorkDir(dbPath string, conv int64) string {
 	return filepath.Join(chatWorkRoot(dbPath), strconv.FormatInt(conv, 10))
 }
 
-// DatabaseFile is d's main database file, absolute ("" for a database with
-// no file: an in-memory one). The chat leases and folders live beside it.
-func DatabaseFile(d *db.DB) string {
+// DatabaseFile is d's main database file, absolute: the file the handle
+// has open, whatever path (relative, through a link) it was opened by. ""
+// only for a database with no file (in memory); a failed read is an error,
+// never taken for one. The chat leases and folders live beside it, and the
+// chat's MCP servers are given it, since they run in another cwd.
+func DatabaseFile(d *db.DB) (string, error) {
 	var file string
 	if err := d.QueryRow(`SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&file); err != nil {
-		return ""
+		return "", fmt.Errorf("reading the database's file: %w", err)
 	}
 	if file != "" && !filepath.IsAbs(file) {
-		if abs, err := filepath.Abs(file); err == nil {
-			file = abs
+		abs, err := filepath.Abs(file)
+		if err != nil {
+			return "", fmt.Errorf("resolving the database's file: %w", err)
 		}
+		file = abs
 	}
-	return file
+	return file, nil
 }
 
 // ownedDir checks dir is a real folder (never a link) of this user: the
@@ -231,13 +238,11 @@ func RemoveChatWorkDir(dbPath string, conv int64) error {
 	if !filepath.IsAbs(dbPath) || conv <= 0 {
 		return nil
 	}
-	if ok, err := rootChecked(dbPath); !ok {
-		return err
-	}
-	dir := ChatWorkDir(dbPath, conv)
 	deadline := chatWorkDirNow().Add(chatWorkDirWait)
 	for {
-		removed, err := removeIfFree(dir)
+		// Each try checks the chat-work levels again (removeIfFree): one
+		// swapped for a link while it waited is refused, never followed.
+		removed, err := removeIfFree(dbPath, conv)
 		if removed || err != nil {
 			return err
 		}
@@ -292,7 +297,7 @@ func SweepChatWorkDirs(d *db.DB, dbPath string) (int, error) {
 	removed := 0
 	errs := []error{err}
 	for _, conv := range orphans {
-		ok, err := removeIfFree(ChatWorkDir(dbPath, conv))
+		ok, err := removeIfFree(dbPath, conv)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -303,57 +308,115 @@ func SweepChatWorkDirs(d *db.DB, dbPath string) (int, error) {
 	return removed, errors.Join(errs...)
 }
 
-// RemoveOrphanChatWorkDirs is the clean-up after a delete that does not
-// name its conversations (a meeting's, an idea's, a workbench's): every
-// orphan folder of dbPath's database goes, each waited for as
-// RemoveChatWorkDir waits. Called after the delete committed, off the
-// caller's path.
-func RemoveOrphanChatWorkDirs(d *db.DB, dbPath string) error {
-	orphans, err := orphanChatWorkDirs(d, dbPath)
-	errs := []error{err}
-	for _, conv := range orphans {
-		errs = append(errs, RemoveChatWorkDir(dbPath, conv))
+// RemoveFreeChatWorkDirs removes the own folders of convs, deleted by a
+// CLI run (a workbench's delete), without waiting: a folder a run still
+// holds is left to the next daemon start's sweep. Only the named chats:
+// another chat's folder, even an orphan, is never touched here.
+func RemoveFreeChatWorkDirs(d *db.DB, convs []int64) error {
+	if len(convs) == 0 {
+		return nil
+	}
+	dbPath, err := DatabaseFile(d)
+	if err != nil || dbPath == "" {
+		return err
+	}
+	var errs []error
+	for _, conv := range convs {
+		if conv <= 0 {
+			continue
+		}
+		if _, err := removeIfFree(dbPath, conv); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
 
-// removeIfFree removes dir when no run holds it, under its exclusive lock
-// (so no run can take it meanwhile). removed is true when the folder is
-// gone — removed now or already missing; false while a run holds it.
-func removeIfFree(dir string) (removed bool, err error) {
-	fd, err := openWorkDir(dir)
+// removeIfFree removes conv's own folder under dbPath's chat-work when no
+// run holds it, under its exclusive lock (so no run can take it
+// meanwhile). removed is true when the folder is gone — removed now or
+// already missing; false while a run holds it. Every step after the
+// chat-work levels' check works from the checked folder's descriptor
+// (os.Root), never through the path again: a level swapped for a link
+// after the check cannot send the removal outside the tree.
+func removeIfFree(dbPath string, conv int64) (removed bool, err error) {
+	if ok, err := rootChecked(dbPath); !ok {
+		return err == nil, err // missing: gone; a link: refused
+	}
+	rootDir := chatWorkRoot(dbPath)
+	root, err := os.OpenRoot(rootDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
-	var wd *WorkDirError
-	if errors.As(err, &wd) {
+	if err != nil {
+		return false, fmt.Errorf("opening the chats' work folder: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	// The levels are checked again after the open, and the folder open is
+	// the one the checked path names: so the descriptor is the real, own
+	// folder, whatever is swapped in later.
+	if ok, err := rootChecked(dbPath); !ok {
+		return err == nil, err
+	}
+	if !samePath(root, ".", rootDir) {
+		return false, &WorkDirError{Dir: rootDir, Reason: "it changed while it was checked"}
+	}
+	name := strconv.FormatInt(conv, 10)
+	dir := filepath.Join(rootDir, name)
+	info, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the chat's work folder: %w", err)
+	}
+	if !info.IsDir() {
 		// Not a folder (a link, a file): nothing can hold it.
-		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return false, fmt.Errorf("removing the chat's work folder: %w", err)
 		}
 		return true, nil
 	}
-	if err != nil {
-		return false, err
+	f, err := root.Open(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
 	}
-	defer func() { _ = syscall.Close(fd) }()
+	if err != nil {
+		return false, fmt.Errorf("opening the chat's work folder: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if open, err := f.Stat(); err != nil || !os.SameFile(open, info) {
+		return false, nil // swapped meanwhile: the next try looks again
+	}
 	if chatWorkDirOpenedHook != nil {
 		chatWorkDirOpenedHook(dir)
 	}
+	fd := int(f.Fd())
 	ok, err := flockWorkDir(fd, syscall.LOCK_EX)
 	if err != nil || !ok {
 		return false, err
 	}
 	defer func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }()
-	if !sameDir(fd, dir) {
+	if now, err := root.Lstat(name); err != nil || !os.SameFile(now, info) {
 		// The folder locked is no longer the one at the path (another
 		// clean-up removed it, a run made it again): not ours to remove.
 		return false, nil
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := root.RemoveAll(name); err != nil {
 		return false, fmt.Errorf("removing the chat's work folder: %w", err)
 	}
 	return true, nil
+}
+
+// samePath reports whether name under root is the folder path names now
+// (never through a link at path's last level).
+func samePath(root *os.Root, name, path string) bool {
+	open, err := root.Stat(name)
+	if err != nil {
+		return false
+	}
+	now, err := os.Lstat(path)
+	return err == nil && os.SameFile(open, now)
 }
 
 // openWorkDir opens dir itself (never through a link) for its lock.

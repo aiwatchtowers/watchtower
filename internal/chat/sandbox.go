@@ -150,7 +150,14 @@ func (s *ChildSandbox) WithCwd(cwd string) *ChildSandbox {
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return &c
 	}
-	c.cwds = chatsandbox.Exempt(withResolved([]string{filepath.Clean(cwd)}), s.homes)
+	// Only where cwd leads: a link's own path, lexically inside a protected
+	// folder, is never taken for the folder it resolves to (a link at
+	// ~/Documents/x back to ~/Documents reopens nothing).
+	target := filepath.Clean(cwd)
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
+	c.cwds = chatsandbox.Exempt([]string{target}, s.homes)
 	if len(c.cwds) > 0 {
 		// Cannot fail where NewChildSandboxAt's own call did not: keep its
 		// list then, never a shorter one.

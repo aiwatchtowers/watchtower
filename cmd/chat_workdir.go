@@ -18,6 +18,10 @@ import (
 // or no database file — the private neutral dir with no folder grant.
 type chatPlace struct {
 	cwd string
+	// dbFile is the database file the handle has open (chat.DatabaseFile):
+	// the chat's own folder and its lease live beside it; "" for a
+	// database with no file (no lease, no folder).
+	dbFile string
 	// own: cwd is the chat's own folder, held (release) for the run so its
 	// conversation's delete waits for the run (chat.RemoveChatWorkDir).
 	own bool
@@ -39,16 +43,20 @@ type chatPlace struct {
 func resolveChatPlace(database *db.DB, conv int64, contextType, contextID string, hint int64,
 	readFolder string, warn io.Writer) (chatPlace, error) {
 	noop := func() {}
-	if readFolder != "" {
-		return chatPlace{cwd: readFolder, folder: true, release: noop}, nil
+	file, err := chat.DatabaseFile(database)
+	if err != nil {
+		// Never taken for a fileless database: no shared neutral folder.
+		return chatPlace{}, err
 	}
-	file := chat.DatabaseFile(database)
+	if readFolder != "" {
+		return chatPlace{cwd: readFolder, dbFile: file, folder: true, release: noop}, nil
+	}
 	if conv <= 0 || file == "" {
 		dir, err := chat.PrepareNeutralWorkDir(warn)
 		if err != nil {
 			return chatPlace{}, err
 		}
-		return chatPlace{cwd: dir, release: noop}, nil
+		return chatPlace{cwd: dir, dbFile: file, release: noop}, nil
 	}
 	wb, err := tools.ResolveChatWorkbench(context.Background(), database, contextType, contextID, hint)
 	if err != nil {
@@ -59,13 +67,13 @@ func resolveChatPlace(database *db.DB, conv int64, contextType, contextID string
 		return chatPlace{}, err
 	}
 	if !own {
-		return chatPlace{cwd: cwd, folder: true, release: noop}, nil
+		return chatPlace{cwd: cwd, dbFile: file, folder: true, release: noop}, nil
 	}
 	release, err := chat.HoldChatWorkDir(file, conv)
 	if err != nil {
 		return chatPlace{}, err
 	}
-	return chatPlace{cwd: cwd, own: true, release: release}, nil
+	return chatPlace{cwd: cwd, dbFile: file, own: true, release: release}, nil
 }
 
 // builtin is the gate's built-in context for the place: reads inside cwd
@@ -101,15 +109,14 @@ func warnSandboxless(warn io.Writer, err error) {
 	fmt.Fprintf(warn, "chat built-ins are off: the file sandbox is not available: %v\n", err)
 }
 
-// chatLeaseDirOf is the lease folder of the database the handle has open
-// (chat.DatabaseFile); "" for a database with no file, which takes no
-// lease — never a folder beside a relative ":memory:" path.
-func chatLeaseDirOf(database *db.DB) string {
-	file := chat.DatabaseFile(database)
-	if file == "" {
+// leaseDir is the lease folder of the place's database file; "" for a
+// database with no file, which takes no lease — never a folder beside a
+// relative ":memory:" path.
+func (p chatPlace) leaseDir() string {
+	if p.dbFile == "" {
 		return ""
 	}
-	return chatLeaseDir(file)
+	return chatLeaseDir(p.dbFile)
 }
 
 // withoutBuiltins is a warm Claude session on a machine without the file
@@ -153,4 +160,15 @@ func (q sandboxlessQuerier) QuerySync(ctx context.Context, systemPrompt, userMes
 		return text, u, err
 	}
 	return ai.SandboxlessNotice + "\n\n" + text, u, nil
+}
+
+// sweepChatWorkDirs is the daemon start's sweep of the chat folders beside
+// the file the handle has open; a failed read of that file is the sweep's
+// error, never taken for a database with no file.
+func sweepChatWorkDirs(database *db.DB) (int, error) {
+	file, err := chat.DatabaseFile(database)
+	if err != nil {
+		return 0, err
+	}
+	return chat.SweepChatWorkDirs(database, file)
 }
