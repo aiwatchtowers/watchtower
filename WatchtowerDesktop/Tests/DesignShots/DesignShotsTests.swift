@@ -118,6 +118,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CoachRepoPRsShotFixtures.shots)
     }
 
+    /// The coach v2 Accepted edits rows (#2594).
+    func testCoachSignalsShotsRender() throws {
+        try renderShots(CoachSignalsShotFixtures.shots)
+    }
+
     /// The Workchat agents list and live steps spec's mockups (#2065).
     func testWorkchatAgentsMockShotsRender() throws {
         try renderShots(WorkchatAgentsMockShotFixtures.shots)

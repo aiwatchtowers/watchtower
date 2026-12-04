@@ -680,6 +680,7 @@ enum DesignShotCatalog {
             + ClosedAsksShotFixtures.shots
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
+            + CoachSignalsShotFixtures.shots // Coach v2 Accepted edits: signal, context, not measured (#2594).
             + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
             + JiraBoardSearchShotFixtures.shots // Jira board search and filters (spec 2026-12-01 §2).
@@ -753,6 +754,7 @@ enum DesignShotFixtures {
         AgentSettingsShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
+        CoachSignalsShotFixtures.cleanUp()
         InboxFolderMenuShotFixtures.cleanUp()
         InboxApprovalsShotFixtures.cleanUp()
         InboxFeedStateShotFixtures.cleanUp()
