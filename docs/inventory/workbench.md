@@ -2792,7 +2792,7 @@ owner never saw.
 
 **Status:** Enforced from the `record_decision` task of the session decisions plan (`docs/superpowers/plans/2026-12-04-session-decisions.md`); the column, its CHECK and the insert are in place with migration `00219` (#2640, owner approved in ask #2123)
 
-**Observable:** `session_decisions.decided_by` is `owner`, `watchman` or `agent` (a CHECK), and is set by Go at write time from the session's own state (a linked ask the owner answered, the twin's decided item, else `agent`). `record_decision` has no argument that names it, and a tool argument naming who decided is not read. An agent's claim "the owner decided this" reaches the journal only as `owner_quote`, a quote shown as the agent's words.
+**Observable:** `session_decisions.decided_by` is `owner`, `watchman` or `agent` (a CHECK), and is set by Go at write time, never taken from tool arguments (`record_decision` has no such argument). `owner` = the decision's `ask_id` names an ask filed by this session, answered and not answered by the twin, or an `owner_quote` verified against an owner turn of the session's transcripts (a substring of one owner turn with at least 3 words, or equal to a whole owner turn); `watchman` = this session's ask answered by the twin; `agent` = neither. An unverified quote, an open ask, another session's or workbench's ask, or both sources at once are refused, never stored.
 
 **Why locked:** the journal is how the owner audits what was decided on their behalf; if the agent could write `owner`, a decision the agent made alone would read as approved.
 

@@ -114,3 +114,10 @@ func TestCountSessionDecisions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, SessionDecisionCounts{Total: 4, Owner: 1, Watchman: 1, Agent: 2}, got)
 }
+
+func TestGetSessionDecision_MissingIsNilNil(t *testing.T) {
+	d, _, _ := decisionBench(t)
+	got, err := d.GetSessionDecision(context.Background(), 9999)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+}

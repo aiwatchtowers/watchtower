@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -76,12 +77,14 @@ func (db *DB) CountSessionDecisions(ctx context.Context, sessionID int64) (Sessi
 	return c, nil
 }
 
-// GetSessionDecision returns one decision, or sql.ErrNoRows wrapped when
-// there is none.
+// GetSessionDecision returns one decision, or (nil, nil) when there is none.
 func (db *DB) GetSessionDecision(ctx context.Context, id int64) (*SessionDecision, error) {
 	var d SessionDecision
 	err := db.QueryRowContext(ctx, `SELECT `+sessionDecisionColumns+` FROM session_decisions WHERE id = ?`, id).
 		Scan(&d.ID, &d.WorkbenchID, &d.SessionID, &d.TargetID, &d.AskID, &d.DecidedBy, &d.Decision, &d.Why, &d.IfWrong, &d.OwnerQuote, &d.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("reading session decision %d: %w", id, err)
 	}

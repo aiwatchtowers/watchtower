@@ -15,7 +15,12 @@ import (
 // sdecWrite matches every statement form that changes or removes a
 // session_decisions row (docs/inventory/workbench.md SDEC-02). Case-folded,
 // any whitespace between the words, an optional quote around the table.
-var sdecWrite = regexp.MustCompile("(?is)(?:\\bUPDATE(?:\\s+OR\\s+\\w+)?|\\bDELETE\\s+FROM|\\bREPLACE\\s+INTO|\\bINSERT\\s+OR\\s+REPLACE\\s+INTO)\\s+[\"`\\[]?session_decisions\\b")
+var sdecWrite = regexp.MustCompile("(?is)(?:\\bUPDATE(?:\\s+OR\\s+\\w+)?|\\bDELETE\\s+FROM|\\bREPLACE\\s+INTO|\\bINSERT\\s+OR\\s+REPLACE\\s+INTO)\\s+" + sdecTable +
+	"|\\bINSERT\\s+(?:OR\\s+\\w+\\s+)?INTO\\s+" + sdecTable + "[^;`]*?\\bDO\\s+UPDATE\\b")
+
+// sdecTable is the table with an optional schema qualifier (main., temp.) and
+// quote around either part.
+const sdecTable = "(?:[\"`\\[]?\\w+[\"`\\]]?\\s*\\.\\s*)?[\"`\\[]?session_decisions\\b"
 
 // SDEC-02: the decisions journal is append-only. No source names an UPDATE,
 // DELETE or REPLACE of session_decisions — no file is exempt: the folder
@@ -33,7 +38,8 @@ func TestSDEC02_SessionDecisionsAreAppendOnly(t *testing.T) {
 				return err
 			}
 			if d.IsDir() {
-				if d.Name() == "migrations" || d.Name() == ".build" || d.Name() == "node_modules" {
+				if d.Name() == "migrations" || d.Name() == ".build" || d.Name() == "node_modules" ||
+					d.Name() == "DerivedData" || d.Name() == "SourcePackages" {
 					return filepath.SkipDir
 				}
 				return nil
@@ -75,6 +81,10 @@ func TestSDEC02_GuardPatternCatchesEveryWriteForm(t *testing.T) {
 		"REPLACE INTO session_decisions (id) VALUES (1)",
 		"INSERT OR REPLACE INTO session_decisions (id) VALUES (1)",
 		"UPDATE \"session_decisions\" SET why = ''",
+		"UPDATE main.session_decisions SET why = ''",
+		"DELETE FROM main . session_decisions",
+		"INSERT INTO session_decisions (session_id, decision) VALUES (1, 'x') ON CONFLICT(session_id, decision) DO UPDATE SET why = 'y'",
+		"INSERT INTO main.session_decisions (session_id, decision) VALUES (1, 'x')\n ON CONFLICT DO UPDATE SET why = 'y'",
 	} {
 		assert.True(t, sdecWrite.MatchString(bad), bad)
 	}
