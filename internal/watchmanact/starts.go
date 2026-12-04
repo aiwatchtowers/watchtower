@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/agentkind"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/watchman"
 	"watchtower/internal/workbenchgit"
 )
@@ -383,7 +384,7 @@ func (t *Twin) startFailed(ctx context.Context, r StartReq, id int64, startErr e
 	if failed < MaxAttempts {
 		return fmt.Errorf("watchman start on target %d failed (try %d of %d): %w", r.TargetID, failed, MaxAttempts, startErr)
 	}
-	_, err = t.giveUp(ctx, r, id, watchman.Clip(startErr.Error(), errorTextLimit), now)
+	_, err = t.giveUp(ctx, r, id, watchman.Clip(logredact.Full(startErr), errorTextLimit), now)
 	return err
 }
 

@@ -2,6 +2,7 @@ package sessionstart
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/logredact"
 	"watchtower/internal/workbenchgit"
 )
 
@@ -102,7 +104,8 @@ func TestPlacement_UnattendedStartFailsWithoutItsWorktree(t *testing.T) {
 			w := newWorld(t)
 			wb := w.wb
 			if tc.include {
-				cmd := exec.Command("git", "config", "include.path", filepath.Join(t.TempDir(), "other"))
+				// The refusal names the key, and this key carries a path.
+				cmd := exec.Command("git", "config", "includeIf.gitdir:/planted-dir/planted-file.path", filepath.Join(t.TempDir(), "other"))
 				cmd.Dir = w.folder
 				out, err := cmd.CombinedOutput()
 				require.NoError(t, err, "%s", out)
@@ -127,6 +130,14 @@ func TestPlacement_UnattendedStartFailsWithoutItsWorktree(t *testing.T) {
 			r := w.row(res.SessionID)
 			assert.True(t, r.failed, "the row is failed")
 			assert.NotEmpty(t, r.agentError)
+			assert.Equal(t, logredact.Full(err), w.notice(res.SessionID), "the row keeps the whole reason")
+			assert.True(t, strings.HasPrefix(logredact.Full(err), r.agentError), "agent_error is its clipped start")
+			if tc.include {
+				// FILES-01: what a log line prints (%v) names no path; the
+				// row and the owner's card (logredact.Full) keep it.
+				assert.NotContains(t, fmt.Sprintf("%v", err), "planted")
+				assert.Contains(t, w.notice(res.SessionID), "planted-dir/planted-file")
+			}
 			assert.Empty(t, r.branch)
 			assert.Empty(t, w.list(), "nothing launched in the shared folder")
 		})

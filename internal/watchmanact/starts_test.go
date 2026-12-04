@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // startEnv is a twinEnv whose target is armed itself, with a fake clock and
@@ -748,4 +750,25 @@ func TestStart_CyclicAncestryNoStart(t *testing.T) {
 		assert.False(t, e.mustStart(r))
 	}
 	assert.Zero(t, e.calls)
+}
+
+// A start error with git's words in it (sessionstart's unattended worktree
+// refusal, a logredact.DetailError) reaches the owner's card whole, while
+// the error the caller logs fingerprints them (FILES-01, #2568).
+func TestStart_FailedStartCardKeepsTheFullReason(t *testing.T) {
+	e := newStartEnv(t)
+	item := e.mergeItem(1)
+	e.startErr = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	r := e.req(item)
+	ok, _, err := e.twin.startForTarget(context.Background(), r)
+	assert.False(t, ok)
+	require.Error(t, err)
+	assert.NotContains(t, fmt.Sprintf("%v", err), "planted", "the logged form")
+	for i := 1; i < MaxAttempts; i++ {
+		e.now = e.now.Add(StartRetryAfter)
+		_, _, _ = e.twin.startForTarget(context.Background(), r)
+	}
+	cards := e.driveCards(db.WatchmanCardStartFailed)
+	require.Len(t, cards, 1)
+	assert.Contains(t, cards[0].ParkReason, "/planted-dir/planted-file")
 }
