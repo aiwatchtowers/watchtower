@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -106,11 +107,15 @@ type driftCache struct {
 	// (known answers only), and the commits a base gained since one.
 	ancestor map[string]bool
 	gained   map[string][]string
+	// readable: a content read passed the filter guard in this run
+	// (contentReadable). It only lets stored squash answers be used; every
+	// real content read still lists the filter config itself.
+	readable bool
 }
 
-// openCache keys the cache by the repository's common git directory, so
-// every worktree of one repository shares it, and loads it; a cache that
-// cannot be opened leaves g.cacheNote.
+// openCache keys the cache by the repository's common git directory and the
+// folder (a diff read from a subdirectory can differ: diff.relative), and
+// loads it; a cache that cannot be opened leaves g.cacheNote.
 func (g *gitState) openCache(ctx context.Context) {
 	out, _, err := g.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
@@ -123,7 +128,15 @@ func (g *gitState) openCache(ctx context.Context) {
 	if resolved, err := filepath.EvalSymlinks(common); err == nil {
 		common = resolved
 	}
-	sum := sha256.Sum256([]byte(filepath.Clean(common)))
+	folder, err := filepath.Abs(g.o.Folder)
+	if err != nil {
+		g.cacheNote = cacheNotSaved(err)
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(folder); err == nil {
+		folder = resolved
+	}
+	sum := sha256.Sum256([]byte(filepath.Clean(common) + "\x00" + filepath.Clean(folder)))
 	now := g.o.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -308,12 +321,27 @@ func (g *gitState) reflogCached(ctx context.Context, branch, sha string) branchR
 	return r
 }
 
+// contentReadable: a content read passes the folder's filter guard now —
+// one probe diff (empty: a commit against itself) through the Runner, the
+// first time in a run a stored squash answer would stand in for one. A
+// refusal fails the branch (and leaves the guard note) as the read itself
+// would have; it is asked again next time.
+func (g *gitState) contentReadable(ctx context.Context) bool {
+	if g.cache.readable {
+		return true
+	}
+	base := g.bases[0]
+	_, _, err := g.git(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--quiet", base, base)
+	g.cache.readable = err == nil
+	return err == nil
+}
+
 // reflogKeyOf is the identity of ref's reflog file, <common dir>/logs/<ref>
 // (one stat, no git); ok false with the cache off, under reftable, for a
-// name that is no plain path below logs/, or when stat fails other than
-// "does not exist".
+// name that is no plain path below logs/, for a symbolic ref (git may read
+// its target's reflog), or when stat fails other than "does not exist".
 func (c *driftCache) reflogKeyOf(ref string) (reflogKey, bool) {
-	if c == nil || c.reftable || !plainRefPath(ref) {
+	if c == nil || c.reftable || !plainRefPath(ref) || !c.plainRef(ref) {
 		return reflogKey{}, false
 	}
 	st, err := os.Stat(filepath.Join(c.commonDir, "logs", filepath.FromSlash(ref)))
@@ -324,6 +352,25 @@ func (c *driftCache) reflogKeyOf(ref string) (reflogKey, bool) {
 		return reflogKey{}, false
 	}
 	return reflogKey{Size: st.Size(), MTime: st.ModTime().UnixNano()}, true
+}
+
+// plainRef: ref is no symbolic ref — its loose file, if any, does not start
+// with "ref: " (a packed ref cannot be symbolic). A read error is "no".
+func (c *driftCache) plainRef(ref string) bool {
+	f, err := os.Open(filepath.Join(c.commonDir, filepath.FromSlash(ref)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	head := make([]byte, 5)
+	n, err := io.ReadFull(f, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return false
+	}
+	return string(head[:n]) != "ref: "
 }
 
 // plainRefPath: every /-separated part of ref is a plain file name.
@@ -366,9 +413,9 @@ func (g *gitState) refGone(ref string) bool {
 	return false
 }
 
-// save merges this run's entries over the file as it is now (another run
-// may have written it since the load: its entries are kept unless this run
-// read the same ref), prunes, and writes a temp file renamed over the old
+// save merges the entries this run stored over the file as it is now
+// (another run may have written or pruned it since the load: everything
+// else comes from that fresh read), prunes, and writes a temp file renamed over the old
 // one, so a reader never sees half a file. Two writers racing lose at most
 // one's entries, which cost a recompute. Other files of the directory not
 // written for cacheMaxIdle are deleted.
@@ -378,10 +425,8 @@ func (c *driftCache) save(gone func(ref string) bool) error {
 		return err
 	}
 	refs := c.read()
-	for ref, e := range c.refs {
-		if _, onDisk := refs[ref]; c.touched[ref] || !onDisk {
-			refs[ref] = e
-		}
+	for ref := range c.touched {
+		refs[ref] = c.refs[ref]
 	}
 	for ref, e := range refs {
 		if !c.touched[ref] && (c.now.Sub(e.LastUsed) > cacheMaxIdle || gone(ref)) {

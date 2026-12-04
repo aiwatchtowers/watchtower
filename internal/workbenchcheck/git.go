@@ -919,6 +919,12 @@ func cherryVerdict(answer string) verdict {
 // records the answer.
 func (g *gitState) squashMerged(ctx context.Context, sha, base string, prev, next *baseMemo) verdict {
 	if prev != nil && prev.Squash != "" {
+		// A stored answer is used only where a content read is allowed now:
+		// a cold run whose filter guard refuses says unknown, with its note.
+		if !g.contentReadable(ctx) {
+			g.fail()
+			return unknown
+		}
 		next.Squash, next.Fork, next.DiffID, next.Window = prev.Squash, prev.Fork, prev.DiffID, prev.Window
 		switch {
 		case prev.Squash == squashEmptyDiff:

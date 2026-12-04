@@ -97,13 +97,21 @@ func recordGit(calls *[]string) Runner {
 }
 
 // perBranch is the calls that read one branch's merge state: none of them
-// runs for a branch whose verdict the cache answers.
-func perBranch(calls []string) []string {
+// runs for a branch whose verdict the cache answers. The filter-guard probe
+// (diff --quiet, once per run) is not one of them. With a git before 2.41
+// (no %(ahead-behind)) every not-contained branch's ahead is counted per
+// run, so there the list is empty: such tests assert only warm == cold.
+func perBranch(t *testing.T, dir string, calls []string) []string {
+	t.Helper()
+	if !hasAheadBehind(t, dir) {
+		return nil
+	}
 	var out []string
 	for _, c := range calls {
 		f := strings.Fields(c)
 		switch {
-		case f[0] == "cherry", f[0] == "diff", f[0] == "patch-id", f[0] == "reflog",
+		case f[0] == "diff" && !slices.Contains(f, "--quiet"),
+			f[0] == "cherry", f[0] == "patch-id", f[0] == "reflog",
 			f[0] == "merge-base" && f[1] != "--is-ancestor",
 			f[0] == "rev-list" && f[1] == "--count",
 			f[0] == "log" && f[1] == "-p":
@@ -111,6 +119,13 @@ func perBranch(calls []string) []string {
 		}
 	}
 	return out
+}
+
+// hasAheadBehind: the git the check runs knows %(ahead-behind) (2.41+).
+func hasAheadBehind(t *testing.T, dir string) bool {
+	t.Helper()
+	_, _, err := ExecRunner(context.Background(), dir, nil, "git", "for-each-ref", "--count=1", "--format=%(ahead-behind:HEAD)")
+	return err == nil
 }
 
 func hasCall(calls []string, prefix string) bool {
@@ -194,7 +209,7 @@ func TestDriftCache_WarmEqualsCold(t *testing.T) {
 	warmEqualsCold(t, dir, cacheDir, board, nil) // fills the cache
 	var calls []string
 	warmEqualsCold(t, dir, cacheDir, board, &calls)
-	if got := perBranch(calls); len(got) != 0 {
+	if got := perBranch(t, dir, calls); len(got) != 0 {
 		t.Fatalf("nothing moved, yet the warm run read branches: %q", got)
 	}
 	moves := []struct {
@@ -296,9 +311,10 @@ func TestDriftCache_NewSquashFoundWarm(t *testing.T) {
 	mustKinds(t, warmEqualsCold(t, dir, cacheDir, board, &calls), map[int][]string{1: {KindMergedOpen}})
 	// The branch's diff and fork are not read again: the stored patch id is
 	// compared with the commits main gained.
-	if hasCall(calls, "diff ") || slices.ContainsFunc(calls, func(c string) bool {
-		return strings.HasPrefix(c, "merge-base ") && !strings.Contains(c, "--is-ancestor")
-	}) {
+	if slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "diff ") && !strings.Contains(c, "--quiet") }) ||
+		slices.ContainsFunc(calls, func(c string) bool {
+			return strings.HasPrefix(c, "merge-base ") && !strings.Contains(c, "--is-ancestor")
+		}) {
 		t.Fatalf("the squash must be found from the stored patch id: %q", calls)
 	}
 }
@@ -451,7 +467,7 @@ func TestDriftCache_OpenOnlyKeepsClosedEntries(t *testing.T) {
 	}
 	var calls []string
 	warmEqualsCold(t, dir, cacheDir, board, &calls)
-	if got := perBranch(calls); len(got) != 0 {
+	if got := perBranch(t, dir, calls); len(got) != 0 {
 		t.Fatalf("the full run after a hook run must stay warm: %q", got)
 	}
 }
@@ -471,7 +487,7 @@ func TestDriftCache_CaseFoldedBranchKept(t *testing.T) {
 	warmEqualsCold(t, dir, cacheDir, board, &calls)
 	// A ref only found in another case is resolved on its own every run, so
 	// its ahead and behind are counted (rev-list --count): the key's check.
-	if got := slices.DeleteFunc(perBranch(calls), func(c string) bool { return strings.HasPrefix(c, "rev-list --count ") }); len(got) != 0 {
+	if got := slices.DeleteFunc(perBranch(t, dir, calls), func(c string) bool { return strings.HasPrefix(c, "rev-list --count ") }); len(got) != 0 {
 		t.Fatalf("the second run must be warm: %q", got)
 	}
 	if _, f := readCacheFile(t, cacheDir); f.Refs["refs/heads/Feature/X"] == nil {
@@ -706,10 +722,10 @@ func TestDriftCache_WarmRunGitCalls(t *testing.T) {
 	}
 	cold3, warm3 := warm(board[:3])
 	cold30, warm30 := warm(board)
-	if len(warm3) != len(warm30) {
+	if hasAheadBehind(t, dir) && len(warm3) != len(warm30) {
 		t.Fatalf("warm runs: %d git calls for 3 branches, %d for 30:\n%q\n%q", len(warm3), len(warm30), warm3, warm30)
 	}
-	if got := perBranch(warm30); len(got) != 0 {
+	if got := perBranch(t, dir, warm30); len(got) != 0 {
 		t.Fatalf("warm per-branch calls: %q", got)
 	}
 	t.Logf("git calls: 3 branches cold %d warm %d; 30 branches cold %d warm %d", len(cold3), len(warm3), len(cold30), len(warm30))
@@ -722,7 +738,7 @@ func TestDriftCache_WarmRunGitCalls(t *testing.T) {
 	warmEqualsCold(t, fixture, cacheDir, fb, &c)
 	warmEqualsCold(t, fixture, cacheDir, fb, &w)
 	t.Logf("drift fixture: cold %d git calls, warm %d: %q", len(c), len(w), w)
-	if got := perBranch(w); len(got) != 0 {
+	if got := perBranch(t, fixture, w); len(got) != 0 {
 		t.Fatalf("warm per-branch calls on the fixture: %q", got)
 	}
 }
@@ -795,4 +811,95 @@ func snapshotFiles(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+// A filter driver the guard cannot blank, added after the cache was filled:
+// with base unmoved, the stored squash answer is not used — the run says
+// unknown with the guard's note, as a run without the cache does.
+func TestDriftCache_FilterGuardSameAsCold(t *testing.T) {
+	dir := smallRepo(t)
+	gitRun(t, dir, "merge", "-q", "--squash", "sq2")
+	gitRun(t, dir, "commit", "-q", "-m", "squash sq2")
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "in_progress", "sq2", time.Hour)}
+	mustKinds(t, warmEqualsCold(t, dir, cacheDir, board, nil), map[int][]string{1: {KindMergedOpen}})
+	gitRun(t, dir, "config", "filter.a=b.clean", "cat")
+	r := warmEqualsCold(t, dir, cacheDir, board, nil)
+	mustKinds(t, r, map[int][]string{})
+	if !slices.ContainsFunc(r.Notes, func(n string) bool { return strings.Contains(n, "squash-merge checks skipped") }) {
+		t.Fatalf("want the filter-guard note, got %q", r.Notes)
+	}
+	// Once the driver is gone, the stored answer stands again.
+	gitRun(t, dir, "config", "--unset", "filter.a=b.clean")
+	mustKinds(t, warmEqualsCold(t, dir, cacheDir, board, nil), map[int][]string{1: {KindMergedOpen}})
+}
+
+// Two bench folders of one repository — its root and a subdirectory, with
+// diff.relative, so their squash diffs differ — keep separate files and each
+// gets its own answer warm.
+func TestDriftCache_FilePerFolder(t *testing.T) {
+	dir := smallRepo(t)
+	if err := os.Mkdir(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, dir, "sub/a.txt", "a\n", "sub")
+	gitRun(t, dir, "merge", "-q", "--squash", "sq2")
+	gitRun(t, dir, "commit", "-q", "-m", "squash sq2")
+	gitRun(t, dir, "config", "diff.relative", "true")
+	sub := filepath.Join(dir, "sub")
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "in_progress", "sq2", time.Hour)}
+	for range 2 {
+		mustKinds(t, warmEqualsCold(t, dir, cacheDir, board, nil), map[int][]string{1: {KindMergedOpen}})
+		mustKinds(t, warmEqualsCold(t, sub, cacheDir, board, nil), map[int][]string{})
+	}
+	if files := cacheFiles(t, cacheDir); len(files) != 2 {
+		t.Fatalf("want one file per folder, got %v", files)
+	}
+}
+
+// A symbolic local branch's reflog may be its target's: never cached.
+func TestDriftCache_SymbolicBranchReflogNotCached(t *testing.T) {
+	dir := smallRepo(t)
+	cutBranch(t, dir, "ffb", "ffb.txt")
+	gitRun(t, dir, "merge", "-q", "--ff-only", "ffb")
+	gitRun(t, dir, "symbolic-ref", "refs/heads/sym", "refs/heads/ffb")
+	cacheDir := t.TempDir()
+	board := []db.BoardNode{node(1, "in_progress", "sym", time.Hour)}
+	warmEqualsCold(t, dir, cacheDir, board, nil)
+	var calls []string
+	warmEqualsCold(t, dir, cacheDir, board, &calls)
+	if !hasCall(calls, "reflog show --format=%H %gs refs/heads/sym") {
+		t.Fatalf("a symbolic branch's reflog must be read every run: %q", calls)
+	}
+	if _, f := readCacheFile(t, cacheDir); f.Refs["refs/heads/sym"] != nil && f.Refs["refs/heads/sym"].Reflog != nil {
+		t.Fatalf("stored a symbolic branch's reflog: %+v", f.Refs["refs/heads/sym"])
+	}
+}
+
+// A run that loaded the file before another run pruned a ref, and never
+// read that ref itself, does not bring the entry back.
+func TestDriftCache_PrunedEntryNotResurrected(t *testing.T) {
+	dir := smallRepo(t)
+	cacheDir := t.TempDir()
+	warmEqualsCold(t, dir, cacheDir, []db.BoardNode{node(1, "in_progress", "gone", time.Hour), node(2, "done", "open", time.Hour)}, nil)
+	ctx := context.Background()
+	o := Options{Folder: dir, Now: testNow, Run: ExecRunner, CacheDir: cacheDir}
+	a, b := newGitState(ctx, o), newGitState(ctx, o)
+	gitRun(t, dir, "branch", "-q", "-D", "gone")
+	a.wanted, b.wanted = []string{"gone"}, []string{"open"}
+	if tip := a.branchState(ctx, "gone"); tip.state != tipMissing {
+		t.Fatalf("gone: %+v", tip)
+	}
+	if note := a.saveCache(); note != "" {
+		t.Fatal(note)
+	}
+	b.branchState(ctx, "open")
+	if note := b.saveCache(); note != "" {
+		t.Fatal(note)
+	}
+	_, f := readCacheFile(t, cacheDir)
+	if f.Refs["refs/heads/gone"] != nil || f.Refs["refs/heads/open"] == nil {
+		t.Fatalf("want gone to stay pruned and open kept: %+v", f.Refs)
+	}
 }
