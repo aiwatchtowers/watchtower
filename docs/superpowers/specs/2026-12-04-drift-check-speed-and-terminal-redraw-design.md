@@ -47,7 +47,8 @@ of one repository shares it. It holds:
 - per base (`origin/main`, `main`): `checked` — the base tip sha the entries
   were last brought up to.
 - per branch ref (`refs/heads/x`, `refs/remotes/origin/x`), keyed by
-  (ref, tip sha): the fork sha per base; the patch id of the branch's whole
+  (ref, tip sha): per base the fork sha and the ahead count it was computed
+  with; the entry's last-used time; the patch id of the branch's whole
   diff (squash test); the patch ids of the branch's own commits not yet found
   on the base (cherry test); the squash-matching base commit when one was
   found; and for a local branch the reflog result (`tipHere`, `ownCommit`)
@@ -60,7 +61,10 @@ reports.** Merged-by-containment (merge commit, fast-forward) is never cached:
 `for-each-ref`'s ahead/behind decides it every run, as today. Per branch and
 base:
 
-1. No entry, tip moved, base rewritten (`checked` is not an ancestor of the
+1. No entry, tip moved, the ahead count from this run's `for-each-ref`
+   differs from the stored one (with the tip fixed, the fork moves only when
+   the base gained some of the branch's commits, and that lowers ahead — the
+   cold run would diff from the new fork), base rewritten (`checked` is not an ancestor of the
    base tip — read from the first-parent map the check already loads, else
    one `merge-base --is-ancestor`), or version changed → today's full path;
    its results are stored.
@@ -114,8 +118,11 @@ file in the same directory and renames it. Two writers racing: the last
 rename wins; the loser's entries are recomputed next run. No lock, because a
 lost entry costs one recompute and never a wrong verdict.
 
-Pruning: a write drops entries for refs the run's `for-each-ref` did not
-return, and deletes any other `*.json` (and stray temp file) in the cache
+Pruning: a write drops an entry only when its ref was asked for in this
+run's `for-each-ref` and not returned (the branch is gone) or when it was not
+used for 30 days. Entries this run never asked about — a closed target's
+branch skipped by the hooks' `OpenOnly` — are kept as they are. A write also
+deletes any other `*.json` (and stray temp file) in the cache
 directory not modified for 30 days — a deleted repository's file goes then.
 
 ### Failure modes
@@ -125,6 +132,8 @@ directory not modified for 30 days — a deleted repository's file goes then.
 | Branch force-pushed or rebased | tip differs → full path | `TestDriftCache_TipMovedRecomputes` |
 | Default branch rewritten (force-push of main) | `checked` not an ancestor → that base's entries dropped, full path | `TestDriftCache_BaseRewrittenDropsEntries` |
 | New squash merge lands on main | step 4 compares the base's new commits with the stored diff patch id → `merged_but_open` | `TestDriftCache_NewSquashFoundWarm` |
+| Base gains part of the branch's commits (fork moves) | ahead differs from the stored count → full path → same verdict as a cold run | `TestDriftCache_ForkMovedRecomputes` |
+| Hook run (`OpenOnly`) after a full Desktop run | closed targets' entries are kept, the next Desktop run stays warm | `TestDriftCache_OpenOnlyKeepsClosedEntries` |
 | Squash match falls out of the newest 200 | `rev-list --count M..<base>` ≥ 200 → full path → same verdict as a cold run | `TestDriftCache_SquashWindowSameAsCold` |
 | Base gains ≥ 200 commits at once | full squash path | `TestDriftCache_BigBaseJumpFullPath` |
 | Rebase merge lands while behind ≤ 200 | step 3 empties the unmatched set → merged | `TestDriftCache_RebaseMergeFoundWarm` |
@@ -138,7 +147,7 @@ directory not modified for 30 days — a deleted repository's file goes then.
 | Process killed mid-write | temp file never renamed; old file intact | covered by temp+rename; `TestDriftCache_WriteIsAtomic` |
 | Deadline mid-run | only finished verdicts stored; `incomplete` as today | `TestDriftCache_DeadlineStoresFinishedOnly` |
 | Two writers | last rename wins, both results valid | `TestDriftCache_ConcurrentWritersMerge` |
-| Warm and cold give the same report | for every branch kind of the fixture repo (merged by merge commit, fast-forward, rebase, squash, open, fresh, deleted) and after each base move, a run with the warm cache and one with an empty cache give equal reports | `TestDriftCache_WarmEqualsCold` |
+| Warm and cold give the same report | for every branch kind of the fixture repo (merged by merge commit, fast-forward, rebase, squash, partly merged so the fork moves, open, fresh, deleted) and after each base move, a run with the warm cache and one with an empty cache give equal reports | `TestDriftCache_WarmEqualsCold` |
 
 ### Guards (PROJ-07, `docs/inventory/workbench.md:685`)
 
