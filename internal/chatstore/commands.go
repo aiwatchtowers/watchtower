@@ -165,6 +165,11 @@ func meetingsDelete(ctx context.Context, c *tower.Ctx, q api.MeetingsDeleteReque
 	if err == nil && audio != "" {
 		removeStoredFile(audio)
 	}
+	if err == nil && out.Deleted {
+		// The recording's chat went with it: its folder too (a private
+		// meeting's notes must not outlive it).
+		removeOrphanWorkDirs(c.DB, dbFile(ctx, c.DB))
+	}
 	return out, err
 }
 
@@ -294,7 +299,7 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 	if rerr := RemoveConversationFiles(filesRoot(ctx, c.DB), q.ConversationID); rerr != nil {
 		log.Printf("chat.delete: chat %d deleted, its attachment folder was not removed", q.ConversationID)
 	}
-	removeWorkDirs(dbDir(ctx, c.DB), []int64{q.ConversationID})
+	removeWorkDirs(dbFile(ctx, c.DB), []int64{q.ConversationID})
 	if q.ContextType == TuneContextType {
 		removeTurnLock(ctx, c.DB, q.ConversationID)
 	}
@@ -349,7 +354,7 @@ func chatContext(ctx context.Context, c *tower.Ctx, q api.ChatContextRequest) (a
 		return api.ChatChanged{Changed: ok}, err
 	})
 	if err == nil {
-		removeWorkDirs(dbDir(ctx, c.DB), gone)
+		removeWorkDirs(dbFile(ctx, c.DB), gone)
 	}
 	return out, err
 }
@@ -445,7 +450,7 @@ func chatDeleteEmptyCodeQuestions(ctx context.Context, c *tower.Ctx, q api.ChatD
 		return api.ChatCount{Count: n}, nil
 	})
 	if err == nil {
-		removeWorkDirs(dbDir(ctx, c.DB), gone)
+		removeWorkDirs(dbFile(ctx, c.DB), gone)
 	}
 	return out, err
 }
@@ -455,15 +460,30 @@ func chatDeleteEmptyCodeQuestions(ctx context.Context, c *tower.Ctx, q api.ChatD
 // for a run still holding one, and leaves it to the daemon's start-up sweep
 // when the wait runs out or this process ends first. A var: tests run it
 // inline.
-var removeWorkDirs = func(workspaceDir string, convs []int64) {
-	if workspaceDir == "" || len(convs) == 0 {
+var removeWorkDirs = func(dbPath string, convs []int64) {
+	if dbPath == "" || len(convs) == 0 {
 		return
 	}
 	go func() {
 		for _, conv := range convs {
-			if err := chat.RemoveChatWorkDir(workspaceDir, conv); err != nil {
+			if err := chat.RemoveChatWorkDir(dbPath, conv); err != nil {
 				log.Printf("chat: chat %d deleted, its work folder was not removed", conv)
 			}
+		}
+	}()
+}
+
+// removeOrphanWorkDirs is removeWorkDirs for a delete that does not name
+// its conversations (a meeting's): every orphan chat-work folder of the
+// database goes (chat.RemoveOrphanChatWorkDirs), off the request. A var:
+// tests run it inline.
+var removeOrphanWorkDirs = func(d *db.DB, dbPath string) {
+	if dbPath == "" {
+		return
+	}
+	go func() {
+		if err := chat.RemoveOrphanChatWorkDirs(d, dbPath); err != nil {
+			log.Printf("chat: a deleted chat's work folder was not removed")
 		}
 	}()
 }

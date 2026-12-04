@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 
 	"watchtower/internal/ai"
 	"watchtower/internal/chat"
@@ -33,18 +31,22 @@ type chatPlace struct {
 // chat.ChatCwd for the conversation and the workbench its context (or
 // hint) names, re-read at every run start, so a deleted workbench falls
 // back to the chat's own folder on the next turn (a warm session keeps its
-// folder for its life). A run without a conversation, or on a database
-// with no file, works in the neutral dir.
-func resolveChatPlace(database *db.DB, dbPath string, conv int64, contextType, contextID string, hint int64,
-	readFolder string) (chatPlace, error) {
+// folder for its life). The chat's own folder sits beside the database
+// file the handle has open (chat.DatabaseFile: absolute, whatever path it
+// was opened by). A run without a conversation, or on a database with no
+// file (in memory), works in the private neutral dir (checked as the warm
+// session checks it).
+func resolveChatPlace(database *db.DB, conv int64, contextType, contextID string, hint int64,
+	readFolder string, warn io.Writer) (chatPlace, error) {
 	noop := func() {}
 	if readFolder != "" {
 		return chatPlace{cwd: readFolder, folder: true, release: noop}, nil
 	}
-	if conv <= 0 || !filepath.IsAbs(dbPath) {
-		dir := chat.NeutralWorkDir()
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return chatPlace{}, fmt.Errorf("creating the chat's work folder: %w", err)
+	file := chat.DatabaseFile(database)
+	if conv <= 0 || file == "" {
+		dir, err := chat.PrepareNeutralWorkDir(warn)
+		if err != nil {
+			return chatPlace{}, err
 		}
 		return chatPlace{cwd: dir, release: noop}, nil
 	}
@@ -52,15 +54,14 @@ func resolveChatPlace(database *db.DB, dbPath string, conv int64, contextType, c
 	if err != nil {
 		return chatPlace{}, err
 	}
-	ws := filepath.Dir(dbPath)
-	cwd, own, err := chat.ChatCwd(database, ws, conv, wb)
+	cwd, own, err := chat.ChatCwd(database, file, conv, wb)
 	if err != nil {
 		return chatPlace{}, err
 	}
 	if !own {
 		return chatPlace{cwd: cwd, folder: true, release: noop}, nil
 	}
-	release, err := chat.HoldChatWorkDir(ws, conv)
+	release, err := chat.HoldChatWorkDir(file, conv)
 	if err != nil {
 		return chatPlace{}, err
 	}
@@ -91,9 +92,24 @@ func chatSandboxFor(cwd string) (*chat.ChildSandbox, error) {
 	return s.WithCwd(cwd), nil
 }
 
-// warnSandboxless tells the log why a chat runs without built-ins.
+// warnSandboxless tells the log why a chat runs without built-ins (no log
+// writer: nothing).
 func warnSandboxless(warn io.Writer, err error) {
+	if warn == nil {
+		return
+	}
 	fmt.Fprintf(warn, "chat built-ins are off: the file sandbox is not available: %v\n", err)
+}
+
+// chatLeaseDirOf is the lease folder of the database the handle has open
+// (chat.DatabaseFile); "" for a database with no file, which takes no
+// lease — never a folder beside a relative ":memory:" path.
+func chatLeaseDirOf(database *db.DB) string {
+	file := chat.DatabaseFile(database)
+	if file == "" {
+		return ""
+	}
+	return chatLeaseDir(file)
 }
 
 // withoutBuiltins is a warm Claude session on a machine without the file
@@ -118,7 +134,14 @@ func (q sandboxlessQuerier) Query(ctx context.Context, systemPrompt, userMessage
 	go func() {
 		defer close(out)
 		for c := range in {
-			out <- c
+			select {
+			case out <- c:
+			case <-ctx.Done():
+				// The reader is gone: drain the run's own channel so it ends.
+				for range in {
+				}
+				return
+			}
 		}
 	}()
 	return out, errc, sid

@@ -23,7 +23,7 @@ func TestChatWorkDir_EngineDeleteAndDiscardRemoveTheFolder(t *testing.T) {
 		g.cfg.DBPath = filepath.Join(t.TempDir(), "watchtower.db")
 		g.r = g.newEngine()
 		t.Cleanup(func() { _ = g.r.Close(context.Background()) })
-		ws := filepath.Dir(g.cfg.DBPath)
+		ws := g.cfg.DBPath
 
 		deleted, draft, kept := newConversation(t, g.d), newConversation(t, g.d), newConversation(t, g.d)
 		_, err := g.d.Exec(`INSERT INTO chat_messages (conversation_id, role, text, created_at, turn_id) VALUES (?, 'user', 'hi', 1, 't0')`, kept)

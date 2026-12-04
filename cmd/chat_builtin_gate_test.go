@@ -57,7 +57,11 @@ func insertBuiltinRow(t *testing.T, database *db.DB, conv int64, status, alwaysK
 
 func gateTestDB(t *testing.T) (string, *db.DB) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "watchtower.db")
+	// Resolved (macOS: /var → /private/var), the spelling the handle reports
+	// (chat.DatabaseFile) and the chat folders are made under.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(dir, "watchtower.db")
 	database, err := db.Open(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = database.Close() })
@@ -502,7 +506,7 @@ func liveGatedRunWith(t *testing.T, prompt string, readFolder bool, plant func(c
 	if !readFolder {
 		folder = ""
 		var err error
-		cwd, err = chat.EnsureChatWorkDir(filepath.Dir(dbPath), 7)
+		cwd, err = chat.EnsureChatWorkDir(dbPath, 7)
 		require.NoError(t, err)
 	}
 	if plant != nil {
@@ -819,7 +823,7 @@ func TestOneShotChatRun_CardRecordsTheChildsWorkDir(t *testing.T) {
 	id := waitForBuiltinRow(t, database, 7)
 	var args tools.StoredBuiltinCall
 	require.NoError(t, json.Unmarshal([]byte(actionRow(t, database, id).ArgsJSON), &args))
-	assert.Equal(t, chat.ChatWorkDir(filepath.Dir(dbPath), 7), args.Cwd)
+	assert.Equal(t, chat.ChatWorkDir(dbPath, 7), args.Cwd)
 }
 
 // A creator whose new file is held for a moment (a probe's transient lock)

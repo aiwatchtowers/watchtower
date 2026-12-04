@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
@@ -541,6 +542,12 @@ func runWorkbenchDelete(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	releasePlacement() // the row is gone: a prep that takes the lock now marks nothing ready
+	// Its code questions, spec review threads and "Not clear?" chats went
+	// with it: their own chat-work folders go now. A CLI run does not wait
+	// for a chat still running in one (the daemon's start-up sweep takes it).
+	if _, werr := chat.SweepChatWorkDirs(database, chat.DatabaseFile(database)); werr != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: removing the workbench's chat folders failed: %v (the workbench is deleted anyway)\n", werr)
+	}
 	// The rows are gone; the target images' stored copies go next (PROJ-02).
 	// A failure leaves only files no row names — reported, never undoing the
 	// delete.

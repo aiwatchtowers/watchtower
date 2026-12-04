@@ -197,6 +197,9 @@ func newRegistrySinkFor(reg *tools.Registry, database *db.DB, b tools.Binding, w
 // be written) the run goes on: its rows are then swept by the age rules
 // alone, as before leases.
 func (s *registrySink) holdLease(dir string) (release func()) {
+	if dir == "" {
+		return func() {} // a database with no file: no lease, no sweep of leases
+	}
 	s.leaseDir = dir
 	release, err := holdChatLease(dir, s.token, s.database)
 	if err != nil {
@@ -351,7 +354,7 @@ func (s *registrySink) ExpireOrphans(context.Context) error {
 // rows of a dead earlier run are expired first. place is the chat's folder
 // (resolveChatPlace), whose cwd every card records. The returned close
 // frees the run's lease; the caller closes database after it.
-func newQueryChatGate(cfg *config.Config, database *db.DB, dbPath string, place chatPlace, warn io.Writer) (*chat.StreamGate, func(), error) {
+func newQueryChatGate(cfg *config.Config, database *db.DB, place chatPlace, warn io.Writer) (*chat.StreamGate, func(), error) {
 	if warn == nil {
 		warn = io.Discard
 	}
@@ -361,7 +364,7 @@ func newQueryChatGate(cfg *config.Config, database *db.DB, dbPath string, place 
 	}, warn)
 	// The lease is taken before the sweep, so a run starting beside this
 	// one sees it live, and freed only after the run (closeGate).
-	releaseLease := sink.holdLease(chatLeaseDir(dbPath))
+	releaseLease := sink.holdLease(chatLeaseDirOf(database))
 	g, err := chat.NewStreamGate(chat.GateOptions{
 		Sink: sink, Policy: connectorpolicy.Policy{Disabled: map[string]bool{}},
 		Builtin: place.builtin(), LoadRules: database.ListChatToolRules, WorkDir: place.cwd,

@@ -1255,6 +1255,29 @@ func NeutralWorkDir() string {
 	return filepath.Join(os.TempDir(), neutralWorkDirName)
 }
 
+// PrepareNeutralWorkDir creates NeutralWorkDir and checks it is private as
+// the warm session's spawn does (checkPrivateDir): a run with no chat
+// folder of its own (no conversation, no database file) works there, and
+// with TMPDIR unset it sits in the shared /tmp, where another user could
+// have planted it. A link, a file or another user's folder is a
+// *WorkDirError.
+func PrepareNeutralWorkDir(warn io.Writer) (string, error) {
+	if warn == nil {
+		warn = io.Discard
+	}
+	dir := NeutralWorkDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		if info, lerr := os.Lstat(dir); lerr == nil && !info.IsDir() {
+			return "", &WorkDirError{Dir: dir, Reason: "it is not a folder"}
+		}
+		return "", fmt.Errorf("chat work dir %s: %w", dir, err)
+	}
+	if err := checkPrivateDir(dir, warn); err != nil {
+		return "", err
+	}
+	return dir, nil
+}
+
 // workDir (re)creates the child's working directory — macOS sweeps unused
 // temp entries — and checks it is private before the child runs in it: the
 // child writes there without a card (its own chat-work/<id>), and with

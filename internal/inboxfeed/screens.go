@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
+	"watchtower/internal/chat"
 	"watchtower/internal/db"
 	"watchtower/internal/tower"
 	"watchtower/internal/tower/api"
@@ -396,9 +398,29 @@ func ideaCreate(ctx context.Context, c *tower.Ctx, req api.IdeaCreateRequest) (a
 }
 
 func ideaDelete(ctx context.Context, c *tower.Ctx, req api.ScreenIDRequest) (api.ActResult, error) {
-	return writeScreen(ctx, c, func(tx *sql.Tx) (api.ActResult, error) {
+	out, err := writeScreen(ctx, c, func(tx *sql.Tx) (api.ActResult, error) {
 		return done(db.DeleteIdeaTx(tx, int(req.ID)))
 	})
+	if err == nil && !out.Already {
+		removeChatWorkDirs(c.DB) // its Discuss chat went with it
+	}
+	return out, err
+}
+
+// removeChatWorkDirs removes the own chat-work folders of the chats a
+// delete took with it (an idea's Discuss chat), after the commit and off
+// the request (chat.RemoveOrphanChatWorkDirs: the delete does not name
+// them). A var: tests run it inline.
+var removeChatWorkDirs = func(d *db.DB) {
+	file := chat.DatabaseFile(d)
+	if file == "" {
+		return
+	}
+	go func() {
+		if err := chat.RemoveOrphanChatWorkDirs(d, file); err != nil {
+			log.Printf("ideas: a deleted chat's work folder was not removed")
+		}
+	}()
 }
 
 // ideaConverted is Convert to Target (IdeasViewModel.convert): the target
@@ -439,10 +461,14 @@ func ideaFromChat(ctx context.Context, c *tower.Ctx, req api.IdeaFromChatRequest
 }
 
 func ideaUndoChat(ctx context.Context, c *tower.Ctx, req api.IdeaUndoChatRequest) (api.UndoChatResult, error) {
-	return writeScreen(ctx, c, func(tx *sql.Tx) (api.UndoChatResult, error) {
+	out, err := writeScreen(ctx, c, func(tx *sql.Tx) (api.UndoChatResult, error) {
 		undone, err := db.UndoChatIdeaTx(tx, req.ID, req.CreatedUpdatedAt)
 		return api.UndoChatResult{Undone: undone}, err
 	})
+	if err == nil && out.Undone {
+		removeChatWorkDirs(c.DB)
+	}
+	return out, err
 }
 
 // --- day plan ---

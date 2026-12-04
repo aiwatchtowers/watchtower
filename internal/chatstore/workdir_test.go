@@ -9,19 +9,24 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/chat"
+	"watchtower/internal/db"
 	"watchtower/internal/tower/api"
 )
 
-// inlineWorkDirRemoval runs removeWorkDirs on the caller's goroutine for t.
+// inlineWorkDirRemoval runs removeWorkDirs and removeOrphanWorkDirs on the
+// caller's goroutine for t.
 func inlineWorkDirRemoval(t *testing.T) {
 	t.Helper()
-	prev := removeWorkDirs
-	removeWorkDirs = func(ws string, convs []int64) {
+	prev, prevOrphans := removeWorkDirs, removeOrphanWorkDirs
+	removeWorkDirs = func(dbPath string, convs []int64) {
 		for _, c := range convs {
-			require.NoError(t, chat.RemoveChatWorkDir(ws, c))
+			require.NoError(t, chat.RemoveChatWorkDir(dbPath, c))
 		}
 	}
-	t.Cleanup(func() { removeWorkDirs = prev })
+	removeOrphanWorkDirs = func(d *db.DB, dbPath string) {
+		require.NoError(t, chat.RemoveOrphanChatWorkDirs(d, dbPath))
+	}
+	t.Cleanup(func() { removeWorkDirs, removeOrphanWorkDirs = prev, prevOrphans })
 }
 
 // TestChatWorkDir_DeleteCommandsRemoveTheFolder: every tower command that
@@ -31,7 +36,7 @@ func inlineWorkDirRemoval(t *testing.T) {
 func TestChatWorkDir_DeleteCommandsRemoveTheFolder(t *testing.T) {
 	inlineWorkDirRemoval(t)
 	tw, d, _ := chatTower(t)
-	ws := dbDir(context.Background(), d)
+	ws := dbFile(context.Background(), d)
 	require.NotEmpty(t, ws)
 	for _, row := range []string{
 		`(2, 'T', 'target', '7', 1, 1)`,               // chat.delete
@@ -64,4 +69,29 @@ func TestChatWorkDir_DeleteCommandsRemoveTheFolder(t *testing.T) {
 		json.RawMessage(`{"workbench_id":9,"created_before":2}`), "socket")
 	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
 	assert.NoDirExists(t, chat.ChatWorkDir(ws, 5))
+}
+
+// A meeting's delete takes its chat with it (DeleteMeetingTranscriptTx):
+// the chat's own folder goes after the commit — a private meeting's notes
+// must not outlive it — and a live chat's folder stays (#2595 fix round 1,
+// I3/P2-9).
+func TestChatWorkDir_MeetingDeleteRemovesItsChatFolder(t *testing.T) {
+	inlineWorkDirRemoval(t)
+	tw, d, _ := chatTower(t)
+	ws := dbFile(context.Background(), d)
+	_, err := d.Exec(`INSERT INTO meeting_transcripts (id, title, transcript_text) VALUES (1, 'Sync', 'hello')`)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO chat_conversations (id, title, context_type, context_id, created_at, updated_at)
+		VALUES (2, 'M', 'meeting', '1', 1, 1)`)
+	require.NoError(t, err)
+	_, err = d.Exec(`INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (3, 'Other', 1, 1)`)
+	require.NoError(t, err)
+	for _, c := range []int64{2, 3} {
+		_, err := chat.EnsureChatWorkDir(ws, c)
+		require.NoError(t, err)
+	}
+	resp := callChat(t, tw, "meetings.delete", "m1", json.RawMessage(`{"transcript_id":1}`), "socket")
+	require.Equal(t, api.StatusOK, resp.Status, "%+v", resp.Refusal)
+	assert.NoDirExists(t, chat.ChatWorkDir(ws, 2))
+	assert.DirExists(t, chat.ChatWorkDir(ws, 3), "a live chat keeps its folder")
 }

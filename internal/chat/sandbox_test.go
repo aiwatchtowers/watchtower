@@ -334,17 +334,71 @@ func TestChildSandbox_ProfileDeniesEverySandboxSecret(t *testing.T) {
 	assert.NotContains(t, profile, home, "paths travel as parameters only")
 }
 
-// WithCwd allows a chat's folder only when it lies inside a protected
-// folder; a folder elsewhere (the chat's own chat-work, a workbench in
-// ~/code) adds nothing, and neither does a protected folder itself.
+// WithCwd allows a chat's folder only when it lies strictly inside a
+// protected folder (chatsandbox.Exempt, the gate's R-N); a folder elsewhere
+// (the chat's own chat-work, a workbench in ~/code) adds nothing, and
+// neither does a protected folder or root itself, a folder holding one (the
+// home), or a link resolving to one (#2595 fix round 1, I1/P1-3).
 func TestChildSandbox_WithCwdOnlyReopensAFolderInsideAProtectedOne(t *testing.T) {
 	home := sandboxTestHome(t)
 	s := &ChildSandbox{exec: "/x/sandbox-exec", roots: protectedRoots, homes: []string{home}}
-	for _, cwd := range []string{filepath.Join(home, "open"), filepath.Join(home, "code", "acme"), "", "relative"} {
-		assert.Empty(t, s.WithCwd(cwd).cwds, cwd)
+	links := t.TempDir()
+	toDocuments := filepath.Join(links, "docs")
+	require.NoError(t, os.Symlink(filepath.Join(home, "Documents"), toDocuments))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "Documents", "acme"), 0o700))
+	toBench := filepath.Join(links, "bench")
+	require.NoError(t, os.Symlink(filepath.Join(home, "Documents", "acme"), toBench))
+	for _, cwd := range []string{
+		filepath.Join(home, "open"), filepath.Join(home, "code", "acme"), "", "relative",
+		home, filepath.Join(home, "Documents"), filepath.Join(home, "Desktop"),
+		filepath.Join(home, "Library", "Mobile Documents"), filepath.Join(home, "Library"),
+		"/Volumes", "/", toDocuments,
+	} {
+		assert.Empty(t, s.WithCwd(cwd).cwds, "%q reopens nothing", cwd)
 	}
 	assert.Equal(t, []string{filepath.Join(home, "Documents", "acme")}, s.WithCwd(filepath.Join(home, "Documents", "acme")).cwds)
+	assert.Contains(t, s.WithCwd(toBench).cwds, filepath.Join(home, "Documents", "acme"),
+		"a link to a folder strictly inside: the folder it leads to")
+	assert.NotContains(t, s.WithCwd(toBench).cwds, toBench, "the link itself is outside every protected folder")
 	assert.Empty(t, s.cwds, "WithCwd copies")
+}
+
+// A credential folder linked into the chat's allowed folder is denied where
+// it lands: the secrets' aliases are found again with the folder walkable
+// (#2595 fix round 1, P1-4).
+func TestChildSandbox_SecretLinkedIntoTheAllowedFolderIsDenied(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "sandbox-exec")
+	require.NoError(t, os.WriteFile(bin, []byte(fakeSandboxExec), 0o700))
+	home := sandboxTestHome(t)
+	bench := filepath.Join(home, "Documents", "acme")
+	creds := filepath.Join(bench, "aws-creds")
+	require.NoError(t, os.MkdirAll(creds, 0o700))
+	require.NoError(t, os.Symlink(creds, filepath.Join(home, ".aws")))
+	s, err := NewChildSandboxAt(bin, []string{home})
+	require.NoError(t, err)
+	denied := func(sb *ChildSandbox) []string {
+		_, argv := sb.command("/bin/claude", nil)
+		var out []string
+		for k, v := range sandboxParams(argv) {
+			if strings.HasPrefix(k, "S") {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	assert.Contains(t, denied(s.WithCwd(bench)), creds, "the link's target inside the allowed folder")
+	assert.Contains(t, denied(s.WithCwd(bench)), filepath.Join(home, ".aws"))
+}
+
+// No sandbox-denied secret is a Prefix family: the profile denies whole
+// paths only, so one would make every chat sandbox fail to build — every
+// chat silently losing its built-ins (review M6).
+func TestChildSandbox_NoSandboxDeniedSecretIsAFamily(t *testing.T) {
+	for _, sp := range chatsandbox.SecretPaths {
+		assert.False(t, sp.Kind == chatsandbox.SandboxDenied && sp.Prefix, "%s is a sandbox-denied family", sp.Path)
+	}
+	_, err := sandboxDeniedSecrets([]string{sandboxTestHome(t)})
+	require.NoError(t, err)
 }
 
 // TestChatSandbox_SecretPathsDenied (real sandbox-exec): under the chat

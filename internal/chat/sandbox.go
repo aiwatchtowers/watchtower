@@ -134,20 +134,28 @@ func NewChildSandboxAt(execPath string, homes []string) (*ChildSandbox, error) {
 	return s, nil
 }
 
-// WithCwd is s for a chat whose folder is cwd: when cwd lies inside a
-// protected folder (a workbench at ~/Documents/acme), that folder alone is
-// allowed again — the chat works there as a terminal session would; every
-// other protected folder, and every sandbox-denied secret (inside cwd
-// too), stays denied. A cwd outside the protected folders changes nothing.
+// WithCwd is s for a chat whose folder is cwd: when cwd lies strictly
+// inside a protected folder (a workbench at ~/Documents/acme), that folder
+// alone is allowed again — the chat works there as a terminal session
+// would. The rule is the gate's (chatsandbox.Exempt, R-N): a protected
+// folder or root itself (~/Documents, /Volumes), a folder holding one (a
+// home), or a link resolving to one reopens nothing. Every other protected
+// folder, and every sandbox-denied secret, stays denied — the secrets'
+// aliases are found again with the allowed folder walkable, so a
+// credential folder linked into the workbench is denied where it lands. A
+// cwd outside the protected folders changes nothing.
 func (s *ChildSandbox) WithCwd(cwd string) *ChildSandbox {
 	c := *s
 	c.cwds = nil
 	if cwd == "" || !filepath.IsAbs(cwd) {
 		return &c
 	}
-	for _, sp := range withResolved([]string{filepath.Clean(cwd)}) {
-		if chatsandbox.Protected(sp, s.homes) && !slices.Contains(c.cwds, sp) {
-			c.cwds = append(c.cwds, sp)
+	c.cwds = chatsandbox.Exempt(withResolved([]string{filepath.Clean(cwd)}), s.homes)
+	if len(c.cwds) > 0 {
+		// Cannot fail where NewChildSandboxAt's own call did not: keep its
+		// list then, never a shorter one.
+		if secrets, err := sandboxDeniedSecrets(s.homes, c.cwds...); err == nil {
+			c.secrets = secrets
 		}
 	}
 	return &c
@@ -155,11 +163,12 @@ func (s *ChildSandbox) WithCwd(cwd string) *ChildSandbox {
 
 // sandboxDeniedSecrets are the sandbox-denied secret paths of this account
 // (chatsandbox.SecretPaths) and of homes, each also where its symlinks lead
-// now. A Prefix family cannot be one: the profile denies whole paths.
-func sandboxDeniedSecrets(homes []string) ([]string, error) {
+// now — through the allowed folders too (WithCwd's). A Prefix family
+// cannot be one: the profile denies whole paths.
+func sandboxDeniedSecrets(homes []string, allowed ...string) ([]string, error) {
 	list := append(slices.Clone(chatsandbox.SecretPaths), chatsandbox.ExpandSecrets(homes)...)
 	var out []string
-	for _, sp := range chatsandbox.WithAliases(list, append(chatsandbox.AccountHomes(), homes...)) {
+	for _, sp := range chatsandbox.WithAliases(list, append(chatsandbox.AccountHomes(), homes...), allowed...) {
 		if sp.Kind != chatsandbox.SandboxDenied {
 			continue
 		}

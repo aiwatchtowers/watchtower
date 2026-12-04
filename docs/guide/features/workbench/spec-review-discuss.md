@@ -10,7 +10,7 @@ A finding you do not understand leaves you two guesses: **Fix** or **Skip**. A t
 
 ### Who answers you
 
-The assistant in a thread is neither the reviewer nor the agent that wrote the document. It sees what the reviewer saw: the document, the conversation, your answers to earlier asks and the whole review. It reads the code read-only and has no tools that change anything. Its job is to explain the finding, check it, and say plainly when it does not hold. With Ollama it cannot read files and says so.
+The assistant in a thread is neither the reviewer nor the agent that wrote the document. It sees what the reviewer saw: the document, the conversation, your answers to earlier asks and the whole review. It reads the code in the workbench folder inside a file sandbox; an edit, a command or a web fetch waits for your **Allow** on a card in the thread, and without the sandbox it reads nothing. Its job is to explain the finding, check it, and say plainly when it does not hold. With Ollama it cannot read files and says so.
 
 A thread belongs to its card, not to one ask. When the agent files the document again and the same finding comes back, the card shows the earlier thread and continues it.
 

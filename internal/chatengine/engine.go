@@ -16,7 +16,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -462,9 +461,9 @@ func (e *Engine) removeWorkDir(conv int64) {
 	if e.c.DBPath == "" {
 		return
 	}
-	ws := filepath.Dir(e.c.DBPath)
+	dbPath := e.c.DBPath
 	go func() {
-		if err := chat.RemoveChatWorkDir(ws, conv); err != nil {
+		if err := chat.RemoveChatWorkDir(dbPath, conv); err != nil {
 			log.Printf("chatengine: chat %d deleted, its work folder was not removed (%s)", conv, errClass(err))
 		}
 	}()

@@ -37,13 +37,13 @@ func openQueryChatGate(cfg *config.Config, dbPath, readFolder string, warn io.Wr
 	if err != nil {
 		return nil, nil, err
 	}
-	place, err := resolveChatPlace(database, dbPath, aiFlagConversation, aiFlagContextType, aiFlagContextID,
-		aiFlagChatWorkbench, readFolder)
+	place, err := resolveChatPlace(database, aiFlagConversation, aiFlagContextType, aiFlagContextID,
+		aiFlagChatWorkbench, readFolder, warn)
 	if err != nil {
 		_ = database.Close()
 		return nil, nil, err
 	}
-	g, closeGate, err := newQueryChatGate(cfg, database, dbPath, place, warn)
+	g, closeGate, err := newQueryChatGate(cfg, database, place, warn)
 	if err != nil {
 		place.release()
 		_ = database.Close()
@@ -126,7 +126,7 @@ func TestChatChild_NoSandboxNoBuiltins(t *testing.T) {
 		for _, n := range []string{"Bash", "Read", "Edit", "Write", "WebFetch", "Agent", "Skill"} {
 			assert.Contains(t, hidden, n)
 		}
-		assert.Equal(t, physical(t, chat.ChatWorkDir(filepath.Dir(dbPath), 7)), readLines(t, filepath.Join(dir, "cwd"))[0])
+		assert.Equal(t, physical(t, chat.ChatWorkDir(dbPath, 7)), readLines(t, filepath.Join(dir, "cwd"))[0])
 	})
 
 	t.Run("warm", func(t *testing.T) {
@@ -184,17 +184,17 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	target := db.SeedTestWorkbenchTarget(t, database, wb, sql.NullInt64{}, "Acme feature")
 	ctxID := strconv.FormatInt(target, 10)
 
-	place, err := resolveChatPlace(database, dbPath, 9, "target", ctxID, 0, "")
+	place, err := resolveChatPlace(database, 9, "target", ctxID, 0, "", nil)
 	require.NoError(t, err)
 	place.release()
 	assert.Equal(t, chatPlace{cwd: folder, folder: true}, withoutRelease(place))
-	assert.NoDirExists(t, chat.ChatWorkDir(filepath.Dir(dbPath), 9), "a workbench chat makes no folder of its own")
+	assert.NoDirExists(t, chat.ChatWorkDir(dbPath, 9), "a workbench chat makes no folder of its own")
 
 	require.NoError(t, database.DeleteWorkbench(wb))
-	place, err = resolveChatPlace(database, dbPath, 9, "target", ctxID, 0, "")
+	place, err = resolveChatPlace(database, 9, "target", ctxID, 0, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(place.release)
-	own := chat.ChatWorkDir(filepath.Dir(dbPath), 9)
+	own := chat.ChatWorkDir(dbPath, 9)
 	assert.Equal(t, chatPlace{cwd: own, own: true}, withoutRelease(place))
 	assert.DirExists(t, own)
 	b := place.builtin()
@@ -205,11 +205,11 @@ func TestChatBinding_DeletedWorkbenchFallsBack(t *testing.T) {
 	// A bench whose folder is gone from disk.
 	wb2, folder2 := seedBench(t, database)
 	require.NoError(t, os.RemoveAll(folder2))
-	place2, err := resolveChatPlace(database, dbPath, 10, "", "", wb2, "")
+	place2, err := resolveChatPlace(database, 10, "", "", wb2, "", nil)
 	require.NoError(t, err)
 	t.Cleanup(place2.release)
 	assert.True(t, place2.own)
-	assert.Equal(t, chat.ChatWorkDir(filepath.Dir(dbPath), 10), place2.cwd)
+	assert.Equal(t, chat.ChatWorkDir(dbPath, 10), place2.cwd)
 }
 
 func withoutRelease(p chatPlace) chatPlace {
@@ -247,7 +247,7 @@ func TestChatChild_CardCwdIsTheChildsCwd(t *testing.T) {
 		for range chunks {
 		}
 		<-errc
-		assert.Equal(t, chat.ChatWorkDir(filepath.Dir(dbPath), 7), args.Cwd)
+		assert.Equal(t, chat.ChatWorkDir(dbPath, 7), args.Cwd)
 		assert.Equal(t, physical(t, args.Cwd), readLines(t, filepath.Join(dir, "cwd"))[0])
 		argv := readLines(t, filepath.Join(dir, "argv"))
 		assert.Equal(t, "", argv[slices.Index(argv, "--setting-sources")+1])
@@ -273,7 +273,7 @@ func TestChatChild_CardCwdIsTheChildsCwd(t *testing.T) {
 		require.Equal(t, tools.BuiltinToolCallTool, row.Tool)
 		var args tools.StoredBuiltinCall
 		require.NoError(t, json.Unmarshal([]byte(row.ArgsJSON), &args))
-		own := chat.ChatWorkDir(filepath.Dir(r.dbPath), r.convID)
+		own := chat.ChatWorkDir(physical(t, r.dbPath), r.convID)
 		assert.Equal(t, own, args.Cwd)
 		assert.Equal(t, physical(t, own), readLines(t, filepath.Join(dir, "cwd"))[0])
 		argv := spawnArgv(t, dir)
@@ -315,8 +315,8 @@ func TestChatLease_UnlinkBetweenOpenAndLockIsRetaken(t *testing.T) {
 // removes the own folder of a conversation that no longer exists and keeps
 // a live one's.
 func TestChatWorkDir_SweepAtDaemonStartRemovesOrphans(t *testing.T) {
-	dbPath, database := gateTestDB(t)
-	ws := filepath.Dir(dbPath)
+	_, database := gateTestDB(t)
+	ws := chat.DatabaseFile(database) // as the daemon calls it
 	res, err := database.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
 	require.NoError(t, err)
 	live, err := res.LastInsertId()
@@ -351,7 +351,7 @@ func TestChatChild_SandboxedChainStartsAndCallsWatchtower(t *testing.T) {
 	dbPath, database := gateTestDB(t)
 	_, err = database.Exec(`INSERT INTO chat_conversations (id, title, created_at, updated_at) VALUES (7, '', 1, 1)`)
 	require.NoError(t, err)
-	cwd, err := chat.EnsureChatWorkDir(filepath.Dir(dbPath), 7)
+	cwd, err := chat.EnsureChatWorkDir(dbPath, 7)
 	require.NoError(t, err)
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -360,7 +360,6 @@ func TestChatChild_SandboxedChainStartsAndCallsWatchtower(t *testing.T) {
 	qcDir := t.TempDir()
 	qc := filepath.Join(qcDir, "qc-stub")
 	require.NoError(t, os.WriteFile(qc, []byte(quickConnectionStub), 0o755))
-	t.Cleanup(func() { reapProcessesOf(t, qcDir) })
 
 	// The "chat child": a shell under the sandbox that talks MCP to both
 	// servers, as the CLI would, and prints each answer.
@@ -395,24 +394,29 @@ mcp "$q" "$QC"
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), runCLIEnv+"=1", "WT="+exe, "QC="+qc, "DBP="+dbPath, "CFG="+cfg)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	t.Cleanup(cancel)
-	out := make(chan string, 1)
-	go func() {
-		b, err := cmd.CombinedOutput()
-		out <- fmt.Sprintf("%s\nerr=%v", b, err)
-	}()
+	var buf strings.Builder
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	// Started here, so the cleanup below always has the process; reaped on
+	// every path, the timeout's included (the whole group: the servers too).
+	require.NoError(t, cmd.Start())
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+	var werr error
+	reaped := false
 	t.Cleanup(func() {
-		if cmd.Process != nil {
+		if !reaped {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			<-waited
 		}
+		reapProcessesOf(t, qcDir)
 	})
-	var got string
 	select {
-	case got = <-out:
-	case <-ctx.Done():
+	case werr = <-waited:
+		reaped = true
+	case <-time.After(2 * time.Minute):
 		t.Fatal("the sandboxed chain did not finish")
 	}
+	got := fmt.Sprintf("%s\nerr=%v", buf.String(), werr)
 	wtPart, qcPart, ok := strings.Cut(got, "== qc")
 	require.True(t, ok, got)
 	assert.Contains(t, wtPart, `"id":2`, "the watchtower server answered the call: %s", got)
@@ -434,3 +438,91 @@ while IFS= read -r line; do
 	esac
 done
 `
+
+// TestChatChild_ReadFolderWithoutSandboxHasNoFileReads (#2595 fix round 1,
+// P1-1): a read-folder chat run — a code question, an ask's "Not clear?"
+// chat, a review round's thread — on a machine without the file sandbox
+// keeps its folder as the cwd but gets ToolSearch alone: never Read, Grep,
+// Glob or LS without the sandbox and the gate. Its reply opens with the
+// notice.
+func TestChatChild_ReadFolderWithoutSandboxHasNoFileReads(t *testing.T) {
+	noSandbox(t)
+	for _, shape := range []struct{ ctxType, ctxID string }{
+		{"code_question", "1:a.go:1"}, {"owner_ask_explain", "1:5"}, {"spec_review_thread", "1:7"},
+	} {
+		t.Run(shape.ctxType, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Cleanup(func() { reapProcessesOf(t, dir) })
+			bin := filepath.Join(dir, "claude")
+			require.NoError(t, os.WriteFile(bin, []byte(argvRecordingStub), 0o755))
+			dbPath, _ := gateTestDB(t)
+			folder := physical(t, t.TempDir())
+			setAIChatFlags(t, "main", 7, "turn-1", shape.ctxType, shape.ctxID)
+			client := ai.NewClient("sonnet", dbPath, bin)
+			client.SetMCPArgs([]string{"--chat", "--surface", "main"})
+			client.SetReadFolder(folder)
+			client.SetChildEnv(append(os.Environ(), "DIR="+dir))
+			q, closeGate, err := wiringFor("claude").queryChatGate(client, queryGateWiring{
+				cfg: &config.Config{ActiveWorkspace: "test-ws"}, dbPath: dbPath, readFolder: folder})
+			require.NoError(t, err, "a nil warn writer is fine (P2-11)")
+			t.Cleanup(closeGate)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			t.Cleanup(cancel)
+			chunks, errc, _ := q.Query(ctx, "sys", "hi", "")
+			var text strings.Builder
+			for c := range chunks {
+				text.WriteString(c.Text)
+			}
+			require.NoError(t, <-errc)
+			assert.True(t, strings.HasPrefix(text.String(), ai.SandboxlessNotice), text.String())
+
+			argv := readLines(t, filepath.Join(dir, "argv"))
+			assert.Equal(t, ai.ToolSearchTool, argv[slices.Index(argv, "--tools")+1])
+			assert.NotContains(t, argv, "--permission-prompt-tool")
+			hidden := strings.Split(argv[slices.Index(argv, "--disallowedTools")+1], ",")
+			for _, n := range []string{"Read", "Grep", "Glob", "LS", "Bash", "Edit"} {
+				assert.Contains(t, hidden, n)
+			}
+			assert.Equal(t, "", argv[slices.Index(argv, "--setting-sources")+1])
+			assert.Equal(t, folder, readLines(t, filepath.Join(dir, "cwd"))[0], "the folder stays the cwd")
+		})
+	}
+}
+
+// TestChatChild_NilWarnWithoutSandbox (#2595 fix round 1, P2-11): a warm
+// session built with no log writer on a machine without the file sandbox
+// (Linux) starts — no panic — with no built-in.
+func TestChatChild_NilWarnWithoutSandbox(t *testing.T) {
+	noSandbox(t)
+	dbPath, database := gateTestDB(t)
+	cfg := &config.Config{}
+	cfg.AI.Provider = "claude"
+	b, err := newSessionBackend(sessionWiring{cfg: cfg, database: database, dbPath: dbPath,
+		conv: &db.ChatConversation{ID: 3}, model: "m", prompt: "p", turnFile: filepath.Join(t.TempDir(), "turn")})
+	require.NoError(t, err)
+	require.NotNil(t, b)
+	if c, ok := b.(interface{ Close() error }); ok {
+		_ = c.Close()
+	}
+}
+
+// TestChatLease_FilelessDatabaseLeavesNoFolder (#2595 fix round 1, I2/P2-10):
+// a session on a database with no file (in memory, opened by a relative
+// ":memory:" path) takes no lease and makes no chat folder: nothing is ever
+// written under the process's own folder.
+func TestChatLease_FilelessDatabaseLeavesNoFolder(t *testing.T) {
+	claudeAILoginEnv(t) // a stand-in sandbox: the session takes its built-ins and lease path
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	cfg := &config.Config{}
+	cfg.AI.Provider = "claude"
+	b, err := newSessionBackend(sessionWiring{cfg: cfg, database: db.OpenTestDB(t), dbPath: ":memory:",
+		conv: &db.ChatConversation{ID: 1}, model: "m", prompt: "p", turnFile: filepath.Join(t.TempDir(), "turn"),
+		warn: io.Discard})
+	require.NoError(t, err)
+	require.NotNil(t, b)
+	for _, name := range []string{"chat-leases", "chat-work", ":memory:"} {
+		_, err := os.Lstat(filepath.Join(wd, name))
+		assert.ErrorIs(t, err, os.ErrNotExist, "%s written under %s", name, wd)
+	}
+}

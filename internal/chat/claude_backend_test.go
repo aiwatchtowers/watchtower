@@ -622,7 +622,7 @@ func lastIndexOf(args []string, s string) int {
 func TestClaudeBackend_StrictMCPAndChatWorkDir(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts, f := fakeClaude(t, "normal")
-		opts.WorkDir = ChatWorkDir(t.TempDir(), 7) // the chat's own folder, made at the spawn
+		opts.WorkDir = ChatWorkDir(filepath.Join(t.TempDir(), "watchtower.db"), 7) // the chat's own folder, made at the spawn
 		h := startSession(t, NewClaudeBackend(opts), nil)
 		h.next(EventSessionReady)
 		h.send(Command{Type: CommandTurn, TurnID: "t1", Text: "hi"})
