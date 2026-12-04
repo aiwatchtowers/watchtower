@@ -65,8 +65,12 @@ package final class AgentActionFeed {
 
     nonisolated private static func read(_ db: Database, conversationID: Int64) throws -> ([AgentAction], [Int64: String]) {
         let rows = try AgentActionQueries.fetchByConversation(db, conversationID: conversationID)
-        let names = Dictionary(try WorkbenchQueries.fetchAll(db).map { ($0.id, $0.name) }) { first, _ in first }
-        return (rows, names)
+        return (rows, try WorkbenchQueries.names(db, ids: workbenchIDs(rows)))
+    }
+
+    /// The workbenches the rows' proposals pin (`workbench_id` in their args): the only names a card asks for.
+    package nonisolated static func workbenchIDs(_ rows: [AgentAction]) -> Set<Int64> {
+        Set(rows.compactMap(ActionSummaryLines.workbenchID(of:)))
     }
 
     /// The poll runs (a test seam: a stopped feed, or a hidden panel's, polls no more).

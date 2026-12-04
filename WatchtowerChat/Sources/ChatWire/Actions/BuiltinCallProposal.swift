@@ -141,6 +141,10 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     public static let expiredSessionLine = "Expired — the chat ended before an answer"
     public static let stoppedLine = "Stopped — the chat stopped before an answer"
     public static let stoppedAfterAnswerLine = "Stopped — the chat stopped before the call ran"
+    /// Stopped, and this device cannot tell whether the owner had answered (a payload carries no decision time).
+    public static let stoppedUnknownLine = "Stopped — the call did not run"
+    public static let expiredAfterAnswerLine = "Expired — the chat ended before the call ran"
+    public static let expiredUnknownLine = "Expired — the chat ended; the call did not run"
     public static let interruptedLine = "Interrupted — it may have run in part"
     public static let deniedLine = "Denied"
     /// Beside Dismiss on a settled card no one runs again (an expired or interrupted call).
@@ -191,7 +195,9 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     ///
     /// The Allow always outcome is read off the row's result, never off the args: a card whose args reached this
     /// device clipped still says what the press did.
-    public static func state(of action: ChatAgentAction, proposal: Self?) -> State {
+    ///
+    /// `outcome` is the row's result already read (`ruleOutcome(of:)`, one decode per card render); nil reads it here.
+    public static func state(of action: ChatAgentAction, proposal: Self?, outcome: RuleOutcome? = nil) -> State {
         switch action.status {
         case "pending":
             return .pending
@@ -211,25 +217,42 @@ public struct BuiltinCallProposal: Equatable, Sendable {
             // The chat died while the call ran: it may have run in part.
             return .interrupted
         default:
-            let outcome = ruleOutcome(of: action)
+            let outcome = outcome ?? ruleOutcome(of: action)
             if let ruleError = outcome.error { return .allowedOnce(ruleError: ruleError) }
             return outcome.saved ? .allowedAlways : .allowed
         }
     }
 
-    /// What an Allow always press did, read off the row's result (`rule`, `rule_error`) whatever became of the call.
-    public static func ruleOutcome(of action: ChatAgentAction) -> (saved: Bool, error: String?) {
-        ruleOutcome(action.result)
+    /// What an Allow always press did: the rule saved, or why it was not.
+    public struct RuleOutcome: Equatable, Sendable {
+        public let saved: Bool
+        public let error: String?
+
+        public init(saved: Bool, error: String?) {
+            self.saved = saved
+            self.error = error
+        }
+
+        /// An Allow always press is on the row (saved or failed): the owner answered.
+        public var pressed: Bool { saved || error != nil }
+    }
+
+    /// What an Allow always press did, read off the row's result (`rule`, `rule_error`) whatever became of the call:
+    /// the one decode of `resultJSON` a card's render needs (pass it to `state`, `closedLine`, `ruleLine`).
+    public static func ruleOutcome(of action: ChatAgentAction) -> RuleOutcome {
+        let result = action.result
+        let error = (result["rule_error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return RuleOutcome(saved: result["rule"] as? String == "saved", error: error)
     }
 
     /// The rule's own line under a closed card whose state line does not say it (a call stopped or interrupted after
     /// Allow always): the rule outlives the call. Nil when the press saved nothing or the line already says it.
-    public static func ruleLine(_ state: State, proposal: Self?, action: ChatAgentAction) -> String? {
+    public static func ruleLine(_ state: State, proposal: Self?, action: ChatAgentAction, outcome: RuleOutcome? = nil) -> String? {
         switch state {
         case .pending, .allowedAlways, .allowedOnce: return nil
         default: break
         }
-        let outcome = ruleOutcome(of: action)
+        let outcome = outcome ?? ruleOutcome(of: action)
         if let error = outcome.error { return "The rule was not saved: \(error)" }
         guard outcome.saved else { return nil }
         let rule = proposal?.alwaysLabel.map(ruleWords) ?? ""
@@ -255,7 +278,7 @@ public struct BuiltinCallProposal: Equatable, Sendable {
 
     /// The line a card closes to (mockup §1, §5); nil while pending. An expiry words the 15-minute approval window
     /// apart from a chat that ended first.
-    public static func closedLine(_ state: State, proposal: Self?, action: ChatAgentAction) -> String? {
+    public static func closedLine(_ state: State, proposal: Self?, action: ChatAgentAction, outcome: RuleOutcome? = nil) -> String? {
         let summary = proposal?.summary ?? ""
         switch state {
         case .pending: return nil
@@ -266,19 +289,35 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         case let .allowedOnce(error): return "Allowed once — the rule was not saved: \(error)"
         case .denied: return deniedLine
         case .expired:
-            return action.error == ConnectorCallProposal.notApprovedInTime ? expiredTimeoutLine : expiredSessionLine
+            if action.error == ConnectorCallProposal.notApprovedInTime { return expiredTimeoutLine }
+            switch answered(action, outcome: outcome ?? ruleOutcome(of: action)) {
+            case .yes: return expiredAfterAnswerLine
+            case .no: return expiredSessionLine
+            case .unknown: return expiredUnknownLine
+            }
         case .stopped:
-            // Stopped after the owner's Allow always: it was answered, the call did not run.
-            return answered(action) ? stoppedAfterAnswerLine : stoppedLine
+            switch answered(action, outcome: outcome ?? ruleOutcome(of: action)) {
+            case .yes: return stoppedAfterAnswerLine
+            case .no: return stoppedLine
+            case .unknown: return stoppedUnknownLine
+            }
         case .interrupted: return interruptedLine
         }
     }
 
-    /// The owner answered the card (an Allow always outcome is on the row).
-    private static func answered(_ action: ChatAgentAction) -> Bool {
-        let outcome = ruleOutcome(of: action)
-        return outcome.saved || outcome.error != nil
+    /// Whether the owner answered before the call was withdrawn, from the recorded decision: a `rejected` row was
+    /// withdrawn while pending (Go `CancelSessionCall` takes only a pending row); an Allow always outcome on the row
+    /// is a press; a row-built action (the Mac's `agent_actions` row) says it with `decided_at`, which an approve
+    /// sets and an expiry of a pending row never does. Unknown: a payload, which carries no decision time.
+    static func answered(_ action: ChatAgentAction, outcome: RuleOutcome) -> Answered {
+        if action.status == "rejected" { return .no }
+        if outcome.pressed { return .yes }
+        guard action.argsStored else { return .unknown }
+        return action.decidedAt.isEmpty ? .no : .yes
     }
+
+    /// Whether the owner had answered a withdrawn card.
+    enum Answered { case yes, no, unknown }
 
     /// The closed line already says what the row's error says: the card draws no red error line under it.
     public static func closedLineCarriesError(_ state: State) -> Bool {
@@ -317,11 +356,6 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     }
 
     // MARK: - Parsing
-
-    private static func ruleOutcome(_ result: [String: Any]) -> (saved: Bool, error: String?) {
-        let error = (result["rule_error"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return (result["rule"] as? String == "saved", error)
-    }
 
     /// What the call acts on, whole.
     static func summary(tool: String, input: [String: Any]) -> String {
@@ -410,10 +444,15 @@ public struct EditDiff: Equatable, Sendable {
         }
     }
 
-    /// The line diff of `before` (nil: a new text) and `after`.
+    /// The line diff of `before` (nil: a new text) and `after`. When one side ends in a newline and the other does
+    /// not, their last lines differ (as in `diff -u`): the side without one is marked "\ No newline at end of file".
     public static func lines(before: String?, after: String) -> Self {
-        let old = before.map(split) ?? []
-        let new = split(after)
+        var old = before.map(split) ?? []
+        var new = split(after)
+        if let before, before.hasSuffix("\n") != after.hasSuffix("\n") {
+            if !before.hasSuffix("\n"), !old.isEmpty { old[old.count - 1] += noNewlineMark }
+            if !after.hasSuffix("\n"), !new.isEmpty { new[new.count - 1] += noNewlineMark }
+        }
         var head = 0
         while head < old.count, head < new.count, old[head] == new[head] { head += 1 }
         var tail = 0
@@ -426,6 +465,10 @@ public struct EditDiff: Equatable, Sendable {
             + old[(old.count - tail)...].map { " " + $0 }
         return Self(added: added.count, removed: removed.count, unified: text.joined(separator: "\n"))
     }
+
+    /// Appended to a last line without a final newline when the other side has one: `unified` draws it on its own
+    /// line, and the two last lines never compare equal.
+    private static let noNewlineMark = "\n\\ No newline at end of file"
 
     /// The text's lines; a final newline ends the last line, it does not start another (`hello\n` is one line).
     private static func split(_ text: String) -> [String] {

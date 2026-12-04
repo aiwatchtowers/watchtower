@@ -2,6 +2,7 @@ package chatstore
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -30,7 +31,15 @@ func OutcomesText(rows []ActionOutcome, said func(ActionOutcome) string) string 
 			status = said(r)
 		}
 		line := "- #" + strconv.FormatInt(r.ID, 10) + " " + r.Tool + ": " + status
-		if r.Status == "applied" && r.Result != "" {
+		if r.Tool == builtinToolCallTool {
+			// The call's output already went back to the model in its own turn; the block says only what the
+			// owner's Allow always did (the row stores the output nested under "result", tools.withRuleOutcome).
+			if rule := builtinRuleWords(r.Result); rule != "" {
+				line += " — " + rule
+			} else if r.Error != "" {
+				line += " — " + r.Error
+			}
+		} else if r.Status == "applied" && r.Result != "" {
 			line += " — " + r.Result
 		} else if r.Error != "" {
 			line += " — " + r.Error
@@ -38,6 +47,29 @@ func OutcomesText(rows []ActionOutcome, said func(ActionOutcome) string) string 
 		lines = append(lines, line)
 	}
 	return outcomesHeader + "\n" + strings.Join(lines, "\n")
+}
+
+// builtinToolCallTool is tools.BuiltinToolCallTool (chatstore does not import tools).
+const builtinToolCallTool = "builtin_tool_call"
+
+// builtinRuleWords is what a builtin_tool_call row's Allow always did, for
+// the model: "rule saved", "rule not saved: <error>", or "" when the owner
+// pressed no Allow always (or the result is not an object).
+func builtinRuleWords(resultJSON string) string {
+	var res struct {
+		Rule      string `json:"rule"`
+		RuleError string `json:"rule_error"`
+	}
+	if json.Unmarshal([]byte(resultJSON), &res) != nil {
+		return ""
+	}
+	switch {
+	case res.RuleError != "":
+		return "rule not saved: " + res.RuleError
+	case res.Rule == "saved":
+		return "rule saved"
+	}
+	return ""
 }
 
 // outcomesBlockTx is AgentActionFeed.outcomesBlock(after:): the conversation's

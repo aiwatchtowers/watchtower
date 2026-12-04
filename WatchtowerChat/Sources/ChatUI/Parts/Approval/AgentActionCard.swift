@@ -194,6 +194,9 @@ public struct AgentActionCard: View {
         let connector = ConnectorCallProposal(action: action)
         let builtin = BuiltinCallProposal(action: action)
         let isBuiltin = action.tool == BuiltinCallProposal.tool
+        // One result decode per render for a built-in card: its state, closed line and rule line all read it.
+        let rule = isBuiltin ? BuiltinCallProposal.ruleOutcome(of: action) : nil
+        let builtinState = isBuiltin ? BuiltinCallProposal.state(of: action, proposal: builtin, outcome: rule) : .pending
         let details = services.details?(action)
         let signInWaits = Self.signInWaits(action, services: services)
         style.approvalCard(AnyView(VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -201,7 +204,7 @@ public struct AgentActionCard: View {
                 contextLine(contextLabel)
             }
             if isBuiltin {
-                builtinHeader(builtin)
+                builtinHeader(builtin, state: builtinState)
             } else {
                 style.approvalHeader(ChatApprovalHeader(
                     title: services.title?(action) ?? Self.cardTitle(for: action, fallback: fallbackTitle),
@@ -210,7 +213,7 @@ public struct AgentActionCard: View {
                 ))
             }
             if isBuiltin {
-                BuiltinCallDetails(action: action, proposal: builtin, cutNote: hostText.builtinCallCut)
+                BuiltinCallDetails(action: action, proposal: builtin, cutNote: hostText.builtinCallCut, outcome: rule)
             } else {
                 content(details: details, connector: connector)
             }
@@ -229,7 +232,7 @@ public struct AgentActionCard: View {
             links
             // A session-applied call's status line words its known errors; a built-in card's closed line its own.
             if !action.error.isEmpty, !ConnectorCallProposal.labelCarriesError(action),
-               !isBuiltin || Self.builtinShowsError(action, proposal: builtin) {
+               !isBuiltin || Self.builtinShowsError(action, proposal: builtin, state: builtinState) {
                 Text(action.error).font(.caption).foregroundStyle(.red)
             }
             if let shown = Self.shownGestureError(state, action: action) {

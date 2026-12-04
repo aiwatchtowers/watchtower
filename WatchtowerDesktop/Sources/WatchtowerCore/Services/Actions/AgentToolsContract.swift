@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 
 package enum AgentSurface: String, Sendable, CaseIterable {
@@ -249,7 +250,17 @@ package enum AgentToolsContract {
         guard !rows.isEmpty else { return nil }
         let lines = rows.map { row -> String in
             var line = "- #\(row.id) \(row.tool): \(status(row))"
-            if row.status == "applied", !row.resultJSON.isEmpty {
+            if row.tool == BuiltinCallProposal.tool {
+                // Go `builtinRuleWords`: the output went back to the model in its own turn; only the rule is said.
+                let outcome = BuiltinCallProposal.ruleOutcome(of: row)
+                if let error = outcome.error {
+                    line += " — rule not saved: \(error)"
+                } else if outcome.saved {
+                    line += " — rule saved"
+                } else if !row.error.isEmpty {
+                    line += " — \(row.error)"
+                }
+            } else if row.status == "applied", !row.resultJSON.isEmpty {
                 line += " — \(row.resultJSON)"
             } else if !row.error.isEmpty {
                 line += " — \(row.error)"

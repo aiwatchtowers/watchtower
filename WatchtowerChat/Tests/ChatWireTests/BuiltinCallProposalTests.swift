@@ -236,4 +236,51 @@ final class BuiltinCallProposalTests: XCTestCase {
         XCTAssertEqual(EditDiff.lines(before: "a\nb\n", after: "a\nc\n").stat, "(+1 −1)")
         XCTAssertEqual(EditDiff.lines(before: nil, after: "hello\n").unified, "+hello")
     }
+
+    /// Only a final newline changed (#2595 fix round 2): the change shows, the side without one marked as `diff -u` does.
+    func testFinalNewlineChangeShows() {
+        let added = EditDiff.lines(before: "hello", after: "hello\n")
+        XCTAssertEqual(added.stat, "(+1 −1)")
+        XCTAssertEqual(added.unified, "-hello\n\\ No newline at end of file\n+hello")
+        let dropped = EditDiff.lines(before: "a\nb\n", after: "a\nb")
+        XCTAssertEqual(dropped.stat, "(+1 −1)")
+        XCTAssertEqual(dropped.unified, " a\n-b\n+b\n\\ No newline at end of file")
+        XCTAssertEqual(EditDiff.lines(before: nil, after: "hello\n").stat, "(+1 −0)", "a new text is not compared")
+        XCTAssertEqual(EditDiff.lines(before: "a\nb", after: "a\nB").unified, " a\n-b\n+B", "no mark when both agree")
+    }
+
+    /// The card decides answered/unanswered from the recorded decision, not the rule outcome (#2595 fix round 2).
+    func testAnsweredReadsTheDecision() {
+        func row(_ status: String, _ error: String, decided: String = "", result: String = "", stored: Bool = true) -> ChatAgentAction {
+            ChatAgentAction(id: 1, tool: BuiltinCallProposal.tool, argsJSON: #"{"tool":"Bash","input":{"command":"ls"}}"#,
+                            argsStored: stored, status: status, resultJSON: result, error: error, decidedAt: decided)
+        }
+        func line(_ action: ChatAgentAction) -> String? {
+            BuiltinCallProposal.closedLine(BuiltinCallProposal.state(of: action, proposal: nil), proposal: nil, action: action)
+        }
+        // Allow, then Stop before the claim: approved, then failed "stopped" — no rule outcome on the row.
+        XCTAssertEqual(line(row("failed", ConnectorCallProposal.stopped, decided: "2026-12-04T10:00:00Z")),
+                       BuiltinCallProposal.stoppedAfterAnswerLine)
+        // Stop while it waited: rejected from pending.
+        XCTAssertEqual(line(row("rejected", ConnectorCallProposal.stopped, decided: "2026-12-04T10:00:00Z")),
+                       BuiltinCallProposal.stoppedLine)
+        // Allow always, then the session died before the claim: never "before an answer" above "The rule is saved."
+        let died = row("failed", ConnectorCallProposal.sessionEndedBeforeApproval, decided: "2026-12-04T10:00:00Z",
+                       result: #"{"rule":"saved"}"#)
+        XCTAssertEqual(line(died), BuiltinCallProposal.expiredAfterAnswerLine)
+        // Expired while pending: no decision time.
+        XCTAssertEqual(line(row("failed", ConnectorCallProposal.sessionEndedBeforeApproval)), BuiltinCallProposal.expiredSessionLine)
+        // A payload carries no decision time: neutral words.
+        XCTAssertEqual(line(row("failed", ConnectorCallProposal.stopped, stored: false)), BuiltinCallProposal.stoppedUnknownLine)
+        XCTAssertEqual(line(row("failed", ConnectorCallProposal.sessionEndedBeforeApproval, stored: false)),
+                       BuiltinCallProposal.expiredUnknownLine)
+    }
+
+    /// The outcome passed in is the one read (one decode per render, #2595 fix round 2).
+    func testStateUsesThePassedOutcome() {
+        let applied = ChatAgentAction(id: 1, tool: BuiltinCallProposal.tool, status: "applied", resultJSON: "")
+        let saved = BuiltinCallProposal.RuleOutcome(saved: true, error: nil)
+        XCTAssertEqual(BuiltinCallProposal.state(of: applied, proposal: nil, outcome: saved), .allowedAlways)
+        XCTAssertEqual(BuiltinCallProposal.state(of: applied, proposal: nil), .allowed)
+    }
 }

@@ -65,11 +65,14 @@ extension AgentActionCard {
         proposal: BuiltinCallProposal?,
         diffShown: Bool,
         cutNote: String,
-        home: String? = BuiltinCallProposal.localHome
+        home: String? = BuiltinCallProposal.localHome,
+        outcome: BuiltinCallProposal.RuleOutcome? = nil
     ) -> [BuiltinLine] {
-        let state = BuiltinCallProposal.state(of: action, proposal: proposal)
-        if state != .pending, let closed = BuiltinCallProposal.closedLine(state, proposal: proposal, action: action) {
-            let rule = BuiltinCallProposal.ruleLine(state, proposal: proposal, action: action)
+        let outcome = outcome ?? BuiltinCallProposal.ruleOutcome(of: action)
+        let state = BuiltinCallProposal.state(of: action, proposal: proposal, outcome: outcome)
+        if state != .pending,
+           let closed = BuiltinCallProposal.closedLine(state, proposal: proposal, action: action, outcome: outcome) {
+            let rule = BuiltinCallProposal.ruleLine(state, proposal: proposal, action: action, outcome: outcome)
             return [BuiltinLine(.plain, closed)] + (rule.map { [BuiltinLine(.secondary, $0)] } ?? [])
         }
         guard let proposal else {
@@ -105,8 +108,13 @@ extension AgentActionCard {
 
     /// The header's state: "waiting 0:42" while pending (the row's age; "Waiting" when the time is not known here),
     /// then the short closed state.
-    static func builtinStatus(for action: ChatAgentAction, proposal: BuiltinCallProposal?, now: Date) -> String {
-        let state = BuiltinCallProposal.state(of: action, proposal: proposal)
+    static func builtinStatus(
+        for action: ChatAgentAction,
+        proposal: BuiltinCallProposal?,
+        now: Date,
+        state: BuiltinCallProposal.State? = nil
+    ) -> String {
+        let state = state ?? BuiltinCallProposal.state(of: action, proposal: proposal)
         if state == .pending { return BuiltinCallProposal.waitingLabel(createdAt: action.createdAt, now: now) }
         return BuiltinCallProposal.statusLabel(state)
     }
@@ -121,26 +129,29 @@ extension AgentActionCard {
     }
 
     /// The row's error stays visible under the closed line unless the line already says it.
-    static func builtinShowsError(_ action: ChatAgentAction, proposal: BuiltinCallProposal?) -> Bool {
+    static func builtinShowsError(
+        _ action: ChatAgentAction,
+        proposal: BuiltinCallProposal?,
+        state: BuiltinCallProposal.State? = nil
+    ) -> Bool {
         !action.error.isEmpty
-            && !BuiltinCallProposal.closedLineCarriesError(BuiltinCallProposal.state(of: action, proposal: proposal))
+            && !BuiltinCallProposal.closedLineCarriesError(state ?? BuiltinCallProposal.state(of: action, proposal: proposal))
     }
 
     /// A built-in card's header; a pending one with a known age counts it up each second.
     @ViewBuilder
-    func builtinHeader(_ proposal: BuiltinCallProposal?) -> some View {
-        let state = BuiltinCallProposal.state(of: action, proposal: proposal)
+    func builtinHeader(_ proposal: BuiltinCallProposal?, state: BuiltinCallProposal.State) -> some View {
         let title = Self.builtinTitle(for: action, proposal: proposal)
         if state == .pending, !action.createdAt.isEmpty {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 style.approvalHeader(ChatApprovalHeader(
-                    title: title, status: Self.builtinStatus(for: action, proposal: proposal, now: context.date),
+                    title: title, status: Self.builtinStatus(for: action, proposal: proposal, now: context.date, state: state),
                     external: false, kind: .waiting
                 ))
             }
         } else {
             style.approvalHeader(ChatApprovalHeader(
-                title: title, status: Self.builtinStatus(for: action, proposal: proposal, now: Date()),
+                title: title, status: Self.builtinStatus(for: action, proposal: proposal, now: Date(), state: state),
                 external: false, kind: Self.builtinHeaderKind(state)
             ))
         }
@@ -184,9 +195,10 @@ extension AgentActionCard {
         if !Self.builtinButtonsStacked, allow { builtinAllowButton }
     }
 
-    /// Allow always's title: Retry after its own press failed (the retry keeps the mode); else its label.
+    /// Allow always's title: after its own press failed, Retry with the rule it saves still named (the retry keeps
+    /// the mode and the owner still sees the rule's scope); else its label.
     static func builtinAlwaysTitle(_ label: String, state: ChatApprovalState?) -> String {
-        state?.approveFailedAlways == true ? retryLabel : label
+        state?.approveFailedAlways == true ? "\(retryLabel) — \(label)" : label
     }
 
     /// Allow's title: Retry after a plain Allow failed; a failed Allow always leaves it Allow.
@@ -206,10 +218,12 @@ struct BuiltinCallDetails: View {
     let action: ChatAgentAction
     let proposal: BuiltinCallProposal?
     let cutNote: String
+    let outcome: BuiltinCallProposal.RuleOutcome?
     @State private var diffShown = false
 
     var body: some View {
-        let lines = AgentActionCard.builtinLines(for: action, proposal: proposal, diffShown: diffShown, cutNote: cutNote)
+        let lines = AgentActionCard.builtinLines(for: action, proposal: proposal, diffShown: diffShown, cutNote: cutNote,
+                                                 outcome: outcome)
         VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 row(line)

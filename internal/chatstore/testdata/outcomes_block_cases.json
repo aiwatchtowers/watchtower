@@ -197,5 +197,57 @@
       }
     ],
     "expect": "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n- #11 a_tool: rejected\n- #12 b_tool: rejected"
+  },
+  {
+    "name": "built-in calls say only the rule, never their output",
+    "conversation_id": 1,
+    "after": 1700000000.0,
+    "rows": [
+      {
+        "id": 1,
+        "tool": "builtin_tool_call",
+        "status": "applied",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:21Z",
+        "decided_at": "2023-11-14T22:13:30Z",
+        "applied_at": "2023-11-14T22:13:31Z",
+        "result_json": "{\"result\":\"<html>\",\"rule\":\"saved\"}",
+        "error": ""
+      },
+      {
+        "id": 2,
+        "tool": "builtin_tool_call",
+        "status": "applied",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:22Z",
+        "decided_at": "2023-11-14T22:13:30Z",
+        "applied_at": "2023-11-14T22:13:31Z",
+        "result_json": "{\"result\":{\"rule_error\":\"x\"},\"rule_error\":\"disk full\"}",
+        "error": ""
+      },
+      {
+        "id": 3,
+        "tool": "builtin_tool_call",
+        "status": "applied",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:23Z",
+        "decided_at": "2023-11-14T22:13:30Z",
+        "applied_at": "2023-11-14T22:13:31Z",
+        "result_json": "{\"result\":\"plain\"}",
+        "error": ""
+      },
+      {
+        "id": 4,
+        "tool": "builtin_tool_call",
+        "status": "failed",
+        "conversation_id": 1,
+        "created_at": "2023-11-14T22:13:24Z",
+        "decided_at": "2023-11-14T22:13:30Z",
+        "applied_at": "2023-11-14T22:13:31Z",
+        "result_json": "{\"rule\":\"saved\"}",
+        "error": "stopped"
+      }
+    ],
+    "expect": "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n- #1 builtin_tool_call: applied — rule saved\n- #2 builtin_tool_call: applied — rule not saved: disk full\n- #3 builtin_tool_call: applied\n- #4 builtin_tool_call: failed — rule saved"
   }
 ]

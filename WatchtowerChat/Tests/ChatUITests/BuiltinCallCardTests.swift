@@ -167,7 +167,8 @@ final class BuiltinCallCardTests: XCTestCase {
     func testRetryKeepsTheMode() {
         let always = ChatApprovalState(showsButtons: true, canAnswer: true, line: nil, approveFailed: true,
                                        approveFailedAlways: true)
-        XCTAssertEqual(AgentActionCard.builtinAlwaysTitle("Allow always “git log”", state: always), "Retry")
+        XCTAssertEqual(AgentActionCard.builtinAlwaysTitle("Allow always “git log”", state: always),
+                       "Retry — Allow always “git log”", "the retry still names the rule's scope")
         XCTAssertEqual(AgentActionCard.builtinAllowTitle(state: always), "Allow")
         let plain = ChatApprovalState(showsButtons: true, canAnswer: true, line: nil, approveFailed: true)
         XCTAssertEqual(AgentActionCard.builtinAlwaysTitle("Allow always “git log”", state: plain), "Allow always “git log”")

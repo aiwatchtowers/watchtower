@@ -424,12 +424,15 @@ struct EmbeddedChatActionCards: View {
     let turnID: String
     let takesUnattached: Bool
     let messages: [ChatThreadItem]
+    /// Every card of the chat, settled ones too, in their order: a surface whose rows carry no turn to hang a card
+    /// under (the spec review thread) still shows past decisions and their rule lines on reopen.
+    var takesAll = false
 
     var body: some View {
         let unattached = takesUnattached
             ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: Set(messages.map(\.message.turnID)))
             : []
-        let cards = (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
+        let cards = takesAll ? feed.rows : (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
         ForEach(cards) { action in
             MacAgentActionCard.targetChat(action, feed: feed)
         }

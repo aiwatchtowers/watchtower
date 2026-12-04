@@ -188,8 +188,9 @@ struct SpecReviewThreadView: View {
             }
             ForEach(content.entries) { row($0) }
             if let feed = content.actionFeed {
-                // The thread's rows are its own (no stored reply carries a card), so every card shows here.
-                EmbeddedChatActionCards(feed: feed, turnID: "", takesUnattached: true, messages: [])
+                // The thread's rows are its own (no stored reply carries a card), so every card shows here, settled
+                // ones too: a past decision and its rule line stay readable when the thread opens again.
+                EmbeddedChatActionCards(feed: feed, turnID: "", takesUnattached: false, messages: [], takesAll: true)
             }
             if let error = content.loadError {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {

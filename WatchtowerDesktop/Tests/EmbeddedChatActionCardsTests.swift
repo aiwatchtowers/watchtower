@@ -88,20 +88,25 @@ final class EmbeddedChatActionCardsTests: XCTestCase {
 
     /// A failed card in a panel offers Dismiss, and a workbench-tool card names its workbench (#2595 fix round 1).
     func testPanelCardOffersDismissAndNamesTheWorkbench() async throws {
-        _ = try await pool.write { db in
-            try TestDatabase.insertWorkbench(db, name: "acme", folder: "/work/acme")
+        let id = try await pool.write { db in
+            let acme = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/work/acme")
+            _ = try TestDatabase.insertWorkbench(db, name: "other", folder: "/work/other")
             try TestDatabase.insertAgentAction(db, tool: BuiltinCallProposal.tool, external: true, argsJSON: Self.gitLog,
                                                conversationID: 4, turnID: "t1", status: "failed",
                                                error: ConnectorCallProposal.sessionEndedBeforeApproval)
+            try TestDatabase.insertAgentAction(db, tool: "create_target", argsJSON: #"{"text":"Ship it","workbench_id":\#(acme)}"#,
+                                               conversationID: 4, turnID: "t1")
+            return acme
         }
         let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner())
         feed.start(conversationID: 4)
-        await untilObserved { feed.rows.count == 1 && !feed.workbenchNames.isEmpty }
+        await untilObserved { feed.rows.count == 2 && !feed.workbenchNames.isEmpty }
         let view = EmbeddedChatActionCards(feed: feed, turnID: "t1", takesUnattached: false, messages: [])
         let card = try view.inspect().find(MacAgentActionCard.self).actualView()
         XCTAssertNotNil(card.onDismiss, "a failed card offers Dismiss")
-        let id = try XCTUnwrap(feed.workbenchNames.first { $0.value == "acme" }?.key)
         XCTAssertEqual(card.workbenchName?(id), "acme")
+        // Only the workbench a proposal pins is read, not the whole list (#2595 fix round 2).
+        XCTAssertEqual(feed.workbenchNames, [id: "acme"])
         feed.stop()
     }
 
@@ -143,6 +148,42 @@ final class EmbeddedChatActionCardsTests: XCTestCase {
         XCTAssertThrowsError(try SpecReviewThreadView(content: SpecReviewThreadContent(), onSend: { _ in true },
                                                       onAddToReview: { _ in }, onHide: {})
             .inspect().find(MacAgentActionCard.self), "no feed, no cards")
+        feed.stop()
+    }
+
+    /// A chat with no workbench-tool proposal reads no workbench at all (#2595 fix round 2).
+    func testNoPinnedWorkbenchNoNames() async throws {
+        _ = try await pool.write { db in
+            _ = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/work/acme")
+            try TestDatabase.insertAgentAction(db, tool: BuiltinCallProposal.tool, external: true, argsJSON: Self.gitLog,
+                                               conversationID: 4, turnID: "t1")
+        }
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner())
+        feed.start(conversationID: 4)
+        await untilObserved { feed.rows.count == 1 }
+        XCTAssertTrue(feed.workbenchNames.isEmpty)
+        XCTAssertTrue(AgentActionFeed.workbenchIDs(feed.rows).isEmpty)
+        let none = try await pool.read { db in try WorkbenchQueries.names(db, ids: []) }
+        XCTAssertTrue(none.isEmpty)
+        feed.stop()
+    }
+
+    /// The spec review thread keeps its settled cards (#2595 fix round 2): a past Allow always and its rule line are
+    /// still there when the thread opens again.
+    func testSpecReviewThreadKeepsSettledCards() async throws {
+        _ = try await pool.write { db in
+            try TestDatabase.insertAgentAction(db, tool: BuiltinCallProposal.tool, external: true, argsJSON: Self.gitLog,
+                                               conversationID: 4, turnID: "t1", status: "applied",
+                                               resultJSON: #"{"rule":"saved","result":"x"}"#)
+        }
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner())
+        feed.start(conversationID: 4)
+        await untilObserved { feed.rows.count == 1 }
+        var content = SpecReviewThreadContent()
+        content.actionFeed = feed
+        let view = SpecReviewThreadView(content: content, onSend: { _ in true }, onAddToReview: { _ in }, onHide: {})
+        let card = try view.inspect().find(MacAgentActionCard.self).actualView()
+        XCTAssertEqual(card.action.status, "applied")
         feed.stop()
     }
 }
