@@ -32,12 +32,10 @@ func OutcomesText(rows []ActionOutcome, said func(ActionOutcome) string) string 
 		}
 		line := "- #" + strconv.FormatInt(r.ID, 10) + " " + r.Tool + ": " + status
 		if r.Tool == builtinToolCallTool {
-			// The call's output already went back to the model in its own turn; the block says only what the
-			// owner's Allow always did (the row stores the output nested under "result", tools.withRuleOutcome).
-			if rule := builtinRuleWords(r.Result); rule != "" {
-				line += " — " + rule
-			} else if r.Error != "" {
-				line += " — " + r.Error
+			// The call's output already went back to the model in its own turn, and a row's error can carry it:
+			// the block says only the gate's fixed lifecycle words and what the owner's Allow always did.
+			if words := builtinOutcomeWords(r); words != "" {
+				line += " — " + words
 			}
 		} else if r.Status == "applied" && r.Result != "" {
 			line += " — " + r.Result
@@ -52,21 +50,53 @@ func OutcomesText(rows []ActionOutcome, said func(ActionOutcome) string) string 
 // builtinToolCallTool is tools.BuiltinToolCallTool (chatstore does not import tools).
 const builtinToolCallTool = "builtin_tool_call"
 
-// builtinRuleWords is what a builtin_tool_call row's Allow always did, for
-// the model: "rule saved", "rule not saved: <error>", or "" when the owner
-// pressed no Allow always (or the result is not an object).
-func builtinRuleWords(resultJSON string) string {
-	var res struct {
-		Rule      string `json:"rule"`
-		RuleError string `json:"rule_error"`
+// builtinOutcomeWords is a builtin_tool_call row for the model: the gate's
+// lifecycle (builtinLifecycleWords), then what Allow always did, joined by
+// "; "; "" when neither applies. Mirrored by Swift
+// AgentToolsContract.builtinOutcomeWords; the shared fixture pins both.
+func builtinOutcomeWords(r ActionOutcome) string {
+	var parts []string
+	if life := builtinLifecycleWords(r.Status, r.Error); life != "" {
+		parts = append(parts, life)
 	}
+	if rule := builtinRuleWords(r.Result); rule != "" {
+		parts = append(parts, rule)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// builtinLifecycleWords maps the gate's own fixed reasons (internal/chat
+// gate.go, tools.registry_session.go) to fixed words. Any other error text is
+// never copied: it can carry the tool's output.
+func builtinLifecycleWords(status, errText string) string {
+	switch {
+	case errText == "stopped":
+		return "stopped before it ran"
+	case errText == "session ended before approval":
+		return "expired: the chat ended first"
+	case strings.HasPrefix(errText, "not approved within "):
+		return "expired: not answered in time"
+	case errText == "interrupted", errText == "session ended while the call ran; outcome unknown":
+		return "interrupted: it may have run in part"
+	case status == "rejected":
+		return "denied"
+	}
+	return ""
+}
+
+// builtinRuleWords is what a builtin_tool_call row's Allow always did:
+// "rule saved", "rule not saved: <error>", or "" when the owner pressed no
+// Allow always. Each key is read on its own and only as a string (as the
+// Swift reader does), so a malformed value is skipped, never the whole row.
+func builtinRuleWords(resultJSON string) string {
+	var res map[string]any
 	if json.Unmarshal([]byte(resultJSON), &res) != nil {
 		return ""
 	}
-	switch {
-	case res.RuleError != "":
-		return "rule not saved: " + res.RuleError
-	case res.Rule == "saved":
+	if e, ok := res["rule_error"].(string); ok && e != "" {
+		return "rule not saved: " + e
+	}
+	if s, ok := res["rule"].(string); ok && s == "saved" {
 		return "rule saved"
 	}
 	return ""

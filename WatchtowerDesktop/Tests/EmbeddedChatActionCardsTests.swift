@@ -186,4 +186,18 @@ final class EmbeddedChatActionCardsTests: XCTestCase {
         XCTAssertEqual(card.action.status, "applied")
         feed.stop()
     }
+
+    /// Only a row that can pin a workbench has its args decoded (#2595 fix round 3).
+    func testOnlyPinnableRowsAreDecoded() {
+        let builtin = AgentAction(id: 1, tool: BuiltinCallProposal.tool, argsJSON: #"{"tool":"Write","input":{"content":"\"workbench_id\": 3"}}"#)
+        let plain = AgentAction(id: 2, tool: "create_target", argsJSON: #"{"text":"Ship it"}"#)
+        let pinned = AgentAction(id: 3, tool: "create_target", argsJSON: #"{"text":"Ship it","workbench_id":7}"#)
+        var decoded: [Int64] = []
+        let ids = AgentActionFeed.workbenchIDs([builtin, plain, pinned]) { row in
+            decoded.append(row.id)
+            return ActionSummaryLines.workbenchID(of: row)
+        }
+        XCTAssertEqual(decoded, [3], "only the row that names workbench_id is decoded")
+        XCTAssertEqual(ids, [7])
+    }
 }

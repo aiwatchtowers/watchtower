@@ -449,9 +449,9 @@ public struct EditDiff: Equatable, Sendable {
     public static func lines(before: String?, after: String) -> Self {
         var old = before.map(split) ?? []
         var new = split(after)
-        if let before, before.hasSuffix("\n") != after.hasSuffix("\n") {
-            if !before.hasSuffix("\n"), !old.isEmpty { old[old.count - 1] += noNewlineMark }
-            if !after.hasSuffix("\n"), !new.isEmpty { new[new.count - 1] += noNewlineMark }
+        if let before, endsInNewline(before) != endsInNewline(after) {
+            if !endsInNewline(before), !old.isEmpty { old[old.count - 1] += noNewlineMark }
+            if !endsInNewline(after), !new.isEmpty { new[new.count - 1] += noNewlineMark }
         }
         var head = 0
         while head < old.count, head < new.count, old[head] == new[head] { head += 1 }
@@ -473,8 +473,14 @@ public struct EditDiff: Equatable, Sendable {
     /// The text's lines; a final newline ends the last line, it does not start another (`hello\n` is one line).
     private static func split(_ text: String) -> [String] {
         var lines = text.isEmpty ? [] : text.components(separatedBy: "\n")
-        if text.hasSuffix("\n") { lines.removeLast() }
+        if endsInNewline(text) { lines.removeLast() }
         return lines
+    }
+
+    /// The text's last scalar is a line feed — as `split` cuts it, so "a\r\n" ends in one. `hasSuffix("\n")` would
+    /// say no: "\r\n" is one grapheme in Swift.
+    private static func endsInNewline(_ text: String) -> Bool {
+        text.unicodeScalars.last == "\n"
     }
 }
 

@@ -283,4 +283,12 @@ final class BuiltinCallProposalTests: XCTestCase {
         XCTAssertEqual(BuiltinCallProposal.state(of: applied, proposal: nil, outcome: saved), .allowedAlways)
         XCTAssertEqual(BuiltinCallProposal.state(of: applied, proposal: nil), .allowed)
     }
+
+    /// A CRLF final newline is a final newline (#2595 fix round 3): CRLF → LF marks nothing, and "a\r\n" is one line.
+    func testCRLFFinalNewline() {
+        let diff = EditDiff.lines(before: "a\r\n", after: "a\n")
+        XCTAssertFalse(diff.unified.contains("No newline"), diff.unified)
+        XCTAssertEqual(diff.stat, "(+1 −1)", "the line's own \\r changed")
+        XCTAssertEqual(EditDiff.lines(before: nil, after: "a\r\n").stat, "(+1 −0)")
+    }
 }

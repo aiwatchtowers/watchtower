@@ -69,8 +69,20 @@ package final class AgentActionFeed {
     }
 
     /// The workbenches the rows' proposals pin (`workbench_id` in their args): the only names a card asks for.
-    package nonisolated static func workbenchIDs(_ rows: [AgentAction]) -> Set<Int64> {
-        Set(rows.compactMap(ActionSummaryLines.workbenchID(of:)))
+    /// Only a row that can pin one is decoded (`mayPinWorkbench`); `decode` is the test seam.
+    package nonisolated static func workbenchIDs(
+        _ rows: [AgentAction],
+        decode: (AgentAction) -> Int64? = ActionSummaryLines.workbenchID(of:)
+    ) -> Set<Int64> {
+        Set(rows.filter(mayPinWorkbench).compactMap(decode))
+    }
+
+    /// Go pins `workbench_id` into a chat proposal's stored args (`tools.pinWorkbenchArg`, for a tool that accepts
+    /// it): a session-applied call (a built-in or connector call) never carries one, and a row whose args text does
+    /// not name the key cannot — neither is decoded (a built-in call's args can be megabytes of file content).
+    package nonisolated static func mayPinWorkbench(_ row: AgentAction) -> Bool {
+        row.tool != BuiltinCallProposal.tool && row.tool != ConnectorCallProposal.tool
+            && row.argsJSON.contains("\"workbench_id\"")
     }
 
     /// The poll runs (a test seam: a stopped feed, or a hidden panel's, polls no more).

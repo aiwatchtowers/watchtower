@@ -251,15 +251,8 @@ package enum AgentToolsContract {
         let lines = rows.map { row -> String in
             var line = "- #\(row.id) \(row.tool): \(status(row))"
             if row.tool == BuiltinCallProposal.tool {
-                // Go `builtinRuleWords`: the output went back to the model in its own turn; only the rule is said.
-                let outcome = BuiltinCallProposal.ruleOutcome(of: row)
-                if let error = outcome.error {
-                    line += " — rule not saved: \(error)"
-                } else if outcome.saved {
-                    line += " — rule saved"
-                } else if !row.error.isEmpty {
-                    line += " — \(row.error)"
-                }
+                let words = builtinOutcomeWords(row)
+                if !words.isEmpty { line += " — \(words)" }
             } else if row.status == "applied", !row.resultJSON.isEmpty {
                 line += " — \(row.resultJSON)"
             } else if !row.error.isEmpty {
@@ -268,5 +261,35 @@ package enum AgentToolsContract {
             return line
         }
         return "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n" + lines.joined(separator: "\n")
+    }
+
+    /// Go `chatstore.builtinOutcomeWords`: a built-in row for the model — the gate's fixed lifecycle words, then
+    /// what Allow always did. The output went back to the model in its own turn, and a row's free error text can
+    /// carry it, so neither is copied.
+    static func builtinOutcomeWords(_ row: AgentAction) -> String {
+        var parts: [String] = []
+        let life = builtinLifecycleWords(status: row.status, error: row.error)
+        if !life.isEmpty { parts.append(life) }
+        let outcome = BuiltinCallProposal.ruleOutcome(of: row)
+        if let error = outcome.error {
+            parts.append("rule not saved: \(error)")
+        } else if outcome.saved {
+            parts.append("rule saved")
+        }
+        return parts.joined(separator: "; ")
+    }
+
+    /// Go `chatstore.builtinLifecycleWords`: the gate's own fixed reasons mapped to fixed words; anything else is
+    /// never copied.
+    static func builtinLifecycleWords(status: String, error: String) -> String {
+        switch error {
+        case ConnectorCallProposal.stopped: return "stopped before it ran"
+        case ConnectorCallProposal.sessionEndedBeforeApproval: return "expired: the chat ended first"
+        case _ where error.hasPrefix("not approved within "): return "expired: not answered in time"
+        case BuiltinCallProposal.interrupted, ConnectorCallProposal.sessionEndedWhileRunning:
+            return "interrupted: it may have run in part"
+        default: break
+        }
+        return status == "rejected" ? "denied" : ""
     }
 }
