@@ -32,6 +32,10 @@ struct WorkbenchTargetPanel: View {
     var workbenchName = ""
     /// The decisions' Discuss chats (board #2640); nil: Discuss shows disabled.
     var decisionDiscuss: SessionDecisionDiscussCenter?
+    /// The sessions in a delete's Undo window
+    /// (`WorkbenchesViewModel.deletingSessionIDs`): their decisions read as
+    /// "session removed".
+    var hiddenSessions: Set<Int64> = []
 
     private enum Mode {
         case task
@@ -45,7 +49,8 @@ struct WorkbenchTargetPanel: View {
         // The target's decisions (board #2640), live while the panel is
         // open; Discuss shows its chat in place of the body and the comment
         // field (the panel's error row stays).
-        SessionDecisionsHost(dbPool: vm.dbPool, scope: .target(Int64(target.id))) { decisions in
+        SessionDecisionsHost(dbPool: vm.dbPool, scope: .target(Int64(target.id)),
+                             hiddenSessions: hiddenSessions) { decisions in
             let discussing = decisions.discussing != nil && decisionDiscuss != nil
             VStack(alignment: .leading, spacing: 0) {
                 header

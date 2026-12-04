@@ -148,6 +148,46 @@ final class SessionDecisionsViewModelTests: XCTestCase {
         vm.stop()
     }
 
+    /// A session in its delete's Undo window — nothing written yet, its
+    /// `delete_requested_at` still NULL — leaves the picker and its rows
+    /// read as "session removed"; a pick on it goes back to All sessions.
+    /// Undo brings it back from the last read, with no database read.
+    func testUndoWindowSessionHiddenWithoutAWrite() async throws {
+        let (pool, workbench, session) = try makePool()
+        let other = try await pool.write { db -> Int64 in
+            try db.execute(sql: """
+                INSERT INTO terminal_sessions (project_id, kind, title, folder_path)
+                VALUES (?, 'shell', 'Session 4', '/tmp/acme')
+                """, arguments: [workbench])
+            return db.lastInsertedRowID
+        }
+        try insert(pool, workbench: workbench, session: session, by: "agent", decision: "Cache the list")
+        try insert(pool, workbench: workbench, session: other, by: "owner", decision: "Skip the Linux build")
+        let vm = makeModel(pool, scope: .workbench(workbench))
+        vm.start()
+        await waitUntil { vm.rows.count == 2 }
+        vm.sessionFilter = session
+        await waitUntil { vm.rows.count == 1 }
+
+        vm.hiddenSessions = [session]
+        await waitUntil { vm.rows.count == 2 }
+        XCTAssertNil(vm.sessionFilter, "a pick on a hidden session goes back to All sessions")
+        XCTAssertEqual(vm.sessions.map(\.id), [other])
+        let removed = try XCTUnwrap(vm.rows.first { $0.decision == "Cache the list" })
+        XCTAssertEqual(removed.sessionID, session)
+        XCTAssertNil(removed.sessionTitle, "reads as session removed")
+        XCTAssertEqual(vm.rows.first { $0.decision == "Skip the Linux build" }?.sessionTitle, "Session 4")
+        let requested = try await pool.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM terminal_sessions WHERE delete_requested_at IS NOT NULL")
+        }
+        XCTAssertEqual(requested, 0, "nothing was written")
+
+        vm.hiddenSessions = []
+        XCTAssertEqual(vm.sessions.map(\.id), [other, session])
+        XCTAssertEqual(vm.rows.first { $0.decision == "Cache the list" }?.sessionTitle, "Session 7")
+        vm.stop()
+    }
+
     /// Another session or target in the same place: a Discuss chat open
     /// on the old one's decision closes.
     func testNewScopeClosesTheDiscussion() throws {

@@ -51,7 +51,19 @@ final class SessionDecisionsViewModel: ObservableObject {
     /// the app's chat center (`SessionDecisionDiscussCenter`).
     @Published var discussing: SessionDecision?
 
+    /// The sessions waiting in the Undo window of a session delete
+    /// (PROJ-17; `WorkbenchesViewModel.deletingSessionIDs`, set by the
+    /// host): their `delete_requested_at` may not be written yet, so they
+    /// leave the picker and their rows read as "session removed" from here.
+    /// A change (a delete, its Undo) applies the last read again, with no
+    /// database read.
+    var hiddenSessions: Set<Int64> = [] {
+        didSet { if hiddenSessions != oldValue, let lastRead { apply(lastRead) } }
+    }
+
     private let dbPool: DatabasePool
+    /// The last read, kept to apply again when `hiddenSessions` changes.
+    private var lastRead: Snapshot?
     private let tick: @Sendable (Duration) async -> Void
     // Cancelled by `stop()` and by deinit (the list's view went away).
     nonisolated(unsafe) private var tasks: [Task<Void, Never>] = []
@@ -139,7 +151,9 @@ final class SessionDecisionsViewModel: ObservableObject {
         })
     }
 
-    private func apply(_ snapshot: Snapshot) {
+    private func apply(_ read: Snapshot) {
+        lastRead = read
+        let snapshot = Self.hiding(hiddenSessions, in: read)
         // The picked session was deleted: back to All sessions (its rows
         // stay, as "session removed"); the reset rereads.
         if let picked = sessionFilter, !snapshot.sessions.contains(where: { $0.id == picked }) {
@@ -151,6 +165,19 @@ final class SessionDecisionsViewModel: ObservableObject {
         if sessions != snapshot.sessions { sessions = snapshot.sessions }
         if loadError != nil { loadError = nil }
         if !loaded { loaded = true }
+    }
+
+    /// `snapshot` with `hidden` sessions gone: out of the picker, and their
+    /// rows without a session title ("session removed").
+    nonisolated private static func hiding(_ hidden: Set<Int64>, in snapshot: Snapshot) -> Snapshot {
+        guard !hidden.isEmpty else { return snapshot }
+        var out = snapshot
+        out.sessions.removeAll { hidden.contains($0.id) }
+        out.rows = snapshot.rows.map { row in
+            guard let id = row.sessionID, hidden.contains(id) else { return row }
+            return row.withSessionRemoved()
+        }
+        return out
     }
 
     private func fail(_ error: Error) {

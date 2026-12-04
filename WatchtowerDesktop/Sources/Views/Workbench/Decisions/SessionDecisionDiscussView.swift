@@ -24,6 +24,8 @@ struct SessionDecisionDiscussLayer<Content: View>: View {
                 SessionDecisionDiscussPane(center: center, decision: decision, actions: actions) {
                     decisions.discussing = nil
                 }
+                // Another decision's chat is a new pane, never this one's state.
+                .id(decision.id)
                 .frame(maxWidth: ReadableColumn.maxLineWidth, maxHeight: .infinity)
                 .frame(maxWidth: .infinity)
             }
