@@ -139,19 +139,6 @@ func driftCacheDir(cfg *config.Config) string {
 	return filepath.Join(cfg.WorkspaceDir(), "cache", "drift")
 }
 
-// driftCacheDirFromFlags is driftCacheDir for the hooks, which hold a database
-// but not the config; "" (no cache, every check in full) when it cannot load.
-func driftCacheDirFromFlags() string {
-	cfg, err := config.Load(flagConfig)
-	if err != nil {
-		return ""
-	}
-	if flagWorkspace != "" {
-		cfg.ActiveWorkspace = flagWorkspace
-	}
-	return driftCacheDir(cfg)
-}
-
 // checkWorkbench loads workbench id's board and checks each target in its
 // folder; o.Folder (the home folder) and o.FolderOf are filled in here. A
 // home folder gone from disk is no failure: the check skips it (Report.Skipped)
@@ -479,6 +466,7 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 	}
 	// database is nil until opened; the state write opens its own then.
 	var database *db.DB
+	var cacheDir string
 	defer func() {
 		if database != nil {
 			database.Close()
@@ -488,12 +476,14 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 		// Not under the hook's own budget: db.Open may be applying a migration,
 		// which our deadline must never cut off part-way (Claude Code's hook
 		// timeout still bounds the whole run).
-		if _, database, err = openJiraCmdDB(); err != nil {
+		var cfg *config.Config
+		if cfg, database, err = openJiraCmdDB(); err != nil {
 			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
 			return
 		}
+		cacheDir = driftCacheDir(cfg)
 		turnEndErr := markStopTurnEnd(database, id, in)
-		if blocked := stopHookDrift(ctx, stdout, stderr, database, id); blocked {
+		if blocked := stopHookDrift(ctx, stdout, stderr, database, id, cacheDir); blocked {
 			// No state write follows to record it again and report it.
 			if turnEndErr != nil {
 				fmt.Fprintf(stderr, "watchtower: turn end not recorded: %v\n", turnEndErr)
@@ -524,13 +514,13 @@ func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Wr
 		return
 	}
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
-	_, database, err := openJiraCmdDB()
+	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
 		return
 	}
 	defer database.Close()
-	if !in.StopHookActive && stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64) {
+	if !in.StopHookActive && stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg)) {
 		return
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
@@ -618,10 +608,10 @@ var stopHookCheck = checkWorkbench
 
 // stopHookDrift runs the drift check and prints the block JSON when git
 // certainly disagrees with the board; true when it blocked the stop.
-func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.DB, id int64) bool {
+func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.DB, id int64, cacheDir string) bool {
 	ctx, cancel := context.WithTimeout(ctx, stopHookBudget)
 	defer cancel()
-	rep, err := stopHookCheck(ctx, database, id, workbenchcheck.Options{OpenOnly: true, CacheDir: driftCacheDirFromFlags()})
+	rep, err := stopHookCheck(ctx, database, id, workbenchcheck.Options{OpenOnly: true, CacheDir: cacheDir})
 	switch {
 	case errors.Is(err, db.ErrWorkbenchNotFound):
 		return false // a deleted workbench's leftover hook: nothing to say

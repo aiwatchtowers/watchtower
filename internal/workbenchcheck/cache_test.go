@@ -1092,3 +1092,23 @@ func TestDriftCache_UnresolvedFolderNoCache(t *testing.T) {
 		t.Fatalf("cache %v note %q", g.cache, g.cacheNote)
 	}
 }
+
+// A deadline that expires while the cache is being saved never voids the
+// finished walk: the findings stay, nothing is marked incomplete.
+func TestDriftCache_DeadlineDuringSaveKeepsFindings(t *testing.T) {
+	dir := smallRepo(t)
+	board := []db.BoardNode{node(1, "done", "open", time.Hour), node(2, "in_progress", "gone", time.Hour)}
+	want := Check(context.Background(), 1, board, Options{Folder: dir, Now: testNow})
+	if len(want.Findings) == 0 {
+		t.Fatal("the fixture must carry a finding")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	prev := renameFile
+	t.Cleanup(func() { renameFile = prev })
+	renameFile = func(a, b string) error { cancel(); return os.Rename(a, b) }
+	r := Check(ctx, 1, board, Options{Folder: dir, Now: testNow, CacheDir: t.TempDir()})
+	if r.Incomplete || !reflect.DeepEqual(r.Findings, want.Findings) {
+		t.Fatalf("incomplete=%v findings %v, want %v", r.Incomplete, kinds(r), kinds(want))
+	}
+}

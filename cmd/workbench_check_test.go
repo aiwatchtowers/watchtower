@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/workbenchcheck"
@@ -632,7 +633,7 @@ func TestWorkbenchCheck_WritesCacheUnderWorkspace(t *testing.T) {
 	database := writeActionsConfig(t)
 	folder := driftRepo(t)
 	pid, _ := driftWorkbench(t, database, folder, "merged")
-	dir := driftCacheDirFromFlags()
+	dir := testDriftCacheDir(t)
 	require.NotEmpty(t, dir)
 	require.NoDirExists(t, filepath.Dir(dir), "the workspace starts without a cache directory")
 
@@ -646,6 +647,42 @@ func TestWorkbenchCheck_WritesCacheUnderWorkspace(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, first, second, "a cached run reports what a cold run reports")
 	assert.Contains(t, first, "merged_but_open")
+	assert.NotContains(t, first, "squash", "the fixture's unmerged branch is no finding")
+}
+
+// A second run answers from the cache: a verdict planted in the file (a
+// cherry answer no git call would give) shows in the report, which a cold
+// run could not produce.
+func TestWorkbenchCheck_SecondRunUsesTheCache(t *testing.T) {
+	database := writeActionsConfig(t)
+	folder := driftRepo(t)
+	pid, _ := driftWorkbench(t, database, folder, "open")
+	args := []string{"check", "--workbench", strconv.FormatInt(pid, 10), "--json", "--no-network"}
+	out, _, err := runWorkbenchCheckCmd(t, strings.NewReader(""), args...)
+	require.NoError(t, err)
+	require.NotContains(t, out, "merged_but_open")
+
+	files, err := filepath.Glob(filepath.Join(testDriftCacheDir(t), "*.json"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	raw, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	var f map[string]any
+	require.NoError(t, json.Unmarshal(raw, &f))
+	entry, ok := f["refs"].(map[string]any)["refs/heads/open"].(map[string]any)
+	require.True(t, ok, "the open branch is cached: %s", raw)
+	bases, ok := entry["bases"].(map[string]any)
+	require.True(t, ok, "the entry holds its base verdicts: %s", raw)
+	for _, b := range bases {
+		b.(map[string]any)["cherry"] = "merged"
+	}
+	raw, err = json.Marshal(f)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(files[0], raw, 0o600))
+
+	out, _, err = runWorkbenchCheckCmd(t, strings.NewReader(""), args...)
+	require.NoError(t, err)
+	assert.Contains(t, out, "merged_but_open", "the planted verdict was reused")
 }
 
 // A cache that cannot be written never changes the Stop hook's output.
@@ -658,7 +695,7 @@ func TestStopHook_CacheWriteFailureSilent(t *testing.T) {
 	require.Contains(t, want, `"decision":"block"`)
 
 	// The cache directory's parent is a file: nothing can be created there.
-	cacheParent := filepath.Dir(driftCacheDirFromFlags())
+	cacheParent := filepath.Dir(testDriftCacheDir(t))
 	require.NoError(t, os.RemoveAll(cacheParent))
 	require.NoError(t, os.WriteFile(cacheParent, []byte("x"), 0o600))
 	got, gotErr := stopHookIO(t, strconv.FormatInt(pid, 10), input)
@@ -672,7 +709,7 @@ func TestWorkbenchCheck_CacheFailureNote(t *testing.T) {
 	database := writeActionsConfig(t)
 	folder := driftRepo(t)
 	pid, _ := driftWorkbench(t, database, folder, "merged")
-	cacheParent := filepath.Dir(driftCacheDirFromFlags())
+	cacheParent := filepath.Dir(testDriftCacheDir(t))
 	require.NoError(t, os.MkdirAll(filepath.Dir(cacheParent), 0o700))
 	require.NoError(t, os.WriteFile(cacheParent, []byte("x"), 0o600))
 
@@ -681,4 +718,17 @@ func TestWorkbenchCheck_CacheFailureNote(t *testing.T) {
 	assert.Contains(t, out, "drift cache not saved: ")
 	assert.Contains(t, out, "every check runs in full")
 	assert.Contains(t, out, "merged_but_open", "the findings are the same without the cache")
+}
+
+func testDriftCacheDir(t *testing.T) string {
+	t.Helper()
+	cfg, err := config.Load(flagConfig)
+	require.NoError(t, err)
+	return driftCacheDir(cfg)
+}
+
+func TestWithoutCacheNotes(t *testing.T) {
+	in := []string{"keep", "/other: drift cache not saved: disk full; every check runs in full", "drift cache not saved: x; every check runs in full", "also keep"}
+	assert.Equal(t, []string{"keep", "also keep"}, withoutCacheNotes(in))
+	assert.Equal(t, []string{}, withoutCacheNotes(nil))
 }

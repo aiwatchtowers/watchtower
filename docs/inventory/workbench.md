@@ -692,13 +692,14 @@ never starting with `-`; a branch is the plain local name — no `origin/` or
 `refs/` prefix, no revision syntax). `watchtower workbench check --workbench N
 [--json] [--stale-days D] [--no-network]` (`internal/workbenchcheck`,
 mechanical, no AI) reads the board and the workbench folder's git state and
-never writes — no DB row, no ref, no object, only read-only git subcommands
-(plus `merge-base --is-ancestor`), and no git process at all outside a
-repository (`gitbin.InsideRepository`). Its only write is its own verdict
-cache, one file per bench folder under `<workspace>/cache/drift`
-(`<first 16 hex of sha256(git common dir, NUL, the folder's resolved path)>.json`);
-a run with the cache reports exactly what a run without it reports (2026-12-04,
-#2553).
+never writes — no DB row, no ref, no object; its only write is its own
+verdict cache under `<workspace>/cache/drift`, and a run with it reports
+exactly what a run without it reports (2026-12-04, #2553). The cache is one
+file per bench folder (`<first 16 hex of sha256(git common dir, NUL, the
+folder's resolved path)>.json`); the same write deletes cache files of the
+directory idle for 30 days. Git use is read-only subcommands (`merge-base
+--is-ancestor` among them), and no git process at all outside a repository
+(`gitbin.InsideRepository`).
 git is the binary `internal/gitbin` locates (PROJ-10's lookup) — never a PATH
 lookup on darwin, never the `/usr/bin/git` xcrun shim — and runs with the
 inherited repository variables dropped (`gitbin.Exec`). With no git found the
@@ -755,7 +756,7 @@ entry is a pure function of its key (the ref, its tip, the cache version, the
 base commit it was brought up to, and for the reflog the file's size and
 mtime), merged-by-containment is never cached, and a squash answer is reused only after one `diff --quiet <base> <base>` proves the
 folder's filter guard still allows content reads — a refusal makes the answer
-unknown, as a cold run. A run that cannot resolve the folder or write the
+unknown, as a cold run. A run that cannot resolve the folder (or its `--git-common-dir`) or write the
 cache runs uncached with the note `drift cache not saved: <reason>; every
 check runs in full`; the brief and the Stop hook print nothing extra for it.
 `workbench brief` shows the open targets' findings (offline, 4 s budget,

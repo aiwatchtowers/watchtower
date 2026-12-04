@@ -296,11 +296,15 @@ func Check(ctx context.Context, workbenchID int64, board []db.BoardNode, o Optio
 			rep.Findings = append(rep.Findings, found...)
 		})
 	}
+	// Whether the walk finished in time is decided before persistence starts:
+	// a cache write that crosses the deadline must never void finished
+	// verdicts (a block turned into an allow).
+	timedOut := ctx.Err() != nil
 	addRunNotes(&rep, home)
 	for _, f := range c.opened {
 		addRunNotes(&rep, f)
 	}
-	if ctx.Err() != nil && !rep.Incomplete {
+	if timedOut && !rep.Incomplete {
 		// The deadline hit during the repository probe: its conclusions
 		// (no work tree, no default branch) are not trustworthy either.
 		rep.Incomplete = true

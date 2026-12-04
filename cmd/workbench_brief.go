@@ -175,7 +175,7 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent string) string {
 	if id <= 0 {
 		return briefUnavailable(id, "is unavailable: no --workbench id given")
 	}
-	_, database, err := openJiraCmdDB()
+	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		return briefUnavailable(id, "is unavailable: "+err.Error())
 	}
@@ -191,10 +191,10 @@ func loadWorkbenchBrief(id int64, stderr io.Writer, agent string) string {
 	if _, err := os.Stat(p.FolderPath); err != nil {
 		return briefUnavailable(id, fmt.Sprintf("folder %s is missing (moved or deleted?)", p.FolderPath))
 	}
-	return briefFromDB(database, p, agent, stderr)
+	return briefFromDB(database, p, agent, stderr, driftCacheDir(cfg))
 }
 
-func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Writer) string {
+func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Writer, cacheDir string) string {
 	board, err := database.GetWorkbenchBoard(p.ID)
 	if err != nil {
 		return briefUnavailable(p.ID, "is unavailable: "+err.Error())
@@ -216,7 +216,8 @@ func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Write
 		drift = workbenchcheck.Report{WorkbenchID: p.ID, Git: true, Findings: []workbenchcheck.Finding{}, Skipped: []workbenchcheck.FolderSkip{},
 			Notes: []string{workbenchcheck.ClipNote(err.Error())}}
 	} else {
-		drift = workbenchcheck.Check(ctx, p.ID, board, workbenchcheck.Options{Folder: p.FolderPath, FolderOf: folderOf, OpenOnly: true, CacheDir: driftCacheDirFromFlags()})
+		drift = workbenchcheck.Check(ctx, p.ID, board, workbenchcheck.Options{Folder: p.FolderPath, FolderOf: folderOf, OpenOnly: true, CacheDir: cacheDir})
+		drift.Notes = withoutCacheNotes(drift.Notes)
 	}
 	now := time.Now()
 	// The mismatch check reads the workbench folder, which resync updates; a
@@ -227,6 +228,19 @@ func briefFromDB(database *db.DB, p *db.Workbench, agent string, stderr io.Write
 	return renderSessionBrief(board, p, comments, drift, loadBriefRecent(database, p.ID, now), loadBriefAsks(database, p.ID), now,
 		briefRulesFor(e.Preset), method, joinBriefLines(briefReviewLines(database, p.ID), briefCleanupLine(database, p.ID)),
 		joinBriefLines(briefInstructionsSlot(database, p.ID), briefWatchmanLine(database, p.ID, agent, stderr)))
+}
+
+// withoutCacheNotes drops the drift cache's "not saved" notes: a hook prints
+// nothing extra for a cache that could not be written (PROJ-07), and with no
+// home base the brief would show every note, a secondary folder's included.
+func withoutCacheNotes(notes []string) []string {
+	out := make([]string, 0, len(notes))
+	for _, n := range notes {
+		if !strings.Contains(n, "drift cache not saved: ") {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // briefAsks is the answered-asks input: the asks for the brief's own session
