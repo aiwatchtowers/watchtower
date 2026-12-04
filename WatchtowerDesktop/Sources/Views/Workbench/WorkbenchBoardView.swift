@@ -413,7 +413,8 @@ struct WorkbenchBoardView: View {
             watchman: appState.watchmanCenter,
             workbenchName: workbenchName,
             decisionDiscuss: appState.workbenchesViewModel?.decisionDiscuss,
-            hiddenSessions: appState.workbenchesViewModel?.deletingSessionIDs ?? []
+            hiddenSessions: appState.workbenchesViewModel?.deletingSessionIDs ?? [],
+            deletedSessions: appState.workbenchesViewModel?.committedDeletes ?? []
         )
         .frame(maxWidth: dragPanelWidth ?? clampedPanelWidth, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))

@@ -500,7 +500,7 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         var iterator = reached.makeAsyncIterator()
         _ = await iterator.next()
         // The window ended; the write is in flight: still hidden.
-        decisions.hiddenSessions = vm.deletingSessionIDs
+        decisions.hide(deleting: vm.deletingSessionIDs, deleted: vm.committedDeletes)
         XCTAssertTrue(decisions.sessions.isEmpty)
         XCTAssertNil(decisions.rows.first?.sessionTitle)
 
@@ -509,9 +509,46 @@ final class WorkbenchesViewModelPendingDeleteTests: XCTestCase {
         write.open()
         await vm.deleteCommitTask?.value
         XCTAssertTrue(changed.isSet, "the failed write is an observable change: the screen reads the set again")
-        decisions.hiddenSessions = vm.deletingSessionIDs
-        XCTAssertEqual(decisions.sessions.map(\.id), [row.id])
+        XCTAssertFalse(vm.committedDeletes.contains(row.id))
+        decisions.hide(deleting: vm.deletingSessionIDs, deleted: vm.committedDeletes)
+        XCTAssertEqual(decisions.sessions.map(\.id), [row.id], "a failed write restores at once, before any read")
         XCTAssertEqual(decisions.rows.first?.sessionTitle, "Session A")
+    }
+
+    /// A delete write that succeeded: the decisions list's last read
+    /// predates it, so the session stays hidden there — out of the picker,
+    /// its rows "session removed" — rather than come back alive until the
+    /// next read shows the delete (PROJ-17).
+    func testCommittedDeleteStaysHiddenInTheDecisionsList() async throws {
+        let p = try await workbench()
+        let row = try await insertSession(p)
+        try await pool.write {
+            try $0.execute(sql: """
+                INSERT INTO session_decisions (workbench_id, session_id, decided_by, decision)
+                VALUES (?, ?, 'agent', 'Cache the list')
+                """, arguments: [p, row.id])
+        }
+        let vm = makeVM()
+        await vm.reload()
+        let ticks = SessionDecisionTicks()
+        let decisions = SessionDecisionsViewModel(dbPool: pool, scope: .workbench(p)) { _ in await ticks.wait() }
+        decisions.start()
+        while !decisions.loaded { await Task.yield() }
+        // No more reads: the model keeps its read from before the delete.
+        decisions.stop()
+        ticks.open()
+        XCTAssertEqual(decisions.sessions.map(\.id), [row.id])
+
+        await vm.delete(row)
+        decisions.hide(deleting: vm.deletingSessionIDs, deleted: vm.committedDeletes)
+        XCTAssertTrue(decisions.sessions.isEmpty)
+        await endWindow(vm)
+        XCTAssertTrue(vm.committedDeletes.contains(row.id))
+        XCTAssertFalse(vm.deletingSessionIDs.contains(row.id))
+
+        decisions.hide(deleting: vm.deletingSessionIDs, deleted: vm.committedDeletes)
+        XCTAssertTrue(decisions.sessions.isEmpty, "the last read predates the delete: still hidden")
+        XCTAssertNil(decisions.rows.first?.sessionTitle)
     }
 
     /// Undo in the window: the session is back for the explain chat too.

@@ -36,6 +36,8 @@ struct WorkbenchTargetPanel: View {
     /// (`WorkbenchesViewModel.deletingSessionIDs`): their decisions read as
     /// "session removed".
     var hiddenSessions: Set<Int64> = []
+    /// Those whose delete write succeeded (`committedDeletes`).
+    var deletedSessions: Set<Int64> = []
 
     private enum Mode {
         case task
@@ -50,7 +52,8 @@ struct WorkbenchTargetPanel: View {
         // open; Discuss shows its chat in place of the body and the comment
         // field (the panel's error row stays).
         SessionDecisionsHost(dbPool: vm.dbPool, scope: .target(Int64(target.id)),
-                             hiddenSessions: hiddenSessions) { decisions in
+                             hiddenSessions: hiddenSessions,
+                             deletedSessions: deletedSessions) { decisions in
             let discussing = decisions.discussing != nil && decisionDiscuss != nil
             VStack(alignment: .leading, spacing: 0) {
                 header
