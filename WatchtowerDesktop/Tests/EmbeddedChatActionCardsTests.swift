@@ -85,4 +85,64 @@ final class EmbeddedChatActionCardsTests: XCTestCase {
             systemPrompt: { "" }, emptyHint: "")
         XCTAssertFalse(plain.feedDrawsActionCards)
     }
+
+    /// A failed card in a panel offers Dismiss, and a workbench-tool card names its workbench (#2595 fix round 1).
+    func testPanelCardOffersDismissAndNamesTheWorkbench() async throws {
+        _ = try await pool.write { db in
+            try TestDatabase.insertWorkbench(db, name: "acme", folder: "/work/acme")
+            try TestDatabase.insertAgentAction(db, tool: BuiltinCallProposal.tool, external: true, argsJSON: Self.gitLog,
+                                               conversationID: 4, turnID: "t1", status: "failed",
+                                               error: ConnectorCallProposal.sessionEndedBeforeApproval)
+        }
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner())
+        feed.start(conversationID: 4)
+        await untilObserved { feed.rows.count == 1 && !feed.workbenchNames.isEmpty }
+        let view = EmbeddedChatActionCards(feed: feed, turnID: "t1", takesUnattached: false, messages: [])
+        let card = try view.inspect().find(MacAgentActionCard.self).actualView()
+        XCTAssertNotNil(card.onDismiss, "a failed card offers Dismiss")
+        let id = try XCTUnwrap(feed.workbenchNames.first { $0.value == "acme" }?.key)
+        XCTAssertEqual(card.workbenchName?(id), "acme")
+        feed.stop()
+    }
+
+    /// A panel's feed polls only while a view draws its cards (#2595 fix round 1): hidden, it stops; shown again,
+    /// it reads and polls again; a shutdown ends the poll for good.
+    func testHiddenPanelStopsPolling() async throws {
+        let engine = makeSurfaceEngine(spec(conversationID: 4), dbPool: pool, ai: MockClaudeService(events: [.done]))
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner(), pollsOnlyWhileShown: true)
+        engine.attach(actionFeed: feed)
+        XCTAssertFalse(feed.isPolling, "no view yet")
+        feed.viewerAppeared()
+        XCTAssertTrue(feed.isPolling)
+        feed.viewerAppeared()
+        feed.viewerDisappeared()
+        XCTAssertTrue(feed.isPolling, "another view still shows the cards")
+        feed.viewerDisappeared()
+        XCTAssertFalse(feed.isPolling, "hidden: no poll until the sweep")
+        feed.viewerAppeared()
+        XCTAssertTrue(feed.isPolling)
+        engine.shutdown(quietly: true)
+        XCTAssertFalse(feed.isPolling, "a shutdown ends the poll")
+    }
+
+    /// The spec review thread draws its chat's cards (#2595 fix round 1): it renders its own rows, not the
+    /// embedded feed, so the cards come from the thread's content.
+    func testSpecReviewThreadDrawsTheCards() async throws {
+        _ = try await pool.write { db in
+            try TestDatabase.insertAgentAction(db, tool: BuiltinCallProposal.tool, external: true, argsJSON: Self.gitLog,
+                                               conversationID: 4, turnID: "t1")
+        }
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner())
+        feed.start(conversationID: 4)
+        await untilObserved { feed.rows.count == 1 }
+        var content = SpecReviewThreadContent()
+        content.actionFeed = feed
+        let view = SpecReviewThreadView(content: content, onSend: { _ in true }, onAddToReview: { _ in }, onHide: {})
+        let card = try view.inspect().find(MacAgentActionCard.self).actualView()
+        XCTAssertNotNil(card.onApproveAlways)
+        XCTAssertThrowsError(try SpecReviewThreadView(content: SpecReviewThreadContent(), onSend: { _ in true },
+                                                      onAddToReview: { _ in }, onHide: {})
+            .inspect().find(MacAgentActionCard.self), "no feed, no cards")
+        feed.stop()
+    }
 }

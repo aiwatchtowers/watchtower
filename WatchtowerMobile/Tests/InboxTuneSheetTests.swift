@@ -203,14 +203,19 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.builtinButtons(for: action, proposal: BuiltinCallProposal(action: action), canAlways: true),
                        [.deny, .allowAlways("Allow always “git log”"), .allow])
 
+        let older = InboxApprovalCard.services(center: inbox, card: card, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        XCTAssertNil(older.approveAlways, "a hub without builtin_always is offered Allow and Deny only")
+
         let noGrant = Grants(permissions: false, typing: true)
-        let off = InboxApprovalCard.services(center: inbox, card: card, grants: noGrant, hubAway: false, hubName: "Acme Mac", now: now)
+        let off = InboxApprovalCard.services(center: inbox, card: card, grants: noGrant, hubAway: false, hubName: "Acme Mac", now: now,
+                                             builtinAlways: true)
         XCTAssertEqual(off.state?(action)?.approveNote, "Approve on the Mac")
         off.approveAlways?(action)
         for _ in 0..<50 { await Task.yield() }
         XCTAssertTrue(hub.requests.isEmpty, "nothing goes without the grant")
 
-        let services = InboxApprovalCard.services(center: inbox, card: card, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        let services = InboxApprovalCard.services(center: inbox, card: card, grants: .all, hubAway: false, hubName: "Acme Mac", now: now,
+                                                  builtinAlways: true)
         let always = try XCTUnwrap(services.approveAlways, "the shared card offers Allow always")
         always(action)
         try await pollBounded({ hub.requests.count == 1 }, "inbox.act sent")

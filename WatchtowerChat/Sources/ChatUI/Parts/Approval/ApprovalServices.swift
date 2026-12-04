@@ -47,6 +47,9 @@ public struct ChatApprovalState: Equatable, Sendable {
     public let gestureError: String?
     /// The failed gesture was an approve: the prominent button becomes Retry, re-running the same approve.
     public let approveFailed: Bool
+    /// The failed approve was a built-in call's Allow always (#2595): its Retry presses Allow always again, and Allow
+    /// stays a plain Allow.
+    public let approveFailedAlways: Bool
     /// The failure outlives the row's own state (an applied `create_track` whose `tracks start` failed).
     public let gestureErrorOutlivesRow: Bool
     /// Approve is not offered on this device: the note stands in its place ("Approve on the Mac", "Open Draft — on
@@ -77,6 +80,7 @@ public struct ChatApprovalState: Equatable, Sendable {
         inFlight: Bool = false,
         gestureError: String? = nil,
         approveFailed: Bool = false,
+        approveFailedAlways: Bool = false,
         gestureErrorOutlivesRow: Bool = false,
         approveNote: String? = nil,
         settledNote: String? = nil,
@@ -88,6 +92,7 @@ public struct ChatApprovalState: Equatable, Sendable {
         self.inFlight = inFlight
         self.gestureError = gestureError
         self.approveFailed = approveFailed
+        self.approveFailedAlways = approveFailedAlways
         self.gestureErrorOutlivesRow = gestureErrorOutlivesRow
         self.approveNote = approveNote
         self.settledNote = settledNote

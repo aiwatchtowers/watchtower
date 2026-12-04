@@ -1,5 +1,6 @@
 import ChatUI
 import ChatWire
+import SwiftUI
 import WatchtowerInterface
 @testable import WatchtowerSync
 import XCTest
@@ -102,5 +103,112 @@ final class BuiltinCallCardTests: XCTestCase {
                                                     diffShown: false, cutNote: ""),
                        [.init(.plain, "Allowed once — the rule was not saved: disk full")])
         XCTAssertEqual(ChatAgentAction.ruleOutcomeJSON(nil), "")
+    }
+
+    // MARK: - The brief's card tests, on the phone's own path (relay payload → ChatAgentAction; no local home)
+
+    private func relayed(
+        _ tool: String,
+        _ input: String,
+        extra: String = "",
+        status: String = "pending",
+        result: [String: String] = [:]
+    ) -> ChatAgentAction {
+        let args = #"{"tool":"\#(tool)","input":\#(input),"cwd":"/work/acme"\#(extra)}"#
+        let feedAction = ChatFeed.Action(id: 44, tool: BuiltinCallProposal.tool, title: "", argsDisplay: args, argsSHA256: "s",
+                                         status: status, external: true, result: result, argsComplete: true)
+        return ChatAgentAction(payload: ChatApprovalPayload(action: feedAction))
+    }
+
+    private func phoneLines(_ action: ChatAgentAction, diffShown: Bool = false) -> [AgentActionCard.BuiltinLine] {
+        AgentActionCard.builtinLines(for: action, proposal: BuiltinCallProposal(action: action), diffShown: diffShown, cutNote: "cut")
+    }
+
+    private func phoneButtons(_ action: ChatAgentAction) -> [AgentActionCard.BuiltinButton] {
+        AgentActionCard.builtinButtons(for: action, proposal: BuiltinCallProposal(action: action), canAlways: true)
+    }
+
+    func testEditCardShowsDiffStatAndExpandsDiff() {
+        let edit = relayed("Edit", #"{"file_path":"Sources/App/Config.swift","old_string":"a\nb","new_string":"a\nB1\nB2\nB3"}"#,
+                           extra: #","always_label":"Allow edits in acme always""#)
+        XCTAssertEqual(AgentActionCard.builtinTitle(for: edit, proposal: BuiltinCallProposal(action: edit)), "Edit a file")
+        // The phone has no Mac home: the folder stays as the tower sent it.
+        XCTAssertEqual(phoneLines(edit), [.init(.plain, "Sources/App/Config.swift"), .init(.diffStat, "(+3 −1)"),
+                                          .init(.secondary, "in /work/acme")])
+        XCTAssertEqual(phoneLines(edit, diffShown: true)[2], .init(.diff, " a\n-b\n+B1\n+B2\n+B3"))
+        XCTAssertEqual(phoneButtons(edit), [.deny, .allowAlways("Allow edits in acme always"), .allow])
+    }
+
+    func testReadCardTitleAndAlwaysLabel() {
+        let read = relayed("Read", #"{"file_path":"/Users/owner/Projects/other/README.md"}"#,
+                           extra: #","always_label":"Allow reads in ~/Projects/other always""#)
+        XCTAssertEqual(AgentActionCard.builtinTitle(for: read, proposal: BuiltinCallProposal(action: read)),
+                       "Read outside this chat's folder")
+        XCTAssertEqual(phoneButtons(read), [.deny, .allowAlways("Allow reads in ~/Projects/other always"), .allow])
+    }
+
+    func testCredentialsLineHidesAlways() {
+        let secret = relayed("Bash", #"{"command":"cat ~/.config/watchtower/config.yaml"}"#,
+                             extra: #","always_label":"Allow any “cat” command always","touches_credentials":true"#)
+        XCTAssertEqual(phoneButtons(secret), [.deny, .allow])
+        XCTAssertTrue(phoneLines(secret).contains(.init(.warning, "Touches Watchtower's or the assistant's credentials.")))
+        XCTAssertFalse(RelayChatClient.mayAnswer(secret, .approveAlways, retryDismiss: false))
+    }
+
+    func testRuleErrorClosedLine() {
+        let once = relayed("Bash", #"{"command":"git log"}"#, extra: #","always_label":"Allow always “git log”""#,
+                           status: "applied", result: ["rule_error": "adding chat tool rule: disk full", "result": "x"])
+        XCTAssertEqual(phoneLines(once), [.init(.plain, "Allowed once — the rule was not saved: adding chat tool rule: disk full")])
+    }
+
+    /// The pending card draws on iOS with its buttons stacked: Allow, Allow always “…”, then Deny (mockup §3).
+    func testPendingCardRendersStacked() {
+        XCTAssertTrue(AgentActionCard.builtinButtonsStacked, "the phone stacks Allow, Allow always, Deny")
+        let services = ChatConversationView.approvals(client: center.client, permissions: true, host: .mac, retryDismiss: true,
+                                                      runningTurnID: nil, builtinAlways: true)
+        XCTAssertNotNil(services.approveAlways)
+        let view = AgentActionCard(action: shown, services: services).environment(\.chatUIStyle, PhoneChatStyle()).frame(width: 393)
+        XCTAssertNotNil(ImageRenderer(content: view).uiImage)
+    }
+
+    /// An older hub (no `builtin_always` in its heartbeat) is never offered Allow always in a chat (#2595 fix round 1).
+    func testOlderHubOffersNoAllowAlways() {
+        let older = ChatConversationView.approvals(client: center.client, permissions: true, host: .mac, retryDismiss: true,
+                                                   runningTurnID: nil)
+        XCTAssertNil(older.approveAlways)
+        XCTAssertEqual(AgentActionCard.builtinButtons(for: shown, proposal: BuiltinCallProposal(action: shown),
+                                                      canAlways: older.approveAlways != nil), [.deny, .allow])
+        XCTAssertFalse(HeartbeatCapabilities(chat: "on").builtinAlwaysOn)
+        XCTAssertTrue(HeartbeatCapabilities(chat: "on", builtinAlways: "on").builtinAlwaysOn)
+    }
+
+    /// Allow and Allow always on one card are two presses (#2595 fix round 1): after Allow failed on the way, Allow
+    /// always is its own request, never the failed Allow's retry.
+    func testPressKeyCarriesTheMode() {
+        let allow = ActRequest(requestID: "a", target: "a41", verb: .approval, params: ActParams(approvalVerb: .approve, argsSHA256: "s"))
+        let always = ActRequest(requestID: "b", target: "a41", verb: .approval,
+                                params: ActParams(approvalVerb: .approve, argsSHA256: "s", always: true))
+        XCTAssertNotEqual(InboxPress.key(of: allow), InboxPress.key(of: always))
+        XCTAssertEqual(InboxPress.row(of: allow), InboxPress.row(of: always), "one card")
+    }
+
+    /// An Allow always whose rule was not saved answers with a note; the phone shows it though the card leaves the
+    /// list, until it is closed (#2595 fix round 1).
+    func testRuleNotSavedNoteShows() async throws {
+        let inbox = try await startedInboxCenter(FakeInboxHub(feed: DemoSeed.Inbox.feed(now: Date())))
+        let press = ActRequest(requestID: "late", target: DemoSeed.Inbox.slackProposal, verb: .approval,
+                               params: ActParams(approvalVerb: .approve, argsSHA256: "args-101", always: true))
+        var echo = ActionRequestPayload(id: "act-late", kind: .inboxAct, entityID: nil, params: try HubTransport.wireParams(press),
+                                        createdAt: Date(), deviceID: "phone")
+        echo.status = .applied
+        echo.result = ["status": .string("approved"), "note": .string("Allowed once — the rule was not saved: disk full")]
+        XCTAssertNil(inbox.notice)
+        inbox.receiveApplied(echo)
+        XCTAssertEqual(inbox.notice, "Allowed once — the rule was not saved: disk full")
+        XCTAssertTrue(inbox.hidden.isHidden(DemoSeed.Inbox.slackProposal), "the card leaves the list")
+        XCTAssertNotNil(ImageRenderer(content: InboxNoticeLine(center: inbox).frame(width: 393)).uiImage)
+        inbox.dismissNotice()
+        XCTAssertNil(inbox.notice)
+        XCTAssertNil(InboxPress.note(try JSONEncoder().encode(ActResult(status: "approved"))), "no note, no notice")
     }
 }

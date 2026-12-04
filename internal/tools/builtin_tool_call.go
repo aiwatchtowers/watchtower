@@ -135,7 +135,9 @@ func alwaysRuleOf(row *db.AgentAction) (string, string, error) {
 		return "", "", ErrNoAlwaysRule
 	}
 	var call StoredBuiltinCall
-	if err := json.Unmarshal([]byte(row.ArgsJSON), &call); err != nil || call.AlwaysKey == "" {
+	// A call touching Watchtower's or the assistant's credentials never gets
+	// a rule, whatever the caller (defence in depth: its card offers none).
+	if err := json.Unmarshal([]byte(row.ArgsJSON), &call); err != nil || call.AlwaysKey == "" || call.TouchesCredentials {
 		return "", "", ErrNoAlwaysRule
 	}
 	tool, pattern, _ := strings.Cut(call.AlwaysKey, "\x00")
@@ -180,21 +182,22 @@ func RuleOutcomeOf(resultJSON string) (saved bool, ruleErr string) {
 	return rule == RuleOutcomeSaved, errText
 }
 
-// withRuleOutcome merges the rule outcome a row already carries (current,
-// its result_json) with the call's own result: "" when current holds no
-// outcome, so every other row keeps its result as is.
+// withRuleOutcome is a builtin_tool_call row's finished result_json: the
+// call's own output always nested under "result", beside the rule outcome
+// the row already carries (current). The output never sits at the top
+// level, so output that happens to hold "rule" or "rule_error" keys is
+// never read as the approval's rule outcome (RuleOutcomeOf). "" when there
+// is neither an output nor an outcome.
 func withRuleOutcome(current, result string) string {
 	var prior map[string]json.RawMessage
-	if json.Unmarshal([]byte(current), &prior) != nil {
-		return ""
-	}
+	_ = json.Unmarshal([]byte(current), &prior) // no prior object: no outcome
 	merged := map[string]json.RawMessage{}
 	for _, k := range []string{ruleKey, ruleErrorKey} {
 		if v, ok := prior[k]; ok {
 			merged[k] = v
 		}
 	}
-	if len(merged) == 0 {
+	if len(merged) == 0 && result == "" {
 		return ""
 	}
 	if result != "" {

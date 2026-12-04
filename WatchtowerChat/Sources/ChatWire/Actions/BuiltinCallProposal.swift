@@ -2,8 +2,8 @@ import Foundation
 
 /// A chat's built-in call (`builtin_tool_call`, #2595) as its card reads it: the Claude Code tool the chat wants to
 /// run, what it acts on, the folder it runs in, the Allow always rule its card offers (Go `connectorpolicy`'s
-/// label, verbatim) and, once answered, what the owner's Allow always did. Parsed from the row's args and
-/// `result_json` (or the payload's result keys `rule` / `rule_error`, or the phone Inbox card's rule fields). The
+/// label, verbatim). Parsed from the row's args; what the owner's Allow always did is read off the row's result
+/// (`ruleOutcome(of:)`: `rule` / `rule_error`, the phone Inbox card's rule fields), so a clipped card says it too. The
 /// card shows the whole call before Allow (AGENT-07): every input key the summary and the diff do not cover is a
 /// labelled value, and the cwd is named.
 public struct BuiltinCallProposal: Equatable, Sendable {
@@ -41,10 +41,6 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     public let touchesCredentials: Bool
     /// An Edit's, Write's or NotebookEdit's change; nil for any other tool and for a NotebookEdit delete.
     public let diff: EditDiff?
-    /// Allow always was pressed but its rule could not be saved: the call was allowed once.
-    public let ruleError: String?
-    /// Allow always was pressed and its rule saved.
-    public let ruleSaved: Bool
     /// The labelled values below the summary (`Field`).
     public let fields: [Field]
     /// The gate's reason for the card ("runs a command", "not one plain command…").
@@ -57,8 +53,6 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         alwaysLabel: String? = nil,
         touchesCredentials: Bool = false,
         diff: EditDiff? = nil,
-        ruleError: String? = nil,
-        ruleSaved: Bool = false,
         fields: [Field] = [],
         reason: String = ""
     ) {
@@ -68,8 +62,6 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         self.alwaysLabel = alwaysLabel
         self.touchesCredentials = touchesCredentials
         self.diff = diff
-        self.ruleError = ruleError
-        self.ruleSaved = ruleSaved
         self.fields = fields
         self.reason = reason
     }
@@ -83,7 +75,6 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         let input = args["input"] as? [String: Any] ?? [:]
         let label = (args["always_label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let credentials = args["touches_credentials"] as? Bool ?? false
-        let outcome = Self.ruleOutcome(action.result)
         self.init(
             tool: tool,
             summary: Self.summary(tool: tool, input: input),
@@ -91,8 +82,6 @@ public struct BuiltinCallProposal: Equatable, Sendable {
             alwaysLabel: credentials ? nil : label,
             touchesCredentials: credentials,
             diff: EditDiff.of(tool: tool, input: input),
-            ruleError: outcome.error,
-            ruleSaved: outcome.saved,
             fields: Self.fields(tool: tool, input: input),
             reason: args["reason"] as? String ?? action.reason
         )
@@ -151,19 +140,35 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     public static let expiredTimeoutLine = "Expired — no answer in 15 min"
     public static let expiredSessionLine = "Expired — the chat ended before an answer"
     public static let stoppedLine = "Stopped — the chat stopped before an answer"
+    public static let stoppedAfterAnswerLine = "Stopped — the chat stopped before the call ran"
     public static let interruptedLine = "Interrupted — it may have run in part"
     public static let deniedLine = "Denied"
     /// Beside Dismiss on a settled card no one runs again (an expired or interrupted call).
     public static let dismissNote = "The assistant asks again if it still needs this."
 
     /// The line under the call's summary: where it runs ("in ~/IdeaProjects/acme").
-    public var cwdLine: String? { cwd.isEmpty ? nil : "in \(Self.tildePath(cwd))" }
+    public func cwdLine(home: String? = Self.localHome) -> String? {
+        cwd.isEmpty ? nil : "in \(Self.tildePath(cwd, home: home))"
+    }
 
-    /// A Mac home path as the mockups write it: `/Users/<name>/x` → `~/x`.
-    public static func tildePath(_ path: String) -> String {
-        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count >= 3, parts[0].isEmpty, parts[1] == "Users", !parts[2].isEmpty else { return path }
-        return (["~"] + parts.dropFirst(3)).joined(separator: "/")
+    /// The home of the account that runs the call, where this device knows it: the Mac's own (the Desktop runs as
+    /// the owner, the account its chats run under). Nil on the phone, whose home is its app container, not the Mac's.
+    public static var localHome: String? {
+        #if os(macOS)
+        NSHomeDirectory()
+        #else
+        nil
+        #endif
+    }
+
+    /// A path under `home` as the mockups write it (`~/x`); any other path, another account's or `/Users/Shared`
+    /// included, and every path when the home is not known, stays absolute.
+    public static func tildePath(_ path: String, home: String?) -> String {
+        guard let home, !home.isEmpty, home != "/" else { return path }
+        let root = home.hasSuffix("/") ? String(home.dropLast()) : home
+        if path == root { return "~" }
+        guard path.hasPrefix(root + "/") else { return path }
+        return "~" + path.dropFirst(root.count)
     }
 
     // MARK: - States
@@ -183,6 +188,9 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     /// The state of `action`'s card (Go owns every transition): allowed once the owner said yes (approved, running,
     /// done, or failed while it ran), with what Allow always did; denied, or expired (the 15-minute timeout, or the
     /// chat ended first), stopped (Stop or Close), interrupted (the chat died while it ran).
+    ///
+    /// The Allow always outcome is read off the row's result, never off the args: a card whose args reached this
+    /// device clipped still says what the press did.
     public static func state(of action: ChatAgentAction, proposal: Self?) -> State {
         switch action.status {
         case "pending":
@@ -198,12 +206,34 @@ public struct BuiltinCallProposal: Equatable, Sendable {
             return .expired
         case "failed" where action.error == ConnectorCallProposal.stopped:
             return .stopped
-        case "failed" where action.error == interrupted:
+        case "failed" where action.error == interrupted,
+             "failed" where action.error == ConnectorCallProposal.sessionEndedWhileRunning:
+            // The chat died while the call ran: it may have run in part.
             return .interrupted
         default:
-            if let ruleError = proposal?.ruleError, !ruleError.isEmpty { return .allowedOnce(ruleError: ruleError) }
-            return proposal?.ruleSaved == true ? .allowedAlways : .allowed
+            let outcome = ruleOutcome(of: action)
+            if let ruleError = outcome.error { return .allowedOnce(ruleError: ruleError) }
+            return outcome.saved ? .allowedAlways : .allowed
         }
+    }
+
+    /// What an Allow always press did, read off the row's result (`rule`, `rule_error`) whatever became of the call.
+    public static func ruleOutcome(of action: ChatAgentAction) -> (saved: Bool, error: String?) {
+        ruleOutcome(action.result)
+    }
+
+    /// The rule's own line under a closed card whose state line does not say it (a call stopped or interrupted after
+    /// Allow always): the rule outlives the call. Nil when the press saved nothing or the line already says it.
+    public static func ruleLine(_ state: State, proposal: Self?, action: ChatAgentAction) -> String? {
+        switch state {
+        case .pending, .allowedAlways, .allowedOnce: return nil
+        default: break
+        }
+        let outcome = ruleOutcome(of: action)
+        if let error = outcome.error { return "The rule was not saved: \(error)" }
+        guard outcome.saved else { return nil }
+        let rule = proposal?.alwaysLabel.map(ruleWords) ?? ""
+        return rule.isEmpty ? "The rule is saved." : "The rule “\(rule)” is saved."
     }
 
     /// Go `tools.builtinCallInterrupted`: an executing call whose chat died.
@@ -237,9 +267,17 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         case .denied: return deniedLine
         case .expired:
             return action.error == ConnectorCallProposal.notApprovedInTime ? expiredTimeoutLine : expiredSessionLine
-        case .stopped: return stoppedLine
+        case .stopped:
+            // Stopped after the owner's Allow always: it was answered, the call did not run.
+            return answered(action) ? stoppedAfterAnswerLine : stoppedLine
         case .interrupted: return interruptedLine
         }
+    }
+
+    /// The owner answered the card (an Allow always outcome is on the row).
+    private static func answered(_ action: ChatAgentAction) -> Bool {
+        let outcome = ruleOutcome(of: action)
+        return outcome.saved || outcome.error != nil
     }
 
     /// The closed line already says what the row's error says: the card draws no red error line under it.
@@ -266,10 +304,13 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         return words
     }
 
+    /// One parser for the row's time, reused by the header's tick each second (a value type, safe to share).
+    private static let createdAtStyle = Date.ISO8601FormatStyle()
+
     /// The pending card's header: "waiting 0:42" since the row was proposed; "Waiting" when the time is unknown or
     /// past an hour (the gate expires a call after 15 minutes, so a longer count means a skewed clock, not a wait).
     public static func waitingLabel(createdAt: String, now: Date) -> String {
-        guard let created = ISO8601DateFormatter().date(from: createdAt) else { return "Waiting" }
+        guard let created = try? createdAtStyle.parse(createdAt) else { return "Waiting" }
         let seconds = max(0, Int(now.timeIntervalSince(created)))
         guard seconds < 3600 else { return "Waiting" }
         return String(format: "waiting %d:%02d", seconds / 60, seconds % 60)
@@ -386,8 +427,11 @@ public struct EditDiff: Equatable, Sendable {
         return Self(added: added.count, removed: removed.count, unified: text.joined(separator: "\n"))
     }
 
+    /// The text's lines; a final newline ends the last line, it does not start another (`hello\n` is one line).
     private static func split(_ text: String) -> [String] {
-        text.isEmpty ? [] : text.components(separatedBy: "\n")
+        var lines = text.isEmpty ? [] : text.components(separatedBy: "\n")
+        if text.hasSuffix("\n") { lines.removeLast() }
+        return lines
     }
 }
 

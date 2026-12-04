@@ -310,6 +310,7 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertThrowsError(try card(view, id), "no Tune card for a built-in call")
         let shared = try found.actualView()
         let always = try XCTUnwrap(shared.services.approveAlways, "the shared card offers Allow always")
+        XCTAssertNotNil(shared.workbenchName, "a workbench-tool card names its workbench (#2595 carryover 6)")
         XCTAssertEqual(AgentActionCard.builtinButtons(for: shared.action,
                                                       proposal: BuiltinCallProposal(action: shared.action), canAlways: true),
                        [.deny, .allowAlways("Allow always “git log”"), .allow])

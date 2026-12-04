@@ -88,7 +88,7 @@ final class EmbeddedChatEngineFactory {
             spec: spec, remember: { [weak remember] in remember?.center },
             knowledge: { [weak remember] in remember?.knowledge })
         if spec.feedDrawsActionCards, case .database = spec.persistence, let dbPool = pool.value {
-            engine.attach(actionFeed: AgentActionFeed(dbPool: dbPool, pollInterval: actionFeedPoll))
+            engine.attach(actionFeed: AgentActionFeed(dbPool: dbPool, pollInterval: actionFeedPoll, pollsOnlyWhileShown: true))
         }
         return engine
     }

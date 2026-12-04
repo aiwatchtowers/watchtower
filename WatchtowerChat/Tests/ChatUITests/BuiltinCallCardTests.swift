@@ -25,7 +25,7 @@ final class BuiltinCallCardTests: XCTestCase {
 
     private func lines(_ action: ChatAgentAction, diffShown: Bool = false) -> [AgentActionCard.BuiltinLine] {
         AgentActionCard.builtinLines(for: action, proposal: BuiltinCallProposal(action: action), diffShown: diffShown,
-                                     cutNote: "cut")
+                                     cutNote: "cut", home: "/Users/owner")
     }
 
     private var gitLog: ChatAgentAction {
@@ -129,6 +129,49 @@ final class BuiltinCallCardTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.settledOffer(for: ended), .dismiss)
         XCTAssertEqual(AgentActionCard.dismissNote(for: ended), "The assistant asks again if it still needs this.")
         XCTAssertEqual(lines(ended), [.init(.plain, "Expired — the chat ended before an answer")])
+    }
+
+    /// The rule outlives the call (#2595 fix round 1): a call stopped after Allow always still says its rule is
+    /// saved, and an answered card never reads "before an answer".
+    func testStoppedAfterAllowAlwaysKeepsTheRule() {
+        let stopped = action("Bash", #"{"command":"git log"}"#, extra: #","always_label":"Allow always “git log”""#,
+                             status: "failed", error: ConnectorCallProposal.stopped, result: #"{"rule":"saved"}"#)
+        XCTAssertEqual(lines(stopped), [.init(.plain, "Stopped — the chat stopped before the call ran"),
+                                        .init(.secondary, "The rule “git log” is saved.")])
+        let failed = action("Bash", #"{"command":"git log"}"#, status: "failed",
+                            error: ConnectorCallProposal.sessionEndedWhileRunning, result: #"{"rule_error":"disk full"}"#)
+        XCTAssertEqual(lines(failed), [.init(.plain, BuiltinCallProposal.interruptedLine),
+                                       .init(.secondary, "The rule was not saved: disk full")])
+    }
+
+    /// A card whose args reached this device clipped still reads the press's outcome off the result.
+    func testClippedCardReadsTheRuleOutcome() {
+        let clipped = ChatAgentAction(id: 7, tool: BuiltinCallProposal.tool, external: true,
+                                      argsJSON: #"{"tool":"Bash","input":{"command":"aaa…"#, argsStored: false,
+                                      argsSHA256: "abc", argsComplete: false, status: "applied",
+                                      resultJSON: #"{"rule":"saved"}"#)
+        XCTAssertEqual(BuiltinCallProposal.state(of: clipped, proposal: nil), .allowedAlways)
+        XCTAssertEqual(AgentActionCard.builtinLines(for: clipped, proposal: nil, diffShown: false, cutNote: "cut"),
+                       [.init(.plain, "Allowed always")])
+    }
+
+    /// "session ended while the call ran; outcome unknown" is Interrupted, never Allowed (#2595 fix round 1).
+    func testSessionEndedWhileRunningIsInterrupted() {
+        let ended = action("Bash", #"{"command":"ls"}"#, status: "failed", error: ConnectorCallProposal.sessionEndedWhileRunning)
+        XCTAssertEqual(BuiltinCallProposal.state(of: ended, proposal: BuiltinCallProposal(action: ended)), .interrupted)
+        XCTAssertEqual(lines(ended), [.init(.plain, "Interrupted — it may have run in part")])
+    }
+
+    /// A failed Allow always retries as Allow always (its button reads Retry, Allow stays Allow); a failed Allow
+    /// retries as Allow (#2595 fix round 1).
+    func testRetryKeepsTheMode() {
+        let always = ChatApprovalState(showsButtons: true, canAnswer: true, line: nil, approveFailed: true,
+                                       approveFailedAlways: true)
+        XCTAssertEqual(AgentActionCard.builtinAlwaysTitle("Allow always “git log”", state: always), "Retry")
+        XCTAssertEqual(AgentActionCard.builtinAllowTitle(state: always), "Allow")
+        let plain = ChatApprovalState(showsButtons: true, canAnswer: true, line: nil, approveFailed: true)
+        XCTAssertEqual(AgentActionCard.builtinAlwaysTitle("Allow always “git log”", state: plain), "Allow always “git log”")
+        XCTAssertEqual(AgentActionCard.builtinAllowTitle(state: plain), "Retry")
     }
 
     /// The card's views draw without a host for each state (a smoke render of the whole body).

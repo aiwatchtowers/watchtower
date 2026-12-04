@@ -208,7 +208,10 @@ final class AgentActionFeedTests: XCTestCase {
         let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "no")))
         await feed.approveAlways(5, digest: Self.emptyDigest)
         XCTAssertEqual(feed.rowErrors[5]?.isApprove, true)
+        XCTAssertEqual(feed.rowErrors[5]?.isApproveAlways, true, "its Retry presses Allow always again")
         XCTAssertFalse(feed.inFlight.contains(5))
+        await feed.approve(5, shownArgs: "{}")
+        XCTAssertEqual(feed.rowErrors[5]?.isApproveAlways, false, "a failed plain Allow retries as Allow")
     }
 
     func testApproveAllPendingForTurn() async throws {

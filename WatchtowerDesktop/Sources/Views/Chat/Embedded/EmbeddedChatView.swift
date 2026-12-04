@@ -62,6 +62,7 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
+        .showsActionCards(of: engine.actionFeed)
     }
 }
 
@@ -96,6 +97,7 @@ struct EmbeddedChatRows<Accessory: View>: View {
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
+        .showsActionCards(of: engine.actionFeed)
     }
 }
 
@@ -430,6 +432,21 @@ struct EmbeddedChatActionCards: View {
         let cards = (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
         ForEach(cards) { action in
             MacAgentActionCard.targetChat(action, feed: feed)
+        }
+    }
+}
+
+extension View {
+    /// The panel draws `feed`'s cards while it is on screen: a feed that polls only while shown polls then
+    /// (`AgentActionFeed.viewerAppeared`); nil (a chat that draws no cards) changes nothing. Keyed on the feed, so a
+    /// feed that arrives after the panel appeared (a thread still opening) is counted too.
+    func showsActionCards(of feed: AgentActionFeed?) -> some View {
+        task(id: feed.map(ObjectIdentifier.init)) { @MainActor in
+            guard let feed else { return }
+            feed.viewerAppeared()
+            // Parked until the view goes or the feed changes (SwiftUI cancels the task then).
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            feed.viewerDisappeared()
         }
     }
 }

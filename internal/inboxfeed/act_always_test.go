@@ -2,6 +2,7 @@ package inboxfeed
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"watchtower/internal/db"
@@ -110,5 +111,43 @@ func TestApprovals_BuiltinCardCarriesTheRuleOutcome(t *testing.T) {
 				t.Errorf("saved %v error %q", ap.RuleSaved, ap.RuleError)
 			}
 		})
+	}
+}
+
+// Allow always never goes without the digest of the args the owner saw
+// (AGENT-07): refused, the row pending, no rule (#2595 fix round 1).
+func TestInboxAct_AlwaysNeedsTheShownDigest(t *testing.T) {
+	args := builtinArgs(t, "Bash\x00git log")
+	for name, o := range map[string]tower.Origin{"socket": socket, "hub": hub} {
+		t.Run(name, func(t *testing.T) {
+			d, reg := builtinRig(t, args)
+			tw := actTower(d, actNow, ActDeps{Registry: reg, Background: func(func()) {}})
+			resp := callAct(t, tw, alwaysParams(t, api.ApprovalApprove, ""), o)
+			if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeChanged {
+				t.Fatalf("got %s %+v, want refused changed", resp.Status, resp.Refusal)
+			}
+			if s := actionStatusOf(t, d, 1); s != "pending" {
+				t.Errorf("row %s, want pending", s)
+			}
+			if rules, _ := d.ListChatToolRules(); len(rules) != 0 {
+				t.Errorf("rules %+v", rules)
+			}
+		})
+	}
+}
+
+// A rule that cannot be saved still allows the call once, and the answer
+// says so (Note): the phone's card leaves the list on the approve, so the
+// note is where the owner reads it (#2595 fix round 1).
+func TestInboxAct_AlwaysRuleNotSavedAnswersANote(t *testing.T) {
+	args := builtinArgs(t, "Nope\x00git log") // a tool the rules table refuses
+	d, reg := builtinRig(t, args)
+	tw := actTower(d, actNow, ActDeps{Registry: reg, Background: func(func()) {}})
+	res := actResult(t, callAct(t, tw, alwaysParams(t, api.ApprovalApprove, tools.ArgsSHA256(args)), hub))
+	if res.Status != statusApplying || !strings.HasPrefix(res.Note, "Allowed once — the rule was not saved: ") {
+		t.Fatalf("result %+v", res)
+	}
+	if s := actionStatusOf(t, d, 1); s != "approved" {
+		t.Errorf("row %s, want approved", s)
 	}
 }

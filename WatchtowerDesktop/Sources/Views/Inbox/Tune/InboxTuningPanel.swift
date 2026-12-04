@@ -156,6 +156,7 @@ struct InboxTuningPanel: View {
             onOpen: sharedCardHooks.onOpen,
             onApproveEdited: { patch in decide { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
             onApproveAlways: { decide { await vm.approveAlways(action.id, shownArgs: action.argsJSON) } },
+            workbenchName: { [names = vm.workbenchNames] in names[$0] },
             onReconnectSlack: sharedCardHooks.onReconnectSlack,
             reconnectSlackWait: sharedCardHooks.reconnectSlackWait,
             onDismiss: dismiss

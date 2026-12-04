@@ -188,6 +188,7 @@ struct InboxTuneSheet: View {
     @ViewBuilder
     private func proposals(_ proposals: [TuneFeed.Proposal], inputs: InboxInputs) -> some View {
         let rows = InboxTuneProposals.rows(proposals, inbox: inbox)
+        InboxNoticeLine(center: inbox).padding(.horizontal, Spacing.large)
         if !rows.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.regular) {

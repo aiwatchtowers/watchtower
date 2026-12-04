@@ -111,7 +111,8 @@ final class BuiltinCallProposalTests: XCTestCase {
         XCTAssertEqual(bash.title, "Run a command")
         XCTAssertEqual(bash.summary, "git log --oneline -5")
         XCTAssertEqual(bash.alwaysLabel, "Allow always “git log”")
-        XCTAssertEqual(bash.cwdLine, "in ~/IdeaProjects/acme")
+        XCTAssertEqual(bash.cwdLine(home: "/Users/owner"), "in ~/IdeaProjects/acme")
+        XCTAssertEqual(bash.cwdLine(home: nil), "in /Users/owner/IdeaProjects/acme", "the phone keeps it absolute")
         XCTAssertFalse(bash.isCompound)
         XCTAssertEqual(bash.fields, [.init(label: "description", value: "commits")], "every other input key is shown")
         XCTAssertNil(proposal("Bash", "{}")?.diff)
@@ -216,5 +217,23 @@ final class BuiltinCallProposalTests: XCTestCase {
         XCTAssertEqual(BuiltinCallProposal.clippedHeadline("{\n  \"tool\": \"Bash\",\n  \"input\": {\n    \"command\": \"echo aaa…"),
                        "Bash")
         XCTAssertNil(BuiltinCallProposal.clippedHeadline("{\n  \"to…"))
+    }
+
+    /// Only the running account's home becomes `~` (#2595 fix round 1): another account's folder and
+    /// `/Users/Shared` stay absolute, and so does every path where the home is not known (the phone).
+    func testTildeOnlyUnderTheRunningHome() {
+        XCTAssertEqual(BuiltinCallProposal.tildePath("/Users/owner/x", home: "/Users/owner"), "~/x")
+        XCTAssertEqual(BuiltinCallProposal.tildePath("/Users/owner", home: "/Users/owner/"), "~")
+        XCTAssertEqual(BuiltinCallProposal.tildePath("/Users/Shared/acme", home: "/Users/owner"), "/Users/Shared/acme")
+        XCTAssertEqual(BuiltinCallProposal.tildePath("/Users/ownerx/acme", home: "/Users/owner"), "/Users/ownerx/acme")
+        XCTAssertEqual(BuiltinCallProposal.tildePath("/Users/other/acme", home: "/Users/owner"), "/Users/other/acme")
+        XCTAssertEqual(BuiltinCallProposal.tildePath("/Users/owner/x", home: nil), "/Users/owner/x")
+    }
+
+    /// A final newline ends the last line (#2595 fix round 1): `hello\n` is one added line, not two.
+    func testTrailingNewlineIsNotALine() {
+        XCTAssertEqual(EditDiff.lines(before: nil, after: "hello\n").stat, "(+1 −0)")
+        XCTAssertEqual(EditDiff.lines(before: "a\nb\n", after: "a\nc\n").stat, "(+1 −1)")
+        XCTAssertEqual(EditDiff.lines(before: nil, after: "hello\n").unified, "+hello")
     }
 }

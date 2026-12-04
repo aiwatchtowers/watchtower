@@ -119,6 +119,7 @@ struct MacAgentActionCard: View {
         ChatApprovalState(
             showsButtons: true, canAnswer: true, line: nil, inFlight: inFlight, gestureError: gestureError?.message,
             approveFailed: gestureError?.isApprove == true,
+            approveFailedAlways: gestureError?.isApproveAlways == true,
             // An applied create_track's failed `tracks start` stays on its card.
             gestureErrorOutlivesRow: gestureError?.verb == AgentActionFeed.startVerb
         )

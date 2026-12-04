@@ -61,11 +61,16 @@ extension AgentActionCard {
     /// The body of a built-in card: the call while it waits, the one closed line once answered, or — args clipped on
     /// the way — the headline the clip left and where to answer instead.
     public static func builtinLines(
-        for action: ChatAgentAction, proposal: BuiltinCallProposal?, diffShown: Bool, cutNote: String
+        for action: ChatAgentAction,
+        proposal: BuiltinCallProposal?,
+        diffShown: Bool,
+        cutNote: String,
+        home: String? = BuiltinCallProposal.localHome
     ) -> [BuiltinLine] {
         let state = BuiltinCallProposal.state(of: action, proposal: proposal)
         if state != .pending, let closed = BuiltinCallProposal.closedLine(state, proposal: proposal, action: action) {
-            return [BuiltinLine(.plain, closed)]
+            let rule = BuiltinCallProposal.ruleLine(state, proposal: proposal, action: action)
+            return [BuiltinLine(.plain, closed)] + (rule.map { [BuiltinLine(.secondary, $0)] } ?? [])
         }
         guard let proposal else {
             return [BuiltinLine(.plain, BuiltinCallProposal.clippedHeadline(action.argsJSON) ?? "Built-in call"),
@@ -79,7 +84,7 @@ extension AgentActionCard {
         }
         lines += proposal.fields.map { BuiltinLine(.field($0.label), $0.value) }
         if proposal.kind == .skill { lines.append(BuiltinLine(.warning, BuiltinCallProposal.skillWarning)) }
-        if let cwd = proposal.cwdLine { lines.append(BuiltinLine(.secondary, cwd)) }
+        if let cwd = proposal.cwdLine(home: home) { lines.append(BuiltinLine(.secondary, cwd)) }
         if proposal.touchesCredentials {
             lines.append(BuiltinLine(.warning, BuiltinCallProposal.credentialsLine))
         } else if proposal.isCompound {
@@ -92,7 +97,7 @@ extension AgentActionCard {
     }
 
     /// The card's title: the kind's ("Run a command"), or the clipped headline's tool's.
-    static func builtinTitle(for action: ChatAgentAction, proposal: BuiltinCallProposal?) -> String {
+    public static func builtinTitle(for action: ChatAgentAction, proposal: BuiltinCallProposal?) -> String {
         if let proposal { return proposal.title }
         let tool = BuiltinCallProposal.clippedHeadline(action.argsJSON)?.split(separator: ":").first.map(String.init) ?? ""
         return tool.isEmpty ? "Built-in call" : BuiltinCallProposal(tool: tool, summary: "").title
@@ -173,14 +178,24 @@ extension AgentActionCard {
         let always = buttons.lazy.compactMap { if case let .allowAlways(label) = $0 { label } else { nil } }.first
         if Self.builtinButtonsStacked, allow { builtinAllowButton }
         if let always, let approveAlways = services.approveAlways {
-            style.approvalButton(always, prominent: false) { approveAlways(action) }
+            style.approvalButton(Self.builtinAlwaysTitle(always, state: state), prominent: false) { approveAlways(action) }
                 .accessibilityIdentifier("chat.approval.approveAlways")
         }
         if !Self.builtinButtonsStacked, allow { builtinAllowButton }
     }
 
+    /// Allow always's title: Retry after its own press failed (the retry keeps the mode); else its label.
+    static func builtinAlwaysTitle(_ label: String, state: ChatApprovalState?) -> String {
+        state?.approveFailedAlways == true ? retryLabel : label
+    }
+
+    /// Allow's title: Retry after a plain Allow failed; a failed Allow always leaves it Allow.
+    static func builtinAllowTitle(state: ChatApprovalState?) -> String {
+        state?.approveFailed == true && state?.approveFailedAlways != true ? retryLabel : BuiltinCallProposal.allowLabel
+    }
+
     private var builtinAllowButton: some View {
-        let title = state?.approveFailed == true ? Self.retryLabel : BuiltinCallProposal.allowLabel
+        let title = Self.builtinAllowTitle(state: state)
         return style.approvalButton(title, prominent: true) { services.decide(action, .approve(patch: nil)) }
             .accessibilityIdentifier("chat.approval.approve")
     }
