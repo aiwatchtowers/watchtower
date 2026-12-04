@@ -562,7 +562,7 @@ func TestStart_MovedBetweenResolveAndClaimNoStart(t *testing.T) {
 	r := e.req(0)
 	r.TargetID = l1
 	ok, _, err := e.twin.startForTarget(context.Background(), r)
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errStartStale, "a retryable deferral, not a refusal")
 	assert.False(t, ok)
 	assert.Zero(t, e.calls)
 	assert.Empty(t, e.capCardTargets())

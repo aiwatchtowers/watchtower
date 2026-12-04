@@ -818,9 +818,11 @@ func (a *armedTree) capCards(t *testing.T) map[int64]int64 {
 	return out
 }
 
-func (a *armedTree) parkCap(t *testing.T, leaf, root, item int64) WatchmanCapPark {
+// parkCap parks a cap hit on leaf with root and outer as the start's reads
+// saw them (outer 0 = root).
+func (a *armedTree) parkCap(t *testing.T, leaf, root, outer, item int64) WatchmanCapPark {
 	t.Helper()
-	res, err := a.d.ParkWatchmanCap(context.Background(), WatchmanStartCard{WorkbenchID: a.wb, TargetID: leaf, RootID: root, ItemID: item,
+	res, err := a.d.ParkWatchmanCap(context.Background(), WatchmanStartCard{WorkbenchID: a.wb, TargetID: leaf, RootID: root, OuterID: outer, ItemID: item,
 		ParkReason: "cap"}, 10, a.since, a.now)
 	require.NoError(t, err)
 	return res
@@ -870,8 +872,8 @@ func TestParkWatchmanCap_NestedRootsBothCarded(t *testing.T) {
 		a.seed(t, cl) // the newest start overall is C's
 	}
 	itC, itR := a.openItem(t, cl, 1), a.openItem(t, a.l1, 2)
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, cl, c, itC))
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, itR))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, cl, c, a.r, itC))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, 0, itR))
 	cards := a.capCards(t)
 	require.Len(t, cards, 2)
 	assert.Contains(t, cards, c)
@@ -888,12 +890,12 @@ func TestParkWatchmanCap_RefTakenGetsFreshRef(t *testing.T) {
 	for i := 0; i < 10; i++ {
 		a.seed(t, a.l1)
 	}
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, a.openItem(t, a.l1, 1)))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, a.r, 0, a.openItem(t, a.l1, 1)))
 	r2 := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "root 2")
 	a.arm(t, r2)
 	a.reparent(t, a.l1, r2)
 	it := a.openItem(t, a.l1, 2)
-	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, r2, it))
+	assert.Equal(t, WatchmanCapCarded, a.parkCap(t, a.l1, r2, 0, it))
 	cards := a.capCards(t)
 	require.Len(t, cards, 2)
 	assert.NotEqual(t, cards[a.r], cards[r2])
@@ -912,17 +914,17 @@ func TestParkWatchmanCap_MovedOrUnderCapWritesNothing(t *testing.T) {
 	a.arm(t, r2)
 	a.reparent(t, a.l1, r2)
 	it := a.openItem(t, a.l2, 1)
-	assert.Equal(t, WatchmanCapMoved, a.parkCap(t, a.l1, a.r, it), "moved under R2 since R was found capped")
+	assert.Equal(t, WatchmanCapMoved, a.parkCap(t, a.l1, a.r, 0, it), "moved under R2 since R was found capped")
 	assert.Empty(t, a.capCards(t))
 	assert.Empty(t, a.itemOutcome(t, it), "the item stays open")
 
-	assert.Equal(t, WatchmanCapBelowCap, a.parkCap(t, a.l2, a.r, it), "R's own count is 0 now: under the cap")
+	assert.Equal(t, WatchmanCapBelowCap, a.parkCap(t, a.l2, a.r, 0, it), "R's own count is 0 now: under the cap")
 	assert.Empty(t, a.capCards(t))
 	assert.Empty(t, a.itemOutcome(t, it))
 
 	_, err := a.d.DeleteWatchmanArming("target", r2)
 	require.NoError(t, err)
-	assert.Equal(t, WatchmanCapDisarmed, a.parkCap(t, a.l1, r2, it), "disarmed")
+	assert.Equal(t, WatchmanCapDisarmed, a.parkCap(t, a.l1, r2, 0, it), "disarmed")
 	assert.Empty(t, a.capCards(t))
 }
 
@@ -1006,4 +1008,38 @@ func TestClaimWatchmanStart_OuterChangedIsMoved(t *testing.T) {
 		WatchmanStart{TargetID: cl, RootID: c, OuterID: r3, Cause: WatchmanStartFix, StartedAt: a.now}, 10, a.since)
 	require.NoError(t, err)
 	assert.Equal(t, WatchmanClaimMade, res)
+}
+
+// N2: the cap park re-reads the outermost armed target too.
+func TestParkWatchmanCap_OuterChangedIsMoved(t *testing.T) {
+	a := newArmedTree(t)
+	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
+	cl := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(c), "child's leaf")
+	a.arm(t, c)
+	for i := 0; i < 10; i++ {
+		a.seed(t, cl)
+	}
+	r3 := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "root 3")
+	a.arm(t, r3)
+	a.reparent(t, c, r3)
+	it := a.openItem(t, cl, 1)
+	park := func(outer int64) WatchmanCapPark {
+		res, err := a.d.ParkWatchmanCap(context.Background(), WatchmanStartCard{WorkbenchID: a.wb, TargetID: cl, RootID: c, OuterID: outer,
+			ItemID: it, ParkReason: "cap"}, 10, a.since, a.now)
+		require.NoError(t, err)
+		return res
+	}
+	assert.Equal(t, WatchmanCapMoved, park(a.r), "the live check read R's tree")
+	assert.Empty(t, a.capCards(t))
+	assert.Empty(t, a.itemOutcome(t, it), "the item stays open")
+	assert.Equal(t, WatchmanCapCarded, park(r3))
+	assert.Equal(t, []int64{c}, mapKeys(a.capCards(t)))
+}
+
+func mapKeys(m map[int64]int64) []int64 {
+	var out []int64
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

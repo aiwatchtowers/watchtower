@@ -31,22 +31,22 @@ func (db *DB) WatchmanArmedAncestors(targetID int64) (nearest, outer int64, err 
 
 // watchmanArmedAncestorsOn is WatchmanArmedAncestors read through q (a
 // write transaction re-reads it in its own snapshot). The walk has no fixed
-// depth: it runs at most as many steps as there are targets, and reaching
-// that depth means the ancestry loops.
+// depth: it carries the ids it visited (",id,id,") and stops, flagged, on
+// the first parent already in that path — the ancestry loops.
 func watchmanArmedAncestorsOn(ctx context.Context, q Querier, targetID int64) (nearest, outer int64, err error) {
 	var looped int
 	var near, out sql.NullInt64
-	err = q.QueryRowContext(ctx, `WITH RECURSIVE n(total) AS (SELECT COUNT(*) FROM targets),
-		up(id, depth) AS (
-			SELECT ?1, 0 WHERE ?1 > 0
+	err = q.QueryRowContext(ctx, `WITH RECURSIVE up(id, depth, path, looped) AS (
+			SELECT ?1, 0, ',' || ?1 || ',', 0 WHERE ?1 > 0
 			UNION ALL
-			SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
-			WHERE t.parent_id IS NOT NULL AND up.depth < (SELECT total FROM n)
+			SELECT t.parent_id, up.depth + 1, up.path || t.parent_id || ',', instr(up.path, ',' || t.parent_id || ',') > 0
+			FROM targets t JOIN up ON t.id = up.id
+			WHERE t.parent_id IS NOT NULL AND up.looped = 0
 		),
 		armed(id, depth) AS (
 			SELECT up.id, up.depth FROM up JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = up.id
 		)
-		SELECT EXISTS (SELECT 1 FROM up WHERE depth >= (SELECT total FROM n)),
+		SELECT EXISTS (SELECT 1 FROM up WHERE looped),
 			(SELECT id FROM armed ORDER BY depth LIMIT 1),
 			(SELECT id FROM armed ORDER BY depth DESC LIMIT 1)`, targetID).Scan(&looped, &near, &out)
 	if err != nil {

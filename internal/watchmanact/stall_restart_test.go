@@ -2,6 +2,7 @@ package watchmanact
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -393,6 +394,35 @@ func TestStall_StaleCapAfterStopKeepsTheMarker(t *testing.T) {
 	require.Len(t, e.placed(), 1, "the next tick starts the replacement")
 	require.Zero(t, e.stallItemCount())
 	require.True(t, e.finished(e.session))
+}
+
+// The replacement's claim finds the target's armed targets changed (it was
+// moved under another armed tree after the start's live check): the stall
+// is not parked, the owed-restart marker stays, and the next tick restarts.
+func TestStall_ClaimMovedKeepsTheMarker(t *testing.T) {
+	e := newRestartEnv(t)
+	r3 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 3")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: r3, ArmedAt: stallT0, ArmedBy: "cli"}))
+	calls := 0
+	e.onLive = func() {
+		calls++
+		if calls == 2 { // inside the replacement's start, after its live check reads the old tree
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, e.target)
+			e.must(err)
+		}
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	e.onLive = nil
+	require.Equal(t, 2, calls, "the decision's check and the start's")
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.stallItemCount(), "the stall is not parked")
+	require.Equal(t, stallRestarting, e.row().LastDelivery, "the owed-restart marker stays")
+	require.Zero(t, e.startRows(), "no claim was written")
+
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick restarts under the new tree")
+	require.Zero(t, e.stallItemCount())
 }
 
 // Retries spent for the restart: the start-failure card stands for the stall.
