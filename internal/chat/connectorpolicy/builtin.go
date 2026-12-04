@@ -46,34 +46,30 @@ type BuiltinContext struct {
 // reach the gate.
 var noCardTools = map[string]bool{"ToolSearch": true, "WebSearch": true, "TodoWrite": true, "Agent": true, "Skill": true}
 
-// subcommandPrograms get a rule per subcommand ("git log"), any other
-// program one rule for all its uses ("curl"). The spec's list named
-// watchtower too; it is out (Task 6 review R2): a rule for one of its verbs
-// would let the model run `watchtower actions approve … --always` and
-// approve its own cards.
+// The Bash programs a rule may cover (ruling R-A, Task 6 review round 2):
+// an allowlist matched exactly as written, lowercase, so "Git" or
+// "WATCHTOWER" (the same program on a case-insensitive volume) only ever get
+// the card. subcommandPrograms are ruled per subcommand ("git log"),
+// plainPrograms as a whole ("curl"). Everything else — interpreters,
+// Watchtower's own CLI (it could approve its own cards), cd and the like,
+// a program named by a path — gets the card every time. The spec's list
+// named watchtower; review round 1 (R2) took it out.
 var subcommandPrograms = map[string]bool{
 	"git": true, "go": true, "gh": true, "npm": true, "pnpm": true, "yarn": true,
 	"cargo": true, "swift": true, "make": true, "docker": true, "kubectl": true,
 	"brew": true, "xcodebuild": true,
 }
 
-// neverRuled are programs a rule never covers and Allow always is never
-// offered for: Watchtower's own CLI (R2), the shell's folder changes whose
-// effect the gate cannot follow (R5), and interpreters that run whatever
-// code they are given (R7).
-var neverRuled = map[string]bool{
-	"watchtower": true, "cd": true, "pushd": true, "popd": true,
-	"python": true, "python3": true, "node": true, "ruby": true, "perl": true, "php": true,
-	"osascript": true, "deno": true, "bun": true, "npx": true, "uvx": true,
+var plainPrograms = map[string]bool{
+	"ls": true, "cat": true, "head": true, "tail": true, "wc": true, "grep": true, "rg": true, "fd": true,
+	"jq": true, "diff": true, "sort": true, "uniq": true, "echo": true, "pwd": true, "which": true,
+	"date": true, "du": true, "df": true, "tree": true, "file": true, "stat": true, "cp": true, "mv": true,
+	"mkdir": true, "rmdir": true, "rm": true, "touch": true, "ln": true, "chmod": true, "tar": true,
+	"zip": true, "unzip": true, "gzip": true, "gunzip": true, "curl": true, "wget": true,
 }
 
 // neverRuledSub are program + subcommand pairs that run arbitrary code.
 var neverRuledSub = map[string]bool{"go run": true}
-
-var pythonVersion = regexp.MustCompile(`^python[0-9.]*$`)
-
-// ruleWord is a program word a rule may name: no path (R6).
-var ruleWord = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
 
 // subcommandWord is a subcommand a rule may name ("log", "test"): no file
 // name ("swift x.swift" runs a script).
@@ -103,7 +99,11 @@ func credentialsReason(what string) Decision {
 // the secret lists, Bash and WebFetch ask unless an owner rule matches, and
 // anything outside the chat set is denied.
 func (p Policy) decideBuiltin(c Call) Decision {
-	b := p.Builtin
+	// A copy per decision, its secret list carrying where each secret's
+	// symlinks lead now (a link made after start is seen).
+	bc := *p.Builtin
+	bc.Secrets = chatsandbox.WithAliases(bc.secrets(), bc.homes())
+	b := &bc
 	if noCardTools[c.Tool] {
 		return Decision{Verdict: Allow, Reason: "needs no card"}
 	}
@@ -162,8 +162,10 @@ type spot struct {
 // locate places raw: "~" and "~/" expand by prefix only, "~user" is
 // refused (errTildeUser), a relative path joins the chat's folder. A path
 // in a macOS-protected folder is refused lexically before any file is
-// touched (chatsandbox.ErrProtected); otherwise it is walked through its
-// symlinks (chatsandbox.Walk).
+// touched (chatsandbox.ErrProtected) unless it lies in the chat's own
+// trusted folders (a workbench under ~/Documents: the chat already works
+// there); otherwise it is walked through its symlinks (chatsandbox.Walk),
+// which may enter those trusted folders only.
 func (b *BuiltinContext) locate(raw string) spot {
 	if raw == "" {
 		return spot{err: errUnplaced}
@@ -183,12 +185,27 @@ func (b *BuiltinContext) locate(raw string) spot {
 		p = strings.TrimSuffix(b.Cwd, "/") + "/" + p
 	}
 	s := spot{lexical: chatsandbox.Lexical(p)}
-	if chatsandbox.Protected(s.lexical, b.homes()) {
+	trusted := b.trusted()
+	if chatsandbox.Protected(s.lexical, b.homes()) && !slices.ContainsFunc(trusted, func(t string) bool {
+		return chatsandbox.Within(s.lexical, t, false)
+	}) {
 		s.err = chatsandbox.ErrProtected
 		return s
 	}
-	s.resolved, s.err = chatsandbox.Walk(p, b.homes())
+	s.resolved, s.err = chatsandbox.Walk(p, b.homes(), trusted...)
 	return s
+}
+
+// trusted are the chat's own folders, cleaned: its cwd, its own folder and
+// its workbench.
+func (b *BuiltinContext) trusted() []string {
+	var out []string
+	for _, d := range []string{b.Cwd, b.OwnWorkDir, b.WorkbenchFolder} {
+		if filepath.IsAbs(d) {
+			out = append(out, chatsandbox.Lexical(d))
+		}
+	}
+	return out
 }
 
 // resolveDir is a trusted folder (the chat's cwd, its own folder, the
@@ -197,7 +214,7 @@ func (b *BuiltinContext) resolveDir(dir string) string {
 	if dir == "" {
 		return ""
 	}
-	return chatsandbox.Resolve(dir, b.homes())
+	return chatsandbox.Resolve(dir, b.homes(), dir)
 }
 
 // within reports whether the resolved p lies in a trusted folder (either
@@ -250,7 +267,12 @@ func (b *BuiltinContext) holdsSecret(s spot) bool {
 // or volume.
 func (b *BuiltinContext) alwaysOffered(dir string) bool {
 	d := filepath.Clean(dir)
-	if d == "/" || filepath.Dir(d) == "/" || chatsandbox.Protected(d, b.homes()) {
+	if d == "/" || filepath.Dir(d) == "/" {
+		return false
+	}
+	if chatsandbox.Protected(d, b.homes()) && !slices.ContainsFunc(b.trusted(), func(t string) bool {
+		return chatsandbox.Within(d, t, false) || chatsandbox.Within(d, b.resolveDir(t), false)
+	}) {
 		return false
 	}
 	for _, h := range b.homes() {
@@ -329,39 +351,39 @@ func readPaths(c Call, in fields) (roots []readRoot, noAlways bool, err error) {
 		if err != nil {
 			return nil, false, err
 		}
-		prefix, dotDotAfterWildcard := globPrefix(pattern, p)
+		prefix, literal, dotDotAfterWildcard := globPrefix(pattern, p)
 		if prefix != p {
-			roots = append(roots, readRoot{path: prefix, root: true})
+			// A pattern with no wildcard names one path: checked whole,
+			// its folder carries the rule.
+			roots = append(roots, readRoot{path: prefix, root: !literal})
 		}
 		noAlways = dotDotAfterWildcard
 	}
 	return roots, noAlways, nil
 }
 
-// globPrefix is a pattern's leading folders before its first wildcard,
-// joined to base when relative (kept unclean, so a ".." is walked), and
-// whether a ".." comes after a wildcard.
-func globPrefix(pattern, base string) (string, bool) {
+// globPrefix is a pattern's leading folders before its first wildcard —
+// or, with no wildcard, the whole literal path (literal) — joined to base
+// when relative (kept unclean, so a ".." is walked), and whether a ".."
+// comes after a wildcard.
+func globPrefix(pattern, base string) (prefix string, literal, dotDotAfterWildcard bool) {
 	parts := strings.Split(pattern, "/")
 	i := 0
 	for i < len(parts) && !strings.ContainsAny(parts[i], "*?[{") {
 		i++
 	}
-	dotDot := slices.Contains(parts[i:], "..")
-	prefix := strings.Join(parts[:i], "/")
-	if i == len(parts) && i > 0 {
-		// No wildcard: the last part is a name, its folder is the prefix.
-		prefix = strings.Join(parts[:i-1], "/")
-	}
+	literal = i == len(parts)
+	dotDotAfterWildcard = slices.Contains(parts[i:], "..")
+	prefix = strings.Join(parts[:i], "/")
 	switch {
 	case prefix == "" && strings.HasPrefix(pattern, "/"):
-		return "/", dotDot
+		return "/", literal, dotDotAfterWildcard
 	case prefix == "":
-		return base, dotDot
+		return base, false, dotDotAfterWildcard
 	case filepath.IsAbs(prefix) || strings.HasPrefix(prefix, "~"):
-		return prefix, dotDot
+		return prefix, literal, dotDotAfterWildcard
 	}
-	return strings.TrimSuffix(base, "/") + "/" + prefix, dotDot
+	return strings.TrimSuffix(base, "/") + "/" + prefix, literal, dotDotAfterWildcard
 }
 
 func (b *BuiltinContext) decideRead(c Call) Decision {
@@ -374,9 +396,13 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 		return deny("%s input: %v", c.Tool, err)
 	}
 	// Every path is placed and checked for a secret before anything else
-	// decides: one secret among several paths denies the whole call.
+	// decides: one secret among several paths denies the whole call. A
+	// ".." anywhere is walked for the denials, then gets a card (R-B).
 	spots := make([]spot, len(roots))
 	for i, r := range roots {
+		if hasDotDot(r.path) {
+			noAlways = true
+		}
 		s := b.locate(r.path)
 		switch {
 		case errors.Is(s.err, errUnplaced) || errors.Is(s.err, errTildeUser):
@@ -390,7 +416,7 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 		}
 		spots[i] = s
 	}
-	inside, covered := !noAlways, !noAlways
+	inside, covered := !noAlways, !noAlways // fixed here: a card for a dangling link or a ".."
 	var scopes []string
 	lexicalOK := true // each scope's spelling as written may carry a rule too (/etc is /private/etc)
 	for i, r := range roots {
@@ -407,6 +433,14 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 		if !b.ruleCovers("Read", s.resolved) {
 			covered = false
 		}
+		// A Glob's fixed folders inside its search root add no scope of
+		// their own: the root is the one folder the rule names.
+		if c.Tool == "Glob" && i == 1 && spots[0].err == nil {
+			if !chatsandbox.Within(s.resolved, spots[0].resolved, false) {
+				noAlways = true // the rule would name one folder and read another
+			}
+			continue
+		}
 		scope, lexical := s.resolved, s.lexical
 		if !r.root {
 			scope, lexical = filepath.Dir(scope), filepath.Dir(lexical)
@@ -415,12 +449,6 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 		if !slices.Contains(scopes, scope) {
 			scopes = append(scopes, scope)
 		}
-	}
-	// A Glob's fixed folders must stay in its search root, or the rule
-	// would name one folder and read another.
-	if c.Tool == "Glob" && len(spots) == 2 && spots[0].err == nil && spots[1].err == nil &&
-		!chatsandbox.Within(spots[1].resolved, spots[0].resolved, false) {
-		noAlways = true
 	}
 	switch {
 	case inside:
@@ -436,11 +464,29 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 	return d
 }
 
-// sensitive reports a path with a component that can make code run when
-// edited (sensitiveNames), case folded.
-func sensitive(paths ...string) bool {
-	for _, p := range paths {
-		for _, part := range strings.Split(p, "/") {
+// sensitive reports whether an edit target has a component that can make
+// code run when edited (sensitiveNames, case folded), counted from the
+// chat's trusted folder the path lies in — so a workbench that is itself
+// a worktree under <repo>/.claude/worktrees is not all "assistant
+// settings" — or over the whole path when it lies in none.
+func (b *BuiltinContext) sensitive(s spot) bool {
+	for _, p := range []string{s.lexical, s.resolved} {
+		if p == "" {
+			continue
+		}
+		rel := p
+		best := ""
+		for _, t := range b.trusted() {
+			for _, root := range []string{t, b.resolveDir(t)} {
+				if chatsandbox.Within(p, root, false) && len(root) > len(best) {
+					best = root
+				}
+			}
+		}
+		if best != "" {
+			rel = strings.TrimPrefix(strings.TrimPrefix(p, best), "/")
+		}
+		for _, part := range strings.Split(rel, "/") {
 			for _, name := range sensitiveNames {
 				if strings.EqualFold(part, name) {
 					return true
@@ -472,8 +518,10 @@ func (b *BuiltinContext) decideEdit(c Call) Decision {
 		return deny("%s may not write %s: it holds credentials", c.Tool, raw)
 	case s.err != nil:
 		return deny("%s may not write %s: %v", c.Tool, raw, s.err)
-	case sensitive(s.lexical, s.resolved):
+	case b.sensitive(s):
 		return Decision{Verdict: Ask, Reason: c.Tool + " changes a file that can make code run (git hooks, editor or assistant settings)"}
+	case hasDotDot(raw):
+		return Decision{Verdict: Ask, Reason: c.Tool + " path climbs with \"..\": each edit needs the owner's OK"}
 	case b.within(s.resolved, b.OwnWorkDir):
 		return Decision{Verdict: Allow, Reason: "inside the chat's own folder"}
 	case b.ruleCovers("Edit", s.resolved):
@@ -491,11 +539,25 @@ func (b *BuiltinContext) decideEdit(c Call) Decision {
 // (loopback, private, link-local and public alike: a rule names a site) or
 // a local name.
 func localHost(host string) bool {
-	if net.ParseIP(host) != nil {
+	if net.ParseIP(host) != nil || numericHost(host) {
 		return true
 	}
 	return host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") ||
 		strings.HasSuffix(host, ".internal") || !strings.Contains(host, ".")
+}
+
+// numericHost reports a host the resolver may read as an address although
+// net.ParseIP does not (inet_aton forms: 127.1, 2130706433, 0x7f.0.0.1).
+func numericHost(host string) bool {
+	if strings.Trim(host, "0123456789.") == "" {
+		return true
+	}
+	for _, part := range strings.Split(host, ".") {
+		if strings.HasPrefix(part, "0x") {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *BuiltinContext) decideFetch(c Call) Decision {
@@ -557,9 +619,10 @@ func (b *BuiltinContext) decideBash(c Call) Decision {
 
 // bashRule is the rule a plain command falls under, its button label and
 // the command's words. ok is false for a line no rule may cover: not
-// shellread.Simple, any unplain character, a program named by a path (R6:
-// the model can rewrite ./build.sh), a program in neverRuled, a
-// subcommand program without a plain subcommand word, or go run.
+// shellread.Simple, any unplain character, a program outside the R-A
+// allowlists (matched exactly, so "Git" or "./build.sh" never match), a
+// subcommand program without a plain subcommand word, go run, or a file
+// operand (R-D: "@file", "file:").
 func bashRule(line string) (pattern, label string, words []string, ok bool) {
 	if strings.ContainsAny(line, unplainChars) {
 		return "", "", nil, false
@@ -568,12 +631,19 @@ func bashRule(line string) (pattern, label string, words []string, ok bool) {
 	if !ok || len(cmd.Words) == 0 {
 		return "", "", nil, false
 	}
+	for _, w := range cmd.Words[1:] {
+		for _, cand := range pathCandidates(w) {
+			if strings.HasPrefix(cand, "@") || strings.Contains(strings.ToLower(cand), "file:") {
+				return "", "", nil, false // curl -d @file, file:///…: reads a file the rule never named
+			}
+		}
+	}
 	prog := cmd.Words[0]
-	if !ruleWord.MatchString(prog) || neverRuled[prog] || pythonVersion.MatchString(prog) {
-		return "", "", nil, false
+	if plainPrograms[prog] {
+		return prog, "Allow any “" + prog + "” command always", cmd.Words, true
 	}
 	if !subcommandPrograms[prog] {
-		return prog, "Allow any “" + prog + "” command always", cmd.Words, true
+		return "", "", nil, false
 	}
 	if len(cmd.Words) < 2 || !subcommandWord.MatchString(cmd.Words[1]) {
 		return "", "", nil, false
@@ -586,42 +656,39 @@ func bashRule(line string) (pattern, label string, words []string, ok bool) {
 }
 
 // pathCandidates are the spellings of a path one shell word can carry: the
-// word, the value after its first "=" (--output=/x), and the tail from the
-// first "/" of an option glued to its path (-C/x, -o/x).
+// word; for a word with "=" (--output=x, VAR=x) the value; for a short
+// option with no "=" glued to its operand (-C/x, -ofile, -xzf/x.tar) the
+// text after its letter and the tail from its first "/".
 func pathCandidates(w string) []string {
 	out := []string{w}
-	if _, v, ok := strings.Cut(w, "="); ok && v != "" {
-		out = append(out, v)
+	if _, v, ok := strings.Cut(w, "="); ok {
+		if v != "" {
+			out = append(out, v)
+		}
+		return out
 	}
-	if strings.HasPrefix(w, "-") {
-		if i := strings.Index(w, "/"); i > 0 {
+	if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && len(w) > 2 {
+		out = append(out, w[2:])
+		if i := strings.Index(w, "/"); i > 2 {
 			out = append(out, w[i:])
 		}
 	}
 	return out
 }
 
-// pathLike reports a candidate that names a place on its own: absolute,
-// "~…" or carrying "..".
-func pathLike(c string) bool {
-	return filepath.IsAbs(c) || strings.HasPrefix(c, "~") || strings.Contains(c, "..")
-}
-
 // bashPathsInScope reports whether every path a ruled command's arguments
 // name lies inside the chat's folder, its own folder or its workbench once
-// resolved (R7): a path-like word must place and land there; any other
-// word is checked as a path in the chat's folder, so a symlink there
-// pointing out counts too. A rule's label names a program, never a reach
+// resolved (R7): every word is placed (a relative one in the chat's
+// folder, so a symlink there pointing out counts too) and must land there.
+// A word that cannot be placed — a relative one with no chat folder
+// included (R-E) — fails. A rule's label names a program, never a reach
 // beyond those folders.
 func (b *BuiltinContext) bashPathsInScope(words []string) bool {
 	for _, w := range words[1:] {
 		for _, cand := range pathCandidates(w) {
 			s := b.locate(cand)
 			if s.err != nil {
-				if pathLike(cand) || !errors.Is(s.err, errUnplaced) {
-					return false
-				}
-				continue
+				return false
 			}
 			if !b.inScope(s.resolved) {
 				return false

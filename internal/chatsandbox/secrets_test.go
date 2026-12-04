@@ -213,3 +213,45 @@ func TestSecrets_MentionsSecret(t *testing.T) {
 		t.Error("git log mentions no secret")
 	}
 }
+
+// Round 2, finding 5: the firmlink prefix folds in any case.
+func TestSecrets_FirmlinkPrefixAnyCase(t *testing.T) {
+	if got := Lexical("/SYSTEM/Volumes/DATA/Users/x/.ssh"); got != "/Users/x/.ssh" {
+		t.Errorf("Lexical = %q", got)
+	}
+}
+
+// Round 2, finding 6: a symlinked home guards its protected folders under
+// its resolved spelling too.
+func TestSecrets_ProtectedSymlinkedHome(t *testing.T) {
+	home, _ := fakeHome(t)
+	link := filepath.Join(home, "homelink")
+	if err := os.Symlink(home, link); err != nil {
+		t.Fatal(err)
+	}
+	if !Protected(home+"/Documents/a", []string{link}) {
+		t.Error("the resolved home's Documents is not protected")
+	}
+	if _, err := Walk(home+"/Documents/a", []string{link}); !errors.Is(err, ErrProtected) {
+		t.Errorf("Walk = %v; want ErrProtected", err)
+	}
+}
+
+// Round 2, finding 7: aliases are read when asked, not when the list was
+// built.
+func TestSecrets_WithAliasesSeesLaterLinks(t *testing.T) {
+	home, list := fakeHome(t)
+	dot := filepath.Join(home, "dotfiles", "gh")
+	if err := os.MkdirAll(dot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dot, filepath.Join(home, ".config", "gh")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := MatchSecret(list, dot+"/hosts.yml"); ok {
+		t.Fatal("the base list already names the link's target; the case tests nothing")
+	}
+	if k, ok := MatchSecret(WithAliases(list, []string{home}), dot+"/hosts.yml"); !ok || k != SandboxDenied {
+		t.Errorf("WithAliases: %v, %v", k, ok)
+	}
+}

@@ -201,7 +201,12 @@ func TestReview_C2_UnsafePublishPathStaysDenied(t *testing.T) {
 	h := newBuiltinHome(t)
 	p := h.policy(h.work)
 	p.PublishDir = filepath.Join(h.work, "publish")
-	p.PathCheck = func(string) error { return errors.New("unsafe path in the publish folder: x is a symlink") }
+	p.PathCheck = func(path string) error {
+		if !strings.HasPrefix(path, p.PublishDir+"/") {
+			return ErrOutsidePublishDir
+		}
+		return errors.New("unsafe path in the publish folder: x is a symlink")
+	}
 	if d := p.Decide(call("Write", map[string]any{"file_path": filepath.Join(p.PublishDir, "x"), "content": "x"})); d.Verdict != Deny {
 		t.Errorf("unsafe publish path = %+v; want Deny", d)
 	}

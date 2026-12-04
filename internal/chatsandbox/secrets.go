@@ -135,9 +135,10 @@ func AccountHomes() []string {
 }
 
 // ExpandSecrets is the secret list for homes: every relative entry under
-// every absolute home and under its symlink-resolved spelling, plus each
-// entry's own resolved spelling when that differs (~/.config linked into a
-// dotfiles repository). Matching is then lexical.
+// every absolute home and under its symlink-resolved spelling. Where each
+// entry leads through its own symlinks (~/.config linked into a dotfiles
+// repository) is added at decision time by WithAliases, so a link made
+// after start is still seen.
 func ExpandSecrets(homes []string) []SecretPath {
 	var out []SecretPath
 	seen := map[string]bool{}
@@ -157,10 +158,21 @@ func ExpandSecrets(homes []string) []SecretPath {
 		}
 		for _, home := range spellings {
 			for _, s := range secretSpecs {
-				p := filepath.Join(home, s.rel)
-				add(p, s.kind)
-				add(Resolve(p, homes), s.kind)
+				add(filepath.Join(home, s.rel), s.kind)
 			}
+		}
+	}
+	return out
+}
+
+// WithAliases is list plus, for each entry, the spelling its symlinks
+// lead to now (when different): call it per decision, so a credential
+// folder linked elsewhere after start is still a secret where it lands.
+func WithAliases(list []SecretPath, homes []string) []SecretPath {
+	out := slices.Clone(list)
+	for _, s := range list {
+		if r := Resolve(s.Path, homes); r != filepath.Clean(s.Path) {
+			out = append(out, SecretPath{Path: r, Kind: s.Kind})
 		}
 	}
 	return out
@@ -180,11 +192,12 @@ func IsSecret(path string) (SecretKind, bool) {
 		}
 		return 0, false
 	}
-	if k, ok := MatchSecret(SecretPaths, p); ok {
+	list := WithAliases(SecretPaths, AccountHomes())
+	if k, ok := MatchSecret(list, p); ok {
 		return k, true
 	}
 	if r, err := Walk(p, AccountHomes()); err == nil {
-		return MatchSecret(SecretPaths, r)
+		return MatchSecret(list, r)
 	}
 	return 0, false
 }
@@ -254,11 +267,14 @@ func ExpandHome(path, home string) string {
 // matching that may only refuse more.
 func Lexical(path string) string {
 	p := filepath.Clean(path)
-	if p == firmlinkData {
+	lower := strings.ToLower(p)
+	if lower == strings.ToLower(firmlinkData) {
 		return "/"
 	}
-	if rest, ok := strings.CutPrefix(p, firmlinkData+"/"); ok {
-		return "/" + rest
+	// Case folded: on the case-insensitive data volume
+	// /system/volumes/data/Users is /Users too.
+	if strings.HasPrefix(lower, strings.ToLower(firmlinkData)+"/") {
+		return "/" + p[len(firmlinkData)+1:]
 	}
 	return p
 }
@@ -267,18 +283,45 @@ func Lexical(path string) string {
 // one of ProtectedRoots or ProtectedHomeDirs under one of homes. Case
 // folded, firmlink spelling folded.
 func Protected(path string, homes []string) bool {
-	p := Lexical(path)
-	for _, r := range ProtectedRoots {
-		if Within(p, r, true) {
-			return true
-		}
-	}
+	return protectedIn(path, homeSpellings(homes))
+}
+
+// homeSpellings are the absolute homes as written and symlink-resolved
+// (a home may itself be a link, as NewChildSandboxAt's withResolved knows).
+func homeSpellings(homes []string) []string {
+	var out []string
 	for _, h := range homes {
 		if !filepath.IsAbs(h) {
 			continue
 		}
+		for _, sp := range []string{Lexical(h), evalOr(h)} {
+			if !slices.Contains(out, sp) {
+				out = append(out, sp)
+			}
+		}
+	}
+	return out
+}
+
+// evalOr is a trusted path's symlink-resolved spelling, or the path.
+func evalOr(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return Lexical(r)
+	}
+	return Lexical(p)
+}
+
+// protectedIn is Protected against homes already spelled both ways.
+func protectedIn(path string, homes []string) bool {
+	p := Lexical(path)
+	for _, r := range ProtectedRoots {
+		if Within(p, r, true) || Within(p, evalOr(r), true) {
+			return true
+		}
+	}
+	for _, h := range homes {
 		for _, d := range ProtectedHomeDirs {
-			if Within(p, filepath.Join(Lexical(h), d), true) {
+			if Within(p, filepath.Join(h, d), true) {
 				return true
 			}
 		}
@@ -294,11 +337,32 @@ func Protected(path string, homes []string) bool {
 // creates it), but a missing component a symlink's target named is
 // ErrDangling. The data volume's firmlink spelling is folded when the disk
 // confirms both name the same folder. A relative path is only cleaned.
-func Walk(path string, homes []string) (string, error) {
+//
+// allowed are trusted folders the walk may enter although they lie in a
+// protected folder (a workbench under ~/Documents, where the chat already
+// works): a component that is one of them, inside one, or on the way to
+// one is not refused. Where the walk lands is still the caller's to check.
+func Walk(path string, homes []string, allowed ...string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return filepath.Clean(path), nil
 	}
-	if Protected(path, homes) {
+	homes = homeSpellings(homes)
+	refused := func(p string) bool {
+		if !protectedIn(p, homes) {
+			return false
+		}
+		for _, a := range allowed {
+			if a == "" {
+				continue
+			}
+			a = Lexical(a)
+			if Within(Lexical(p), a, false) || Within(a, Lexical(p), false) {
+				return false
+			}
+		}
+		return true
+	}
+	if refused(path) {
 		return "", ErrProtected
 	}
 	type comp struct {
@@ -326,7 +390,7 @@ func Walk(path string, homes []string) (string, error) {
 			continue
 		}
 		next := filepath.Join(cur, c.name)
-		if Protected(next, homes) {
+		if refused(next) {
 			return "", ErrProtected
 		}
 		info, err := os.Lstat(next)
@@ -367,13 +431,13 @@ func Walk(path string, homes []string) (string, error) {
 
 // foldFirmlink maps a /System/Volumes/Data/X spelling to /X when the
 // longest existing prefix of each is the same file.
-func foldFirmlink(p string, homes []string) string {
+func foldFirmlink(p string, homes []string) string { // homes: spelled both ways
 	alt := Lexical(p)
 	if alt == p {
 		return p
 	}
 	for e, a := p, alt; e != firmlinkData && e != "/"; e, a = filepath.Dir(e), filepath.Dir(a) {
-		if Protected(a, homes) {
+		if protectedIn(a, homes) {
 			return p
 		}
 		ei, err := os.Stat(e)
@@ -391,8 +455,8 @@ func foldFirmlink(p string, homes []string) string {
 // Resolve is Walk with the spelling as written (cleaned) on any error: for
 // trusted folders (a chat's cwd, a home), never for a decision about a
 // model's path.
-func Resolve(path string, homes []string) string {
-	if r, err := Walk(path, homes); err == nil {
+func Resolve(path string, homes []string, allowed ...string) string {
+	if r, err := Walk(path, homes, allowed...); err == nil {
 		return r
 	}
 	return filepath.Clean(path)

@@ -9,6 +9,7 @@ package connectorpolicy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -102,12 +103,8 @@ type Policy struct {
 // Decide classifies one call. Rules apply in order, first match wins.
 func (p Policy) Decide(c Call) Decision {
 	if c.Server == "" && p.Builtin != nil && c.Tool != "Artifact" {
-		// A claude.ai-mode file tool inside the publish dir keeps its
-		// free pass, and PathCheck's refusal of a path spelled inside it
-		// (a symlink, a hard link, another user's file) stays a denial;
-		// every other built-in goes to the chat's own table.
 		if p.PathCheck != nil && (c.Tool == "Write" || c.Tool == "Edit" || c.Tool == "Read") {
-			if d := p.decideFileTool(c); d.Verdict == Allow || p.inPublishDir(c) {
+			if d, decided := p.decidePublishFile(c); decided {
 				return d
 			}
 		}
@@ -148,19 +145,45 @@ func (p Policy) Decide(c Call) Decision {
 	return Decision{Verdict: Ask, Reason: "connector tool that may change data"}
 }
 
-// inPublishDir reports a file tool whose file_path is spelled inside the
-// publish dir (lexically, ".." refused by PathCheck on its own), or whose
-// input cannot be read.
-func (p Policy) inPublishDir(c Call) bool {
+// ErrOutsidePublishDir is PathCheck's answer for a path that names no
+// place inside the publish dir (internal/chat's PublishDir.Check returns
+// it). Only that answer lets a claude.ai-mode file tool fall through to
+// the chat's built-in table; any other refusal is a denial.
+var ErrOutsidePublishDir = errors.New("outside the publish folder")
+
+// decidePublishFile decides a claude.ai-mode file tool by PathCheck's own
+// answer, never by re-reading the path's text: inside and safe → Allow;
+// refused for any reason but ErrOutsidePublishDir → Deny. Outside (or a
+// ".." the built-in table then walks and cards) falls through — after the
+// walked and written spellings are put to PathCheck too, so /private/var
+// for /var or a link into the dir cannot skip its refusal.
+func (p Policy) decidePublishFile(c Call) (Decision, bool) {
 	in, err := parseObject(c.Input)
 	if err != nil {
-		return true
+		return deny("%s input: %v", c.Tool, err), true
 	}
-	path, _, err := in.str("file_path")
-	if err != nil || p.PublishDir == "" || hasDotDot(path) {
-		return err != nil
+	path, ok, err := in.str("file_path")
+	if err != nil || !ok {
+		return deny("%s has no file_path", c.Tool), true
 	}
-	return filepath.IsAbs(path) && strings.HasPrefix(filepath.Clean(path)+"/", strings.TrimSuffix(filepath.Clean(p.PublishDir), "/")+"/")
+	refused := func(err error) bool { return err != nil && !errors.Is(err, ErrOutsidePublishDir) }
+	if !hasDotDot(path) {
+		err := p.PathCheck(path)
+		if err == nil {
+			return Decision{Verdict: Allow, Reason: "inside the publish dir"}, true
+		}
+		if refused(err) {
+			return deny("%s may only use files inside %s", c.Tool, p.PublishDir), true
+		}
+	}
+	if s := p.Builtin.locate(path); s.err == nil {
+		for _, sp := range []string{s.lexical, s.resolved} {
+			if refused(p.PathCheck(sp)) {
+				return deny("%s may only use files inside %s", c.Tool, p.PublishDir), true
+			}
+		}
+	}
+	return Decision{}, false
 }
 
 // decideFileTool confines the file built-ins to the publish dir.

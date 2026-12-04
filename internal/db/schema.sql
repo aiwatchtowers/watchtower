@@ -4225,7 +4225,7 @@ CREATE TABLE IF NOT EXISTS watchman_instructions (
     PRIMARY KEY (scope, ref_id)
 );
 
--- The owner's "Allow always" rules for a chat's built-in tools (00218). Edit
+-- The owner's "Allow always" rules for a chat's built-in tools (00219). Edit
 -- covers Write/NotebookEdit, Read covers Grep/Glob/LS. pattern: a Bash program
 -- (plus subcommand), an Edit workbench folder, a Read folder or a WebFetch host.
 CREATE TABLE IF NOT EXISTS chat_tool_rules (

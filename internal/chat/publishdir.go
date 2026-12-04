@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"watchtower/internal/chat/connectorpolicy"
 )
 
 // publishDirName is the folder under the chat work dir that holds one
@@ -17,7 +19,7 @@ const publishDirName = "publish"
 
 // ErrOutsidePublishDir is a path that does not name a place inside the
 // session's publish dir; Check decides it from the text alone.
-var ErrOutsidePublishDir = errors.New("outside the publish folder")
+var ErrOutsidePublishDir = connectorpolicy.ErrOutsidePublishDir
 
 // ErrUnsafePublishPath is a path inside the publish dir that crosses
 // something Write must not go through: a symlink, a hard-linked file, a
