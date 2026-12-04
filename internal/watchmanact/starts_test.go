@@ -644,3 +644,25 @@ func TestStart_LeafMovedDuringLaunchNoDuplicate(t *testing.T) {
 	assert.False(t, second, "the second start for the leaf waits for the first")
 	assert.Equal(t, 1, launches)
 }
+
+// One live session per outermost armed tree: armed parent R's group session
+// is live, so a fix start on a leaf of armed child C waits for it.
+func TestStart_LiveInArmedParentBlocksChild(t *testing.T) {
+	e := newStartEnv(t)
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: c, ArmedAt: e.now, ArmedBy: "cli"}))
+	onR := e.session // bound to R itself
+	e.twin.d.LiveForTarget = func(ctx context.Context, target, except int64) (int64, bool, error) {
+		return TargetLive(ctx, e.db, func(_ context.Context, sid int64) (askanswer.LiveRun, bool, error) {
+			return askanswer.LiveRun{}, sid == onR, nil
+		}, target, except)
+	}
+	for _, cause := range []string{db.WatchmanStartFix, db.WatchmanStartDrive} {
+		r := e.req(0)
+		r.TargetID, r.Cause = cl, cause
+		assert.False(t, e.start(r), "%s under C waits for R's live session", cause)
+	}
+	assert.Zero(t, e.calls)
+	assert.Empty(t, e.capCardTargets())
+}

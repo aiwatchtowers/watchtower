@@ -136,14 +136,31 @@ type WatchmanCapPark int
 const (
 	WatchmanCapCarded   WatchmanCapPark = iota // the card is there (written now or earlier today), the item settled
 	WatchmanCapDisarmed                        // no armed ancestor is left: nothing written
-	WatchmanCapStale                           // moved under another armed target, or below the cap now: nothing written, decide again next pass
+	WatchmanCapMoved                           // under another armed target now: nothing written, decide again next pass
+	WatchmanCapBelowCap                        // the count is below the cap now: nothing written, decide again next pass
 )
+
+// String names a cap park outcome for logs.
+func (r WatchmanCapPark) String() string {
+	switch r {
+	case WatchmanCapCarded:
+		return "carded"
+	case WatchmanCapDisarmed:
+		return "disarmed"
+	case WatchmanCapMoved:
+		return "moved under another armed target"
+	case WatchmanCapBelowCap:
+		return "below the cap now"
+	}
+	return fmt.Sprintf("cap park outcome %d", int(r))
+}
 
 // ParkWatchmanCap settles a cap hit in one write transaction. It re-reads,
 // in the transaction, the nearest armed ancestor of c.TargetID and the starts
-// counted under it: none left is WatchmanCapDisarmed; another one than
-// c.RootID (0 = c.TargetID), or a count since `since` below limit, is
-// WatchmanCapStale — in both nothing is written and the item stays open.
+// counted under it: none left is WatchmanCapDisarmed, another one than
+// c.RootID (0 = c.TargetID) WatchmanCapMoved, a count since `since` below
+// limit WatchmanCapBelowCap — nothing is written and the item stays open.
+// An error writes nothing either (its outcome is WatchmanCapMoved).
 // Else it writes the cap card on that armed target when none
 // was written there since `since` and finishes the requesting item
 // superseded. The card's ref is ('start', -newest start id under the armed
@@ -158,51 +175,51 @@ func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, limit in
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return WatchmanCapStale, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
+		return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	root, err := watchmanArmedAncestorOn(ctx, tx, c.TargetID)
 	if err != nil {
-		return WatchmanCapStale, err
+		return WatchmanCapMoved, err
 	}
 	if root == 0 {
 		return WatchmanCapDisarmed, nil
 	}
 	if root != want {
-		return WatchmanCapStale, nil
+		return WatchmanCapMoved, nil
 	}
 	n, err := countWatchmanStartsUnder(ctx, tx, root, since)
 	if err != nil {
-		return WatchmanCapStale, err
+		return WatchmanCapMoved, err
 	}
 	if n < limit {
-		return WatchmanCapStale, nil
+		return WatchmanCapBelowCap, nil
 	}
 	var cards int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_items
 		WHERE kind = 'drive' AND outcome = 'parked' AND category = ? AND target_id = ? AND created_at >= ?`,
 		WatchmanCardCap, root, wmTime(since)).Scan(&cards); err != nil {
-		return WatchmanCapStale, fmt.Errorf("reading watchman cap cards of target %d: %w", root, err)
+		return WatchmanCapMoved, fmt.Errorf("reading watchman cap cards of target %d: %w", root, err)
 	}
 	if cards == 0 {
 		ref, err := watchmanCapRefTx(ctx, tx, root)
 		if err != nil {
-			return WatchmanCapStale, err
+			return WatchmanCapMoved, err
 		}
 		c.TargetID, c.RefID, c.Category = root, ref, WatchmanCardCap
 		written, err := insertWatchmanStartCardTx(ctx, tx, c, now)
 		if err != nil {
-			return WatchmanCapStale, err
+			return WatchmanCapMoved, err
 		}
 		if !written { // a ref taken in this very transaction cannot happen: never supersede without the card
-			return WatchmanCapStale, nil
+			return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: cap card ref %d already taken", root, ref)
 		}
 	}
 	if err := supersedeWatchmanItemTx(ctx, tx, c.ItemID, now); err != nil {
-		return WatchmanCapStale, err
+		return WatchmanCapMoved, err
 	}
 	if err := tx.Commit(); err != nil {
-		return WatchmanCapStale, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
+		return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
 	return WatchmanCapCarded, nil
 }

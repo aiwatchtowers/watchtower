@@ -912,11 +912,11 @@ func TestParkWatchmanCap_MovedOrUnderCapWritesNothing(t *testing.T) {
 	a.arm(t, r2)
 	a.reparent(t, a.l1, r2)
 	it := a.openItem(t, a.l2, 1)
-	assert.Equal(t, WatchmanCapStale, a.parkCap(t, a.l1, a.r, it), "moved under R2 since R was found capped")
+	assert.Equal(t, WatchmanCapMoved, a.parkCap(t, a.l1, a.r, it), "moved under R2 since R was found capped")
 	assert.Empty(t, a.capCards(t))
 	assert.Empty(t, a.itemOutcome(t, it), "the item stays open")
 
-	assert.Equal(t, WatchmanCapStale, a.parkCap(t, a.l2, a.r, it), "R's own count is 0 now: under the cap")
+	assert.Equal(t, WatchmanCapBelowCap, a.parkCap(t, a.l2, a.r, it), "R's own count is 0 now: under the cap")
 	assert.Empty(t, a.capCards(t))
 	assert.Empty(t, a.itemOutcome(t, it))
 
@@ -943,4 +943,33 @@ func TestWatchmanArmedAncestor_DeepChainAndCycle(t *testing.T) {
 	got, err = a.d.WatchmanArmedAncestor(y)
 	require.NoError(t, err)
 	assert.Zero(t, got, "a cycle with nothing armed ends with none")
+}
+
+// The outermost armed ancestor: through every armed level, no depth cap,
+// ends on a cycle.
+func TestWatchmanOuterArmedAncestor(t *testing.T) {
+	a := newArmedTree(t)
+	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
+	leaf := c
+	for i := 0; i < 70; i++ {
+		leaf = SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(leaf), "deep")
+	}
+	a.arm(t, c)
+	got, err := a.d.WatchmanOuterArmedAncestor(leaf)
+	require.NoError(t, err)
+	assert.Equal(t, a.r, got, "past the nested armed C, more than 64 levels up")
+	got, err = a.d.WatchmanArmedAncestor(leaf)
+	require.NoError(t, err)
+	assert.Equal(t, c, got, "the nearest stays C")
+	got, err = a.d.WatchmanOuterArmedAncestor(a.other)
+	require.NoError(t, err)
+	assert.Zero(t, got)
+
+	x := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "x")
+	y := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(x), "y")
+	a.reparent(t, x, y)
+	a.arm(t, x)
+	got, err = a.d.WatchmanOuterArmedAncestor(y)
+	require.NoError(t, err)
+	assert.Equal(t, x, got, "a cycle ends")
 }

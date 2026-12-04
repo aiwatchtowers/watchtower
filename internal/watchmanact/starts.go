@@ -71,6 +71,7 @@ func knownAgent(kind string) string {
 // errCapStale marks a cap hit whose card the cap park refused on fresh reads
 // (the target moved under another armed target, or its count is below the
 // cap now): no card, nothing settled, the request is tried again next pass.
+// It is wrapped with the target, its armed target and the reason.
 var errCapStale = errors.New("the cap changed since it was read")
 
 // beforeCapPark runs between canStart's count and the cap park; tests use
@@ -152,10 +153,16 @@ func worktreeOfBranch(porcelain, branch string) string {
 // owner one card.
 func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
 	ok, _, err = t.canStartCarded(ctx, r)
+	return ok, noStaleErr(err)
+}
+
+// noStaleErr is err, except errCapStale, which is no error for a caller
+// that simply tries again next pass.
+func noStaleErr(err error) error {
 	if errors.Is(err, errCapStale) {
-		return false, nil // no start now; the next pass reads again
+		return nil
 	}
-	return ok, err
+	return err
 }
 
 // canStartCarded is canStart that also says whether a refusal left (or
@@ -163,35 +170,51 @@ func (t *Twin) canStart(ctx context.Context, r StartReq) (ok bool, err error) {
 // errCapStale: the cap park found the cap changed on fresh reads — neither a
 // start nor a card; the caller tries again next pass, settling nothing.
 func (t *Twin) canStartCarded(ctx context.Context, r StartReq) (ok, carded bool, err error) {
-	root, err := t.armedRoot(r)
+	root, outer, err := t.armedRoots(r)
 	if err != nil || root == 0 {
 		return false, false, err
 	}
-	return t.canStartUnder(ctx, r, root)
+	return t.canStartUnder(ctx, r, root, outer)
 }
 
-// armedRoot is r's armed target: the nearest of r.TargetID and its ancestors
-// that is armed itself; 0 = none (nothing starts).
-func (t *Twin) armedRoot(r StartReq) (int64, error) {
+// armedRoots are r's armed targets: root, the nearest of r.TargetID and its
+// ancestors that is armed itself (the daily budget and the cap card), and
+// outer, the topmost one (the one live session and the launch lock: an armed
+// parent's group session works its armed children's leaves too); 0, 0 =
+// none (nothing starts).
+func (t *Twin) armedRoots(r StartReq) (root, outer int64, err error) {
 	switch r.Cause {
 	case db.WatchmanStartDrive, db.WatchmanStartFix, db.WatchmanStartRestart:
 	default:
-		return 0, fmt.Errorf("watchman start on target %d: unknown cause %q", r.TargetID, r.Cause)
+		return 0, 0, fmt.Errorf("watchman start on target %d: unknown cause %q", r.TargetID, r.Cause)
 	}
-	root, err := t.d.DB.WatchmanArmedAncestor(r.TargetID)
-	if err != nil {
-		return 0, fmt.Errorf("watchman start on target %d: %w", r.TargetID, err)
+	if root, err = t.d.DB.WatchmanArmedAncestor(r.TargetID); err != nil || root == 0 {
+		return 0, 0, wrapStart(r.TargetID, err)
 	}
-	return root, nil
+	if outer, err = t.d.DB.WatchmanOuterArmedAncestor(root); err != nil {
+		return 0, 0, wrapStart(r.TargetID, err)
+	}
+	if outer == 0 { // disarmed between the two reads
+		return 0, 0, nil
+	}
+	return root, outer, nil
 }
 
-// canStartUnder is canStartCarded with r's armed target already resolved:
-// the live check and the cap key on root, the retry rule on r's own target.
-func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root int64) (ok, carded bool, err error) {
+func wrapStart(target int64, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("watchman start on target %d: %w", target, err)
+}
+
+// canStartUnder is canStartCarded with r's armed targets already resolved:
+// the live check on outer's whole tree, the cap on root, the retry rule on
+// r's own target.
+func (t *Twin) canStartUnder(ctx context.Context, r StartReq, root, outer int64) (ok, carded bool, err error) {
 	r.root = root
 	if t.d.LiveForTarget != nil {
-		if _, live, err := t.d.LiveForTarget(ctx, root, r.Replacing); err != nil {
-			return false, false, fmt.Errorf("watchman start on target %d: reading the live session of target %d: %w", r.TargetID, root, err)
+		if _, live, err := t.d.LiveForTarget(ctx, outer, r.Replacing); err != nil {
+			return false, false, fmt.Errorf("watchman start on target %d: reading the live session of target %d: %w", r.TargetID, outer, err)
 		} else if live {
 			return false, false, nil
 		}
@@ -234,8 +257,8 @@ func (t *Twin) parkCap(ctx context.Context, r StartReq, now time.Time) (carded b
 	switch {
 	case err != nil:
 		return false, err
-	case res == db.WatchmanCapStale:
-		return false, errCapStale
+	case res == db.WatchmanCapMoved || res == db.WatchmanCapBelowCap:
+		return false, fmt.Errorf("%w: target %d, armed target %d: %s", errCapStale, r.TargetID, r.root, res)
 	}
 	return res == db.WatchmanCapCarded, nil
 }
@@ -270,7 +293,9 @@ func (t *Twin) lockStarts(keys ...int64) (release func(), ok bool) {
 // MaxAttempts-th failure for the same (target, cause, item), ends in one
 // card — or, with r.FailPark, in the requesting item parked. started is false
 // when nothing was started; sid is the session a start made. err only for a
-// start that failed short of that final card or for a read that failed.
+// start that failed short of that final card, for a read that failed, or
+// errCapStale (the cap park found the cap changed: nothing settled, try
+// again next pass).
 //
 // The card writer finishes the requesting item without a lease check: a
 // caller whose own finish of that item then reports a stale lease treats it
@@ -279,28 +304,25 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 	if r.placed() && t.d.StartSessionIn == nil {
 		return false, 0, fmt.Errorf("watchman start on target %d: no placed start is wired", r.TargetID)
 	}
-	root, err := t.armedRoot(r)
+	root, outer, err := t.armedRoots(r)
 	if err != nil || root == 0 {
 		return false, 0, err
 	}
-	// One start at a time per armed target (sibling leaves share its live
-	// session and its cap) and per leaf (a leaf moved under another armed
-	// target during a launch still waits for it). Both are held through the
-	// launch; a held one refuses at once, so the order cannot deadlock.
-	release, free := t.lockStarts(r.TargetID, root)
+	// One start at a time per outermost armed tree (its one live session),
+	// per armed target (its cap) and per leaf (a leaf moved under another
+	// armed target during a launch still waits for it). All are held through
+	// the launch; a held one refuses at once, so the order cannot deadlock.
+	release, free := t.lockStarts(r.TargetID, root, outer)
 	if !free {
-		return false, 0, nil // a start for this leaf or under this armed target is under way in this process
+		return false, 0, nil // a start for this leaf or in this armed tree is under way in this process
 	}
 	defer release()
 	// The target's open tasks are checked against main by the relevance
 	// pass (only enqueued here: nothing runs between the claim and the
 	// launch, and nothing it finds stops the start).
 	t.oweSweep(r.TargetID)
-	if ok, _, err := t.canStartUnder(ctx, r, root); err != nil || !ok {
-		if errors.Is(err, errCapStale) {
-			err = nil // no start now; the next pass reads again
-		}
-		return false, 0, err
+	if ok, _, err := t.canStartUnder(ctx, r, root, outer); err != nil || !ok {
+		return false, 0, err // errCapStale included: the caller tries again next pass
 	}
 	now := t.d.Clock()
 	id, res, err := t.d.DB.ClaimWatchmanStartArmed(ctx, db.WatchmanStart{TargetID: r.TargetID, RootID: root, Cause: r.Cause, ItemID: r.ItemID, StartedAt: now, Replaces: r.Replacing},
@@ -316,10 +338,8 @@ func (t *Twin) startForTarget(ctx context.Context, r StartReq) (started bool, si
 		return false, 0, nil
 	case db.WatchmanClaimCapped: // another writer took the last slot since canStart
 		r.root = root
-		if _, err := t.parkCap(ctx, r, now); err != nil && !errors.Is(err, errCapStale) {
-			return false, 0, err
-		}
-		return false, 0, nil
+		_, err := t.parkCap(ctx, r, now) // errCapStale included: the caller tries again next pass
+		return false, 0, err
 	default: // an outcome this path does not know never launches
 		return false, 0, fmt.Errorf("watchman start on target %d: unknown claim outcome %d", r.TargetID, res)
 	}

@@ -50,7 +50,7 @@ level: power
 kind: feature
 since: 0.29.11
 -->
-For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 10). Only one session runs at a time anywhere in a handed target, its sub-targets included; a failed start is tried again after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
+For the outermost handed target, Watchman starts the next open task when nothing runs on the target. It starts at most 10 sessions per handed target in any 24 hours, fix sessions and restarts included, counting its sub-targets (a sub-target you handed over on its own has its own 10). Only one session runs at a time anywhere under the outermost handed target, sub-targets handed on their own included; a failed start is tried again after 10 minutes, three tries in all. When the last task is merged, the journal shows a **Target finished** card.
 
 Under a handed-over target, a stopped agent that does not react to 3 nudges is restarted once in the same worktree, with the recent conversation; if that fails it waits for you.
 

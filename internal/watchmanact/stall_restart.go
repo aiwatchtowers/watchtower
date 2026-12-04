@@ -59,8 +59,9 @@ func (t *Twin) restartOrPark(ctx context.Context, s db.ArmedSession, st *db.Watc
 	req := StartReq{WorkbenchID: s.WorkbenchID, TargetID: s.TargetID, Cause: db.WatchmanStartRestart, Replacing: s.SessionID,
 		CapCause: "stalled session #" + strconv.FormatInt(s.SessionID, 10)}
 	ok, carded, err := t.canStartCarded(ctx, req)
-	if errors.Is(err, errCapStale) {
-		return // the cap changed under the read: nothing settled, the next tick decides again
+	if errors.Is(err, errCapStale) { // nothing settled: the next tick decides again
+		log.Printf("watchman stall: session %d: restart deferred: %v", s.SessionID, err)
+		return
 	}
 	if err != nil {
 		log.Printf("watchman stall: session %d: %v", s.SessionID, err)
@@ -225,6 +226,10 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, now time.Time, req StartReq) {
 	req.Brief = t.restartBrief(ctx, s, req.Dir)
 	started, sid, err := t.startForTarget(ctx, req)
+	if errors.Is(err, errCapStale) { // the marker stays: reconcileRestart starts it next tick
+		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
+		return
+	}
 	if !started {
 		why := "it was not started"
 		if err != nil {

@@ -44,6 +44,30 @@ func watchmanArmedAncestorOn(ctx context.Context, q Querier, targetID int64) (in
 	return id.Int64, nil
 }
 
+// WatchmanOuterArmedAncestor is the topmost of targetID and its ancestors
+// that is armed itself (scope target); 0 when none is. The one-live-session
+// rule keys on it: an armed parent's group session works its armed
+// children's leaves too. The walk has no fixed depth; on a cycle it ends
+// after as many steps as there are targets.
+func (db *DB) WatchmanOuterArmedAncestor(targetID int64) (int64, error) {
+	var id sql.NullInt64
+	err := db.QueryRow(`WITH RECURSIVE up(id, depth) AS (
+			SELECT ?1, 0 WHERE ?1 > 0
+			UNION ALL
+			SELECT t.parent_id, up.depth + 1 FROM targets t JOIN up ON t.id = up.id
+			WHERE t.parent_id IS NOT NULL AND up.depth < (SELECT COUNT(*) FROM targets)
+		)
+		SELECT up.id FROM up JOIN watchman_arming a ON a.scope = 'target' AND a.ref_id = up.id
+		ORDER BY up.depth DESC LIMIT 1`, targetID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("reading the outermost armed ancestor of target %d: %w", targetID, err)
+	}
+	return id.Int64, nil
+}
+
 // WatchmanArmedWorkbench is a workbench with an armed target: ArmedAt is the
 // earliest arming among its armed targets.
 type WatchmanArmedWorkbench struct {
