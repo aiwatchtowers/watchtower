@@ -178,7 +178,7 @@ func (db *DB) ParkWatchmanCap(ctx context.Context, c WatchmanStartCard, limit in
 		return WatchmanCapMoved, fmt.Errorf("parking watchman cap on target %d: %w", c.TargetID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	root, err := watchmanArmedAncestorOn(ctx, tx, c.TargetID)
+	root, _, err := watchmanArmedAncestorsOn(ctx, tx, c.TargetID)
 	if err != nil {
 		return WatchmanCapMoved, err
 	}

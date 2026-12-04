@@ -945,9 +945,8 @@ func TestWatchmanArmedAncestor_DeepChainAndCycle(t *testing.T) {
 	assert.Zero(t, got, "a cycle with nothing armed ends with none")
 }
 
-// The outermost armed ancestor: through every armed level, no depth cap,
-// ends on a cycle.
-func TestWatchmanOuterArmedAncestor(t *testing.T) {
+// The outermost armed ancestor: through every armed level, no depth cap.
+func TestWatchmanArmedAncestors_Outer(t *testing.T) {
 	a := newArmedTree(t)
 	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
 	leaf := c
@@ -955,21 +954,56 @@ func TestWatchmanOuterArmedAncestor(t *testing.T) {
 		leaf = SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(leaf), "deep")
 	}
 	a.arm(t, c)
-	got, err := a.d.WatchmanOuterArmedAncestor(leaf)
+	nearest, outer, err := a.d.WatchmanArmedAncestors(leaf)
 	require.NoError(t, err)
-	assert.Equal(t, a.r, got, "past the nested armed C, more than 64 levels up")
-	got, err = a.d.WatchmanArmedAncestor(leaf)
+	assert.Equal(t, c, nearest, "the nearest is C")
+	assert.Equal(t, a.r, outer, "past the nested armed C, more than 64 levels up")
+	nearest, outer, err = a.d.WatchmanArmedAncestors(a.other)
 	require.NoError(t, err)
-	assert.Equal(t, c, got, "the nearest stays C")
-	got, err = a.d.WatchmanOuterArmedAncestor(a.other)
-	require.NoError(t, err)
-	assert.Zero(t, got)
+	assert.Zero(t, nearest)
+	assert.Zero(t, outer)
+}
 
-	x := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "x")
-	y := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(x), "y")
+// M2: an ancestry that loops gets no armed target at all, from any start
+// node, so it never gets an automatic start.
+func TestWatchmanArmedAncestors_CycleIsUnarmed(t *testing.T) {
+	a := newArmedTree(t)
+	x := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "A")
+	y := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(x), "B")
+	below := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(y), "under the cycle")
 	a.reparent(t, x, y)
 	a.arm(t, x)
-	got, err = a.d.WatchmanOuterArmedAncestor(y)
+	a.arm(t, y)
+	for _, id := range []int64{x, y, below} {
+		nearest, outer, err := a.d.WatchmanArmedAncestors(id)
+		require.NoError(t, err)
+		assert.Zero(t, nearest, "target %d", id)
+		assert.Zero(t, outer, "target %d", id)
+		got, err := a.d.WatchmanArmedAncestor(id)
+		require.NoError(t, err)
+		assert.Zero(t, got, "target %d", id)
+	}
+	_, res := a.claim(t, x, x)
+	assert.Equal(t, WatchmanClaimDisarmed, res, "the claim refuses a looping ancestry too")
+}
+
+// M1: the claim re-reads the outermost armed target as well.
+func TestClaimWatchmanStart_OuterChangedIsMoved(t *testing.T) {
+	a := newArmedTree(t)
+	c := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(a.r), "child")
+	cl := SeedTestWorkbenchTarget(t, a.d, a.wb, nullID(c), "child's leaf")
+	a.arm(t, c)
+	r3 := SeedTestWorkbenchTarget(t, a.d, a.wb, sql.NullInt64{}, "root 3")
+	a.arm(t, r3)
+	a.reparent(t, c, r3) // C now hangs under armed R3: nearest C unchanged, outer R → R3
+	id, res, err := a.d.ClaimWatchmanStartArmed(context.Background(),
+		WatchmanStart{TargetID: cl, RootID: c, OuterID: a.r, Cause: WatchmanStartFix, StartedAt: a.now}, 10, a.since)
 	require.NoError(t, err)
-	assert.Equal(t, x, got, "a cycle ends")
+	assert.Equal(t, WatchmanClaimMoved, res)
+	assert.Zero(t, id)
+	assert.Zero(t, a.rows(t, cl))
+	_, res, err = a.d.ClaimWatchmanStartArmed(context.Background(),
+		WatchmanStart{TargetID: cl, RootID: c, OuterID: r3, Cause: WatchmanStartFix, StartedAt: a.now}, 10, a.since)
+	require.NoError(t, err)
+	assert.Equal(t, WatchmanClaimMade, res)
 }

@@ -666,3 +666,56 @@ func TestStart_LiveInArmedParentBlocksChild(t *testing.T) {
 	assert.Zero(t, e.calls)
 	assert.Empty(t, e.capCardTargets())
 }
+
+// M1: armed C moves under another armed tree (R3) between the live check
+// on R and the claim: the claim refuses, nothing launches, and the next pass
+// checks R3's tree, where a session is live.
+func TestStart_OuterRootChangedBeforeClaimNoLaunch(t *testing.T) {
+	e := newStartEnv(t)
+	c := e.leafUnder(e.target, "child")
+	cl := e.leafUnder(c, "child's leaf")
+	r3 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 3")
+	for _, id := range []int64{c, r3} {
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: e.now, ArmedBy: "cli"}))
+	}
+	var asked []int64
+	e.twin.d.LiveForTarget = func(_ context.Context, target, _ int64) (int64, bool, error) {
+		asked = append(asked, target)
+		if len(asked) == 1 { // the gap between the live check and the claim
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, c)
+			e.must(err)
+		}
+		return 700, target == r3, nil // a session is live in R3's tree
+	}
+	r := e.req(0)
+	r.TargetID, r.Cause = cl, db.WatchmanStartFix
+	assert.False(t, e.start(r), "the claim sees the new outer tree")
+	assert.Zero(t, e.calls)
+	assert.False(t, e.start(r), "the next pass checks R3's tree")
+	assert.Zero(t, e.calls)
+	assert.Equal(t, []int64{e.target, r3}, asked)
+	n, err := e.db.CountWatchmanStartsUnder(c, e.now.Add(-startWindow))
+	e.must(err)
+	assert.Zero(t, n, "no claim was written")
+}
+
+// M2: an armed parent cycle gets no automatic start.
+func TestStart_CyclicAncestryNoStart(t *testing.T) {
+	e := newStartEnv(t)
+	x := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "A")
+	y := e.leafUnder(x, "B")
+	_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, y, x)
+	e.must(err)
+	for _, id := range []int64{x, y} {
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: id, ArmedAt: e.now, ArmedBy: "cli"}))
+	}
+	for _, id := range []int64{x, y} {
+		r := e.req(0)
+		r.TargetID = id
+		ok, err := e.twin.canStart(context.Background(), r)
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.False(t, e.start(r))
+	}
+	assert.Zero(t, e.calls)
+}
