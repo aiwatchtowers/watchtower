@@ -96,10 +96,11 @@ final class DesignShotsTests: XCTestCase {
     }
 
     /// The journal's autofinish cards: a merge, a task check with Undo, a
-    /// target's start-cap park.
+    /// target's start-cap park, an Undo that found nothing to undo.
     func testWatchmanAutofinishShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {
-            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park"].contains($0.name)
+            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park",
+             "watchman-journal-undo-nothing"].contains($0.name)
         })
     }
 

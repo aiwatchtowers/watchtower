@@ -47,13 +47,12 @@ enum WatchmanShotFixtures {
         case journalMerge = "journal-merge"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
-        case journalUndoNothing = "journal-undo-nothing"
 
         /// A zero height means "as tall as the content".
         var size: NSSize {
             switch self {
             case .journalNight, .journalBusy, .journalNotRunning, .journalNightUnsure, .journalMerge, .journalRelevance,
-                 .journalDrivePark, .journalUndoNothing: NSSize(width: 1000, height: 0)
+                 .journalDrivePark: NSSize(width: 1000, height: 0)
             case .journalEmpty, .journalLoading, .journalError: NSSize(width: 1000, height: 420)
             case .journalNarrow: NSSize(width: 360, height: 0)
             case .journalCorrectSheet: NSSize(width: 480, height: 0)
@@ -90,7 +89,6 @@ enum WatchmanShotFixtures {
             case .journalMerge: JournalShot(model: JournalFixture.model([JournalFixture.mergeNight]))
             case .journalRelevance: JournalShot(model: JournalFixture.model([JournalFixture.relevanceNight]))
             case .journalDrivePark: JournalShot(model: JournalFixture.model([JournalFixture.drivePark]))
-            case .journalUndoNothing: JournalShot(model: JournalFixture.undoNothing())
             case .journalCorrectSheet: CorrectSheetShot()
             case .homeRow: HomeRowShot()
             case .stripArmed: WatchmanArmingShotFixture.strip(armed: true)
@@ -130,7 +128,12 @@ enum WatchmanShotFixtures {
     static var shots: [DesignShot] {
         Frame.allCases.map { frame in
             DesignShot(name: "watchman-\(frame.rawValue)", size: frame.size) { AnyView(frame.view) }
-        }
+        } + [
+            // Undo pressed after the task moved: awaited, not spun.
+            DesignShot(name: "watchman-journal-undo-nothing", prepare: {
+                AnyView(JournalShot(model: try await JournalFixture.undoNothing()))
+            }, size: NSSize(width: 1000, height: 0))
+        ]
     }
 }
 
@@ -286,7 +289,7 @@ private enum JournalFixture {
 
     /// Undo pressed on the relevance close after the task moved: Go wrote
     /// nothing, the action line says so, and the reread card has no Undo.
-    static func undoNothing() -> WatchmanJournalViewModel {
+    static func undoNothing() async throws -> WatchmanJournalViewModel {
         var actions = WatchmanJournalViewModel.Actions.none
         actions.undo = { _ in false }
         let reread = WatchmanJournalViewModel.Snapshot(
@@ -294,10 +297,10 @@ private enum JournalFixture {
         let now = morning
         let vm = WatchmanJournalViewModel(read: { reread }, now: { now }, calendar: calendar, actions: actions)
         vm.apply(.success(.init(nights: [relevanceNight], deciding: [], precedents: precedents)))
-        Task { await vm.undo(relevance.id) }
-        let deadline = Date().addingTimeInterval(5)
-        while vm.actionError == nil || vm.page?.decided.first?.canUndo == true, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        await vm.undo(relevance.id)
+        guard vm.actionError == WatchmanJournalCopy.undoNothing, vm.page?.decided.first?.canUndo == false else {
+            throw CocoaError(.featureUnsupported, userInfo: [NSDebugDescriptionErrorKey:
+                "undo-nothing fixture: line \(vm.actionError ?? "nil"), Undo still offered"])
         }
         return vm
     }

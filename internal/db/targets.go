@@ -537,12 +537,13 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 		return fmt.Errorf("updating target %d status: %w", id, err)
 	}
 
-	// The status update above already persisted, so a follow-up failure (the
-	// parent read, the own-progress recompute, the cascades below) is
-	// reported to the caller rather than rolling anything back.
+	// A follow-up failure (the parent read, the own-progress recompute, the
+	// cascades below) is returned with the status write's outcome left to the
+	// caller: the auto-commit form keeps it, a caller's transaction rolls it
+	// back.
 	var cascadeErr error
 	if parentErr != nil {
-		cascadeErr = fmt.Errorf("reading target %d parent (status change persisted; parent progress not recomputed): %w",
+		cascadeErr = fmt.Errorf("reading target %d parent after the status change (its progress not recomputed): %w",
 			id, parentErr)
 	}
 
@@ -552,7 +553,7 @@ func setTargetStatusOn(q targetsQuerier, id int, newStatus, actor string, column
 		NOT EXISTS (SELECT 1 FROM targets c WHERE c.parent_id = targets.id AND c.status != 'dismissed')`,
 		progress, id); err != nil {
 		cascadeErr = errors.Join(cascadeErr, fmt.Errorf(
-			"updating target %d progress (status change persisted): %w", id, err))
+			"updating target %d progress after the status change: %w", id, err))
 	}
 
 	// BEHAVIOR INBOX-02 — closing a target resolves its target_due inbox item

@@ -65,6 +65,9 @@ final class WatchmanJournalViewModel {
         var canMarkDone = false
         /// Undo is offered: a task Watchman closed the owner can reopen.
         var canUndo = false
+        /// Its Undo is under way (the press and the reread after it): the
+        /// button is off, so a second click sends nothing.
+        var undoing = false
     }
 
     /// A one-line decision (sure) or a check nobody ran.
@@ -190,6 +193,8 @@ final class WatchmanJournalViewModel {
     private(set) var sends: [Int64: Send] = [:]
     /// Sessions a correction started, by item id: Open session opens them.
     private(set) var startedSessions: [Int64: Int64] = [:]
+    /// Items whose Undo is under way, until the reread after it ends.
+    private(set) var undoing: Set<Int64> = []
     @ObservationIgnored private let actions: Actions
 
     @ObservationIgnored private let read: @Sendable () async throws -> Snapshot
@@ -414,8 +419,12 @@ final class WatchmanJournalViewModel {
     /// Undo: reopens a task Watchman closed, through Go. A close that no
     /// longer stands (the task moved since) writes nothing and says so on the
     /// action line (`undoNothing`); the reload then drops its Undo.
+    /// A second Undo on an item whose Undo is still under way is ignored:
+    /// sent again, it would find its own reopen and say there was nothing to undo.
     func undo(_ itemID: Int64) async {
-        guard let item = item(itemID) else { return }
+        guard !undoing.contains(itemID), let item = item(itemID) else { return }
+        undoing.insert(itemID)
+        defer { undoing.remove(itemID) }
         let undo = actions.undo
         await save(notWritten: WatchmanJournalCopy.undoNothing) { try await undo(item) }
     }
@@ -688,7 +697,7 @@ final class WatchmanJournalViewModel {
              canJudge: item.feedback.isEmpty && !item.isAutofinish, feedbackLine: feedbackLine(item), sendLine: sendLine(item),
              sendFailed: sendState(item).map { if case .failed = $0 { true } else { false } } ?? false,
              canOpen: startedSessions[item.id] != nil || (item.sessionID > 0 && item.sessionExists),
-             canUndo: item.canUndo)
+             canUndo: item.canUndo, undoing: undoing.contains(item.id))
     }
 
     private func feedbackLine(_ item: WatchmanItem) -> String? {

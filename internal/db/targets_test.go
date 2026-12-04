@@ -818,7 +818,7 @@ func (f failingQuerier) Exec(query string, args ...any) (sql.Result, error) {
 	return f.q.Exec(query, args...)
 }
 
-// A failed own-progress UPDATE is returned (the status persisted), not dropped.
+// A failed own-progress UPDATE is returned (the auto-commit status write stays), not dropped.
 func TestSetTargetStatusOn_ReturnsProgressError(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
@@ -828,7 +828,7 @@ func TestSetTargetStatusOn_ReturnsProgressError(t *testing.T) {
 	err := setTargetStatusOn(failingQuerier{q: d, fail: "SET progress = ?", err: boom}, int(leaf), "done", ActorOwner, nil)
 
 	require.ErrorIs(t, err, boom)
-	assert.Contains(t, err.Error(), "status change persisted")
+	assert.Contains(t, err.Error(), "after the status change")
 	assert.Equal(t, "done", targetStatus(t, d, leaf))
 }
 
@@ -844,7 +844,7 @@ func TestSetTargetStatusOn_ReturnsParentReadError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no_such_table")
-	assert.Contains(t, err.Error(), "status change persisted")
+	assert.Contains(t, err.Error(), "after the status change")
 	assert.Equal(t, "done", targetStatus(t, d, leaf))
 }
 

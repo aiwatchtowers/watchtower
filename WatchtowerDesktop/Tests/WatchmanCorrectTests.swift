@@ -486,6 +486,35 @@ final class WatchmanCorrectTests: XCTestCase {
         XCTAssertEqual(tower.calls(.watchmanUndoRelevance).first?.params["id"] as? Int, 1840)
     }
 
+    /// A second Undo on the same item while the first is under way (sent,
+    /// not yet reread) sends nothing and never says "nothing to undo"; the
+    /// card's Undo is off meanwhile.
+    func testDoubleUndoSendsOnce() async throws {
+        let tower = FakeScreenTower()
+        tower.always(.watchmanUndoRelevance, .ok(#"{"applied": true, "rolled_up": []}"#))
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        tower.onOK = { _, _ in for await _ in gate { break } }
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = AppState.watchmanUndo(tower: tower) { _, _ in }
+        var closed = item(1840)
+        closed.kind = "relevance"
+        closed.undoable = true
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [closed])
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
+        await vm.load()
+
+        let first = Task { await vm.undo(1840) }
+        for _ in 0..<1000 where tower.calls(.watchmanUndoRelevance).isEmpty { await Task.yield() }
+        XCTAssertEqual(vm.page?.decided.first?.undoing, true)
+        await vm.undo(1840)
+        release.yield()
+        await first.value
+
+        XCTAssertEqual(tower.calls(.watchmanUndoRelevance).count, 1)
+        XCTAssertNil(vm.actionError)
+        XCTAssertEqual(vm.page?.decided.first?.undoing, false)
+    }
+
     /// Undo is one press per item: every send for an item goes under
     /// `watchman.undo_relevance:<id>`, so a press re-sent after a lost answer
     /// keeps its request_id; a not-applied Undo reports nothing.
