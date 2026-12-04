@@ -103,8 +103,9 @@ func (e *runError) Unwrap() error { return e.err }
 // (withSpareWork) blanks every filter driver of the repository's; one of an
 // unattended place (WithUnattendedCheckout) every one but git-lfs's
 // standard driver, with the folder's own network helpers replaced by the
-// owner's, and it is refused in a repository whose own config holds an
-// includeIf (gitbin.UnattendedCheckoutArgsIn).
+// owner's, network protocols only, and it is refused in a repository whose
+// own config includes another file (gitbin.UnattendedCheckoutArgsIn,
+// gitbin.ExecUnattendedCheckout).
 func execRunner(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 	var stdout, stderr []byte
 	var err error
@@ -117,6 +118,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		stdout, stderr, err = gitbin.ExecFetch(ctx, dir, isUnattended(ctx), name, gitbin.FetchArgs(args...)...)
 	} else {
 		argv := gitbin.OwnerArgs(args...)
+		unattended := false
 		if !ownerWrite(args) {
 			guard := gitbin.ReadArgsIn
 			if gitDir, workTree, sub, ok := pinnedArgs(args); ok && isSpareWork(ctx) && spareContentWrite(sub) {
@@ -135,10 +137,10 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
 				}
 			} else if IsUnattendedCheckout(ctx) && checkoutWrite(args) {
-				guard = gitbin.UnattendedCheckoutArgsIn
+				guard, unattended = gitbin.UnattendedCheckoutArgsIn, true
 			}
 			read, readErr := guard(ctx, name, dir, args...)
-			if errors.Is(readErr, gitbin.ErrConditionalInclude) {
+			if errors.Is(readErr, gitbin.ErrRepositoryInclude) {
 				// Its words first, not after the argv: the place card shows them.
 				return nil, -1, &runError{args: args, err: readErr, stderr: readErr.Error()}
 			}
@@ -147,7 +149,11 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 			}
 			argv = read
 		}
-		stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		if unattended { // network protocols only, its own process group
+			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, name, argv...)
+		} else {
+			stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		}
 	}
 	var exitErr *exec.ExitError
 	switch {

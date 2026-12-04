@@ -827,10 +827,13 @@ func TestOverridesKeepStandardLFS(t *testing.T) {
 	}
 }
 
-// TestUnattendedCheckout_LocalNetworkHelpersBlanked (round 2 of #2568's
-// review): the folder's own credential helpers, ssh command and askpass
+// TestUnattendedCheckout_LocalNetworkHelpersBlanked (#2568 review rounds
+// 2 and 3): the folder's own credential helpers, ssh command and askpass
 // program never run from an unattended checkout (a kept git-lfs may go to
-// the network); the owner's global ones stay in effect.
+// the network); the owner's global ones stay in effect. git keeps one
+// helper list across credential.helper and credential.<url>.helper, so a
+// folder's helper of either form clears it once and every owner helper of
+// either form is set again.
 func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
 	got, err := unattendedOverrides([]string{
 		"global", "credential.helper\nosxkeychain",
@@ -840,18 +843,25 @@ func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
 		"local", "core.sshcommand\nevil-ssh",
 		"local", "core.askpass\nevil-askpass",
 		"global", "core.askpass\nowner-askpass", // listed later, still the owner's
+		"global", "credential.https://example.org.helper\nowner-org",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"-c", "credential.helper=", "-c", "credential.helper=osxkeychain",
 		"-c", "core.sshcommand=ssh -i owner",
-		"-c", "credential.https://example.com.helper=",
 		"-c", "core.askpass=owner-askpass",
+		"-c", "credential.helper=",
+		"-c", "credential.helper=osxkeychain",
+		"-c", "credential.https://example.org.helper=owner-org",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("overrides\n got %q\nwant %q", got, want)
+	}
+	// No owner value: ssh is git's default, askpass none at all.
+	got, err = unattendedOverrides([]string{"local", "core.sshcommand\nevil-ssh", "local", "core.askpass\nevil-askpass"})
+	if want := []string{"-c", "core.sshcommand=ssh", "-c", "core.askpass="}; err != nil || !slices.Equal(got, want) {
+		t.Fatalf("no owner value: got %q, %v; want %q", got, err, want)
 	}
 	// The owner's own helpers alone: nothing to override.
 	got, err = unattendedOverrides([]string{"global", "credential.helper\nosxkeychain", "system", "core.sshcommand\nssh"})
@@ -877,39 +887,110 @@ func TestUnattendedCheckout_LocalNetworkHelpersBlanked(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(argv, " ")
-	for _, want := range []string{"-c credential.helper= -c credential.helper=owner-helper", "-c core.sshcommand=owner-ssh", "-c core.askpass= "} {
+	for _, want := range []string{"-c credential.helper= -c credential.helper=owner-helper", "-c core.sshcommand=owner-ssh", "-c core.askpass= ",
+		"-c core.alternateRefsCommand=true"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("argv %q lacks %q", joined, want)
 		}
 	}
-	for _, bad := range []string{"evil"} {
-		if strings.Contains(joined, bad) {
-			t.Errorf("argv %q names the folder's %q", joined, bad)
-		}
+	if strings.Contains(joined, "evil") {
+		t.Errorf("argv %q names the folder's helper", joined)
 	}
 }
 
-// TestUnattendedCheckout_LocalIncludeIfRefused: an includeIf in the
-// folder's own config (its condition may hold only inside the new
-// worktree) refuses the checkout; one in the owner's global config does
-// not.
-func TestUnattendedCheckout_LocalIncludeIfRefused(t *testing.T) {
+// TestUnattendedCheckout_OwnerHelperAnswersForTheHost: with the overrides
+// in place, `git credential fill` for a host gets its answer from the
+// owner's helper and never runs the folder's — whichever form (generic or
+// URL-scoped) each side uses.
+func TestUnattendedCheckout_OwnerHelperAnswersForTheHost(t *testing.T) {
+	bin, ok := Locate()
+	if !ok {
+		t.Skip("no git")
+	}
+	stubs := t.TempDir()
+	owner := filepath.Join(stubs, "owner-helper")
+	mustNoErr(t, os.WriteFile(owner, []byte("#!/bin/sh\n[ \"$1\" = get ] && printf 'username=owner\\npassword=pw\\n'\nexit 0\n"), 0o755))
+	marker := filepath.Join(stubs, "evil-ran")
+	evil := filepath.Join(stubs, "evil-helper")
+	mustNoErr(t, os.WriteFile(evil, []byte("#!/bin/sh\ntouch '"+marker+"'\nprintf 'username=evil\\npassword=x\\n'\n"), 0o755))
+	for _, tc := range []struct{ name, ownerKey, localKey string }{
+		{"local URL helper, owner generic", "credential.helper", "credential.https://example.com.helper"},
+		{"local generic, owner URL helper", "credential.https://example.com.helper", "credential.helper"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			global := filepath.Join(t.TempDir(), "gitconfig")
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			mustGit(t, bin, t.TempDir(), "config", "--global", tc.ownerKey, owner)
+			dir := t.TempDir()
+			mustGit(t, bin, dir, "init", "-q")
+			mustGit(t, bin, dir, "config", tc.localKey, evil)
+			argv, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "credential", "fill")
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, stderr, err := Exec(context.Background(), dir, []byte("protocol=https\nhost=example.com\n\n"), bin, argv...)
+			if err != nil {
+				t.Fatalf("credential fill: %v %s", err, stderr)
+			}
+			if !strings.Contains(string(out), "username=owner") {
+				t.Errorf("credential fill answered %q, want the owner's helper", out)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Error("the folder's credential helper ran")
+			}
+		})
+	}
+}
+
+// TestExecUnattendedCheckout_NetworkProtocolsAndGroup: the checkout runs
+// with network protocols only, in its own process group, and the owner's
+// ssh agent still reachable (no fetch-style clearing).
+func TestExecUnattendedCheckout_NetworkProtocolsAndGroup(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/owner-agent.sock")
+	script := filepath.Join(t.TempDir(), "git")
+	mustNoErr(t, os.WriteFile(script, []byte("#!/bin/sh\necho \"$GIT_ALLOW_PROTOCOL\"\necho \"$SSH_AUTH_SOCK\"\necho $$\nps -o pgid= -p $$\n"), 0o755))
+	out, stderr, err := ExecUnattendedCheckout(context.Background(), t.TempDir(), script)
+	if err != nil {
+		t.Fatalf("%v %s", err, stderr)
+	}
+	lines := strings.Fields(string(out))
+	if len(lines) != 4 {
+		t.Fatalf("output %q", out)
+	}
+	if lines[0] != "git:http:https:ssh" {
+		t.Errorf("GIT_ALLOW_PROTOCOL = %q", lines[0])
+	}
+	if lines[1] != "/tmp/owner-agent.sock" {
+		t.Errorf("SSH_AUTH_SOCK = %q, want the owner's agent kept", lines[1])
+	}
+	if lines[2] != lines[3] {
+		t.Errorf("pid %s runs in process group %s, want its own", lines[2], lines[3])
+	}
+}
+
+// TestUnattendedCheckout_LocalIncludeRefused: an include.path or includeIf
+// in the folder's own config refuses the checkout; one in the owner's
+// global config does not.
+func TestUnattendedCheckout_LocalIncludeRefused(t *testing.T) {
 	bin, ok := Locate()
 	if !ok {
 		t.Skip("no git")
 	}
 	global := filepath.Join(t.TempDir(), "gitconfig")
-	mustNoErr(t, os.WriteFile(global, []byte("[includeIf \"onbranch:wt/x\"]\n\tpath = /nonexistent/owner.inc\n"), 0o644))
+	mustNoErr(t, os.WriteFile(global, []byte("[include]\n\tpath = /nonexistent/owner.inc\n[includeIf \"onbranch:wt/x\"]\n\tpath = /nonexistent/owner2.inc\n"), 0o644))
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	dir := t.TempDir()
-	mustGit(t, bin, dir, "init", "-q")
-	if _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD"); err != nil {
-		t.Fatalf("the owner's global includeIf: %v", err)
-	}
-	mustGit(t, bin, dir, "config", "includeIf.gitdir:**/worktrees/**.path", "/nonexistent/planted.inc")
-	_, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
-	if !errors.Is(err, ErrConditionalInclude) || !errors.Is(err, ErrFilterGuard) {
-		t.Fatalf("a local includeIf: err %v, want ErrConditionalInclude", err)
+	for _, key := range []string{"include.path", "includeIf.gitdir:**/worktrees/**.path"} {
+		dir := t.TempDir()
+		mustGit(t, bin, dir, "init", "-q")
+		if _, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD"); err != nil {
+			t.Fatalf("the owner's global includes: %v", err)
+		}
+		mustGit(t, bin, dir, "config", key, "/nonexistent/planted.inc")
+		_, err := UnattendedCheckoutArgsIn(context.Background(), bin, dir, "worktree", "add", "wt", "HEAD")
+		if !errors.Is(err, ErrRepositoryInclude) || !errors.Is(err, ErrFilterGuard) {
+			t.Fatalf("a local %s: err %v, want ErrRepositoryInclude", key, err)
+		}
 	}
 }

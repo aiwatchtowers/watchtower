@@ -52,6 +52,7 @@ func TestExecRunner_HooksOnlyForTheOwnersWrites(t *testing.T) {
 	const read = "-c core.fsmonitor=false -c core.hooksPath=/dev/null -c log.showSignature=false "
 	const owner = "-c core.fsmonitor=false "
 	const lead = "-c branch.autoSetupMerge=true "
+	const noAlt = "-c core.alternateRefsCommand=true "
 	for _, tc := range []struct {
 		args, want string
 		unattended bool
@@ -67,9 +68,9 @@ func TestExecRunner_HooksOnlyForTheOwnersWrites(t *testing.T) {
 		// one (spec 2026-12-02 §2a) keeps its caller's -c pair in front of
 		// the guard (this fake git lists no filter driver to blank).
 		{args: "worktree add -b wt/x p HEAD", want: read},
-		{args: "worktree add -b wt/x p HEAD", want: read, unattended: true},
+		{args: "worktree add -b wt/x p HEAD", want: read + noAlt, unattended: true},
 		{args: lead + "worktree add -b b p origin/b", want: read},
-		{args: "worktree add -b b p origin/b", want: lead + read, unattended: true},
+		{args: "worktree add -b b p origin/b", want: lead + read + noAlt, unattended: true},
 	} {
 		ctx := context.Background()
 		args := tc.args
@@ -196,8 +197,9 @@ func TestUntrustedConfig_NoFilterDriverRuns(t *testing.T) {
 }
 
 // plantIncludedFilter writes the planted filter driver into a file the
-// shared config includes only under cond (an includeIf condition true in a
-// new worktree, never in the folder itself), with the attributes routing
+// shared config includes under cond (an includeIf condition true in a new
+// worktree, never in the folder itself; "" = a plain include.path), with
+// the attributes routing
 // every file to it. The returned marker appears when git runs it.
 func plantIncludedFilter(t *testing.T, dir, cond string) string {
 	t.Helper()
@@ -207,16 +209,21 @@ func plantIncludedFilter(t *testing.T, dir, cond string) string {
 	inc := filepath.Join(t.TempDir(), "planted.inc")
 	require.NoError(t, os.WriteFile(inc, []byte("[filter \"planted\"]\n\tclean = "+script+"\n\tsmudge = "+script+
 		"\n\tprocess = "+script+"\n\trequired = true\n"), 0o644))
-	gitIn(t, dir, "config", "includeIf."+cond+".path", inc)
+	key := "include.path"
+	if cond != "" {
+		key = "includeIf." + cond + ".path"
+	}
+	gitIn(t, dir, "config", key, inc)
 	common := gitIn(t, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	require.NoError(t, os.MkdirAll(filepath.Join(common, "info"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(common, "info", "attributes"), []byte("* filter=planted\n"), 0o644))
 	return marker
 }
 
-// An includeIf in the repository's own config may bring a filter driver in
-// only inside the new worktree (onbranch:<its branch>,
-// gitdir:**/worktrees/**), where the listing from the folder cannot see
+// An include in the repository's own config may bring a filter driver in
+// only inside the new worktree (includeIf onbranch:<its branch>,
+// gitdir:**/worktrees/**; a plain include.path naming a file missing now or
+// relative to the worktree), where the listing from the folder cannot see
 // it: an unattended add is refused before git adds anything — no worktree
 // registered, no branch made, the filter never run.
 func TestUnattendedAdd_LocalIncludeIfRefused(t *testing.T) {
@@ -226,6 +233,7 @@ func TestUnattendedAdd_LocalIncludeIfRefused(t *testing.T) {
 		{"create gitdir", "gitdir:**/worktrees/**"},
 		{"branch onbranch", "onbranch:feature"},
 		{"branch gitdir", "gitdir:**/worktrees/**"},
+		{"create plain include", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			origin := newRepo(t)
@@ -242,7 +250,7 @@ func TestUnattendedAdd_LocalIncludeIfRefused(t *testing.T) {
 				res = BranchWorktree(ctx, options(dir, &recorder{}), "feature")
 			}
 			assert.False(t, res.Created, "%+v", res)
-			assert.Contains(t, res.Error, "conditional include")
+			assert.Contains(t, res.Error, "includes another file")
 			assert.NoDirExists(t, res.Path)
 			assert.NotContains(t, gitIn(t, dir, "worktree", "list", "--porcelain"), res.Path)
 			assert.Equal(t, before, gitIn(t, dir, "for-each-ref", "refs/heads/"), "no branch made")
@@ -251,14 +259,14 @@ func TestUnattendedAdd_LocalIncludeIfRefused(t *testing.T) {
 	}
 }
 
-// An includeIf in the owner's global config is the owner's, as their global
-// filters are: the unattended add goes ahead.
+// An include.path or includeIf in the owner's global config is the owner's,
+// as their global filters are: the unattended add goes ahead.
 func TestUnattendedAdd_GlobalIncludeIfAllowed(t *testing.T) {
 	dir := newRepo(t)
 	inc := filepath.Join(t.TempDir(), "owner.inc")
 	require.NoError(t, os.WriteFile(inc, []byte("[user]\n\tname = Owner\n"), 0o644))
 	global := filepath.Join(t.TempDir(), "gitconfig")
-	require.NoError(t, os.WriteFile(global, []byte("[includeIf \"gitdir:**/worktrees/**\"]\n\tpath = "+inc+"\n"), 0o644))
+	require.NoError(t, os.WriteFile(global, []byte("[include]\n\tpath = "+inc+"\n[includeIf \"gitdir:**/worktrees/**\"]\n\tpath = "+inc+"\n"), 0o644))
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	ctx := WithUnattendedCheckout(context.Background())
 	res := CreateWorktree(ctx, options(dir, &recorder{}), WorktreeRequest{Slug: "x"})
