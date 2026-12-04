@@ -1929,3 +1929,41 @@ func TestMerge_FolderMovedOwnerMergedSupersedes(t *testing.T) {
 	assert.Empty(t, e.gh.mergeCalls())
 	assert.Empty(t, e.finishedEntries())
 }
+
+// The target moves after mergeOwed's drift check passed and before the
+// place is read (#2568 X2): the place comes from the item's pinned folder,
+// so not one gh or git call runs in the new folder's repository on the old
+// folder's approval.
+func TestMerge_FolderMovedAfterOwedCheckStaysInThePinnedFolder(t *testing.T) {
+	e := newDriveEnv(t)
+	e.umbrella()
+	e.leaf("only", "done")
+	e.approveUmbrella("h1")
+	e.gh.pr = openPR("h1")
+	e.drive()
+	require.NotNil(t, e.finalItem())
+	var dirsMu sync.Mutex
+	var dirs []string
+	e.twin.d.Run = func(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
+		dirsMu.Lock()
+		dirs = append(dirs, dir)
+		dirsMu.Unlock()
+		return e.gh.run(ctx, dir, name, args...)
+	}
+	moved := false
+	beforeRoundOwed = func() {
+		if !moved {
+			moved = true
+			e.moveTarget()
+		}
+	}
+	t.Cleanup(func() { beforeRoundOwed = func() {} })
+	e.run()
+	require.True(t, moved, "the hook ran")
+	dirsMu.Lock()
+	defer dirsMu.Unlock()
+	require.NotEmpty(t, dirs)
+	for _, d := range dirs {
+		assert.NotEqual(t, "/tmp/other", d, "a call ran in the new folder's repository")
+	}
+}

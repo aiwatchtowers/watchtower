@@ -435,8 +435,9 @@ func (t *Twin) roundStillApproved(workbenchID, sessionID, round int64) (bool, er
 
 // mergePlaceOf reads where the item merges: the round's folder and the
 // branch its Approve was for (the item's question; the round's branch when
-// empty), or, for an umbrella's final item (ref target), the target's folder
-// and branch; then the default branch and the umbrella above.
+// empty), or, for an umbrella's final item (ref target), the folder the item
+// was queued for (its pinned workbench_folder_id, the home folder when NULL)
+// and the target's branch; then the default branch and the umbrella above.
 func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace, error) {
 	p := mergePlace{branch: strings.TrimSpace(it.Question), head: it.ApprovedHead}
 	start := it.TargetID
@@ -467,7 +468,9 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 		if p.branch == "" {
 			p.branch = strings.TrimSpace(tg.Branch)
 		}
-		if p.dir, err = t.targetFolder(ctx, it.WorkbenchID, tg); err != nil {
+		// The folder the item was queued for, never the target's current
+		// one: mergeOwed's drift check alone decides a move (#2568 X2).
+		if p.dir, err = t.itemFolder(ctx, it); err != nil {
 			return p, err
 		}
 		start = it.RefID
@@ -484,11 +487,24 @@ func (t *Twin) mergePlaceOf(ctx context.Context, it db.WatchmanItem) (mergePlace
 	return p, err
 }
 
+// itemFolder is the checkout a merge item was queued for: its pinned
+// workbench folder, else the workbench's home folder (the drift check's
+// COALESCE rule, watchmanMergeFolderSQL).
+func (t *Twin) itemFolder(ctx context.Context, it db.WatchmanItem) (string, error) {
+	return t.folderPath(ctx, it.WorkbenchID, sql.NullInt64{Int64: it.WorkbenchFolderID, Valid: it.WorkbenchFolderID != 0})
+}
+
 // targetFolder is the checkout a target's work lives in: its folder, else
 // the workbench's home folder.
 func (t *Twin) targetFolder(ctx context.Context, workbenchID int64, tg *db.Target) (string, error) {
-	if tg.WorkbenchFolderID.Valid {
-		f, err := t.d.DB.WorkbenchFolderByID(ctx, tg.WorkbenchFolderID.Int64)
+	return t.folderPath(ctx, workbenchID, tg.WorkbenchFolderID)
+}
+
+// folderPath is workbench folder id's path, the workbench's home folder's
+// when id is NULL.
+func (t *Twin) folderPath(ctx context.Context, workbenchID int64, id sql.NullInt64) (string, error) {
+	if id.Valid {
+		f, err := t.d.DB.WorkbenchFolderByID(ctx, id.Int64)
 		if err != nil {
 			return "", err
 		}
