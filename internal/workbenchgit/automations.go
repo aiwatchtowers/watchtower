@@ -194,13 +194,14 @@ func (r *repo) checkIgnore(ctx context.Context, paths []string) ([]ignoreVerdict
 // the probe finds un-ignored. Both lists are probed (git's own spelling), so
 // a re-including negation is named.
 //
-// A link at the directory's place is one entry to git: it never descends
-// into it (and refuses the slash probe as "beyond a symbolic link"), so only
-// the link itself is judged, and a directory-only pattern such as our line
-// does not ignore it.
+// A link or a file at the directory's place is one entry to git: it never
+// descends into a link (and refuses the slash probe as "beyond a symbolic
+// link"), and the slash probe would judge a file as the directory it is not.
+// So only the entry itself is judged, and a directory-only pattern such as
+// our line does not ignore it.
 func (r *repo) automationsVerdict(ctx context.Context, tracked, untracked []string) (source string, ignoring bool, err error) {
 	bare := strings.TrimSuffix(automationsDir, "/")
-	if st, err := os.Lstat(filepath.Join(r.o.Folder, filepath.FromSlash(bare))); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+	if st, err := os.Lstat(filepath.Join(r.o.Folder, filepath.FromSlash(bare))); err == nil && !st.IsDir() {
 		v, err := r.checkIgnore(ctx, []string{bare})
 		if err != nil || !v[0].matched() {
 			return "", false, err

@@ -436,3 +436,31 @@ func TestAutomationsState_LinkedRecipeDirIsNotRead(t *testing.T) {
 		t.Fatalf("got %+v, want git with nothing listed", fa)
 	}
 }
+
+// A file (not a directory) at the recipe path is not ignored by our
+// directory-only line: git status still shows it, so the state is never
+// local, tracked or untracked.
+func TestAutomationsState_FileAtTheRecipePathIsNotLocal(t *testing.T) {
+	for _, tracked := range []bool{true, false} {
+		dir := newRepo(t)
+		if err := os.MkdirAll(filepath.Join(dir, ".watchtower"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if tracked {
+			commit(t, dir, ".watchtower/automations", "not a folder\n", "a file")
+		} else {
+			writeFile(t, dir, ".watchtower/automations", "not a folder\n")
+		}
+		setLocal(t, dir)
+		fa, err := ReadFolderAutomations(t.Context(), Options{Folder: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fa.State != AutomationsOverridden {
+			t.Fatalf("tracked=%v: got %+v, want overridden (our line does not ignore a file)", tracked, fa)
+		}
+		if st := gitIn(t, dir, "status", "--porcelain", "--", ".watchtower/automations"); !tracked && st == "" {
+			t.Fatal("git status should show the untracked file")
+		}
+	}
+}

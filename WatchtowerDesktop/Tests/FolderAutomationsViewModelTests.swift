@@ -118,7 +118,7 @@ final class FolderAutomationsViewModelTests: XCTestCase {
         args.firstIndex(of: "--folder").flatMap { Int64(args[$0 + 1]) } ?? 0
     }
 
-    nonisolated private static let recipes = [".watchtower/automations/release.md", ".watchtower/automations/triage.md"]
+    nonisolated private static let recipes = [".watchtower/automations/deploy.md", ".watchtower/automations/triage.md"]
 
     /// acme-app local with two tracked, acme-docs git, notes not git.
     nonisolated private static func standard(_ args: [String]) -> String {

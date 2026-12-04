@@ -550,3 +550,16 @@ func TestFolderAutomations_SameEntry(t *testing.T) {
 	}
 	assert.False(t, sameEntry(upper, lower), "two folders differing by case are two on a case-sensitive volume")
 }
+
+// A link in a parent directory reaches the very folder stored on the row:
+// the write is allowed and lands in that folder.
+func TestFolderAutomations_ParentDirectoryAliasAllowed(t *testing.T) {
+	f := newFolderFixture(t)
+	b, _ := f.gitRepoOnBench(t)
+	link := filepath.Join(plainDir(t, "aliases"), "parent")
+	require.NoError(t, os.Symlink(filepath.Dir(b), link))
+	ref := filepath.Join(link, filepath.Base(b))
+
+	assert.Equal(t, string(workbenchgit.AutomationsLocal), f.readAutomations(t, ref, "--set", "local").State)
+	assert.True(t, ourAutomationsLine(t, b))
+}

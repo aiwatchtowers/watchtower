@@ -143,12 +143,13 @@ func runWorkbenchFolderAutomations(cmd *cobra.Command, _ []string) error {
 
 // resolveAutomationsFolder is the bench folder --folder names
 // (workbenchfolders.Resolve). A write goes on only when ref named that row
-// itself: its id, its name, or its stored path — as written (expanded as
-// Resolve expands it), or a spelling the volume takes for the same directory
-// entry (a case variant on a case-insensitive volume: same inode, links not
-// followed). A ref that reaches the row only through a link — an alias, a
-// link at another folder's old path — is refused, so a write never lands in a
-// folder the owner did not name.
+// itself: its id, its name, or a path to the same directory entry (sameEntry
+// on the ref expanded as Resolve expands it). What is guaranteed: a ref whose
+// last component is a link — a link at the folder's own path, a relative or
+// `~/` alias, a link at another folder's old path — is refused, so a write
+// never lands through a link the owner did not name as the folder. Links in
+// parent directories pass (os.Lstat follows them), as does a case variant on
+// a case-insensitive volume: both reach the very directory stored on the row.
 func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int64, ref string, write bool) (db.WorkbenchFolder, error) {
 	f, err := workbenchfolders.Resolve(ctx, database, benchID, ref)
 	if err != nil || !write {
@@ -163,10 +164,10 @@ func resolveAutomationsFolder(ctx context.Context, database *db.DB, benchID int6
 		Detail: fmt.Sprintf("%s reaches this folder through a link; pass the folder's id or its path as stored (%s).", ref, f.FolderPath)}
 }
 
-// sameEntry: a and b are one string, or name one directory entry without
-// following a link at either (os.Lstat + os.SameFile). A case variant on a
-// case-insensitive volume is the same entry; a link is its own inode, so it
-// never matches what it points at.
+// sameEntry: a and b are one string, or name one directory entry
+// (os.Lstat + os.SameFile). The last component is never followed, so a link
+// there is its own inode and never matches what it points at; links in the
+// parent directories are followed.
 func sameEntry(a, b string) bool {
 	if a == b {
 		return true

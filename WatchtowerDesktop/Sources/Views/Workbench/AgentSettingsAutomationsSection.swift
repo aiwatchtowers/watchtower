@@ -20,7 +20,7 @@ struct AgentSettingsAutomationsSection: View {
 
     static let dialogTitle = "Remove these recipes from git?"
     static let dialogMessage = "Watchtower stages their removal with `git rm --cached`. The files stay in this folder; "
-        + "another checkout that pulls the commit loses its copies, so copy them there first if you need them. "
+        + "another checkout that pulls the commit loses its copies, so copy them somewhere outside that checkout first. "
         + "Commit the change yourself."
 
     /// Reads again when the bench's folders change — a folder moved by
