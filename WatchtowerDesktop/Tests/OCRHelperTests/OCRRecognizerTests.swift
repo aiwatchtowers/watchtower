@@ -119,16 +119,19 @@ final class OCRRecognizerTests: XCTestCase {
         pdfPage.rotation = 90
         // A crop box inside the media box: only it is rendered.
         pdfPage.setBounds(CGRect(x: 0, y: 100, width: 300, height: 1000), for: .cropBox)
-        XCTAssertTrue(doc.write(to: url))
+        // Written to a second file: PDFKit can fail to overwrite the file it
+        // still reads from (seen under load), leaving the page unrotated.
+        let rotated = dir.appendingPathComponent("sideways-rotated.pdf")
+        XCTAssertTrue(doc.write(to: rotated))
 
         // Vision copes with some sideways text, so pin the bitmap itself:
         // upright (landscape) and crop-sized, 2x.
-        let cgDoc = try XCTUnwrap(CGPDFDocument(url as CFURL))
+        let cgDoc = try XCTUnwrap(CGPDFDocument(rotated as CFURL))
         let rendered = try XCTUnwrap(OCRRecognizer.render(try XCTUnwrap(cgDoc.page(at: 1))))
         XCTAssertEqual(rendered.width, 2000)
         XCTAssertEqual(rendered.height, 600)
 
-        let got = try OCRRecognizer.recognize(pdfURL: url, pages: [0])
+        let got = try OCRRecognizer.recognize(pdfURL: rotated, pages: [0])
         assertPhrase(got[0])
     }
 
