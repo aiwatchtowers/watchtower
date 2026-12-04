@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // Refusals of MatchOwnerQuote.
@@ -17,29 +19,47 @@ var (
 // longer owner message; a shorter one counts only as a whole message.
 const minQuoteWords = 3
 
-// normalizeQuote collapses whitespace runs to single spaces, trims and
-// case-folds s.
-func normalizeQuote(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+// quoteWords is s case-folded and split on whitespace, each word stripped
+// of the punctuation around it ("да," is "да"); a bare dash is no word.
+func quoteWords(s string) []string {
+	var out []string
+	for _, w := range strings.Fields(strings.ToLower(s)) {
+		if w = strings.TrimFunc(w, unicode.IsPunct); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
-// MatchOwnerQuote reports whether quote, whitespace-normalized and
-// case-folded, is in one of the owner's turns: a substring of at least
-// minQuoteWords words, or the whole turn. nil when matched; ErrQuoteTooShort
-// when it is only a short fragment of a turn; ErrQuoteNotFound otherwise.
+// containsRun reports whether words holds run as a contiguous sequence of
+// whole words.
+func containsRun(words, run []string) bool {
+	for i := 0; i+len(run) <= len(words); i++ {
+		if slices.Equal(words[i:i+len(run)], run) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchOwnerQuote reports whether quote, case-folded and split into words,
+// is in one of the owner's turns: a run of whole words of at least
+// minQuoteWords words, or the whole turn (so a word cut in half never
+// matches). nil when matched; ErrQuoteTooShort when it is only a short run
+// inside a longer turn; ErrQuoteNotFound otherwise.
 func MatchOwnerQuote(quote string, ownerTurns []string) error {
-	q := normalizeQuote(quote)
-	if q == "" {
+	q := quoteWords(quote)
+	if len(q) == 0 {
 		return ErrQuoteTooShort
 	}
-	long := len(strings.Fields(q)) >= minQuoteWords
+	long := len(q) >= minQuoteWords
 	fragment := false
 	for _, turn := range ownerTurns {
-		t := normalizeQuote(turn)
-		if t == q || (long && strings.Contains(t, q)) {
+		t := quoteWords(turn)
+		if slices.Equal(t, q) || (long && containsRun(t, q)) {
 			return nil
 		}
-		if strings.Contains(t, q) {
+		if containsRun(t, q) {
 			fragment = true
 		}
 	}

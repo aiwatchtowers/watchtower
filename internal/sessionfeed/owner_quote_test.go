@@ -29,6 +29,23 @@ func TestMatchOwnerQuote_TwoWordWholeTurnAccepted(t *testing.T) {
 	assert.NoError(t, MatchOwnerQuote("Ну  да", []string{"ну да"}))
 }
 
+// The match is on whole words: a quote that cuts a word in half is not the
+// owner's words, a contiguous run of whole words is (punctuation around a
+// word does not count).
+func TestMatchOwnerQuote_WordCutFragmentRefused(t *testing.T) {
+	turns := []string{"keep the old schema, then ship"}
+	assert.ErrorIs(t, MatchOwnerQuote("p the old", turns), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("the old sch", turns), ErrQuoteNotFound)
+	assert.ErrorIs(t, MatchOwnerQuote("eep the old schema", turns), ErrQuoteNotFound)
+}
+
+func TestMatchOwnerQuote_ContiguousWordRunMatches(t *testing.T) {
+	turns := []string{"keep the old schema, then ship"}
+	assert.NoError(t, MatchOwnerQuote("the old schema", turns))
+	assert.NoError(t, MatchOwnerQuote("old schema then ship", turns))
+	assert.ErrorIs(t, MatchOwnerQuote("keep old schema", turns), ErrQuoteNotFound, "words must be contiguous")
+}
+
 func TestMatchOwnerQuote_NotFound(t *testing.T) {
 	assert.ErrorIs(t, MatchOwnerQuote("бери чужую таблицу", []string{takeTableTurn}), ErrQuoteNotFound)
 	assert.ErrorIs(t, MatchOwnerQuote("бери свою таблицу", nil), ErrQuoteNotFound)

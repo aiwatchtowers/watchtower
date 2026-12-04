@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -403,6 +404,20 @@ func wmTwinAnswered(a string) string {
 	return `EXISTS (SELECT 1 FROM watchman_items w WHERE w.ref_kind = 'ask' AND w.ref_id = ` + a + `.id
 		AND (w.outcome IN ` + wmTwinWrote + ` OR (w.outcome IN ('parked','handed')
 			AND (instr(` + a + `.answer, '` + WatchmanParkedPrefix + `') > 0 OR instr(` + a + `.answer, '` + WatchmanHandedPrefix + `') > 0))))`
+}
+
+// WatchmanWroteAskAnswer reports whether the twin wrote ask askID's answer
+// (wmTwinAnswered, the journal's answer-authorship rule): a decision of any
+// of its items (a question answered, a review approved or sent back), or a
+// park or hand-back whose text stands in the answer; an answer the owner
+// gave after a park or hand-back is the owner's.
+func (db *DB) WatchmanWroteAskAnswer(ctx context.Context, askID int64) (bool, error) {
+	var yes bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = ? AND `+wmTwinAnswered("a")+`)`, askID).Scan(&yes)
+	if err != nil {
+		return false, fmt.Errorf("reading who answered ask %d: %w", askID, err)
+	}
+	return yes, nil
 }
 
 // wmTwinRound is true for a review round id the twin wrote its verdict on

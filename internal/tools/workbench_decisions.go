@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/sessionfeed"
 )
@@ -119,6 +120,17 @@ func NewRecordDecision(sessionEnv func() string, ownerTurns OwnerTurnsFunc) *Too
 			if err != nil {
 				return nil, err
 			}
+			if dup {
+				// A retry answers the stored row, whatever this call derived.
+				stored, err := d.GetSessionDecision(ctx, id)
+				if err != nil {
+					return nil, err
+				}
+				if stored == nil {
+					return nil, fmt.Errorf("session decision %d vanished after its insert", id)
+				}
+				row.DecidedBy = stored.DecidedBy
+			}
 			return recordDecisionResult{ID: id, DecidedBy: row.DecidedBy, Duplicate: dup}, nil
 		},
 	}
@@ -153,7 +165,7 @@ func resolveDecision(ctx context.Context, d *db.DB, b Binding, a recordDecisionA
 		Decision: a.Decision, Why: a.Why, IfWrong: a.IfWrong, OwnerQuote: a.OwnerQuote}
 	switch {
 	case a.AskID != 0:
-		row.DecidedBy, err = askDecider(d, p.ID, sess.ID, a.AskID)
+		row.DecidedBy, err = askDecider(ctx, d, p.ID, sess.ID, a.AskID)
 		row.AskID = sql.NullInt64{Int64: a.AskID, Valid: true}
 	case a.OwnerQuote != "":
 		row.DecidedBy, err = quoteDecider(ctx, sess, a.OwnerQuote, ownerTurns)
@@ -178,10 +190,10 @@ func resolveDecision(ctx context.Context, d *db.DB, b Binding, a recordDecisionA
 	return row, nil
 }
 
-// askDecider is who settled ask askID: it must be an answered ask of this
-// workbench (not an automation's) filed by session sessionID; the twin's
-// answer is Watchman's, any other the owner's.
-func askDecider(d *db.DB, workbenchID, sessionID, askID int64) (string, error) {
+// askDecider is who settled ask askID: it must be an answered, not
+// dismissed ask of this workbench (not an automation's) filed by session
+// sessionID; an answer the twin wrote is Watchman's, any other the owner's.
+func askDecider(ctx context.Context, d *db.DB, workbenchID, sessionID, askID int64) (string, error) {
 	ask, err := askInWorkbench(d, workbenchID, askID)
 	if err != nil {
 		return "", fieldRefusal("ask_id", err)
@@ -196,7 +208,14 @@ func askDecider(d *db.DB, workbenchID, sessionID, askID int64) (string, error) {
 	default:
 		return "", &ValidationError{Msg: fmt.Sprintf("ask #%d is not answered yet — record it after the answer", askID)}
 	}
-	twin, err := d.WatchmanAskAnsweredByTwin(askID)
+	answer, err := asks.ParseAnswer([]byte(ask.Answer))
+	if err != nil {
+		return "", &ValidationError{Msg: fmt.Sprintf("ask_id: ask #%d's answer cannot be read", askID), Err: err}
+	}
+	if answer.Dismissed {
+		return "", &ValidationError{Msg: fmt.Sprintf("ask_id: ask #%d was dismissed — it settled nothing", askID)}
+	}
+	twin, err := d.WatchmanWroteAskAnswer(ctx, askID)
 	if err != nil {
 		return "", err
 	}

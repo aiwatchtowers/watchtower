@@ -10,6 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/config"
+	"watchtower/internal/db"
+	"watchtower/internal/sessionmsg"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 )
 
@@ -46,4 +49,30 @@ func TestRecordDecisionWiring_QuoteInLiveTranscriptDespiteMissingOld(t *testing.
 	out, ok := rc.Result.(map[string]any)
 	require.True(t, ok, "result %T", rc.Result)
 	assert.Equal(t, "owner", out["decided_by"])
+}
+
+// Some owner lines of a transcript were written by Watchtower or another
+// agent: a sub-session's first prompt (the header and its parent agent's
+// brief) and a work-on prompt are never the owner's words, and the
+// plan-first suffix is cut from a brief the owner typed (SDEC-01).
+func TestOwnerTurns_SkipsSubSessionBriefAndWorkOnPrompt(t *testing.T) {
+	fx := newSessionFeedFx(t, "conv-1")
+	fx.transcript(t, "conv-1",
+		feedUser("u1", sessionmsg.SubSessionHeader(7, "Parent", "acme")+"\n\nuse the parent's cache layer everywhere"),
+		feedUser("u2", sessionstart.WorkOnPrompt(42, false, true)+" "+sessionstart.PlanFirstSuffix),
+		feedUser("u3", "ship the small fix first "+sessionstart.PlanFirstSuffix))
+	turns, missing, err := sessionOwnerTurns(fx.database)(context.Background(), &db.TerminalSession{ID: fx.session, Kind: "claude"})
+	require.NoError(t, err)
+	assert.Empty(t, missing)
+	assert.Equal(t, []string{"ship the small fix first"}, turns)
+
+	for _, quote := range []string{"use the parent's cache layer", "Work on target #42", "put the plan on the board"} {
+		_, err := fx.recordDecision(t, quote)
+		var verr *tools.ValidationError
+		require.ErrorAs(t, err, &verr, quote)
+		assert.Equal(t, "owner_quote is not in the owner's messages of this session", verr.Msg, quote)
+	}
+	rc, err := fx.recordDecision(t, "ship the small fix first")
+	require.NoError(t, err)
+	assert.Equal(t, "owner", rc.Result.(map[string]any)["decided_by"])
 }

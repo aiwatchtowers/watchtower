@@ -18,6 +18,8 @@ import (
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
+	"watchtower/internal/sessionmsg"
+	"watchtower/internal/sessionstart"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
 )
@@ -347,7 +349,10 @@ func sessionFeedDirs() sessionfeed.Dirs {
 
 // sessionOwnerTurns is record_decision's owner_quote reader: the owner's
 // messages from every transcript the tab had (its whole ledger, resolved like
-// the feed's conversations), naming the ids whose transcript is gone.
+// the feed's conversations), naming the ids whose transcript is gone. The
+// feed shows a first prompt as an owner line, but Watchtower or another agent
+// wrote some of them: a sub-session's brief and a work-on prompt are dropped,
+// and the plan-first suffix is cut (ownerWritten).
 func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 	return func(ctx context.Context, sess *db.TerminalSession) ([]string, []string, error) {
 		a, ok := sessionagent.Of(sess.Kind)
@@ -359,13 +364,35 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 		if err != nil {
 			return nil, nil, fmt.Errorf("loading session %d: %w", sess.ID, err)
 		}
+		// Mirrors the adapters' Conversations (Codex rollouts vs Claude
+		// transcripts): a third harness needs its own branch here.
 		convs, err := sessionfeed.SessionConversationsAll(ctx, database, sess.ID, a.Kind() == agentkind.Codex,
 			loaded.FolderPath, loaded.TranscriptPath.String, sessionFeedDirs())
 		if err != nil {
 			return nil, nil, fmt.Errorf("listing session %d's transcripts: %w", sess.ID, err)
 		}
-		return sessionfeed.OwnerTurns(convs)
+		turns, missing, err := sessionfeed.OwnerTurns(convs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading session %d's transcripts: %w", sess.ID, err)
+		}
+		return ownerWritten(turns), missing, nil
 	}
+}
+
+// ownerWritten is turns less the words Watchtower or another agent wrote
+// into an owner line: a sub-session's first prompt (its parent agent's
+// brief) and a work-on prompt are dropped, a plan-first suffix is cut.
+func ownerWritten(turns []string) []string {
+	out := turns[:0:0]
+	for _, t := range turns {
+		if strings.HasPrefix(t, sessionmsg.SubSessionPrefix) {
+			continue
+		}
+		if w := sessionstart.OwnerWords(t); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

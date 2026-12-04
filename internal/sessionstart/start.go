@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1469,6 +1470,21 @@ func WorkOnPrompt(targetID int64, isGroup, skillKnowsGroups bool) string {
 		noun = "group"
 	}
 	return "Work on " + noun + " #" + strconv.FormatInt(targetID, 10) + " using the " + devpack.WorkbenchSkillName + " skill."
+}
+
+// workOnPromptRe matches every WorkOnPrompt (target or group wording).
+var workOnPromptRe = regexp.MustCompile(`^Work on (target|group) #\d+ using the ` +
+	regexp.QuoteMeta(devpack.WorkbenchSkillName) + ` skill\.$`)
+
+// OwnerWords is a first prompt less what Watchtower wrote into it: ""
+// for a work-on prompt, else the text without a trailing PlanFirstSuffix
+// (a brief the owner typed stays theirs).
+func OwnerWords(prompt string) string {
+	p := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(prompt), PlanFirstSuffix))
+	if workOnPromptRe.MatchString(p) {
+		return ""
+	}
+	return p
 }
 
 // ProvisionalTitle is TerminalSessionNaming.provisional: "New session ·
