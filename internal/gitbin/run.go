@@ -325,12 +325,15 @@ func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...stri
 
 // ExecUnattendedCheckout runs an UnattendedCheckoutArgsIn argv like Exec,
 // with the transport hardening of a fetch that leaves the owner's
-// credentials alone — only http, https and ssh (unattendedProtocols: a lazy
-// fetch of a partial clone, or git-lfs's, never runs an `ext::` command,
-// reads a path remote, or goes over git://, where the folder's
+// credentials alone — git's own transports limited to http, https and ssh
+// (unattendedProtocols: a partial clone's lazy fetch never runs an `ext::`
+// command, reads a path remote, or goes over git://, where the folder's
 // core.gitProxy command would run and `-c` cannot override it) — in its
 // own process group, killed whole when ctx ends. The owner's credential
-// helpers, ssh agent and Keychain stay reachable.
+// helpers, ssh agent and Keychain stay reachable. GIT_ALLOW_PROTOCOL binds
+// git's transports only: a kept standard git-lfs downloads over its own
+// HTTP client from its normal endpoint with the owner's credentials (the
+// standard-LFS exception, D4).
 func ExecUnattendedCheckout(ctx context.Context, dir, name string, args ...string) (stdout, stderr []byte, err error) {
 	inherited, set := os.LookupEnv("GIT_ALLOW_PROTOCOL")
 	return run(ctx, dir, []string{unattendedProtocols(inherited, set)}, nil, true, name, args...)

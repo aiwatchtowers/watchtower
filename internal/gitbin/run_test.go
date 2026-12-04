@@ -948,6 +948,8 @@ func TestUnattendedCheckout_OwnerHelperAnswersForTheHost(t *testing.T) {
 // ssh agent still reachable (no fetch-style clearing).
 func TestExecUnattendedCheckout_NetworkProtocolsAndGroup(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/owner-agent.sock")
+	// An inherited list naming git too: the checkout still drops it.
+	t.Setenv("GIT_ALLOW_PROTOCOL", "git:http:https:ssh")
 	script := filepath.Join(t.TempDir(), "git")
 	mustNoErr(t, os.WriteFile(script, []byte("#!/bin/sh\necho \"$GIT_ALLOW_PROTOCOL\"\necho \"$SSH_AUTH_SOCK\"\necho $$\nps -o pgid= -p $$\n"), 0o755))
 	out, stderr, err := ExecUnattendedCheckout(context.Background(), t.TempDir(), script)
@@ -1035,6 +1037,11 @@ func TestUnattendedProtocols_NeverWidensTheOwnersPolicy(t *testing.T) {
 		{"ssh:http:https:git:file", true, "GIT_ALLOW_PROTOCOL=http:https:ssh"},
 		{"file:ext", true, "GIT_ALLOW_PROTOCOL="},
 		{"", true, "GIT_ALLOW_PROTOCOL="},
+		// Exact names only, as git matches them.
+		{"HTTPS", true, "GIT_ALLOW_PROTOCOL="},
+		{" https", true, "GIT_ALLOW_PROTOCOL="},
+		{"https::ssh", true, "GIT_ALLOW_PROTOCOL=https:ssh"},
+		{"https:", true, "GIT_ALLOW_PROTOCOL=https"},
 	} {
 		if got := unattendedProtocols(tc.inherited, tc.set); got != tc.want {
 			t.Errorf("unattendedProtocols(%q, %v) = %q, want %q", tc.inherited, tc.set, got, tc.want)
