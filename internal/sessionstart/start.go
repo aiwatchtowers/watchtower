@@ -1096,6 +1096,15 @@ func (s *newStart) place(ctx context.Context, c *sessionhost.Client) (dir string
 		prep := Prepare(ctx, o, Place(occupied, s.choice, st), Slug(targetID, targetText, working+1), "",
 			s.d.DB.HeldWorktreeBranches, spareOf)
 		dir, notice = prep.Dir, prep.Notice
+		if prep.Worktree == nil && prep.Unplaced != "" && workbenchgit.IsUnattendedCheckout(ctx) {
+			// Watchman's start never runs in a folder another agent works
+			// in: it fails with the reason, and Watchman's start-failure
+			// path cards it (#2568 X1).
+			reason := "the session's worktree could not be made: " + prep.Unplaced
+			s.markFailed(ctx, reason)
+			err = errors.New(reason)
+			return
+		}
 		if prep.Worktree == nil {
 			return
 		}

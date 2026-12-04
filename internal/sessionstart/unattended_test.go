@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -80,4 +81,54 @@ func readText(t *testing.T, path string) string {
 	b, err := os.ReadFile(path)
 	require.NoError(t, err)
 	return string(b)
+}
+
+// TestPlacement_UnattendedStartFailsWithoutItsWorktree (#2568 X1): a
+// Watchman start whose worktree cannot be made — the folder is no git
+// repository, or the unattended guard refuses a repository whose config
+// includes another file — fails with the reason and never launches in the
+// shared folder; the owner's start keeps the folder fallback.
+func TestPlacement_UnattendedStartFailsWithoutItsWorktree(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unattended bool
+		include    bool
+	}{
+		{"watchman, no repository", true, false},
+		{"watchman, guard refusal", true, true},
+		{"owner, no repository", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			wb := w.wb
+			if tc.include {
+				cmd := exec.Command("git", "config", "include.path", filepath.Join(t.TempDir(), "other"))
+				cmd.Dir = w.folder
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "%s", out)
+			} else {
+				plain, err := w.db.CreateWorkbench("plain", t.TempDir())
+				require.NoError(t, err)
+				wb = plain
+			}
+			ctx := context.Background()
+			if tc.unattended {
+				ctx = workbenchgit.WithUnattendedCheckout(ctx)
+			}
+			res, err := Start(ctx, w.deps(), handlers.StartRequest{Workbench: wb, Brief: "go", Place: "worktree"})
+			if !tc.unattended {
+				require.NoError(t, err)
+				w.launched(res.SessionID)
+				assert.True(t, strings.HasPrefix(w.notice(res.SessionID), "Started in the folder: "), w.notice(res.SessionID))
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "worktree")
+			r := w.row(res.SessionID)
+			assert.True(t, r.failed, "the row is failed")
+			assert.NotEmpty(t, r.agentError)
+			assert.Empty(t, r.branch)
+			assert.Empty(t, w.list(), "nothing launched in the shared folder")
+		})
+	}
 }
