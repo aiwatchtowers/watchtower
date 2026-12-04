@@ -10,14 +10,15 @@ public struct ChatProviderCaps: Equatable, Hashable, Sendable {
     public var claudeAITools: Bool
     /// Every tool call of a chat run on this transport can be held for the owner (the table's `chat_gate`): the
     /// chat's built-in commands, edits and fetches need it.
-    public var chatGate: Bool
+    /// nil: the row does not say (an older daemon), and nothing is asserted from it.
+    public var chatGate: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
     public init(
         images: Bool = false,
         pdfs: Bool = false,
         readFolder: Bool = false,
         claudeAITools: Bool = false,
-        chatGate: Bool = false
+        chatGate: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
     ) {
         self.images = images
         self.pdfs = pdfs

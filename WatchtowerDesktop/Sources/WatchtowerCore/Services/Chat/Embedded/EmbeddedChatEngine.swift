@@ -514,6 +514,12 @@ package final class EmbeddedChatEngine {
         queuedFollowUps.removeAll()
     }
 
+    /// The footer line for a provider without the chat gate (#2595 Task 9), read
+    /// for the provider the next turn runs on (the surface's pick, else the configured one).
+    package var builtinsNeedClaudeLine: String? {
+        spec.builtinsNeedClaudeLine(provider: spec.runOptions().provider ?? currentProvider() ?? "")
+    }
+
     /// The surface asked for its engine again (see `spec`).
     package func update(spec newSpec: ChatSurfaceSpec) {
         guard newSpec.key == spec.key else { return }

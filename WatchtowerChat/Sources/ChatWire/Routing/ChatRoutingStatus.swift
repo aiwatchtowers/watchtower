@@ -170,7 +170,7 @@ public struct ChatRoutingPresentation: Sendable {
     /// The chat's built-ins (commands, file edits, fetches) need a transport that can hold each tool call for the
     /// owner; this provider cannot (#2595 Task 9). nil when it can, or its row is not known.
     public var builtinsNeedClaudeLine: String? {
-        guard let capabilities, !capabilities.chatGate else { return nil }
+        guard capabilities?.chatGate == false else { return nil }
         return Self.builtinsNeedClaude
     }
     public static let builtinsNeedClaude = "Commands and file edits in chats need the Claude provider for now"

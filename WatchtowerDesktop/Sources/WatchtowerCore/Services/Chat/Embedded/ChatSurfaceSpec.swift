@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 
 /// A starter prompt on a chat's empty state.
@@ -292,6 +293,20 @@ package struct ChatSurfaceSpec {
         let catalog = catalog ?? .shared
         if options.readsFolder, !catalog.capabilities(for: provider).chatGate { return nil }
         return toolAccess.toolMode(key: key, turnID: turnID, provider: provider, catalog: catalog)
+    }
+    /// The line under the composer when this surface has a tool mode but the
+    /// turn's provider cannot hold its tool calls (no chat gate): the Setup
+    /// assistant (draft-only) and the connect assistant show nothing, and so
+    /// does a catalog not read yet. `provider` is the turn's, else the configured one.
+    @MainActor
+    package func builtinsNeedClaudeLine(provider: String) -> String? {
+        switch toolAccess {
+        case .draftOnly, .connect: return nil
+        case .actions, .actionsIfChatGate, .actionsWithoutContext: break
+        }
+        let catalog = catalog ?? .shared
+        guard catalog.isLoaded, !catalog.capabilities(for: provider).chatGate else { return nil }
+        return ChatRoutingPresentation.builtinsNeedClaude
     }
     /// The catalog the surface reads provider rows from; nil = the app's
     /// one (`AIModelCatalog.shared`).

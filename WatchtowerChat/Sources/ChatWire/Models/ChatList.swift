@@ -145,7 +145,7 @@ public struct ChatList: Decodable, Hashable, Sendable {
             public let pdfs: Bool
             public let readFolder: Bool
             public let claudeAITools: Bool
-            public let chatGate: Bool
+            public let chatGate: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
             public init(
                 id: String,
@@ -155,7 +155,7 @@ public struct ChatList: Decodable, Hashable, Sendable {
                 pdfs: Bool = false,
                 readFolder: Bool = false,
                 claudeAITools: Bool = false,
-                chatGate: Bool = false
+                chatGate: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
             ) {
                 self.id = id
                 self.displayName = displayName
@@ -176,7 +176,7 @@ public struct ChatList: Decodable, Hashable, Sendable {
                 pdfs = try c.decodeIfPresent(Bool.self, forKey: .pdfs) ?? false
                 readFolder = try c.decodeIfPresent(Bool.self, forKey: .readFolder) ?? false
                 claudeAITools = try c.decodeIfPresent(Bool.self, forKey: .claudeAITools) ?? false
-                chatGate = try c.decodeIfPresent(Bool.self, forKey: .chatGate) ?? false
+                chatGate = try c.decodeIfPresent(Bool.self, forKey: .chatGate)
             }
 
             enum CodingKeys: String, CodingKey {
