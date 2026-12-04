@@ -1,8 +1,11 @@
 package chat
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -223,43 +226,111 @@ func TestChatWorkDir_ParentSwappedBetweenTriesIsRefused(t *testing.T) {
 	}
 }
 
-// The outer chat-work level swapped for a link right before the removal
-// opens it, back while it checks the path, and for the link again after
-// (#2595 fix round 3, codex P1): every level is opened relative to its
-// checked parent and checked on the opened descriptor, so nothing outside
-// the tree is removed.
+// A chat-work level swapped between the removal's look at it and its open
+// — for a link, or for another real folder holding a chat of the same id —
+// is refused: each level is opened relative to its parent's descriptor,
+// never through a link, and checked on the opened descriptor to be the
+// folder looked at (#2595 fix rounds 3 and 4). Nothing outside the tree is
+// removed.
 func TestChatWorkDir_OuterLevelSwappedAroundTheOpen(t *testing.T) {
-	ws := testDBPath(t)
-	_, err := EnsureChatWorkDir(ws, 33)
-	require.NoError(t, err)
-	elsewhere := t.TempDir()
-	victim := filepath.Join(elsewhere, "watchtower.db", "33")
-	require.NoError(t, os.MkdirAll(victim, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("x"), 0o600))
-	outer := filepath.Join(filepath.Dir(ws), ChatWorkDirName)
-	toLink := func() {
-		require.NoError(t, os.Rename(outer, outer+".real"))
-		require.NoError(t, os.Symlink(elsewhere, outer))
-	}
-	toReal := func() {
-		require.NoError(t, os.Remove(outer))
-		require.NoError(t, os.Rename(outer+".real", outer))
-	}
-	chatWorkDirStepHook = func(step string) {
-		switch step {
-		case "open":
-			toLink()
-		case "opened":
-			if _, err := os.Lstat(outer + ".real"); err == nil {
-				toReal()
-			}
-		case "verified": // a by-path check's window (fca7addd9's shape)
-			toLink()
+	for _, level := range []string{ChatWorkDirName, "watchtower.db"} {
+		for _, swap := range []string{"link", "folder"} {
+			t.Run(level+" for a "+swap, func(t *testing.T) {
+				ws := testDBPath(t)
+				_, err := EnsureChatWorkDir(ws, 33)
+				require.NoError(t, err)
+				elsewhere := t.TempDir()
+				victim := filepath.Join(elsewhere, "watchtower.db", "33")
+				if level != ChatWorkDirName {
+					victim = filepath.Join(elsewhere, "33")
+				}
+				require.NoError(t, os.MkdirAll(victim, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("x"), 0o600))
+				path := filepath.Join(filepath.Dir(ws), ChatWorkDirName)
+				if level != ChatWorkDirName {
+					path = chatWorkRoot(ws)
+				}
+				var setup error
+				chatWorkDirStepHook = func(step string) {
+					if step != "level "+level {
+						return
+					}
+					chatWorkDirStepHook = nil
+					setup = os.Rename(path, path+".real")
+					if swap == "link" {
+						setup = errors.Join(setup, os.Symlink(elsewhere, path))
+					} else {
+						setup = errors.Join(setup, os.Rename(elsewhere, path))
+					}
+				}
+				t.Cleanup(func() { chatWorkDirStepHook = nil })
+				_, err = removeIfFree(ws, 33)
+				require.NoError(t, setup)
+				var wd *WorkDirError
+				require.ErrorAs(t, err, &wd)
+				if swap == "folder" {
+					victim = filepath.Join(path, strings.TrimPrefix(victim, elsewhere))
+				}
+				assert.FileExists(t, filepath.Join(victim, "keep.txt"), "nothing outside the tree goes")
+			})
 		}
 	}
-	t.Cleanup(func() { chatWorkDirStepHook = nil })
-	_, _ = removeIfFree(ws, 33)
-	assert.FileExists(t, filepath.Join(victim, "keep.txt"), "nothing outside the tree goes")
+}
+
+// A FIFO swapped in at a chat-work level between the removal's look and
+// its open never hangs it: the level is opened as a folder, non-blocking,
+// and refused at once (#2595 fix round 4, codex P2).
+func TestChatWorkDir_FIFOAtAChatWorkLevelNeverHangs(t *testing.T) {
+	for _, level := range []string{ChatWorkDirName, "watchtower.db"} {
+		t.Run(level, func(t *testing.T) {
+			ws := testDBPath(t)
+			_, err := EnsureChatWorkDir(ws, 38)
+			require.NoError(t, err)
+			path := filepath.Join(filepath.Dir(ws), ChatWorkDirName)
+			if level != ChatWorkDirName {
+				path = chatWorkRoot(ws)
+			}
+			var setup error
+			chatWorkDirStepHook = func(step string) {
+				if step == "level "+level {
+					chatWorkDirStepHook = nil
+					setup = errors.Join(os.Rename(path, path+".real"), syscall.Mkfifo(path, 0o600))
+				}
+			}
+			t.Cleanup(func() { chatWorkDirStepHook = nil })
+			_, err = removeIfFree(ws, 38)
+			require.NoError(t, setup)
+			var wd *WorkDirError
+			require.ErrorAs(t, err, &wd)
+			assert.DirExists(t, filepath.Join(path+".real"), "nothing removed")
+		})
+	}
+}
+
+// A level or a chat's folder that cannot be opened for a reason other than
+// a swap (here: no permission) fails with that cause — never reported as
+// "it changed" (#2595 fix round 4, codex P3).
+func TestChatWorkDir_OpenFailureKeepsItsCause(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root opens a folder of mode 0")
+	}
+	for _, what := range []string{"level", "chat"} {
+		t.Run(what, func(t *testing.T) {
+			ws := testDBPath(t)
+			dir, err := EnsureChatWorkDir(ws, 39)
+			require.NoError(t, err)
+			locked := dir
+			if what == "level" {
+				locked = chatWorkRoot(ws)
+			}
+			require.NoError(t, os.Chmod(locked, 0))
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+			_, err = removeIfFree(ws, 39)
+			require.ErrorIs(t, err, fs.ErrPermission)
+			var wd *WorkDirError
+			assert.False(t, errors.As(err, &wd), "not a swap: %v", err)
+		})
+	}
 }
 
 // A FIFO at a conversation's name — there before the removal looks, or
@@ -300,16 +371,26 @@ func TestChatWorkDir_SwapMidDeleteStopsAtOnce(t *testing.T) {
 	dir, err := EnsureChatWorkDir(ws, 37)
 	require.NoError(t, err)
 	polled, _ := fakeWorkDirClock(t, 200*time.Millisecond)
+	// The hook runs on the delete's goroutine: its setup error comes back
+	// to the test's (no FailNow off it).
+	setup := make(chan error, 1)
 	chatWorkDirStepHook = func(step string) {
 		if step == "lstat" {
 			chatWorkDirStepHook = nil
-			require.NoError(t, os.Rename(dir, dir+".old"))
-			require.NoError(t, os.Mkdir(dir, 0o700))
+			setup <- errors.Join(os.Rename(dir, dir+".old"), os.Mkdir(dir, 0o700))
 		}
 	}
 	t.Cleanup(func() { chatWorkDirStepHook = nil })
 	done := make(chan error, 1)
 	go func() { done <- RemoveChatWorkDir(ws, 37) }()
+	select {
+	case err := <-setup:
+		require.NoError(t, err)
+	case err := <-done:
+		t.Fatalf("the delete ended before the swap: %v", err)
+	case <-polled:
+		t.Fatal("the delete polled before the swap")
+	}
 	select {
 	case err := <-done:
 		var wd *WorkDirError

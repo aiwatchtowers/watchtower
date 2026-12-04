@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -139,7 +140,10 @@ func quickConnectionEnv(provider string) []string {
 // without the sandbox it gets no built-in that touches a file or runs a
 // command, and its first turn says so.
 func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
-	ext := loadExternalMCPServers(w.cfg, w.dbPath)
+	// The session's open handle, never the configured name again: a link
+	// retargeted since the open cannot mount another database's Quick
+	// Connections.
+	ext := loadExternalMCPServersFrom(w.cfg, w.database, nil)
 	if w.onMounted != nil {
 		w.onMounted(ext)
 	}
@@ -242,7 +246,11 @@ func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func
 // active path every turn. The MCP server reads the running turn from the
 // turn file.
 func newCodexChatBackend(w sessionWiring) (chat.Backend, error) {
-	return chat.NewTurnBackend(codexSessionClient(w), w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
+	c, err := codexSessionClient(w)
+	if err != nil {
+		return nil, err
+	}
+	return chat.NewTurnBackend(c, w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
 }
 
 // newRuntimeBChatBackend is the ollama session's loop. Ollama ships no
@@ -267,9 +275,16 @@ func newRuntimeBChatBackend(w sessionWiring) (chat.Backend, error) {
 // separate). Stop
 // and close cancel the turn: the whole process group goes (ai.ConfigureChild).
 // The session alone searches the web, as only the Claude session unhides
-// WebSearch (ask #533; the prompt reads the capability row).
-func codexSessionClient(w sessionWiring) *codex.Client {
-	c := codex.NewClient(w.model, w.dbPath, w.cfg.CodexPath)
+// WebSearch (ask #533; the prompt reads the capability row). Codex runs in
+// a neutral folder, so its MCP server gets the file the session's handle
+// has open, absolute (chat.DatabaseFile), never the configured name — a
+// relative one would open another database there.
+func codexSessionClient(w sessionWiring) (*codex.Client, error) {
+	file, err := chat.DatabaseFile(w.database)
+	if err != nil {
+		return nil, err
+	}
+	c := codex.NewClient(w.model, cmp.Or(file, w.dbPath), w.cfg.CodexPath)
 	c.SetMCPArgs(w.mcpArgs)
 	c.SetWebSearch()
 	c.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
@@ -282,7 +297,7 @@ func codexSessionClient(w sessionWiring) *codex.Client {
 	}
 	// CHAT-04 (spec §9): the client always routes the system prompt and
 	// replayed history through stdin, never this process's argv.
-	return c
+	return c, nil
 }
 
 // runtimeBSessionClient is the ollama chat session's loop (runtime B): the

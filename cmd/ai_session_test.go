@@ -152,8 +152,9 @@ func TestCodexChatMountsOnlyAChatServer(t *testing.T) {
 	t.Cleanup(func() { _ = database.Close() })
 	for _, surface := range []string{"main", "target"} {
 		conv := &db.ChatConversation{ID: 7, ContextType: "target", ContextID: "3"}
-		c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+		c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 			mcpArgs: sessionMCPArgs(surface, conv, filepath.Join(t.TempDir(), "turn"), 2)})
+		require.NoError(t, err)
 		assertChatServerArgs(t, "session "+surface, c.ArgsForTest("sys", "msg"))
 	}
 
@@ -183,8 +184,9 @@ func TestCodexSessionClient_MountsConnectionsPerLaunch(t *testing.T) {
 	database, err := db.Open(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = database.Close() })
-	c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+	c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 		mcpArgs: []string{"--chat", "--surface", "main"}})
+	require.NoError(t, err)
 	override := func() string {
 		for _, a := range c.ArgsForTest("sys", "msg") {
 			if strings.HasPrefix(a, "mcp_servers=") {
@@ -297,8 +299,9 @@ func TestCodexTurn_WebSearchFlagMatchesPrompt(t *testing.T) {
 	t.Cleanup(func() { _ = database.Close() })
 	for _, surface := range []string{"main", "target"} {
 		conv := &db.ChatConversation{ID: 7}
-		c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+		c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 			mcpArgs: sessionMCPArgs(surface, conv, filepath.Join(t.TempDir(), "turn"), 0)})
+		require.NoError(t, err)
 		require.True(t, sessionPromptOptions(cfg, surface, 0, time.Now(), chat.ClaudeAIPrompt{}).WebSearch, surface)
 		assert.Equal(t, []string{`web_search="cached"`}, webSearchValues(c.ArgsForTest("sys", "msg")), surface)
 	}

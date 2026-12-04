@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	toml "github.com/pelletier/go-toml/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -588,14 +589,22 @@ func TestChatChild_RelativeDBPathReachesMCPAbsolute(t *testing.T) {
 		other := physical(t, t.TempDir())
 		require.NoError(t, os.Symlink(filepath.Join(other, "real.db"), filepath.Join(home, "watchtower.db")))
 		t.Chdir(home)
-		database, err := db.Open("watchtower.db")
+		seed, err := db.Open("watchtower.db")
+		require.NoError(t, err)
+		res, err := seed.Exec(`INSERT INTO chat_conversations (title, created_at, updated_at) VALUES ('', 1, 1)`)
+		require.NoError(t, err)
+		convID, err := res.LastInsertId()
+		require.NoError(t, err)
+		require.NoError(t, seed.Close())
+		// The session's own open: the path it returns is what the wiring
+		// gets, as `ai session` passes it.
+		require.NoError(t, os.WriteFile(setFlagConfig(t), []byte("active_workspace: test-ws\n"), 0o600))
+		cfg, database, dbPath, conv, err := openAISessionConversation(convID, "watchtower.db")
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = database.Close() })
-		cfg := &config.Config{}
 		cfg.AI.Provider = "claude"
 		cfg.AI.ClaudeAI.Connectors = true
-		conv := &db.ChatConversation{ID: 3}
-		b, err := newSessionBackend(sessionWiring{cfg: cfg, database: database, dbPath: "watchtower.db", conv: conv,
+		b, err := newSessionBackend(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, conv: conv,
 			model: "m", prompt: "p", turnFile: filepath.Join(t.TempDir(), "turn"), warn: io.Discard,
 			claudeAI: resolveClaudeAI(cfg, "main", conv.ID, os.Environ(), io.Discard)})
 		require.NoError(t, err)
@@ -607,6 +616,90 @@ func TestChatChild_RelativeDBPathReachesMCPAbsolute(t *testing.T) {
 		assert.Contains(t, opts.MCPConfig, `"--db-path","`+filepath.Join(other, "real.db")+`"`)
 		assert.Equal(t, filepath.Join(".", chat.ConnectorsFileName), opts.ConnectorsFile, "beside the configured path")
 	})
+	t.Run("codex session", func(t *testing.T) {
+		// Codex runs in a neutral folder: its MCP server gets the file the
+		// session's handle has open, absolute (#2595 fix round 4, codex P1).
+		// codexSessionClient is what every codex backend build calls, a
+		// provider switch's too.
+		t.Setenv("HOME", t.TempDir())
+		t.Setenv("CODEX_HOME", t.TempDir())
+		home := physical(t, t.TempDir())
+		other := physical(t, t.TempDir())
+		require.NoError(t, os.Symlink(filepath.Join(other, "real.db"), filepath.Join(home, "watchtower.db")))
+		t.Chdir(home)
+		database, err := db.Open("watchtower.db")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = database.Close() })
+		cfg := &config.Config{ActiveWorkspace: "test-ws", AI: config.AIConfig{Provider: "codex"}}
+		c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: "watchtower.db", model: "m",
+			conv: &db.ChatConversation{ID: 3}, mcpArgs: []string{"--chat", "--surface", "main"}})
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(other, "real.db"), codexMCPDBPath(t, c.ArgsForTest("sys", "msg")))
+	})
+}
+
+// TestChatChild_QuickConnectionsFromTheSessionsHandle (#2595 fix round 4,
+// codex P2): the warm Claude session mounts the Quick Connections of the
+// database its handle has open — a link retargeted since the open never
+// mounts another database's connections.
+func TestChatChild_QuickConnectionsFromTheSessionsHandle(t *testing.T) {
+	claudeAILoginEnv(t)
+	t.Setenv("HOME", t.TempDir())
+	home := physical(t, t.TempDir())
+	first, second := filepath.Join(home, "first.db"), filepath.Join(home, "second.db")
+	cfg := &config.Config{ActiveWorkspace: "test-ws"}
+	cfg.AI.Provider = "claude"
+	other, err := db.Open(second)
+	require.NoError(t, err)
+	id, err := other.InsertExternalConnection(db.ExternalConnection{Name: "trello", Kind: "stdio", Command: "npx", Enabled: true})
+	require.NoError(t, err)
+	require.NoError(t, other.SetExternalConnectionTools(id, []db.ExternalTool{{Name: "list_boards"}}, time.Now().UTC().Format(time.RFC3339)))
+	require.Len(t, loadExternalMCPServersFrom(cfg, other, nil), 1, "the other database's connection mounts")
+	require.NoError(t, other.Close())
+
+	link := filepath.Join(home, "watchtower.db")
+	require.NoError(t, os.Symlink(first, link))
+	database, err := db.Open(link)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = database.Close() })
+	require.NoError(t, os.Remove(link))
+	require.NoError(t, os.Symlink(second, link)) // retargeted after the open
+
+	var mounted []ai.ExternalMCPServer
+	heard := false
+	b, err := newSessionBackend(sessionWiring{cfg: cfg, database: database, dbPath: link, conv: &db.ChatConversation{ID: 3},
+		model: "m", prompt: "p", turnFile: filepath.Join(t.TempDir(), "turn"), warn: io.Discard,
+		onMounted: func(ext []ai.ExternalMCPServer) { mounted, heard = ext, true }})
+	require.NoError(t, err)
+	lb, ok := b.(*leasedBackend)
+	require.True(t, ok, "%T", b)
+	t.Cleanup(lb.release)
+	require.True(t, heard)
+	assert.Empty(t, mounted, "the session's own database has no connection")
+}
+
+// codexMCPDBPath is the --db-path a codex launch's argv hands its
+// watchtower MCP server.
+func codexMCPDBPath(t *testing.T, argv []string) string {
+	t.Helper()
+	for _, a := range argv {
+		if !strings.HasPrefix(a, "mcp_servers=") {
+			continue
+		}
+		var cfg struct {
+			MCPServers map[string]struct {
+				Args []string `toml:"args"`
+			} `toml:"mcp_servers"`
+		}
+		require.NoError(t, toml.Unmarshal([]byte(a), &cfg))
+		for _, srv := range cfg.MCPServers {
+			if i := slices.Index(srv.Args, "--db-path"); len(srv.Args) > 0 && srv.Args[0] == "mcp" && i >= 0 && i+1 < len(srv.Args) {
+				return srv.Args[i+1]
+			}
+		}
+	}
+	t.Fatalf("no watchtower MCP server in %q", argv)
+	return ""
 }
 
 // TestChatPlace_UnreadableDatabaseFileFailsTheRun (#2595 fix round 2, codex

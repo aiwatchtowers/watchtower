@@ -130,8 +130,9 @@ func groupTestConfig(t *testing.T, provider, bin string, routed bool) (*config.C
 func TestCodexSessionClient_CancelKillsTheProcessTree(t *testing.T) {
 	bin, grandchild := cliTreeStub(t, "codex", "codex-cli 0.200.0")
 	cfg, database, dbPath := groupTestConfig(t, "codex", bin, false)
-	c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+	c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 		mcpArgs: []string{"--chat", "--surface", "main"}})
+	require.NoError(t, err)
 	assertTreeDiesOnCancel(t, c, grandchild)
 }
 

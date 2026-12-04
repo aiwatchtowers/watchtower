@@ -149,3 +149,41 @@ ai:
 		})
 	}
 }
+
+// `ai query` with a relative --db-path hands codex's MCP server the
+// absolute file: codex runs in a neutral folder, where the relative name
+// would open (and create) another database (#2595 fix round 4, codex P1).
+// Through the real CLI entry, so runAIQuery's own resolution is what runs.
+func TestAIQuery_RelativeDBPathReachesCodexAbsolute(t *testing.T) {
+	policytest.Set(t, nil)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	dir := physical(t, t.TempDir())
+	argv := filepath.Join(dir, "argv")
+	stub := filepath.Join(dir, "codex")
+	require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\n"+
+		`if [ "$1" = --version ]; then echo 'codex-cli 0.166.0'; exit; fi`+"\n"+
+		`for a in "$@"; do printf '%s\n' "$a"; done > `+argv+"\n"+
+		"cat > /dev/null\n"+
+		`echo '{"type":"turn.started"}'`+"\n"+
+		`echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok"}}'`+"\n"+
+		`echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'`+"\n"), 0o755))
+	config := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(config, fmt.Appendf(nil, `active_workspace: test-ws
+workspaces:
+  test-ws:
+    slack_token: "xoxp-test-token"
+codex_path: %q
+ai:
+  provider: codex
+`, stub), 0o600))
+	t.Chdir(dir)
+	p := startCLI(t, "ai", "query", "--config", config, "--db-path", "wt.db", "--", "hi")
+	_ = p.stdin.Close()
+	for range p.lines {
+	}
+	require.NoError(t, p.wait(), p.stderr.String())
+	got, err := os.ReadFile(argv)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(dir, "wt.db"), codexMCPDBPath(t, strings.Split(strings.TrimSpace(string(got)), "\n")))
+}

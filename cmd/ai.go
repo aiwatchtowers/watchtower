@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -315,6 +316,23 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	return q.Prompt, q.SystemPrompt, nil
 }
 
+// queryDBPath is the run's database: --db-path, or the workspace's. A
+// relative path is made absolute here, against this process's folder: the
+// CLI child and its MCP server run elsewhere (codex in a neutral folder or
+// the read folder, a chat in its own), where a relative path would open
+// another database. ":memory:" and a "file:" URI are kept as given.
+func queryDBPath(flag string, cfg *config.Config) (string, error) {
+	path := cmp.Or(flag, cfg.DBPath())
+	if path == ":memory:" || strings.HasPrefix(path, "file:") || filepath.IsAbs(path) {
+		return path, nil
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolving --db-path: %w", err)
+	}
+	return abs, nil
+}
+
 func runAIQuery(cmd *cobra.Command, args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	if aiFlagEvents != "v1" && aiFlagEvents != "v2" {
@@ -391,9 +409,9 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	}
 
 	// Determine database path
-	dbPath := aiFlagDBPath
-	if dbPath == "" {
-		dbPath = cfg.DBPath()
+	dbPath, err := queryDBPath(aiFlagDBPath, cfg)
+	if err != nil {
+		return err
 	}
 
 	readFolder, err := resolveReadFolder(cmd, dbPath, cfg.AI.Provider)
