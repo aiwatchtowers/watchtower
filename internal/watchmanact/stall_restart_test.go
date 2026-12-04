@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // restartEnv is a stallEnv whose target is armed and whose twin can stop and
@@ -572,6 +573,15 @@ func TestStall_OtherTargetsSessionDoesNotBlock(t *testing.T) {
 	e.setLive(other, true)
 	e.decide(e.stalledAfterThreePings())
 	require.Len(t, e.placed(), 1)
+}
+
+// A restart refused with git's words (a logredact.DetailError) parks with
+// the whole reason on the owner's card (#2568).
+func TestStall_StartFailureParkKeepsTheFullReason(t *testing.T) {
+	e := newRestartEnv(t)
+	e.startErr = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	e.decide(e.stalledAfterThreePings())
+	require.Contains(t, e.parkedReason(), "/planted-dir/planted-file")
 }
 
 func TestStall_StartFailsAfterStopParks(t *testing.T) {

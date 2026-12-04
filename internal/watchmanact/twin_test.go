@@ -16,6 +16,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/digest"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
@@ -1389,6 +1390,22 @@ func TestTwin_HandoverStartGivesUpAfterMaxAttempts(t *testing.T) {
 	}
 	if got := e.item(itemID).Error; got != startFailedPrefix+"host busy" {
 		t.Fatalf("error = %q", got)
+	}
+}
+
+// A handover start that fails without its worktree (sessionstart's
+// unattended refusal, a logredact.DetailError naming git's words) stores
+// the whole reason as the item's owner-visible start error (#2568).
+func TestTwin_HandoverStartFailureKeepsTheFullReason(t *testing.T) {
+	e, itemID := continueEnv(t, func() error {
+		return logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	})
+	for range MaxAttempts + 2 {
+		e.run()
+	}
+	want := startFailedPrefix + "the session's worktree could not be made: /planted-dir/planted-file"
+	if got := e.item(itemID).Error; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
 	}
 }
 

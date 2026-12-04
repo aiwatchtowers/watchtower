@@ -11,6 +11,7 @@ import (
 
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/sessionstate"
 	"watchtower/internal/workbenchgit"
 )
@@ -233,7 +234,7 @@ func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.W
 	if !started {
 		why := "it was not started"
 		if err != nil {
-			why = err.Error()
+			why = logredact.Full(err)
 		}
 		st.LastDelivery = ""
 		t.parkStall(s, st, "The agent stalled and the restart failed: "+why, now)
