@@ -88,9 +88,21 @@ extension PalettedTerminalView {
     /// frame even with nothing owed — a host keeps the terminal's earlier
     /// frame until it is laid out, and text replayed before that gets no
     /// more output to draw it at the new size; any non-empty size pays an
-    /// owed one.
+    /// owed one. A live window resize is left to SwiftTerm, which coalesces
+    /// its Metal redraws per drag step; `viewDidEndLiveResize` asks for one
+    /// frame at the end.
     func requestMetalFrameAfterResize(from oldSize: NSSize) {
-        guard !bounds.isEmpty, metalFrameOwed || (oldSize != bounds.size && isUsingMetalRenderer) else { return }
+        guard !bounds.isEmpty else { return }
+        let resized = oldSize != bounds.size && isUsingMetalRenderer && !Self.isInLiveResize(self)
+        guard metalFrameOwed || resized else { return }
+        requestMetalFrame()
+    }
+
+    /// Whether `view` is in a live resize; a seam for tests.
+    static var isInLiveResize: (NSView) -> Bool = { $0.inLiveResize }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
         requestMetalFrame()
     }
 

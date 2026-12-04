@@ -21,6 +21,7 @@ final class TerminalMetalTests: XCTestCase {
         PalettedTerminalView.metalUnavailable = false
         PalettedTerminalView.startMetal = { try $0.setUseMetal(true) }
         PalettedTerminalView.redrawMetal = { $0.setNeedsDisplay($0.bounds) }
+        PalettedTerminalView.isInLiveResize = { $0.inLiveResize }
     }
 
     private func window() -> NSWindow {
@@ -253,7 +254,10 @@ final class TerminalMetalTests: XCTestCase {
         let redraws = recordRedraws(of: view)
         container.setFrameSize(NSSize(width: 600, height: 450))
         drainMainQueue()
-        XCTAssertEqual(view.frame, TerminalHostAttachment.contentFrame(in: container.bounds))
+        let inset = TerminalHostAttachment.contentFrame(in: container.bounds)
+        XCTAssertEqual(view.frame, inset)
+        XCTAssertFalse(inset.isEmpty)
+        XCTAssertEqual(metal.bounds.size, inset.size, "the Metal view follows the laid-out terminal")
         XCTAssertNotEqual(metal.bounds, before, "laid out at a new size")
         XCTAssertTrue(redraws().contains(metal.bounds), "a frame at the laid-out size: \(redraws())")
         XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "replayed")
@@ -306,6 +310,24 @@ final class TerminalMetalTests: XCTestCase {
         drainMainQueue()
         XCTAssertEqual(redraws().count, 1, "nothing drawn at zero size")
         XCTAssertTrue(view.metalFrameOwed)
+    }
+
+    /// A live window resize is left to SwiftTerm's own coalesced redraws:
+    /// its steps ask for no frame of ours, its end asks for one.
+    func testLiveResizeAsksForOneFrameAtItsEnd() throws {
+        let view = try metalTerminalInAWindow()
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        PalettedTerminalView.isInLiveResize = { _ in true }
+        for width in stride(from: 410, through: 450, by: 10) {
+            view.setFrameSize(NSSize(width: CGFloat(width), height: 300))
+        }
+        XCTAssertTrue(redraws().isEmpty, "\(redraws())")
+        PalettedTerminalView.isInLiveResize = { _ in false }
+        view.viewDidEndLiveResize()
+        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        XCTAssertEqual(metal.bounds.size, NSSize(width: 450, height: 300))
+        XCTAssertEqual(redraws(), [metal.bounds], "one frame now, at the final size")
     }
 
     /// An app unhide (a terminal opened while the app was hidden) and a
