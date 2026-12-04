@@ -227,6 +227,8 @@ package enum WatchmanJournalCopy {
     package static let undo = "Undo"
     /// The card's line once the owner reopened a task Watchman closed.
     package static let undone = "You reopened this task — Watchman will not close it again"
+    /// The action line when Undo found the close no longer standing.
+    package static let undoNothing = "This task changed after Watchman closed it, so there is nothing to undo."
     package static let sending = "Sending your correction…"
 
     /// The card's line once the owner corrected it.
