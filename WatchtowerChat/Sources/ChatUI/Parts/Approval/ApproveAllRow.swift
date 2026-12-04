@@ -15,9 +15,12 @@ struct ApproveAllRow: View {
     }
 
     /// The turn whose cards **Approve all** covers under a reply with these actions: two or more pending ones that are
-    /// not session calls, of one turn. Nil draws no button.
+    /// not session calls or Slack sends (the owner's edits and workspace pick live on that card), of one turn — the
+    /// same rows `AgentActionFeed.bulkApprovable` approves. Nil draws no button.
     static func turn(of actions: [ChatAgentAction]) -> String? {
-        let bulk = actions.filter { $0.isPending && !$0.isSessionApplied && !$0.turnID.isEmpty }
+        let bulk = actions.filter {
+            $0.isPending && !$0.isSessionApplied && $0.tool != SlackSendProposal.tool && !$0.turnID.isEmpty
+        }
         guard bulk.count >= 2, let turn = bulk.first?.turnID else { return nil }
         return turn
     }

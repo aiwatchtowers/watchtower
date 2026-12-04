@@ -56,7 +56,7 @@ requires: source:slack
 3. Edit if you like ("Edited — Approve sends your version"), then **Approve & send**. The message goes out as you, from your Slack account.
 4. If the channel exists in several workspaces, pick one in **Send from**; Approve stays off until you do.
 
-Only channels and people Watchtower has synced can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
+**Approve all** under a reply skips Slack messages: send each with its own **Approve & send**, so your edits go with it. Only channels and people Watchtower has synced can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
 
 ### Edit a Confluence page
 <!-- learn

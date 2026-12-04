@@ -110,11 +110,11 @@ package enum AgentToolsContract {
     private static let automationEditorTools = [draftAutomationTool, saveAutomationTool]
 
     /// save_automation's line in the inbox Tune chat, whose save card has no Approve: the owner opens the draft from
-    /// it and saves it in the automation editor.
+    /// it on the Mac (the iPhone's card only notes "Open Draft — on your Mac") and saves it in the automation editor.
     private static let inboxTuningSaveTool = "- save_automation — propose saving an automation recipe: draft and "
-        + "dry-run it first with draft_automation, which writes nothing; the owner opens the draft from its card and "
-        + "saves it in the automation editor, and the automation never runs before that. Always needs the owner's "
-        + "approval."
+        + "dry-run it first with draft_automation, which writes nothing; the owner opens the draft from its card on the "
+        + "Mac and saves it in the automation editor there, and the automation never runs before that. Always needs "
+        + "the owner's approval."
 
     /// The Tune chat's authoring pair.
     private static let inboxTuningAuthoringTools = [draftAutomationTool, inboxTuningSaveTool]

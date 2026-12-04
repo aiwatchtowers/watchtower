@@ -84,7 +84,7 @@ final class AgentToolsContractTests: XCTestCase {
         XCTAssertFalse(block.contains("Accept"), "the prompt serves the Mac and the iPhone: no device's control")
         XCTAssertTrue(block.contains("- draft_automation — "))
         let save = try XCTUnwrap(block.split(separator: "\n").first { $0.hasPrefix("- save_automation — ") })
-        XCTAssertTrue(save.contains("the owner opens the draft from its card and saves it in the automation editor"))
+        XCTAssertTrue(save.contains("the owner opens the draft from its card on the Mac and saves it in the automation editor there"))
         XCTAssertFalse(save.contains("Approve on the card"), "Tune's save card has no Approve")
         XCTAssertTrue(Set(Self.named(block)).isSuperset(of: Self.named(AgentToolsContract.promptBlock(surface: .main))))
     }

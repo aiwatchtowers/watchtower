@@ -144,7 +144,8 @@ func TestActionsContract_InboxTuningGolden(t *testing.T) {
 	assert.Contains(t, block, "A recipe save waits until the owner presses Open Draft on its card",
 		"a pending save has no Approve: the card's press is Open Draft")
 	save := toolLine(t, block, "save_automation")
-	assert.Contains(t, save, "the owner opens the draft from its card and saves it in the automation editor")
+	assert.Contains(t, save, "the owner opens the draft from its card on the Mac and saves it in the automation editor there",
+		"the iPhone only notes Open Draft — on your Mac")
 	for _, press := range []string{"Approve on the card", "Approve on its card"} {
 		assert.NotContains(t, save, press, "Tune's save card has no Approve: its press is Open Draft")
 	}

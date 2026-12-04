@@ -361,7 +361,8 @@ struct TargetChatProposals: View {
     @ViewBuilder
     private func agentActionCards(forTurn turn: String) -> some View {
         let cards = chatVM.actionFeed.cards(forTurn: turn)
-        if cards.filter(\.isPending).count >= 2 {
+        // The rows Approve all covers, so a Slack send (approved on its own card) never counts.
+        if chatVM.actionFeed.bulkApprovable(forTurn: turn).count >= 2 {
             Button("Approve all") { Task { await chatVM.actionFeed.approveAllPending(forTurn: turn) } }
                 .font(.caption)
         }
