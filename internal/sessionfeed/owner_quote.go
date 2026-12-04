@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/cases"
 )
 
 // Refusals of MatchOwnerQuote.
@@ -28,17 +30,19 @@ const (
 	quoteTrailingPunct = ".,;:?!…\"'«»“”„‘’)]}"
 )
 
-// quoteWords is s case-folded and split on whitespace. A token that holds a
-// letter or digit is stripped of the prose punctuation around it ("да," is
-// "да"). Any other token is kept verbatim — "*?" is never "*", "<"
-// never ">" — except a dash-only token (isDashToken: "—", "--", "‐", "…"),
-// which is prose and dropped.
+// quoteWords is s split on whitespace. A token that holds a letter or digit
+// is stripped of the prose punctuation around it ("да," is "да") and
+// Unicode case-folded (cases.Fold: "STRASSE" and "Straße" fold alike). Any
+// other token is kept verbatim, case included — "Ⓐ" is never "ⓐ", "*?" never
+// "*", "<" never ">" — except a dash-only token (isDashToken: "—", "--",
+// "‐", "…"), which is prose and dropped.
 func quoteWords(s string) []string {
 	var out []string
-	for _, w := range strings.Fields(strings.ToLower(s)) {
+	fold := cases.Fold() // a Caser keeps state: one per call
+	for _, w := range strings.Fields(s) {
 		switch {
 		case hasWordRune(w):
-			out = append(out, strings.TrimRight(strings.TrimLeft(w, quoteLeadingPunct), quoteTrailingPunct))
+			out = append(out, fold.String(strings.TrimRight(strings.TrimLeft(w, quoteLeadingPunct), quoteTrailingPunct)))
 		case !isDashToken(w):
 			out = append(out, w)
 		}
@@ -107,18 +111,23 @@ func MatchOwnerQuote(quote string, ownerTurns []string) error {
 }
 
 // OwnerTurn is one owner message of a transcript: its conversation (agent
-// session id), its position among that conversation's owner messages, and
-// its text.
+// session id), its position among that conversation's owner messages, its
+// whole text as the feed shows it, and the part of it that counts as the
+// owner's words for a quote (ownerEvidence; "" = none). A launch prompt is
+// recognised by Text, never by Evidence, and only Evidence is quoted.
 type OwnerTurn struct {
 	Conversation string
 	Index        int
 	Text         string
+	Evidence     string
 }
 
 // OwnerTurns reads the owner's messages from the main transcript of every
 // conversation, in order, with Parse / ParseCodex: owner entries only, never
 // agent, Watchtower, brief, peer, event or ask-answer lines, and never a
-// subagent transcript. A conversation with no path, or whose file is gone or
+// subagent transcript. Every owner entry is listed, with Evidence empty or
+// cut to the owner's words when it holds text the owner did not type
+// (ownerEvidence) — the feed still shows it whole. A conversation with no path, or whose file is gone or
 // not a regular file, is listed in missing by its agent session id; err is
 // only a read or decode failure of a file that exists.
 func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err error) {
@@ -140,17 +149,75 @@ func OwnerTurns(convs []Conversation) (turns []OwnerTurn, missing []string, err 
 		}
 		n := 0
 		for _, e := range res.Entries {
-			if e.Kind == KindOwner {
-				turns = append(turns, OwnerTurn{Conversation: c.AgentSessionID, Index: n, Text: e.Text})
-				n++
+			if e.Kind != KindOwner {
+				continue
 			}
+			evidence := ""
+			if !e.harnessContent {
+				evidence, _ = ownerEvidence(e.Text)
+			}
+			turns = append(turns, OwnerTurn{Conversation: c.AgentSessionID, Index: n, Text: e.Text, Evidence: evidence})
+			n++
 		}
 	}
 	return turns, missing, nil
 }
 
-// NormalizeQuote is s as the quote matcher sees it: its words, case-folded
-// and stripped of prose punctuation, joined by single spaces.
+// Owner entries the feed shows on the owner's side whose text is not all
+// the owner's typing (besides typedByOthers' markers, which also catch a
+// teammate envelope the parser kept whole).
+const (
+	// The output of a command the owner ran with "!" (Claude Code writes it
+	// as a user line): whatever the command printed, files the agent wrote
+	// included.
+	bashStdout = "<bash-stdout>"
+	bashStderr = "<bash-stderr>"
+	// The Watchman journal's Correct… line (WatchmanJournalCopy.correctionLine):
+	// `Watchman decided "<question>" as "<choice>" while I was away. My
+	// correction: <owner's text>`. The question and the choice come from an
+	// agent's ask; only the text after the last marker is the owner's (a
+	// marker inside the question cannot move the cut past the owner's words,
+	// which come last).
+	correctionLead   = `Watchman decided "`
+	correctionMarker = " while I was away. My correction: "
+)
+
+// ownerEvidence is the part of an owner entry's text that counts as the
+// owner's words for a quote; ok is false when none of it does. The text is
+// read with its pastes unwrapped (a bracketed paste of another's line is
+// still that line), and the whole record is left out when it holds, ANYWHERE,
+// a marker of someone else's words (typedByOthers: Watchtower's lines are
+// pasted at the cursor beside the owner's draft, with no line break), a
+// teammate envelope, a "!" command's output, or a Watchman correction that
+// does not open the record. The one cut: a record that opens with a
+// correction and holds no other marker keeps only the owner's words after
+// its last marker. False refusals are the accepted cost.
+func ownerEvidence(text string) (string, bool) {
+	flat := unwrapPasted(text)
+	// A harness tag cut across a paste boundary is whole only once unwrapped.
+	if hasHarnessContent(flat) || typedByOthers(flat) || strings.Contains(flat, mateEnvelopeLead) ||
+		strings.Contains(flat, bashStdout) || strings.Contains(flat, bashStderr) {
+		return "", false
+	}
+	if !strings.HasPrefix(flat, correctionLead) {
+		if strings.Contains(flat, correctionLead) || strings.Contains(flat, correctionMarker) {
+			return "", false
+		}
+		return flat, true
+	}
+	if strings.Count(flat, correctionLead) > 1 {
+		return "", false
+	}
+	i := strings.LastIndex(flat, correctionMarker)
+	if i < 0 {
+		return "", false
+	}
+	words := strings.TrimSpace(flat[i+len(correctionMarker):])
+	return words, words != ""
+}
+
+// NormalizeQuote is s as the quote matcher sees it: its tokens (quoteWords),
+// joined by single spaces.
 func NormalizeQuote(s string) string {
 	return strings.Join(quoteWords(s), " ")
 }

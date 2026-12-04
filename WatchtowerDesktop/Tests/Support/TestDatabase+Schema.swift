@@ -3141,6 +3141,7 @@ CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
+CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;

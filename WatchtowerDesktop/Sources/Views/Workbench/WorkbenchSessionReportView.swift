@@ -58,7 +58,9 @@ struct WorkbenchSessionReportView: View {
             )
             // The session's decisions (board #2640): the line above On you
             // and the section after Done share one live list.
-            SessionDecisionsHost(dbPool: vm.dbPool, scope: .session(sessionID)) { decisions in
+            SessionDecisionsHost(dbPool: vm.dbPool, scope: .session(sessionID),
+                                 hiddenSessions: vm.deletingSessionIDs,
+                                 deletedSessions: vm.committedDeletes) { decisions in
                 // Discuss shows its chat in the report's place (board #2640).
                 SessionDecisionDiscussLayer(decisions: decisions, center: vm.decisionDiscuss,
                                             actions: decisionActions(actions)) {

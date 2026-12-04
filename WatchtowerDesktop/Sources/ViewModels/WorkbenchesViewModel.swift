@@ -506,8 +506,16 @@ final class WorkbenchesViewModel {
     /// Sessions whose batch left `pendingDeletes` and whose delete write
     /// (`delete_requested_at`, or the standalone DELETE) has not settled:
     /// still deleted as far as the owner can tell, so the ask explain chat's
-    /// folder treats them as gone (`deletingSessionIDs`).
-    @ObservationIgnored var committingDeletes: Set<Int64> = []
+    /// folder treats them as gone (`deletingSessionIDs`). Observed: a view
+    /// that hides them (the decisions lists) shows them again the moment a
+    /// failed write settles, without waiting for another change.
+    var committingDeletes: Set<Int64> = []
+    /// Sessions whose delete write succeeded in this run (left on a new
+    /// delete of the same row). Observed: a view that hid them while they
+    /// were deleting keeps them hidden until its own read shows the delete
+    /// (`SessionDecisionsViewModel.deletedSessions`), rather than show its
+    /// older read of them alive.
+    var committedDeletes: Set<Int64> = []
     /// The window ran out while a row of the batch was still closing: the
     /// last close to finish commits the batch.
     @ObservationIgnored var deleteCommitDue = false

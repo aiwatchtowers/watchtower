@@ -42,7 +42,7 @@ final class SessionDecisionDiscussSurfaceTests: XCTestCase {
 
     override func tearDown() async throws {
         // No engine may still write when the database goes.
-        await chats.finishAllAsPartialForQuit()
+        await chats?.finishAllAsPartialForQuit()
         TestDatabase.cleanup(path: path)
     }
 

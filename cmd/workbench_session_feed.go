@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -372,34 +373,80 @@ func sessionOwnerTurns(database *db.DB) tools.OwnerTurnsFunc {
 	}
 }
 
-// launchTurnDropped is the turns' texts less every launch prompt: the
-// first owner message of each conversation of the tab's ledger, and any
-// other turn whose text, normalized as the quote matcher sees it
-// (sessionfeed.NormalizeQuote), equals one of them — in any order. Whoever
+// launchTurnDropped is the turns' evidence (sessionfeed.OwnerTurn.Evidence;
+// a turn without any is left out) less every launch prompt: the first owner
+// message of each conversation of the tab's ledger, and any other turn whose
+// launchKey equals one of theirs — in any order. Launch prompts are keyed on
+// the whole text, before any cut to the owner's words (a Watchman correction
+// that started the tab is a launch prompt as a whole). Whoever
 // launched the tab — the owner's start sheet, a work-on prompt, a parent
 // agent's sub-session brief, Watchman's next start — wrote it through the
 // first-prompt env, and a resumed conversation another tab started, a fork
 // or a replayed history carries that prompt anywhere in any conversation
 // (A→B→A: B's launch replayed into resumed A comes before B in turns),
-// maybe with drifted case, spacing or quotes. The accepted cost is a false
+// maybe with drifted case, spacing, quotes or symbols. The accepted cost is a false
 // refusal: an owner message equal to any launch prompt, even an earlier
 // one, and the owner's first message after a /clear (the row does not
 // record whether there was one) cannot be quoted — a refusal at worst,
 // never a forged owner.
 func launchTurnDropped(turns []sessionfeed.OwnerTurn) []string {
-	launch := map[string]bool{}
+	var launch [3]map[string]bool
+	for k := range launch {
+		launch[k] = map[string]bool{}
+	}
 	for _, t := range turns {
 		if t.Index == 0 {
-			launch[sessionfeed.NormalizeQuote(t.Text)] = true
+			for k, key := range launchKeys(t.Text) {
+				launch[k][key] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(turns))
 	for _, t := range turns {
-		if !launch[sessionfeed.NormalizeQuote(t.Text)] {
-			out = append(out, t.Text)
+		if t.Evidence == "" {
+			continue
+		}
+		keys := launchKeys(t.Text)
+		if !launch[0][keys[0]] && !launch[1][keys[1]] && !launch[2][keys[2]] {
+			out = append(out, t.Evidence)
 		}
 	}
 	return out
+}
+
+// launchKeys are a text's three launch fingerprints, letters and digits only,
+// words case-folded as the quote matcher folds them
+// (sessionfeed.NormalizeQuote) and joined by single spaces. A replay is a
+// launch when either matches the same fingerprint of a launch prompt:
+//   - [0] drops every other rune inside a word ("Don't" is "dont", "schema."
+//     is "schema") and every token with no letter or digit ("schema ." is
+//     "schema");
+//   - [1] turns every other rune into a space before the split ("A->B" and
+//     "A -> B" are both "a b");
+//   - [2] is all of them run together, no spaces, so a replay that drifted
+//     both ways at once ("Don't … A->B" vs "Dont … A -> B") still matches.
+//
+// Each is looser than the matcher, so they only drop more.
+func launchKeys(s string) [3]string {
+	alnum := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	var words []string
+	for _, w := range strings.Fields(sessionfeed.NormalizeQuote(s)) {
+		if w = strings.Map(func(r rune) rune {
+			if alnum(r) {
+				return r
+			}
+			return -1
+		}, w); w != "" {
+			words = append(words, w)
+		}
+	}
+	spaced := strings.Map(func(r rune) rune {
+		if alnum(r) {
+			return r
+		}
+		return ' '
+	}, s)
+	return [3]string{strings.Join(words, " "), sessionfeed.NormalizeQuote(spaced), strings.Join(words, "")}
 }
 
 // sessionFeedAskLookup resolves asks of the session's own workbench only

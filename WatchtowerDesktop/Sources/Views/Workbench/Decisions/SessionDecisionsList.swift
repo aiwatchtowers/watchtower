@@ -5,32 +5,46 @@ import WatchtowerCore
 /// Owns one decisions list's model for as long as its place is on screen
 /// and hands it to `content`: the Session tab needs it twice (the line and
 /// the section). A new `scope` (another session or target in the same
-/// place) moves the model. Wrap a view that is never empty — a list
-/// hidden for having no rows draws nothing, and an empty view gets no
-/// `onAppear` to start the model.
+/// place) moves the model. `hiddenSessions` is the sessions in a delete's
+/// Undo window or write (`WorkbenchesViewModel.deletingSessionIDs`) and
+/// `deletedSessions` those whose delete write succeeded (`committedDeletes`),
+/// read by the caller's body: a delete, its Undo or its write moves the model
+/// at once. Wrap a view
+/// that is never empty — a list hidden for having no rows draws nothing,
+/// and an empty view gets no `onAppear` to start the model.
 struct SessionDecisionsHost<Content: View>: View {
     @StateObject private var vm: SessionDecisionsViewModel
     private let scope: SessionDecisionScope
+    private let hiddenSessions: Set<Int64>
+    private let deletedSessions: Set<Int64>
     private let content: (SessionDecisionsViewModel) -> Content
 
     init(
         dbPool: DatabasePool,
         scope: SessionDecisionScope,
+        hiddenSessions: Set<Int64>,
+        deletedSessions: Set<Int64>,
         @ViewBuilder content: @escaping (SessionDecisionsViewModel) -> Content
     ) {
         _vm = StateObject(wrappedValue: SessionDecisionsViewModel(dbPool: dbPool, scope: scope))
         self.scope = scope
+        self.hiddenSessions = hiddenSessions
+        self.deletedSessions = deletedSessions
         self.content = content
     }
 
     var body: some View {
         content(vm)
             .onAppear {
+                vm.hide(deleting: hiddenSessions, deleted: deletedSessions)
                 vm.show(scope)
                 vm.start()
             }
             .onDisappear { vm.stop() }
             .onChange(of: scope) { _, new in vm.show(new) }
+            .onChange(of: [hiddenSessions, deletedSessions]) { _, _ in
+                vm.hide(deleting: hiddenSessions, deleted: deletedSessions)
+            }
     }
 }
 
@@ -211,7 +225,9 @@ struct SessionDecisionsScreen: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        SessionDecisionsHost(dbPool: vm.dbPool, scope: .workbench(project.id)) { decisions in
+        SessionDecisionsHost(dbPool: vm.dbPool, scope: .workbench(project.id),
+                             hiddenSessions: vm.deletingSessionIDs,
+                             deletedSessions: vm.committedDeletes) { decisions in
             // Discuss shows its chat in the page's place (board #2640).
             SessionDecisionDiscussLayer(decisions: decisions, center: vm.decisionDiscuss, actions: actions) {
                 ScrollView {

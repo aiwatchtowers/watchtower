@@ -54,8 +54,13 @@ const (
 
 // Via values for KindWatchtower entries.
 const (
+	// ViaReview: a review round's line, or a spec review's line (its
+	// findings, or its thread's question to the author).
 	ViaReview  = "review"
 	ViaHandoff = "handoff"
+	// ViaDelivery: the agent-message deliverer's note to a sender about its
+	// message (not delivered, typed but not submitted).
+	ViaDelivery = "delivery"
 	// ViaWatchman: a line Watchman typed into the session.
 	ViaWatchman = "watchman"
 )
@@ -107,6 +112,13 @@ type Entry struct {
 	Peer         *PeerRef     `json:"peer,omitempty"`
 	Task         *TaskRef     `json:"task,omitempty"`
 	Conversation string       `json:"conversation,omitempty"`
+	// harnessContent: the record's raw text, before any strip, trim, unwrap
+	// or rewrite, carries a harness block (harnessMarkers: a system
+	// reminder, a task notification, a teammate message). The feed shows
+	// the record as before, but it is never owner-quote evidence: a quoted
+	// body can close a reminder early and reopen it, so no strip can tell
+	// the owner's words from the harness's (SDEC-01). Never serialized.
+	harnessContent bool
 }
 
 // Result is what Parse returns. Offset is the byte offset after the last

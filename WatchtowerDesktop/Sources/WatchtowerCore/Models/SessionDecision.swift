@@ -58,6 +58,15 @@ package struct SessionDecision: FetchableRecord, Decodable, Identifiable, Equata
         self.targetTitle = targetTitle
     }
 
+    /// This decision as a removed session's: no session title.
+    package func withSessionRemoved() -> Self {
+        Self(
+            id: id, workbenchID: workbenchID, sessionID: sessionID, targetID: targetID, askID: askID,
+            decidedBy: decidedBy, decision: decision, why: why, ifWrong: ifWrong, ownerQuote: ownerQuote,
+            createdAt: createdAt, sessionTitle: nil, targetTitle: targetTitle
+        )
+    }
+
     enum CodingKeys: String, CodingKey {
         case id, decision, why
         case workbenchID = "workbench_id"

@@ -10,8 +10,10 @@ import (
 // SessionDecisionDiscussContextType is the chat_conversations.context_type of
 // a "Discuss" chat on one recorded session decision: its context_id is
 // `<workbench id>:<decision id>`. Like an ask's "Not clear?" chat it stays on
-// the decision's card, so it is never mined for knowledge, history or memory,
-// goes with its workbench, and follows it on a merge.
+// the decision's card, so it is never mined for knowledge, history or memory
+// — except instruction suggestions, which read its owner turns
+// (ListOwnerChatTurnsSince) — goes with its workbench, and follows it on a
+// merge.
 const SessionDecisionDiscussContextType = "session_decision_discuss"
 
 // SessionDecisionDiscussContextID is the context id of the Discuss chat on a
