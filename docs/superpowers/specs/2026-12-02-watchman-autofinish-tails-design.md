@@ -13,7 +13,7 @@ Close the items the autofinish final review deferred (target #2568 intent, group
 
 - D1 — do the follow-ups now, as a separate session with a spec, a plan and reviews — ask #2035 ("Сделать сейчас").
 - D2 — umbrella procedure: task branches merge into one umbrella branch locally after every CI job has run locally; one PR from the umbrella into `main` — target procedure of #2568 / conversation.
-- D3 — the start budget (the 24 h cap of 10) and the cap card key on the **nearest** armed ancestor of the session's target (`WatchmanArmedAncestors`' nearest). Leaves share their armed target's budget; a nested target armed on its own keeps its own budget, as its drive does today — ask #2055. *Amended at the final review (#2568, owner OK):* the one-live-session check and the in-process launch lock (`targetStarts`) key on the **outermost** armed ancestor and cover its whole tree, nested armed targets included. Keyed on the nearest, an armed parent and an armed child each saw only their own subtree, so two agents could work one leaf: a start under the child while a session lived on the parent's other leaves, and the other way round.
+- D3 — the "armed root" for the start cap and the one-live-session rule is the **nearest** armed ancestor of the session's target (`WatchmanArmedAncestor`). Leaves share their armed target's budget; a nested target armed on its own keeps its own budget, as its drive does today — ask #2055. The owner kept the nearest rule in ask #2132, knowing that an armed parent and a nested armed target may each run a session.
 - D4 — repository filter drivers are switched off only for worktrees made by **unattended** starts (Watchman's fix, umbrella and restart places), except a local `filter.lfs.*` whose value is exactly git-lfs's standard one. A worktree the owner asked for keeps the owner's filters — ask #2055.
 - D5 — after a retarget away from `main` and back, Watchman never calls merge on that PR again; it parks and the owner merges by hand — ask #2055.
 - D6 — a purged session whose merge item is still queued on an armed target parks with the "session deleted" card instead of a silent supersede — ask #2055.
@@ -49,9 +49,9 @@ Checked on b77e74591. Items that are not real are dropped.
 - each leaf gets its own budget of 10 a day.
 
 **Change.**
-- `canStartCarded` resolves `root, outer := db.WatchmanArmedAncestors(r.TargetID)`: `root` the nearest armed ancestor (D3; the target itself when it is armed), `outer` the outermost one.
-- The live check runs on `outer`: any live session in the outermost armed tree, nested armed targets included, blocks the start. This is the existing `LiveForTarget` rule, now on the outermost root. *As implemented (D3 amendment):* keyed on the nearest root, an armed child and its armed parent each checked only their own subtree, so the parent's start and the child's could put two agents on one leaf, in both directions.
-- The count (`CountWatchmanStartsUnder(root)`, the subtree CTE), the claim's in-transaction count and the cap card key on `root` (the nearest); `targetStarts` keys on `outer`, so one start at a time runs per outermost armed tree. The claim refuses ("target moved") when either root changed since the resolve.
+- `canStartCarded` resolves `root := db.WatchmanArmedAncestor(r.TargetID)`, the nearest armed ancestor (D3; the target itself when it is armed).
+- The live check runs on `root`: any live session on the root or its subtree blocks the start. This is the existing `LiveForTarget` rule, now on the root.
+- The count (`CountWatchmanStartsUnder(root)`, the subtree CTE), the claim's in-transaction count, the cap card and `targetStarts` all key on `root`.
 - `watchman_starts.target_id` keeps the leaf. The retry count (`WatchmanFailedStarts`) and `WatchmanFixStartMade` stay per leaf, because they describe that leaf's start.
 
 **Failure modes.**
