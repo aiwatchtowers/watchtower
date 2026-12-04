@@ -30,8 +30,10 @@ final class MacBuiltinCallRowTests: XCTestCase {
         XCTAssertEqual(MacAgentActionCard.rowSummary(for: bash), "Bash: curl https://example.com")
         XCTAssertEqual(MacAgentActionCard.rowSummary(for: skill),
                        "Skill: keybindings-help · This skill can run its own allowed tools without asking again.")
-        XCTAssertFalse(MacAgentActionCard.rowButtons(for: bash, sessionHolds: false).contains(.edit),
-                       "a built-in call takes no edits")
+        let buttons = MacAgentActionCard.rowButtons(for: bash, sessionHolds: false)
+        XCTAssertFalse(buttons.contains(.edit), "a built-in call takes no edits")
+        XCTAssertTrue(buttons.contains(.viewCall), "the row opens the whole call read-only")
+        XCTAssertEqual(InboxRowActionsContent.ActionButton.viewCall.press, .edit, "it opens the native card")
     }
 
     func testApprovedBuiltinCallOffersNoRetry() {

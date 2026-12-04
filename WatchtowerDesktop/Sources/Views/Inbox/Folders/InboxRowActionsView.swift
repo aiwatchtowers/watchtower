@@ -93,6 +93,9 @@ struct InboxRowActionsView: View {
         case .edit:
             Button("Edit…") { onPress(.edit) }
                 .help("Open the full proposal")
+        case .viewCall:
+            Button("View full call") { onPress(.edit) }
+                .help("Open the whole call on its card; it runs exactly as shown")
         case .openDraft:
             Button("Open Draft") { onPress(.openDraft) }
                 .help("Read the whole recipe in the editor and save it there")

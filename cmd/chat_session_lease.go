@@ -34,9 +34,11 @@ import (
 // Writers: only the holder creates and locks its own file; a sweep takes the
 // lock of a dead token and removes the file while holding it, only when
 // the token has no open row. Creating a lease (open, then flock) and a
-// sweep's scan both hold the folder's guard (chatLeaseGuard), so a sweep
-// never finds a file between its creation and its lock and removes it from
-// under its holder; a sweep that finds the guard taken skips this round.
+// sweep's removal of one file (lock it, unlink it) both hold the folder's
+// guard (chatLeaseGuard), so a sweep never removes a file between its
+// creation and its lock; the sweep's scan and row counts run without it, so
+// a starting run waits for a few file calls at most. A sweep that finds the
+// guard taken leaves that file to the next sweep.
 // A run cannot be live without its lock, so a sweep never wins against a
 // running holder.
 
@@ -50,8 +52,14 @@ func chatLeaseDir(dbPath string) string {
 // while a sweep scans.
 const chatLeaseGuard = "guard"
 
-// chatLeaseGuardWait bounds a holder's wait for a sweep's guard.
-const chatLeaseGuardWait = 5 * time.Second
+// chatLeaseGuardWait bounds a holder's wait for a sweep's guard (a var:
+// tests shorten it).
+var chatLeaseGuardWait = 5 * time.Second
+
+// leaseOpenRows counts a token's open rows (a var: tests watch it).
+var leaseOpenRows = func(database *db.DB, token string) (int, error) {
+	return database.CountOpenSessionActions(token)
+}
 
 // leaseOpenedHook runs between a lease file's creation and its lock (tests).
 var leaseOpenedHook func()
@@ -107,7 +115,19 @@ func createAndLock(path string) (unlock func(), err error) {
 	if leaseOpenedHook != nil {
 		leaseOpenedHook()
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	return lockOpened(f)
+}
+
+// lockOpened takes f's exclusive flock without waiting (an interrupted call
+// is retried, as fsutil's), closing f when it cannot.
+func lockOpened(f *os.File) (unlock func(), err error) {
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
+	if err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("locking chat lease: %w", err)
 	}
@@ -123,7 +143,7 @@ func removeIfSettled(database *db.DB, token, path string) {
 	if database == nil {
 		return
 	}
-	if n, err := database.CountOpenSessionActions(token); err == nil && n == 0 {
+	if n, err := leaseOpenRows(database, token); err == nil && n == 0 {
 		_ = os.Remove(path)
 	}
 }
@@ -152,11 +172,9 @@ func chatLeaseLiveness(dir string) tools.SessionLiveness {
 // free) that no longer have an open row: a crashed run's file once its
 // rows were expired, and the file of a run that died with no row at all.
 func sweepChatLeases(dir string, database *db.DB) {
-	unguard, free, err := fsutil.TryLockFile(filepath.Join(dir, chatLeaseGuard))
-	if err != nil || !free {
-		return // a lease is being created: the next sweep removes what is left
+	if database == nil {
+		return
 	}
-	defer unguard()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -170,13 +188,38 @@ func sweepChatLeases(dir string, database *db.DB) {
 		if !ok {
 			continue
 		}
-		unlock, free, err := fsutil.TryLockFile(path)
-		if err != nil || !free {
+		if held, err := fsutil.ProbeLockFile(path); err != nil || held {
 			continue
 		}
-		removeIfSettled(database, token, path)
-		unlock()
+		// Without the guard: a dead token's rows are settled by now or
+		// never (its run is gone), and a fresh token has none yet — the
+		// removal below checks that file under the guard.
+		if n, err := leaseOpenRows(database, token); err != nil || n != 0 {
+			continue
+		}
+		removeDeadLease(dir, path)
 	}
+}
+
+// removeDeadLease unlinks path when it is free, under the folder's guard:
+// a lease being created holds the guard until it is locked, so it is never
+// removed from under its holder. A taken guard or lock leaves the file.
+func removeDeadLease(dir, path string) {
+	unguard, free, err := fsutil.TryLockFile(filepath.Join(dir, chatLeaseGuard))
+	if err != nil || !free {
+		return
+	}
+	defer unguard()
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return // already gone
+	}
+	unlock, err := lockOpened(f)
+	if err != nil {
+		return // a holder has it
+	}
+	defer unlock()
+	_ = os.Remove(path)
 }
 
 // leasedBackend is a warm session's backend holding its gate's lease: Close

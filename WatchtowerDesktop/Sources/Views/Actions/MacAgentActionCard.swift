@@ -212,9 +212,10 @@ extension MacAgentActionCard {
         case .plain: true
         case .none: false
         }
-        // A chat's built-in call takes no edits (Go refuses a patch): the call runs exactly as the card shows it.
-        let edits = action.tool != ChatAgentAction.builtinToolCallTool
-        return (approves ? [.approve] : []) + [.reject] + (edits ? [.edit] : [])
+        // A chat's built-in call takes no edits (Go refuses a patch): its row opens the card read-only instead.
+        let open: InboxRowActionsContent.ActionButton =
+            action.tool == ChatAgentAction.builtinToolCallTool ? .viewCall : .edit
+        return (approves ? [.approve] : []) + [.reject, open]
     }
 
     /// The proposal's own words, what an Inbox row shows under its line: the card's summary of the args. The tool's

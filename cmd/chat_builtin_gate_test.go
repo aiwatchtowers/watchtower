@@ -791,3 +791,34 @@ func TestChatLease_PerDatabase(t *testing.T) {
 	sweepChatLeases(chatLeaseDir(pathB), dbB)
 	assert.FileExists(t, deadA, "B's sweep never touches A's leases")
 }
+
+// A sweep counts rows without the folder's guard: a run starting while the
+// sweep's row count is slow takes its lease at once instead of waiting for
+// the count (codex r3 P2).
+func TestChatLease_SweepCountsRowsWithoutTheGuard(t *testing.T) {
+	dbPath, database := gateTestDB(t)
+	dir := chatLeaseDir(dbPath)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tok-dead.lock"), nil, 0o600)) // a dead run's lease
+	old, oldWait := leaseOpenRows, chatLeaseGuardWait
+	chatLeaseGuardWait = 200 * time.Millisecond // a failure bound only
+	t.Cleanup(func() { leaseOpenRows, chatLeaseGuardWait = old, oldWait })
+	var holdErr error
+	counted := false
+	leaseOpenRows = func(d *db.DB, token string) (int, error) {
+		if token == "tok-dead" && !counted {
+			counted = true
+			var release func()
+			release, holdErr = holdChatLease(dir, "tok-starting", d) // a run starts mid-count
+			if release != nil {
+				t.Cleanup(release)
+			}
+		}
+		return old(d, token)
+	}
+	sweepChatLeases(dir, database)
+	require.True(t, counted)
+	require.NoError(t, holdErr, "the starting run waited for the sweep's count")
+	assert.NoFileExists(t, filepath.Join(dir, "tok-dead.lock"), "the dead lease is still removed")
+	assert.Equal(t, tools.SessionLive, chatLeaseLiveness(dir)("tok-starting"))
+}
