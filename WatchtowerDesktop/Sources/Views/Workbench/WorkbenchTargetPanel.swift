@@ -341,22 +341,36 @@ struct WorkbenchTargetPanel: View {
     // MARK: - Body
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            WorkbenchPanelDescription(vm: vm, targetID: target.id, intent: target.intent)
-            if mode == .group {
-                WorkbenchGroupSubtasks(group: node, showArchived: vm.showArchived) { vm.push($0) }
-                    // Its folds are this group's own: another group starts unfolded.
-                    .id(node.id)
+        // The target's decisions (board #2640), live while the panel is open.
+        SessionDecisionsHost(dbPool: vm.dbPool, scope: .target(Int64(target.id))) { decisions in
+            VStack(alignment: .leading, spacing: Spacing.page) {
+                WorkbenchPanelDescription(vm: vm, targetID: target.id, intent: target.intent)
+                if mode == .group {
+                    WorkbenchGroupSubtasks(group: node, showArchived: vm.showArchived) { vm.push($0) }
+                        // Its folds are this group's own: another group starts unfolded.
+                        .id(node.id)
+                }
+                if !vm.selectedImages.isEmpty {
+                    WorkbenchTargetImagesSection(images: vm.selectedImages)
+                }
+                if !vm.selectedAsks.isEmpty {
+                    WorkbenchPanelAsks(vm: vm, onShowAsk: onShowAsk, failure: askOpenFailure)
+                }
+                SessionDecisionsList(vm: decisions, actions: decisionActions, hidesWhenEmpty: true)
+                WorkbenchPanelActivity(vm: vm)
             }
-            if !vm.selectedImages.isEmpty {
-                WorkbenchTargetImagesSection(images: vm.selectedImages)
-            }
-            if !vm.selectedAsks.isEmpty {
-                WorkbenchPanelAsks(vm: vm, onShowAsk: onShowAsk, failure: askOpenFailure)
-            }
-            WorkbenchPanelActivity(vm: vm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Spacing.large)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
+    }
+
+    /// A decision's "ask #N" opens the ask the way an Asks row does; no
+    /// target chip here (the panel is the target).
+    private var decisionActions: SessionDecisionActions {
+        var actions = SessionDecisionActions()
+        actions.openAsk = { [vm, onShowAsk, askOpenFailure] id in
+            Task { await vm.openAsk(id, show: onShowAsk, failure: askOpenFailure) }
+        }
+        return actions
     }
 }

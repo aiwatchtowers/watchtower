@@ -1,0 +1,175 @@
+import Foundation
+import GRDB
+import WatchtowerCore
+
+/// One decisions list (board #2640): a session's, a target's or the whole
+/// workbench's `session_decisions` rows, filtered by who decided and, on
+/// the workbench page, by session. View-local (the list's `@StateObject`):
+/// nothing here must outlive the screen.
+///
+/// Live two ways: a GRDB `ValueObservation` sees this process's writes,
+/// and — since `record_decision` writes from the agent's
+/// `watchtower mcp --workbench` process, which the observation cannot see
+/// — a reread every `pollInterval` while the list is on screen (the asks'
+/// and the board's pattern). Both publish only what changed.
+@MainActor
+final class SessionDecisionsViewModel: ObservableObject {
+    /// What one read returns: the rows for the current filters, the counts
+    /// for the chips and the session picker's entries.
+    struct Snapshot: Equatable, Sendable {
+        var rows: [SessionDecision]
+        var counts: [SessionDecision.DecidedBy: Int]
+        var sessions: [SessionDecisionSessionOption]
+    }
+
+    nonisolated static let pollInterval: Duration = .seconds(5)
+
+    /// What the list reads; `show(_:)` moves it (the Session tab follows
+    /// the selection, the panel the open target).
+    @Published private(set) var scope: SessionDecisionScope
+    @Published private(set) var rows: [SessionDecision] = []
+    /// Per kind of decider, for the chips; under a session pick, that
+    /// session's.
+    @Published private(set) var counts: [SessionDecision.DecidedBy: Int] = [:]
+    /// The workbench list's session picker; empty in the other scopes.
+    @Published private(set) var sessions: [SessionDecisionSessionOption] = []
+    /// A read succeeded; until then a failed read shows only its error.
+    @Published private(set) var loaded = false
+    /// The last read failed; the rows are from an earlier one.
+    @Published private(set) var loadError: String?
+    /// The chip on: nil = All.
+    @Published var filter: SessionDecision.DecidedBy? {
+        didSet { if filter != oldValue { restartIfRunning() } }
+    }
+    /// The workbench list's session pick: nil = All sessions.
+    @Published var sessionFilter: Int64? {
+        didSet { if sessionFilter != oldValue { restartIfRunning() } }
+    }
+
+    private let dbPool: DatabasePool
+    private let tick: @Sendable (Duration) async -> Void
+    // Cancelled by `stop()` and by deinit (the list's view went away).
+    nonisolated(unsafe) private var tasks: [Task<Void, Never>] = []
+
+    var total: Int { counts.values.reduce(0, +) }
+    var agentCount: Int { counts[.agent] ?? 0 }
+
+    convenience init(dbManager: DatabaseManager, scope: SessionDecisionScope) {
+        self.init(dbPool: dbManager.dbPool, scope: scope)
+    }
+
+    /// `tick` waits between rereads; tests pass a gate they open.
+    init(
+        dbPool: DatabasePool,
+        scope: SessionDecisionScope,
+        tick: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) {
+        self.dbPool = dbPool
+        self.scope = scope
+        self.tick = tick
+    }
+
+    deinit { tasks.forEach { $0.cancel() } }
+
+    /// Reads now and keeps reading while on screen; a second call is a no-op.
+    func start() {
+        guard tasks.isEmpty else { return }
+        restart()
+    }
+
+    func stop() {
+        tasks.forEach { $0.cancel() }
+        tasks = []
+    }
+
+    /// Another session or target in the same place: its rows, from All.
+    func show(_ scope: SessionDecisionScope) {
+        guard scope != self.scope else { return }
+        let running = !tasks.isEmpty
+        stop()
+        self.scope = scope
+        filter = nil
+        sessionFilter = nil
+        apply(Snapshot(rows: [], counts: [:], sessions: []))
+        loaded = false
+        if running { restart() }
+    }
+
+    private func restartIfRunning() {
+        guard !tasks.isEmpty else { return }
+        restart()
+    }
+
+    private func restart() {
+        stop()
+        let read = Self.reader(scope: scope, filter: filter, sessionFilter: sessionFilter)
+        let pool = dbPool
+        let tick = tick
+        let observation = ValueObservation.tracking(read)
+        tasks.append(Task { [weak self] in
+            do {
+                for try await snapshot in observation.values(in: pool) {
+                    guard !Task.isCancelled else { return }
+                    self?.apply(snapshot)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.fail(error)
+            }
+        })
+        tasks.append(Task { [weak self] in
+            while !Task.isCancelled {
+                await tick(Self.pollInterval)
+                guard !Task.isCancelled else { return }
+                do {
+                    let snapshot = try await pool.read(read)
+                    guard !Task.isCancelled else { return }
+                    self?.apply(snapshot)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    self?.fail(error)
+                }
+            }
+        })
+    }
+
+    private func apply(_ snapshot: Snapshot) {
+        // The picked session was deleted: back to All sessions (its rows
+        // stay, as "session removed"); the reset rereads.
+        if let picked = sessionFilter, !snapshot.sessions.contains(where: { $0.id == picked }) {
+            sessionFilter = nil
+            if !tasks.isEmpty { return }
+        }
+        if rows != snapshot.rows { rows = snapshot.rows }
+        if counts != snapshot.counts { counts = snapshot.counts }
+        if sessions != snapshot.sessions { sessions = snapshot.sessions }
+        if loadError != nil { loadError = nil }
+        if !loaded { loaded = true }
+    }
+
+    private func fail(_ error: Error) {
+        NSLog("SessionDecisions: reading the decisions: %@", error.localizedDescription)
+        loadError = "Could not read the decisions: \(error.localizedDescription)"
+    }
+
+    /// One read for the current filters. Under a session pick the counts
+    /// are that session's, so the chips match the rows below them.
+    nonisolated private static func reader(
+        scope: SessionDecisionScope, filter: SessionDecision.DecidedBy?, sessionFilter: Int64?
+    ) -> @Sendable (Database) throws -> Snapshot {
+        { db in
+            var sessions: [SessionDecisionSessionOption] = []
+            var countScope = scope
+            if case let .workbench(id) = scope {
+                sessions = try SessionDecisionQueries.sessions(db, workbenchID: id)
+                if let sessionFilter { countScope = .session(sessionFilter) }
+            }
+            let narrow: Int64? = if case .workbench = scope { sessionFilter } else { nil }
+            return Snapshot(
+                rows: try SessionDecisionQueries.fetch(db, scope: scope, decidedBy: filter, sessionID: narrow),
+                counts: try SessionDecisionQueries.counts(db, scope: countScope),
+                sessions: sessions
+            )
+        }
+    }
+}
