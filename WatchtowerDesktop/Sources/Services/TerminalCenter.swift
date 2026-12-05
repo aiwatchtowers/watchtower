@@ -1714,6 +1714,9 @@ final class PalettedTerminalView: LocalProcessTerminalView {
     override func mouseDown(with event: NSEvent) {
         pendingAskOpen?.cancel()
         pendingAskOpen = nil
+        if let window, window.firstResponder !== self {
+            window.makeFirstResponder(self)
+        }
         onOwnerFocus?()
         super.mouseDown(with: event)
     }
