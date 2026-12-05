@@ -750,3 +750,58 @@ func TestHeadLogUnreadableEntryBeforeTheFirstCheckoutVoidsTheStart(t *testing.T)
 		}
 	}
 }
+
+// The start read after a rebase is evidence only when no other branch was
+// born with the worktree's first entry. A branch is born by `git update-ref`
+// too (an all-zero old sha, no "branch: Created from" message), and a ref
+// log whose first line does not parse may hide such a birth: either leaves
+// the start no evidence, and the worktree's branch is kept.
+func TestHeadLogStartBranchWithACompetitorBornElsewhereIsKept(t *testing.T) {
+	t.Parallel()
+	t0 := time.Now().Add(-50 * time.Minute)
+	for name, competitor := range map[string]func(f *fixture){
+		"update-ref": func(f *fixture) {
+			gitAt(f.t, f.repo, t0, "update-ref", "refs/heads/other", "main")
+		},
+		"unparsable ref log": func(f *fixture) {
+			gitAt(f.t, f.repo, t0, "branch", "other", "main")
+			path := filepath.Join(f.repo, ".git", "logs", "refs", "heads", "other")
+			if err := os.WriteFile(path, []byte("not a reflog line\n"), 0o644); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			wt := f.sessionWorktree("wt", "feat/wt", t0)
+			competitor(f)
+			gitAt(t, f.repo, t0.Add(time.Minute), "commit", "-q", "--allow-empty", "-m", "main moves")
+			gitAt(t, wt, t0.Add(3*time.Minute), "rebase", "-q", "main")
+			wantItem(t, f.plan(Request{}), "branch:feat/wt", ActionKeep, ReasonNotThisSession)
+		})
+	}
+}
+
+// A branch the session created and switched away from, then renamed while
+// HEAD was elsewhere — the rename is logged only in the renamed branch's
+// own ref log — and a new branch made under the old name at the same sha
+// in that second: the session's switch is to the old branch, not the new
+// one, which is kept; so is the renamed one.
+func TestHeadLogOldNameAfterARenameOffHEADIsNoEvidence(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	t0 := time.Now().Add(-50 * time.Minute)
+	wt := f.sessionWorktree("wt", "feat/wt", t0)
+	t1 := t0.Add(5 * time.Minute)
+	gitAt(t, wt, t1, "checkout", "-q", "-b", "draft")
+	gitAt(t, wt, t1, "checkout", "-q", "feat/wt")
+	gitAt(t, f.repo, t1, "branch", "-m", "draft", "final")
+	gitAt(t, f.repo, t1, "branch", "draft", "main")
+
+	p := f.plan(Request{})
+	wantItem(t, p, "branch:draft", ActionKeep, ReasonNotThisSession)
+	if hasItem(p, "branch:final") {
+		wantItem(t, p, "branch:final", ActionKeep, ReasonNotThisSession)
+	}
+}

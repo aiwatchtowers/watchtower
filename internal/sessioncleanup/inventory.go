@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -554,23 +553,22 @@ func reflogFirstLine(path string) (string, bool) {
 }
 
 // reflogCreation reads "<old> <new> <name> <email> <unix> <tz>\t<msg>" and
-// returns its time when the entry created the ref: an all-zero old sha, or
-// a "branch: Created from" message.
+// returns its time when the entry created the ref (reflogBirth).
 func reflogCreation(line string) (time.Time, bool) {
-	head, msg, _ := strings.Cut(strings.TrimRight(line, "\n"), "\t")
-	f := strings.Fields(head)
-	if len(f) < 4 {
-		return time.Time{}, false
+	_, at, created, ok := reflogBirth(line)
+	return at, ok && created
+}
+
+// reflogBirth reads a ref log line: its new sha and time, and whether the
+// entry created the ref — an all-zero old sha (`git update-ref`, `git
+// fetch origin z:z`) or a "branch: Created from" message. ok is false when
+// the line does not parse.
+func reflogBirth(line string) (sha string, at time.Time, created, ok bool) {
+	old, sha, at, msg, ok := parseReflogLine(line)
+	if !ok {
+		return "", time.Time{}, false, false
 	}
-	created := strings.Trim(f[0], "0") == "" || strings.HasPrefix(msg, "branch: Created from")
-	if !created {
-		return time.Time{}, false
-	}
-	sec, err := strconv.ParseInt(f[len(f)-2], 10, 64)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return time.Unix(sec, 0), true
+	return sha, at, strings.Trim(old, "0") == "" || strings.HasPrefix(msg, "branch: Created from"), true
 }
 
 func short(sha string) string {
