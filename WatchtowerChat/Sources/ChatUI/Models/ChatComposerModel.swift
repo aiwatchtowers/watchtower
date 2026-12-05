@@ -85,8 +85,9 @@ public final class ChatComposerModel {
     /// The client key of this composer's own send while its echo is awaited (a fixed answer has none): the shell
     /// knows the composer that sent a turn is still on screen to settle its own field.
     @ObservationIgnored public private(set) var inFlightKey: String?
-    /// The `chat_new` in flight: the first-keystroke prewarm, an attach and a send all await this one creation, so
-    /// they never make two chats or send into a chat other than the one adopted.
+    /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
+    /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
+    /// other than the one adopted.
     @ObservationIgnored private var creating: Task<Int64?, Never>?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
@@ -194,10 +195,23 @@ public final class ChatComposerModel {
         )
         unanswered = (clientKey, content)
         inFlightKey = clientKey
+        // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
+        let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
+        if let created {
+            creating = Task {
+                for await id in created.stream { return id }
+                return nil
+            }
+        }
         let echo = await conversation.sendTurn(request)
         inFlightKey = nil
         if case .applied(.turn(let started))? = echo, let created = started.conversationID, conversation.conversationID == nil {
             conversation.adopt(created)
+        }
+        if let created {
+            created.continuation.yield(conversation.conversationID)
+            created.continuation.finish()
+            creating = nil
         }
         switch echo {
         case .applied?:

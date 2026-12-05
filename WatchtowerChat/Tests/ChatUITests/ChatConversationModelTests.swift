@@ -317,6 +317,29 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertEqual(turnRequest(client.ops.last)?.conversationID, 12, "the turn goes into the prewarmed chat, not a second one")
     }
 
+    func testPrewarmDuringATurnCreatingSendJoinsTheCreatedChat() async {
+        client.createsOnTurn = true
+        let fresh = ChatConversationModel(client: client, conversationID: nil)
+        let first = ChatComposerModel(conversation: fresh)
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.turn(ChatTurnStarted(userMessageID: 3, assistantMessageID: 4, turnID: "t1", conversationID: 12)))
+        }
+        first.draft = "New topic"
+        let send = Task { await first.send() }
+        guard case .turn? = await client.nextOp() else { return XCTFail("chat_turn") }
+        // The keystroke prewarm (or an attach) while the creating turn is in flight: it reaches its creation await.
+        let prewarm = Task { await first.prepareConversation() }
+        for _ in 0..<10 { await Task.yield() }
+        await gate.release()
+        let sent = await send.value
+        let prepared = await prewarm.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(prepared, 12, "the prewarm gets the chat the turn created")
+        XCTAssertFalse(client.ops.contains { if case .new = $0 { true } else { false } }, "no second chat_new")
+    }
+
     func testLoadEarlierHidesAfterTheLastPage() async {
         let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
         conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
@@ -344,6 +367,35 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertTrue(conversation.hasEarlier, "the feed's own hasMore decides again")
         await conversation.loadEarlier()
         XCTAssertEqual(client.ops.last, .page(conversationID: 7, beforeMessageID: 61))
+    }
+
+    func testABranchSwitchAboveTheNewestPageDropsTheOlderPages() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let last = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: false)
+        client.respond { _ in .applied(.page(last)) }
+        await conversation.loadEarlier()
+        XCTAssertFalse(conversation.hasEarlier)
+        // Another device switched to a branch whose point lies above the newest page: no loaded message leads into it.
+        let switched = [ChatUIFixtures.message(90, role: "user"), ChatUIFixtures.message(91)]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: switched, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [90, 91], "the old branch's pages go")
+        XCTAssertTrue(conversation.hasEarlier, "the feed's own hasMore decides again")
+        await conversation.loadEarlier()
+        XCTAssertEqual(client.ops.last, .page(conversationID: 7, beforeMessageID: 90))
+    }
+
+    func testANewestPageThatSlidesForwardKeepsTheOlderPagesWhole() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let last = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: false)
+        client.respond { _ in .applied(.page(last)) }
+        await conversation.loadEarlier()
+        // A new reply pushed message 61 out of the newest page: it was loaded, so it stays between the pages.
+        let slid = [ChatUIFixtures.message(62), ChatUIFixtures.message(63, role: "user")]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: slid, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [40, 41, 61, 62, 63])
+        XCTAssertFalse(conversation.hasEarlier, "the older pages still answer")
     }
 
     func testTheReadKeyMovesWhenAStreamingReplyCompletes() async {
