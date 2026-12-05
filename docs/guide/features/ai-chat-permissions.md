@@ -4,7 +4,7 @@ With Claude as your provider, the assistant in [Chats](ai-chat.md) can run a com
 
 ## Why use it
 
-"Run the tests and tell me what failed" or "fix the typo in the README" takes one sentence. Reading files in the chat's own folder and editing its scratch folder need no card; a command, an edit elsewhere, a page fetch or a skill waits for your **Allow** or a rule you saved. Web search needs no card.
+"Run the tests and tell me what failed" or "fix the typo in the README" takes one sentence. Reading files in the chat's own folder and editing its scratch folder need no card; a command, an edit or a read outside the chat's folder, a page fetch or a skill waits for your **Allow** or a rule you saved. Web search needs no card.
 
 ## How it works
 <!-- learn
@@ -45,7 +45,7 @@ The same card appears in the main chat, a target's chat, the automation editor, 
 
 ## When it's empty or wrong
 
-- **"Commands and file edits in chats need the Claude provider for now."** The footer shows this for Codex. Codex and Ollama chats lack the commands and edits that ask first; a Codex turn that reads a folder may run read-only commands without a card. Watchtower's tools and Quick Connections work where the chat supports tools on that provider (the automation editor is draft-only on Ollama, Inbox Tune needs Claude or Codex), except on a turn that reads a folder (a Codex code question, or a turn routed to Codex) where write tools and Quick Connections are off.
+- **"Commands and file edits in chats need the Claude provider for now."** The footer shows this for Codex. Codex and Ollama chats lack the commands and edits that ask first; a Codex turn that reads a folder may run read-only commands without a card. Watchtower's tools and Quick Connections work where the chat supports tools on that provider (the automation editor's chat is unavailable on Ollama (use Form or Script, or switch to Claude or Codex), and Inbox Tune needs Claude or Codex), except on a turn that reads a folder (a Codex code question, or a turn routed to Codex) where write tools and Quick Connections are off.
 - **"Commands and file access are off: the file sandbox is unavailable."** The chat's first reply says so when macOS's sandbox tool is missing. The assistant keeps its Watchtower tools and tool search.
 - **A card says "Expired — no answer in 15 min".** Nothing ran. The assistant asks again if it still needs the call.
 - **A card says "Allowed once — the rule was not saved".** The call was allowed once, but saving the rule failed. Read the result in the chat to see whether it ran. Press **Allow always** on the next card, or check **Settings → Profile → Allowed without asking**.
