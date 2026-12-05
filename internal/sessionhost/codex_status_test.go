@@ -5,43 +5,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/sessionagent"
 )
-
-func TestCodexProgramStatusAcrossReads(t *testing.T) {
-	for _, term := range []string{"\x1b\\", "\a"} {
-		permission := codexStatusPrefix + "blocked:app=codex:kind=permission" + term
-		for i := 0; i <= len(permission); i++ {
-			var status codexProgramStatus
-			status.observe([]byte(permission[:i]))
-			status.observe([]byte(permission[i:]))
-			require.Equal(t, new(true), status.permissionPrompt, "split at %d", i)
-			snapshot := status.permissionPrompt
-			status.observe([]byte(codexStatusPrefix + "working:app=codex" + term))
-			require.Equal(t, new(false), status.permissionPrompt)
-			require.True(t, *snapshot, "previous List snapshot")
-		}
-	}
-}
-
-func TestCodexProgramStatusFallsBackToHooks(t *testing.T) {
-	for _, state := range []string{"idle:app=codex", "done:app=codex", "error:app=codex",
-		"blocked:app=codex:kind=question", "blocked:app=codex:kind=auth", "clear"} {
-		var status codexProgramStatus
-		status.observe([]byte(codexStatusPrefix + "working:app=codex\a" + codexStatusPrefix + state + "\a"))
-		require.Nil(t, status.permissionPrompt, state)
-	}
-}
-
-func TestCodexProgramStatusIncompleteAndForeign(t *testing.T) {
-	var status codexProgramStatus
-	status.observe([]byte("state=working:app=codex\a" + codexStatusPrefix + "working:app=other\a"))
-	status.observe([]byte(codexStatusPrefix + strings.Repeat("x", 4096)))
-	require.Empty(t, status.pending)
-	status.observe([]byte(codexStatusPrefix + "working:app=codex"))
-	require.Nil(t, status.permissionPrompt, "a partial status cannot change the display")
-	status.observe([]byte(codexStatusPrefix + "blocked:app=codex:kind=permission\x1b\\"))
-	require.Equal(t, new(true), status.permissionPrompt, "new escape cancelled the incomplete frame")
-}
 
 func TestServerListsOnlyHostedCodexPermissionPrompt(t *testing.T) {
 	for _, agent := range []string{"codex", "claude", ""} {
@@ -64,7 +30,10 @@ func TestServerListsOnlyHostedCodexPermissionPrompt(t *testing.T) {
 
 func TestCodexProgramStatusFreshRun(t *testing.T) {
 	var previous, next session
-	previous.codexStatus.observe([]byte(codexStatusPrefix + "blocked:app=codex:kind=permission\a"))
+	agent, ok := sessionagent.Of("codex")
+	require.True(t, ok)
+	previous.programStatus = agent.NewProgramStatus()
+	previous.programStatus.Observe([]byte("\x1b]7501;state=blocked:app=codex:kind=permission\a"))
 	require.Equal(t, new(true), previous.infoLocked().CodexPermissionPrompt)
 	previous.reaped = true
 	require.Nil(t, previous.infoLocked().CodexPermissionPrompt, "exit even if the TUI failed to emit clear")

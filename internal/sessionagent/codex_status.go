@@ -1,6 +1,10 @@
-package sessionhost
+package sessionagent
 
 import "bytes"
+
+func (codexAdapter) NewProgramStatus() ProgramStatus { return &codexProgramStatus{} }
+
+func (s *codexProgramStatus) PermissionPrompt() *bool { return s.permissionPrompt }
 
 // codexProgramStatus observes the TUI's OSC 7501 status independently of
 // the PermissionRequest hook. The hook precedes routing to the automatic
@@ -12,9 +16,9 @@ type codexProgramStatus struct {
 
 const codexStatusPrefix = "\x1b]7501;state="
 
-// observe retains at most one unfinished report across PTY reads. Snapshot
+// Observe retains at most one unfinished report across PTY reads. Snapshot
 // pointers handed to a concurrent List caller are immutable.
-func (s *codexProgramStatus) observe(chunk []byte) {
+func (s *codexProgramStatus) Observe(chunk []byte) {
 	if len(s.pending) > 0 {
 		chunk = append(s.pending, chunk...)
 		s.pending = nil
