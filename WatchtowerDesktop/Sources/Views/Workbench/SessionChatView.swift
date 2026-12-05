@@ -49,6 +49,8 @@ struct SessionChatView: View {
     @State private var indexLease = WorkchatIndexLease()
     /// The messages this session sent to another session that still wait (`session_messages`, state `queued`).
     @State private var waitingMessages: [SessionMessage] = []
+    /// A startup terminal the owner can already be typing in. Scope it to the process run.
+    @State private var startupTerminalRun: Int?
 
     init(
         vm: WorkbenchesViewModel,
@@ -91,10 +93,71 @@ struct SessionChatView: View {
         return state.live && state.kind != .finished
     }
 
+    /// Codex can defer SessionStart until its first message. Keep its own terminal
+    /// available for that message and for any login or trust prompt before it.
+    enum StartupInput: Equatable {
+        case loading, inWorkchat, inTerminalPane
+
+        static func location(
+            session: TerminalSession,
+            live: Bool,
+            status: SessionAgentStatus?,
+            terminalVisible: Bool,
+            terminalAlreadyShown: Bool,
+            hasDraft: @autoclosure () -> Bool
+        ) -> Self? {
+            guard live, let agent = session.kind.agent, !agent.session.caps.appSessionID else { return nil }
+            let current = status.flatMap { $0.state.live ? $0 : nil }
+            // Read the observable draft only when a reported turn would take the live terminal off screen.
+            if current?.at != nil, !(terminalAlreadyShown && hasDraft()) { return nil }
+            if current == nil, session.claudeSessionID != nil, !terminalAlreadyShown, !terminalVisible { return .loading }
+            return terminalVisible ? .inTerminalPane : .inWorkchat
+        }
+    }
+
+    private var startupInput: StartupInput? {
+        guard path.isRoot, hostPane == .sessionChat(sessionID),
+              let row = vm.session(sessionID, projectID: projectID) else { return nil }
+        let center = appState.terminalCenter
+        let alreadyShown = startupTerminalRun != nil && startupTerminalRun == center.runs[sessionID]
+        return StartupInput.location(
+            session: row, live: composerShown, status: vm.sessionStatuses[sessionID],
+            terminalVisible: vm.layout(projectID: projectID).showsOtherMode(of: hostPane),
+            terminalAlreadyShown: alreadyShown, hasDraft: center.drafts[sessionID]?.holdsText == true
+        )
+    }
+
     /// A known session that ended shows the finished line; an unknown one
     /// (the sessions not loaded yet) shows neither it nor the composer.
     private var finishedShown: Bool {
         vm.session(sessionID, projectID: projectID) != nil && !composerShown
+    }
+
+    @ViewBuilder
+    private func startupTerminal(_ location: StartupInput) -> some View {
+        let session = vm.session(sessionID, projectID: projectID)
+        let agent = session?.kind.agent?.displayName ?? "the agent"
+        switch location {
+        case .loading:
+            VStack(spacing: Spacing.cozy) {
+                ProgressView("Reading session state…").controlSize(.small)
+                Button("Open Terminal", action: showInTerminal)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .inWorkchat:
+            Text("Send your first message in the \(agent) terminal below to start the chat.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(Spacing.cozy)
+            TerminalSessionPane(session: session, error: nil,
+                                obscured: vm.isObscured(sessionID: sessionID, projectID: projectID)) { EmptyView() }
+        case .inTerminalPane:
+            Text("Send your first message in the \(agent) terminal beside this chat.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(Spacing.cozy)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     /// The line where the composer would be once it is gone: a kind this
@@ -135,6 +198,7 @@ struct SessionChatView: View {
     }
 
     var body: some View {
+        let startup = startupInput
         let emptyShown = path.stack.last == nil && Self.showsEmptyState(
             dialogEmpty: dialogEntries.isEmpty,
             nothingPending: (workchat?.outgoing.isEmpty ?? true) && permission == nil && openAsks.isEmpty,
@@ -156,10 +220,10 @@ struct SessionChatView: View {
             }
             if let subagent = path.stack.last {
                 subagentScreen(subagent)
-            } else if emptyShown {
-                emptyState
-            } else {
+            } else if !emptyShown {
                 feed
+            } else if startup == nil || errorBlock {
+                emptyState
             }
             let ended = path.isRoot ? Self.endedLine(kind: vm.session(sessionID, projectID: projectID)?.kind,
                                                      finishedShown: finishedShown) : nil
@@ -178,11 +242,16 @@ struct SessionChatView: View {
             // One live line for both states, so an open 👥 list survives the
             // session ending; under the ended line it stays while there are
             // finished agents to list.
-            if path.isRoot, ended == nil ? composerShown && workchat != nil : !done.isEmpty {
+            if path.isRoot, startup == nil, ended == nil ? composerShown && workchat != nil : !done.isEmpty {
                 liveLine(working: ended == nil && busy)
                     .padding(.bottom, ended == nil ? .zero : Spacing.small)
             }
-            if path.isRoot, ended == nil, composerShown, let workchat {
+            if let startup {
+                startupTerminal(startup)
+                    .task(id: store.liveLoaded) {
+                        if emptyShown, store.liveLoaded { store.openTrace?.mark(.paint) }
+                    }
+            } else if path.isRoot, ended == nil, composerShown, let workchat {
                 Divider()
                 // No card to carry it: a failed permission read shows here.
                 if permission == nil, let error = workchat.permissionError {
@@ -197,6 +266,9 @@ struct SessionChatView: View {
                 WorkchatComposer(model: workchat, working: working, autoFocus: composerAutoFocus,
                                  focusRequest: composerFocus, onToggleSteps: toggleSteps)
             }
+        }
+        .onChange(of: startup == .inWorkchat ? appState.terminalCenter.runs[sessionID] : nil, initial: true) { _, run in
+            startupTerminalRun = run
         }
         // Each hook write for the session reads its permission prompt again
         // (its hook writes the row and the state): keyed on the stamp

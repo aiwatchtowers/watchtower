@@ -195,9 +195,9 @@ final class TerminalCenter {
     var answerHints: [Int64: AnswerHint] = [:]
     /// Each session's draft model (`DraftModel`; none: an empty prompt): the owner's keys
     /// since their last submitting Return, or a line left typed (`left_typed`, inexact).
-    /// Only the app's own pre-checks read it (PROJ-16's hold, the Workchat's, the chat
-    /// escalation); the session host's prompt state is the authority (PROJ-12, `prompt.go`).
-    @ObservationIgnored var drafts: [Int64: DraftModel] = [:]
+    /// The app's pre-checks read it, and Workchat observes it only while showing a startup
+    /// terminal: a late state read must not hide a draft. The host owns delivery's final check.
+    var drafts: [Int64: DraftModel] = [:]
     /// The session's draft model changed through the owner's keys.
     @ObservationIgnored var onDraftChanged: ((Int64) -> Void)?
     /// How many of the owner's key chunks each session's draft model read (`lineLeftTyped`).
