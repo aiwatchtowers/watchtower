@@ -89,7 +89,7 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	agent, flagErr := hookAgentFor(cmd, workbenchCheckFlagAgent)
 	if workbenchCheckFlagStopHook {
 		if flagErr == nil && launchHooks(agent) {
-			runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), false)
 			return nil
 		}
 		if flagErr != nil {
@@ -494,14 +494,10 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 	recordStopAgentState(stderr, database, id, in, at)
 }
 
-// runCodexStopHook is `workbench check --agent codex --stop-hook`, the Codex
-// Stop hook with runStopHook's contract: the drift check of the row's
-// workbench (once per stop: stop_hook_active skips it), then "waiting" on the
-// Codex row the hook runs in when the turn ends. No turn end is recorded
-// (Codex state hooks are synchronous, spec §4.3), and the state hooks are
-// there by construction: the whole hook set arrives in one launch and is
-// trusted in one batch, so this hook running proves they run (§6.3).
-func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) {
+// runCodexStopHook serves the current combined Stop and the drift check
+// still registered on older launches. Only the combined decision owns the
+// session's transition to waiting.
+func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: board drift check failed: %v\n", r)
@@ -520,7 +516,15 @@ func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Wr
 		return
 	}
 	defer database.Close()
-	if !in.StopHookActive && stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg)) {
+	if !withAskGuard {
+		// An older launch also runs this drift-only hook. Its independent
+		// decision cannot declare the session idle.
+		if !in.StopHookActive {
+			stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg))
+		}
+		return
+	}
+	if codexCombinedStopBlocked(ctx, stdout, stderr, cfg, database, row, in, at) {
 		return
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
@@ -609,15 +613,27 @@ var stopHookCheck = checkWorkbench
 // stopHookDrift runs the drift check and prints the block JSON when git
 // certainly disagrees with the board; true when it blocked the stop.
 func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.DB, id int64, cacheDir string) bool {
+	return writeStopBlock(stdout, stopHookDriftReason(ctx, stderr, database, id, cacheDir))
+}
+
+func writeStopBlock(stdout io.Writer, reason string) bool {
+	if reason == "" {
+		return false
+	}
+	_ = json.NewEncoder(stdout).Encode(stopHookOutput{Decision: "block", Reason: reason})
+	return true
+}
+
+func stopHookDriftReason(ctx context.Context, stderr io.Writer, database *db.DB, id int64, cacheDir string) string {
 	ctx, cancel := context.WithTimeout(ctx, stopHookBudget)
 	defer cancel()
 	rep, err := stopHookCheck(ctx, database, id, workbenchcheck.Options{OpenOnly: true, CacheDir: cacheDir})
 	switch {
 	case errors.Is(err, db.ErrWorkbenchNotFound):
-		return false // a deleted workbench's leftover hook: nothing to say
+		return "" // a deleted workbench's leftover hook: nothing to say
 	case err != nil:
 		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %v\n", err)
-		return false
+		return ""
 	case rep.Incomplete:
 		fmt.Fprintf(stderr, "watchtower: board drift check ran out of time after %s; only part of the board was checked\n", stopHookBudget)
 	case len(rep.Skipped) > 0:
@@ -625,10 +641,9 @@ func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.D
 	}
 	findings := rep.BlockingFindings()
 	if len(findings) == 0 {
-		return false
+		return ""
 	}
-	_ = json.NewEncoder(stdout).Encode(stopHookOutput{Decision: "block", Reason: stopHookReason(id, findings)})
-	return true
+	return stopHookReason(id, findings)
 }
 
 // skippedFolders lists the folders whose branch checks did not run, as

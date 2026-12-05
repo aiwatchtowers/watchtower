@@ -533,68 +533,46 @@ type askGuardTarget struct {
 	kind               agentkind.Kind
 }
 
-// runCodexAskGuardStop is `workbench ask-guard --agent codex --stop`:
-// runAskGuardStop on the Codex row the hook runs in, classifying the Codex
-// Stop's last_assistant_message with the same classifier and table (spec
-// 2026-10-12 §6.4). No row, no input or a broken config prints nothing.
-func runCodexAskGuardStop(parent context.Context, stdin io.Reader, stdout, stderr io.Writer) {
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Fprintf(stderr, "watchtower: ask guard skipped: %v\n", r)
-		}
-	}()
-	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-	defer stop()
-	at := hookNow().Truncate(time.Millisecond)
-	row, in, ok := readCodexHook(stdin, stderr, "ask guard skipped", askGuardInputWait, sessionStateStdinLimit, openAskGuardDB)
-	if !ok {
-		return
-	}
-	cfg, err := loadWorkbenchCLIConfig()
-	if err != nil {
-		fmt.Fprintf(stderr, "watchtower: ask guard skipped: %v\n", err)
-		return
-	}
-	decideAskGuardStop(ctx, stdout, stderr, cfg, in, at, askGuardTarget{
-		workbenchID: row.WorkbenchID.Int64, rowID: row.ID, inSession: in.SessionID != "", kind: agentkind.Codex,
-	})
-}
-
 // decideAskGuardStop is the Stop guard after its input: the model's verdict
 // on the final message, the session's resolution, decideStop, then the
 // record or clear and the block output.
 func decideAskGuardStop(ctx context.Context, stdout, stderr io.Writer, cfg *config.Config, in hookEvent, at time.Time,
 	target askGuardTarget) {
+	writeStopBlock(stdout, askGuardStopReason(ctx, stderr, cfg, in, at, target))
+}
+
+func askGuardStopReason(ctx context.Context, stderr io.Writer, cfg *config.Config, in hookEvent, at time.Time,
+	target askGuardTarget) string {
 	if in.StopHookActive && !target.inSession {
-		return // a continued turn with nothing to record or clear: no model call
+		return "" // a continued turn with nothing to record or clear: no model call
 	}
 	modes := askGuardModesFor(cfg.DBPath(), target)
 	if modes.askGuard == workbenchmethod.AskGuardOff && !modes.finishCheck {
-		return // PROJ-13: no check is on, so no model call and nothing recorded or cleared
+		return "" // PROJ-13: no check is on, so no model call and nothing recorded or cleared
 	}
 	empty := strings.TrimSpace(in.LastAssistantMessage) == ""
 	verdict, ok := askGuardVerdictFor(ctx, stderr, cfg, in, empty)
 	if !ok || askGuardCancelled(ctx, stderr) {
-		return
+		return ""
 	}
 
 	g := openAskGuardSession(stderr, cfg.DBPath(), target, in.SessionID)
 	defer g.close()
 	r, gone := g.resolution(stderr, hookNow())
 	if gone {
-		return // a deleted workbench's leftover hook: nothing to say
+		return "" // a deleted workbench's leftover hook: nothing to say
 	}
 	d := decideStopMode(modes, in.StopHookActive, empty, verdict, r)
 	if askGuardCancelled(ctx, stderr) {
-		return
+		return ""
 	}
 	// Only strict sends a failed record back; soft never sends a request back.
 	sendBack := !in.StopHookActive && modes.askGuard != workbenchmethod.AskGuardSoft
 	reason := g.apply(stderr, d, recordedQuestion(d, verdict, in.LastAssistantMessage), at, sendBack)
 	if askGuardCancelled(ctx, stderr) || reason == "" {
-		return
+		return ""
 	}
-	_ = json.NewEncoder(stdout).Encode(stopHookOutput{Decision: "block", Reason: reason})
+	return reason
 }
 
 // askGuardVerdictFor classifies the Stop's message (nil verdict for an

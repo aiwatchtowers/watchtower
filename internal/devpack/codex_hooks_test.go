@@ -60,7 +60,7 @@ func TestCodexHookSet_GoldenOrderAndTimeouts(t *testing.T) {
 		{"SessionStart", "", 10, 0}, {"UserPromptSubmit", "", 5, 0}, {"PermissionRequest", "", 5, 0},
 		{"PostToolUse", "", 5, 0}, {"SubagentStart", "", 5, 0}, {"SubagentStop", "", 5, 0},
 		{"Interrupt", "", 5, 0},
-		{"PreToolUse", "request_user_input", 5, 0}, {"PreToolUse", "", 5, 1}, {"Stop", "", 15, 0}, {"Stop", "", 30, 1},
+		{"PreToolUse", "request_user_input", 5, 0}, {"PreToolUse", "", 5, 1}, {"Stop", "", 30, 1},
 	}
 	hooks := CodexHookSet("/usr/local/bin/watchtower")
 	got := make([]row, 0, len(hooks))
@@ -70,8 +70,7 @@ func TestCodexHookSet_GoldenOrderAndTimeouts(t *testing.T) {
 	assert.Equal(t, want, got)
 	assert.Equal(t, "/usr/local/bin/watchtower workbench session-state --agent codex", hooks[6].Command)
 	assert.Equal(t, "/usr/local/bin/watchtower workbench watchman-guard --agent codex", hooks[8].Command)
-	assert.Equal(t, "/usr/local/bin/watchtower workbench check --agent codex --stop-hook", hooks[9].Command)
-	assert.Equal(t, "/usr/local/bin/watchtower workbench ask-guard --agent codex --stop", hooks[10].Command)
+	assert.Equal(t, "/usr/local/bin/watchtower workbench ask-guard --agent codex --stop", hooks[9].Command)
 
 	assertCodexLaunchArgsGolden(t)
 }
@@ -163,6 +162,10 @@ func TestCodexHookOverrides_ParseAsTOML(t *testing.T) {
 		var groups []codexHookGroup
 		decodeTOMLValue(t, value, &groups)
 		for gi, g := range groups {
+			if key == "hooks.Stop" && gi == 0 {
+				require.Empty(t, g.Hooks, "retired drift-only slot preserves the ask guard trust key")
+				continue
+			}
 			require.Len(t, g.Hooks, 1)
 			want := hooks[i]
 			assert.Equal(t, "hooks."+want.Event, key)
