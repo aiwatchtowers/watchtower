@@ -133,7 +133,7 @@ func init() {
 	actionsApproveCmd.Flags().StringVar(&actionsFlagPatch, "patch", "",
 		"the owner's edits as a JSON object, merged into the pending row before it is approved (e.g. a Slack message's text)")
 	actionsApproveCmd.Flags().StringVar(&actionsFlagArgsSHA256, "args-sha256", "",
-		"sha256 (hex) of the args_json the owner was shown; the approve is refused if the stored args differ")
+		"sha256 (hex) of the args_json the owner was shown; the approve is refused if the stored args differ (required with --always)")
 	actionsApproveCmd.Flags().BoolVar(&actionsFlagAlways, "always", false,
 		"a chat's built-in call (builtin_tool_call): also save the Allow always rule its card offers; "+
 			"a rule that cannot be saved still lets the call run once")
@@ -546,6 +546,11 @@ func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, err
 func runActionsApprove(cmd *cobra.Command, args []string) error {
 	if err := refuseUnderAgent("approve an action"); err != nil {
 		return err
+	}
+	if actionsFlagAlways && actionsFlagArgsSHA256 == "" {
+		// The rule is pinned to the call the owner saw, as the Inbox and the
+		// phone pin it (AGENT-07).
+		return usageError("--always needs --args-sha256: the sha256 of the args_json you were shown")
 	}
 	if err := confirmWithOwner("approve an action", actionConfirmDetail(args[0])); err != nil {
 		return err

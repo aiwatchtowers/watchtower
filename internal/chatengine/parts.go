@@ -442,6 +442,8 @@ func ErrorText(code, provider string) string {
 		return "An attachment isn't supported by this provider."
 	case "workdir_unsafe":
 		return "Watchtower's chat folder isn't private. Delete it, then send your message again."
+	case "workbench_folder_unavailable":
+		return "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again."
 	case "tools_unverified":
 		return "The assistant may already have made changes, and Watchtower couldn't check them. Check the item it was working on, and Inbox › Needs approval for anything still waiting, before asking again."
 	}

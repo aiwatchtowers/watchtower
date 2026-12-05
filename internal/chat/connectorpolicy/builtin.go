@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"golang.org/x/net/idna"
 
@@ -455,6 +456,11 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 			noAlways = true // a card: the owner sees the path
 		case s.err != nil:
 			return deny("%s may not read %s: %v", c.Tool, r.path, s.err)
+		case hardLinked(s.resolved):
+			// Another name of the file may be a secret the path lists
+			// cannot see (a hard link to ~/.ssh/id_rsa): a card, as the
+			// publish check refuses one (checkPublishEntry).
+			noAlways = true
 		}
 		spots[i] = s
 	}
@@ -504,6 +510,16 @@ func (b *BuiltinContext) decideRead(c Call) Decision {
 		d.AlwaysLabel = "Allow reads in " + b.tildePath(scopes[0]) + " always"
 	}
 	return d
+}
+
+// hardLinked reports whether p is a regular file with more than one name.
+func hardLinked(p string) bool {
+	info, err := os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Nlink > 1
 }
 
 // isTrustedRoot reports dir is exactly one of the chat's trusted folders,

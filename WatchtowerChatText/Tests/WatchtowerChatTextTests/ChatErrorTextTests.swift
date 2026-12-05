@@ -7,7 +7,7 @@ final class ChatErrorTextTests: XCTestCase {
         for code in ["auth", "quota_exhausted", "attachment_unsupported", "workdir_unsafe", "tools_unverified"] {
             XCTAssertFalse(ChatErrorText.isRetryable(code), code)
         }
-        for code in ["rate_limit", "provider_unavailable", "session_lost", nil, "unknown"] {
+        for code in ["rate_limit", "provider_unavailable", "session_lost", "workbench_folder_unavailable", nil, "unknown"] {
             XCTAssertTrue(ChatErrorText.isRetryable(code), code ?? "nil")
         }
     }
@@ -22,6 +22,9 @@ final class ChatErrorTextTests: XCTestCase {
                        "The assistant may already have made changes, and Watchtower couldn't check them. "
                        + "Check the item it was working on, and Inbox › Needs approval for anything still waiting, "
                        + "before asking again.")
+        // The owner's repository is reached again, never deleted (#2595 final review).
+        XCTAssertEqual(ChatErrorText.message(for: "workbench_folder_unavailable"),
+                       "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again.")
     }
 
     func testDetailIsTrimmedAndBounded() {

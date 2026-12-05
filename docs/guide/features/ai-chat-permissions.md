@@ -37,7 +37,7 @@ Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `g
 4. Manage rules in **Settings → Profile → Allowed without asking**. **Remove** makes the chat ask again from its next call.
 5. On your iPhone the same card shows **Allow**, **Allow always** and **Deny**. Without the permission grant it says "Approve on the Mac". A call too long for the phone is answered on the Mac.
 
-A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. A command rule is not tied to a folder: it applies in every chat. A rule for an edit or a read covers one folder. Add a rule only for programs and folders you trust. Edits to `.git`, `.claude` and similar folders always ask.
+A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. Every rule applies in every chat, not only the one where you pressed it. A command rule is not tied to a folder. A rule for an edit or a read covers one folder, from any chat. Add a rule only for programs and folders you trust. Edits to `.git`, `.claude` and similar folders always ask.
 
 A command with several parts (`a && b`, a pipe, a redirect, `$(…)`), a program you can run code with (`python`, `node`, `go run`), `cd` and Watchtower's own command line never get **Allow always**: each run asks. Reads never get it for `/`, a folder directly under `/`, your home folder, Documents, Desktop, Downloads or a folder holding credentials. Programs outside Watchtower's built-in list ask every time too.
 

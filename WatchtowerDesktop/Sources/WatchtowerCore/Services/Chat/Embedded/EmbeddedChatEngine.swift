@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 import Observation
 
@@ -762,8 +763,9 @@ package final class EmbeddedChatEngine {
     static func actionsOnlyText(_ actions: [AgentAction], cardsInChat: Bool = false) -> String {
         func named(_ list: [AgentAction], detail: (AgentAction) -> String) -> String {
             let parts = list.map { action in
+                let name = builtinToolName(action) ?? action.tool
                 let more = detail(action).trimmingCharacters(in: .whitespacesAndNewlines)
-                return more.isEmpty ? action.tool : "\(action.tool) (\(more))"
+                return more.isEmpty ? name : "\(name) (\(more))"
             }
             return parts.joined(separator: ", ")
         }
@@ -774,7 +776,7 @@ package final class EmbeddedChatEngine {
         let rejected = actions.filter { $0.status == "rejected" }
         var lines: [String] = []
         if !applied.isEmpty { lines.append("Done: \(named(applied) { $0.reason }).") }
-        if !failed.isEmpty { lines.append("Failed: \(named(failed) { $0.error }).") }
+        if !failed.isEmpty { lines.append("Failed: \(named(failed) { failureWords($0) }).") }
         if !pending.isEmpty {
             let place = cardsInChat ? "below" : "in Inbox › Needs approval"
             lines.append("Proposed \(pending.count) change(s) — approve or reject them \(place).")
@@ -782,6 +784,27 @@ package final class EmbeddedChatEngine {
         if !running.isEmpty { lines.append("Applying \(running.count) change(s).") }
         if !rejected.isEmpty { lines.append("Rejected: \(named(rejected) { _ in "" }).") }
         return lines.joined(separator: "\n")
+    }
+
+    /// What a failed row says in the reply: its error, or for a chat's
+    /// built-in call (Bash, Edit…) only its fixed lifecycle word — its
+    /// error is the command's raw output, which belongs on its card.
+    private static func failureWords(_ action: AgentAction) -> String {
+        guard action.tool == BuiltinCallProposal.tool else { return action.error }
+        let state = BuiltinCallProposal.state(of: action, proposal: nil)
+        switch state {
+        case .expired, .stopped, .interrupted: return BuiltinCallProposal.statusLabel(state).lowercased()
+        default: return "failed"
+        }
+    }
+
+    /// The Claude Code tool a built-in call row records (`Bash`, `Edit`…);
+    /// nil for any other row or one whose args do not name it.
+    private static func builtinToolName(_ action: AgentAction) -> String? {
+        guard action.tool == BuiltinCallProposal.tool,
+              let object = try? JSONSerialization.jsonObject(with: Data(action.argsJSON.utf8)) as? [String: Any],
+              let tool = object["tool"] as? String, !tool.isEmpty else { return nil }
+        return tool
     }
 
     /// Failure text of a turn whose recorded tool calls could not be read.
@@ -948,12 +971,29 @@ package final class EmbeddedChatEngine {
     }
 
     /// Ends a turn that has streamed nothing for `inactivityTimeout`. Run by
-    /// the watchdog; tests call it directly.
+    /// the watchdog; tests call it directly. A turn whose child waits on the
+    /// owner's card (a built-in or connector call, its own 15-minute
+    /// window) is not idle: the wait restarts the count when it ends.
     package func checkInactivity() {
         guard let current = running, clock().timeIntervalSince(current.lastEvent) >= inactivityTimeout else { return }
+        if current.hadToolMode, waitsOnTheOwner(turnID: current.turn.turnID) {
+            running?.lastEvent = clock()
+            return
+        }
         fail(.init(code: nil, message: "The assistant stopped responding (no output for "
                    + "\(Int(inactivityTimeout / 60)) min)."))
         endRunningTurn()
+    }
+
+    /// Whether the turn has a session-applied card still waiting for the
+    /// owner (the child is blocked on it); a failed read is no.
+    private func waitsOnTheOwner(turnID: String) -> Bool {
+        do {
+            return try store.actions(turnID: turnID).contains { $0.isPending && $0.isSessionApplied }
+        } catch {
+            log("reading the turn's cards: \(error)")
+            return false
+        }
     }
 
     private func flushIfDue(_ turn: LiveTurn) {

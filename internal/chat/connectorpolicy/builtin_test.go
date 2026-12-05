@@ -441,3 +441,30 @@ func TestBuiltin_SkillGetsTheCard(t *testing.T) {
 		}
 	}
 }
+
+// A hard link inside the chat's folder may be another name of a secret the
+// path lists cannot see (#2595 final review, codex P1-2): reading it gets a
+// card with no Allow always, never the automatic read inside the folder.
+func TestReadScope_HardLinkIsCard(t *testing.T) {
+	h := newBuiltinHome(t)
+	key := filepath.Join(h.home, ".ssh", "id_ed25519")
+	if err := os.WriteFile(key, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(key, filepath.Join(h.repo, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.repo, "plain.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := h.policy(h.repo, rule("Read", h.repo))
+	if d := p.Decide(call("Read", map[string]any{"file_path": "plain.txt"})); d.Verdict != Allow {
+		t.Errorf("a plain file in the folder = %+v", d)
+	}
+	for _, path := range []string{"notes.txt", filepath.Join(h.repo, "notes.txt")} {
+		d := p.Decide(call("Read", map[string]any{"file_path": path}))
+		if d.Verdict != Ask || d.AlwaysKey != "" {
+			t.Errorf("hard-linked %s = %+v; want a card with no Allow always", path, d)
+		}
+	}
+}

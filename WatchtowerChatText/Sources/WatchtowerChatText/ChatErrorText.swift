@@ -21,6 +21,9 @@ public enum ChatErrorText {
         // The session's message names the folder and why; Retry would meet the same folder, so the card asks for
         // the one fix instead.
         case "workdir_unsafe": "Watchtower's chat folder isn't private. Delete it, then send your message again."
+        // The owner's own repository: never deleted, only reached again.
+        case "workbench_folder_unavailable":
+            "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again."
         // A reply whose tool calls could not be read: a pre-approved tool may have run, so no Retry.
         case "tools_unverified":
             "The assistant may already have made changes, and Watchtower couldn't check them. "

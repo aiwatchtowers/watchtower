@@ -663,7 +663,9 @@ func TestChatRun_NoSettingSources(t *testing.T) {
 
 // A workbench chat works in the owner's repository as it is: never
 // created, never narrowed to 0700 (a group-writable repository stays so),
-// and one gone from disk is the turn's workdir_unsafe error.
+// and one gone from disk is the turn's workbench_folder_unavailable error —
+// never workdir_unsafe, whose advice is to delete the folder (#2595 final
+// review, codex P1-4).
 func TestClaudeBackend_WorkbenchWorkDirUsedAsIs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		opts, f := fakeClaude(t, "normal")
@@ -689,9 +691,17 @@ func TestClaudeBackend_WorkbenchWorkDirUsedAsIs(t *testing.T) {
 		WorkbenchWorkDir: true}).(*claudeBackend)
 	require.True(t, ok)
 	_, err := b.workDir()
+	var wf *WorkbenchFolderError
+	require.ErrorAs(t, err, &wf)
 	var wd *WorkDirError
-	require.ErrorAs(t, err, &wd)
+	assert.NotErrorAs(t, err, &wd)
 	assert.NoDirExists(t, b.opts.WorkDir, "never created")
+	ev, ok := workDirErrorEvent("t1", err)
+	require.True(t, ok)
+	assert.Equal(t, CodeWorkbenchFolderUnavailable, ev.Code)
+	assert.True(t, ev.Retryable, "Retry works once access is back")
+	assert.Contains(t, ev.Message, "restore access")
+	assert.NotContains(t, strings.ToLower(ev.Message), "delete")
 }
 
 // TestChatChild_NoSandboxNoBuiltins (the backend half): a warm child whose

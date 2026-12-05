@@ -91,7 +91,10 @@ being the latest). Today's limits sit in three layers:
   turn runs. It gets everything the target chat gets.
 - **Former draft-only chats** declare `.actions(surface: "main")` with their own
   context type/id (each is already a database conversation). The Setup
-  assistant stays `.draftOnly` (P4). The connect
+  assistant stays `.draftOnly` (P4), and so does the session decision's
+  Discuss chat, which main added after this spec (final review I-1(b)):
+  it reads the workbench folder on Claude without the gate, inside the
+  CHAT-05 sandbox like every Claude read-folder run. The connect
   assistant is not a chat and is untouched. Code question keeps its read-folder
   run and also gets the chat tool mode **on Claude only** (`--read-folder` and
   `--tools chat` become compatible there; its reads go through the gate's path
@@ -229,7 +232,7 @@ being the latest). Today's limits sit in three layers:
   path), and at daemon start for any folder whose conversation no longer exists.
   Not `~`: a first `ls ~` would raise the Documents/Desktop/Downloads prompts.
 - **No stray permission prompts.** Every Claude chat child (one-shot, warm)
-  runs inside the CHAT-05 sandbox (`internal/chat/sandbox.go`), which today
+  and every Claude read-folder run, gated or not, runs inside the CHAT-05 sandbox (`internal/chat/sandbox.go`), which today
   wraps only the claude.ai child: file access under the TCC-guarded folders
   is denied, except the chat's own cwd when a workbench folder lies inside one;
   the sandbox-denied secrets (§2) are denied too. The sandbox does **not** stop reads
@@ -363,4 +366,4 @@ cross-linked.
 
 ## As shipped
 
-What landed, and where it departs from the text above, is in [docs/features/chat-workbench-parity.md](../../features/chat-workbench-parity.md). The departures: `watchtower` is not in the subcommand table (R2); `Skill` is behind the card (ask #2119); the migration is `00220_chat_tool_rules.sql` (it also allows `Skill` rules); the six terminal-session tools stay project-only; a bound chat sees its workbench's targets and knowledge (ask #2118); the target chat may create any work item through a card (ask #2094); code execution through the options of an allowlisted program (`rg --pre`, `make -f …`) is not blocked — an Allow always rule on a program trusts what it runs from the chat's folders.
+What landed, and where it departs from the text above, is in [docs/features/chat-workbench-parity.md](../../features/chat-workbench-parity.md). The departures: `watchtower` is not in the subcommand table (R2); `Skill` is behind the card (ask #2119); the migration is `00220_chat_tool_rules.sql` (it also allows `Skill` rules); the six terminal-session tools stay project-only; a bound chat sees its workbench's targets and knowledge (ask #2118); the target chat may create any work item through a card (ask #2094); code execution through the options of an allowlisted program (`rg --pre`, `make -f …`) is not blocked — an Allow always rule on a program trusts what it runs from the chat's folders; the rules list is in Settings → Profile → Allowed without asking, not Settings → Assistant; and the session decision's Discuss chat, added on main afterwards, stays draft-only (final review I-1(b)).

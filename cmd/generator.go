@@ -290,6 +290,15 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		}
 		return gated, closeGate, nil
 	}
+	if sandboxed := wiringFor(cfg.AI.Provider).readFolderSandbox; opts.ReadFolder != "" && sandboxed != nil {
+		// A read-folder run without the gate still reads inside the file
+		// sandbox (#2595 final review I-1).
+		q, err := sandboxed(q, opts.ReadFolder, os.Stderr)
+		if err != nil {
+			return nil, noop, err
+		}
+		return q, noop, nil
+	}
 	return q, noop, nil
 }
 

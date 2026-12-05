@@ -229,6 +229,9 @@ type Client struct {
 	browserHosts []string
 	// browserProbe is the connect assistant's S1 probe (SetBrowserProbe).
 	browserProbe bool
+	// wrap, when set (SetChildWrap), starts a run without stream-json input
+	// inside the file sandbox: a read-folder run (#2595 final review I-1).
+	wrap func(bin string, args []string) (string, []string)
 }
 
 // EmitToolEvents switches Query onto the chat events `ai query --events v2`
@@ -254,18 +257,23 @@ func (c *Client) SetMaxTurns(n int) { c.maxTurns = n }
 
 // childEnviron is the child's environment: os.Environ() plus the rich PATH,
 // or, with SetChildEnv, exactly that env (any PATH entry dropped) plus the
-// rich PATH.
+// rich PATH; a gated chat run (chatGated) also keeps its shell in the start
+// folder (claude.KeepStartFolderEnv).
 func (c *Client) childEnviron() []string {
-	if !c.childEnvSet {
-		return append(os.Environ(), "PATH="+claude.RichPATH())
-	}
-	env := make([]string, 0, len(c.childEnv)+1)
-	for _, e := range c.childEnv {
-		if !strings.HasPrefix(e, "PATH=") {
-			env = append(env, e)
+	base := os.Environ()
+	if c.childEnvSet {
+		base = make([]string, 0, len(c.childEnv)+2)
+		for _, e := range c.childEnv {
+			if !strings.HasPrefix(e, "PATH=") {
+				base = append(base, e)
+			}
 		}
 	}
-	return append(env, "PATH="+claude.RichPATH())
+	env := append(base, "PATH="+claude.RichPATH())
+	if c.chatGated() {
+		env = append(env, claude.KeepStartFolderEnv)
+	}
+	return env
 }
 
 // GroupKillGrace is how long a CLI child (ConfigureChild, e.g. an
@@ -368,6 +376,12 @@ func (c *Client) SetReadFolder(dir string) { c.readFolder = dir }
 // hook) and project agents never run on a chat turn. A read folder
 // (SetReadFolder) still decides where the child runs.
 func (c *Client) SetChatWorkDir(dir string) { c.chatWorkDir = dir }
+
+// SetChildWrap starts the CLI of a run without stream-json input inside
+// wrap (chat.ChildSandbox.Command): a read-folder run reads its folder
+// inside the chat's file sandbox (CHAT-05), gate or not. A stream-json run
+// keeps StreamJSONHooks.Wrap.
+func (c *Client) SetChildWrap(wrap func(bin string, args []string) (string, []string)) { c.wrap = wrap }
 
 // SetDBPath points the MCP server's --db-path at path (the database file a
 // chat run's handle has open, absolute: the child runs in the chat's
@@ -1288,7 +1302,11 @@ func (c *Client) QuerySync(ctx context.Context, systemPrompt, userMessage, _ str
 		return c.queryStreamJSON(ctx, systemPrompt, userMessage)
 	}
 	args, promptStdin, payloads := c.buildArgs(systemPrompt, userMessage, "json")
-	cmd := exec.CommandContext(ctx, c.claudeCmd, args...)
+	name, argv, err := c.queryProgram(args)
+	if err != nil {
+		return "", nil, err
+	}
+	cmd := exec.CommandContext(ctx, name, argv...)
 	// cmd.Output starts the child before it blocks; the parent's read ends
 	// close once it returns (the child holds its own).
 	_, closePayloads, err := fsutil.AttachPayloads(cmd, payloads...)

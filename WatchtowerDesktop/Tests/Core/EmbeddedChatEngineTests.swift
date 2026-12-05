@@ -358,6 +358,20 @@ final class EmbeddedChatEngineTests: XCTestCase {
             """)
     }
 
+    /// A chat's built-in call that failed is named by its tool and a fixed
+    /// word: its error is the command's raw output, never copied into the
+    /// reply (#2595 final review, codex P2-6).
+    func testActionsOnlyTurnNeverCopiesABuiltinCallsOutput() {
+        func row(_ error: String) -> AgentAction {
+            AgentAction(id: 1, tool: BuiltinCallProposal.tool, external: true,
+                        argsJSON: #"{"tool":"Bash","input":{"command":"cat secrets"},"cwd":"/w"}"#,
+                        status: "failed", error: error)
+        }
+        XCTAssertEqual(EmbeddedChatEngine.actionsOnlyText([row("AKIA-raw-output\nmore")]), "Failed: Bash (failed).")
+        XCTAssertEqual(EmbeddedChatEngine.actionsOnlyText([row(BuiltinCallProposal.interrupted)]),
+                       "Failed: Bash (interrupted).")
+    }
+
     /// One tool-mode turn that wrote no prose while its tool calls recorded
     /// `actions` (status, reason, error); returns its stored reply, and
     /// checks no Retry is offered (it would repeat the calls).
@@ -940,6 +954,38 @@ final class EmbeddedChatEngineTests: XCTestCase {
         XCTAssertEqual(engine.messages.last?.message.text, "start")
         XCTAssertTrue(engine.canRetry)
         XCTAssertEqual(gate.active.count, 0)
+    }
+
+    /// A child blocked on the owner's built-in card (15-minute window) is
+    /// not idle: the 10-minute watchdog leaves the turn alone while the
+    /// card waits, and counts again once it is answered (#2595 final
+    /// review, codex P2-5).
+    func testAPendingCardKeepsTheTurnAlive() async throws {
+        let engine = makeEngine(spec: spec(toolAccess: .actions(surface: "main")))
+        engine.send("run it")
+        await engine.finished()
+        let turnID = try XCTUnwrap(ai.calls.first?.toolMode?.turnID)
+        let conv = conversationID
+        let cardID = try await pool.write { db in
+            try TestDatabase.insertAgentAction(db, tool: BuiltinCallProposal.tool, external: true,
+                                               argsJSON: #"{"tool":"Bash","input":{"command":"make"}}"#,
+                                               conversationID: conv, turnID: turnID, status: "pending")
+        }
+        ai.emit(.text("start"))
+        expectTrue(await waitForCondition { engine.liveTurn?.fullText == "start" })
+        clock.advance(601)
+        engine.checkInactivity()
+        await engine.finished()
+        XCTAssertTrue(engine.isStreaming, "the card still waits")
+
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE agent_actions SET status = 'approved' WHERE id = ?", arguments: [cardID])
+        }
+        clock.advance(601)
+        engine.checkInactivity()
+        await engine.finished()
+        XCTAssertFalse(engine.isStreaming, "answered: the count runs again")
+        XCTAssertEqual(engine.messages.last?.message.status, "error")
     }
 
     func testAnActionSurfaceMayAnswerWithNoText() async throws {

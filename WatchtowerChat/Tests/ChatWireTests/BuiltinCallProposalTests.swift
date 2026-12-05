@@ -237,6 +237,15 @@ final class BuiltinCallProposalTests: XCTestCase {
         XCTAssertEqual(EditDiff.lines(before: nil, after: "hello\n").unified, "+hello")
     }
 
+    /// A line that changes only its Unicode spelling (precomposed "é" to "e" + U+0301) is a changed line: the diff
+    /// compares bytes, never Swift's canonical String equality (#2595 final review, codex P3-10).
+    func testCanonicallyEqualLinesStillDiffer() {
+        let diff = EditDiff.lines(before: "a\ncaf\u{E9}\nz\n", after: "a\ncafe\u{301}\nz\n")
+        XCTAssertEqual(diff.stat, "(+1 −1)")
+        XCTAssertEqual(diff.unified, " a\n-caf\u{E9}\n+cafe\u{301}\n z")
+        XCTAssertEqual(EditDiff.lines(before: "caf\u{E9}\n", after: "cafe\u{301}\n").stat, "(+1 −1)", "the head's own line")
+    }
+
     /// Only a final newline changed (#2595 fix round 2): the change shows, the side without one marked as `diff -u` does.
     func testFinalNewlineChangeShows() {
         let added = EditDiff.lines(before: "hello", after: "hello\n")

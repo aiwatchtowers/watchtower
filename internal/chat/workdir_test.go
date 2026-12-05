@@ -502,6 +502,54 @@ func TestChatCwd_WorkbenchFolderOrOwn(t *testing.T) {
 	assert.True(t, own)
 }
 
+// TestChatCwd_UnreachableWorkbenchFolderFailsTheRun (#2595 final review,
+// codex P1-4, P2-8): a home folder that is there but cannot be checked (no
+// access) fails the run with a *WorkbenchFolderError — never the own
+// folder's fallback, never the delete advice of a *WorkDirError.
+func TestChatCwd_UnreachableWorkbenchFolderFailsTheRun(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	d := db.OpenTestDB(t)
+	ws := testDBPath(t)
+	parent := t.TempDir()
+	folder, err := db.ResolveWorkbenchFolder(parent, nil)
+	require.NoError(t, err)
+	folder = filepath.Join(folder, "repo")
+	require.NoError(t, os.Mkdir(folder, 0o700))
+	wb, err := d.CreateWorkbench("Acme", folder)
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(filepath.Dir(folder), 0o000))
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(folder), 0o700) })
+
+	_, _, err = ChatCwd(d, ws, 5, wb)
+	var wf *WorkbenchFolderError
+	require.ErrorAs(t, err, &wf)
+	assert.Equal(t, folder, wf.Dir)
+	var wd *WorkDirError
+	assert.NotErrorAs(t, err, &wd)
+	assert.NoDirExists(t, ChatWorkDir(ws, 5), "no fallback to the own folder")
+}
+
+// TestEnsureChatWorkDir_NarrowsAnOpenFolder (#2595 final review, codex
+// P2-7): a chat-work level that was already there and open to others is
+// narrowed to 0700 before the chat uses it.
+func TestEnsureChatWorkDir_NarrowsAnOpenFolder(t *testing.T) {
+	ws := testDBPath(t)
+	dir := ChatWorkDir(ws, 3)
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	for _, level := range []string{filepath.Dir(filepath.Dir(dir)), filepath.Dir(dir), dir} {
+		require.NoError(t, os.Chmod(level, 0o777))
+	}
+	got, err := EnsureChatWorkDir(ws, 3)
+	require.NoError(t, err)
+	for _, level := range []string{filepath.Dir(filepath.Dir(got)), filepath.Dir(got), got} {
+		info, err := os.Stat(level)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), level)
+	}
+}
+
 // TestChatWorkDir_DeleteWaitsForLiveTurn (spec failure table "Conversation
 // deleted during a live turn"): the delete polls while the run holds the
 // folder and removes it once the run let go.

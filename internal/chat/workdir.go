@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -143,11 +144,28 @@ func ownedDir(dir string) error {
 }
 
 // ensureOwnedDir creates dir (0700) when missing and checks it (ownedDir).
+// One that was already there and that others may enter (an old umask, a
+// manual chmod) is narrowed to 0700 before it is used; one that cannot be
+// narrowed is refused.
 func ensureOwnedDir(dir string) error {
-	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+	err := os.Mkdir(dir, 0o700)
+	if err != nil && !errors.Is(err, os.ErrExist) {
 		return fmt.Errorf("creating the chat's work folder: %w", err)
 	}
-	return ownedDir(dir)
+	if err := ownedDir(dir); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return &WorkDirError{Dir: dir, Reason: "others can open it and it cannot be narrowed: " + err.Error()}
+	}
+	return nil
 }
 
 // rootChecked reports whether dbPath's chat-work levels exist and are this
@@ -187,15 +205,22 @@ func EnsureChatWorkDir(dbPath string, conv int64) (string, error) {
 // ChatCwd is where conv's Claude child runs: the home folder of workbench
 // workbenchID when it is > 0 and the folder exists (own false), else the
 // chat's own folder, created (own true). A workbench deleted, or a home
-// folder gone from disk, falls back to the own folder: the next turn of a
-// chat whose workbench went away works there.
+// folder gone from disk (or no longer a folder), falls back to the own
+// folder: the next turn of a chat whose workbench went away works there. A
+// home folder that is there but cannot be checked (no access, an I/O
+// error) fails the run (*WorkbenchFolderError): the chat never silently
+// moves out of the owner's repository.
 func ChatCwd(d *db.DB, dbPath string, conv, workbenchID int64) (cwd string, own bool, err error) {
 	if workbenchID > 0 {
 		f, err := d.HomeFolder(context.Background(), workbenchID)
 		switch {
 		case err == nil:
-			if info, serr := os.Stat(f.FolderPath); serr == nil && info.IsDir() {
+			info, serr := os.Stat(f.FolderPath)
+			switch {
+			case serr == nil && info.IsDir():
 				return f.FolderPath, false, nil
+			case serr != nil && !errors.Is(serr, fs.ErrNotExist):
+				return "", false, &WorkbenchFolderError{Dir: f.FolderPath, Err: serr}
 			}
 		case !errors.Is(err, db.ErrWorkbenchNotFound):
 			return "", false, fmt.Errorf("reading the chat's workbench folder: %w", err)

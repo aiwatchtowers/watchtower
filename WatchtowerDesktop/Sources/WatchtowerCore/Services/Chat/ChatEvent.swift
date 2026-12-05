@@ -13,6 +13,9 @@ package enum ChatErrorCode: String, Equatable, Sendable {
     case interrupted
     case internalError = "internal"
     case workDirUnsafe = "workdir_unsafe"
+    /// The chat's workbench folder is there but cannot be used now: the
+    /// owner restores access or reopens the chat (retryable).
+    case workbenchFolderUnavailable = "workbench_folder_unavailable"
     /// A reply with no text whose recorded tool calls could not be read: a
     /// pre-approved tool may have run, so it is never retried.
     case toolsUnverified = "tools_unverified"

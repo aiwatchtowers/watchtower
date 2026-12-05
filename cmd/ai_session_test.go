@@ -50,6 +50,17 @@ func TestAISession_RequiresConversation(t *testing.T) {
 	assert.ErrorContains(t, err, "--conversation")
 }
 
+// A negative --chat-workbench is refused, as mcp refuses it (#2595 final
+// review M-4), before any database work.
+func TestAISession_RefusesANegativeChatWorkbench(t *testing.T) {
+	resetAISessionFlags(t)
+	aiSessionFlagConversation, aiSessionFlagChatWorkbench = 3, -1
+	t.Cleanup(func() { aiSessionFlagChatWorkbench = 0 })
+	aiSessionCmd.SetOut(io.Discard)
+	err := aiSessionCmd.RunE(aiSessionCmd, nil)
+	assert.ErrorContains(t, err, "--chat-workbench must be a workbench id, got -1")
+}
+
 func TestAISession_EndToEndWithFakeClaude(t *testing.T) {
 	claudeAILoginEnv(t)
 	fake := filepath.Join(t.TempDir(), "claude")

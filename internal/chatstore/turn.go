@@ -32,6 +32,7 @@ var knownErrorCodes = map[string]bool{
 	chat.CodeAuth: true, chat.CodeRateLimit: true, codeQuotaExhausted: true, chat.CodeProviderUnavailable: true,
 	chat.CodeSessionLost: true, chat.CodeAttachmentUnsupported: true, chat.CodeInterrupted: true,
 	chat.CodeInternal: true, chat.CodeWorkDirUnsafe: true, chat.CodeToolsUnverified: true,
+	chat.CodeWorkbenchFolderUnavailable: true,
 }
 
 // Failure is a failed (or cut) turn's error, as the assistant row keeps it.

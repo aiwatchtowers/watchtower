@@ -157,3 +157,9 @@ func TestClaudeAIAvailability_PolicyOff(t *testing.T) {
 	assert.True(t, on)
 	assert.Empty(t, reason)
 }
+
+// TestClaudeEnv_KeepsTheStartFolder (#2595 final review, codex P1-1): every
+// warm chat child keeps its shell in the start folder after each Bash call.
+func TestClaudeEnv_KeepsTheStartFolder(t *testing.T) {
+	assert.Contains(t, claudeEnv(ClaudeOptions{}), claude.KeepStartFolderEnv)
+}

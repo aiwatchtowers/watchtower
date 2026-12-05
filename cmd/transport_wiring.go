@@ -48,6 +48,10 @@ type transportWiring struct {
 	// gate's cleanup; nil = the transport has no gate (its chat runs keep
 	// their own flags).
 	queryChatGate func(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error)
+	// readFolderSandbox puts a read-folder run outside the gate (no
+	// --tools chat, or the chat built-ins off) inside the chat's file
+	// sandbox; nil = the transport has its own (codex's read-only sandbox).
+	readFolderSandbox func(q ai.Provider, folder string, warn io.Writer) (ai.Provider, error)
 }
 
 // queryGateWiring is what a one-shot chat run's gate is built from.
@@ -84,7 +88,7 @@ var (
 // never meets a registered provider it cannot wire.
 var wirings = map[string]transportWiring{
 	"claude": {newChatBackend: newClaudeChatBackend, newAgentClient: newClaudeAgentClient, slackLive: claudeSlackLiveWiring,
-		queryChatGate: newClaudeQueryChatGate},
+		queryChatGate: newClaudeQueryChatGate, readFolderSandbox: sandboxClaudeReadFolder},
 	"codex":  {newChatBackend: newCodexChatBackend, newAgentClient: newCodexAgentClient, slackLive: codexSlackLiveWiring},
 	"ollama": {newChatBackend: newRuntimeBChatBackend},
 }
@@ -240,6 +244,29 @@ func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func
 	c.SetStreamJSONInput(true)
 	c.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: g, Wrap: sandbox.Command})
 	return q, func() { closeGate(); cleanup() }, nil
+}
+
+// sandboxClaudeReadFolder runs a one-shot Claude read-folder run that has
+// no chat gate — a Discuss chat on a session decision, a run with the chat
+// built-ins off — inside the chat's file sandbox (chatSandboxFor the
+// folder): every Claude child reading a folder does, gate or not (#2595
+// final review I-1). Without the sandbox it reads no file: ToolSearch
+// alone in the folder, and its reply starts with ai.SandboxlessNotice, as
+// the gated run's (newClaudeQueryChatGate).
+func sandboxClaudeReadFolder(q ai.Provider, folder string, warn io.Writer) (ai.Provider, error) {
+	c, ok := q.(*ai.Client)
+	if !ok {
+		return nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
+	}
+	sandbox, err := chatSandboxFor(folder)
+	if err != nil {
+		warnSandboxless(warn, err)
+		c.SetReadFolder("")
+		c.SetChatWorkDir(folder)
+		return sandboxlessQuerier{q}, nil
+	}
+	c.SetChildWrap(sandbox.Command)
+	return q, nil
 }
 
 // newCodexChatBackend is stateless per turn: the backend replays the

@@ -209,6 +209,15 @@ func mcpModeOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 
 // checkMCPModeFlags refuses the flag combinations no mode accepts, before
 // anything touches the database.
+// checkChatWorkbenchFlag refuses a negative --chat-workbench: 0 is none,
+// anything else a workbench id (mcp, ai query and ai session alike).
+func checkChatWorkbenchFlag(id int64) error {
+	if id < 0 {
+		return fmt.Errorf("--%s must be a workbench id, got %d", chatWorkbenchFlag, id)
+	}
+	return nil
+}
+
 func checkMCPModeFlags() error {
 	if mcpFlagChatProject != 0 && !mcpFlagChat {
 		return errors.New("--chat-project requires --chat")
@@ -216,8 +225,8 @@ func checkMCPModeFlags() error {
 	if mcpFlagChatWorkbench != 0 && !mcpFlagChat {
 		return errors.New("--" + chatWorkbenchFlag + " requires --chat")
 	}
-	if mcpFlagChatWorkbench < 0 {
-		return fmt.Errorf("--%s must be a workbench id, got %d", chatWorkbenchFlag, mcpFlagChatWorkbench)
+	if err := checkChatWorkbenchFlag(mcpFlagChatWorkbench); err != nil {
+		return err
 	}
 	if err := checkMCPAutomationFlags(); err != nil {
 		return err

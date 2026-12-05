@@ -399,10 +399,11 @@ func claudeArgs(o ClaudeOptions, promptFile, mcpFile string) []string {
 }
 
 // claudeEnv is the child's environment: this process's, a PATH that finds
-// the CLI's own helpers, the claude.ai mode values, then the extra
+// the CLI's own helpers, the shell kept in the start folder
+// (claude.KeepStartFolderEnv), the claude.ai mode values, then the extra
 // ClaudeOptions.Env (a later entry of a key wins).
 func claudeEnv(o ClaudeOptions) []string {
-	env := append(os.Environ(), "PATH="+claude.RichPATH())
+	env := append(os.Environ(), "PATH="+claude.RichPATH(), claude.KeepStartFolderEnv)
 	env = append(env, claudeAIEnv(o.ClaudeAI)...)
 	return append(env, o.Env...)
 }
@@ -1299,8 +1300,12 @@ func (b *claudeBackend) workDir() (string, error) {
 	if b.opts.WorkbenchWorkDir {
 		// The owner's repository: it exists (ChatCwd checked) and is never
 		// created or narrowed here; one gone since is the turn's error.
-		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-			return "", &WorkDirError{Dir: dir, Reason: "the workbench folder is gone"}
+		info, err := os.Stat(dir)
+		switch {
+		case err != nil:
+			return "", &WorkbenchFolderError{Dir: dir, Err: err}
+		case !info.IsDir():
+			return "", &WorkbenchFolderError{Dir: dir, Err: errors.New("it is not a folder")}
 		}
 		return dir, nil
 	}
@@ -1329,8 +1334,29 @@ func (e *WorkDirError) Error() string {
 	return fmt.Sprintf("Watchtower's chat folder %s isn't private (%s); delete it and try again.", e.Dir, e.Reason)
 }
 
-// workDirErrorEvent maps a *WorkDirError to the protocol error event.
+// WorkbenchFolderError is a chat's workbench folder — the owner's own
+// repository — that cannot be used now (no access, a disk not mounted, gone
+// since the session started). Unlike a *WorkDirError it is never Watchtower's
+// to delete: the owner restores access or reopens the chat. The session maps
+// it to "workbench_folder_unavailable" (retryable once access is back).
+type WorkbenchFolderError struct {
+	Dir string
+	Err error
+}
+
+func (e *WorkbenchFolderError) Error() string {
+	return fmt.Sprintf("The workbench folder %s is unavailable (%v): restore access to it, or reopen the chat.", e.Dir, e.Err)
+}
+
+func (e *WorkbenchFolderError) Unwrap() error { return e.Err }
+
+// workDirErrorEvent maps a *WorkDirError or a *WorkbenchFolderError to the
+// protocol error event.
 func workDirErrorEvent(turnID string, err error) (Event, bool) {
+	var wf *WorkbenchFolderError
+	if errors.As(err, &wf) {
+		return errorEvent(turnID, CodeWorkbenchFolderUnavailable, wf.Error(), true), true
+	}
 	var we *WorkDirError
 	if !errors.As(err, &we) {
 		return Event{}, false

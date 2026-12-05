@@ -486,9 +486,12 @@ public struct EditDiff: Equatable, Sendable {
             if !endsInNewline(after), !new.isEmpty { new[new.count - 1] += noNewlineMark }
         }
         var head = 0
-        while head < old.count, head < new.count, old[head] == new[head] { head += 1 }
+        // Byte for byte: Swift's String == folds canonically equal text ("é" and "e" + U+0301), which would hide a
+        // line the edit does change.
+        func same(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
+        while head < old.count, head < new.count, same(old[head], new[head]) { head += 1 }
         var tail = 0
-        while tail < old.count - head, tail < new.count - head, old[old.count - 1 - tail] == new[new.count - 1 - tail] {
+        while tail < old.count - head, tail < new.count - head, same(old[old.count - 1 - tail], new[new.count - 1 - tail]) {
             tail += 1
         }
         let removed = old[head ..< old.count - tail]

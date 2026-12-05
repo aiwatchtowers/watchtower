@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,8 +205,12 @@ func chatLeaseLiveness(dir string) tools.SessionLiveness {
 		if !ok {
 			return tools.SessionUnknown
 		}
-		if _, err := os.Stat(path); err != nil {
+		// No file (or no folder for one): no lease to ask. Any other doubt
+		// (no access, an I/O error) keeps the row, as the probe's does.
+		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return tools.SessionUnknown
+		} else if err != nil {
+			return tools.SessionLive // cannot tell: never expire a run that may be alive
 		}
 		held, err := fsutil.ProbeLockFile(path)
 		switch {

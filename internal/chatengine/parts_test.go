@@ -337,3 +337,12 @@ func TestErrorText_ToolsUnverifiedSendsTheOwnerToTheItemFirst(t *testing.T) {
 		ErrorText("tools_unverified", ""))
 	assert.False(t, errorRetryable("tools_unverified"))
 }
+
+// TestErrorText_WorkbenchFolderUnavailableNeverSaysDelete (#2595 final
+// review, codex P1-4): the owner's repository is reached again, never
+// deleted; Retry works once access is back (WatchtowerChatText's twin).
+func TestErrorText_WorkbenchFolderUnavailableNeverSaysDelete(t *testing.T) {
+	assert.Equal(t, "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again.",
+		ErrorText("workbench_folder_unavailable", ""))
+	assert.True(t, errorRetryable("workbench_folder_unavailable"))
+}

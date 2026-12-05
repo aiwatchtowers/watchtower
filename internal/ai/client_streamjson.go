@@ -185,15 +185,20 @@ func (in *streamInput) close() {
 	})
 }
 
-// queryProgram is the program Query starts for args: the CLI itself, or on
-// a stream-json run the CLI inside its file sandbox (StreamJSONHooks.Wrap,
-// required there: none refuses the run).
+// queryProgram is the program a run starts for args: the CLI itself, or
+// the CLI inside its file sandbox — on a stream-json run
+// (StreamJSONHooks.Wrap, required there: none refuses the run), or on
+// another run given one (SetChildWrap).
 func (c *Client) queryProgram(args []string) (string, []string, error) {
-	if !c.streamJSON {
-		return c.claudeCmd, args, nil
+	wrap := c.wrap
+	if c.streamJSON {
+		if c.streamHooks.Wrap == nil {
+			return "", nil, ErrStreamJSONNoSandbox
+		}
+		wrap = c.streamHooks.Wrap
 	}
-	if c.streamHooks.Wrap == nil {
-		return "", nil, ErrStreamJSONNoSandbox
+	if wrap == nil {
+		return c.claudeCmd, args, nil
 	}
 	// Resolved first: under the sandbox the program started is its wrapper,
 	// so a missing CLI would not fail the start.
@@ -201,7 +206,7 @@ func (c *Client) queryProgram(args []string) (string, []string, error) {
 	if err != nil {
 		return "", nil, classifyError(err, "")
 	}
-	name, argv := c.streamHooks.Wrap(bin, args)
+	name, argv := wrap(bin, args)
 	return name, argv, nil
 }
 

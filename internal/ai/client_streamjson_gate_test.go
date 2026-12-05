@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/claude"
 )
 
 // recordingGate is a StreamGate that answers every control request with an
@@ -310,5 +312,24 @@ exit 0
 	case <-time.After(10 * time.Second): // a failure bound only: a passing run ends at once
 		cancel()
 		t.Fatal("the run hung on its second result")
+	}
+}
+
+// TestChildEnviron_GatedChatKeepsTheStartFolder (#2595 final review, codex
+// P1-1): a gated chat run's CLI puts its shell back in the start folder after
+// every Bash call, so a `cd` never moves where the gate placed the next
+// command's relative paths; a run without the gate is unchanged.
+func TestChildEnviron_GatedChatKeepsTheStartFolder(t *testing.T) {
+	SetChatBuiltinsForTest(t, true)
+	plain := NewClient("m", "", "claude")
+	assert.NotContains(t, plain.childEnviron(), claude.KeepStartFolderEnv)
+	for _, set := range []bool{false, true} {
+		c := NewClient("m", "", "claude")
+		if set {
+			c.SetChildEnv([]string{"A=1"})
+		}
+		c.SetStreamJSONInput(true)
+		c.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: passWrap})
+		assert.Contains(t, c.childEnviron(), claude.KeepStartFolderEnv, "SetChildEnv=%v", set)
 	}
 }

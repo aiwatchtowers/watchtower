@@ -177,6 +177,20 @@ func TestChatLease_UnwritableFolderStillRuns(t *testing.T) {
 	assert.Equal(t, tools.SessionUnknown, chatLeaseLiveness(t.TempDir())("../x"), "a token never names a path outside")
 }
 
+// A lease that cannot be checked (its folder unreadable) keeps its rows:
+// only a missing file is "no lease to ask" (#2595 final review, codex P2-9).
+func TestChatLease_UncheckableLeaseKeepsTheRow(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any folder")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tok"+chatLeaseExt), nil, 0o600))
+	require.NoError(t, os.Chmod(dir, 0o000))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	assert.Equal(t, tools.SessionLive, chatLeaseLiveness(dir)("tok"))
+	assert.Equal(t, tools.SessionUnknown, chatLeaseLiveness(t.TempDir())("gone"))
+}
+
 // A run that crashed with two cards open (on another conversation, fresh,
 // so only its lease can say it is dead): one sweep expires both, and only
 // then is its lease file removed (codex r1 P2-2).
@@ -380,7 +394,7 @@ func TestActionsApproveAlways_RuleErrorOnRow(t *testing.T) {
 	database := writeActionsConfig(t)
 	id := insertBuiltinRow(t, database, 7, "pending", "Nope\x00curl", 0)
 
-	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "rule not saved:")
 	row := actionRow(t, database, id)
@@ -401,7 +415,7 @@ func TestActionsApproveAlways_RuleErrorOnRow(t *testing.T) {
 func TestAllowAlways_RuleWriteFailureStillAllowsOnce(t *testing.T) {
 	database := writeActionsConfig(t)
 	id := insertBuiltinRow(t, database, 7, "pending", connectorpolicy.AlwaysKey("Bash", "curl"), 0)
-	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
 	require.NoError(t, err, out)
 	assert.NotContains(t, out, "rule not saved")
 	row := actionRow(t, database, id)
@@ -414,12 +428,12 @@ func TestAllowAlways_RuleWriteFailureStillAllowsOnce(t *testing.T) {
 	assert.Equal(t, "curl", rules[0].Pattern)
 
 	none := insertBuiltinRow(t, database, 7, "pending", "", 0)
-	_, err = runActions(t, "approve", strconv.FormatInt(none, 10), "--always")
+	_, err = runActions(t, "approve", strconv.FormatInt(none, 10), "--always", "--args-sha256", seenDigest(t, database, none))
 	require.Error(t, err)
 	assert.Equal(t, "pending", actionRow(t, database, none).Status)
 
 	bad := insertBuiltinRow(t, database, 7, "pending", "no separator", 0)
-	out, err = runActions(t, "approve", strconv.FormatInt(bad, 10), "--always")
+	out, err = runActions(t, "approve", strconv.FormatInt(bad, 10), "--always", "--args-sha256", seenDigest(t, database, bad))
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "rule not saved: the card's rule is malformed")
 	assert.Equal(t, "approved", actionRow(t, database, bad).Status)
@@ -435,10 +449,10 @@ func TestAllowAlways_RefusedApproveSavesNoRule(t *testing.T) {
 	_, err := runActions(t, "approve", strconv.FormatInt(stale, 10), "--always", "--args-sha256", "deadbeef")
 	require.Error(t, err)
 	patched := insertBuiltinRow(t, database, 7, "pending", key, 0)
-	_, err = runActions(t, "approve", strconv.FormatInt(patched, 10), "--always", "--patch", `{"input":{}}`)
+	_, err = runActions(t, "approve", strconv.FormatInt(patched, 10), "--always", "--args-sha256", seenDigest(t, database, patched), "--patch", `{"input":{}}`)
 	require.Error(t, err)
 	rejected := insertBuiltinRow(t, database, 7, "rejected", key, 0)
-	_, err = runActions(t, "approve", strconv.FormatInt(rejected, 10), "--always")
+	_, err = runActions(t, "approve", strconv.FormatInt(rejected, 10), "--always", "--args-sha256", seenDigest(t, database, rejected))
 	require.Error(t, err)
 
 	rules, err := database.ListChatToolRules()
@@ -462,7 +476,7 @@ func TestBuiltinCall_RuleErrorSurvivesFinish(t *testing.T) {
 		Cwd: "/work/acme", AlwaysKey: "Nope\x00curl", AlwaysLabel: "Allow any “curl” command always", Reason: "runs a command"})
 	require.NoError(t, err)
 
-	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always", "--args-sha256", seenDigest(t, database, id))
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "rule not saved:")
 	got, ok, err := sink.ClaimApproved(context.Background(), id)
@@ -877,4 +891,25 @@ func TestChatLease_SweepCountsWhileTheCandidateIsLocked(t *testing.T) {
 	assert.Positive(t, counts)
 	assert.Zero(t, unlockedCounts, "a count ran with the candidate unlocked")
 	assert.NoFileExists(t, path)
+}
+
+// seenDigest is the args digest the owner's card shows for row id.
+func seenDigest(t *testing.T, database *db.DB, id int64) string {
+	t.Helper()
+	return tools.ArgsSHA256(actionRow(t, database, id).ArgsJSON)
+}
+
+// TestActionsApproveAlways_NeedsTheSeenDigest (#2595 final review M-2,
+// codex P1-3): --always without --args-sha256 is a usage error that
+// approves nothing and saves no rule, as the Inbox and the phone refuse it.
+func TestActionsApproveAlways_NeedsTheSeenDigest(t *testing.T) {
+	database := writeActionsConfig(t)
+	id := insertBuiltinRow(t, database, 7, "pending", connectorpolicy.AlwaysKey("Bash", "curl"), 0)
+	out, err := runActions(t, "approve", strconv.FormatInt(id, 10), "--always")
+	require.Error(t, err, out)
+	assert.Contains(t, err.Error(), "--args-sha256")
+	assert.Equal(t, "pending", actionRow(t, database, id).Status)
+	rules, err := database.ListChatToolRules()
+	require.NoError(t, err)
+	assert.Empty(t, rules)
 }

@@ -179,3 +179,39 @@ func TestChatRun_NoSettingSources(t *testing.T) {
 	require.NoError(t, err)
 	assertFlagValue(t, ordinary, "--setting-sources", "project,local")
 }
+
+// TestClient_ChildWrapStartsBothRunsInside (#2595 final review I-1): a run
+// without stream-json input given a wrap (SetChildWrap) starts its CLI
+// through it — QuerySync and Query alike — so a read-folder run with no
+// chat gate still reads inside the file sandbox.
+func TestClient_ChildWrapStartsBothRunsInside(t *testing.T) {
+	bin := writeMockClaude(t, `cat >/dev/null
+if [ "$WRAPPED" = 1 ]; then w=inside; else w=outside; fi
+case "$*" in
+*"--output-format json"*) printf '{"type":"result","subtype":"success","result":"%s"}\n' "$w" ;;
+*) printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n{"type":"result","subtype":"success","result":""}\n' "$w" ;;
+esac
+`)
+	wrap := func(b string, args []string) (string, []string) {
+		return "/usr/bin/env", append([]string{"WRAPPED=1", b}, args...)
+	}
+	for _, wrapped := range []bool{false, true} {
+		c := NewClient("m", "", bin)
+		c.SetReadFolder(t.TempDir())
+		want := "outside"
+		if wrapped {
+			c.SetChildWrap(wrap)
+			want = "inside"
+		}
+		out, _, err := c.QuerySync(context.Background(), "sys", "msg", "")
+		require.NoError(t, err)
+		assert.Equal(t, want, out, "QuerySync")
+		chunks, errc, _ := c.Query(context.Background(), "sys", "msg", "")
+		var text strings.Builder
+		for ch := range chunks {
+			text.WriteString(ch.Text)
+		}
+		require.NoError(t, <-errc)
+		assert.Equal(t, want, text.String(), "Query")
+	}
+}

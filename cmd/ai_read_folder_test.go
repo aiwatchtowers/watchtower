@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -734,4 +735,57 @@ ai:
 	require.NoError(t, json.Unmarshal([]byte(stdout[0]), &ev), stdout[0])
 	assert.Equal(t, "error", ev.Type)
 	assert.Equal(t, "required_capability_missing", ev.Reason)
+}
+
+// TestAIQueryReadFolder_WithoutGateRunsInsideTheSandbox (#2595 final review
+// I-1): a Claude read-folder run with no chat gate (no --tools chat: the
+// session decision's Discuss chat) starts its CLI inside the chat's file
+// sandbox; without the sandbox it reads no file — ToolSearch alone, the
+// folder still its cwd — and its reply opens with the notice.
+func TestAIQueryReadFolder_WithoutGateRunsInsideTheSandbox(t *testing.T) {
+	oldTools, oldModel := aiFlagTools, aiFlagModel
+	t.Cleanup(func() { aiFlagTools, aiFlagModel = oldTools, oldModel })
+	aiFlagTools, aiFlagModel = "", "sonnet"
+	run := func(t *testing.T, f readFolderFixture) string {
+		t.Helper()
+		cfg := &config.Config{ActiveWorkspace: "test-ws", ClaudePath: filepath.Join(filepath.Dir(f.config), "claude")}
+		cfg.AI.Provider = "claude"
+		q, cleanup, err := newQueryClient(cfg, f.dbPath, transport.Options{ReadFolder: f.folder})
+		require.NoError(t, err)
+		t.Cleanup(cleanup)
+		chunks, errc, _ := q.Query(context.Background(), "sys", "hi", "")
+		var text strings.Builder
+		for c := range chunks {
+			text.WriteString(c.Text)
+		}
+		require.NoError(t, <-errc)
+		return text.String()
+	}
+
+	t.Run("sandbox", func(t *testing.T) {
+		f := newReadFolderFixture(t)
+		log := standInSandbox(t)
+		parts := strings.Split(run(t, f), "|")
+		require.Len(t, parts, 4)
+		assert.Equal(t, f.folder, parts[0], "cwd")
+		assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3])
+		argv := readLines(t, log)
+		// The log holds the sandbox's own probe (/usr/bin/true) first.
+		claude := filepath.Join(filepath.Dir(f.config), "claude")
+		i := slices.Index(argv, claude)
+		require.Positive(t, i, "the CLI started through sandbox-exec: %v", argv)
+		assert.Equal(t, "--", argv[i-1])
+	})
+	t.Run("no sandbox", func(t *testing.T) {
+		f := newReadFolderFixture(t)
+		noSandbox(t)
+		text := run(t, f)
+		require.True(t, strings.HasPrefix(text, ai.SandboxlessNotice), text)
+		parts := strings.Split(strings.TrimPrefix(text, ai.SandboxlessNotice+"\n\n"), "|")
+		require.Len(t, parts, 4)
+		assert.Equal(t, f.folder, parts[0], "the folder stays the cwd")
+		assert.Contains(t, strings.Split(parts[1], ","), "Read")
+		assert.Empty(t, parts[2], "no settings files")
+		assert.Equal(t, ai.ToolSearchTool, parts[3])
+	})
 }

@@ -82,6 +82,9 @@ func runAISession(cmd *cobra.Command, _ []string) error {
 	if aiSessionFlagSurface != "main" && aiSessionFlagSurface != "target" {
 		return fail(chat.CodeInternal, "--surface must be main or target")
 	}
+	if err := checkChatWorkbenchFlag(aiSessionFlagChatWorkbench); err != nil {
+		return fail(chat.CodeInternal, err.Error())
+	}
 
 	cfg, database, dbPath, conv, err := openAISessionConversation(aiSessionFlagConversation, aiSessionFlagDBPath)
 	if err != nil {
