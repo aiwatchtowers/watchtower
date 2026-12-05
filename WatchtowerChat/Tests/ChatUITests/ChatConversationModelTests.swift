@@ -478,6 +478,26 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertFalse(conversation.hasEarlier)
     }
 
+    func testRowsKeptByASlideFollowALaterBranchSwitchAfterAFailedFirstPage() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "internal", message: "")
+        }
+        let load = Task { await conversation.loadEarlier() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        let slid = [ChatUIFixtures.message(62), ChatUIFixtures.message(63, role: "user")]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: slid, hasMore: true)))
+        await gate.release()
+        await load.value
+        XCTAssertEqual(conversation.messages.map(\.id), [61, 62, 63], "the slid-out row stays though the page failed")
+        let switched = [ChatUIFixtures.message(90, role: "user"), ChatUIFixtures.message(91)]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: switched, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [90, 91], "the old branch's row goes")
+    }
+
     func testASwappedStoreTakesTheOlderPagesWithIt() async {
         let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
         conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))

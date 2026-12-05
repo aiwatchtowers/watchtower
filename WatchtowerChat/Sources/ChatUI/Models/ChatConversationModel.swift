@@ -262,7 +262,7 @@ public final class ChatConversationModel {
     /// into it: the older pages go and the feed's own `hasMore` decides again. While the first page is on its way the
     /// same holds, so its anchor stays loaded across a slide and goes with a switch (`loadEarlier` re-checks it).
     private func keepEarlier(replacing current: ChatFeed?, with snapshot: ChatFeed) {
-        guard earlierPageLoaded || isLoadingEarlier else { return }
+        guard earlierPageLoaded || isLoadingEarlier || !earlier.isEmpty else { return }
         let page = current?.messages ?? []
         let ids = Set(page.map(\.id))
         let loaded = earlier.filter { !ids.contains($0.id) } + page
