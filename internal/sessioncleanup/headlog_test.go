@@ -498,6 +498,14 @@ func TestApplyRecheckOfHeadLogBranchRunsTheExclusionFresh(t *testing.T) {
 			gitIn(f.t, f.repo, "branch", "-m", "feat/x", "feat/x-tmp")
 			gitIn(f.t, f.repo, "branch", "-m", "feat/x-tmp", "feat/x")
 		}},
+		{"it was renamed away and a new one made under its name", ReasonNotThisSession, func(f *fixture, _ string) {
+			gitIn(f.t, f.repo, "branch", "-m", "feat/x", "feat/x-old")
+			gitIn(f.t, f.repo, "branch", "feat/x", "feat/x-old")
+		}},
+		{"another branch's ref log became unreadable", ReasonCreatedUnknown, func(f *fixture, _ string) {
+			gitIn(f.t, f.repo, "branch", "bystander", "main")
+			unreadable(f.t, filepath.Join(f.repo, ".git", "logs", "refs", "heads", "bystander"))
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -770,6 +778,14 @@ func TestHeadLogStartBranchWithACompetitorBornElsewhereIsKept(t *testing.T) {
 				f.t.Fatal(err)
 			}
 		},
+		"damaged shas": func(f *fixture) {
+			gitAt(f.t, f.repo, t0, "branch", "other", "main")
+			path := filepath.Join(f.repo, ".git", "logs", "refs", "heads", "other")
+			line := fmt.Sprintf("bad worse A <a@example.com> %d +0000\tbranch: Created from main\n", t0.Unix())
+			if err := os.WriteFile(path, []byte(line), 0o644); err != nil {
+				f.t.Fatal(err)
+			}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -804,4 +820,33 @@ func TestHeadLogOldNameAfterARenameOffHEADIsNoEvidence(t *testing.T) {
 	if hasItem(p, "branch:final") {
 		wantItem(t, p, "branch:final", ActionKeep, ReasonNotThisSession)
 	}
+}
+
+// A rename of an older branch of that name before the second of the new
+// one's birth says nothing about the session's switch: the branch it made
+// is still its own. Another branch's ref log that cannot be read leaves
+// the branch created_unknown.
+func TestHeadLogRenameIndexBeforeBirthAndUnreadable(t *testing.T) {
+	t.Parallel()
+	t0 := time.Now().Add(-50 * time.Minute)
+	t.Run("renamed before birth", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		gitAt(t, f.repo, t0.Add(-2*time.Hour), "branch", "draft", "main")
+		gitAt(t, f.repo, t0.Add(-time.Hour), "branch", "-m", "draft", "old-draft")
+		wt := f.sessionWorktree("wt", "feat/wt", t0)
+		gitAt(t, wt, t0.Add(time.Minute), "checkout", "-q", "-b", "draft")
+		gitAt(t, wt, t0.Add(2*time.Minute), "checkout", "-q", "feat/wt")
+		wantItem(t, f.plan(Request{}), "branch:draft", ActionRemove, "")
+	})
+	t.Run("another ref log unreadable", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t)
+		gitAt(t, f.repo, t0.Add(-time.Hour), "branch", "bystander", "main")
+		wt := f.sessionWorktree("wt", "feat/wt", t0)
+		gitAt(t, wt, t0.Add(time.Minute), "checkout", "-q", "-b", "draft")
+		gitAt(t, wt, t0.Add(2*time.Minute), "checkout", "-q", "feat/wt")
+		unreadable(t, filepath.Join(f.repo, ".git", "logs", "refs", "heads", "bystander"))
+		wantItem(t, f.plan(Request{}), "branch:draft", ActionKeep, ReasonCreatedUnknown)
+	})
 }

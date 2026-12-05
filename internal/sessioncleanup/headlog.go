@@ -63,9 +63,10 @@ type headLog struct {
 // both in one command). A branch renamed after that switch is not followed
 // to its new name: it is kept. Nor is a branch made under a name some
 // branch's ref log records as renamed away since the second before its
-// birth (renamesFrom): the switch may have been to the renamed one. Another entry with the same sha and time — the worktree's own
-// creation, a reset, a switch to another branch — is no evidence: the
-// owner's branch born in that second stays switchedTo. switchedTo are the
+// birth (renamedAway): the switch may have been to the renamed one.
+// Another entry with the same sha and time — the worktree's own creation,
+// a reset, a switch to another branch — is no evidence: the owner's branch
+// born in that second stays switchedTo. switchedTo are the
 // candidates that fail that: only checked out in wt — the default branch,
 // the owner's branch, another session's, a branch made with `git branch`
 // and switched to later — kept as not_this_session. A named branch that
@@ -108,8 +109,6 @@ func headLogBranches(ctx context.Context, r *repoState, wt worktree) (named, swi
 		own.entries[own.start].to = "" // the start is a guess: no evidence for any branch
 	}
 	created := map[string]headEntry{}
-	var renames map[string]time.Time // read once, for the first candidate that needs it
-	renamesOK := false
 	for _, c := range append(append([]string(nil), own.candidates...), wt.Branch) {
 		if _, ok := r.branchTip(c); !ok || named[c] || created[c].sha != "" || switchedTo[c] {
 			continue
@@ -118,19 +117,19 @@ func headLogBranches(ctx context.Context, r *repoState, wt worktree) (named, swi
 		switch {
 		case err != nil:
 			unknown, named[c] = true, true // undecided: the caller keeps it as created_unknown
-		case ok && enteredAtBirth(own.entries, c, birth) && !renamedSinceBirth(r.commonDir, c):
+		case !ok || !enteredAtBirth(own.entries, c, birth) || renamedSinceBirth(r.commonDir, c):
 			// A renamed branch is kept: its birth may match a later switch
 			// to the new name.
-			if renames == nil {
-				renames, renamesOK = r.renamesFrom()
-			}
-			if renamedAway(renames, renamesOK, c, birth) {
-				switchedTo[c] = true
-				continue
-			}
-			created[c] = birth
-		default:
 			switchedTo[c] = true
+		default:
+			switch renamed, sure := r.renamedAway(c, birth); {
+			case !sure:
+				unknown, named[c] = true, true // undecided: created_unknown
+			case renamed:
+				switchedTo[c] = true
+			default:
+				created[c] = birth
+			}
 		}
 	}
 	if len(created) == 0 {
@@ -200,7 +199,10 @@ func (r *repoState) recheckCreated(name string) (owned, unknown bool) {
 	if renamedSinceBirth(r.commonDir, name) {
 		return false, false // renamed since: not followed, kept as in the plan
 	}
-	if renames, ok := r.renamesFrom(); renamedAway(renames, ok, name, birth) {
+	switch renamed, sure := r.renamedAway(name, birth); {
+	case !sure:
+		return false, true
+	case renamed:
 		return false, false // the switch the plan saw may have been to the renamed branch
 	}
 	used, unk := r.usedElsewhere("", map[string]headEntry{name: birth})
@@ -395,17 +397,17 @@ func renamedSinceBirth(commonDir, name string) bool {
 	return renamed || !ok
 }
 
-// renamesFrom reads every local branch's ref log for git's record of a
+// renamesFrom reads the ref logs of branches for git's record of a
 // rename, `Branch: renamed refs/heads/<from> to refs/heads/<to>`, which git
 // appends to the renamed branch's own log even when HEAD was elsewhere (the
 // HEAD log has it only for the checked-out branch): from → the latest such
-// rename's time, the far future for a line whose time does not parse. ok
-// is false when a log cannot be read safely (scanRefLog).
-func (r *repoState) renamesFrom() (renames map[string]time.Time, ok bool) {
-	renames, ok = map[string]time.Time{}, true
-	far := time.Unix(1<<62, 0)
-	for _, b := range r.branches {
-		ok = scanRefLog(filepath.Join(r.commonDir, "logs", "refs", "heads", filepath.FromSlash(b.Name)), func(line string) {
+// rename's time. A rename line whose time does not parse counts as the
+// latest possible (farFuture). ok is false when a log cannot be read
+// safely (scanRefLog).
+func renamesFrom(commonDir string, branches []branchRef) (map[string]time.Time, bool) {
+	renames := map[string]time.Time{}
+	for _, b := range branches {
+		ok := scanRefLog(filepath.Join(commonDir, "logs", "refs", "heads", filepath.FromSlash(b.Name)), func(line string) {
 			_, msg, _ := strings.Cut(line, "\t")
 			from, isRename := renamedFrom(msg)
 			if !isRename {
@@ -413,24 +415,41 @@ func (r *repoState) renamesFrom() (renames map[string]time.Time, ok bool) {
 			}
 			_, _, at, _, parsed := parseReflogLine(line)
 			if !parsed {
-				at = far
+				at = farFuture
 			}
 			if at.After(renames[from]) {
 				renames[from] = at
 			}
-		}) && ok
+		})
+		if !ok {
+			return nil, false
+		}
 	}
-	return renames, ok
+	return renames, true
 }
 
-// renamedAway: a branch once named c was renamed away at or after the
-// second before c's birth — the HEAD log's switch matched to that birth
-// (enteredAtBirth, within one second of it) may have been to the renamed
-// branch, and c a new one made under its old name. Unsure (ok false)
-// counts as renamed.
-func renamedAway(renames map[string]time.Time, ok bool, c string, birth headEntry) bool {
+// farFuture is later than any time a ref log records.
+var farFuture = time.Unix(1<<62, 0)
+
+// renamedAway: some branch's ref log records a branch once named c renamed
+// away at or after the second before c's birth — the HEAD log's switch
+// matched to that birth (enteredAtBirth, within one second of it) may have
+// been to the renamed branch, and c a new one made under its old name.
+// sure is false when a ref log cannot be read (renamesFrom). The logs are
+// read once per repoState.
+func (r *repoState) renamedAway(c string, birth headEntry) (renamed, sure bool) {
+	r.mu.Lock()
+	if !r.renamesRead {
+		r.renames, r.renamesOK = renamesFrom(r.commonDir, r.branches)
+		r.renamesRead = true
+	}
+	renames, ok := r.renames, r.renamesOK
+	r.mu.Unlock()
+	if !ok {
+		return false, false
+	}
 	at, found := renames[c]
-	return !ok || found && !at.Before(birth.at.Add(-time.Second))
+	return found && !at.Before(birth.at.Add(-time.Second)), true
 }
 
 // scanRefLog calls line for each line of the ref log at path, read like
