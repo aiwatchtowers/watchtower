@@ -357,17 +357,23 @@ final class ChatConversationModelTests: XCTestCase {
         first.draft = "New topic"
         let send = Task { await first.send() }
         guard case .turn? = await client.nextOp() else { return XCTFail("chat_turn") }
-        var entered = false
+        var entered = 0
         let attach = Task {
-            entered = true
+            entered += 1
             await first.attach(.path("/tmp/acme-notes.md"))
         }
-        while !entered { await Task.yield() }
+        let second = Task {
+            entered += 1
+            await first.attach(.path("/tmp/acme-plan.md"))
+        }
+        while entered < 2 { await Task.yield() }
         await gate.release()
         let sent = await send.value
         await attach.value
+        await second.value
         XCTAssertFalse(sent)
-        XCTAssertEqual(first.line, "acme-notes.md: The hub refused it.", "the file is named, not dropped silently")
+        XCTAssertTrue(["acme-notes.md: The hub refused it.", "acme-plan.md: The hub refused it."].contains(first.line),
+                      "the file is named with the creation's own reason, not another file's line: \(first.line ?? "nil")")
         XCTAssertTrue(first.importing.isEmpty)
         XCTAssertFalse(client.ops.contains { if case .new = $0 { true } else { false } }, "no second chat_new")
     }
@@ -453,13 +459,34 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertTrue(conversation.hasEarlier, "the feed's own hasMore still decides")
     }
 
+    func testAFirstPageThatArrivesAfterTheNewestPageSlidIsKept() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.page(ChatPage(messages: [ChatUIFixtures.message(40, role: "user")], hasMore: false)))
+        }
+        let load = Task { await conversation.loadEarlier() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        // A new reply pushed message 61, the page's anchor, out of the newest page while the page was on its way.
+        let slid = [ChatUIFixtures.message(62), ChatUIFixtures.message(63, role: "user")]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: slid, hasMore: true)))
+        await gate.release()
+        await load.value
+        XCTAssertEqual(conversation.messages.map(\.id), [40, 61, 62, 63])
+        XCTAssertFalse(conversation.hasEarlier)
+    }
+
     func testASwappedStoreTakesTheOlderPagesWithIt() async {
         let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
         conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
         client.respond { _ in .applied(.page(ChatPage(messages: [ChatUIFixtures.message(40, role: "user")], hasMore: false))) }
         await conversation.loadEarlier()
+        let old = conversation.store
         conversation.store = ChatFeedStore()
         XCTAssertTrue(conversation.messages.isEmpty)
+        XCTAssertNil(old.willReplace, "the old store no longer reaches the model")
         // The new store's snapshots are still watched: none of its pages connect to the dropped ones.
         conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
         XCTAssertEqual(conversation.messages.map(\.id), [61, 62])

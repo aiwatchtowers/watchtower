@@ -25,6 +25,7 @@ public final class ChatConversationModel {
     /// old one.
     public var store: ChatFeedStore {
         didSet {
+            oldValue.willReplace = nil
             dropEarlier()
             watchSnapshots()
         }
@@ -258,9 +259,10 @@ public final class ChatConversationModel {
     /// page's oldest message is among them, the ones before it are its ancestors (`internal/chatengine/feed.go`
     /// pages one root-to-leaf path) and stay — the old page's included, so a page that slid forward under new replies
     /// leaves no gap. Otherwise (a branch switched above the page, the chat emptied) nothing loaded is known to lead
-    /// into it: the older pages go and the feed's own `hasMore` decides again.
+    /// into it: the older pages go and the feed's own `hasMore` decides again. While the first page is on its way the
+    /// same holds, so its anchor stays loaded across a slide and goes with a switch (`loadEarlier` re-checks it).
     private func keepEarlier(replacing current: ChatFeed?, with snapshot: ChatFeed) {
-        guard earlierPageLoaded else { return }
+        guard earlierPageLoaded || isLoadingEarlier else { return }
         let page = current?.messages ?? []
         let ids = Set(page.map(\.id))
         let loaded = earlier.filter { !ids.contains($0.id) } + page

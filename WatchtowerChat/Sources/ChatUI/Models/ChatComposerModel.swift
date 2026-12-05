@@ -89,6 +89,8 @@ public final class ChatComposerModel {
     /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
     /// other than the one adopted.
     @ObservationIgnored private var creating: Task<Int64?, Never>?
+    /// Why the last creation made no chat: an attach that awaited it names its file with this reason.
+    @ObservationIgnored private var creationFailure: String?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
 
@@ -198,6 +200,7 @@ public final class ChatComposerModel {
         // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
         let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
         if let created {
+            creationFailure = nil
             creating = Task {
                 for await id in created.stream { return id }
                 return nil
@@ -227,6 +230,7 @@ public final class ChatComposerModel {
             // Unreachable past the patience: the engine may still have taken it, so the key is kept for a resend.
             if code != ChatConversationModel.unreachableCode { unanswered = nil }
             notice = ChatConversationModel.refusalLine(code: code, message: message)
+            if createsOnTurn { creationFailure = notice }
             return false
         case nil:
             return false
@@ -284,7 +288,7 @@ public final class ChatComposerModel {
         defer { importDone(name) }
         guard let conversationID = await ensureConversation() else {
             // No chat to attach to: the creation's own reason (a refused chat_new or first turn), naming the file.
-            refuseImport(name, notice ?? ChatConversationModel.couldNotSend)
+            refuseImport(name, creationFailure ?? ChatConversationModel.couldNotSend)
             return
         }
         let (mime, size) = Self.facts(of: source)
@@ -414,19 +418,23 @@ public final class ChatComposerModel {
     }
 
     private func createConversation() async -> Int64? {
+        creationFailure = nil
+        let line: String
         do {
             switch try await client.send(.new(projectID: projectID, routing: routing ?? ChatRouting(mode: "auto"))) {
             case .applied(.conversation(let id)):
                 conversation.adopt(id)
                 return id
             case let .refused(code, message):
-                notice = ChatConversationModel.refusalLine(code: code, message: message)
+                line = ChatConversationModel.refusalLine(code: code, message: message)
             case .applied:
-                notice = ChatConversationModel.couldNotSend
+                line = ChatConversationModel.couldNotSend
             }
         } catch {
-            notice = ChatConversationModel.couldNotSend
+            line = ChatConversationModel.couldNotSend
         }
+        notice = line
+        creationFailure = line
         return nil
     }
 
