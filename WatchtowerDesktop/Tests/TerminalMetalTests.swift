@@ -120,11 +120,14 @@ final class TerminalMetalTests: XCTestCase {
         XCTAssertEqual(text.selectedRange(), NSRange(location: 0, length: 7))
 
         let point = NSPoint(x: 120, y: 100)
-        XCTAssertTrue(content.hitTest(point) === view)
+        let hit = try XCTUnwrap(content.hitTest(point))
+        XCTAssertTrue(hit === view)
         let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
                                                      timestamp: 0, windowNumber: host.windowNumber, context: nil,
                                                      eventNumber: 1, clickCount: 1, pressure: 1))
-        host.sendEvent(click)
+        // A window that has never been ordered in does not dispatch mouse
+        // events via sendEvent. Deliver the press to its actual hit target.
+        hit.mouseDown(with: click)
         XCTAssertTrue(host.firstResponder === view)
     }
 
