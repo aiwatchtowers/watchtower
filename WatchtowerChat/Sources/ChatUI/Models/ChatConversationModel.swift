@@ -21,7 +21,14 @@ public final class ChatConversationModel {
 
     public let client: any ChatClient
     public private(set) var conversationID: Int64?
-    public let store: ChatFeedStore
+    /// A shell may swap in an empty store (the phone's Tune chat when the chat goes off): the older pages go with the
+    /// old one.
+    public var store: ChatFeedStore {
+        didSet {
+            dropEarlier()
+            watchSnapshots()
+        }
+    }
     /// Set by the client's reachability stream; tests and the shell may set it too. Back to `.connected`, a send
     /// whose answer was lost goes again with the same key.
     public var reachability: ChatReachability = .connected {
@@ -60,7 +67,7 @@ public final class ChatConversationModel {
         self.clock = clock
         self.conversationID = conversationID
         store = ChatFeedStore()
-        store.willReplace = { [weak self] current, snapshot in self?.keepEarlier(replacing: current, with: snapshot) }
+        watchSnapshots()
     }
 
     // MARK: - Derived state
@@ -229,6 +236,8 @@ public final class ChatConversationModel {
         isLoadingEarlier = true
         defer { isLoadingEarlier = false }
         let echo = try? await client.send(.page(conversationID: conversationID, beforeMessageID: oldest))
+        // A snapshot meanwhile that dropped the pages (a branch switched) leaves this page leading nowhere.
+        guard self.conversationID == conversationID, messages.first?.id == oldest else { return }
         guard case .applied(.page(let page))? = echo else {
             report(echo)
             return
@@ -260,6 +269,10 @@ public final class ChatConversationModel {
             return
         }
         earlier = Array(loaded[..<at])
+    }
+
+    private func watchSnapshots() {
+        store.willReplace = { [weak self] current, snapshot in self?.keepEarlier(replacing: current, with: snapshot) }
     }
 
     private func dropEarlier() {

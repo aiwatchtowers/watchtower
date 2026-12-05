@@ -205,8 +205,8 @@ public final class ChatComposerModel {
         }
         let echo = await conversation.sendTurn(request)
         inFlightKey = nil
-        if case .applied(.turn(let started))? = echo, let created = started.conversationID, conversation.conversationID == nil {
-            conversation.adopt(created)
+        if case .applied(.turn(let started))? = echo, let newID = started.conversationID, conversation.conversationID == nil {
+            conversation.adopt(newID)
         }
         if let created {
             created.continuation.yield(conversation.conversationID)
@@ -282,7 +282,11 @@ public final class ChatComposerModel {
         }
         importing.append(name)
         defer { importDone(name) }
-        guard let conversationID = await ensureConversation() else { return }
+        guard let conversationID = await ensureConversation() else {
+            // No chat to attach to: the creation's own reason (a refused chat_new or first turn), naming the file.
+            refuseImport(name, notice ?? ChatConversationModel.couldNotSend)
+            return
+        }
         let (mime, size) = Self.facts(of: source)
         do {
             switch try await client.send(.attach(conversationID: conversationID, source: source)) {

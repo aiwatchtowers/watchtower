@@ -16,7 +16,7 @@ public final class ChatFeedStore {
     public private(set) var isGone = false
     /// Called with the feed a snapshot is about to replace and the snapshot (the conversation model keeps or drops
     /// its older pages by it).
-    @ObservationIgnored public var willReplace: ((_ current: ChatFeed?, _ snapshot: ChatFeed) -> Void)?
+    @ObservationIgnored package var willReplace: ((_ current: ChatFeed?, _ snapshot: ChatFeed) -> Void)?
 
     public init(feed: ChatFeed? = nil) {
         self.feed = feed

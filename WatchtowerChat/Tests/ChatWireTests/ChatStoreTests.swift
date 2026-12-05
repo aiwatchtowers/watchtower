@@ -41,6 +41,17 @@ final class ChatStoreTests: XCTestCase {
         XCTAssertEqual(store.feed?.hasMore, false)
     }
 
+    func testFeedStoreTellsItsWatcherWhatASnapshotReplaces() {
+        let store = ChatFeedStore()
+        var seen: [(current: [Int64]?, snapshot: [Int64])] = []
+        store.willReplace = { current, snapshot in seen.append((current?.messages.map(\.id), snapshot.messages.map(\.id))) }
+        store.apply(.snapshot(ChatFeed(conversation: conversation, messages: [message(1, "Hi")])))
+        store.apply(.messageUpsert(message(2, "Hello")))
+        store.apply(.snapshot(ChatFeed(conversation: conversation, messages: [message(2, "Hello"), message(3, "Thanks")])))
+        XCTAssertEqual(seen.map(\.current), [nil, [1, 2]], "the feed before each snapshot, upserts included")
+        XCTAssertEqual(seen.map(\.snapshot), [[1], [2, 3]])
+    }
+
     func testFeedStoreResyncKeepsTheFeedStaleUntilSnapshot() {
         let store = ChatFeedStore()
         store.apply(.resync)
