@@ -99,6 +99,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Chat projects](features/ai-chat-projects.md) — shared instructions, files and pinned sources for a set of chats
 - [Artifacts in Chats](features/ai-chat-artifacts.md) — documents, drafts, tables and HTML pages the assistant writes: edit, comment, export, present
 - [Writing and changing things from Chats](features/ai-chat-actions.md) — proposals you approve: tasks, Jira, Slack messages, Confluence edits, automation drafts
+- [Commands and files in Chats](features/ai-chat-permissions.md) — the card that asks before the assistant runs a command, edits a file or fetches a page, and the rules you save
 - [Quick Connections](features/quick-connections.md) — plug other tools' MCP servers into the chat as read-only sources
 - [Memory](features/memory.md) — the assistant's long-term notebook of people, projects and beliefs, in plain files you can edit
 - [Automations](features/automations.md) — recipes the daemon runs on a schedule, on sync events or on demand, with confirmation, budgets and auto grants
