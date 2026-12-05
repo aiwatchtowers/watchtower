@@ -828,10 +828,10 @@ func TestHeadLogOldNameAfterARenameOffHEADIsNoEvidence(t *testing.T) {
 // the branch created_unknown.
 func TestHeadLogRenameIndexBeforeBirthAndUnreadable(t *testing.T) {
 	t.Parallel()
-	t0 := time.Now().Add(-50 * time.Minute)
 	t.Run("renamed before birth", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
+		t0 := f.sessionCreated.Add(10 * time.Minute)
 		gitAt(t, f.repo, t0.Add(-2*time.Hour), "branch", "draft", "main")
 		gitAt(t, f.repo, t0.Add(-time.Hour), "branch", "-m", "draft", "old-draft")
 		wt := f.sessionWorktree("wt", "feat/wt", t0)
@@ -842,6 +842,7 @@ func TestHeadLogRenameIndexBeforeBirthAndUnreadable(t *testing.T) {
 	t.Run("another ref log unreadable", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t)
+		t0 := f.sessionCreated.Add(10 * time.Minute)
 		gitAt(t, f.repo, t0.Add(-time.Hour), "branch", "bystander", "main")
 		wt := f.sessionWorktree("wt", "feat/wt", t0)
 		gitAt(t, wt, t0.Add(time.Minute), "checkout", "-q", "-b", "draft")
