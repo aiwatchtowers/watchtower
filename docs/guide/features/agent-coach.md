@@ -36,6 +36,16 @@ Every suggestion names its **signal**: the one thing the coach counts to see whe
 The card also shows the **context**: the older workbench-wide measure, such as corrections per task, before and after. It is for reading only and does not decide the verdict. Edits judged before this change keep their old verdict, marked "judged by the workbench-wide metric (before v2)", and never get a removal suggestion. The verdict shows what changed since the edit, not that the edit caused it.
 
 ## The Analytics screen
+<!-- learn
+id: agent-coach-signal-verdict
+title: See whether a coach edit helped
+text: A coach edit names the signal it counts; 14 days after **Accept**, its verdict says **works** or **no effect**.
+area: development
+level: power
+kind: tip
+since: 0.30.0
+action: nav:projects
+-->
 
 Open a workbench's **Analytics** (analytics must be on for it). From the top:
 

@@ -86,7 +86,7 @@ text: In **Agent Settings…**, set a folder's **Automations** to **Only on This
 area: automations
 level: power
 kind: feature
-since: next
+since: 0.30.0
 action: nav:projects
 -->
 

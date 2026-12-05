@@ -14,7 +14,7 @@ text: Before a chat runs a command, edits a file or fetches a page, a card asks:
 area: assistant
 level: basics
 kind: feature
-since: next
+since: 0.30.0
 action: nav:chat
 -->
 

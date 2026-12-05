@@ -76,13 +76,15 @@ kind: feature
 since: 0.24.0
 -->
 <!-- learn
-id: iphone-inbox-waiting
-title: See what waits in the phone's Inbox
-text: The phone's Inbox lists what waits on you first, then today's and earlier cards; **All ▾** picks a folder.
+id: iphone-inbox-apps
+title: Inbox and Apps on your phone
+text: **Inbox** now starts with your sessions; **Apps** holds **Calendar**, **Recordings**, **Towers** and **Settings**.
 area: iphone
 level: basics
 kind: feature
-since: 0.29.12
+since: 0.30.0
+replaces: [iphone-inbox-waiting]
+changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 -->
 
 - **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** (see [Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: its own **Waiting for you**, **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to change what lands there. The badge counts what waits in both. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
@@ -93,7 +95,7 @@ since: 0.29.12
 Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or a note) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
 
 ### Read a session's chat
-A session opens as its chat, with a field to write to it and its report behind **⋯**. Tool output is never shown. See [iPhone: the workchat](iphone-workbench.md).
+A session opens as its chat, with a field to write to it and its report behind **⋯**. See [iPhone: the workchat](iphone-workbench.md).
 
 ### Let the phone do more
 <!-- learn
@@ -117,7 +119,7 @@ kind: feature
 since: 0.24.0
 -->
 
-Three switches under Settings → **Workbench** on the phone:
+Three switches under **Apps → Settings → Workbench** on the phone:
 
 - **Start sessions from this phone** lets you start a session from a target, or from the Workbench's **New session** with **No target** and a task you type. It runs the Mac's default agent. The Mac decides: allow typing on its phone row, then **Allow…** on **Starting sessions off**. Until then **Start session** stays off and says why.
 - **Type into sessions from this phone** lets you send a line to a running session. The Mac must also approve: the phone row on the Mac shows **Asks to type into sessions**, and **Allow…** grants it. **Revoke** takes it back.
@@ -141,7 +143,7 @@ From a target, the sheet shows its intent and a ready brief: press **Start sessi
 ### Read your timings
 <!-- learn: none -->
 
-Settings → **Diagnostics** shows "Action → result on screen · 7 days": your action count, how long results took (p50, p90) and the "Tower's answer" part, measured on this iPhone, sent nowhere. "Timings need an updated Watchtower on your tower." means no tower can be timed yet. **Battery** is here too.
+**Apps → Settings → Diagnostics** shows "Action → result on screen · 7 days": your action count, how long results took (p50, p90) and the "Tower's answer" part, measured on this iPhone, sent nowhere. "Timings need an updated Watchtower on your tower." means no tower can be timed yet. **Battery** is here too.
 
 ### Link another tower, or unlink
 <!-- learn

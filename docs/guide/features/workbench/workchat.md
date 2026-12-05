@@ -1,6 +1,6 @@
 # Workchat
 
-Workchat displays your conversation with a workbench agent as formatted messages.
+Workchat displays your conversation with a workbench agent as formatted messages. It is for anyone who would rather read an agent than watch its terminal.
 
 ## Why use it
 

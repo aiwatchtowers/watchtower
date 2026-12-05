@@ -47,7 +47,7 @@ since: 0.24.0
   - One **Notifications** section holds every switch: **Pause notifications**, **Decision notifications**, **Briefing notifications**, **Workbench notifications**, **Claude plan limits**, **Notify about unknown voices** and **Meeting reminders** with **Remind before meeting** (0–60 minutes; 0 is **Off**).
   - **Pause notifications** (off by default) silences every notice, including the "still recording" alert, which no other switch affects. When you turn it off, new decisions and briefings, plan-limit warnings and reminders for meetings still ahead are sent; an update is announced on a later check; the rest are dropped.
   - **Send Test Notification** works even while paused.
-  - Alerts on your iPhone are set on the phone, under Settings → **Notifications** → **When work stops**. See [Watchtower on iPhone](../features/iphone.md).
+  - Alerts on your iPhone are set on the phone, under **Apps → Settings → Notifications** → **When work stops**. See [Watchtower on iPhone](../features/iphone.md).
 
 ## Meetings
 
@@ -87,6 +87,6 @@ since: 0.24.0
 - **Instructions** — **For chats and agents**, **Only in chats** and **Target procedure**, each with its own **Save**, and **Preview what the agent gets…**. See [Your instructions](../features/workbench/instructions.md).
 - Your role, team, manager, reports, peers and starred channels and people. **Run Setup Again** repeats [setup](../start/setup.md).
 - **Skills** — turn skills on or off, edit them, or add **New Skill**. Built-in skills can be disabled but not deleted.
-- **Assistant tools** — per write tool, **Run without approval in:** checkboxes for **Chat**, **Target chat**, **Slack reactions** and **Automations**. Tools that write outside this Mac (tagged *external*) always need approval, everywhere. See [AI chat](../features/ai-chat.md).
+- **Assistant tools** — per write tool, **Run without approval in:** checkboxes for **Chat**, **Target chat**, **Automation editor**, **Inbox Tune**, **Slack reactions** and **Automations**, where the tool is offered. Tools that write outside this Mac (tagged *external*) always need approval, everywhere. See [AI chat](../features/ai-chat.md).
 - **Allowed without asking** — the commands, folders and sites a chat may use without asking, added by **Allow always** on a chat card. **Remove** on a row makes the chat ask again from its next call; if Remove fails, the row shows why and the button becomes **Retry**. Nothing listed: **Nothing yet.**
 - **claude.ai tools** — the connectors of your claude.ai account the main chat can use on the Claude provider (all on by default). **Connectors** switches them all off or on; each connector has its own switch and shows its status and tools, marked *read-only* or *destructive* when the connector says so. A connector shown **Not connected** has a **Connect on claude.ai** link. Switches apply to new chat turns: idle chats restart, a reply already running keeps its tools. Embedded chats never get these tools. See [Writing and changing things from Chats](../features/ai-chat-actions.md#claudeai-connectors).

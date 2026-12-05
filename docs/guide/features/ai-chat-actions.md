@@ -19,6 +19,16 @@ action: chat:Make a target to follow up on the release notes by Friday
 -->
 
 <!-- learn
+id: actions-every-chat
+title: Act from any assistant chat
+text: Inbox Tune and idea, track, meeting and review chats can propose a task, a Jira issue or a Slack message.
+area: assistant
+level: next
+kind: feature
+since: 0.30.0
+-->
+
+<!-- learn
 id: actions-run-without-approval
 title: Skip approval for safe tools
 text: In **Settings → Profile → Assistant tools**, tick **Run without approval in:** for tools you trust.
