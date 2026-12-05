@@ -130,7 +130,7 @@ struct StandaloneTerminalView: View {
 /// One session's terminal with its state around it: the error line, the
 /// clipboard hint, the disconnected bar (Reconnect), the exit bar (Restart /
 /// Start fresh), or `notStarted` when the center runs nothing for it.
-private struct TerminalSessionPane<NotStarted: View>: View {
+struct TerminalSessionPane<NotStarted: View>: View {
     let session: TerminalSession?
     let error: String?
     /// Covered by an expanded ask drawer: the terminal never takes focus.
