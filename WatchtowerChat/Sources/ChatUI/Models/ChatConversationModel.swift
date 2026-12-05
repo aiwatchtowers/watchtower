@@ -21,7 +21,15 @@ public final class ChatConversationModel {
 
     public let client: any ChatClient
     public private(set) var conversationID: Int64?
-    public var store: ChatFeedStore
+    /// A shell may swap in an empty store (the phone's Tune chat when the chat goes off): the older pages go with the
+    /// old one.
+    public var store: ChatFeedStore {
+        didSet {
+            oldValue.willReplace = nil
+            dropEarlier()
+            watchSnapshots()
+        }
+    }
     /// Set by the client's reachability stream; tests and the shell may set it too. Back to `.connected`, a send
     /// whose answer was lost goes again with the same key.
     public var reachability: ChatReachability = .connected {
@@ -60,6 +68,7 @@ public final class ChatConversationModel {
         self.clock = clock
         self.conversationID = conversationID
         store = ChatFeedStore()
+        watchSnapshots()
     }
 
     // MARK: - Derived state
@@ -74,7 +83,8 @@ public final class ChatConversationModel {
     }
 
     /// More history exists above the loaded messages: the feed's `hasMore` until an older page loaded, then the
-    /// last older page's (a later snapshot of the newest page never brings "Load Earlier" back).
+    /// last older page's (a later snapshot the loaded pages lead into never brings "Load Earlier" back; one they do
+    /// not lead into drops them, `keepEarlier`).
     public var hasEarlier: Bool { earlierPageLoaded ? earlierHasMore : (feed?.hasMore ?? false) }
 
     /// What a screen keys its `markRead` task on: the newest complete reply and whether the chat is reachable. A
@@ -227,6 +237,8 @@ public final class ChatConversationModel {
         isLoadingEarlier = true
         defer { isLoadingEarlier = false }
         let echo = try? await client.send(.page(conversationID: conversationID, beforeMessageID: oldest))
+        // A snapshot meanwhile that dropped the pages (a branch switched) leaves this page leading nowhere.
+        guard self.conversationID == conversationID, messages.first?.id == oldest else { return }
         guard case .applied(.page(let page))? = echo else {
             report(echo)
             return
@@ -234,15 +246,41 @@ public final class ChatConversationModel {
         guard !page.messages.isEmpty else {
             // The message the page was asked before left the active branch (another device switched it): the pages
             // stitched so far belong to the old branch, so they go and the feed's own `hasMore` decides again.
-            earlier = []
-            earlierPageLoaded = false
-            earlierHasMore = false
+            dropEarlier()
             return
         }
         let known = Set(messages.map(\.id))
         earlier = page.messages.filter { !known.contains($0.id) } + earlier
         earlierPageLoaded = true
         earlierHasMore = page.hasMore
+    }
+
+    /// A snapshot replaces the feed's page. The loaded messages are one stretch of the active branch, so when the new
+    /// page's oldest message is among them, the ones before it are its ancestors (`internal/chatengine/feed.go`
+    /// pages one root-to-leaf path) and stay — the old page's included, so a page that slid forward under new replies
+    /// leaves no gap. Otherwise (a branch switched above the page, the chat emptied) nothing loaded is known to lead
+    /// into it: the older pages go and the feed's own `hasMore` decides again. While the first page is on its way the
+    /// same holds, so its anchor stays loaded across a slide and goes with a switch (`loadEarlier` re-checks it).
+    private func keepEarlier(replacing current: ChatFeed?, with snapshot: ChatFeed) {
+        guard earlierPageLoaded || isLoadingEarlier || !earlier.isEmpty else { return }
+        let page = current?.messages ?? []
+        let ids = Set(page.map(\.id))
+        let loaded = earlier.filter { !ids.contains($0.id) } + page
+        guard let first = snapshot.messages.first?.id, let at = loaded.firstIndex(where: { $0.id == first }) else {
+            dropEarlier()
+            return
+        }
+        earlier = Array(loaded[..<at])
+    }
+
+    private func watchSnapshots() {
+        store.willReplace = { [weak self] current, snapshot in self?.keepEarlier(replacing: current, with: snapshot) }
+    }
+
+    private func dropEarlier() {
+        earlier = []
+        earlierPageLoaded = false
+        earlierHasMore = false
     }
 
     /// Loads earlier pages until the focused message is among the loaded ones, or there is nothing earlier. Called

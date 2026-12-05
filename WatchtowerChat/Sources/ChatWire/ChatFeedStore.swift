@@ -14,6 +14,9 @@ public final class ChatFeedStore {
     public private(set) var isStale = false
     /// The conversation no longer exists; a later snapshot (the delete undone) clears it.
     public private(set) var isGone = false
+    /// Called with the feed a snapshot is about to replace and the snapshot (the conversation model keeps or drops
+    /// its older pages by it).
+    @ObservationIgnored package var willReplace: ((_ current: ChatFeed?, _ snapshot: ChatFeed) -> Void)?
 
     public init(feed: ChatFeed? = nil) {
         self.feed = feed
@@ -22,6 +25,7 @@ public final class ChatFeedStore {
     public func apply(_ update: ChatFeedUpdate) {
         switch update {
         case .snapshot(let snapshot):
+            willReplace?(feed, snapshot)
             feed = snapshot
             isStale = false
             isGone = false

@@ -85,9 +85,12 @@ public final class ChatComposerModel {
     /// The client key of this composer's own send while its echo is awaited (a fixed answer has none): the shell
     /// knows the composer that sent a turn is still on screen to settle its own field.
     @ObservationIgnored public private(set) var inFlightKey: String?
-    /// The `chat_new` in flight: the first-keystroke prewarm, an attach and a send all await this one creation, so
-    /// they never make two chats or send into a chat other than the one adopted.
+    /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
+    /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
+    /// other than the one adopted.
     @ObservationIgnored private var creating: Task<Int64?, Never>?
+    /// Why the last creation made no chat: an attach that awaited it names its file with this reason.
+    @ObservationIgnored private var creationFailure: String?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
 
@@ -194,10 +197,24 @@ public final class ChatComposerModel {
         )
         unanswered = (clientKey, content)
         inFlightKey = clientKey
+        // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
+        let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
+        if let created {
+            creationFailure = nil
+            creating = Task {
+                for await id in created.stream { return id }
+                return nil
+            }
+        }
         let echo = await conversation.sendTurn(request)
         inFlightKey = nil
-        if case .applied(.turn(let started))? = echo, let created = started.conversationID, conversation.conversationID == nil {
-            conversation.adopt(created)
+        if case .applied(.turn(let started))? = echo, let newID = started.conversationID, conversation.conversationID == nil {
+            conversation.adopt(newID)
+        }
+        if let created {
+            created.continuation.yield(conversation.conversationID)
+            created.continuation.finish()
+            creating = nil
         }
         switch echo {
         case .applied?:
@@ -213,6 +230,7 @@ public final class ChatComposerModel {
             // Unreachable past the patience: the engine may still have taken it, so the key is kept for a resend.
             if code != ChatConversationModel.unreachableCode { unanswered = nil }
             notice = ChatConversationModel.refusalLine(code: code, message: message)
+            if createsOnTurn { creationFailure = notice }
             return false
         case nil:
             return false
@@ -268,7 +286,11 @@ public final class ChatComposerModel {
         }
         importing.append(name)
         defer { importDone(name) }
-        guard let conversationID = await ensureConversation() else { return }
+        guard let conversationID = await ensureConversation() else {
+            // No chat to attach to: the creation's own reason (a refused chat_new or first turn), naming the file.
+            refuseImport(name, creationFailure ?? ChatConversationModel.couldNotSend)
+            return
+        }
         let (mime, size) = Self.facts(of: source)
         do {
             switch try await client.send(.attach(conversationID: conversationID, source: source)) {
@@ -396,19 +418,23 @@ public final class ChatComposerModel {
     }
 
     private func createConversation() async -> Int64? {
+        creationFailure = nil
+        let line: String
         do {
             switch try await client.send(.new(projectID: projectID, routing: routing ?? ChatRouting(mode: "auto"))) {
             case .applied(.conversation(let id)):
                 conversation.adopt(id)
                 return id
             case let .refused(code, message):
-                notice = ChatConversationModel.refusalLine(code: code, message: message)
+                line = ChatConversationModel.refusalLine(code: code, message: message)
             case .applied:
-                notice = ChatConversationModel.couldNotSend
+                line = ChatConversationModel.couldNotSend
             }
         } catch {
-            notice = ChatConversationModel.couldNotSend
+            line = ChatConversationModel.couldNotSend
         }
+        notice = line
+        creationFailure = line
         return nil
     }
 
