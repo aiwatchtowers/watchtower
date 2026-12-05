@@ -435,7 +435,7 @@ final class TerminalCenter {
     }
 
     var rowsForCodexScreen: Set<Int64> {
-        liveIDs.filter { rows[$0]?.kind == .codex }
+        liveIDs.filter { rows[$0]?.kind.agent?.session.reportsTerminalPermissionPrompt == true }
     }
 
     /// The live agent rows of `projectID`, as they were started.
