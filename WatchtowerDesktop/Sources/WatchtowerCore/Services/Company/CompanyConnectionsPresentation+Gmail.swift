@@ -29,13 +29,14 @@ extension CompanyConnectionsPresentation {
     package static let connectMenuCompanyActions: [CompaniesZoneState.Action] = [.setUpForCompany, .connectWithCode]
 
     /// Whether the Add Google Account sheet (Watchtower's baked client) may
-    /// ask for Gmail. Go (`googleOnSharedClient`) refuses Gmail on the
-    /// public, flavorless build's baked shared app (D11); a flavored build
-    /// (dev; the corp build is retired, #1988) bakes a developer's app. Conservative: a
-    /// flavorless build without a baked client (a local source build) also
-    /// keeps Gmail off here, though Go would accept it with an env client.
+    /// ask for Gmail: not on the public build (`BuildFlavor.isPublic`), whose
+    /// baked client is Watchtower's shared app — Go (`googleOnSharedClient`)
+    /// refuses Gmail there (D11); a dev build bakes a developer's app.
+    /// Conservative: a flavorless build without a baked client (a local
+    /// source build) also keeps Gmail off here, though Go would accept it
+    /// with an env client.
     package static func sharedGoogleOffersGmail(buildFlavor: String) -> Bool {
-        !buildFlavor.isEmpty
+        !BuildFlavor.isPublic(buildFlavor)
     }
 
     /// Under the shared sheet's switched-off Gmail.
