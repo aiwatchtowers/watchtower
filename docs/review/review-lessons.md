@@ -3594,3 +3594,12 @@ Entry format:
 - weak-dimension: none.
 - rule-gap (candidate, dim 7): *a test helper that changes process-wide UIKit state (`UIView.setAnimationsEnabled`, accessibility automation) says so in its doc comment and restores the state in the same teardown every caller already defers.* HostedStack's doc comment now says this.
 - outcome: TBD
+
+## 2026-12-05 — fix/2111-2579-audit-tails (umbrella final vs e8d1e8718: #2579 wizard refusals, #2624 chat_new/readKey/Load Earlier, #2625 headlog branch-birth rule, #2626 loopback OAuth, #2627 build flavor; panel: prosecutor (3) + codex (3); pr-review-toolkit lanes unavailable; judge verified by reading plus one scratch git run of the C1 log shape) — verdict: approve
+
+- contested: codex C1 (onlyBornWith trusts a unique same-second birth after a rebase) vs the #2625 lane's round-2 rejection. A scratch run showed `worktree add <existing>; git branch owner; git rebase main owner` writes `reset: moving to HEAD` / `rebase (start): checkout main` / `rebase (finish): returning to refs/heads/owner` — the same shape as `worktree add -b X; git rebase main`, so the HEAD log cannot tell them apart; closing it means dropping the rebase-on-main case (leftover branches). Accepted as a documented residual, and it is narrower than main's rule (any same-sha-same-second entry counted). [AC correctness]
+- false-positive: none dismissed outright; C1/C2 were downgraded because the umbrella strictly narrows the pre-umbrella matching — judge a heuristic's residual against the base, not against perfection. [AC correctness]
+- miss: C3 (all older pages loaded, branch switched elsewhere → stale rows kept and Load Earlier hidden, so the new empty-page recovery never fires) was codex-only; the prosecutor checked actor isolation but not the new state flag's lifetime across snapshots. [edge cases]
+- weak-dimension: docs/inventory hygiene — the #2625 lane edited PROJ-18's contract text inline without a Changelog line or guard-list additions, and its own review passed it.
+- rule-gap: a heuristic that reads git's logs should name, in the inventory text, the residual it accepts (C1's same-second-same-sha + explicit rebase onto it) so later reviewers do not reopen it; also "a first-line parser for ref logs must match `reflogCreation`'s birth definition (zero old sha OR `branch: Created from`)" (F2).
+- outcome: TBD
