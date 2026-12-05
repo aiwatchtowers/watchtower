@@ -213,29 +213,50 @@ final class WatchTrackControlsTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("watch-grant-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        // Keep the child alive until the test has inspected its launch grant.
+        // Opening both ends also lets us signal before the shell enters read.
+        let releasePath = dir.appendingPathComponent("release").path
+        guard mkfifo(releasePath, 0o600) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        let releaseFD = open(releasePath, O_RDWR | O_NONBLOCK | O_CLOEXEC)
+        guard releaseFD >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+        defer { close(releaseFD) }
         let stub = dir.appendingPathComponent("watchtower")
         try """
             #!/bin/sh
             d="\(dir.path)"
             printf '%s\\n' "$@" > "$d/args.tmp" && mv "$d/args.tmp" "$d/args"
             echo $$ > "$d/pid.tmp" && mv "$d/pid.tmp" "$d/pid"
-            sleep 1
+            IFS= read -r release < "$d/release" || exit 1
             echo '{"track_id":7,"automation_id":42}'
             """.write(to: stub, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: stub.path)
         let cli = AutomationsCLI(runner: ProcessCLIRunner(binaryPath: stub.path))
         let run = Task { try await op(cli) }
-        var pid: Int32?
-        for _ in 0..<150 where pid == nil {
-            try await Task.sleep(for: .milliseconds(20))
-            pid = (try? String(contentsOf: dir.appendingPathComponent("pid"), encoding: .utf8))
-                .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        do {
+            let child = try await liveChild(in: dir)
+            let args = try String(contentsOf: dir.appendingPathComponent("args"), encoding: .utf8)
+                .split(separator: "\n").map(String.init)
+            XCTAssertTrue(OwnerConfirmGrants.shared.consume(args, pid: child), "\(args)")
+            guard write(releaseFD, "go\n", 3) == 3 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+            try await run.value
+            return args
+        } catch {
+            run.cancel()
+            _ = await run.result
+            throw error
         }
-        let child = try XCTUnwrap(pid)
-        let args = try String(contentsOf: dir.appendingPathComponent("args"), encoding: .utf8)
-            .split(separator: "\n").map(String.init)
-        XCTAssertTrue(OwnerConfirmGrants.shared.consume(args, pid: child), "\(args)")
-        try await run.value
-        return args
+    }
+
+    private func liveChild(in dir: URL) async throws -> Int32 {
+        let pidFile = dir.appendingPathComponent("pid")
+        for _ in 0..<150 {
+            if let raw = try? String(contentsOf: pidFile, encoding: .utf8),
+               let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+               OwnerConfirmGrants.shared.hasLive(pid: pid) {
+                return pid
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        throw POSIXError(.ETIMEDOUT)
     }
 }
