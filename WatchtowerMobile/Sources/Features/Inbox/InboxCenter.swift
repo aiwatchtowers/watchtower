@@ -89,6 +89,9 @@ final class InboxCenter {
     /// start and whenever that kind's version moves, never with the feed.
     private(set) var briefDays: [String: InboxCard] = [:]
     private(set) var hidden = InboxHiddenRows()
+    /// A press that did part of what it was asked (the act's `note`): an Allow always whose rule was not saved
+    /// (#2595). Its card leaves the list on the approve, so the line shows on the screen until it is closed.
+    private(set) var notice: String?
     /// The presses on their way, by key.
     private(set) var inflight: [String: ActRequest] = [:]
     /// Each press's last answer that was not `ok` (a refusal, unknown, a local failure), by key.
@@ -397,6 +400,7 @@ final class InboxCenter {
         switch outcome {
         case let .ok(result):
             succeeded(probe, already: InboxPress.already(result.data))
+            if let note = InboxPress.note(result.data) { notice = note }
         case let .refused(refusal):
             answer(key, probe, .refused(refusal.sentence))
         case .unknown:
@@ -526,7 +530,13 @@ final class InboxCenter {
         if let request = InboxPress.request(params: action.params),
            !inflight.values.contains(where: { $0.requestID == request.requestID }) {
             succeeded(request, already: InboxPress.already(result))
+            if let note = InboxPress.note(result) { notice = note }
         }
+    }
+
+    /// The notice's Close.
+    func dismissNotice() {
+        notice = nil
     }
 
     /// The test seam for `observe`'s outbox and dismiss.
@@ -561,7 +571,8 @@ enum InboxPress {
         let p = request.params
         let parts: [String?] = [
             request.verb.rawValue, request.target, p.refKind.map { "\($0.rawValue):\(p.refID ?? 0)" }, p.refVerb?.rawValue,
-            p.approvalVerb?.rawValue, p.index.map(String.init), p.contentHash, p.argsSHA256, p.until, p.text
+            p.approvalVerb?.rawValue, p.always == true ? "always" : nil, p.index.map(String.init), p.contentHash,
+            p.argsSHA256, p.until, p.text
         ]
         return parts.compactMap { $0 }.joined(separator: "|")
     }
@@ -591,6 +602,13 @@ enum InboxPress {
     static func already(_ result: Data?) -> Bool {
         guard let result else { return false }
         return (try? JSONDecoder().decode(ActResult.self, from: result))?.already == true
+    }
+
+    /// The act's line about what it did not do (`ActResult.note`); nil when none.
+    static func note(_ result: Data?) -> String? {
+        guard let result, let note = (try? JSONDecoder().decode(ActResult.self, from: result))?.note, !note.isEmpty
+        else { return nil }
+        return note
     }
 
     static func hides(_ request: ActRequest) -> Bool {

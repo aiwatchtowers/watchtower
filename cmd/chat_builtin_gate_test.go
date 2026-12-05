@@ -367,7 +367,7 @@ func TestOneShotChatRun_RoutesCanUseToolToGate(t *testing.T) {
 	assert.Contains(t, string(argv), "--input-format\nstream-json\n")
 	row = actionRow(t, database, id)
 	assert.Equal(t, "applied", row.Status)
-	assert.JSONEq(t, `"<html>"`, row.ResultJSON)
+	assert.JSONEq(t, `{"result":"<html>"}`, row.ResultJSON, "the output sits under result, never beside the rule outcome")
 	rows, err := database.ListAgentActions(db.AgentActionFilter{ConversationID: 7})
 	require.NoError(t, err)
 	assert.Len(t, rows, 1, "one row for one call")

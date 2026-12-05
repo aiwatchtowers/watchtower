@@ -43,6 +43,8 @@ enum TrackChatSurface {
             ownerInstructions: true,
             systemPrompt: { buildSystemPrompt(track: track, dbPool: dbPool) },
             systemPromptWithTools: { buildSystemPrompt(track: track, dbPool: dbPool, hasToolMode: true) },
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             emptyHint: "Ask about this track, who's involved, or related discussions.",
             starterPrompts: starterPrompts
         )

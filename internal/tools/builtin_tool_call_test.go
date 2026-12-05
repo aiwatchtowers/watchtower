@@ -152,7 +152,11 @@ func TestBuiltinCall_RuleOutcomeKeptAtFinish(t *testing.T) {
 			wantStatus: "applied", wantResult: `{"result":{"ok":true},"rule":"saved"}`},
 		"failed call": {key: "Bash\x00curl", always: true, callErr: "exit status 1",
 			wantStatus: "failed", wantResult: `{"rule":"saved"}`},
-		"no press": {key: "Bash\x00curl", result: `"hi"`, wantStatus: "applied", wantResult: `"hi"`},
+		// A plain Allow nests the output too (#2595 fix round 1): output that
+		// looks like a rule outcome is never read as one.
+		"no press": {key: "Bash\x00curl", result: `"hi"`, wantStatus: "applied", wantResult: `{"result":"hi"}`},
+		"output like an outcome": {key: "Bash\x00curl", result: `{"rule_error":"x"}`, wantStatus: "applied",
+			wantResult: `{"result":{"rule_error":"x"}}`},
 	} {
 		id := proposeBuiltinWithKey(t, reg, tc.key)
 		var ok bool
@@ -181,6 +185,11 @@ func TestBuiltinCall_RuleOutcomeKeptAtFinish(t *testing.T) {
 		}
 		assert.NoError(t, ruleErr, name)
 		assert.JSONEq(t, tc.wantResult, row.ResultJSON, name)
+		if !tc.always {
+			saved, outcome := RuleOutcomeOf(row.ResultJSON)
+			assert.False(t, saved, name)
+			assert.Empty(t, outcome, "the call's output is not a rule outcome: "+name)
+		}
 	}
 
 	// A connector call's result is stored as before.
@@ -344,4 +353,29 @@ func TestBuiltinCall_EditedApproveRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pending", after.Status)
 	assert.Equal(t, before.ArgsJSON, after.ArgsJSON)
+}
+
+// A call touching Watchtower's or the assistant's credentials never gets an
+// Allow always rule, even with a key on the row and whatever the caller
+// (defence in depth behind its card, which offers none): refused, nothing
+// approved or saved (#2595 fix round 1).
+func TestBuiltinCall_CredentialsNeverGetARule(t *testing.T) {
+	reg, database := newBuiltinRegistry(t)
+	b, err := json.Marshal(StoredBuiltinCall{Tool: "Bash", Input: json.RawMessage(`{"command":"cat ~/.config/watchtower/config.yaml"}`),
+		Cwd: "/work/acme", TurnID: "t1", AlwaysKey: "Bash\x00cat", TouchesCredentials: true, Reason: "runs a command"})
+	require.NoError(t, err)
+	rc, err := reg.ProposeSessionCall(context.Background(), BuiltinToolCallTool, b,
+		Binding{Surface: "main", ConversationID: 7, SessionToken: sessionToken, TurnID: "t1"})
+	require.NoError(t, err)
+	row, err := database.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.False(t, AlwaysRuleOffered(row))
+	ok, ruleErr, err := reg.ApproveSeenAlways(context.Background(), rc.ActionID, nil, ArgsSHA256(row.ArgsJSON))
+	assert.ErrorIs(t, err, ErrNoAlwaysRule)
+	assert.False(t, ok)
+	assert.NoError(t, ruleErr)
+	assert.Zero(t, ruleCount(t, database))
+	row, err = database.GetAgentAction(rc.ActionID)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", row.Status)
 }

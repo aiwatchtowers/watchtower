@@ -153,6 +153,8 @@ enum CodeQuestionSurface {
                 buildSystemPrompt(workbench: workbench, origin: origin, context: context(),
                                   capabilities: capabilities(currentChoice()))
             },
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             turnPrompt: { $0.text },
             postTurn: { input in
                 var result = ChatPostTurnResult.identity(input)

@@ -78,6 +78,7 @@ final class CodeQuestionSurfaceTests: XCTestCase {
         XCTAssertEqual(spec.toolAccess, .actionsIfChatGate(surface: "main"),
                        "the main chat's tools, per turn, only on a provider with the chat gate (spec 2026-12-03 §1)")
         XCTAssertEqual(spec.persistence, .database(conversationID: conv))
+        XCTAssertTrue(spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(spec.key, EmbeddedChatKey(contextType: "code_question",
                                                  contextID: "\(workbench.id):Sources/App.swift:2",
                                                  conversationID: conv))

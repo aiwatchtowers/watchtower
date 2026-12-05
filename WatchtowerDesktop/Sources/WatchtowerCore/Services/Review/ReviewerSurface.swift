@@ -188,6 +188,8 @@ package enum ReviewerSurface {
             toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             systemPrompt: { systemPrompt(context: context, reader: reader()) },
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             turnPrompt: { turnPrompt(question: $0.text, map: map()) },
             emptyHint: emptyHint,
             runOptions: runOptions

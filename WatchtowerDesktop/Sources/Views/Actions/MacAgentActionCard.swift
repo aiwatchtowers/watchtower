@@ -24,6 +24,11 @@ struct MacAgentActionCard: View {
     /// Approve with the owner's card edits (`actions approve --patch`), for a tool whose card is editable. Nil = the
     /// card offers no edits and Approve runs `onApprove`.
     var onApproveEdited: ((String) -> Void)?
+    /// Allow always on a chat's built-in call (`builtin_tool_call`): approve and save the rule its card offers. Nil
+    /// hides the button.
+    var onApproveAlways: (() -> Void)?
+    /// Names a workbench by id, for a chat's workbench-tool proposal whose args pin `workbench_id`. Nil shows "#<id>".
+    var workbenchName: ((Int64) -> String?)?
     /// Re-consents a Slack account whose token lacks the send grant and returns why it failed, nil on success. Nil
     /// hides the button.
     var onReconnectSlack: ((Int64) async -> SlackReconnectOutcome)?
@@ -63,6 +68,7 @@ struct MacAgentActionCard: View {
         let save = Self.saveModel(action)
         let approve = onApprove
         let approveEdited = onApproveEdited
+        let approveAlways = onApproveAlways
         let reject = onReject
         let retry = onRetry
         let dismiss = onDismiss
@@ -79,6 +85,7 @@ struct MacAgentActionCard: View {
                 }
             },
             state: { _ in state },
+            approveAlways: approveAlways.map { always in { _ in always() } },
             approveEdited: onApproveEdited != nil,
             retry: { _ in retry() },
             dismiss: dismiss.map { dismiss in { _ in dismiss() } },
@@ -90,7 +97,8 @@ struct MacAgentActionCard: View {
             details: { action in
                 Self.details(save, action: action, latestDraftText: latestDraftText, draftSessions: draftSessions)
             },
-            decisionOverride: { _ in Self.targetRowView(row, inFlight: busy, onTryAgain: retry) }
+            decisionOverride: { _ in Self.targetRowView(row, inFlight: busy, onTryAgain: retry) },
+            workbenchName: workbenchName
         )
     }
 
@@ -111,6 +119,7 @@ struct MacAgentActionCard: View {
         ChatApprovalState(
             showsButtons: true, canAnswer: true, line: nil, inFlight: inFlight, gestureError: gestureError?.message,
             approveFailed: gestureError?.isApprove == true,
+            approveFailedAlways: gestureError?.isApproveAlways == true,
             // An applied create_track's failed `tracks start` stays on its card.
             gestureErrorOutlivesRow: gestureError?.verb == AgentActionFeed.startVerb
         )
@@ -220,9 +229,9 @@ extension MacAgentActionCard {
 
     /// The proposal's own words, what an Inbox row shows under its line: the card's summary of the args. The tool's
     /// name, which the row or its card already shows, only when there is nothing else to say.
-    static func rowSummary(for action: AgentAction) -> String {
+    static func rowSummary(for action: AgentAction, workbenchName: ((Int64) -> String?)? = nil) -> String {
         if action.tool == SaveAutomationCardModel.tool { return SaveAutomationCardModel(action: action).title }
-        if let builtin = BuiltinCallSummary.rowLine(for: action) { return builtin }
+        if let builtin = BuiltinCallProposal.rowLine(for: action) { return builtin }
         let detail: [String] = if let connector = ConnectorCallProposal(action: action) {
             [connector.server, connector.toolName]
         } else if action.tool == ConnectorCallProposal.tool {
@@ -230,7 +239,7 @@ extension MacAgentActionCard {
         } else if let slack = SlackSendProposal(action: action) {
             [slack.recipientLine, slack.text]
         } else {
-            summaryLines(for: action)
+            ActionSummaryLines.summaryLines(for: action, workbenchName: workbenchName)
         }
         let words = detail.filter { !$0.isEmpty }
         return words.isEmpty ? title(for: action) : words.joined(separator: " · ")
@@ -266,6 +275,11 @@ extension ChatApprovalServices {
             },
             state: { action in
                 MacAgentActionCard.state(inFlight: feed.inFlight.contains(action.id), gestureError: feed.rowErrors[action.id])
+            },
+            approveAlways: { action in
+                // Pinned like Approve (AGENT-07): no digest, no Allow always.
+                guard let digest = action.approveDigest else { return }
+                Task { await feed.approveAlways(action.id, digest: digest) }
             },
             approveEdited: true,
             retry: { action in Task { await feed.retry(action.id) } },

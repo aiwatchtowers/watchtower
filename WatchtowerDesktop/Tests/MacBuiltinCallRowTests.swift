@@ -41,3 +41,21 @@ final class MacBuiltinCallRowTests: XCTestCase {
             for: row(ChatAgentAction.builtinToolCallTool, status: "approved"), sessionHolds: false), [])
     }
 }
+
+/// A chat's workbench-tool proposal pins `workbench_id` in its args (#2595 Task 2): the Mac Inbox row and card name the
+/// workbench, not the raw id (carryover 6); "#<id>" when the workbench is gone.
+@MainActor
+final class MacWorkbenchNameRowTests: XCTestCase {
+    private let comment = AgentAction(id: 9, tool: "add_comment", argsJSON: #"{"workbench_id":3,"body":"Looks good"}"#)
+
+    func testRowNamesTheWorkbench() {
+        let names: [Int64: String] = [3: "acme"]
+        XCTAssertTrue(MacAgentActionCard.rowSummary(for: comment) { names[$0] }.hasPrefix("Workbench: acme · "))
+        XCTAssertTrue(MacAgentActionCard.rowSummary(for: comment) { _ in nil }.hasPrefix("Workbench: #3 · "))
+    }
+
+    func testOtherArgsAreUnchanged() {
+        let plain = AgentAction(id: 10, tool: "add_comment", argsJSON: #"{"body":"Looks good"}"#)
+        XCTAssertFalse(MacAgentActionCard.rowSummary(for: plain) { _ in "acme" }.contains("Workbench"))
+    }
+}

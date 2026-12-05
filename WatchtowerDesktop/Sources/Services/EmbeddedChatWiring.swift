@@ -57,6 +57,10 @@ final class EmbeddedChatEngineFactory {
         }
     }
 
+    /// A chat that draws its own cards reads them this often besides each step and turn end: a built-in call the
+    /// gate holds is proposed a moment after its step starts, and the turn waits on it.
+    static let actionFeedPoll: Duration = .seconds(5)
+
     private static func makeEngine(
         spec: ChatSurfaceSpec,
         gate: EmbeddedStreamGate,
@@ -83,6 +87,9 @@ final class EmbeddedChatEngineFactory {
         engine.onOwnerMessageStored = ownerMessageHandler(
             spec: spec, remember: { [weak remember] in remember?.center },
             knowledge: { [weak remember] in remember?.knowledge })
+        if spec.feedDrawsActionCards, case .database = spec.persistence, let dbPool = pool.value {
+            engine.attach(actionFeed: AgentActionFeed(dbPool: dbPool, pollInterval: actionFeedPoll, pollsOnlyWhileShown: true))
+        }
         return engine
     }
 

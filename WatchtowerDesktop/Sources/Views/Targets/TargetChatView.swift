@@ -390,6 +390,12 @@ extension MacAgentActionCard {
             gestureError: feed.rowErrors[action.id]
         )
         card.onApproveEdited = { patch in Task { await feed.approve(action.id, shownArgs: action.argsJSON, patch: patch) } }
+        card.onApproveAlways = {
+            Task { await feed.approveAlways(action.id, digest: AgentActionFeed.argsSHA256(action.argsJSON)) }
+        }
+        // A failed card's Dismiss (a built-in call that expired, a connector call whose outcome is unknown).
+        card.onDismiss = { Task { await feed.dismiss(action.id) } }
+        card.workbenchName = { [names = feed.workbenchNames] in names[$0] }
         return card
     }
 }

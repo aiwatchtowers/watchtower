@@ -77,6 +77,7 @@ final class TrackChatSkillsPromptTests: XCTestCase {
         XCTAssertTrue(done)
 
         XCTAssertEqual(engine.spec.toolAccess, .actions(surface: "main"))
+        XCTAssertTrue(engine.spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(mock.toolModes,
                        [ChatToolMode(surface: "main", conversationID: conv, turnID: try XCTUnwrap(mock.toolModes.first??.turnID),
                                      contextType: "track", contextID: String(track.id))])

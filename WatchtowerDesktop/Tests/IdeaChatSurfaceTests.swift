@@ -94,6 +94,7 @@ final class IdeaChatSurfaceTests: XCTestCase {
         // A `main` tool-mode chat (spec 2026-12-03 §1, D2; AGENT-04
         // rewritten): the main tool mode with the idea as its context.
         XCTAssertEqual(engine.spec.toolAccess, .actions(surface: "main"))
+        XCTAssertTrue(engine.spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(mock.toolModes.count, 1)
         let mode = try XCTUnwrap(mock.toolModes.first.flatMap { $0 })
         XCTAssertEqual([mode.surface, mode.contextType, mode.contextID], ["main", "idea", String(idea.id)])

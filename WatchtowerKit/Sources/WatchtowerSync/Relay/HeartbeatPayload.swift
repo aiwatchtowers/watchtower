@@ -165,6 +165,12 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// The Inbox Tune chat over the relay: "on" only from a hub that serves the Tune kinds while chat is on; absent
     /// from an older hub, which answers the kinds as unknown.
     public let inboxTune: String?
+    /// Allow always on a chat's built-in call card (#2595): "on" from a hub whose `chat_action_answer` and
+    /// `inbox.act` take `always`; absent from an older hub, whose phone offers only Allow and Deny.
+    public let builtinAlways: String?
+
+    /// The hub takes Allow always.
+    public var builtinAlwaysOn: Bool { builtinAlways == "on" }
 
     /// The hub serves the Inbox Tune chat.
     public var inboxTuneOn: Bool { inboxTune == "on" }
@@ -182,7 +188,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         inbox: String? = nil,
         inboxReason: String? = nil,
         chatActions: String? = nil,
-        inboxTune: String? = nil
+        inboxTune: String? = nil,
+        builtinAlways: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -191,6 +198,7 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.inboxReason = inboxReason
         self.chatActions = chatActions
         self.inboxTune = inboxTune
+        self.builtinAlways = builtinAlways
     }
 }
 
