@@ -183,9 +183,9 @@ being the latest). Today's limits sit in three layers:
   - Bash → the program plus its subcommand for programs that have
     subcommands (a fixed table: `git`, `go`, `gh`, `npm`, `pnpm`, `yarn`,
     `cargo`, `swift`, `make`, `docker`, `kubectl`, `brew`, `xcodebuild`
-    → `git status`, `go test`; `watchtower` is **not** in the table — Task 6 ruling R2: it never gets Allow always); for any other program the
-    program alone (`curl`, `cat`, `ls`), and the button says so ("Allow any
-    `curl` command always"). A rule matches **only a simple command**: the gate reads the
+    → `git status`, `go test`; `watchtower` is **not** in the table — Task 6 ruling R2: it never gets Allow always); for a program on a second fixed
+    allowlist (`plainPrograms`: `curl`, `cat`, `ls`, …) the program alone, and the button says so ("Allow any
+    `curl` command always"); any program on neither list asks every time. A rule matches **only a simple command**: the gate reads the
     command with Watchman's shell reader (`internal/watchman/hardlimit.go`:
     `splitCommands`, `splitWords`, `hiddenText`, moved to a shared
     `internal/shellread` package both use), and a command that splits into

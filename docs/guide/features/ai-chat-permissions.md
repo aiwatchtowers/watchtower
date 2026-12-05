@@ -4,9 +4,19 @@ With Claude as your provider, the assistant in [Chats](ai-chat.md) can run a com
 
 ## Why use it
 
-"Run the tests and tell me what failed" or "fix the typo in the README" takes one sentence. Nothing runs outside the chat's own folder or your rules until you press **Allow**.
+"Run the tests and tell me what failed" or "fix the typo in the README" takes one sentence. Reading files in the chat's own folder and editing its scratch folder need no card; everything else waits for your **Allow** or a rule you saved.
 
 ## How it works
+<!-- learn
+id: chat-permissions-card
+title: Approve a chat's commands and edits
+text: When the assistant wants to run a command, edit a file or fetch a page, a card asks first: **Allow**, **Allow always** or **Deny**.
+area: assistant
+level: basics
+kind: feature
+since: next
+action: nav:chat
+-->
 
 Every chat works in a folder. A chat tied to a workbench works in that workbench's folder, so its edits show up in `git status` like a terminal session's. Any other chat gets its own scratch folder, which is deleted with the chat.
 
@@ -17,7 +27,7 @@ The assistant needs no card for searching the web, planning steps, reading files
 - **Read outside this chat's folder**.
 - **Use a skill**. The card warns that a skill can run its own allowed tools without asking again.
 
-Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `gh` and Docker logins) are blocked outright, and macOS never shows a stray permission prompt for Documents, Desktop or Downloads. The assistant's file tools can't read or edit Watchtower's own settings, database or the assistants' logins at all. If you approve a command that names one, the card marks it "touches Watchtower's or the assistant's credentials" and offers no **Allow always**.
+Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `gh` and Docker logins) are blocked outright, and macOS never shows a stray permission prompt for Documents, Desktop or Downloads. The assistant's file tools can't read or edit the default locations of Watchtower's settings and data (`~/.config/watchtower`, `~/.local/share/watchtower`, `~/Library/Application Support/Watchtower`) or the assistants' logins (`~/.claude/.credentials*`, `~/.claude.json`, `~/.codex/auth.json`, the Keychains folder). Data you moved elsewhere isn't covered. If you approve a command that names one, the card marks it "touches Watchtower's or the assistant's credentials" and offers no **Allow always**.
 
 ## Using it
 
@@ -27,18 +37,18 @@ Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `g
 4. Manage rules in **Settings → Profile → Allowed without asking**. **Remove** makes the chat ask again from its next call.
 5. On your iPhone the same card shows **Allow**, **Allow always** and **Deny**. Without the permission grant it says "Approve on the Mac". A call too long for the phone is answered on the Mac.
 
-A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. Add a rule only for programs and folders you trust.
+A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. A command rule is not tied to a folder: it applies in every chat. A rule for an edit or a read covers one folder. Add a rule only for programs and folders you trust. Edits to `.git`, `.claude` and similar folders always ask.
 
-A command with several parts (`a && b`, a pipe, a redirect, `$(…)`), a program you can run code with (`python`, `node`, `go run`), `cd` and Watchtower's own command line never get **Allow always**: each run asks. Reads never get it for `/`, your home folder, Documents, Desktop or Downloads.
+A command with several parts (`a && b`, a pipe, a redirect, `$(…)`), a program you can run code with (`python`, `node`, `go run`), `cd` and Watchtower's own command line never get **Allow always**: each run asks. Reads never get it for `/`, a folder directly under `/`, your home folder, Documents, Desktop, Downloads or a folder holding credentials. Programs outside Watchtower's built-in list ask every time too.
 
 The same card appears in the main chat, a target's chat, the automation editor, Inbox Tune and the idea, track, meeting, review and **Not clear?** chats. In the Inbox, a built-in call's row has **View full call** with the whole command or path.
 
 ## When it's empty or wrong
 
-- **"Commands and file edits in chats need the Claude provider for now."** The footer shows this for Codex. Codex and Ollama chats still use Watchtower's tools and Quick Connections, but not commands or file edits.
+- **"Commands and file edits in chats need the Claude provider for now."** The footer shows this for Codex. Codex and Ollama chats have no commands or file edits. Watchtower's tools and Quick Connections work, except on a turn that reads a folder (a Codex code question, or a turn routed to Codex) where write tools and Quick Connections are off.
 - **"Commands and file access are off: the file sandbox is unavailable."** The chat's first reply says so when macOS's sandbox tool is missing. The assistant keeps its Watchtower tools and tool search.
 - **A card says "Expired — no answer in 15 min".** Nothing ran. The assistant asks again if it still needs the call.
-- **A card says "Allowed once — the rule was not saved".** The call ran, but saving the rule failed. Press **Allow always** on the next card, or check **Settings → Profile → Allowed without asking**.
+- **A card says "Allowed once — the rule was not saved".** The call was allowed once, but saving the rule failed. Read the result in the chat to see whether it ran. Press **Allow always** on the next card, or check **Settings → Profile → Allowed without asking**.
 - **A helper's late request gets no card.** A background helper the assistant started can ask after its turn has ended. That request is denied.
 
 ## Related
