@@ -36,7 +36,7 @@ func CodexApprovalFailure(home, path, sessionID, turnID string) (CodexTurn, bool
 	if err != nil {
 		return CodexTurn{}, false
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 	f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return CodexTurn{}, false
