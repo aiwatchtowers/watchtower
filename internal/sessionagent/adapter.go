@@ -49,6 +49,10 @@ type Adapter interface {
 	// Conversations lists the session's conversations in ledger order whose
 	// transcripts exist: the sessionfeed parser's input.
 	Conversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error)
+	// AllConversations is Conversations keeping every ledger id: one whose
+	// transcript is not found comes back with an empty Path, so a caller can
+	// name what it could not read (record_decision's quote check).
+	AllConversations(ctx context.Context, d *db.DB, rowID int64, folder, storedPath string, dirs sessionfeed.Dirs) ([]sessionfeed.Conversation, error)
 	// SessionModel returns the most recent actual model from this session's main transcript.
 	SessionModel(context.Context, *db.DB, *db.TerminalSession, Homes) (string, error)
 	// Probe is the verdict on a session whose background count went stale:

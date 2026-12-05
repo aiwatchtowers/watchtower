@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import WatchtowerHostedRelay
 import WatchtowerSync
 import XCTest
@@ -36,10 +37,18 @@ final class NowTermRowTests: XCTestCase {
             + "Its history and unsent actions on this iPhone will go.")
     }
 
+    /// The row sits in the Inbox now; it opens Apps → Settings → Towers, the screen it pushed on Now's stack before.
     func testTheRowOnNowOpensMacs() {
         let row = NowTermRow(id: "home", title: "Home Mac", line: "x")
-        XCTAssertEqual(row.destination, .macs)
-        XCTAssertTrue(NowRoute.allCases.contains(.macs))
+        let navigation = AppNavigation()
+        navigation.tab = .inbox
+        row.open(navigation)
+        XCTAssertEqual(navigation.tab, .apps)
+        XCTAssertEqual(navigation.appsPath.count, 2, "Settings, then Towers")
+        var expected = NavigationPath()
+        expected.append(AppsRoute.settings)
+        expected.append(AppsRoute.macs)
+        XCTAssertEqual(navigation.appsPath, expected)
     }
 
     /// The Mac on screen whose banner carries no term ("Update Watchtower…", an unknown phase): its row shows instead.
@@ -61,7 +70,10 @@ final class NowTermRowTests: XCTestCase {
         let home = row("home", "Home Mac", Term.link(.lapse))
         let rows = NowTermRow.rows(links: [home], activeHubID: "work", activeBanner: nil, hold: .held, now: Term.before)
         XCTAssertEqual(rows.map(\.line), ["This iPhone paid, but Relay hasn't seen it. See Settings → Towers."])
-        XCTAssertEqual(rows.first?.destination, .macs)
+        let navigation = AppNavigation()
+        rows.first?.open(navigation)
+        XCTAssertEqual(navigation.tab, .apps, "Settings → Towers")
+        XCTAssertEqual(navigation.appsPath.count, 2)
     }
 
     func testARoutedOrUnrefusedMacHasNoRow() {

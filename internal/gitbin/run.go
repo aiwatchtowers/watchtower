@@ -120,7 +120,18 @@ func readsContent(args []string) bool {
 // the repository the listing reads (--git-dir), not the one git would find
 // from dir: the config, config.worktree included, of exactly that git dir.
 func filterOverrides(ctx context.Context, bin, dir, gitDir string) ([]string, error) {
-	args := []string{"config", "--show-scope", "-z", "--name-only", "--get-regexp", filterDriverKeys}
+	fields, err := listConfig(ctx, bin, dir, gitDir, filterDriverKeys, "--name-only")
+	if err != nil || fields == nil {
+		return nil, err
+	}
+	return overridesFor(fields)
+}
+
+// listConfig is `git config --show-scope -z [extra] --get-regexp keys`,
+// split at its NULs; nil when no key is set. With --name-only the fields
+// are scope, key, …; without it scope, key NL value.
+func listConfig(ctx context.Context, bin, dir, gitDir, keys string, extra ...string) ([]string, error) {
+	args := append(append([]string{"config", "--show-scope", "-z"}, extra...), "--get-regexp", keys)
 	if gitDir != "" {
 		args = append([]string{"--git-dir=" + gitDir}, args...)
 	}
@@ -132,8 +143,213 @@ func filterOverrides(ctx context.Context, bin, dir, gitDir string) ([]string, er
 	case err != nil:
 		return nil, fmt.Errorf("%w: listing them: %w: %s", ErrFilterGuard, err, stderr)
 	}
-	// -z: scope NUL key NUL, per entry.
-	return overridesFor(strings.Split(strings.TrimSuffix(string(stdout), "\x00"), "\x00"))
+	// -z: scope NUL key NUL (or key NL value NUL), per entry.
+	return strings.Split(strings.TrimSuffix(string(stdout), "\x00"), "\x00"), nil
+}
+
+// standardLFS is git-lfs's own value of each filter.lfs driver key (`git
+// lfs install`): an unattended checkout keeps a key whose winning value is
+// exactly it (spec 2026-12-02 §2a, D4). A planted command changes the
+// value, so it never passes. (`filter.lfs.required` names no command and is
+// never listed: filterDriverKeys.)
+var standardLFS = map[string]string{
+	"filter.lfs.clean":   "git-lfs clean -- %f",
+	"filter.lfs.smudge":  "git-lfs smudge -- %f",
+	"filter.lfs.process": "git-lfs filter-process",
+}
+
+// unattendedCheckoutKeys is filterDriverKeys plus what an unattended
+// checkout must also see in the folder's own config: the git-lfs keys that
+// name a program git-lfs runs while it smudges an object it has not cached
+// (a custom transfer agent, and the one it uses for every transfer), the
+// network helpers git-lfs asks then (credential helpers, the ssh command,
+// the askpass program), and every include (include.path, includeIf: what
+// they bring in may differ, or appear, inside the new worktree). Keys are
+// matched as git canonicalises them: section and name lowercased.
+const unattendedCheckoutKeys = `^(filter\..*\.(clean|smudge|process)|lfs\.extension\..*\.(clean|smudge)|` +
+	`lfs\.customtransfer\..*\.(path|args)|lfs\.standalonetransferagent|` +
+	`credential\.helper|credential\..*\.helper|core\.sshcommand|core\.askpass|include\.path|includeif\..*)$`
+
+// ErrRepositoryInclude is what UnattendedCheckoutArgsIn wraps (with
+// ErrFilterGuard) when the folder's own config includes another file
+// (include.path or includeIf): a conditional include may hold only inside
+// the new worktree (onbranch:<branch>, gitdir:…/worktrees/…), and a plain
+// one may name a file that is missing now or relative to the worktree, so
+// what it brings in — a filter driver — is not what the listing from the
+// folder saw (spec 2026-12-02 §2a).
+var ErrRepositoryInclude = errors.New("the repository's own git config includes another file (include or includeIf); Watchman does not make worktrees in it unattended")
+
+// isCredentialHelper: key is credential.helper or credential.<url>.helper.
+// git keeps one helper list for a URL across both forms, in config order;
+// an empty value clears all of it.
+func isCredentialHelper(key string) bool {
+	return key == "credential.helper" || strings.HasPrefix(key, "credential.") && strings.HasSuffix(key, ".helper")
+}
+
+// unattendedOverrides turns a listing with values (scope, key NL value, …,
+// in git's order: system, global, local, worktree, command — the last
+// definition of a key wins) of unattendedCheckoutKeys into the `-c` pairs
+// of an unattended checkout. Only keys defined outside the owner's global
+// and system config are acted on:
+//   - an include.path or includeIf refuses the checkout (ErrRepositoryInclude);
+//   - a standardLFS key whose winning value is exactly the standard one is
+//     kept, so an earlier odd definition a later standard one overrides
+//     does not blank LFS and a later odd one always blanks it (a key
+//     listed without a value, a bare boolean, is never standard);
+//   - any credential helper of the folder's (either form) clears git's
+//     helper list once (`credential.helper=`), and every helper of the
+//     owner's, of either form, is set again after it in listing order;
+//   - core.sshCommand gets the owner's winning value back, or git's
+//     default `ssh`; core.askPass the owner's, or empty (git then runs no
+//     askpass program at all);
+//   - a git-lfs transfer agent is blanked;
+//   - every other key (a filter driver, a git-lfs extension) is blanked as
+//     overridesFor blanks it.
+//
+// A key `-c` cannot express refuses (ErrFilterGuard).
+func unattendedOverrides(fields []string) ([]string, error) {
+	type def struct {
+		key      string
+		owner    bool // global or system
+		value    string
+		hasValue bool
+	}
+	var all []def
+	byKey := map[string][]def{}
+	var order []string
+	for i := 0; i+1 < len(fields); i += 2 {
+		key, value, hasValue := strings.Cut(fields[i+1], "\n")
+		d := def{key: key, owner: fields[i] == "global" || fields[i] == "system", value: value, hasValue: hasValue}
+		if byKey[key] == nil {
+			order = append(order, key)
+		}
+		byKey[key] = append(byKey[key], d)
+		all = append(all, d)
+	}
+	ownerValue := func(ds []def) (string, bool) {
+		v, ok := "", false
+		for _, d := range ds {
+			if d.owner && d.hasValue {
+				v, ok = d.value, true
+			}
+		}
+		return v, ok
+	}
+	var drivers, out []string
+	clearHelpers := false
+	for _, key := range order {
+		ds := byKey[key]
+		if !slices.ContainsFunc(ds, func(d def) bool { return !d.owner }) {
+			continue // the owner's alone
+		}
+		if key == "include.path" || strings.HasPrefix(key, "includeif.") {
+			return nil, fmt.Errorf("%w (%s; %w)", ErrRepositoryInclude, key, ErrFilterGuard)
+		}
+		last := ds[len(ds)-1]
+		if want, ok := standardLFS[key]; ok && last.hasValue && last.value == want {
+			continue
+		}
+		if !strings.HasPrefix(key, "filter.") && !strings.HasPrefix(key, "lfs.extension.") && strings.ContainsAny(key, "=\n") {
+			return nil, fmt.Errorf("%w: the folder's git config names a key git -c cannot override: %q", ErrFilterGuard, key)
+		}
+		switch {
+		case isCredentialHelper(key):
+			clearHelpers = true
+		case key == "core.sshcommand":
+			v, ok := ownerValue(ds)
+			if !ok {
+				v = "ssh"
+			}
+			out = append(out, "-c", key+"="+v)
+		case key == "core.askpass":
+			v, _ := ownerValue(ds)
+			out = append(out, "-c", key+"="+v)
+		case key == "lfs.standalonetransferagent" || strings.HasPrefix(key, "lfs.customtransfer."):
+			out = append(out, "-c", key+"=")
+		default:
+			drivers = append(drivers, "local", key)
+		}
+	}
+	if clearHelpers {
+		out = append(out, "-c", "credential.helper=")
+		for _, d := range all {
+			if d.owner && d.hasValue && isCredentialHelper(d.key) {
+				if strings.ContainsAny(d.key, "=\n") {
+					return nil, fmt.Errorf("%w: the owner's credential helper key cannot be set again with git -c: %q", ErrFilterGuard, d.key)
+				}
+				out = append(out, "-c", d.key+"="+d.value)
+			}
+		}
+	}
+	blanks, err := overridesFor(drivers)
+	if err != nil {
+		return nil, err
+	}
+	return append(blanks, out...), nil
+}
+
+// UnattendedCheckoutArgsIn is the argv of a worktree add (and the checkout
+// it implies) no owner is watching — a place Watchman makes for a session
+// it starts or a branch it fixes (spec 2026-12-02 §2a): ReadArgs' guard (no
+// hook, no fsmonitor, no signature check), the folder's
+// core.alternateRefsCommand off (noAlternateRefsCommand: a partial clone's
+// lazy fetch negotiates), plus unattendedOverrides over dir's config: every
+// filter driver, git-lfs extension and git-lfs transfer agent outside the
+// owner's global and system config blanked (spare work's rule), except a
+// filter.lfs driver key whose winning value is git-lfs's standard one, so
+// a local `git lfs install` still checks real content out; the folder's
+// own credential helpers, ssh command and askpass program replaced by the
+// owner's (a kept git-lfs may fetch an uncached object with them); and a
+// folder whose own config includes another file refused
+// (ErrRepositoryInclude). Run it with ExecUnattendedCheckout. A leading
+// `-c k=v` pair of the caller's stays first, so the guard's pairs win over
+// it. An error refuses the checkout rather than run it unprotected.
+func UnattendedCheckoutArgsIn(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
+	var lead []string
+	for len(args) > 1 && args[0] == "-c" {
+		lead, args = append(lead, args[0], args[1]), args[2:]
+	}
+	fields, err := listConfig(ctx, bin, dir, "", unattendedCheckoutKeys)
+	if err != nil {
+		return nil, err
+	}
+	overrides, err := unattendedOverrides(fields)
+	if err != nil {
+		return nil, err
+	}
+	argv := append(lead, readConfig...)
+	argv = append(argv, noAlternateRefsCommand...)
+	argv = append(argv, overrides...)
+	return append(argv, args...), nil
+}
+
+// ExecUnattendedCheckout runs an UnattendedCheckoutArgsIn argv like Exec,
+// with the transport hardening of a fetch that leaves the owner's
+// credentials alone — git's own transports limited to http, https and ssh
+// (unattendedProtocols: a partial clone's lazy fetch never runs an `ext::`
+// command, reads a path remote, or goes over git://, where the folder's
+// core.gitProxy command would run and `-c` cannot override it) — in its
+// own process group, killed whole when ctx ends. The owner's credential
+// helpers, ssh agent and Keychain stay reachable. GIT_ALLOW_PROTOCOL binds
+// git's transports only: a kept standard git-lfs downloads over its own
+// HTTP client from its normal endpoint with the owner's credentials (the
+// standard-LFS exception, D4).
+func ExecUnattendedCheckout(ctx context.Context, dir, name string, args ...string) (stdout, stderr []byte, err error) {
+	inherited, set := os.LookupEnv("GIT_ALLOW_PROTOCOL")
+	return run(ctx, dir, []string{unattendedProtocols(inherited, set)}, nil, true, name, args...)
+}
+
+// unattendedProtocols is the GIT_ALLOW_PROTOCOL of an unattended checkout:
+// http, https and ssh, narrowed to the daemon's own GIT_ALLOW_PROTOCOL when
+// that is set (inherited, set) — the owner's policy is never widened. An
+// empty result stays empty: git then allows no transport (fail closed).
+func unattendedProtocols(inherited string, set bool) string {
+	allowed := []string{"http", "https", "ssh"}
+	if set {
+		owner := strings.Split(inherited, ":")
+		allowed = slices.DeleteFunc(allowed, func(p string) bool { return !slices.Contains(owner, p) })
+	}
+	return "GIT_ALLOW_PROTOCOL=" + strings.Join(allowed, ":")
 }
 
 // overridesFor turns `git config --show-scope -z --name-only` fields (scope,
@@ -360,11 +576,18 @@ func Exec(ctx context.Context, dir string, stdin []byte, name string, args ...st
 // the repository has alternates) becomes `true`, and a stalled HTTP
 // transfer gives up on its own. (A remote's uploadpack is not overridable
 // by -c: the caller passes --upload-pack.)
-var fetchConfig = []string{
-	"-c", "credential.helper=",
-	"-c", "core.alternateRefsCommand=true",
-	"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=10",
-}
+var fetchConfig = slices.Concat([]string{"-c", "credential.helper="}, noAlternateRefsCommand,
+	[]string{"-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=10"})
+
+// noAlternateRefsCommand makes the folder's core.alternateRefsCommand (run
+// through the shell while negotiating, when the repository has alternates)
+// `true`: a fetch's, and an unattended checkout's lazy one.
+var noAlternateRefsCommand = []string{"-c", "core.alternateRefsCommand=true"}
+
+// networkProtocols keeps git to the network transports: an `ext::` URL or
+// a remote helper the folder's config allows would run a command, and a
+// path remote would read any folder on the Mac.
+const networkProtocols = "GIT_ALLOW_PROTOCOL=git:http:https:ssh"
 
 // FetchArgs is a background `git fetch` argv: ReadArgs plus fetchConfig.
 func FetchArgs(args ...string) []string {
@@ -383,7 +606,7 @@ var fetchEnv = []string{
 	"GIT_SSH_COMMAND=" + batchSSH,
 	"GIT_ASKPASS=", "SSH_ASKPASS=", "SSH_ASKPASS_REQUIRE=never",
 	"GIT_PROXY_COMMAND=",
-	"GIT_ALLOW_PROTOCOL=git:http:https:ssh",
+	networkProtocols,
 }
 
 // batchSSH is every fetch's ssh: no prompt of its own, a connect timeout.

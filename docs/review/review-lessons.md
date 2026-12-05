@@ -3405,6 +3405,16 @@ Entry format:
 - rule-gap (candidate, dim 6): *a comment that sums up a retry budget ("N s in all") is checked against attempts × delay. The total is (attempts − 1) × delay, since there is no sleep after the last try.*
 - outcome: TBD
 
+## 2026-11-30 — feature/phone-three-tabs (umbrella → main: iPhone Now merged into the Inbox root, Apps as the fourth tab with a today-only meeting card and four tiles, compact tab-root header rows, guide + tour frames; panel: prosecutor (10) + codex (8); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: the "Nothing is waiting for you" gate (codex C1 major, prosecutor F2 minor). One defect seen from two sides: the gate keys off the tab badge, while spec §2.3 keys it off what the section lists (Now cards and the Needs approval row). So the text shows above a Needs approval row whose waiting is 0 but whose count is not, and hides under a count that only other folders make. Held as major, fix before the PR. The controller's "header count = tab badge" ruling covers the count, not the empty text. [6]
+- false-positive: C3, the 1 s Working timeline rebuilding `NowModel.live`. main's NowView rebuilt the whole model and the whole view every second, so the branch narrows the work rather than adding to it. C2, the Settings tile's "Relay, diagnostics": this is the spec's literal text. [4/6]
+- miss: none late. Only the prosecutor read the guide diff line by line against the app. The 8 KB cap cuts quietly turned true sentences ("a comment or a note") into false ones. [6]
+- weak-dimension: 7. The route tests assert an identifier derived from the requested route, not from the view drawn, the pull-to-refresh test calls the refresh directly, and the tour frames read the wall clock. None of the three would go red if the wiring broke.
+- rule-gap (candidate, dim 6): *an empty-state line is gated on the same data its section lists, never on a sibling aggregate (a badge, a total). A test feeds a list that is present but has zero "waiting" items.*
+- rule-gap (candidate, docs): *a guide edit made to fit a size cap is diffed sentence by sentence against the old text. Removing a clause is fine; changing what a sentence claims is not.*
+- outcome: TBD
+
 ## 2026-11-30 — feature/workbench-shell-session (890e7dad5..8c132190f: New Terminal in the New session menus and Workbench → ⇧⌘T inserts a `kind = shell` row with the workbench's `project_id` via `newShell` → `createAndStart`; `NewShellPlace` (context session's folder, else the bench folder root); strip/`sessionViewTarget`/⌃` skip shells; guide page `terminal.md`; 37 files +1546/−22; panel: prosecutor (11) + codex (4) + code-reviewer (2) + pr-test-analyzer (9) + silent-failure-hunter (4); judge verified by reading, no runs; the run cited is the prosecutor's, `KeyboardShortcutCatalogTests` red) — verdict: changes-needed
 
 - contested: whether ⌃` routing to the focused pane (prosecutor F5 minor, codex major) is in scope. Held as major. The owner's decision says "while a shell pane is *focused*", and in [agent focused | shell] the guard leaves the agent's ⌃` dead. The fix is scoped to shell cases so the agent|agent behaviour of #711 does not move. [6]
@@ -3545,6 +3555,44 @@ Entry format:
 - weak-dimension: none.
 - rule-gap (candidate, dim 7): *when a fix changes an ordering invariant (lease vs start, check vs act), grep the tests for gates and comments that worked around the old ordering and remove them in the same change; a stale workaround hides whether the new invariant holds.*
 - rule-gap (process): codex reports unstaged working-tree files from other sessions; its brief should limit it to `git diff main...HEAD`.
+- outcome: TBD
+
+## 2026-12-04 — feature/session-decisions (umbrella final, 75f190cf7 vs merge-base dd695dbc0: session decisions journal, `record_decision` with `decided_by` from an ask or a verified owner quote, 00219, Desktop list + Discuss chat; 110 files +6228/−152; panel: prosecutor (5) + codex (6); pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: severity of the unprefixed spec-review lines (prosecutor F1 major, codex P1). Held as a blocker. `Owner's thread on spec review ask #N asks you: <LLM question>` and `Spec review of ask #N, round R: …` classify as `KindOwner`, so a shell-less agent quoting 3 of their words gets `decided_by=owner` (SDEC-01). The T2 lane ran five fix rounds on the launch-prompt drop and never listed the other Watchtower-typed lines that reach `OwnerTurns`. [6/9]
+- contested: codex #2 (A→B→A replay escapes the drop once B's transcript is deleted). Real, but it needs a harness replay plus the harness's own retention cleanup during the tab's life, and the fix needs a persisted launch fingerprint (schema change). Can-wait with a v1-limit line. [6]
+- false-positive: none dismissed outright. Codex #3 (`$.note` park prefix on question asks) and codex #4/#5 cut to minor: #3 fails toward "watchman", never toward "owner"; #5 is a small table. [4/6]
+- settled: model-invoked skills and slash commands do not write non-meta `<command-name>` user lines. Claude Code writes a `tool_result` ("Launching skill: …") and an `isMeta` text record with `sourceToolUseID`, and both are skipped. Checked against the parser and a sample of local transcripts (nothing copied into the repo). [6]
+- miss: the final-wave items the ledger parked (launch key, symbol ToLower, pane `.id`, tearDown unwrap, learn card) were still open at the final review. This is the same miss as the 2026-12-02 watchman-autofinish entry. [process]
+- weak-dimension: 6. When an evidence check reads a display classifier (`KindOwner`), every producer of that kind needs an inventory, not only the one the lane was asked about (launch prompts).
+- rule-gap (candidate, dim 6/9): *an authorship check that reuses a display classification (`sessionfeed.KindOwner`) gets a table test that feeds every line template Watchtower types into a session (`asks.*Line`, Watchman, review, handoff, the Desktop's typed lines) and asserts none of them counts as owner evidence.* This extends the 2026-12-02 candidate "a typed line carries a KindWatchtower prefix".
+## 2026-12-04 — fix/2632-prune-recent-owner-builds — verdict: changes-needed
+
+- contested: codex P1 (the prune's final `liveClear` vetoes a live ledger owner before it looks at where that session works). Upheld as a blocker after a judge-run probe: the new positive fixture with owner 41 added to the host's live set keeps the build. The spec's motivating case is a controller that is live for days, and the positive test only covered a recent owner that is not live. [6]
+- contested: F3 (sweep order puts `catchRecentOwner` before the locked/uncommitted/unlock-pending/check-error catches, so a session_recent item never becomes check_failed). Held as minor: only gitignored build output is at stake, `pruneBuildDir` keeps a folder that git tracks a file in, and nested repos are still guarded. It is accepted as a residual or the prune re-runs the skipped catches. [8]
+- false-positive: none dismissed outright. Codex P2 (live-install measurements in the spec) is counts and sizes with no ids or names, so it was cut to minor and not treated as a leak-check blocker. [9]
+- miss: codex alone caught the `liveClear` ledger veto. The prosecutor mutation-tested `pruneCatches` but not the delete-time callback in `pruneBuildDir`, which is a second, independent gate. [6/7]
+- weak-dimension: 7. Two of the five new guards (F1, F2) never reach the prune, because `passCandidates` already filters in-use and non-idle trees. A guard named for a prune-time hold must show the plan admitted the tree.
+- rule-gap (candidate, dim 6/7): *when a change removes one veto from a multi-stage destructive path (plan catches → re-check catches → final act-time callback), list every stage that can still veto and give the positive test the motivating state at each stage (here: the owner live in the host, not only recent in the DB).*
+- outcome: TBD
+
+## 2026-12-04 — fix/2543-chat-feed-blank (ff68b4765: `ChatFollowingScroll` re-jumps a following feed that shows none of its rows, 250 ms delay, at most 3 jumps per blank spell, `event=repaired` log line; 4 files +110/−2; panel: prosecutor (8) + codex (3); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: F1/C1 (a cancelled sleep task clears `box.blankCheck` before its `isCancelled` guard). Upheld as major, not nit. A cancel followed by a reschedule in the same main-actor turn lets the stale task null out the newer task's handle. That orphans the new task from `onDisappear` and opens a second chain that the per-spell cap only loosely bounds. The doc's "no scroll loop" claim reads that handle. [6/7]
+- contested: F2 (the wiring test counts `.repaired` lines only, so deleting `scrollTo` stays green). Accepted as a documented residual, not a blocker. The bug does not reproduce hosted, so no hosted assertion can see the jump take effect. The test does fail on pre-fix code. [7]
+- false-positive: F6 (per-frame `onPreferenceChange` cost) cut to a nit. It writes three plain fields on a reference box, with no view invalidation and an O(laid-out rows) scan the probe already pays. F7 (stale `follow`/`context` in the report) is diagnostics only, kept as a nit with no action. [5]
+- miss: only codex traced the re-arm triggers. Following turning true via "Jump to latest" (C2) and a conversation switch carrying an exhausted budget (C3) never reschedule while the item frames stay `[]`. The prosecutor looked at the check's body, not at what wakes it. [6]
+- weak-dimension: 6. A watchdog keyed on observed values is silent when the value it needs to see change (items=0) is the one that never changes.
+- rule-gap (candidate, Swift/Desktop): *a self-rearming `Task` stored in a box checks `Task.isCancelled` (or compares its own handle) BEFORE it clears the shared handle; `try? await Task.sleep` swallows cancellation, so the post-sleep code runs on cancel too.*
+- rule-gap (candidate, dim 6): *a repair or probe that runs on `onChange`/`onPreferenceChange` of observed values lists every state input its predicate reads (here `following`, the conversation, the budget) and is woken by each of them. A predicate input that is not a trigger is a silent path.*
+
+## 2026-12-04 — fix/inbox-tab-hosted-flake (fb6968aeb, test-only: `InboxTabHostedTests` waits for `env.inbox.fetched` with `pollBounded`; `HostedStack` turns UIKit animations off in `init` and back in `close()`; 2 files +8; panel: prosecutor (4) + codex (none); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: approve
+
+- contested: F2 (`pollBounded` counts main-actor yields, so waiting on an off-main publish is still a speed race). Rejected as a finding: 100 000 yields is a wide bound, no wall clock is involved (tests-no-real-time), and the same helper is used across the phone suite. A real fix would be a signal from `InboxCenter`, which is out of scope for a test-only flake fix. [7]
+- false-positive: none dismissed outright. F4 (UIRefreshControl with animations off) is low-risk because the test drives `sendActions(for: .valueChanged)` and asserts on fetches, not on the control's animation. It is covered by running the full phone suite before merge. [7]
+- miss: none. The prosecutor's F1 (`viewControllers.count == 1` already holds when a pop starts) is the only real gap, and it was fixed in the working tree with `transitionCoordinator == nil`. [6]
+- weak-dimension: none.
+- rule-gap (candidate, dim 7): *a test helper that changes process-wide UIKit state (`UIView.setAnimationsEnabled`, accessibility automation) says so in its doc comment and restores the state in the same teardown every caller already defers.* HostedStack's doc comment now says this.
 - outcome: TBD
 
 ## 2026-12-05 — fix/2111-2579-audit-tails (umbrella final vs e8d1e8718: #2579 wizard refusals, #2624 chat_new/readKey/Load Earlier, #2625 headlog branch-birth rule, #2626 loopback OAuth, #2627 build flavor; panel: prosecutor (3) + codex (3); pr-review-toolkit lanes unavailable; judge verified by reading plus one scratch git run of the C1 log shape) — verdict: approve

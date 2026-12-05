@@ -141,18 +141,25 @@ func normalize(path string, protected []string) (string, error) {
 }
 
 // lookupForm is path as a lookup compares it: normalize's form when the path
-// resolves, else `~` expanded, absolute and cleaned (a moved folder's old
-// path no longer resolves).
+// resolves, else ExpandedForm (a moved folder's old path no longer
+// resolves).
 func lookupForm(path string) string {
+	p := ExpandedForm(path)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		p = r
+	}
+	return filepath.Clean(p)
+}
+
+// ExpandedForm is path as Resolve reads it before following links: `~`
+// expanded, absolute against the working directory and cleaned.
+func ExpandedForm(path string) string {
 	p, err := expandHome(path)
 	if err != nil {
 		p = strings.TrimSpace(path)
 	}
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
-	}
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		p = r
 	}
 	return filepath.Clean(p)
 }

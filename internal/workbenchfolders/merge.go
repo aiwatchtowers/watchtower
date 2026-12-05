@@ -75,6 +75,9 @@ var mergeTables = []mergeTable{
 	{table: "terminal_sessions", column: "project_id", op: opCustom, apply: pinHomeThenMove("terminal_sessions", "workbench_folder_id", "")},
 	{table: "owner_asks", column: "project_id", op: opCustom, apply: moveAsks},
 	{table: "coach_proposals", column: "workbench_id", op: opMove},
+	// The decisions journal (00219, SDEC-02): rows are re-keyed, never dropped; the
+	// unique key (session_id, decision) has no workbench_id, so no clash.
+	{table: "session_decisions", column: "workbench_id", op: opMove},
 	// Keyed by folder too (00209): B's folders came along, so no clash.
 	{table: "workbench_pr_states", column: "project_id", op: opMove},
 	{table: "review_reviewer_threads", column: "project_id", op: opMove},
@@ -100,7 +103,9 @@ var mergeTables = []mergeTable{
 	{table: "watchman_profile", column: "workbench_id", op: opDedupe},
 	{table: "watchman_cursors", column: "workbench_id", op: opDrop},
 	{table: "watchman_backtests", column: "workbench_id", op: opMove},
-	{table: "watchman_items", column: "workbench_id", op: opMove},
+	// A merge item's NULL folder means B's home, as a target's does
+	// (#2568 X3).
+	{table: "watchman_items", column: "workbench_id", op: opCustom, apply: pinWatchmanItemsThenMove},
 }
 
 // mergeStepHook, when set (tests only), runs before each table's step; its
@@ -362,14 +367,37 @@ var homePins = []struct{ table, column, where string }{
 }
 
 // pinHomeRows pins every homePins row of workbench wb to its home folder
-// home, inside tx.
+// home, inside tx, and its Watchman merge items' NULL folder too
+// (pinWatchmanItemsSQL).
 func pinHomeRows(ctx context.Context, tx *sql.Tx, wb, home int64) error {
 	for _, p := range homePins {
 		if _, err := tx.ExecContext(ctx, pinHomeSQL(p.table, p.column, p.where), home, wb); err != nil {
 			return fmt.Errorf("pinning the %s of workbench %d to its home folder: %w", p.table, wb, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, pinWatchmanItemsSQL, home, wb); err != nil {
+		return fmt.Errorf("pinning the watchman_items of workbench %d to its home folder: %w", wb, err)
+	}
 	return nil
+}
+
+// pinWatchmanItemsSQL pins the merge items of the bench in the second
+// argument whose workbench_folder_id is NULL — its home folder, the drift
+// check's COALESCE rule — to the folder in the first. Keyed by workbench_id,
+// not project_id, so it is not a homePins row.
+const pinWatchmanItemsSQL = `UPDATE watchman_items SET workbench_folder_id = ?
+	WHERE workbench_id = ? AND kind = 'merge' AND workbench_folder_id IS NULL`
+
+// pinWatchmanItemsThenMove pins the merged bench's merge items naming its
+// home by NULL to that folder, then re-keys every item of the bench: on the
+// surviving bench NULL would read as its own home, a false folder drift for
+// a final item whose target was pinned to B's home (moveTargets).
+func pinWatchmanItemsThenMove(ctx context.Context, tx *sql.Tx, m *merger) error {
+	if _, err := tx.ExecContext(ctx, pinWatchmanItemsSQL, m.fromHome, m.from); err != nil {
+		return err //nolint:wrapcheck // Merge names the table
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE watchman_items SET workbench_id = ? WHERE workbench_id = ?`, m.into, m.from)
+	return err //nolint:wrapcheck // Merge names the table
 }
 
 // moveAsks moves the merged bench's asks (a review ask naming B's home by a
@@ -417,8 +445,8 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1)
-		WHERE context_type IN ('code_question', ?, ?) AND substr(context_id, 1, length(?)) = ?`,
-		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, from, from); err != nil {
+		WHERE context_type IN ('code_question', ?, ?, ?) AND substr(context_id, 1, length(?)) = ?`,
+		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, db.SessionDecisionDiscussContextType, from, from); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	// The "Not clear?" chats' queued follow-ups follow their conversations:
@@ -428,6 +456,12 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 	draftFrom, draftInto := db.AskExplainDraftKeyPrefix(m.from), db.AskExplainDraftKeyPrefix(m.into)
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_drafts SET surface_key = ? || substr(surface_key, length(?) + 1)
 		WHERE substr(surface_key, 1, length(?)) = ?`, draftInto, draftFrom, draftFrom, draftFrom); err != nil {
+		return err //nolint:wrapcheck // Merge names the step
+	}
+	// A decision's "Discuss" chat drafts: `session_decision_discuss.<wb>:<decision>.<conversation>`.
+	discussFrom, discussInto := db.SessionDecisionDiscussDraftKeyPrefix(m.from), db.SessionDecisionDiscussDraftKeyPrefix(m.into)
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_drafts SET surface_key = ? || substr(surface_key, length(?) + 1)
+		WHERE substr(surface_key, 1, length(?)) = ?`, discussInto, discussFrom, discussFrom, discussFrom); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	// A branch name never holds a colon (git refuses one): a rest with a

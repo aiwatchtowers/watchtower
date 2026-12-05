@@ -51,6 +51,62 @@ extension PalettedTerminalView {
     func syncFocusWithWindow() {
         guard let window else { return }
         hasFocus = window.firstResponder === self
+        requestMetalFrame()
+    }
+
+    /// The one entry every Metal redraw request goes through (#2554). A
+    /// paused `MTKView` draws only on `setNeedsDisplay` with a non-empty
+    /// rect while it is in a window and has a size; a request made before
+    /// that (a new host's container still 0×0) would be lost, and a draw at
+    /// zero size gets no drawable and no retry from SwiftTerm. So such a
+    /// request is owed instead and paid on the first moment the view can
+    /// draw: now, and once more on the next main-queue turn, after
+    /// SwiftUI's layout of that turn. Core Graphics draws through
+    /// `draw(_:)` and needs none of it.
+    func requestMetalFrame() {
+        guard window != nil, !bounds.isEmpty else {
+            metalFrameOwed = true
+            return
+        }
+        metalFrameOwed = false
+        guard isUsingMetalRenderer else { return }
+        redrawMetalViews()
+        DispatchQueue.main.async { [weak self] in self?.payNextTurnMetalFrame() }
+    }
+
+    /// The next-turn half of `requestMetalFrame`: a view that left its
+    /// window or lost its size since owes the frame again.
+    private func payNextTurnMetalFrame() {
+        guard window != nil, !bounds.isEmpty else {
+            metalFrameOwed = true
+            return
+        }
+        redrawMetalViews()
+    }
+
+    /// From `setFrameSize`: under Metal any real size change asks for a
+    /// frame even with nothing owed — a host keeps the terminal's earlier
+    /// frame until it is laid out, and text replayed before that gets no
+    /// more output to draw it at the new size; any non-empty size pays an
+    /// owed one. A live window resize is left to SwiftTerm, which coalesces
+    /// its Metal redraws per drag step; `viewDidEndLiveResize` asks for one
+    /// frame at the end.
+    func requestMetalFrameAfterResize(from oldSize: NSSize) {
+        guard !bounds.isEmpty else { return }
+        let resized = oldSize != bounds.size && isUsingMetalRenderer && !Self.isInLiveResize(self)
+        guard metalFrameOwed || resized else { return }
+        requestMetalFrame()
+    }
+
+    /// Whether `view` is in a live resize; a seam for tests.
+    static var isInLiveResize: (NSView) -> Bool = { $0.inLiveResize }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        requestMetalFrame()
+    }
+
+    private func redrawMetalViews() {
         guard isUsingMetalRenderer else { return }
         for case let metal as MTKView in subviews {
             Self.redrawMetal(metal)
@@ -64,18 +120,34 @@ extension PalettedTerminalView {
         syncFocusWithWindow()
     }
 
-    /// Observes this view's own window for `syncFocusWithWindow`, dropping
-    /// the previous window's observers; none outside a window.
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        requestMetalFrame()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        requestMetalFrame()
+    }
+
+    /// Observes this view's own window for `syncFocusWithWindow`, and the
+    /// app's unhide for a frame, dropping the previous window's observers;
+    /// none outside a window.
     private func observeWindowFocus() {
         windowFocusObservers = nil
         guard let window else { return }
         let names = [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
                      NSWindow.didChangeOcclusionStateNotification]
+        let center = NotificationCenter.default
         windowFocusObservers = NotificationObservers(names.map { name in
-            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.syncFocusWithWindow() }
             }
-        })
+        } + [
+            center.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.requestMetalFrame() }
+            }
+        ])
     }
 
     /// SwiftTerm's Metal renderer clears the view's layer and paints the

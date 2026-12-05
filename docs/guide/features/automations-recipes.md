@@ -34,7 +34,7 @@ The top of the file holds the settings:
 - **Budget**: tokens (1,000 to 2,000,000) and minutes (1 to 60).
 - Optionally, how many runs may overlap (1 to 4) and what to do about a missed slot.
 
-Text outside the settings and the script is the description. An optional `summary:` line (up to 60 characters) is the short line under the name in the list; without it, the description's first sentence is used. Changing it never asks you to confirm again. The script is one block of plain, synchronous JavaScript. It can only use what Watchtower gives it: ask the assistant, read tools, a small saved state and the outputs. BigInt (`10n`) is not available: such a recipe shows "BigInt is not available in automations".
+Text outside the settings and the script is the description. An optional `summary:` line (up to 60 characters) is the short line under the name in the list; without it, the description's first sentence is used. Changing it never asks you to confirm again. The script is one block of plain, synchronous JavaScript. It can only use what Watchtower gives it: ask the assistant, read tools, a small saved state and the outputs. BigInt (`10n`) is not available.
 
 ### Event triggers
 <!-- learn
@@ -78,7 +78,7 @@ kind: feature
 since: 0.24.0
 action: nav:projects
 -->
-A recipe can also live in a Workbench folder, in `.watchtower/automations/`, so it travels with the repository. There it can do what a personal one can't: run an exact command listed in its settings in the folder, open an agent session there, or ask you something. **Edit** and confirming work the same; the new version is saved in the folder.
+A recipe can also live in a Workbench folder, in `.watchtower/automations/`, so it travels with the repository, unless the folder keeps automations on this Mac ([Folders](workbench/folders.md#keep-automations-out-of-git)). There it can do what a personal one can't: run an exact command listed in its settings in the folder, open an agent session there, or ask you something. **Edit** and confirming work the same; the new version is saved in the folder.
 
 The file belongs to the repository, so a `git pull` can bring or change it. Watchtower notices on opening the workbench and as the file changes. Such a recipe shows **Needs your confirmation** on its card and in the ⚡ menu, and does not run until you confirm it.
 
@@ -108,7 +108,7 @@ action: nav:automations
 
 `new-mail-summary` runs on its own after a Gmail or IMAP sync brings new mail. A run by hand or on a schedule has no mail event, so put your mailboxes' labels or addresses in `scheduledAccounts` in the script. Late-synced mail counts only under two days old.
 
-`jira-state-report` picks its projects when you install it: every synced Jira project with an open issue assigned to you or reported by you. Or name them in **Jira project key**. Each project gets its own `jira:read@…` permission and an entry in the script's `projects` list; to add or drop one later, change both.
+`jira-state-report` picks its projects when you install it: every synced Jira project with an open issue assigned to or reported by you. Or name them in **Jira project key**. Each project gets its own `jira:read@…` permission and an entry in the script's `projects` list; to add or drop one later, change both.
 
 ### Finding your way around
 <!-- learn
@@ -134,7 +134,7 @@ action: nav:automations
 -->
 - The list's groups (**Built in**, **Personal**, one per workbench) fold, and Watchtower remembers it. A failed recipe shows its error first.
 - In the editor's **Chat**, the assistant can read your recipes and their runs, Slack channels, Confluence pages, and the same reads a recipe has, such as mail, calendar, meeting recaps and Jira sprints, to write a better recipe. It can only propose a save, which you approve.
-- The sidebar button (**⌥⌘0**) hides the draft column for the chat; press it again, or **Save…** (shown while the hidden draft can be saved), to bring it back.
+- The sidebar button (**⌥⌘0**) hides the draft column for the chat; press it again, or **Save…**, to bring it back.
 
 ## When it's empty or wrong
 - **No templates to pick.** The command-line tool is older than the app; update.

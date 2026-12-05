@@ -262,7 +262,7 @@ func runInBackground(input json.RawMessage) bool {
 // workbenchTargetTools take a board target id; the MCP server name is spelled
 // with a hyphen (Claude) or an underscore (Codex).
 var workbenchTargetTools = map[string]bool{"update_target": true, "add_comment": true, "ask_owner": true,
-	"get_target": true, "list_comments": true, "finish_session": true}
+	"get_target": true, "list_comments": true, "finish_session": true, "record_decision": true}
 
 func workbenchTool(name string) (string, bool) {
 	for _, pre := range []string{"mcp__watchtower-workbench__", "mcp__watchtower_workbench__"} {

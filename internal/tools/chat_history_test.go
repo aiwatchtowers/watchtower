@@ -298,3 +298,7 @@ func TestChatHistory_RefusesTuningChats(t *testing.T) {
 	assertIsolatedChatRefused(t, "analytics_tuning")
 	assertIsolatedChatRefused(t, "inbox_tuning")
 }
+
+func TestChatHistory_RefusesSessionDecisionDiscussChats(t *testing.T) {
+	assertIsolatedChatRefused(t, "session_decision_discuss")
+}

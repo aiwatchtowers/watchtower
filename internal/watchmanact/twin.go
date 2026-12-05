@@ -145,7 +145,8 @@ type Twin struct {
 	drives map[int64]*driveMemo
 	// stalls is the stall watch's memory between ticks (stallMemo).
 	stalls map[int64]*stallMemo
-	// targetStarts holds the targets a startForTarget is running for.
+	// targetStarts holds the leaves and the armed targets a startForTarget
+	// is running for (lockStarts).
 	targetStarts sync.Map
 	// merging runs one merge pass at a time: two items on one branch never
 	// both read the PR open and both merge it.
@@ -355,6 +356,9 @@ type job struct {
 	// answered: a handover whose ask the twin already answered as a
 	// question; its decision finishes the item without writing the ask.
 	answered bool
+	// folderMoved: mergeOwed found a final merge item's target moved to
+	// another folder (supersede marks it).
+	folderMoved bool
 }
 
 func (j *job) now() time.Time { return j.t.d.Clock() }

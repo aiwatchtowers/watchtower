@@ -20,15 +20,27 @@ struct AgentSettingsScreen: View {
     @State private var analyticsOn = false
     @State private var analyticsKnown = false
     @FocusState private var focused: Bool
+    /// The Automations section's folder states (#2596).
+    @State private var automations: FolderAutomationsViewModel
+
+    /// `automations` is the section's model when one is already loaded (the
+    /// design shots); the screen makes its own otherwise.
+    init(vm: WorkbenchesViewModel, project: Workbench, automations: FolderAutomationsViewModel? = nil) {
+        self.vm = vm
+        self.project = project
+        _automations = State(initialValue: automations ?? FolderAutomationsViewModel(cli: vm.cli))
+    }
 
     static let title = "Agent settings"
-    static let subtitle = "How this workbench's agents work: their methodology, the ask guard, the finish check and your instructions."
+    static let subtitle = "How this workbench's agents work: their methodology, the ask guard, the finish check, "
+        + "your instructions and where its automations live."
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.wide) {
                 header
                 methodologySection
+                automationsSection
                 instructionsSection
             }
             .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
@@ -94,6 +106,19 @@ struct AgentSettingsScreen: View {
             ) {
                 fileRow(state)
             }
+        }
+    }
+
+    // MARK: Automations
+
+    private var automationsSection: some View {
+        AgentSettingsAutomationsSection(
+            model: automations,
+            workbenchID: project.id,
+            folders: vm.benchFolders[project.id],
+            foldersError: vm.benchFolderErrors[project.id]
+        ) { [vm, id = project.id] in
+            await vm.loadBenchFolders(projectID: id)
         }
     }
 

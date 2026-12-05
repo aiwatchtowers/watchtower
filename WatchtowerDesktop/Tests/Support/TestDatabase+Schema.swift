@@ -2749,6 +2749,20 @@ CREATE TABLE IF NOT EXISTS "coach_proposals" (
     context_baseline REAL,                     -- the workbench-wide metric at Accept (NULL = before v2)
     context_value    REAL                      -- the workbench-wide metric at the verdict
 );
+CREATE TABLE IF NOT EXISTS session_decisions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id   INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    target_id    INTEGER REFERENCES targets(id) ON DELETE SET NULL,
+    ask_id       INTEGER REFERENCES owner_asks(id) ON DELETE SET NULL,
+    owner_quote  TEXT NOT NULL DEFAULT '',
+    decided_by   TEXT NOT NULL CHECK (decided_by IN ('owner','watchman','agent')),
+    decision     TEXT NOT NULL,
+    why          TEXT NOT NULL DEFAULT '',
+    if_wrong     TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    UNIQUE (session_id, decision)
+);
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
        ji.summary AS title, ji.description_text, ji.status, ji.status_category,
@@ -3125,6 +3139,9 @@ CREATE INDEX IF NOT EXISTS idx_watchman_items_wb ON watchman_items(workbench_id,
 CREATE INDEX IF NOT EXISTS idx_watchman_items_created ON watchman_items(created_at);
 CREATE INDEX IF NOT EXISTS idx_watchman_starts_target ON watchman_starts(target_id, started_at);
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
+CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
+CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;

@@ -12,6 +12,8 @@ enum InboxRoute: Hashable {
     case row(cardID: String, row: String)
     /// A past brief day from the brief's History, by date ("2026-11-27"), opened from its record.
     case briefDay(String)
+    /// The outbox's Not delivered list (relay client mockup 5a), from Now's row or the Inbox's line.
+    case notDelivered
 }
 
 /// What the Inbox screens read off the hub besides the feed: the `inbox` capability (nil from an older hub), the
@@ -58,6 +60,14 @@ struct InboxShot {
     var scrollsToHistory = false
 }
 
+/// The screenshot tour's overrides of Now's parts on the Inbox root: a Relay banner and term rows in place of the
+/// live ones, and how far Now's clock runs ahead (the next-meeting frame).
+struct NowShot {
+    var banner: RelayBannerModel?
+    var termRows: [NowTermRow]?
+    var clockOffset: TimeInterval = 0
+}
+
 /// A card's meta line, as the card screen's header reads it (mobile Inbox mockup §1): "4 waiting · updated 6 min
 /// ago" on Waiting for me, "ϟ run #12 · 2 h ago" on an automation's card, "Updated 12 min ago · living" on a living
 /// one, else the source and time.
@@ -92,14 +102,17 @@ struct InboxCardRowModel: Equatable {
     }
 }
 
-/// The Inbox tab (mobile Inbox spec §7, mockup §6; Inbox redesign mockup final.html §5): the hub's state, then
-/// the list — Waiting for you, Today and Earlier under the "All ▾" filter — and the screens it pushes.
+/// The Inbox tab (mobile Inbox spec §7, mockup §6; Inbox redesign mockup final.html §5; three tabs spec §2): the
+/// root with Now merged in over the Inbox's list (`InboxRootScreen`), one pull-to-refresh that fetches both Now's
+/// records and the Inbox feed, and every screen either pushes on its stack.
 struct InboxTabView: View {
     @Environment(AppEnvironment.self) private var env
     private let shot: InboxShot?
+    private let nowShot: NowShot?
 
-    init(shot: InboxShot? = nil) {
+    init(shot: InboxShot? = nil, nowShot: NowShot? = nil) {
         self.shot = shot
+        self.nowShot = nowShot
     }
 
     private var center: InboxCenter { shot?.center ?? env.inbox }
@@ -109,14 +122,18 @@ struct InboxTabView: View {
         NavigationStack(path: $navigation.inboxPath) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
-                InboxRootScreen(center: center, inputs: inputs, revealed: shot?.revealed ?? [:])
+                InboxRootScreen(
+                    center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot,
+                    revealed: shot?.revealed ?? [:]
+                )
             }
-            .navigationTitle(InboxPhoneText.tabTitle)
+            .tabRoot()
             .hubSwitcher()
             .navigationDestination(for: InboxRoute.self) { route in
                 InboxDestination(route: route, center: center, shot: shot)
             }
-            .navigationDestination(for: NowRoute.self) { _ in NotDeliveredView() }
+            .nowDestinations(replica: env.workbenchReplica)
+            // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike.
             .refreshable { await env.refresh(.pull) }
         }
     }
@@ -143,58 +160,10 @@ struct InboxDestination: View {
                 InboxCardDetailView(
                     center: center, cardID: InboxBriefHistory.cardID(date), inputs: inputs, shot: shot, gone: InboxCardDetailView.goneLine(route)
                 )
+            case .notDelivered:
+                NotDeliveredView().accessibilityIdentifier(ScreenID.notDelivered)
             }
         }
-    }
-}
-
-/// The root over one state (mockup §6): loading, empty, an older hub, the organization's policy, or the list
-/// with the "All ▾" menu trailing the title (Inbox redesign mockup final.html §5).
-struct InboxRootScreen: View {
-    let center: InboxCenter
-    let inputs: InboxInputs
-    /// The tour's rows drawn swiped open.
-    var revealed: [String: HorizontalEdge] = [:]
-    @State private var filter: InboxListFilter = .all
-
-    var body: some View {
-        let state = InboxTabState.resolve(
-            capability: inputs.capability, fetched: center.fetched, feed: center.feed, hubName: TowerText.label(inputs.hubName),
-            macAway: inputs.macAway
-        )
-        let menu = center.feed.map { InboxFilterMenu(feed: $0, hidden: center.hidden, now: inputs.now) }
-        let shown = menu?.shown(filter) ?? .all
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HubSwitcherChip(now: inputs.now).padding(.horizontal, Spacing.large)
-                if case let .macAway(_, asOf) = state {
-                    // The cards stay as of the hub's last publish (mockup §6 Mac away).
-                    Text(InboxPhoneText.asOf(LastSeen.phrase(asOf, now: inputs.now)))
-                        .font(TypeScale.meta)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, Spacing.large)
-                }
-                switch state {
-                case .ready, .macAway:
-                    if let feed = center.feed {
-                        InboxRootList(center: center, feed: feed, inputs: inputs, filter: shown, revealed: revealed)
-                    }
-                case .loading:
-                    InboxStateMessage(state: state, spinner: true)
-                default:
-                    InboxStateMessage(state: state, spinner: false)
-                }
-            }
-            .padding(.bottom, Spacing.large)
-        }
-        .toolbar {
-            if let menu, state.showsList {
-                ToolbarItem(placement: .topBarTrailing) {
-                    InboxFilterPicker(menu: menu, filter: Binding { shown } set: { filter = $0 })
-                }
-            }
-        }
-        .inboxTuneButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
     }
 }
 
@@ -619,7 +588,7 @@ struct InboxOutboxLines: View {
             .padding(.top, Spacing.regular)
         }
         if let title = model.undeliveredTitle {
-            NavigationLink(value: NowRoute.notDelivered) {
+            NavigationLink(value: InboxRoute.notDelivered) {
                 HStack(spacing: Spacing.medium) {
                     Text(title).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
                     Spacer(minLength: Spacing.medium)

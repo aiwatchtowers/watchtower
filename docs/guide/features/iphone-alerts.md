@@ -12,6 +12,8 @@ You leave the Mac while a session works. When it asks a question, needs a permis
 
 Your tower decides when to alert, and only while you are away from it. Its alert travels the way the phone syncs.
 
+While a session runs and the phone has been in touch in the last 24 hours, the Mac does not sleep on its own. A closed lid on battery still sleeps it, so alerts wait until it wakes.
+
 ### Alerts over Relay
 <!-- learn: none -->
 

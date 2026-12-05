@@ -67,8 +67,7 @@ struct InboxCardDetailView: View {
                 if shot?.scrollsToHistory == true { proxy.scrollTo(Self.historyAnchor, anchor: .top) }
             }
         }
-        .navigationTitle(header.showsTitle ? model.title : "")
-        .navigationBarTitleDisplayMode(header.showsTitle ? .large : .inline)
+        .pushedTitle(header.showsTitle ? model.title : "")
         .toolbar {
             if model.card.automation != nil {
                 ToolbarItem(placement: .topBarTrailing) {

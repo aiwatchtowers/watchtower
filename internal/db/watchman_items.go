@@ -48,8 +48,13 @@ type WatchmanItem struct {
 	ApprovedHead, FixReason, FixHead string
 	FixRequests                      int
 	// FixRequestedAt is when the latest fix was requested (the 6 h wait counts
-	// from it); nil = never. Only WaitFixWatchmanItem writes it.
+	// from it); nil = never. Written by WaitFixWatchmanItem,
+	// NoteFixRequestWatchmanItem (and put back by UnnoteFixRequestWatchmanItem)
+	// and, for a refused fix start, DeferFixStartWatchmanItem.
 	FixRequestedAt *time.Time
+	// WorkbenchFolderID is a merge item's repository, read once at queue
+	// time (0 = the home folder).
+	WorkbenchFolderID int64
 }
 
 // WatchmanOutcome is what a finished item records.
@@ -74,7 +79,7 @@ const (
 		lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category,
 		unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at,
 		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0),
-		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at`
+		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at, COALESCE(workbench_folder_id, 0)`
 )
 
 func wmNullTime(t *time.Time) any {
@@ -112,7 +117,7 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 		&lease, &notBefore, &it.Question, &it.Choice, &it.Rationale, &prec, &it.Confidence, &it.Importance, &it.Category,
 		&unsure, &it.ParkReason, &it.Delivery, &round, &it.CostUSD, &it.Error, &created, &decided,
 		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves,
-		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt); err != nil {
+		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt, &it.WorkbenchFolderID); err != nil {
 		return nil, err
 	}
 	it.SessionID, it.TargetID, it.RoundID = sess.Int64, tgt.Int64, round.Int64

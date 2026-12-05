@@ -1,50 +1,43 @@
 import SwiftUI
 import UIKit
 
-/// The five tabs (design pass spec §5, amending mobile POC spec §13 A4; iPhone chat spec §6.1; mobile Inbox
-/// spec §7, ask #1349): Now, Inbox, Workbench, Chats and Calendar. Settings is pushed from Now's gear; a voice
-/// note is the Calendar's mic button.
+/// The four tabs (three tabs spec §1): the Inbox (Now merged in), Workbench, Chats and Apps — on iOS 26 the
+/// detached round button beside the bar (`Tab(role: .search)`), before iOS 18 a plain fourth tab. Settings, the
+/// Calendar, Recordings and Towers are Apps tiles.
 struct RootTabView: View {
     enum Tab: String, CaseIterable, Identifiable {
-        case now, inbox, workbench, chats, calendar
+        case inbox, workbench, chats, apps
 
         var id: Self { self }
 
         var title: String {
             switch self {
-            case .now: "Now"
             case .inbox: InboxPhoneText.tabTitle
             case .workbench: "Workbench"
             case .chats: "Chats"
-            case .calendar: "Calendar"
+            case .apps: "Apps"
             }
         }
 
         var systemImage: String {
             switch self {
-            case .now: "clock"
             case .inbox: "tray"
             case .workbench: "hammer"
             case .chats: "bubble.left.and.bubble.right"
-            case .calendar: "calendar"
+            case .apps: "square.grid.2x2"
             }
         }
 
-        /// The Now tab's badge (#1788): what Now's Waiting for you lists for
-        /// the hub on screen, open asks, pending permission requests and
-        /// failed sessions to continue (`WorkbenchReplicaModel.waitingCount`;
-        /// orange, set in `init`);
-        /// 0 hides it. The Inbox's is the sum of its folders' `waiting` (open
-        /// approvals and rows that wait on the owner, `InboxCenter.badge`;
-        /// ask #1349), orange too. The other tabs carry none.
-        /// The app icon's badge counts Now's things summed over every hub
-        /// that can still answer them (`AppEnvironment.openAskTotal`), so with
-        /// one Mac the two agree.
+        /// The Inbox tab's badge, orange (set in `init`): what Now's Waiting for you lists for the hub on screen —
+        /// open asks, pending permission requests and failed sessions to continue
+        /// (`WorkbenchReplicaModel.waitingCount`, #1788) — plus the Inbox's folders' `waiting` (open approvals and
+        /// rows that wait on the owner, `InboxCenter.badge`; ask #1349). 0 hides it. The other tabs carry none.
+        /// The app icon's badge counts Now's things summed over every hub that can still answer them
+        /// (`AppEnvironment.openAskTotal`), so with one Mac the tab badge is the icon's plus the Inbox's rows.
         func badge(waitingCount: Int, inboxWaiting: Int = 0) -> Int {
             switch self {
-            case .now: waitingCount
-            case .inbox: inboxWaiting
-            case .workbench, .chats, .calendar: 0
+            case .inbox: waitingCount + inboxWaiting
+            case .workbench, .chats, .apps: 0
             }
         }
     }
@@ -64,15 +57,18 @@ struct RootTabView: View {
     private let chatsShot: ChatsShot?
     /// The Inbox tab's frame in the screenshot tour; nil reads the hub on screen.
     private let inboxShot: InboxShot?
+    /// The Apps tab's fixed calendar clock in the screenshot tour (`AppsView.calendarNow`); nil reads the tick.
+    private let appsCalendarNow: Date?
 
-    init(chatsShot: ChatsShot? = nil, inboxShot: InboxShot? = nil) {
+    init(chatsShot: ChatsShot? = nil, inboxShot: InboxShot? = nil, appsCalendarNow: Date? = nil) {
         self.chatsShot = chatsShot
         self.inboxShot = inboxShot
+        self.appsCalendarNow = appsCalendarNow
         Self.configureTabBarAppearance()
     }
 
-    /// The tab badges (Now's waiting count, the Inbox's waiting rows) are
-    /// waiting-for-you elements, orange. `UITabBarItem.appearance().badgeColor` alone did not reach
+    /// The Inbox tab's badge (Now's waiting count and the Inbox's waiting
+    /// rows) is a waiting-for-you element, orange. `UITabBarItem.appearance().badgeColor` alone did not reach
     /// the iOS 26 tab bar in the review captures (it drew red), so every
     /// item layout of the tab bar's appearance carries the colour too.
     static func configureTabBarAppearance() {
@@ -88,15 +84,7 @@ struct RootTabView: View {
     }
 
     var body: some View {
-        @Bindable var navigation = env.navigation
-        TabView(selection: $navigation.tab) {
-            ForEach(Tab.allCases) { tab in
-                content(for: tab)
-                    .tabItem { Label(tab.title, systemImage: tab.systemImage) }
-                    .badge(tab.badge(waitingCount: env.workbenchReplica.waitingCount, inboxWaiting: inboxBadge))
-                    .tag(tab)
-            }
-        }
+        tabs
         // A hub switch rebuilds the tabs, so every tab's stack starts at
         // its root (multi-hub spec §5.6). Only the tabs: the recorder's
         // cover and the REC bar below stay outside it, so the recorder
@@ -133,6 +121,41 @@ struct RootTabView: View {
         }
     }
 
+    /// iOS 18+: the `Tab` API, Apps in the search role's slot (iOS 26's detached round button, the last item before),
+    /// read "Apps" by VoiceOver. iOS 17: four `.tabItem`s.
+    @ViewBuilder private var tabs: some View {
+        @Bindable var navigation = env.navigation
+        if #available(iOS 18, *) {
+            TabView(selection: $navigation.tab) {
+                ForEach(Tab.allCases.filter { $0 != .apps }) { tab in
+                    SwiftUI.Tab(tab.title, systemImage: tab.systemImage, value: tab) {
+                        content(for: tab)
+                    }
+                    .badge(badge(of: tab))
+                }
+                SwiftUI.Tab(value: Tab.apps, role: .search) {
+                    content(for: .apps)
+                } label: {
+                    Label(Tab.apps.title, systemImage: Tab.apps.systemImage)
+                }
+                .accessibilityLabel(Text(Tab.apps.title))
+            }
+        } else {
+            TabView(selection: $navigation.tab) {
+                ForEach(Tab.allCases) { tab in
+                    content(for: tab)
+                        .tabItem { Label(tab.title, systemImage: tab.systemImage) }
+                        .badge(badge(of: tab))
+                        .tag(tab)
+                }
+            }
+        }
+    }
+
+    private func badge(of tab: Tab) -> Int {
+        tab.badge(waitingCount: env.workbenchReplica.waitingCount, inboxWaiting: inboxBadge)
+    }
+
     /// The Inbox's waiting count while the hub on screen publishes the Inbox.
     private var inboxBadge: Int {
         if let inboxShot { return inboxShot.center.badge(capability: inboxShot.inputs.capability) }
@@ -143,16 +166,14 @@ struct RootTabView: View {
     @ViewBuilder
     private func content(for tab: Tab) -> some View {
         switch tab {
-        case .now:
-            NowView()
         case .inbox:
             InboxTabView(shot: inboxShot)
         case .workbench:
             WorkbenchListView()
         case .chats:
             ChatsTabView(shot: chatsShot)
-        case .calendar:
-            AgendaView()
+        case .apps:
+            AppsView(calendarNow: appsCalendarNow)
         }
     }
 }
