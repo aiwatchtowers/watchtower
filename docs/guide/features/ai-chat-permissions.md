@@ -1,0 +1,50 @@
+# Commands and files in Chats
+
+With Claude as your provider, the assistant in [Chats](ai-chat.md) can run a command, read or edit a file and fetch a web page, the way a coding session does. Each of these waits for your answer on a card unless you have said "always".
+
+## Why use it
+
+"Run the tests and tell me what failed" or "fix the typo in the README" takes one sentence. Nothing runs outside the chat's own folder or your rules until you press **Allow**.
+
+## How it works
+
+Every chat works in a folder. A chat tied to a workbench works in that workbench's folder, so its edits show up in `git status` like a terminal session's. Any other chat gets its own scratch folder, which is deleted with the chat.
+
+The assistant needs no card for searching the web, planning steps, reading files inside its folder and editing files in its own scratch folder. Everything else asks:
+
+- **Run a command** (also a long command's output and stopping it) and **Fetch a web page**.
+- **Edit a file** in a workbench folder, or anywhere outside the scratch folder.
+- **Read outside this chat's folder**.
+- **Use a skill**. The card warns that a skill can run its own allowed tools without asking again.
+
+Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `gh` and Docker logins) are blocked outright, and macOS never shows a stray permission prompt for Documents, Desktop or Downloads. The assistant's file tools can't read or edit Watchtower's own settings, database or the assistants' logins at all. If you approve a command that names one, the card marks it "touches Watchtower's or the assistant's credentials" and offers no **Allow always**.
+
+## Using it
+
+1. When the assistant needs a call approved, a card shows the whole call, the folder it runs in and, for an edit, the change (**Show diff**).
+2. **Allow** runs it once. **Deny** tells the assistant you said no. An unanswered card expires after 15 minutes.
+3. **Allow always “…”** also saves a rule. Its label says what it covers: **Allow any “curl” command always**, **Allow always “git log”**, **Allow reads in ~/notes always**, **Allow edits in repo always**, **Allow example.com always**, **Allow skill “name” always**.
+4. Manage rules in **Settings → Profile → Allowed without asking**. **Remove** makes the chat ask again from its next call.
+5. On your iPhone the same card shows **Allow**, **Allow always** and **Deny**. Without the permission grant it says "Approve on the Mac". A call too long for the phone is answered on the Mac.
+
+A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. Add a rule only for programs and folders you trust.
+
+A command with several parts (`a && b`, a pipe, a redirect, `$(…)`), a program you can run code with (`python`, `node`, `go run`), `cd` and Watchtower's own command line never get **Allow always**: each run asks. Reads never get it for `/`, your home folder, Documents, Desktop or Downloads.
+
+The same card appears in the main chat, a target's chat, the automation editor, Inbox Tune and the idea, track, meeting, review and **Not clear?** chats. In the Inbox, a built-in call's row has **View full call** with the whole command or path.
+
+## When it's empty or wrong
+
+- **"Commands and file edits in chats need the Claude provider for now."** The footer shows this for Codex. Codex and Ollama chats still use Watchtower's tools and Quick Connections, but not commands or file edits.
+- **"Commands and file access are off: the file sandbox is unavailable."** The chat's first reply says so when macOS's sandbox tool is missing. The assistant keeps its Watchtower tools and tool search.
+- **A card says "Expired — no answer in 15 min".** Nothing ran. The assistant asks again if it still needs the call.
+- **A card says "Allowed once — the rule was not saved".** The call ran, but saving the rule failed. Press **Allow always** on the next card, or check **Settings → Profile → Allowed without asking**.
+- **A helper's late request gets no card.** A background helper the assistant started can ask after its turn has ended. That request is denied.
+
+## Related
+
+- [Chats](ai-chat.md)
+- [Writing and changing things from Chats](ai-chat-actions.md)
+- [Quick Connections](quick-connections.md)
+
+For developers: docs/features/chat-workbench-parity.md

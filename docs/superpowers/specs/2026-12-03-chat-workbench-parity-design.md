@@ -44,7 +44,7 @@ being the latest). Today's limits sit in three layers:
 | P2 | Codex chats get no built-ins in v1: layer 2 (all Watchtower tools) and Quick Connections only. Shell, edits and fetch for codex come with the card through codex `app-server` — a follow-up target filed with the plan. | `codex exec` has no approval channel, and codex's sandbox limits writes but not reads: a shell without a card would read Watchtower's config, database and the CLIs' logins with no press, and send them out through web search or a Quick Connection |
 | P3 | Ollama (runtime B) chats get layer 2 only, no built-ins. | runtime B is our own Go loop with no Bash/file tools; writing them is its own project |
 | P4 | The Setup assistant stays without tools. | it runs during onboarding as a memory chat, before a database conversation can exist; a tool mode needs a conversation id |
-| P5 | No card for: `ToolSearch`, `Read`/`Grep`/`Glob`/`LS` inside the chat's folder, `WebSearch`, `TodoWrite`, `Agent`, `Skill`, and Edit/Write inside a chat's own `chat-work` folder. | the card the owner chose covers Bash, edits and WebFetch; reads and searches are what the workbench does without asking. Reads outside the chat's folder get the card (§2) |
+| P5 | No card for: `ToolSearch`, `Read`/`Grep`/`Glob`/`LS` inside the chat's folder, `WebSearch`, `TodoWrite`, `Agent`, and Edit/Write inside a chat's own `chat-work` folder. | the card the owner chose covers Bash, edits and WebFetch; reads and searches are what the workbench does without asking. Reads outside the chat's folder get the card (§2) |
 
 ## Design
 
@@ -130,14 +130,16 @@ being the latest). Today's limits sit in three layers:
   claude.ai mode. New CLI built-ins stay hidden by default (the allowlist
   shape of `--tools` is kept).
 - **No card** (P5; `--allowedTools` for the path-free ones): `ToolSearch,
-  WebSearch, TodoWrite, Agent, Skill`. Sub-agent and skill calls of the gated
-  tools still reach the gate.
+  WebSearch, TodoWrite, Agent`. Sub-agent calls of the gated tools still reach
+  the gate. **`Skill` is behind the card** (owner ask #2119, "Skill goes behind the card
+  too", amends P5): Allow always is keyed on the exact skill name and the
+  card says "This skill can run its own allowed tools without asking again."
 - **Path-scoped, decided by the gate**: `Read`, `Grep`, `Glob`, `LS` without a
   card when every path they name lies inside the chat's folder, with a card
   otherwise; `Edit`, `Write`, `NotebookEdit` without a card inside the chat's
   own `chat-work/<id>` folder, with a card anywhere else.
 - **Always a card** unless a rule matches: `Bash, BashOutput, KillShell,
-  WebFetch`, and Edit/Write/NotebookEdit in a workbench folder.
+  WebFetch, Skill`, and Edit/Write/NotebookEdit in a workbench folder.
 - **Secrets — two lists, because the chat's own process chain must keep
   working.** The watchtower MCP server, Quick Connection servers and the CLI's
   own login all run as children of the chat process and inherit its sandbox;
@@ -180,8 +182,8 @@ being the latest). Today's limits sit in three layers:
   Swift test schema). Pattern per tool:
   - Bash → the program plus its subcommand for programs that have
     subcommands (a fixed table: `git`, `go`, `gh`, `npm`, `pnpm`, `yarn`,
-    `cargo`, `swift`, `make`, `docker`, `kubectl`, `brew`, `xcodebuild`,
-    `watchtower` → `git status`, `go test`); for any other program the
+    `cargo`, `swift`, `make`, `docker`, `kubectl`, `brew`, `xcodebuild`
+    → `git status`, `go test`; `watchtower` is **not** in the table — Task 6 ruling R2: it never gets Allow always); for any other program the
     program alone (`curl`, `cat`, `ls`), and the button says so ("Allow any
     `curl` command always"). A rule matches **only a simple command**: the gate reads the
     command with Watchman's shell reader (`internal/watchman/hardlimit.go`:
@@ -358,3 +360,7 @@ it can still do after this change, honestly:
 Board items this reshapes: #2240 (Quick Connection exfiltration, "the WebFetch
 channel") and #554 (tool results are data) — both stay valid and are
 cross-linked.
+
+## As shipped
+
+What landed, and where it departs from the text above, is in [docs/features/chat-workbench-parity.md](../../features/chat-workbench-parity.md). The departures: `watchtower` is not in the subcommand table (R2); `Skill` is behind the card (ask #2119); the migration is `00219_chat_tool_rules.sql` (it also allows `Skill` rules); the six terminal-session tools stay project-only; a bound chat sees its workbench's targets and knowledge (ask #2118); the target chat may create any work item through a card (ask #2094); code execution through the options of an allowlisted program (`rg --pre`, `make -f …`) is not blocked — an Allow always rule on a program trusts what it runs from the chat's folders.
