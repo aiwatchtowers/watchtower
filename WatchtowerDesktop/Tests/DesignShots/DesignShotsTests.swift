@@ -106,16 +106,22 @@ final class DesignShotsTests: XCTestCase {
     }
 
     /// The journal's autofinish cards: a merge, a task check with Undo, a
-    /// target's start-cap park.
+    /// target's start-cap park, an Undo that found nothing to undo.
     func testWatchmanAutofinishShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter {
-            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park"].contains($0.name)
+            ["watchman-journal-merge", "watchman-journal-relevance", "watchman-journal-drive-park",
+             "watchman-journal-undo-nothing"].contains($0.name)
         })
     }
 
     /// The coach's pull-request states (spec 2026-11-19 §4.6).
     func testCoachRepoPRsShotsRender() throws {
         try renderShots(CoachRepoPRsShotFixtures.shots)
+    }
+
+    /// The coach v2 Accepted edits rows (#2594).
+    func testCoachSignalsShotsRender() throws {
+        try renderShots(CoachSignalsShotFixtures.shots)
     }
 
     /// The Workchat agents list and live steps spec's mockups (#2065).
@@ -345,6 +351,16 @@ final class DesignShotsTests: XCTestCase {
     /// "Not clear?" on each item of an ask, design only (#2412).
     func testAskExplainItemsShotsRender() throws {
         try renderShots(AskExplainItemsMockShotFixtures.shots)
+    }
+
+    /// The session decisions journal, design only (#2640).
+    func testSessionDecisionsShotsRender() throws {
+        try renderShots(SessionDecisionsMockShotFixtures.shots)
+    }
+
+    /// The same list as built (#2640 T6), on the mockups' rows.
+    func testSessionDecisionsBuiltShotsRender() throws {
+        try renderShots(SessionDecisionsBuiltShotFixtures.shots)
     }
 
     /// The same states from the built views (#2412): an entry on each

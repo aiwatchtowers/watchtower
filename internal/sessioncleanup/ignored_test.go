@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/devpack"
 	"watchtower/internal/gitbin"
+	"watchtower/internal/workbenchgit"
 )
 
 // ignoredFixture is a pushed session worktree in a repository that ignores
@@ -588,5 +589,38 @@ func TestProj18_TrackedAppFolderIsNoDerivedData(t *testing.T) {
 	it := wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
 	if !strings.Contains(it.Detail, "signing.xcconfig") {
 		t.Fatalf("detail %q", it.Detail)
+	}
+}
+
+// TestFolderAutomations_SessionWorktreeSeesNoRecipesAndKeepsAnIgnoredOne
+// (#2596): under Only on This Mac the recipes are not committed, so a
+// session worktree checks none out; a recipe an agent writes there is
+// ignored by the shared exclude line, and the cleanup keeps the worktree
+// rather than lose it (PROJ-18).
+func TestFolderAutomations_SessionWorktreeSeesNoRecipesAndKeepsAnIgnoredOne(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if _, err := devpack.EnsureGitExclude(t.Context(), f.repo, []string{devpack.AutomationsExcludeLine}); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(f.repo, ".watchtower", "automations", "release.md"), "# release\n")
+	root := f.pushedWork("wt", "feat/x")
+	f.record(root, "feat/x")
+	if _, err := os.Stat(filepath.Join(root, ".watchtower", "automations")); !os.IsNotExist(err) {
+		t.Fatalf("the session worktree has a recipe dir (stat err %v)", err)
+	}
+	wantItem(t, f.plan(Request{}), "worktree:"+root, ActionRemove, "")
+
+	writeFile(t, filepath.Join(root, ".watchtower", "automations", "new.md"), "# new\n")
+	fa, err := workbenchgit.ReadFolderAutomations(t.Context(), workbenchgit.Options{Folder: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fa.State != workbenchgit.AutomationsLocal || len(fa.Untracked) != 0 {
+		t.Fatalf("the worktree reads %+v, want local with nothing untracked", fa)
+	}
+	it := wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonIgnoredFiles)
+	if it.Detail != "ignored file: .watchtower/automations/new.md" {
+		t.Fatalf("detail = %q, want the new recipe", it.Detail)
 	}
 }

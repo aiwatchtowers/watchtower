@@ -378,6 +378,7 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	thread := chat(db.SpecReviewThreadContextType, bs+":7:item-1")
 	explain := chat(db.AskExplainContextType, bs+":9")
 	explainItem := chat(db.AskExplainContextType, bs+":9:q2")
+	discuss := chat(db.SessionDecisionDiscussContextType, db.SessionDecisionDiscussContextID(b, 4))
 	home := chat("review_reviewer", bs+":main")
 	folder := chat("review_reviewer", bs+":f"+strconv.FormatInt(bHome, 10)+":wt/fix")
 	mine := chat("review_reviewer", as+":main")
@@ -386,7 +387,8 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	explainDraft := fmt.Sprintf("owner_ask_explain.%s:9.%d", bs, explain)
 	explainItemDraft := fmt.Sprintf("owner_ask_explain.%s:9:q2.%d", bs, explainItem)
 	longerDraft := fmt.Sprintf("owner_ask_explain.%s1:9.1", bs)
-	for _, k := range []string{explainDraft, explainItemDraft, longerDraft} {
+	discussDraft := fmt.Sprintf("session_decision_discuss.%s:4.%d", bs, discuss)
+	for _, k := range []string{explainDraft, explainItemDraft, longerDraft, discussDraft} {
 		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'and B?', 1)`, k)
 		require.NoError(t, err)
 	}
@@ -411,6 +413,7 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	assert.Equal(t, as+":7:item-1", key(thread))
 	assert.Equal(t, as+":9", key(explain))
 	assert.Equal(t, as+":9:q2", key(explainItem))
+	assert.Equal(t, db.SessionDecisionDiscussContextID(a, 4), key(discuss), "a decision's Discuss chat follows its workbench")
 	assert.Equal(t, as+":f"+strconv.FormatInt(bHome, 10)+":main", key(home), "B's home is a folder of A now")
 	assert.Equal(t, as+":f"+strconv.FormatInt(bHome, 10)+":wt/fix", key(folder))
 	assert.Equal(t, as+":main", key(mine), "A's own thread untouched")
@@ -422,6 +425,9 @@ func TestMergeReKeysTheChats(t *testing.T) {
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`,
 		fmt.Sprintf("owner_ask_explain.%s:9:q2.%d", as, explainItem)), "the item chat's draft follows it to A")
 	assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, explainItemDraft))
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`,
+		fmt.Sprintf("session_decision_discuss.%s:4.%d", as, discuss)), "the Discuss chat's draft follows it to A")
+	assert.Equal(t, 0, countRows(t, d, `SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, discussDraft))
 }
 
 // An ask's questions and checklist key its "Not clear?" item chats by
@@ -633,4 +639,81 @@ func TestMergeClosesOpenChatProposals(t *testing.T) {
 	assert.Equal(t, "pending", read(unpinned).status)
 	assert.Equal(t, row{fmt.Sprintf(`{"slug":"x","recipe_text":"y","workbench_id":%d}`, b), "pending", ""}, read(saveAutomation))
 	assert.Equal(t, "pending", read(automationRun).status)
+}
+
+// The decisions journal (00219) follows its sessions: a decision recorded on
+// the merged-away bench ends on the survivor, row and id intact.
+func TestMergeMovesSessionDecisions(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	session, err := d.CreateTerminalSession(ctx, db.NewTerminalSession{WorkbenchID: b, Kind: "shell", Title: "Work", FolderPath: "/tmp"})
+	require.NoError(t, err)
+	id, _, err := d.InsertSessionDecision(ctx, db.SessionDecisionInsert{
+		WorkbenchID: b, SessionID: session, DecidedBy: "agent", Decision: "Use the queue"})
+	require.NoError(t, err)
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	got, err := d.GetSessionDecision(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, a, got.WorkbenchID)
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM session_decisions`))
+}
+
+// SDEC-02: the merge re-keys the decisions journal and never deletes from it,
+// so its mergeTables entry must be the plain re-key (opDrop and opDedupe
+// delete rows). The db-side guard scans SQL text, which the generic UPDATE
+// loop never names; this pins the op.
+func TestSDEC02_MergeRekeysSessionDecisions(t *testing.T) {
+	found := false
+	for _, m := range mergeTables {
+		if m.table != "session_decisions" {
+			continue
+		}
+		found = true
+		assert.Equal(t, "workbench_id", m.column)
+		assert.Equal(t, opMove, m.op, "a decision is re-keyed, never dropped or deduped (SDEC-02)")
+	}
+	assert.True(t, found, "mergeTables has a session_decisions entry")
+}
+
+// watchmanFinalItem queues an umbrella's final merge item for target on
+// workbench wb with a NULL folder (the home folder).
+func watchmanFinalItem(t *testing.T, d *db.DB, wb, target int64) int64 {
+	t.Helper()
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, target_id, kind, ref_kind, ref_id, question, created_at)
+		VALUES (?, ?, 'merge', 'target', ?, 'feature/x', '2026-12-01T09:00:00Z')`, wb, target, target)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// A merge pins B's Watchman items that name B's home by NULL to that folder,
+// as it pins B's targets (#2568 X3): on A, NULL would read as A's home, and
+// a final item of a target pinned to B's home would read as moved.
+func TestMergePinsWatchmanItemsToBsHome(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	bHome := homeOf(t, d, b)
+	target := insertTarget(t, d, b, "umbrella", "todo", 0, 0)
+	item := watchmanFinalItem(t, d, b, target)
+	moved, err := d.WatchmanFinalFolderMoved(ctx, item)
+	require.NoError(t, err)
+	require.False(t, moved)
+
+	_, err = Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+
+	var folder sql.NullInt64
+	require.NoError(t, d.QueryRow(`SELECT workbench_folder_id FROM watchman_items WHERE id = ?`, item).Scan(&folder))
+	assert.Equal(t, sql.NullInt64{Int64: bHome.ID, Valid: true}, folder, "pinned to B's former home")
+	moved, err = d.WatchmanFinalFolderMoved(ctx, item)
+	require.NoError(t, err)
+	assert.False(t, moved, "no false folder drift after the merge")
 }

@@ -474,6 +474,7 @@ func TestRemoveHomePinsNullFolderRows(t *testing.T) {
 	sess := seedSession(t, d, *home)
 	_, err = d.Exec(`UPDATE terminal_sessions SET workbench_folder_id = NULL, finished_at = '2026-11-18T00:00:00.000Z' WHERE id = ?`, sess)
 	require.NoError(t, err)
+	item := watchmanFinalItem(t, d, a, target)
 
 	_, err = Remove(ctx, d, home.ID, nil)
 	require.NoError(t, err)
@@ -487,6 +488,7 @@ func TestRemoveHomePinsNullFolderRows(t *testing.T) {
 		{`SELECT workbench_folder_id FROM targets WHERE id = ?`, target},
 		{`SELECT doc_folder_id FROM owner_asks WHERE id = ?`, ask},
 		{`SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?`, sess},
+		{`SELECT workbench_folder_id FROM watchman_items WHERE id = ?`, item},
 	} {
 		var got sql.NullInt64
 		require.NoError(t, d.QueryRow(q.query, q.id).Scan(&got))

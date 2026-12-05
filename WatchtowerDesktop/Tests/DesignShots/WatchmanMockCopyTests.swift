@@ -111,7 +111,9 @@ final class WatchmanMockCopyTests: XCTestCase {
 
     func testEveryFrameHasAShot() {
         let names = Set(WatchmanShotFixtures.shots.map(\.name))
-        XCTAssertEqual(names.count, WatchmanShotFixtures.Frame.allCases.count)
+        // Every frame, plus the awaited undo-nothing shot (no frame: its fixture is async).
+        XCTAssertEqual(names.count, WatchmanShotFixtures.Frame.allCases.count + 1)
+        XCTAssertTrue(names.contains("watchman-journal-undo-nothing"))
         for frame in WatchmanShotFixtures.Frame.allCases {
             XCTAssertTrue(names.contains("watchman-\(frame.rawValue)"), frame.rawValue)
         }

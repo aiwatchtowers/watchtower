@@ -193,7 +193,7 @@ final class HubSession {
     let alertRegistrar: AlertSubscriptionRegistrar?
     /// A shared-scope hub's local work alerts, posted after each fetch (ask #622); nil in any other scope.
     @ObservationIgnored private let sharedAlerts: SharedAlertPoster?
-    /// The Workbench slices as the Now and Workbench tabs and the tab badge
+    /// The Workbench slices as the Inbox root, the Workbench tab and the tab badge
     /// draw them: one observation for the app's lifetime.
     let workbenchReplica = WorkbenchReplicaModel()
     /// This hub's AI chats (iPhone chat spec §6): the chat records, the chat sender, the list's search and row
@@ -207,7 +207,7 @@ final class HubSession {
     private let alertCleaner: DeliveredAlertCleaner
     /// The sweep's own decode cache: its reads never race the screens' observation over one cache.
     @ObservationIgnored private let alertSweepCache = ReplicaDecodeCache()
-    /// The calendar slices as the Calendar and Now tabs draw them.
+    /// The calendar slices as the Apps tab's agenda and the Inbox's meeting row draw them.
     let calendarReplica = CalendarReplicaModel()
     /// The ordered outbox as the phone shows it (relay client Phase 1): waiting and Not delivered counts, and
     /// whether the outbox's last flush stopped on a refusal. Always empty for a hub on today's path.

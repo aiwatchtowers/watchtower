@@ -222,7 +222,7 @@ func TestListFor_UnboundChatOffersWorkbenchToolsWithArg(t *testing.T) {
 	assert.NotContains(t, unbound["update_target"].InputSchema.Required, "workbench_id", "bound chats leave it out")
 	assert.Contains(t, unbound, ListWorkbenchesTool)
 	for _, session := range []string{"finish_session", "start_session", "send_to_session", "set_session_target",
-		"annotate_changes", "answer_review_question"} {
+		"annotate_changes", "answer_review_question", "record_decision"} {
 		assert.NotContains(t, unbound, session, "%s acts for a terminal session", session)
 	}
 	wb := seedWorkbench(t, d, "acme")

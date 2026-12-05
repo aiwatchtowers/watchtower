@@ -49,27 +49,55 @@ struct WorkbenchSessionReportView: View {
                 "Could not load the report", systemImage: "exclamationmark.triangle", description: Text(error)
             )
         case let .report(session, report, staleError):
-            ScrollView {
-                SessionReportContent(
-                    report: report,
-                    state: vm.sessionState(session),
-                    staleError: staleError,
-                    cleanupSection: SessionReportCleanupSection(vm: vm, sessionID: sessionID),
-                    analyticsLine: analyticsLine(session),
-                    pullRequestURL: { vm.pullRequestURL($0, projectID: project.id) },
-                    actions: .init(
-                        openAsk: { id in Task { await vm.showAsk(id, projectID: project.id) } },
-                        openTarget: { vm.showTargetOnBoard($0, projectID: project.id) },
-                        openURL: { NSWorkspace.shared.open($0) },
-                        reviewBranch: session.kind.isAgent
-                            ? { vm.showChanges(sessionID: sessionID, projectID: project.id) } : nil
-                    )
-                )
-                .frame(maxWidth: 760, alignment: .leading)
-                .padding(16)
-                .frame(maxWidth: .infinity)
+            let actions = SessionReportActions(
+                openAsk: { id in Task { await vm.showAsk(id, projectID: project.id) } },
+                openTarget: { vm.showTargetOnBoard($0, projectID: project.id) },
+                openURL: { NSWorkspace.shared.open($0) },
+                reviewBranch: session.kind.isAgent
+                    ? { vm.showChanges(sessionID: sessionID, projectID: project.id) } : nil
+            )
+            // The session's decisions (board #2640): the line above On you
+            // and the section after Done share one live list.
+            SessionDecisionsHost(dbPool: vm.dbPool, scope: .session(sessionID),
+                                 hiddenSessions: vm.deletingSessionIDs,
+                                 deletedSessions: vm.committedDeletes) { decisions in
+                // Discuss shows its chat in the report's place (board #2640).
+                SessionDecisionDiscussLayer(decisions: decisions, center: vm.decisionDiscuss,
+                                            actions: decisionActions(actions)) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            SessionReportContent(
+                                report: report,
+                                state: vm.sessionState(session),
+                                staleError: staleError,
+                                cleanupSection: SessionReportCleanupSection(vm: vm, sessionID: sessionID),
+                                analyticsLine: analyticsLine(session),
+                                decisionsLine: SessionDecisionsLine(total: decisions.total, agent: decisions.agentCount) {
+                                    withAnimation(Motion.panel) {
+                                        proxy.scrollTo(SessionDecisionsList.anchorID, anchor: .top)
+                                    }
+                                },
+                                decisionsSection: SessionDecisionsList(
+                                    vm: decisions,
+                                    actions: decisionActions(actions).discussing(in: decisions, center: vm.decisionDiscuss),
+                                    hidesWhenEmpty: true
+                                ),
+                                pullRequestURL: { vm.pullRequestURL($0, projectID: project.id) },
+                                actions: actions
+                            )
+                            .frame(maxWidth: ReadableColumn.maxLineWidth, alignment: .leading)
+                            .padding(Spacing.large)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    /// The decision rows' ask and target links go where the report's own do.
+    private func decisionActions(_ actions: SessionReportActions) -> SessionDecisionActions {
+        SessionDecisionActions(openAsk: actions.openAsk, openTarget: actions.openTarget)
     }
 
     /// The session's line from the Analytics overview already loaded for
@@ -122,8 +150,9 @@ struct SessionReportActions {
     var reviewBranch: (() -> Void)?
 }
 
-/// The report's sections in the Part 1 order: state and size, On you, Now,
-/// Pull requests, Done, Agent's last word.
+/// The report's sections in the Part 1 order: state and size, the
+/// decisions line, On you, Now, Pull requests, Done, Decisions, Agent's
+/// last word.
 struct SessionReportContent: View {
     let report: SessionReport
     let state: SessionSwitcherPresentation.State
@@ -133,16 +162,22 @@ struct SessionReportContent: View {
     var cleanupSection: SessionReportCleanupSection?
     /// The Analytics line (#298); nil = none.
     var analyticsLine: SessionReportAnalyticsLine?
+    /// "Decisions: N — agent M" above On you (board #2640); nil = none.
+    var decisionsLine: SessionDecisionsLine?
+    /// The session's decisions list after Done (board #2640); nil = none.
+    var decisionsSection: SessionDecisionsList?
     let pullRequestURL: (SessionReport.PullRequest) -> URL?
     let actions: SessionReportActions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             header
+            decisionsLine
             onYou
             now
             pullRequests
             done
+            decisionsSection
             // The Cleanup section brings its own gap: absent, it takes none.
             VStack(alignment: .leading, spacing: 0) {
                 cleanupSection

@@ -1,5 +1,7 @@
 import XCTest
 import GRDB
+import SwiftUI
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -191,6 +193,37 @@ final class WorkbenchesViewModelPanelCursorTests: XCTestCase {
         XCTAssertTrue(center.liveIDs.contains(a.id))
         XCTAssertTrue(vm.returnKeyboardToTerminal(projectID: projectID))
         XCTAssertNotNil(center.keyboardFocusSerial(for: a.id), "the terminal on screen takes the keyboard")
+    }
+
+    /// Board #2621: a hovered Ready-to-check row's trailing controls (the
+    /// ask count, Review Branch, the ✕) took most of its details line, and
+    /// the gaps around them and the nesting indent did nothing. A clear
+    /// layer behind the row opens the session: in the background, so the
+    /// buttons above it keep their own clicks (an overlay would take them);
+    /// inside the tab, so the tab's hover fill behind it never takes the
+    /// click first; under `.disabled`, so a row being cleaned up does not
+    /// open from it either.
+    func testTheLayerBehindTheTabOpensTheSession() async throws {
+        let vm = makeVM()
+        let (a, _, _) = try await threeRows(vm)
+        var opened: [Int64] = []
+        let actions = SessionRowActions(open: { opened.append($0.id) }, rename: { _ in }, delete: { _ in })
+
+        func layer() throws -> InspectableView<ViewType.Color> {
+            try panelRow(a, vm, actions: actions).inspect().find(ViewType.Color.self) { color in
+                (try? color.simultaneousGesture(TapGesture.self)) != nil
+            }
+        }
+        let path = try layer().pathToRoot
+        XCTAssertTrue(path.contains(".background()"), path)
+        XCTAssertFalse(path.contains(".overlay("), path)
+        XCTAssertTrue(try layer().accessibilityHidden(), "the title line's control reads the row out")
+        XCTAssertFalse(try layer().isDisabled())
+        try layer().simultaneousGesture(TapGesture.self).callOnEnded(value: ())
+        XCTAssertEqual(opened, [a.id])
+
+        vm.autoCleanupBusy.insert(a.id)
+        XCTAssertTrue(try layer().isDisabled(), "a row being cleaned up opens from nowhere")
     }
 
     /// A row click puts the keyboard into the session's terminal (ask #195)

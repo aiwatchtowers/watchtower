@@ -2,6 +2,7 @@ package devpack
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -1177,60 +1178,111 @@ const (
 	excludeEnd   = "# <<< watchtower-project"
 )
 
+// AutomationsExcludeLine is the folder-relative pattern that keeps the
+// workbench's automation recipes (.watchtower/automations/) out of git when
+// the folder's automations stay on this Mac only (#2596).
+const AutomationsExcludeLine = ".watchtower/automations/"
+
 // EnsureGitExclude makes lines (relative to dir) ignored through the
 // info/exclude git reads for dir's work tree. Outside a work tree it does
 // nothing. A pattern already present — ours or the owner's — is skipped.
-func EnsureGitExclude(dir string, lines []string) ([]string, error) {
+// A write runs under the exclude lock (editGitExclude), waited for with ctx.
+func EnsureGitExclude(ctx context.Context, dir string, lines []string) ([]string, error) {
 	loc, ok, err := locateGitExclude(dir)
 	if err != nil || !ok {
-		return nil, err
-	}
-	doc, err := readExclude(loc.file)
-	if err != nil {
 		return nil, err
 	}
 	var added []string
-	for _, l := range lines {
-		p := loc.anchor(l)
-		if doc.has(p) {
-			continue
+	err = editGitExclude(ctx, loc, func(doc *excludeDoc) bool {
+		added = nil
+		for _, l := range lines {
+			p := loc.anchor(l)
+			if doc.has(p) {
+				continue
+			}
+			doc.block = append(doc.block, p)
+			added = append(added, p)
 		}
-		doc.block = append(doc.block, p)
-		added = append(added, p)
+		return len(added) > 0
+	})
+	if err != nil || len(added) == 0 {
+		return nil, err
 	}
-	if len(added) == 0 {
-		return nil, nil
-	}
-	return added, writeExclude(loc.file, doc)
+	return added, nil
 }
 
 // RemoveGitExclude removes lines' anchored patterns from our marked block.
-// Lines outside the block are the owner's and are never touched.
-func RemoveGitExclude(dir string, lines []string) error {
+// Lines outside the block are the owner's and are never touched. Like
+// EnsureGitExclude, a write runs under the exclude lock, waited for with ctx.
+func RemoveGitExclude(ctx context.Context, dir string, lines []string) error {
 	loc, ok, err := locateGitExclude(dir)
 	if err != nil || !ok {
-		return err
-	}
-	doc, err := readExclude(loc.file)
-	if err != nil {
 		return err
 	}
 	drop := make(map[string]bool, len(lines))
 	for _, l := range lines {
 		drop[loc.anchor(l)] = true
 	}
-	kept := slices.DeleteFunc(slices.Clone(doc.block), func(p string) bool { return drop[trimCR(p)] })
-	if len(kept) == len(doc.block) {
+	return editGitExclude(ctx, loc, func(doc *excludeDoc) bool {
+		kept := slices.DeleteFunc(slices.Clone(doc.block), func(p string) bool { return drop[trimCR(p)] })
+		if len(kept) == len(doc.block) {
+			return false
+		}
+		doc.block = kept
+		return true
+	})
+}
+
+// editGitExclude applies edit, which reports whether it changed the doc, to
+// the exclude file. A first, lock-free read finds out whether anything would
+// change: when nothing would, it returns without creating info/ or the lock
+// file (a read-only .git/info resync, an empty remove under a done ctx).
+// Otherwise it takes the exclude lock (gitdir.LockExclude) with ctx, reads
+// again under it, applies edit to that fresh copy and writes.
+func editGitExclude(ctx context.Context, loc excludeLoc, edit func(*excludeDoc) bool) error {
+	doc, err := readExclude(loc.file)
+	if err != nil {
+		return err
+	}
+	if !edit(&doc) {
 		return nil
 	}
-	doc.block = kept
+	unlock, err := gitdir.LockExclude(ctx, loc.common)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if doc, err = readExclude(loc.file); err != nil {
+		return err
+	}
+	if !edit(&doc) {
+		return nil
+	}
 	return writeExclude(loc.file, doc)
 }
 
-// excludeLoc is the info/exclude file git reads for a work tree, plus the
-// project folder's path relative to that work tree's top.
+// HasOwnGitExclude reports whether our marked block in the info/exclude git
+// reads for dir holds line's anchored pattern; the owner's identical line
+// outside the block does not count. Outside a work tree it is false, nil.
+// It only reads, so it takes no lock.
+func HasOwnGitExclude(dir, line string) (bool, error) {
+	loc, ok, err := locateGitExclude(dir)
+	if err != nil || !ok {
+		return false, err
+	}
+	doc, err := readExclude(loc.file)
+	if err != nil {
+		return false, err
+	}
+	p := loc.anchor(line)
+	return slices.ContainsFunc(doc.block, func(l string) bool { return trimCR(l) == p }), nil
+}
+
+// excludeLoc is the info/exclude file git reads for a work tree, the common
+// dir holding it (where its lock lives), plus the project folder's path
+// relative to that work tree's top.
 type excludeLoc struct {
-	file, rel string
+	file, common, rel string
 }
 
 // anchor turns a dir-relative line into a pattern anchored at the work
@@ -1275,7 +1327,7 @@ func locateGitExclude(dir string) (excludeLoc, bool, error) {
 	if err != nil {
 		return excludeLoc{}, false, fmt.Errorf("relating %s to %s: %w", abs, root, err)
 	}
-	return excludeLoc{file: filepath.Join(common, "info", "exclude"), rel: rel}, true, nil
+	return excludeLoc{file: filepath.Join(common, "info", "exclude"), common: common, rel: rel}, true, nil
 }
 
 // excludeDoc is an exclude file split into the owner's lines and ours.

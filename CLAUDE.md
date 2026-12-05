@@ -96,6 +96,7 @@ Per-feature notes — architecture, contracts, dual paths, v1 limits — live in
 - Tower interface — `tower-interface.md`
 - Inbox core — `inbox-core.md`
 - Chats with workbench parity (tools, built-ins behind a card, own folder under a file sandbox) — `chat-workbench-parity.md`
+- Session decisions journal — `session-decisions.md`
 
 ---
 

@@ -119,7 +119,7 @@ func includeInto(ctx context.Context, r *repo, p paths, dest string, replace boo
 	if len(list) == 0 {
 		return included, warnings
 	}
-	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+	if err := ensureExcludeLine(ctx, p.commonDir, "include staging", includeStageExcludeLine); err != nil {
 		warnings = append(warnings, clip("adding the exclude line: "+err.Error()))
 	}
 	root, err := os.OpenRoot(dest)

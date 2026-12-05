@@ -421,7 +421,11 @@ extension WatchmanDecisionCard {
 
     @ViewBuilder
     private var undoButton: some View {
-        if card.canUndo { Button(model.undoTitle) { Task { await model.undo(card.id) } }.buttonStyle(.kitSecondary) }
+        if card.canUndo {
+            Button(model.undoTitle) { Task { await model.undo(card.id) } }
+                .buttonStyle(.kitSecondary)
+                .disabled(card.undoing)
+        }
     }
 
     @ViewBuilder

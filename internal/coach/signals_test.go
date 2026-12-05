@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentlogdb"
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 	"watchtower/internal/instructions"
 	"watchtower/internal/prompts"
@@ -265,6 +266,15 @@ func TestCollect_ProposalBuckets(t *testing.T) {
 	d := openDBs(t)
 	mk := func(fp, status, verdict string) {
 		id, err := d.InsertCoachProposal(db.CoachProposal{Fingerprint: fp, Kind: "add", Destination: "session",
+			Title: fp, Metric: "corrections", AfterText: fp, Sources: 3, Signal: agentreport.SignalRepeatRuns}, sigNow)
+		require.NoError(t, err)
+		_, err = d.Exec(`UPDATE coach_proposals SET status = ?, verdict = ? WHERE id = ?`, status, verdict, id)
+		require.NoError(t, err)
+	}
+	// A row filed before coach v2 has no signal; its no_effect came from the
+	// old metric and must not ask the model for a removal.
+	mkPreV2 := func(fp, status, verdict string) {
+		id, err := d.InsertCoachProposal(db.CoachProposal{Fingerprint: fp, Kind: "add", Destination: "session",
 			Title: fp, Metric: "corrections", AfterText: fp, Sources: 3}, sigNow)
 		require.NoError(t, err)
 		_, err = d.Exec(`UPDATE coach_proposals SET status = ?, verdict = ? WHERE id = ?`, status, verdict, id)
@@ -277,6 +287,8 @@ func TestCollect_ProposalBuckets(t *testing.T) {
 	mk("noeff2", "rolled_back", "no_effect")
 	mk("undone1", "rolled_back", "")
 	mk("super1", "superseded", "")
+	mkPreV2("legacy1", "accepted", "no_effect")
+	mkPreV2("legacy2", "rolled_back", "no_effect")
 
 	in, err := Collect(context.Background(), d.DB, d.al, noFeed, sigNow)
 	require.NoError(t, err)
@@ -289,13 +301,17 @@ func TestCollect_ProposalBuckets(t *testing.T) {
 	}
 	assert.Equal(t, []string{"open1"}, titles(in.Open))
 	assert.Equal(t, []string{"declined1"}, titles(in.Declined))
-	assert.Equal(t, []string{"works1"}, titles(in.Accepted))
-	assert.ElementsMatch(t, []string{"noeff1", "noeff2"}, titles(in.NoEffect))
-	assert.Equal(t, []string{"undone1"}, titles(in.RolledBack))
+	assert.ElementsMatch(t, []string{"works1", "legacy1"}, titles(in.Accepted))
+	assert.ElementsMatch(t, []string{"noeff1", "noeff2"}, titles(in.NoEffect), "only v2 no_effect rows")
+	assert.ElementsMatch(t, []string{"undone1", "legacy2"}, titles(in.RolledBack))
 	user := buildUser(in, 1, "")
 	i := strings.Index(user, "=== ROLLED BACK")
 	require.GreaterOrEqual(t, i, 0, "the model sees what the owner undid")
 	assert.Contains(t, user[i:], "] undone1\n")
+	j := strings.Index(user, "=== NO EFFECT")
+	require.Greater(t, j, i, "NO EFFECT is the last group")
+	assert.NotContains(t, user[j:], "legacy", "a pre-v2 row never lands under NO EFFECT")
+	assert.Contains(t, user[j:], "] noeff1\n")
 }
 
 func TestCollect_DraftAndOutdatedCommentsAreNotEvidence(t *testing.T) {
@@ -372,4 +388,48 @@ func TestCollect_HintBecomesSignal(t *testing.T) {
 	assert.Equal(t, wb, h.WorkbenchID)
 	assert.Contains(t, h.Text, " Action: ")
 	assert.NotContains(t, h.Text, "Action: \n")
+}
+
+// A fired hint names its signal and the window's rate, so the proposer can
+// copy the id it is meant to lower.
+func TestHintSignals_TextNamesSignal(t *testing.T) {
+	fakeHome(t)
+	d := openDBs(t)
+	wb, _ := d.workbench(t, "acme", 0)
+	// Three 2-minute "go test" runs in one session: hint H1, two repeat runs.
+	uuid, path := "s1", "/tmp/x/s1.jsonl"
+	at := func(s int) string { return sigNow.Add(-time.Hour).Add(time.Duration(s) * time.Second).Format(tsLayout) }
+	evs := []agentlogdb.AgentLogEvent{{Kind: "owner_turn", Trigger: "owner", TS: at(0)}}
+	for i := range 3 {
+		evs = append(evs, agentlogdb.AgentLogEvent{Kind: "tool", Name: "Bash", Target: "go test", Outcome: "ok", TS: at(10 + 300*i)})
+	}
+	for i := range evs {
+		evs[i].SessionUUID, evs[i].SrcPath, evs[i].SrcOffset, evs[i].Key = uuid, path, int64(i), fmt.Sprintf("%s:%d", uuid, i)
+	}
+	_, err := d.al.ApplyAgentLogBatch(agentlogdb.AgentLogBatch{
+		File: agentlogdb.AgentLogFile{Path: path, Agent: "claude", ReadOffset: 10, ParserVersion: 4}, ExpectOffset: -1,
+		Sessions: []agentlogdb.AgentLogSession{{SessionUUID: uuid, Agent: "claude", ProjectID: &wb, FolderPath: "/w", HomeCWD: "/w",
+			SourcePath: path, StartedAt: at(0), EndedAt: at(900), Model: "claude-opus-5-5"}},
+		Events: evs,
+	})
+	require.NoError(t, err)
+	_, err = d.al.Exec(`UPDATE agent_log_events SET duration_ms = 120000 WHERE kind = 'tool'`)
+	require.NoError(t, err)
+
+	in, err := Collect(context.Background(), d.DB, d.al, noFeed, sigNow)
+	require.NoError(t, err)
+	h, ok := sigByRef(in.Signals)[fmt.Sprintf("hint:H1@wb%d", wb)]
+	require.True(t, ok, "H1 fires")
+	assert.Contains(t, h.Text, " Action: ")
+	assert.Contains(t, h.Text, "Signal: repeat_runs, now ")
+	assert.Contains(t, h.Text, " per session")
+	assert.Equal(t, "repeat_runs", h.counter, "the weekly pass knows the hint's counter fired")
+}
+
+// Each signal's rate is written in its unit.
+func TestSignalRate(t *testing.T) {
+	assert.Equal(t, "34% of active time", signalRate("owner_wait", 0.34))
+	assert.Equal(t, "1.50 per first-round spec review", signalRate("spec_findings", 1.5))
+	assert.Equal(t, "2.00 per session", signalRate("repeat_runs", 2))
+	assert.Equal(t, "0.25 per session", signalRate("denied", 0.25))
 }

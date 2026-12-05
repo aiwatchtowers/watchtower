@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -269,7 +271,7 @@ func TestCreatePR_ParsesNumber(t *testing.T) {
 	if err != nil || n != 345 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
-	if strings.Join(got, " ") != "gh pr create --head feat --base main --title=-t --body=" {
+	if strings.Join(got, " ") != "gh pr create --head feat --base main --title=-t --body-file "+got[len(got)-1] {
 		t.Fatalf("args: %v", got)
 	}
 	n, err = CreatePR(context.Background(), canned("https://github.com/acme/42-tools/pull/345\n", nil, nil), "/d", "f", "m", "t", "b")
@@ -290,16 +292,6 @@ func TestReadyPR_Args(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Join(got, " ") != "gh pr ready 7" {
-		t.Fatalf("args: %v", got)
-	}
-}
-
-func TestFetchRef_Args(t *testing.T) {
-	var got []string
-	if err := FetchRef(context.Background(), canned("", nil, &got), "/d", "feat"); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Join(got, " ") != "git fetch origin +refs/heads/feat:refs/remotes/origin/feat" {
 		t.Fatalf("args: %v", got)
 	}
 }
@@ -355,13 +347,81 @@ func TestRemoteBranchHead(t *testing.T) {
 	}
 }
 
+func TestPRText_BodyCappedByRunes(t *testing.T) {
+	_, body := PRText("s\n"+strings.Repeat("a", 65537), "task/x")
+	if n := utf8.RuneCountInString(body); n != 65536 || !utf8.ValidString(body) {
+		t.Fatalf("body has %d runes (valid=%v), want 65536", n, utf8.ValidString(body))
+	}
+}
+
+// The --body-file path is absolute even when TMPDIR is relative (gh runs in
+// the checkout, not here).
+func TestCreatePR_BodyFilePathIsAbsolute(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	if err := os.Mkdir("rel-tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "rel-tmp")
+	var got []string
+	if _, err := CreatePR(context.Background(), canned("https://github.com/acme/repo/pull/7\n", nil, &got), "/d", "f", "m", "t", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if p := got[len(got)-1]; !filepath.IsAbs(p) {
+		t.Fatalf("--body-file %q is not absolute", p)
+	}
+}
+
+// The body travels in a 0600 file, not in argv, and the file is gone after
+// the call, whether gh succeeded or not.
+func TestCreatePR_BodyThroughFile(t *testing.T) {
+	body := strings.Repeat("я", 65536)
+	for _, failure := range []error{nil, errors.New("gh failed")} {
+		var args []string
+		var path, content string
+		var mode os.FileMode
+		run := func(_ context.Context, _ string, name string, a ...string) ([]byte, error) {
+			args = append([]string{name}, a...)
+			for i, x := range a {
+				if x == "--body-file" {
+					path = a[i+1]
+					b, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					content = string(b)
+					st, _ := os.Stat(path)
+					mode = st.Mode().Perm()
+				}
+			}
+			return []byte("https://github.com/acme/repo/pull/7\n"), failure
+		}
+		_, err := CreatePR(context.Background(), run, "/d", "feat", "main", "t", body)
+		if (err != nil) != (failure != nil) {
+			t.Fatalf("err = %v, failure %v", err, failure)
+		}
+		if path == "" || content != body || mode != 0o600 {
+			t.Fatalf("file %q: body ok=%v mode %v", path, content == body, mode)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("the body file was left behind: %v", err)
+		}
+		for _, a := range args {
+			if strings.Contains(a, "яяя") || strings.HasPrefix(a, "--body=") {
+				t.Fatalf("the body is in argv: %.40q", a)
+			}
+		}
+	}
+}
+
 func TestPRText(t *testing.T) {
 	for _, c := range []struct{ msg, title, body string }{
 		{"Add export\n\nExports the board.\n", "Add export", "Exports the board."},
 		{"Subject only", "Subject only", ""},
 		{"  \n", "task/x", ""},
 		{strings.Repeat("é", 300), strings.Repeat("é", 256), ""},
-		{"s\n" + strings.Repeat("a", 65535) + "é", "s", strings.Repeat("a", 65535)},
+		{"s\n" + strings.Repeat("a", 65535) + "é", "s", strings.Repeat("a", 65535) + "é"},
+		{"s\n" + strings.Repeat("я", 65537), "s", strings.Repeat("я", 65536)},
 		{"s\n" + strings.Repeat("b", 70000), "s", strings.Repeat("b", 65536)},
 	} {
 		title, body := PRText(c.msg, "task/x")

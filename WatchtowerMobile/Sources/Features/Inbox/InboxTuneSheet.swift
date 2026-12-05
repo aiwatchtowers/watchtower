@@ -212,33 +212,44 @@ struct InboxTuneSheet: View {
     }
 }
 
-/// The Tune toolbar button of the Inbox's root and folders: shown only when the hub serves Tune and this phone's
-/// grant allows chat, an empty Inbox included. A press makes the sheet's session, which keeps its folder for the
-/// sheet's life.
-struct InboxTuneButton: ViewModifier {
+/// The Tune button of the Inbox's root (in its header row: the root hides the navigation bar) and folders (in the
+/// toolbar, `inboxTuneButton`): shown only when the hub serves Tune and this phone's grant allows chat, an empty
+/// Inbox included. A press makes the sheet's session, which keeps its folder for the sheet's life.
+struct InboxTuneInlineButton: View {
     @Environment(AppEnvironment.self) private var env
     let folderID: Int64?
     @State private var session: InboxTuneSession?
 
-    func body(content: Content) -> some View {
+    var body: some View {
         let replica = env.workbenchReplica.snapshot
         let grant = replica.grant(for: env.linkedDevice?.deviceID)
-        let shows = folderID != nil && InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant)
-        content
-            .toolbar {
-                if shows, let folderID {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button {
-                            session = env.chats.tuneSession(folderID: folderID, deviceID: env.linkedDevice?.deviceID)
-                        } label: {
-                            Label(TuneText.button, systemImage: "slider.horizontal.3")
-                        }
-                    }
+        // The sheet hangs off a container that stays, so a grant or folder change while it is open does not close it.
+        ZStack {
+            if InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant), let folderID {
+                Button {
+                    session = env.chats.tuneSession(folderID: folderID, deviceID: env.linkedDevice?.deviceID)
+                } label: {
+                    Label(TuneText.button, systemImage: "slider.horizontal.3")
                 }
+                .frame(minHeight: PhoneMetrics.minTouch)
             }
-            .sheet(item: $session) { session in
-                InboxTuneSheet(session: session, chats: env.chats, inbox: env.inbox)
+        }
+        .sheet(item: $session) { session in
+            InboxTuneSheet(session: session, chats: env.chats, inbox: env.inbox)
+        }
+    }
+}
+
+/// The Tune toolbar button of a pushed folder screen (`InboxTuneInlineButton` in the toolbar).
+struct InboxTuneButton: ViewModifier {
+    let folderID: Int64?
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                InboxTuneInlineButton(folderID: folderID)
             }
+        }
     }
 }
 

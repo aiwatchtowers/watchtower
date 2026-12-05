@@ -541,7 +541,7 @@ enum DesignShotCatalog {
                 ReviewShotFixtures.chapterRisks()
             },
             // Agent Settings as a page screen (#1150).
-            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 900)) {
+            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 1500)) {
                 AgentSettingsShotFixtures.screen()
             },
             // The coach on the Analytics pane (#1120, Plan 2).
@@ -687,6 +687,7 @@ enum DesignShotCatalog {
             + ClosedAsksShotFixtures.shots
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
+            + CoachSignalsShotFixtures.shots // Coach v2 Accepted edits: signal, context, not measured (#2594).
             + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
             + JiraBoardSearchShotFixtures.shots // Jira board search and filters (spec 2026-12-01 §2).
@@ -708,6 +709,8 @@ enum DesignShotCatalog {
             + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.
             + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
             + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
+            + SessionDecisionsMockShotFixtures.shots // Session decisions journal (#2640), design only.
+            + SessionDecisionsBuiltShotFixtures.shots // The same list as built (#2640 T6), against the mockups.
             + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.
             + WorkchatPolishMockShotFixtures.shots // Workchat polish spec (#2201), design only.
             + WorkchatHighlightShotFixtures.shots // The agent text's highlights on the built feed (#2201 T2).
@@ -760,6 +763,7 @@ enum DesignShotFixtures {
         AgentSettingsShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
+        CoachSignalsShotFixtures.cleanUp()
         InboxFolderMenuShotFixtures.cleanUp()
         InboxApprovalsShotFixtures.cleanUp()
         InboxFeedStateShotFixtures.cleanUp()
@@ -777,6 +781,7 @@ enum DesignShotFixtures {
         ApprovalCardShotFixtures.cleanUp()
         SignInWaitBuiltShots.cleanUp()
         AskExplainBuiltShotFixtures.cleanUp()
+        SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil

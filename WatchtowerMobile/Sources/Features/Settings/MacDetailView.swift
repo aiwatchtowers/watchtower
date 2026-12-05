@@ -107,8 +107,7 @@ struct MacDetailView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
         }
-        .navigationTitle(name)
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle(name)
     }
 
     private func model(link: LinkRecord?, name: String, now: Date) -> MacTransportModel? {

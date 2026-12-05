@@ -7,10 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+
+	"watchtower/internal/fsutil"
 )
 
 // RunFunc is TwinDeps.Run's type: run name args… in dir, return stdout.
@@ -251,7 +254,28 @@ func MergePR(ctx context.Context, run RunFunc, dir string, number int, head stri
 // (never --fill: that reads local history under head's name, which an
 // origin-only branch does not have) and returns its number.
 func CreatePR(ctx context.Context, run RunFunc, dir, head, base, title, body string) (int, error) {
-	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body="+body)
+	// The body goes through a file: one argv entry is capped (128 KiB on
+	// Linux) below what 65 536 multibyte runes need.
+	f, err := os.CreateTemp("", fsutil.PRBodyTempPrefix+"*") // mode 0600
+	if err != nil {
+		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
+	}
+	// gh runs in dir: a relative TMPDIR would point somewhere else there.
+	path, err := filepath.Abs(f.Name())
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
+	}
+	defer os.Remove(path)
+	_, werr := f.WriteString(body)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return 0, fmt.Errorf("writing the PR body of %s: %w", head, werr)
+	}
+	out, err := run(ctx, dir, "gh", "pr", "create", "--head", head, "--base", base, "--title="+title, "--body-file", path)
 	if err != nil {
 		return 0, fmt.Errorf("creating the PR of %s: %w", head, err)
 	}
@@ -298,7 +322,7 @@ func CommitMessage(ctx context.Context, run RunFunc, dir, sha string) (string, e
 	return strings.TrimSpace(string(out)), nil
 }
 
-// GitHub's limits on a PR's text: the title in characters, the body in bytes.
+// GitHub's limits on a PR's text: the title and body in characters.
 const (
 	prTitleMax = 256
 	prBodyMax  = 65536
@@ -317,12 +341,8 @@ func PRText(msg, branch string) (title, body string) {
 		title = string(r[:prTitleMax])
 	}
 	body = strings.TrimSpace(body)
-	if len(body) > prBodyMax {
-		cut := prBodyMax
-		for cut > 0 && !utf8.RuneStart(body[cut]) {
-			cut--
-		}
-		body = body[:cut]
+	if r := []rune(body); len(r) > prBodyMax {
+		body = string(r[:prBodyMax])
 	}
 	return title, body
 }
@@ -341,14 +361,6 @@ func commandOutput(err error) string {
 func ReadyPR(ctx context.Context, run RunFunc, dir string, number int) error {
 	if _, err := run(ctx, dir, "gh", "pr", "ready", strconv.Itoa(number)); err != nil {
 		return fmt.Errorf("marking PR %d ready: %w", number, err)
-	}
-	return nil
-}
-
-// FetchRef fetches branch from origin.
-func FetchRef(ctx context.Context, run RunFunc, dir, branch string) error {
-	if _, err := run(ctx, dir, "git", "fetch", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch); err != nil {
-		return fmt.Errorf("fetching %s: %w", branch, err)
 	}
 	return nil
 }

@@ -121,7 +121,8 @@ func TestShippedCoreDigestsAreTheFixtures(t *testing.T) {
 		"watchtower-workbench-v18.md": v18CoreSHA256, "watchtower-workbench-v19.md": v19CoreSHA256,
 		"watchtower-workbench-v20.md": v20CoreSHA256, "watchtower-workbench-v21.md": v21CoreSHA256,
 		"watchtower-workbench-v22.md": v22CoreSHA256,
-		"watchtower-workbench-v23.md": v23CoreSHA256} {
+		"watchtower-workbench-v23.md": v23CoreSHA256,
+		"watchtower-workbench-v24.md": v24CoreSHA256} {
 		b, err := os.ReadFile(filepath.Join("testdata", fixture))
 		require.NoError(t, err)
 		sum := sha256.Sum256(b)
@@ -134,7 +135,7 @@ func TestShippedCoreDigestsAreTheFixtures(t *testing.T) {
 func TestInstallWorkbench_AdoptsTheShippedSingleFileWithoutASidecar(t *testing.T) {
 	for _, fixture := range []string{"watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md",
 		"watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md",
-		"watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md"} {
+		"watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md"} {
 		t.Run(fixture, func(t *testing.T) {
 			shipped, err := os.ReadFile(filepath.Join("testdata", fixture))
 			require.NoError(t, err)
@@ -188,14 +189,14 @@ func TestSyncMethodology_FollowsThePresetInBothSkillDirs(t *testing.T) {
 	require.NoError(t, err)
 
 	o.PresetNone = true
-	rep, err := SyncMethodology(o)
+	rep, err := SyncMethodology(t.Context(), o)
 	require.NoError(t, err)
 	assert.Equal(t, StateRemoved, rep.Claude.State)
 	assert.Equal(t, StateRemoved, rep.Codex.State)
 	assert.Equal(t, MethodologyLayout{Core: true}, FolderMethodologyLayout(folder))
 
 	o.PresetNone = false
-	rep, err = SyncMethodology(o)
+	rep, err = SyncMethodology(t.Context(), o)
 	require.NoError(t, err)
 	assert.Equal(t, StateInstalled, rep.Claude.State)
 	assert.Equal(t, StateInstalled, rep.Codex.State)
@@ -216,7 +217,7 @@ func TestFolderMethodologyLayout_SeesAnEditedPreset(t *testing.T) {
 // A folder without the core skill (never set up) is left alone.
 func TestSyncMethodology_LeavesAFolderWithoutTheCoreAlone(t *testing.T) {
 	folder := fakeRepo(t)
-	rep, err := SyncMethodology(workbenchOpts(folder, newFakeClaude()))
+	rep, err := SyncMethodology(t.Context(), workbenchOpts(folder, newFakeClaude()))
 	require.NoError(t, err)
 	assert.Equal(t, MethodologyReport{}, rep)
 	assert.False(t, exists(filepath.Join(folder, ".claude")))
@@ -249,7 +250,7 @@ func TestSyncMethodology_UpgradesAPreV9CoreOfOurs(t *testing.T) {
 			o := workbenchOpts(folder, newFakeClaude())
 			o.PresetNone = true
 
-			rep, err := SyncMethodology(o)
+			rep, err := SyncMethodology(t.Context(), o)
 
 			require.NoError(t, err)
 			assert.Equal(t, workbenchSkill().Content, readTestFile(t, workbenchSkillFile(folder)))
@@ -266,7 +267,7 @@ func TestSyncMethodology_UpgradesAPreV9CoreOfOurs(t *testing.T) {
 		require.NoError(t, writeShippedDigest(filepath.Dir(workbenchSkillFile(folder)), v8CoreSHA256))
 		o := workbenchOpts(folder, newFakeClaude())
 
-		rep, err := SyncMethodology(o)
+		rep, err := SyncMethodology(t.Context(), o)
 
 		require.NoError(t, err)
 		assert.Equal(t, edited, readTestFile(t, workbenchSkillFile(folder)))

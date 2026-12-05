@@ -21,7 +21,7 @@ struct WorkbenchListView: View {
         @Bindable var navigation = env.navigation
         return NavigationStack(path: $navigation.workbenchPath) {
             content
-                .navigationTitle("Workbenches")
+                .tabRoot()
                 .hubSwitcher()
                 .navigationDestination(for: WorkbenchRoute.self) { route in
                     WorkbenchView(replica: replica, writer: env.boardWriter, workbenchID: route.id)
@@ -47,7 +47,7 @@ struct WorkbenchListView: View {
         if workbenches.isEmpty {
             // The switcher stays reachable over an empty hub.
             VStack(alignment: .leading, spacing: 0) {
-                switcher.padding(.horizontal, Spacing.large)
+                header.padding(.horizontal, Spacing.large)
                 ContentUnavailableView(
                     "No workbenches yet",
                     systemImage: "hammer",
@@ -57,8 +57,8 @@ struct WorkbenchListView: View {
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Spacing.regular) {
-                    switcher
-                    SectionHeader(workbenches.count == 1 ? "1 folder on your tower" : "\(workbenches.count) folders on your tower")
+                    header
+                    SectionHeader(workbenches.count == 1 ? "1 folder on your tower" : "\(workbenches.count) folders on your tower", style: .title)
                     ForEach(workbenches) { workbench in
                         NavigationLink(value: WorkbenchRoute(id: workbench.id)) {
                             WorkbenchCardView(card: WorkbenchCardModel(workbench))
@@ -78,14 +78,11 @@ struct WorkbenchListView: View {
         }
     }
 
-    /// The hub switcher chip, as on Now (#1782); asleep by the clock alone. Under it, how old the
+    /// The header row: the hub switcher chip (#1782), asleep by the clock alone, and next to it how old the
     /// data is when the tower's updates stopped (#1873).
-    private var switcher: some View {
+    private var header: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            VStack(alignment: .leading, spacing: 0) {
-                HubSwitcherChip(now: context.date)
-                ReplicaFreshnessLine(now: context.date)
-            }
+            TabHeaderRow(now: context.date, showsFreshness: true)
         }
     }
 }

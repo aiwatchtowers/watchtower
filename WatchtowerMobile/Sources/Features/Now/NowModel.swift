@@ -197,14 +197,20 @@ struct NowParkedRow: Equatable {
 /// the switcher's (`HubSession.hubName`), else empty (each line has its own wording for no name).
 /// Now's quiet row for a Mac whose relay-only link the relay refuses (relay client Phase 5, Task 17, S61): any other
 /// refused Mac, and the Mac on screen when its banner does not speak of the term itself ("Update Watchtower…", an
-/// unknown phase). Its name and the term's line in the secondary tone; the row opens Settings → Macs and has no button.
+/// unknown phase). Its name and the term's line in the secondary tone; the row opens Apps → Settings → Towers and has
+/// no button.
 struct NowTermRow: Equatable, Identifiable {
     /// The hub id.
     let id: String
     let title: String
     let line: String
-    let destination = NowRoute.macs
     let tone = PhoneTone.secondary
+
+    /// The row's tap: Settings → Towers on the Apps stack, the list (no hub's own screen).
+    @MainActor
+    func open(_ navigation: AppNavigation) {
+        navigation.showTowerSettings(hubID: id, detail: false)
+    }
 
     var toneUse: ToneUse {
         ToneUse(element: "term row \(id)", tone: tone, role: .info)

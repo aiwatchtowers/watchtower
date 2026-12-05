@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/asks"
 	"watchtower/internal/reviewdiff"
 )
 
@@ -102,6 +103,29 @@ func TestParse_WatchmanLinesAreWatchtower(t *testing.T) {
 		assert.Equal(t, ViaWatchman, e.Via)
 	}
 	assert.Equal(t, KindOwner, res.Entries[2].Kind)
+}
+
+// The spec review lines and the agent-message deliverer's notes are
+// Watchtower's words (SDEC-01); an owner line that only mentions them is not.
+func TestParse_SpecReviewAndDeliveryLinesAreWatchtower(t *testing.T) {
+	res := parseStr(t, join(
+		userStr("u1", asks.SpecReviewLine(9, 2, 3)),
+		userStr("u2", asks.SpecReviewQuestionLine(9, 4, "keep the old schema?")),
+		userStr("u3", "[Message to #5 not delivered: expired]"),
+		userStr("u4", "[Message to #5 was typed into the session but not submitted; it waits in its prompt.]"),
+		userStr("u5", "[Message to a deleted session not delivered: expired]"),
+		userStr("u6", "the spec review of ask #9 is fine"),
+		userStr("u7", "[Message to reviewers] keep the old schema"),
+		userStr("u8", "[Message to #release] ship it"),
+	), 0)
+	require.Len(t, res.Entries, 8)
+	for i, via := range []string{ViaReview, ViaReview, ViaDelivery, ViaDelivery, ViaDelivery} {
+		assert.Equal(t, KindWatchtower, res.Entries[i].Kind, res.Entries[i].Text)
+		assert.Equal(t, via, res.Entries[i].Via, res.Entries[i].Text)
+	}
+	assert.Equal(t, KindOwner, res.Entries[5].Kind)
+	assert.Equal(t, KindOwner, res.Entries[6].Kind, "only the deliverer's own formats are delivery notes")
+	assert.Equal(t, KindOwner, res.Entries[7].Kind, "a #name is no receiver id")
 }
 
 func TestParse_Brief(t *testing.T) {

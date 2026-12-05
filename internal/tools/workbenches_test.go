@@ -94,7 +94,7 @@ func countActions(t *testing.T, d *db.DB) int {
 // that does not act for the calling terminal session is on every chat too,
 // taking workbench_id; the session tools stay on the project surface only.
 func TestProjectTools_AllOnProjectSurfaceNeverExternal(t *testing.T) {
-	sessionTools := []string{"finish_session", "set_session_target", "annotate_changes", "send_to_session",
+	sessionTools := []string{"finish_session", "record_decision", "set_session_target", "annotate_changes", "send_to_session",
 		"start_session", "answer_review_question"}
 	for _, tool := range WorkbenchTools(WorkbenchDeps{}) {
 		if slices.Contains(sessionTools, tool.Name) {

@@ -492,6 +492,42 @@ func TestDeleteWorkbenchDropsAskExplainChats(t *testing.T) {
 		"the workbench's explain drafts are gone; another bench's and another kind's stay")
 }
 
+// TestDeleteWorkbenchDropsSessionDecisionDiscussChats: a workbench's decision
+// "Discuss" chats go with it and their queued drafts too, the prefix matched
+// exactly (workbench 1 never takes 10's).
+func TestDeleteWorkbenchDropsSessionDecisionDiscussChats(t *testing.T) {
+	d := openTestDB(t)
+	pid := newTestWorkbench(t, d)
+	insert := func(contextID string) int64 {
+		res, err := d.Exec(`INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+			VALUES ('q', ?, ?, 0, 0)`, SessionDecisionDiscussContextType, contextID)
+		require.NoError(t, err)
+		id, err := res.LastInsertId()
+		require.NoError(t, err)
+		return id
+	}
+	mine := insert(SessionDecisionDiscussContextID(pid, 5))
+	longer := insert(fmt.Sprintf("%d1:5", pid))
+	mineDraft := fmt.Sprintf("session_decision_discuss.%d:5.%d", pid, mine)
+	longerDraft := fmt.Sprintf("session_decision_discuss.%d1:5.%d", pid, longer)
+	for _, key := range []string{mineDraft, longerDraft} {
+		_, err := d.Exec(`INSERT INTO chat_queued_drafts (surface_key, text, at) VALUES (?, 'and B?', 1)`, key)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, d.DeleteWorkbench(pid))
+
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, mine).Scan(&n))
+	assert.Equal(t, 0, n, "the workbench's Discuss chat is gone")
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ?`, longer).Scan(&n))
+	assert.Equal(t, 1, n, "the id with the same leading digits survives")
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, mineDraft).Scan(&n))
+	assert.Equal(t, 0, n)
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM chat_queued_drafts WHERE surface_key = ?`, longerDraft).Scan(&n))
+	assert.Equal(t, 1, n)
+}
+
 // insertCodeQuestion plants a code question conversation with one owner
 // message, as the Desktop writes it.
 func insertCodeQuestion(t *testing.T, d *DB, contextID, question string) int64 {

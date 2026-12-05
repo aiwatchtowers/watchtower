@@ -86,40 +86,45 @@ func WorkbenchExistsTx(tx *sql.Tx, id int64) (bool, error) {
 // has now (ask #1849, board #2383). Only a "Not clear?" chat's key
 // (`owner_ask_explain.<workbench>:<ask>.<conversation>`, or
 // `owner_ask_explain.<workbench>:<ask>:<item>.<conversation>` for an item
-// chat — the conversation id is last either way) is mapped; any
-// other key comes back as is with keep true. For an explain key: its
-// conversation deleted (the workbench went) → keep false, nothing is to be
-// written; its conversation re-keyed by a workbench merge → the key under
+// chat — the conversation id is last either way) or a decision "Discuss"
+// chat's (`session_decision_discuss.<workbench>:<decision>.<conversation>`)
+// is mapped; any other key comes back as is with keep true. For such a key:
+// its conversation deleted (the workbench went) → keep false, nothing is to
+// be written; its conversation re-keyed by a workbench merge → the key under
 // the surviving workbench, so a Mac engine still holding the old key writes
 // and clears the draft the merge moved.
 func askExplainDraftKeyTx(tx *sql.Tx, key string) (current string, keep bool, err error) {
-	conversation, ok := askExplainDraftConversation(key)
+	contextType, conversation, ok := workbenchChatDraftConversation(key)
 	if !ok {
 		return key, true, nil
 	}
 	var contextID string
 	err = tx.QueryRow(`SELECT context_id FROM chat_conversations WHERE id = ? AND context_type = ?`,
-		conversation, AskExplainContextType).Scan(&contextID)
+		conversation, contextType).Scan(&contextID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return key, false, nil
 	}
 	if err != nil {
 		return "", false, fmt.Errorf("reading the chat of queued draft %q: %w", key, err)
 	}
-	return AskExplainContextType + "." + contextID + "." + strconv.FormatInt(conversation, 10), true, nil
+	return contextType + "." + contextID + "." + strconv.FormatInt(conversation, 10), true, nil
 }
 
-// askExplainDraftConversation is the conversation id at the end of an ask
-// explain chat's surface key; false for any other key.
-func askExplainDraftConversation(key string) (int64, bool) {
-	rest, ok := strings.CutPrefix(key, AskExplainContextType+".")
-	if !ok {
-		return 0, false
+// workbenchChatDraftConversation is the context type and the conversation id
+// at the end of an ask explain or decision Discuss chat's surface key; false
+// for any other key.
+func workbenchChatDraftConversation(key string) (contextType string, conversation int64, ok bool) {
+	for _, t := range []string{AskExplainContextType, SessionDecisionDiscussContextType} {
+		rest, found := strings.CutPrefix(key, t+".")
+		if !found {
+			continue
+		}
+		dot := strings.LastIndex(rest, ".")
+		if dot < 0 {
+			return "", 0, false
+		}
+		id, err := strconv.ParseInt(rest[dot+1:], 10, 64)
+		return t, id, err == nil
 	}
-	dot := strings.LastIndex(rest, ".")
-	if dot < 0 {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(rest[dot+1:], 10, 64)
-	return id, err == nil
+	return "", 0, false
 }

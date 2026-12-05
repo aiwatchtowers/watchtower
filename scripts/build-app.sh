@@ -924,8 +924,12 @@ cp -R "$APP_BUNDLE" "$DMG_STAGING/"
 # No manual Applications symlink here: create-dmg's --app-drop-link creates it
 # inside the image itself and errors ("File exists") on a pre-existing one.
 
+# BEGIN make-dmg (extracted verbatim by scripts/tests/test-build-app-relay.sh)
 if command -v create-dmg &>/dev/null; then
-    # Pretty DMG with window layout (brew install create-dmg)
+    # Pretty DMG with window layout (brew install create-dmg). Exit 2 still
+    # writes the image, so it is tolerated; the `||` keeps `set -e` from
+    # ending the script before the code is read.
+    dmg_rc=0
     create-dmg \
         --volname "Watchtower" \
         --volicon "$APP_BUNDLE/Contents/Resources/AppIcon.icns" \
@@ -938,10 +942,13 @@ if command -v create-dmg &>/dev/null; then
         --app-drop-link 450 185 \
         --no-internet-enable \
         "$DMG_PATH" \
-        "$DMG_STAGING"
-    dmg_rc=$?
+        "$DMG_STAGING" || dmg_rc=$?
     if [ "$dmg_rc" -ne 0 ] && [ "$dmg_rc" -ne 2 ]; then
         echo "ERROR: create-dmg failed with exit code $dmg_rc"
+        exit 1
+    fi
+    if [ ! -f "$DMG_PATH" ]; then
+        echo "ERROR: create-dmg exited $dmg_rc but wrote no $DMG_PATH"
         exit 1
     fi
 else
@@ -955,8 +962,19 @@ else
         -format UDZO \
         "$DMG_PATH"
 fi
+# END make-dmg
 
 rm -rf "$DMG_STAGING"
+
+# Sign the DMG itself with the app's identity, before notarization (Apple's
+# order: sign, notarize, staple). Without it the image carries no signature,
+# so `spctl -t open` rejects it and nothing vouches for the container; the app
+# inside is signed either way. The ad-hoc branch leaves the DMG unsigned.
+if [ "$SIGN_IDENTITY" != "-" ]; then
+    echo "==> Signing DMG..."
+    codesign --force ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$DMG_PATH"
+    codesign --verify --strict "$DMG_PATH"
+fi
 
 DMG_SIZE=$(du -h "$DMG_PATH" | cut -f1)
 

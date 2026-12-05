@@ -61,6 +61,23 @@ final class ChatFeedBlankProbeTests: XCTestCase {
                        .switched)
     }
 
+    /// #2543's repair acts only on a following feed with messages, a usable viewport and nothing on screen.
+    func testOnlyABlankFollowingFeedIsRepaired() {
+        let onScreen = CGRect(x: 0, y: 200, width: 400, height: 50)
+        let below = CGRect(x: 0, y: 900, width: 400, height: 50)
+        let pane = viewport
+        func repairs(following: Bool = true, count: Int = 10, viewport: CGRect? = nil, items: [CGRect]) -> Bool {
+            ChatFollowingScroll.isBlankWhileFollowing(following: following, messageCount: count,
+                                                      viewport: viewport ?? pane, items: items)
+        }
+        XCTAssertTrue(repairs(items: []))
+        XCTAssertTrue(repairs(items: [below]))
+        XCTAssertFalse(repairs(items: [onScreen]), "rows on screen")
+        XCTAssertFalse(repairs(following: false, items: []), "the reader scrolled up: their spot is theirs")
+        XCTAssertFalse(repairs(count: 0, items: []), "an empty feed")
+        XCTAssertFalse(repairs(viewport: CGRect(x: 0, y: 0, width: 400, height: 30), items: []), "a collapsed pane")
+    }
+
     func testTheLineNamesWhereTheItemsSit() {
         let report = ChatFeedBlankProbe.Report(
             event: .switched, messageCount: 80, follows: true, anchorsBottom: true, compact: false, viewport: viewport,
@@ -235,6 +252,60 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         XCTAssertFalse(reports.first?.isBlank ?? true)
         XCTAssertEqual(reports.last?.event, .switched)
         XCTAssertTrue(reports.last?.isBlank ?? false, reports.last?.line ?? "no report")
+    }
+
+    /// A following feed that shows none of its rows jumps to the bottom again, at most `maxBlankRepairs` times when
+    /// it stays blank whatever the scroll (rows with no height).
+    func testAFeedThatStaysBlankStopsJumping() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.invisibleRows = true
+        feed.messages = Self.messages(20).map {
+            ChatUIFixtures.message($0.id, role: ChatMessageRow.systemRole, text: $0.text)
+        }
+        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        let repairs = { reports.filter { $0.event == .repaired }.count }
+        drain(view) { repairs() >= ChatFollowingScroll.maxBlankRepairs }
+        drain(view, passes: 100)
+        XCTAssertEqual(repairs(), ChatFollowingScroll.maxBlankRepairs)
+    }
+
+    /// The jump budget is per blank spell: rows showing again reset it, and so do another conversation and the app
+    /// coming back.
+    func testTheJumpBudgetStartsOverAfterRowsShowAndOnASwitch() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        let blankMessages = { (first: Int64) in
+            Self.messages(20, from: first).map {
+                ChatUIFixtures.message($0.id, role: ChatMessageRow.systemRole, text: $0.text)
+            }
+        }
+        feed.invisibleRows = true
+        feed.messages = blankMessages(1)
+        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        let repairs = { reports.filter { $0.event == .repaired }.count }
+        // Each spell's jumps chain through tasks: wait for the cap, then a while longer to catch a fourth jump.
+        let settle = { (spells: Int) in
+            self.drain(view) { repairs() >= spells * ChatFollowingScroll.maxBlankRepairs }
+            self.drain(view, passes: 100)
+        }
+        settle(1)
+        XCTAssertEqual(repairs(), ChatFollowingScroll.maxBlankRepairs)
+
+        feed.invisibleRows = false
+        drain(view, passes: 40)
+        feed.invisibleRows = true
+        settle(2)
+        XCTAssertEqual(repairs(), 2 * ChatFollowingScroll.maxBlankRepairs, "rows showed: a new spell")
+
+        feed.conversationID = 8
+        feed.messages = blankMessages(500)
+        settle(3)
+        XCTAssertEqual(repairs(), 3 * ChatFollowingScroll.maxBlankRepairs, "another conversation: a new spell")
+
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        settle(4)
+        XCTAssertEqual(repairs(), 4 * ChatFollowingScroll.maxBlankRepairs, "the app came back: a new spell")
     }
 
     func testAFooterOnScreenIsContent() {

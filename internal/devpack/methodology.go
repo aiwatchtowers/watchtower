@@ -1,6 +1,7 @@
 package devpack
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,8 +14,8 @@ import (
 )
 
 // v8CoreSHA256 and v9CoreSHA256 are the digests of the single-file v8 and v9
-// watchtower-workbench skills we shipped, v10CoreSHA256 … v23CoreSHA256 of
-// the v10 … v23 cores (testdata/watchtower-workbench-v8.md … -v23.md, pinned by
+// watchtower-workbench skills we shipped, v10CoreSHA256 … v24CoreSHA256 of
+// the v10 … v24 cores (testdata/watchtower-workbench-v8.md … -v24.md, pinned by
 // TestShippedCoreDigestsAreTheFixtures). A copy with these exact bytes and no
 // sidecar (a crash between the write and the sidecar) is ours: spec
 // 2026-10-15 §4.3 "the shipped bytes".
@@ -35,6 +36,7 @@ const (
 	v21CoreSHA256 = "dd1ab1fdc90baf3632f103338f4a73d7ecc90129e31e78516b572d3789da48d3"
 	v22CoreSHA256 = "8f1ef5bd762ef13d6fc94c78ce1aa0d8e305b626c189c5413102d493de3e3aea"
 	v23CoreSHA256 = "05a8ed5f5c2ff1932e06514b4ee996187c8040b50ea9ec807ff4f5379c8dc19e"
+	v24CoreSHA256 = "307b106b4d0c2bdabec9f9297ed1142b30b050ad096d36f7c52bee653c3e3523"
 )
 
 // The exclude lines of the preset in each agent's skills directory.
@@ -44,7 +46,7 @@ const (
 )
 
 // adoptShippedSingleFile records the digest beside a core skill in skillsDir
-// that is byte-identical to a v8 … v23 we shipped but has no sidecar, so
+// that is byte-identical to a v8 … v24 we shipped but has no sidecar, so
 // the upgrade takes it as ours.
 func adoptShippedSingleFile(skillsDir string) error {
 	dir := filepath.Join(skillsDir, WorkbenchSkillName)
@@ -65,7 +67,7 @@ func adoptShippedSingleFile(skillsDir string) error {
 		digest == v13CoreSHA256 || digest == v14CoreSHA256 || digest == v15CoreSHA256 ||
 		digest == v16CoreSHA256 || digest == v17CoreSHA256 || digest == v18CoreSHA256 ||
 		digest == v19CoreSHA256 || digest == v20CoreSHA256 || digest == v21CoreSHA256 ||
-		digest == v22CoreSHA256 || digest == v23CoreSHA256 {
+		digest == v22CoreSHA256 || digest == v23CoreSHA256 || digest == v24CoreSHA256 {
 		return writeShippedDigest(dir, digest)
 	}
 	return nil
@@ -192,7 +194,7 @@ type MethodologyReport struct {
 // pre-v10 core of ours becomes the v10 split before the preset follows it (an
 // owner-edited or foreign one is left as it is, DEV-04). A directory without
 // the core skill is left alone.
-func SyncMethodology(o WorkbenchInstallOptions) (MethodologyReport, error) {
+func SyncMethodology(ctx context.Context, o WorkbenchInstallOptions) (MethodologyReport, error) {
 	if err := o.validate(); err != nil {
 		return MethodologyReport{}, err
 	}
@@ -221,7 +223,7 @@ func SyncMethodology(o WorkbenchInstallOptions) (MethodologyReport, error) {
 			continue
 		}
 		if !o.PresetNone {
-			if _, err := EnsureGitExclude(o.Folder, []string{d.exclude}); err != nil {
+			if _, err := EnsureGitExclude(ctx, o.Folder, []string{d.exclude}); err != nil {
 				errs = append(errs, err)
 			}
 		}

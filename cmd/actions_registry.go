@@ -255,6 +255,7 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	regTools = append(regTools, tools.WorkbenchTools(tools.WorkbenchDeps{
 		Files: workbenchfiles.New(cfg.WorkspaceDir()), LaunchSpecReview: specReviewLauncher(cfg),
 		WakeWatchman: watchmanWaitPointWake(cfg), Sessions: workbenchSessionDeps(cfg),
+		OwnerTurns: sessionOwnerTurns(database),
 	})...)
 	regTools = append(regTools, tools.NewListWorkbenches())
 	// Every migrated read tool. Chat mode dispatches these through the registry's

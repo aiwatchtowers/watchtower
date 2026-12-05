@@ -153,7 +153,7 @@ final class ContinueWaitsTests: XCTestCase {
             let badge = snapshot.waitingCount(typing: typing)
             XCTAssertEqual(now.waitingCount ?? 0, badge)
             XCTAssertEqual(NowModel.waitingCount(in: snapshot, typing: typing), badge)
-            XCTAssertEqual(RootTabView.Tab.now.badge(waitingCount: badge), badge)
+            XCTAssertEqual(RootTabView.Tab.inbox.badge(waitingCount: badge), badge)
             let nowWaits = now.waitingForYou.contains { $0.id == .session(16) }
             let tabWaits = try XCTUnwrap(try menu(snapshot, typing: typing).sections.first).rows.contains { $0.id == 16 }
             XCTAssertEqual(nowWaits, tabWaits)
