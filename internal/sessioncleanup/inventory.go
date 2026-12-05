@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -61,7 +60,7 @@ type branchRef struct{ Name, Sha string }
 
 // repoState is the workbench repository as one evaluation sees it.
 type repoState struct {
-	// mu guards the three caches below: worktrees are checked concurrently.
+	// mu guards the caches below: worktrees are checked concurrently.
 	mu            sync.Mutex
 	git           gitCmd
 	folder        string // the workbench folder, symlink-resolved
@@ -78,6 +77,10 @@ type repoState struct {
 	tipDates    map[string]string // sha -> committer date, RFC 3339 UTC (display only)
 	merged      map[string]bool   // sha in the default branch or origin's copy: every tip listed up front (true or false), others cached
 	mergedRefs  []string          // the existing default refs merged is read against
+	// renames is the branches' rename index (renamedAway), read once.
+	renames     map[string]time.Time
+	renamesOK   bool
+	renamesRead bool
 }
 
 // readRepo inventories the repository holding folder; display reads the
@@ -554,23 +557,22 @@ func reflogFirstLine(path string) (string, bool) {
 }
 
 // reflogCreation reads "<old> <new> <name> <email> <unix> <tz>\t<msg>" and
-// returns its time when the entry created the ref: an all-zero old sha, or
-// a "branch: Created from" message.
+// returns its time when the entry created the ref (reflogBirth).
 func reflogCreation(line string) (time.Time, bool) {
-	head, msg, _ := strings.Cut(strings.TrimRight(line, "\n"), "\t")
-	f := strings.Fields(head)
-	if len(f) < 4 {
-		return time.Time{}, false
+	_, at, created, ok := reflogBirth(line)
+	return at, ok && created
+}
+
+// reflogBirth reads a ref log line: its new sha and time, and whether the
+// entry created the ref — an all-zero old sha (`git update-ref`, `git
+// fetch origin z:z`) or a "branch: Created from" message. ok is false when
+// the line does not parse or either sha is no object id.
+func reflogBirth(line string) (string, time.Time, bool, bool) {
+	old, sha, at, msg, ok := parseReflogLine(line)
+	if !ok || !isObjectID(old) || !isObjectID(sha) {
+		return "", time.Time{}, false, false
 	}
-	created := strings.Trim(f[0], "0") == "" || strings.HasPrefix(msg, "branch: Created from")
-	if !created {
-		return time.Time{}, false
-	}
-	sec, err := strconv.ParseInt(f[len(f)-2], 10, 64)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return time.Unix(sec, 0), true
+	return sha, at, strings.Trim(old, "0") == "" || strings.HasPrefix(msg, "branch: Created from"), true
 }
 
 func short(sha string) string {
