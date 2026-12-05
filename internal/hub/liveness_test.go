@@ -17,20 +17,21 @@ import (
 
 // fakeLister answers Runs with runs or err, counting the calls.
 type fakeLister struct {
-	mu    sync.Mutex
-	runs  map[int64]time.Time
-	err   error
-	calls atomic.Int32
+	mu      sync.Mutex
+	runs    map[int64]time.Time
+	prompts map[int64]bool
+	err     error
+	calls   atomic.Int32
 }
 
-func (f *fakeLister) Runs(context.Context) (map[int64]time.Time, error) {
+func (f *fakeLister) RunsWithPrompts(context.Context) (map[int64]time.Time, map[int64]bool, error) {
 	f.calls.Add(1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
-		return nil, f.err
+		return nil, nil, f.err
 	}
-	return f.runs, nil
+	return f.runs, f.prompts, nil
 }
 
 func (f *fakeLister) answer(runs map[int64]time.Time, err error) {
@@ -107,4 +108,29 @@ func TestLivenessLogsAnUnreachableHostOnceAndClearsAtOnce(t *testing.T) {
 			t.Errorf("onChange ran %d times, want 3", changes)
 		}
 	})
+}
+
+// A change on the screen republishes the card and workbench counts even
+// when the database hooks and the process start did not change.
+func TestLivenessPublishesCodexPromptChanges(t *testing.T) {
+	f := &fakeLister{runs: map[int64]time.Time{1: time.Now()}, prompts: map[int64]bool{1: false}}
+	changes := 0
+	l := newLiveness(f, nil, time.Hour, func() { changes++ })
+	ctx := context.Background()
+	l.refresh(ctx)
+	f.prompts = map[int64]bool{1: true}
+	l.refresh(ctx)
+	if prompt, ok := l.get().CodexPermissionPrompts[1]; !ok || !prompt || changes != 2 {
+		t.Fatalf("dialog snapshot %+v, changes %d", l.get(), changes)
+	}
+	delete(l.get().CodexPermissionPrompts, 1)
+	l.refresh(ctx)
+	if changes != 2 {
+		t.Fatalf("consumer mutated the snapshot: %d publications", changes)
+	}
+	f.err = errors.New("connection dropped")
+	l.refresh(ctx)
+	if len(l.get().CodexPermissionPrompts) != 0 || changes != 3 {
+		t.Fatalf("failed list retained dialog: %+v", l.get())
+	}
 }

@@ -145,6 +145,8 @@ func (claudeAdapter) Probe(row Row, procs claudesession.ProcInfo, _ time.Time) (
 	return ProbeUnknown, entry.Status, nil
 }
 
+func (claudeAdapter) NewProgramStatus() ProgramStatus { return nil }
+
 // Watch: Claude Code reports a failed turn through StopFailure and an
 // interrupt through Stop, so nothing is pulled.
 func (claudeAdapter) Watch() (Puller, bool) { return nil, false }

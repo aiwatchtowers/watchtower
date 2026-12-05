@@ -170,9 +170,15 @@ struct SessionChatView: View {
 
     static let finishedLine = "Session finished. The history stays readable."
 
-    /// The round button is Stop while the agent or its subagents work.
+    /// Whether the pane shows an active turn.
     private var working: Bool {
         vm.sessionStatuses[sessionID].map(SessionControl.isWorking) ?? false
+    }
+
+    /// The composer's Stop and the outgoing bubble's send action use the
+    /// same permission hold that applies when the action is pressed.
+    private var workingForInput: Bool {
+        vm.agentStates?.statuses[sessionID].map(SessionControl.isWorking) ?? false
     }
 
     /// Busy for the live line and the 👥 list: working, background agents, or
@@ -263,7 +269,7 @@ struct SessionChatView: View {
                         .padding(.horizontal, Spacing.large)
                         .padding(.top, Spacing.compact)
                 }
-                WorkchatComposer(model: workchat, working: working, autoFocus: composerAutoFocus,
+                WorkchatComposer(model: workchat, working: workingForInput, autoFocus: composerAutoFocus,
                                  focusRequest: composerFocus, onToggleSteps: toggleSteps)
             }
         }
@@ -611,7 +617,7 @@ struct SessionChatView: View {
             ForEach(workchat.outgoing) { line in
                 WorkchatOutgoingBubble(
                     line: line,
-                    working: working,
+                    working: workingForInput,
                     holdsUntilIdle: workchat.holdsUntilIdle,
                     holdPreview: workchat.holdPreview(for: line.id),
                     onSendTogether: { Task { await workchat.sendTogether(line.id) } },

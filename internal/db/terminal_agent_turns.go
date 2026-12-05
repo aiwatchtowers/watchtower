@@ -50,8 +50,9 @@ func (t AgentTurns) Closed(agentID string) bool {
 // run mark (MarkTerminalAgentRun) a turn stamp must not be earlier than, so
 // a late async hook of the previous run never writes a turn back.
 type agentTurnsDoc struct {
-	Since string     `json:"since,omitempty"`
-	Turns AgentTurns `json:"turns,omitempty"`
+	Since          string     `json:"since,omitempty"`
+	Turns          AgentTurns `json:"turns,omitempty"`
+	ApprovalTurnID string     `json:"approval_turn,omitempty"`
 }
 
 // decodeAgentTurns reads a stored agent_turns value; NULL or a value that

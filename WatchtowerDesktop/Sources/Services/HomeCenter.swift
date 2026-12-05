@@ -455,7 +455,7 @@ final class LiveHomeEnvironment: HomeEnvironment {
     var feedSourcesAllowed: Set<FeedSource> { appState?.homeFeedSourcesAllowed ?? AppState.homeFeedAlwaysAllowed }
     var managedPolicy: ManagedPolicy { appState?.managedPolicy.policy ?? .none }
     var workbenchSessions: [SessionAgentStatus] {
-        appState?.sessionAgentStateCenter.map { Array($0.statuses.values) } ?? []
+        appState?.sessionAgentStateCenter.map { Array($0.displayStatuses.values) } ?? []
     }
     var lastOpenedWorkbench: Int64? { appState?.workbenchesViewModel?.selectedWorkbenchID }
 }

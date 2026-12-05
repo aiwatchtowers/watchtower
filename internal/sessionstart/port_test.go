@@ -88,6 +88,28 @@ func (w *world) startedSession(p *Port) (int64, sessionhost.SessionInfo) {
 	return res.SessionID, info
 }
 
+func TestLiveRunSnapshotReportsOnlyAnUnambiguousCodexScreen(t *testing.T) {
+	manual, working := true, false
+	old := sessionhost.SessionInfo{Row: 8, Scope: "work", Agent: "codex", Launch: 1, StartedAtMs: 100, CodexPermissionPrompt: &manual}
+	current := old
+	current.Launch, current.StartedAtMs, current.CodexPermissionPrompt = 2, 200, &working
+	for _, order := range [][]sessionhost.SessionInfo{{old, current}, {current, old}} {
+		runs, prompts := liveRunSnapshot(order, "work")
+		assert.Equal(t, time.UnixMilli(200), runs[8])
+		assert.Empty(t, prompts, "two live panes for the row")
+	}
+	old.Exited = true
+	foreign := current
+	foreign.Scope, foreign.CodexPermissionPrompt = "other", &manual
+	runs, prompts := liveRunSnapshot([]sessionhost.SessionInfo{old, current, foreign}, "work")
+	assert.Equal(t, time.UnixMilli(200), runs[8])
+	assert.Equal(t, map[int64]bool{8: false}, prompts, "only this launch owns the screen")
+
+	current.CodexPermissionPrompt = nil
+	_, prompts = liveRunSnapshot([]sessionhost.SessionInfo{old, current}, "work")
+	assert.Empty(t, prompts, "relaunch before first status or an older host")
+}
+
 // waitPasteMode returns once the host has read the session's bracketed-paste
 // switch (DEC 2004), on a pane attached and closed again: an attach replays
 // the host's tracked modes before the output, and the host tracks a chunk's

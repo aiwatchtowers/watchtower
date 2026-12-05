@@ -434,6 +434,10 @@ final class TerminalCenter {
         return Set(rows.values.filter { $0.kind.mayRunAgent && live.contains($0.id) }.map(\.id))
     }
 
+    var rowsForCodexScreen: Set<Int64> {
+        liveIDs.filter { rows[$0]?.kind.agent?.session.reportsTerminalPermissionPrompt == true }
+    }
+
     /// The live agent rows of `projectID`, as they were started.
     func liveAgentRows(ofWorkbench projectID: Int64) -> [TerminalSession] {
         let live = liveAgentIDs

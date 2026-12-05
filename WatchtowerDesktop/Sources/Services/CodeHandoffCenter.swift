@@ -114,7 +114,7 @@ final class CodeHandoffCenter {
         guard let vm = workbenches, let live = terminalCenter?.liveIDs else { return [] }
         return vm.orderedSessions(projectID: workbenchID)
             .filter { $0.kind.isAgent && live.contains($0.id) }
-            .map { CodeHandoffSessionChoice(session: $0, state: vm.sessionState($0)) }
+            .map { CodeHandoffSessionChoice(session: $0, state: vm.sessionControlState($0)) }
     }
 
     /// The sheet's new-session entries, one per agent in a fixed order, each

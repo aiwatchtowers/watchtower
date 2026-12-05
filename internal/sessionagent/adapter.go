@@ -28,6 +28,15 @@ import (
 // terminal import below this package.
 type Kind = agentkind.Kind
 
+// ProgramStatus reads live state emitted by the agent into its hosted PTY.
+// Observe and PermissionPrompt run under the session lock. A returned
+// snapshot remains valid when subsequent output arrives.
+type ProgramStatus interface {
+	Observe([]byte)
+	PermissionPrompt() *bool
+	ReportedError() bool
+}
+
 // Adapter is one Workbench agent kind.
 type Adapter interface {
 	// Kind is the agent kind the adapter serves.
@@ -61,6 +70,9 @@ type Adapter interface {
 	// Watch is the agent's pull signals, ok false when the agent reports
 	// every turn end through its hooks.
 	Watch() (Puller, bool)
+	// NewProgramStatus returns a fresh reader for the agent TUI's live status,
+	// or nil when the agent reports no status in its PTY output.
+	NewProgramStatus() ProgramStatus
 	// Caps is the agent's capability row.
 	Caps() Caps
 	// WireAgent is the agent's raw value on the phone's wire (the Kit's
