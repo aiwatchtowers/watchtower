@@ -34,6 +34,7 @@ type Kind = agentkind.Kind
 type ProgramStatus interface {
 	Observe([]byte)
 	PermissionPrompt() *bool
+	ReportedError() bool
 }
 
 // Adapter is one Workbench agent kind.

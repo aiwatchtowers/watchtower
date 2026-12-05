@@ -42,3 +42,12 @@ func TestCodexProgramStatusIncompleteAndForeign(t *testing.T) {
 	status.Observe([]byte(codexStatusPrefix + "blocked:app=codex:kind=permission\x1b\\"))
 	require.Equal(t, new(true), status.permissionPrompt, "new escape cancelled the incomplete frame")
 }
+
+func TestCodexProgramStatusKeepsAcknowledgedErrorUntilNewWork(t *testing.T) {
+	var status codexProgramStatus
+	status.Observe([]byte(codexStatusPrefix + "error:app=codex\a" + codexStatusPrefix + "idle:app=codex\a"))
+	require.True(t, status.ReportedError())
+	status.Observe([]byte(codexStatusPrefix + "blocked:app=codex:kind=permission\a"))
+	require.False(t, status.ReportedError())
+	require.Equal(t, new(true), status.PermissionPrompt())
+}

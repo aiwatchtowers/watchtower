@@ -450,6 +450,15 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		sess.stopWatch = cancel
 		p, _ := sessionagent.PullerOf(req.Watch.Agent) // openCodexWatch checked it
 		watch := NewCodexWatch(req.Row, req.Watch.Agent, p, store, p.HomeOf(req.Env), s.opts.Logf)
+		watch.launchAt = sess.startedAt
+		watch.reportedError = func() bool {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			sess.mu.Lock()
+			defer sess.mu.Unlock()
+			return s.launches[req.Row] == sess.launch && !sess.reaped && !sess.exited &&
+				sess.programStatus != nil && sess.programStatus.ReportedError()
+		}
 		go func() {
 			defer cancel()
 			watch.run(ctx, s.opts.codexWatchEvery, s.opts.Now)

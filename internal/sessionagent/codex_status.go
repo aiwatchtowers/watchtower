@@ -12,6 +12,7 @@ func (s *codexProgramStatus) PermissionPrompt() *bool { return s.permissionPromp
 type codexProgramStatus struct {
 	permissionPrompt *bool
 	pending          []byte
+	reportedError    bool
 }
 
 const codexStatusPrefix = "\x1b]7501;state="
@@ -58,14 +59,28 @@ func (s *codexProgramStatus) Observe(chunk []byte) {
 	}
 }
 
+func (s *codexProgramStatus) ReportedError() bool { return s.reportedError }
+
 func (s *codexProgramStatus) set(payload []byte) {
 	switch string(payload) {
 	case "blocked:app=codex:kind=permission":
 		s.permissionPrompt = new(true)
 	case "working:app=codex":
 		s.permissionPrompt = new(false)
-	case "idle:app=codex", "done:app=codex", "error:app=codex", "blocked:app=codex:kind=question",
+	case "error:app=codex":
+		s.permissionPrompt = nil
+		s.reportedError = true
+		return
+	case "idle:app=codex":
+		// Acknowledging a failed turn changes error to idle. The watcher may
+		// still need its next tick to see the committed rollout completion.
+		s.permissionPrompt = nil
+		return
+	case "done:app=codex", "blocked:app=codex:kind=question",
 		"blocked:app=codex:kind=auth", "clear":
 		s.permissionPrompt = nil
+	default:
+		return
 	}
+	s.reportedError = false
 }
