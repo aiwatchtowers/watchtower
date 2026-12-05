@@ -36,6 +36,14 @@ extension PalettedTerminalView {
         keepLayerBackgroundUnderMetal()
     }
 
+    /// SwiftTerm's MTKView paints the cells. Let AppKit focus and send the
+    /// click to the terminal when it hits that surface. Its controls (such
+    /// as the scroller and Find field) still receive their own clicks.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit is MTKView && hit?.superview === self ? self : hit
+    }
+
     /// Redraws one Metal view; a seam for tests.
     static var redrawMetal: (MTKView) -> Void = { $0.setNeedsDisplay($0.bounds) }
 

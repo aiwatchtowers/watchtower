@@ -102,6 +102,31 @@ final class TerminalMetalTests: XCTestCase {
         XCTAssertEqual(view.subviews.filter { $0 is MTKView }.count, 1)
     }
 
+    func testClickOnMetalCellsAfterSelectingTextFocusesTerminal() throws {
+        let host = window()
+        let content = try XCTUnwrap(host.contentView)
+        let view = terminal()
+        content.addSubview(view)
+        // Exercise the same hit target on runners without a GPU.
+        if !view.isUsingMetalRenderer {
+            view.addSubview(MTKView(frame: view.bounds, device: nil))
+        }
+        let text = NSTextView(frame: NSRect(x: 300, y: 0, width: 100, height: 100))
+        text.isEditable = false
+        text.string = "Passage"
+        content.addSubview(text)
+        XCTAssertTrue(host.makeFirstResponder(text))
+        text.selectAll(nil)
+
+        let point = NSPoint(x: 120, y: 100)
+        XCTAssertTrue(content.hitTest(point) === view)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                     timestamp: 0, windowNumber: host.windowNumber, context: nil,
+                                                     eventNumber: 1, clickCount: 1, pressure: 1))
+        host.sendEvent(click)
+        XCTAssertTrue(host.firstResponder === view)
+    }
+
     /// Any Metal view SwiftTerm adds later (a window rebind, GPU recovery)
     /// goes under the overlays too, whatever position it was added at.
     func testALaterMetalViewIsPutUnderTheOverlays() {

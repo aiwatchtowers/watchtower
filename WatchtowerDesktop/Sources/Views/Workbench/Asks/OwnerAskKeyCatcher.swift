@@ -149,7 +149,17 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
             // Who has the keyboard before AppKit handles the click, which
             // may move it (into a field, or onto the control itself).
             let before = window.firstResponder
-            DispatchQueue.main.async { [weak self] in self?.takeKeyboard(in: window, before: before) }
+            // AppKit can reuse the same field editor for the drawer's field.
+            // Capture the original field and caret while they still belong together.
+            let editor = (before as? NSText).flatMap { $0.isFieldEditor ? $0 : nil }
+            let lender = editor == nil ? before as? NSView : editor?.delegate as? NSView
+            let selection = editor?.selectedRange
+            let canLend = before.map { isWorkspace($0) || !liesInside($0) } ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.takeKeyboard(in: window, before: before), canLend, let lender else { return }
+                self.currentLoan.lender = lender
+                self.currentLoan.selection = selection
+            }
         }
 
         /// A click inside moves the keyboard here, as a click into any
@@ -166,18 +176,11 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         /// Full Keyboard Access that is the terminal, not the control —
         /// also a terminal the drawer covers (expanded, or a pane too
         /// narrow for both), which lies under it but is no part of it.
-        func takeKeyboard(in window: NSWindow, before: NSResponder?) {
-            guard let responder = window.firstResponder, responder !== window, !isOwnText(responder) else { return }
-            guard responder === before || liesInside(responder) else { return }
-            // A text field lends the keyboard, not the editor it borrowed —
-            // with its caret. Both read before the editor lets go of them.
-            let editor = (before as? NSText).flatMap { $0.isFieldEditor ? $0 : nil }
-            let field = editor?.delegate as? NSView
-            let selection = editor?.selectedRange
-            guard window.makeFirstResponder(nil) else { return }
-            guard let before, before !== window, isWorkspace(before) || !liesInside(before) else { return }
-            currentLoan.lender = editor == nil ? before as? NSView : field
-            currentLoan.selection = selection
+        private func takeKeyboard(in window: NSWindow, before: NSResponder?) -> Bool {
+            guard let responder = window.firstResponder, responder !== window else { return false }
+            if isOwnText(responder) { return true }
+            guard responder === before || liesInside(responder) else { return false }
+            return window.makeFirstResponder(nil)
         }
 
         /// The drawer going: the keyboard back to what a click in it took

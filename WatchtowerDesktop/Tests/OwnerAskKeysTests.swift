@@ -426,6 +426,24 @@ final class OwnerAskKeysTests: XCTestCase {
         XCTAssertTrue(page.window.firstResponder === field)
     }
 
+    func testClosingDrawerAfterSelectingTextReturnsFocusToTerminal() async throws {
+        let (vm, ask) = try await makeVM("question", payload: Self.questions)
+        let page = try await page(vm, ask)
+        defer { page.window.close() }
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 40))
+        text.string = "Selected passage"
+        text.isEditable = false
+        page.drawer.addSubview(text)
+
+        try await click(page, at: Self.inDrawer, taker: text)
+        text.setSelectedRange(NSRange(location: 0, length: 8))
+        XCTAssertTrue(page.window.firstResponder === text)
+        XCTAssertEqual(text.selectedRange().length, 8)
+        text.removeFromSuperview()
+        try await removeDrawer(page)
+        XCTAssertTrue(page.window.firstResponder === page.terminal)
+    }
+
     /// Full Keyboard Access: the click gives the keyboard to the control
     /// it hit, inside the drawer. The control lets go, and the terminal —
     /// not the control — gets the keyboard back when the drawer goes.
