@@ -26,6 +26,8 @@ struct InboxInputs {
     var now: Date
     /// The Mac or a server tower: the approval card's "Retry on the Mac" / "on your tower".
     var host: TowerHost = .mac
+    /// The hub takes Allow always on a chat's built-in call (#2595, `builtin_always`); an older hub offers Allow only.
+    var builtinAlways = false
 
     @MainActor
     static func current(_ env: AppEnvironment, now: Date) -> Self {
@@ -39,7 +41,8 @@ struct InboxInputs {
             macAway: env.macReachability(now: now).asOf,
             grants: Grants(permissions: grant?.permissionsAllowed == true, typing: grant?.typingAllowed == true),
             now: now,
-            host: TowerHost(heartbeat, device: grant?.deviceID)
+            host: TowerHost(heartbeat, device: grant?.deviceID),
+            builtinAlways: heartbeat?.capabilities?.builtinAlwaysOn == true
         )
     }
 }
@@ -632,6 +635,27 @@ enum InboxCardDocument {
         switch decode(card) {
         case .none, .document: true
         case .unsupported, .unreadable: false
+        }
+    }
+}
+
+/// A press's partial success (`InboxCenter.notice`): "Allowed once — the rule was not saved: …", with Close.
+struct InboxNoticeLine: View {
+    let center: InboxCenter
+
+    var body: some View {
+        if let notice = center.notice {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(TypeScale.meta)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.regular)
+                Button(TuneText.close) { center.dismissNotice() }
+                    .font(TypeScale.meta)
+            }
+            .padding(.vertical, Spacing.small)
+            .accessibilityIdentifier("inbox.notice")
         }
     }
 }

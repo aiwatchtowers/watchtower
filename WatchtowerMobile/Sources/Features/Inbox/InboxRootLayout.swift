@@ -117,6 +117,8 @@ struct InboxRootScreen: View {
     /// The Inbox's own part (mockup §6): the "as of" line while the Mac is away, then the list or the state's message.
     private func inbox(_ state: InboxTabState, filter: InboxListFilter) -> some View {
         VStack(alignment: .leading, spacing: 0) {
+            // A press's partial success ("Allowed once — the rule was not saved", #2595).
+            InboxNoticeLine(center: center).padding(.horizontal, Spacing.large)
             if case let .macAway(_, asOf) = state {
                 // The cards stay as of the hub's last publish (mockup §6 Mac away).
                 Text(InboxPhoneText.asOf(LastSeen.phrase(asOf, now: inputs.now)))

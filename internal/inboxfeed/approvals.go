@@ -180,6 +180,9 @@ func (s *snapshot) approvalOf(a actionRow) *api.Approval {
 		NeedsWorkspace: a.Status == "pending" && tools.SlackSendNeedsWorkspace(a.Tool, a.ArgsJSON),
 	}
 	ap.ArgsDisplay, ap.ArgsComplete = tools.ArgsDisplay(a.ArgsJSON)
+	if a.Tool == tools.BuiltinToolCallTool {
+		ap.RuleSaved, ap.RuleError = tools.RuleOutcomeOf(a.ResultJSON)
+	}
 	if ap.Diff == nil {
 		ap.Diff = []api.DiffLine{}
 	}

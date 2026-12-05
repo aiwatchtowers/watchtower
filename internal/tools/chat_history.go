@@ -32,8 +32,10 @@ const (
 	chatTextBudget = 160 * 1024
 )
 
-// chatHistorySurfaces are the chats that have a conversation of their own to read.
-func chatHistorySurfaces() []string { return []string{"main", "target", AutomationEditorSurface} }
+// chatHistorySurfaces are every chat surface (spec 2026-12-03 §1: one chat
+// tool set); a chat whose thread is isolated (the inbox Tune chat among them)
+// is refused at the call by boundConversation.
+func chatHistorySurfaces() []string { return AllChatSurfaces() }
 
 type getChatHistoryArgs struct {
 	Before   int64  `json:"before,omitempty" jsonschema:"only messages older than this message id (page back with next_before); 0 = from the newest"`

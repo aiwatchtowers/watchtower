@@ -78,6 +78,7 @@ var cliExcludedCommands = map[string]string{
 	"workbench session-feed":       "the owner's own agent session dialog",
 	"targets note list":            "the owner's own notes",
 	"tools call":                   "reads through the registry gate, which budgets and logs each call",
+	"chat-rules list":              "the owner's own Allow always rules (settings), not synced content",
 }
 
 func TestCLIAudit_ExcludedCommandsAreDecided(t *testing.T) {
@@ -204,6 +205,7 @@ var cliNoContentCommands = map[string]bool{
 	"channels exclude":                true,
 	"channels include":                true,
 	"chat shutdown":                   true,
+	"chat-rules remove":               true,
 	"chat title":                      true,
 	"code index":                      true,
 	"coach accept":                    true,

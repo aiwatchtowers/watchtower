@@ -98,7 +98,7 @@ func NewFinishSession(sessionEnv func() string, wake func(), msgs SessionDeps) *
 			"stay open. Calling it again replaces the summary. Applied immediately.",
 		InputSchema: mustSchema[finishSessionArgs]("finish_session"),
 		Access:      AccessWrite,
-		Surfaces:    workbenchSurfaces,
+		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a finishSessionArgs
 			if err := decodeStrict(raw, &a); err != nil {

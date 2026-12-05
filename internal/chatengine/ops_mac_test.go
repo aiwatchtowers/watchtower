@@ -165,7 +165,7 @@ func TestChatengine_RetryOnlyRetryable(t *testing.T) {
 			return g.r.Turn(context.Background(), TurnRequest{StartRequest: chatstore.StartRequest{ConversationID: c,
 				Mode: chatstore.ModeRetry, MessageID: st.AssistantMessageID}})
 		}
-		for _, code := range []string{"auth", "quota_exhausted", "attachment_unsupported", "workdir_unsafe"} {
+		for _, code := range []string{"auth", "quota_exhausted", "attachment_unsupported", "workdir_unsafe", "tools_unverified"} {
 			_, err := g.d.Exec(`UPDATE chat_messages SET status = 'error', error_code = ? WHERE id = ?`, code, st.AssistantMessageID)
 			require.NoError(t, err)
 			_, err = retry()

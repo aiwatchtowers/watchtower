@@ -597,6 +597,13 @@ enum DesignShotCatalog {
             DesignShot(name: "usage-progress-run", size: NSSize(width: 860, height: 420)) {
                 LLMUsageShotFixtures.progress()
             },
+            // Settings -> Profile -> Allowed without asking (chat workbench parity mockup §4).
+            DesignShot(name: "chat-tool-rules", size: NSSize(width: 640, height: 300)) {
+                ChatToolRulesShotFixtures.section(empty: false)
+            },
+            DesignShot(name: "chat-tool-rules-empty", size: NSSize(width: 640, height: 160)) {
+                ChatToolRulesShotFixtures.section(empty: true)
+            },
             // The tray's Pause Sync / Resume Sync (mobile Inbox spec §3, mockup §8).
             DesignShot(name: "tray-menu-running", size: NSSize(width: 300, height: 280)) {
                 TrayPauseShotFixtures.menu(paused: false)

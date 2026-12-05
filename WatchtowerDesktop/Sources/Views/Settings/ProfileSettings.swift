@@ -51,6 +51,7 @@ struct ProfileSettings: View {
                         .id(SettingsAnchor.watchman)
                 }
                 AssistantToolsSettingsSection()
+                ChatToolRulesSection()
                 ClaudeAIConnectorsSection(
                     model: appState.claudeAIConnectors, lockedOff: !appState.managedPolicy.policy.claudeAIToolsAllowed
                 )

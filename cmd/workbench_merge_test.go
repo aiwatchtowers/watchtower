@@ -254,3 +254,28 @@ func TestWorkbenchSessionEnsureInstallReinstallsAMergedFolder(t *testing.T) {
 	assert.Equal(t, sessionEnsureInstallJSON{OK: true, Reinstalled: true}, got)
 	assert.Equal(t, []int64{f.pid}, installedIDs(t, wt), "the gone bench's hooks are replaced")
 }
+
+// `workbench merge` builds no registry, yet it closes the merged bench's
+// open chat proposals: it installs the approval hook, so Needs approval
+// queues a run for them (and drops them from its card).
+func TestWorkbenchMergeTellsNeedsApprovalOfClosedProposals(t *testing.T) {
+	f := newMergeFixture(t)
+	needs := seedRunnableNeedsApproval(t, f.database)
+	prev := approvalWakeAutomations
+	approvalWakeAutomations = func(*config.Config) (bool, error) { return false, nil }
+	t.Cleanup(func() { approvalWakeAutomations = prev })
+	res, err := f.database.Exec(`INSERT INTO agent_actions (tool, args_json, surface, status)
+		VALUES ('update_target', ?, 'main', 'pending')`, `{"target_id":1,"status":"done","workbench_id":`+strconv.FormatInt(f.tools, 10)+`}`)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	require.Zero(t, eventRunCount(t, f.database, needs))
+
+	out := f.merge(t)
+	require.True(t, out.OK, out.Error)
+	row, err := f.database.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.Equal(t, 1, eventRunCount(t, f.database, needs), "the hook queued Needs approval's run")
+}

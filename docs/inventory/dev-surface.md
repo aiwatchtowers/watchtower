@@ -359,8 +359,9 @@ nothing. Since 2026-10-17 (PROJ-22) `update_target` has one additive result key,
    row (`watchtower actions apply`) is re-scoped too. One deliberate
    exception (2026-10-03): `get_ask`, a read tool, moves an `answered` ask to
    `delivered` (`delivered_at`, guarded `WHERE status='answered'`) without an
-   audit row — the read is the delivery receipt; it is workbench-surface
-   only, so it is outside `readOnlyGuardCalls` (DEV-01, AGENT-06).
+   audit row — the read is the delivery receipt; only a workbench session's
+   read delivers (a chat's `get_ask` returns the answer and writes nothing),
+   so it is outside `readOnlyGuardCalls` (DEV-01, AGENT-06).
 3. **Never External inline.** `DirectApply` refuses an `External` tool
    outright (a ValidationError, no row) and any tool whose `Surfaces` does not
    name `project` explicitly — a surface-less tool cannot inherit direct apply
@@ -376,6 +377,38 @@ Once workbench N is deleted, every tool on a still-connected session — workben
 tool or not, read or write, `get_action` included — answers `workbench N no
 longer exists` and writes nothing (`Registry.WorkbenchAlive`, the first check of
 every call).
+
+**The workbench tools in chats (2026-12-03, spec
+`docs/superpowers/specs/2026-12-03-chat-workbench-parity-design.md` §1, asks
+#2068, #2069, #2078).** Every workbench tool but the six that act for the
+calling terminal session (`finish_session`, `set_session_target`,
+`annotate_changes`, `send_to_session`, `start_session`,
+`answer_review_question`, which stay on `project` only) is also on every chat
+surface (`main`, `target`, `automation_editor`, `inbox_tuning`), with a new
+read `list_workbenches` (chats only). A chat never runs one under
+`DirectApply`: its writes are ordinary chat proposals (AGENT-01) — pending
+behind the owner's Approve card unless the owner set that tool to `execute`
+on that chat surface (`TrustSurfaces` lists every chat surface of a workbench
+write tool, never `project`). The chat's binding carries the workbench its
+context names (`tools.ResolveChatWorkbench`: target → its workbench,
+automation → its workbench, spec review thread / "Not clear?" → the ask's,
+Reviewer → its context's, New automation → `--chat-workbench N`), re-read on
+every call (`Binding.WorkbenchIDFunc`); with none, the tool takes a required
+`workbench_id` (`Tool.AcceptsWorkbenchArg`), and in a bound chat that argument
+may only name the bound workbench. Rule 1 holds unchanged on the resolved
+workbench: the registry resolves it (`workbenchArgOf`), checks it exists, and
+the tool's own `Scope` then refuses every row outside it; a chat row keeps the
+chat's context and pins the resolved id into its stored args, so `Apply`
+re-checks it ("workbench N no longer exists" lands the row `failed`, nothing
+executes). Beyond the workbench tools, a bound chat's workbench reaches only
+`list_targets`, `get_target`, `search_knowledge` and `get_knowledge_document`,
+which read as that workbench's session would — its own targets and folder
+files, never another workbench's (owner decision ask #2118, 2026-12-04; see
+PROJ-01 and PROJ-08 in `docs/inventory/workbench.md`); every other tool runs
+as in a chat with none, and an unbound chat keeps the non-session scope.
+A chat whose workbench is deleted keeps its other tools (the binding falls
+back to none). `get_action` in a chat still shows only its own conversation's
+rows.
 
 DEV-06's scoping is a guardrail on Watchtower's own tools only: the agent runs
 as the owner with a shell, so Claude Code's own permission prompt is the real
@@ -418,6 +451,7 @@ unreviewed write path into the owner's whole app — or off the machine.
 ## Changelog
 
 - 2026-12-04 (session decisions journal, #2640, spec `docs/superpowers/specs/2026-12-04-session-decisions-design.md`, **owner approved in ask #2123**): DEV-06's workbench tool set grows from twenty-five to **twenty-six** — the write tool `record_decision` (`internal/tools/workbench_decisions.go`; workbench surface only, applied directly and audited, with the mandatory `reason`; it only inserts into `session_decisions`, SDEC-01/SDEC-02 in `workbench.md`). `TestWorkbenchMode_ListsTwentyFiveToolsUnderTheCurrentNames` renamed in place to `…ListsTwentySixTools…` (it also names the tool) and `TestCanonicalToolName_MapsTheRenamedWorkbenchTools` counts twenty-six, only the counts changed; the workbench-surface block of `TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces` lists the tool and keeps it off the automation surface. No guard relaxed.
+- 2026-12-03 (chat workbench parity, board #2595 Task 2, spec `docs/superpowers/specs/2026-12-03-chat-workbench-parity-design.md` §1, **owner approved in asks #2068, #2069, #2078**): the workbench tools join the chat surfaces as described in the paragraph above — never under `DirectApply`, a proposal (or the owner's per-surface `execute` trust) like every chat write; the six terminal-session tools and the tuning tools stay on `project` only; `get_ask` delivers only from a workbench session. **Guard relaxed:** the workbench-surface block of `cmd/actions_registry_test.go::TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces` no longer asserts "project-surface only" for the chat-capable workbench tools (it now pins their exact surfaces — `project` plus every chat — and `AcceptsWorkbenchArg`, and keeps the session and tuning tools project-only); `internal/tools/workbenches_test.go::TestProjectTools_AllOnProjectSurfaceNeverExternal` and `internal/tools/workbench_asks_test.go::TestAskTools_AreWorkbenchTools` pin the same split. The DEV-06 mode itself (`mcp --workbench N`: its tool set, `DirectApply`, scoping, `TestWorkbenchMode_ListsTwentyFiveToolsUnderTheCurrentNames`) is unchanged; `TestMCPChatOptions_NoChatSurfaceBindsDirectApply` is unchanged. New guards: `internal/tools` `TestListFor_UnboundChatOffersWorkbenchToolsWithArg`, `TestWorkbenchTool_UnboundChatScopesWorkbenchID`, `TestWorkbenchTool_BoundChatRejectsOtherWorkbench`, `TestWorkbenchTool_ApplyRechecksWorkbench`, `TestTrustSurfaces_WorkbenchToolsOnChatSurfaces`, `TestGetAsk_ChatReadDoesNotDeliver`, `TestChatWorkbench_ResolvesTargetAutomationAndAsk`, `TestChatWorkbench_NewAutomationHint`, `TestChatBinding_DeletedWorkbenchFallsBack`, `TestChatBinding_TargetReadsSeeOnlyTheBoundWorkbench` and `TestChatBinding_TargetReadsFollowTheResolverAndFailClosed` (replaced in Task 2b, ask #2118, the former `TestChatBinding_OtherToolsKeepTheUnboundScope`, which pinned the superseded scope); `cmd` `TestMCPChatMode_BindsTheChatsWorkbench`, `TestMCPChatMode_ChatWorkbenchHint`, `TestChatWorkbench_PassedToMCPAndRuntimeB`; Swift `AutomationEditorChatSurfaceTests.testNewAutomationWithWorkbenchSendsChatWorkbench`.
 - 2026-11-28 (board #2425, spec approved in ask #1884): the tuning tools join the workbench surface; propose_tuning_edit refuses another workbench. The twenty-five-tool guard (`TestWorkbenchMode_ListsTwentyFiveToolsUnderTheCurrentNames`) is unchanged; the project-surface block of `TestBuildToolRegistry_PinsWriteToolsReadToolsAndSurfaces` lists the eleven. Covered by `TestProposeTuningEdit_RefusesAnotherWorkbench`. No guard relaxed.
 - 2026-11-21 (agent connect, board #2133, **owner approved in ask #1721 Q2**): DEV-01's scope gains a note that `mcp --connect <svc>` is the connect assistant's server, not this surface — no database, no data tools, forwards only to the Desktop's per-run socket, never registered by `integrate`. Note only, no guard changed.
 - 2026-11-19 (merge of main into the multi-folder umbrella, board #2003): marker bump only — main and the umbrella each shipped a different **v22** (main: the Watchman approve merge rule; the umbrella: the multi-folder tools and the agent-message rule), so the merged core, carrying both, is pack **v23**; main's shipped v22 text (byte for byte) joins the adopt-by-digest list (`v22CoreSHA256`) and the DEV-04 fixtures (`internal/devpack/testdata/watchtower-workbench-v22.md`). No tool, contract or guard changed; the watchtower-flow preset stays v13.

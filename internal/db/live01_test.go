@@ -243,6 +243,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:chatDeleteEmptyCodeQuestions":  "deletes empty code questions",
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
+	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

@@ -94,6 +94,12 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertTrue(prompt.contains("task's vertical line"))
         XCTAssertFalse(prompt.contains("task's subtree"))
         XCTAssertTrue(prompt.contains("NEVER into actions"))
+        // TASK ACTIONS scopes the blocks to the vertical line and sends other work to the write tools (ask #2094),
+        // and still bans the provider's own to-do/task tools.
+        XCTAssertTrue(prompt.contains("Changes to THIS task and its vertical line"))
+        XCTAssertTrue(prompt.contains("Any other work item goes\nthrough the write tools under AGENT ACTIONS"))
+        XCTAssertFalse(prompt.contains("Creating or changing tasks works ONLY through the blocks"))
+        XCTAssertTrue(prompt.contains("never use any built-in\nto-do/task/sub-agent tool"))
     }
 
     /// A reply carrying an execute-mode action block is applied immediately —
@@ -447,6 +453,10 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertTrue(prompt.contains("list_messages"))
         XCTAssertTrue(prompt.contains("search_knowledge"))
         XCTAssertTrue(prompt.contains(ChatPromptRules.knowledgeLinkRule), "search hits link via permalink or chunk_anchor")
+        // The target chat has write tools and Quick Connections: its rule
+        // does not call them unavailable.
+        XCTAssertTrue(prompt.contains(ChatPromptRules.toolModeSourcesRule))
+        XCTAssertFalse(prompt.contains(ChatPromptRules.noLiveSourcesRule))
         XCTAssertTrue(prompt.contains("Slack, mail, Jira, Confluence, calendar"), "Confluence is an indexed source")
         // Same wording as the Go link rule (internal/chat/blocks, pinned by
         // TestBuildSystemPrompt_NamesConfluenceSource).
@@ -457,7 +467,10 @@ final class TargetChatViewModelTests: XCTestCase {
         XCTAssertFalse(prompt.contains("same anchor fields"), "the old rule built links from namespaced ids")
         XCTAssertTrue(prompt.contains("list_targets"))
         XCTAssertTrue(prompt.contains("never ask the user to approve tool permissions"))
-        XCTAssertTrue(prompt.contains("NO live access to Slack, Jira"))
+        // Task 3 fix round 2: the tool-mode rule replaced "NO live access"
+        // (the target chat mounts Quick Connections); it still sends the
+        // model to the local mirror first.
+        XCTAssertTrue(prompt.contains("already mirrors Slack, Jira and Calendar"))
         XCTAssertFalse(prompt.contains("SELECT "), "SQL recipes imply a SQL tool that does not exist")
         XCTAssertFalse(prompt.contains(manager.dbPool.path), "the database path must stay out of the prompt")
     }
@@ -1368,7 +1381,9 @@ final class TargetChatViewModelTests: XCTestCase {
         let prompt = TargetChatViewModel.buildSystemPrompt(target: target, dbPool: manager.dbPool)
         XCTAssertTrue(prompt.contains("=== AGENT ACTIONS ==="))
         XCTAssertTrue(prompt.contains("create_jira_issue"))
-        XCTAssertFalse(prompt.contains("- create_target"), "TGT-BRIEF-01: no top-level task creation from a target chat")
+        XCTAssertTrue(prompt.contains("Anything else the owner asks for — another task, a Jira or Linear issue, a Slack "
+                                      + "message, a track or an idea — goes through the write tools above"),
+                      "TGT-BRIEF-01 axis 3 lifted (ask #2094): other work items through a card, the block grammar kept")
         XCTAssertTrue(prompt.contains("=== TASK ACTIONS ==="), "the block grammar is unchanged")
         let ollama = TargetChatViewModel.buildSystemPrompt(target: target, dbPool: manager.dbPool, toolsAvailable: false)
         XCTAssertFalse(ollama.contains("=== AGENT ACTIONS ==="))
@@ -1707,6 +1722,28 @@ final class TargetChatViewModelTests: XCTestCase {
     /// A turn whose only output was registry proposals (written by the MCP
     /// subprocess) is a completed turn that points at them — not an error.
     func testARegistryOnlyReplyCompletesAndPointsAtItsProposals() async throws {
+        let reply = try await registryOnlyReply(status: "pending")
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Proposed 1 change(s) — approve or reject them below.")
+    }
+
+    /// A pre-approved registry tool that ran is named as done, not as a
+    /// proposal.
+    func testARegistryOnlyReplyNamesAnAppliedTool() async throws {
+        let reply = try await registryOnlyReply(status: "applied")
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Done: create_target (r).")
+    }
+
+    /// A registry tool that failed is named as failed.
+    func testARegistryOnlyReplyNamesAFailedTool() async throws {
+        let reply = try await registryOnlyReply(status: "failed", error: "jira refused")
+        XCTAssertEqual(reply.status, "complete")
+        XCTAssertEqual(reply.text, "Failed: create_target (jira refused).")
+    }
+
+    /// One target turn whose only output is a registry receipt in `status`.
+    private func registryOnlyReply(status: String, error: String = "") async throws -> ChatMessageRecord {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
         let target = try makeTarget(manager, intent: "x")
@@ -1719,14 +1756,13 @@ final class TargetChatViewModelTests: XCTestCase {
         await chat.engine.finished()
         let turnID = try XCTUnwrap(chat.messages.last?.turnID)
         let otherPool = try DatabasePool(path: path)
-        try TestDatabase.insertAgentActionSync(otherPool, conversationID: convID, turnID: turnID)
+        _ = try await otherPool.write { db in
+            try TestDatabase.insertAgentAction(db, conversationID: convID, turnID: turnID, status: status, error: error)
+        }
         mock.release()
         try await waitForStreamEnd(chat)
-
-        let reply = try XCTUnwrap(chat.engine.messages.last { $0.message.isAssistant }?.message)
-        XCTAssertEqual(reply.status, "complete")
-        XCTAssertEqual(reply.text, "(proposed 1 change(s) below)")
         XCTAssertNil(chat.errorMessage)
+        return try XCTUnwrap(chat.engine.messages.last { $0.message.isAssistant }?.message)
     }
 }
 

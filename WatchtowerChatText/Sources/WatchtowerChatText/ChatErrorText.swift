@@ -21,6 +21,13 @@ public enum ChatErrorText {
         // The session's message names the folder and why; Retry would meet the same folder, so the card asks for
         // the one fix instead.
         case "workdir_unsafe": "Watchtower's chat folder isn't private. Delete it, then send your message again."
+        // The owner's own repository: never deleted, only reached again.
+        case "workbench_folder_unavailable":
+            "The workbench folder isn't available. Restore access to it, or reopen the chat, then try again."
+        // A reply whose tool calls could not be read: a pre-approved tool may have run, so no Retry.
+        case "tools_unverified":
+            "The assistant may already have made changes, and Watchtower couldn't check them. "
+            + "Check the item it was working on, and Inbox › Needs approval for anything still waiting, before asking again."
         default: "Something went wrong while answering."
         }
     }
@@ -33,6 +40,7 @@ public enum ChatErrorText {
 
     public static func isRetryable(_ code: String?) -> Bool {
         code != "quota_exhausted" && code != "auth" && code != "attachment_unsupported" && code != "workdir_unsafe"
+            && code != "tools_unverified"
     }
 
     private static func signInHint(provider: String?) -> String {

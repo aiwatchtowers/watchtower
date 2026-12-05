@@ -476,11 +476,17 @@ func TestWithdrawAsk(t *testing.T) {
 
 // Spec 2026-10-03 §4: the four ask tools are workbench tools; ask_owner and
 // withdraw_ask write (direct apply, audited), get_ask and list_asks read.
+// Since spec 2026-12-03 §1 (asks #2068, #2069, #2078) every chat may call
+// them too, naming the workbench by binding or workbench_id.
 func TestAskTools_AreWorkbenchTools(t *testing.T) {
 	access := map[string]Access{}
 	for _, tool := range WorkbenchTools(WorkbenchDeps{}) {
 		access[tool.Name] = tool.Access
-		assert.Equal(t, workbenchSurfaces, tool.Surfaces, tool.Name)
+		switch tool.Name {
+		case "ask_owner", "withdraw_ask", "get_ask", "list_asks":
+			assert.Equal(t, workbenchSurfaces, tool.Surfaces, tool.Name)
+			assert.True(t, tool.AcceptsWorkbenchArg, tool.Name)
+		}
 	}
 	assert.Equal(t, AccessWrite, access["ask_owner"])
 	assert.Equal(t, AccessWrite, access["withdraw_ask"])

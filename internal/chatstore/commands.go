@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 
+	"watchtower/internal/chat"
 	"watchtower/internal/db"
 	"watchtower/internal/diagnostics"
 	"watchtower/internal/tower"
@@ -156,13 +157,19 @@ func RegisterCommands(r *tower.Registry) {
 // retention may have swept it).
 func meetingsDelete(ctx context.Context, c *tower.Ctx, q api.MeetingsDeleteRequest) (api.MeetingsDeleteResponse, error) {
 	var audio string
+	var chats []int64
 	out, err := write(ctx, c, "", func(tx *sql.Tx) (api.MeetingsDeleteResponse, error) {
-		found, path, err := db.DeleteMeetingTranscriptTx(tx, q.TranscriptID)
-		audio = path
+		found, path, deleted, err := db.DeleteMeetingTranscriptTx(tx, q.TranscriptID)
+		audio, chats = path, deleted
 		return api.MeetingsDeleteResponse{Deleted: found}, err
 	})
 	if err == nil && audio != "" {
 		removeStoredFile(audio)
+	}
+	if err == nil {
+		// The recording's chat went with it: its folder too (a private
+		// meeting's notes must not outlive it).
+		removeWorkDirs(c.DB, chats)
 	}
 	return out, err
 }
@@ -301,6 +308,7 @@ func chatDelete(ctx context.Context, c *tower.Ctx, q api.ChatDeleteRequest) (api
 	if rerr := RemoveConversationFiles(filesRoot(ctx, c.DB), q.ConversationID); rerr != nil {
 		log.Printf("chat.delete: chat %d deleted, its attachment folder was not removed", q.ConversationID)
 	}
+	removeWorkDirs(c.DB, []int64{q.ConversationID})
 	if q.ContextType == TuneContextType {
 		removeTurnLock(ctx, c.DB, q.ConversationID)
 	}
@@ -325,7 +333,9 @@ func chatContext(ctx context.Context, c *tower.Ctx, q api.ChatContextRequest) (a
 	if q.ContextType == "" || q.ContextID == "" {
 		return api.ChatChanged{}, tower.Refuse(api.CodeUnsupported, sentenceBadRequest)
 	}
-	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatChanged, error) {
+	var gone []int64 // the empty chat the draft replaced
+	out, err := write(ctx, c, "", func(tx *sql.Tx) (api.ChatChanged, error) {
+		gone = nil
 		var draft int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM chat_conversations WHERE id = ? AND context_type = ?`,
 			q.ConversationID, automationDraftContext).Scan(&draft); err != nil || draft == 0 {
@@ -344,6 +354,7 @@ func chatContext(ctx context.Context, c *tower.Ctx, q api.ChatContextRequest) (a
 			if _, err := tx.Exec(`DELETE FROM chat_conversations WHERE id = ?`, existing); err != nil {
 				return api.ChatChanged{}, err
 			}
+			gone = []int64{existing}
 		case !errors.Is(err, sql.ErrNoRows):
 			return api.ChatChanged{}, err
 		}
@@ -351,6 +362,10 @@ func chatContext(ctx context.Context, c *tower.Ctx, q api.ChatContextRequest) (a
 			WHERE id = ? AND context_type = ?`, q.ContextType, q.ContextID, seconds(c.Now()), q.ConversationID, automationDraftContext))
 		return api.ChatChanged{Changed: ok}, err
 	})
+	if err == nil {
+		removeWorkDirs(c.DB, gone)
+	}
+	return out, err
 }
 
 // chatReviewerThread is ReviewerThreadQueries.ensure: one thread per
@@ -416,7 +431,9 @@ func chatDeleteEmptyCodeQuestions(ctx context.Context, c *tower.Ctx, q api.ChatD
 	for _, id := range q.Keeping {
 		keep[id] = true
 	}
-	return write(ctx, c, "", func(tx *sql.Tx) (api.ChatCount, error) {
+	var gone []int64
+	out, err := write(ctx, c, "", func(tx *sql.Tx) (api.ChatCount, error) {
+		gone = nil
 		ids, err := emptyCodeQuestionsTx(tx, prefix, q.CreatedBefore)
 		if err != nil {
 			return api.ChatCount{}, err
@@ -435,9 +452,44 @@ func chatDeleteEmptyCodeQuestions(ctx context.Context, c *tower.Ctx, q api.ChatD
 				return api.ChatCount{}, err
 			}
 			n += k
+			if k > 0 {
+				gone = append(gone, id)
+			}
 		}
 		return api.ChatCount{Count: n}, nil
 	})
+	if err == nil {
+		removeWorkDirs(c.DB, gone)
+	}
+	return out, err
+}
+
+// removeWorkDirs removes the own chat-work folders of conversations whose
+// delete committed (only those: never a scan of the whole folder), off the
+// request: chat.RemoveChatWorkDir waits (bounded) for a run still holding
+// one, and leaves it to the daemon's start-up sweep when the wait runs out
+// or this process ends first. The folders sit beside the file the handle
+// has open (chat.DatabaseFile), as they were made. A var: tests run it
+// inline.
+var removeWorkDirs = func(d *db.DB, convs []int64) {
+	if len(convs) == 0 {
+		return
+	}
+	file, err := chat.DatabaseFile(d)
+	if err != nil {
+		log.Printf("chat: %d deleted chats' work folders were not removed: %v", len(convs), err)
+		return
+	}
+	if file == "" {
+		return
+	}
+	go func() {
+		for _, conv := range convs {
+			if err := chat.RemoveChatWorkDir(file, conv); err != nil {
+				log.Printf("chat: chat %d deleted, its work folder was not removed", conv)
+			}
+		}
+	}()
 }
 
 func emptyCodeQuestionsTx(tx *sql.Tx, prefix string, before float64) ([]int64, error) {

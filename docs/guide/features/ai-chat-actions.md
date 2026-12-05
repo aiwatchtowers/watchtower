@@ -30,11 +30,11 @@ since: 0.24.0
 
 **A proposal, not an action.** A write tool never acts by itself. Calling it records a proposal and shows a card saying what it wants to do and why. **Approve** runs it once; **Reject** discards it.
 
-A failed card offers **Retry**, and a done card links to what was created or changed. Proposals left from an interrupted reply gather at the bottom of the chat, and proposals from other places (reactions, automations, a workbench terminal) wait in the Inbox.
+A failed card offers **Retry**, and a done card links to what was created or changed. A card closed because its workbench was merged into another has no Retry: ask the chat again. Proposals left from an interrupted reply gather at the bottom of the chat, and proposals from other places (reactions, automations, a workbench terminal) wait in the Inbox.
 
 **What needs a click.** Anything that writes outside your Mac always waits for Approve, whatever the settings: every Jira tool, Slack send, Confluence edits. Two tools, `create_idea` and `remind_me`, run at once by default and just show what they did. **Settings → Profile → Assistant tools** lists every write tool with **Run without approval in:** checkboxes per place it is offered. External tools stay locked to Approve there.
 
-**Where each tool works.** Slack send and `connect_jira_board` are for the main chat (Slack send also from a workbench terminal and automations). Confluence reading and editing work in the main chat and a target's chat. Draft-only chats (meeting, track, idea) offer no proposals at all.
+**Where each tool works.** The main chat, a target's chat, the automation editor and Inbox Tune all offer the main chat's tools. Inbox Tune adds its own Inbox tools (recipe edits and folder moves). A target's chat still edits its own target through its task cards. Slack send also works from a workbench terminal and automations. The meeting, track, idea, **Not clear?**, spec review and reviewer chats offer them as proposals too, approved on a card or in **Needs approval**. A question about code gets them only on Claude. On Codex a chat that reads a folder answers without them, and the composer notes that commands and file edits need Claude for now.
 
 ## Using it
 
@@ -56,7 +56,7 @@ requires: source:slack
 3. Edit if you like ("Edited — Approve sends your version"), then **Approve & send**. The message goes out as you, from your Slack account.
 4. If the channel exists in several workspaces, pick one in **Send from**; Approve stays off until you do.
 
-Only channels and people Watchtower has synced can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
+**Approve all** under a reply skips Slack messages: send each with its own **Approve & send**, so your edits go with it. Only channels and people Watchtower has synced can be addressed. **Retry** after a failure first checks whether the message reached Slack and posts only if it did not.
 
 ### Edit a Confluence page
 <!-- learn

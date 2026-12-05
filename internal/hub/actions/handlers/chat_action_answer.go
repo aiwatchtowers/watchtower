@@ -15,7 +15,7 @@ import (
 )
 
 // chatActionAnswer is `chat_action_answer` (params {action_id, decision
-// approve|reject|retry|dismiss, args_sha256}): the owner's decision on an action a chat
+// approve|reject|retry|dismiss, args_sha256, always}): the owner's decision on an action a chat
 // proposed, from the phone. It needs the permissions grant as well as chat
 // (D9: never implied by chat). approve goes through the registry's
 // ApproveSeen bound to the args the phone showed: a hash that no longer
@@ -29,14 +29,24 @@ import (
 // Inbox spec §12.9) follow inbox.act's own rules (inboxfeed.RetryAction,
 // inboxfeed.DismissAction): a retried row is run after the answer as an
 // approved one is; a repeated dismiss answers already and writes nothing.
-// Non-idempotent. Result {status} (plus already).
+// always (#2595, default false) is the card's Allow always on a chat's
+// built-in call: the approve and the rule its card offers land in one write
+// (Registry.ApproveSeenAlways); a rule that cannot be saved still approves
+// once, its error on the row and in the result's rule_error. always on any
+// other decision, or on a row whose card offers no rule, is refused before
+// anything is written.
+// Non-idempotent. Result {status} (plus already, rule_error).
 func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) actions.Outcome {
 	return h.chatAction(ctx, "chat_action_answer", r, true, func(ctx context.Context, c *ChatDeps) actions.Outcome {
 		id, okID := intParam(r, "action_id")
 		decision, okDec := stringParam(r, "decision")
 		seen, _ := stringParam(r, "args_sha256")
+		always, _ := boolParam(r, "always")
 		if !okID || !okDec || !validChatDecision(decision) {
 			return failed(reasonInvalidParams, "chat_action_answer needs an action_id and a decision (approve, reject, retry or dismiss)")
+		}
+		if always && decision != "approve" {
+			return failed(reasonInvalidParams, "always goes only with approve")
 		}
 		if decision == "approve" && seen == "" {
 			return failed(reasonInvalidParams, "approve needs the args_sha256 the phone showed")
@@ -80,8 +90,16 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 			}
 			return applied(map[string]any{"status": "rejected"})
 		}
-		ok, err := reg.ApproveSeen(ctx, id, nil, seen)
+		var ok bool
+		var ruleErr error
+		if always {
+			ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, nil, seen)
+		} else {
+			ok, err = reg.ApproveSeen(ctx, id, nil, seen)
+		}
 		switch {
+		case errors.Is(err, tools.ErrNoAlwaysRule):
+			return failed(reasonInvalidParams, chatNoAlwaysRuleMessage)
 		case errors.Is(err, tools.ErrBadTransition):
 			return failed(reasonChanged, chatChangedMessage)
 		case errors.Is(err, tools.ErrNotFound):
@@ -103,9 +121,18 @@ func (h *Handlers) chatActionAnswer(ctx context.Context, r actions.Request) acti
 				log.Printf("hub chat: action %d approved while the hub stops: not run", id)
 			}
 		}
-		return applied(map[string]any{"status": "approved"})
+		res := map[string]any{"status": "approved"}
+		if ruleErr != nil {
+			// The call is allowed once; the rule's error is on the row too.
+			log.Printf("hub chat: action %d allowed once, its rule not saved (%s)", id, errClass(ruleErr))
+			res["rule_error"] = ruleErr.Error()
+		}
+		return applied(res)
 	})
 }
+
+// chatNoAlwaysRuleMessage refuses an Allow always on a card that offers none.
+const chatNoAlwaysRuleMessage = "This card offers no Allow always"
 
 // validChatDecision is a decision chat_action_answer takes.
 func validChatDecision(d string) bool {

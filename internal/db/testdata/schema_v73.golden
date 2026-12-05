@@ -1241,6 +1241,15 @@ CREATE TABLE 'chat_title_fts_docsize'(id INTEGER PRIMARY KEY, sz BLOB)
 table	chat_title_fts_idx
 CREATE TABLE 'chat_title_fts_idx'(segid, term, pgno, PRIMARY KEY(segid, term)) WITHOUT ROWID
 
+table	chat_tool_rules
+CREATE TABLE chat_tool_rules (
+id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: a stale Remove cannot hit a newer rule
+tool TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch','Skill')),
+pattern TEXT NOT NULL,
+created_at TEXT NOT NULL,
+UNIQUE (tool, pattern)
+)
+
 table	chat_turn_leases
 CREATE TABLE chat_turn_leases (
 conversation_id INTEGER PRIMARY KEY REFERENCES chat_conversations(id) ON DELETE CASCADE,
@@ -5188,6 +5197,12 @@ GROUP BY up.ancestor
 0	segid		notnull=1	dflt=NULL	pk=1
 1	term		notnull=1	dflt=NULL	pk=2
 2	pgno		notnull=0	dflt=NULL	pk=0
+
+## chat_tool_rules
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	tool	TEXT	notnull=1	dflt=NULL	pk=0
+2	pattern	TEXT	notnull=1	dflt=NULL	pk=0
+3	created_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## chat_turn_leases
 0	conversation_id	INTEGER	notnull=0	dflt=NULL	pk=1

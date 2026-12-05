@@ -359,6 +359,12 @@ type Approval struct {
 	// (omitted) on a native card, whose own id is a<id>, and from an older
 	// tower; a client then draws no decision on a recipe's card.
 	ActionID int64 `json:"action_id,omitempty"`
+	// RuleSaved and RuleError are an Allow always press's outcome on a
+	// chat's built-in call (builtin_tool_call, #2595): the rule was saved,
+	// or why it was not (the call was allowed once). Both zero on any
+	// other row; additive and optional on the wire.
+	RuleSaved bool   `json:"rule_saved,omitempty"`
+	RuleError string `json:"rule_error,omitempty"`
 }
 
 // DiffKind is one diff line's kind.
@@ -565,6 +571,11 @@ type ActParams struct {
 	ApprovalVerb ApprovalVerb    `json:"approval_verb,omitempty"`
 	ArgsSHA256   string          `json:"args_sha256,omitempty"`
 	Patch        json.RawMessage `json:"patch,omitempty"`
+	// Always is an approve's Allow always on a chat's built-in call
+	// (#2595): the rule its card offers is saved with the approval
+	// (Registry.ApproveSeenAlways). Refused on any other verb and on a row
+	// whose card offers no rule.
+	Always bool `json:"always,omitempty"`
 }
 
 // ActResult answers inbox.act.

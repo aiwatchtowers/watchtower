@@ -36,7 +36,7 @@ func NewListAutomations(d Deps) *tools.Tool {
 			"workbench, trigger and whether it is on. Optional query filters by name or slug. Open one with get_automation. " + recipeDataNote,
 		InputSchema: schema,
 		Access:      tools.AccessRead,
-		Surfaces:    []string{"main", tools.AutomationEditorSurface, tools.SurfaceInboxTuning},
+		Surfaces:    tools.AllChatSurfaces(),
 		Execute: func(_ context.Context, database *db.DB, call tools.Call) (any, error) {
 			return listAutomations(runsDB(d, database), call)
 		},
@@ -55,7 +55,7 @@ func NewGetAutomation(d Deps) *tools.Tool {
 			recipeDataNote,
 		InputSchema: schema,
 		Access:      tools.AccessRead,
-		Surfaces:    []string{"main", tools.AutomationEditorSurface, tools.SurfaceInboxTuning},
+		Surfaces:    tools.AllChatSurfaces(),
 		Execute: func(_ context.Context, database *db.DB, call tools.Call) (any, error) {
 			return getAutomation(runsDB(d, database), call)
 		},

@@ -149,3 +149,74 @@ ai:
 		})
 	}
 }
+
+// `ai query` with a relative --db-path hands codex's MCP server a path
+// anchored to the run's folder: codex runs in a neutral folder, where the
+// relative name would open (and create) another database (#2595 fix rounds
+// 4 and 5). The run itself opens the path as given; the child's path is
+// joined, never cleaned, so "link/../wt.db" stays the file the OS resolves
+// through the link; a relative file: URI is anchored too. Through the real
+// CLI entry.
+func TestAIQuery_RelativeDBPathReachesCodexAbsolute(t *testing.T) {
+	for _, tc := range []struct{ name, flag, want string }{
+		{"plain", "wt.db", "/wt.db"},
+		{"through a link", "link/../wt.db", "/link/../wt.db"},
+		{"file URI", "file:wt.db?mode=rwc", "/wt.db?mode=rwc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policytest.Set(t, nil)
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("CODEX_HOME", t.TempDir())
+			dir := physical(t, t.TempDir())
+			other := physical(t, t.TempDir())
+			require.NoError(t, os.Mkdir(filepath.Join(other, "sub"), 0o700))
+			require.NoError(t, os.Symlink(filepath.Join(other, "sub"), filepath.Join(dir, "link")))
+			argv := filepath.Join(dir, "argv")
+			stub := filepath.Join(dir, "codex")
+			require.NoError(t, os.WriteFile(stub, []byte("#!/bin/sh\n"+
+				`if [ "$1" = --version ]; then echo 'codex-cli 0.166.0'; exit; fi`+"\n"+
+				`for a in "$@"; do printf '%s\n' "$a"; done > `+shellQuote(argv)+"\n"+
+				"cat > /dev/null\n"+
+				`echo '{"type":"turn.started"}'`+"\n"+
+				`echo '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ok"}}'`+"\n"+
+				`echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'`+"\n"), 0o755))
+			config := filepath.Join(dir, "config.yaml")
+			require.NoError(t, os.WriteFile(config, fmt.Appendf(nil, `active_workspace: test-ws
+workspaces:
+  test-ws:
+    slack_token: "xoxp-test-token"
+codex_path: %q
+ai:
+  provider: codex
+`, stub), 0o600))
+			t.Chdir(dir)
+			p := startCLI(t, "ai", "query", "--config", config, "--db-path", tc.flag, "--", "hi")
+			_ = p.stdin.Close()
+			for range p.lines {
+			}
+			require.NoError(t, p.wait(), p.stderr.String())
+			got, err := os.ReadFile(argv)
+			require.NoError(t, err)
+			want := dir + tc.want
+			if strings.HasPrefix(tc.flag, "file:") {
+				want = "file:" + want
+			}
+			child := codexMCPDBPath(t, strings.Split(strings.TrimSpace(string(got)), "\n"))
+			assert.Equal(t, want, child)
+			if tc.name == "through a link" {
+				require.NoError(t, os.WriteFile(filepath.Join(other, "wt.db"), nil, 0o600))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "wt.db"), nil, 0o600))
+				asGiven, err := os.Stat(tc.flag)
+				require.NoError(t, err)
+				anchored, err := os.Stat(child)
+				require.NoError(t, err)
+				assert.True(t, os.SameFile(asGiven, anchored), "the child's path is the file the run opens")
+			}
+		})
+	}
+}
+
+// shellQuote is s as one single-quoted sh word.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

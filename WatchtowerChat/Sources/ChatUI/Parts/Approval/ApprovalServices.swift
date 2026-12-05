@@ -24,6 +24,8 @@ public enum SlackReconnectOutcome: Equatable, Sendable {
 /// The phone's relay verb for an answer (`chat_action_answer` carries no patch).
 public enum ChatApprovalDecision: Sendable, Equatable {
     case approve
+    /// Approve with the card's Allow always rule (a chat's built-in call, #2595): `approve` with `always`.
+    case approveAlways
     case reject
     /// Re-run a failed action (mobile Inbox spec §12.9).
     case retry
@@ -45,6 +47,9 @@ public struct ChatApprovalState: Equatable, Sendable {
     public let gestureError: String?
     /// The failed gesture was an approve: the prominent button becomes Retry, re-running the same approve.
     public let approveFailed: Bool
+    /// The failed approve was a built-in call's Allow always (#2595): its Retry presses Allow always again, and Allow
+    /// stays a plain Allow.
+    public let approveFailedAlways: Bool
     /// The failure outlives the row's own state (an applied `create_track` whose `tracks start` failed).
     public let gestureErrorOutlivesRow: Bool
     /// Approve is not offered on this device: the note stands in its place ("Approve on the Mac", "Open Draft — on
@@ -75,6 +80,7 @@ public struct ChatApprovalState: Equatable, Sendable {
         inFlight: Bool = false,
         gestureError: String? = nil,
         approveFailed: Bool = false,
+        approveFailedAlways: Bool = false,
         gestureErrorOutlivesRow: Bool = false,
         approveNote: String? = nil,
         settledNote: String? = nil,
@@ -86,6 +92,7 @@ public struct ChatApprovalState: Equatable, Sendable {
         self.inFlight = inFlight
         self.gestureError = gestureError
         self.approveFailed = approveFailed
+        self.approveFailedAlways = approveFailedAlways
         self.gestureErrorOutlivesRow = gestureErrorOutlivesRow
         self.approveNote = approveNote
         self.settledNote = settledNote
@@ -103,6 +110,12 @@ public struct ChatApprovalServices {
     public var decide: (ChatAgentAction, ChatApprovalAnswer) -> Void
     /// The decision row's state: an answer in flight, a gesture error, the phone's grant and line.
     public var state: ((ChatAgentAction) -> ChatApprovalState?)?
+    /// Names a workbench by id (the Mac's list), for a proposal whose raw args pin `workbench_id`; nil shows "#<id>".
+    public var workbenchName: ((Int64) -> String?)?
+    /// Allow always on a chat's built-in call (`builtin_tool_call`, #2595): approve pinned to the digest shown and save
+    /// the rule its card offers (`actions approve --always` on the Mac, `always` on the phone's answer). Nil hides
+    /// **Allow always**; Allow and Deny go through `decide`.
+    public var approveAlways: ((ChatAgentAction) -> Void)?
     /// The card may edit before approving (the Slack editor and workspace pick, a connector's Edit Input). Off on the
     /// phone: the relay answer carries no patch.
     public var approveEdited = false
@@ -136,6 +149,7 @@ public struct ChatApprovalServices {
         resolve: ((ChatApprovalPayload) -> ChatAgentAction?)? = nil,
         decide: @escaping (ChatAgentAction, ChatApprovalAnswer) -> Void = { _, _ in },
         state: ((ChatAgentAction) -> ChatApprovalState?)? = nil,
+        approveAlways: ((ChatAgentAction) -> Void)? = nil,
         approveEdited: Bool = false,
         retry: ((ChatAgentAction) -> Void)? = nil,
         dismiss: ((ChatAgentAction) -> Void)? = nil,
@@ -148,11 +162,13 @@ public struct ChatApprovalServices {
         details: ((ChatAgentAction) -> AnyView?)? = nil,
         decisionOverride: ((ChatAgentAction) -> AnyView?)? = nil,
         highlighted: ((ChatAgentAction) -> Bool)? = nil,
-        resend: ((ChatAgentAction) -> Void)? = nil
+        resend: ((ChatAgentAction) -> Void)? = nil,
+        workbenchName: ((Int64) -> String?)? = nil
     ) {
         self.resolve = resolve
         self.decide = decide
         self.state = state
+        self.approveAlways = approveAlways
         self.approveEdited = approveEdited
         self.retry = retry
         self.dismiss = dismiss
@@ -166,5 +182,6 @@ public struct ChatApprovalServices {
         self.decisionOverride = decisionOverride
         self.highlighted = highlighted
         self.resend = resend
+        self.workbenchName = workbenchName
     }
 }

@@ -91,7 +91,7 @@ func NewRecordDecision(sessionEnv func() string, ownerTurns OwnerTurnsFunc) *Too
 			"Recording the same decision again returns the existing one. Applied immediately.",
 		InputSchema: mustSchema[recordDecisionArgs]("record_decision"),
 		Access:      AccessWrite,
-		Surfaces:    workbenchSurfaces,
+		Surfaces:    sessionToolSurfaces,
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a recordDecisionArgs
 			if err := decodeStrict(raw, &a); err != nil {

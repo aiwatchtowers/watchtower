@@ -132,6 +132,34 @@ document) and no other reader reads it. Guards added:
 `internal/db/workbench_images_test.go::TestListWorkbenchTargetImages_Description`,
 `internal/kb/media_test.go::TestKB_OwnerUploadMediaNeverIndexed`.
 
+*Note (2026-12-04, chat workbench parity, asks #2068/#2069/#2078; no contract change):*
+the chats now get the workbench tools (`workbench_board`, `update_target`,
+`create_targets` and the rest), which are board readers and writers, bound
+to the chat's workbench or named by `workbench_id` — see DEV-06's "workbench
+tools in chats" paragraph (`docs/inventory/dev-surface.md`). `list_targets`
+and `get_target` keep the scope above in a chat: the registry clears the
+chat's workbench for every tool but the workbench tools.
+
+*Note (2026-12-04, owner decision ask #2118 — "Да, только своего
+воркбенча"; contract extended, no guard relaxed):* the second half of the
+previous note is superseded. A chat bound to workbench W (its context names
+W, `tools.ResolveChatWorkbench`, re-read on every call) reads `list_targets`
+and `get_target` as W's own session does: W's targets only; another
+workbench's target and a personal one read "no target with id N", as in W's
+session. An unbound chat keeps the non-board scope above. A resolver read
+error fails the call (never the wider unbound scope); a chat whose workbench
+was deleted falls back to none, and a target chat whose target a merge moved
+follows it to the surviving bench (the resolver reads `targets.project_id`).
+Mechanism: `Tool.seesChatWorkbench` keeps the binding's workbench for these
+reads in `workbenchArgOf`. Readers touched: `list_targets`, `get_target`
+(and PROJ-08's `search_knowledge`, `get_knowledge_document`); no writer.
+Guards extended: `TestProj01_TargetReadsFollowTheSessionScope` (bound and
+unbound chats on every chat surface); added
+`TestChatBinding_TargetReadsSeeOnlyTheBoundWorkbench`,
+`TestChatBinding_TargetReadsFollowTheResolverAndFailClosed` (replacing Task
+2's `TestChatBinding_OtherToolsKeepTheUnboundScope`, which pinned the
+superseded scope).
+
 **Why locked:** Owner decision D4. An agent decomposes a plan into dozens of
 sub-targets; letting them into the Targets tab, the day plan, next-step,
 Catch-Up, memory mirrors or the inbox overdue notification would flood every
@@ -873,6 +901,17 @@ file (never opened blocking) or no longer resolves inside the folder
 (symlinks followed inside it only) is indexed by its title only, its
 anchor's `unreadable` saying why; a file over 2 MiB is indexed up to that,
 its anchor's `truncated` saying so.
+
+*Note (2026-12-04, owner decision ask #2118; contract extended, no guard
+relaxed):* "that workbench's own session" now includes a chat bound to it
+(DEV-06's "workbench tools in chats" paragraph): `search_knowledge` and
+`get_knowledge_document` in a chat bound to W search and open W's folder
+files with W's workbench scope (it wins over a chat project's), never
+another workbench's; an unbound chat sees none, and a resolver read error
+fails the call. Guard extended:
+`TestProj08_KnowledgeToolsShowFolderFilesOnlyToTheirWorkbench` (a chat bound
+to the workbench on every chat surface sees and opens its files; a chat
+bound to another sees nothing).
 
 **Why locked:** Owner decision (board target #89): workbench files are
 working material of one workbench and its coding agent; they must not leak

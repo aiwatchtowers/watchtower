@@ -85,9 +85,13 @@ func IsInboxReplyTool(name string) bool { return slices.Contains(inboxReplyTools
 //
 // WorkbenchID binds the session to one workbench (`watchtower mcp --workbench
 // N`): every call first checks the workbench still exists, and workbench tools
-// scope every row they touch to it (DEV-06). DirectApply makes Propose apply a
-// non-External tool inline for this call only — the owner's standing trust
-// rows are neither read nor changed — and refuses an External one outright.
+// scope every row they touch to it (DEV-06). A chat bound to a workbench (its
+// target's, automation's or ask's — ResolveChatWorkbench) carries it too, set
+// per call through WorkbenchIDFunc; its rows keep the chat's own context
+// (newProposalRow), and a workbench tool's row pins the workbench into its
+// args instead. DirectApply makes Propose apply a non-External tool inline
+// for this call only — the owner's standing trust rows are neither read nor
+// changed — and refuses an External one outright.
 // ChatProjectID is the chat project of a project chat (`ai session
 // --project-id N`, passed on as `mcp --chat --chat-project N`): it only
 // steers search_knowledge toward the project's pinned sources, and grants
@@ -100,6 +104,13 @@ type Binding struct {
 	TurnID         string
 	TurnIDFunc     func() string
 	WorkbenchID    int64
+	// WorkbenchIDFunc, when set, is read once at the start of every registry
+	// call (ListFor, Propose, CallRead, WorkbenchAlive) and wins over
+	// WorkbenchID: a chat re-resolves its workbench per call, so one deleted
+	// mid-chat stops binding it (0) instead of failing every tool. An error
+	// (a failed read) fails the call: a bound chat never runs unbound, where
+	// it could name another workbench.
+	WorkbenchIDFunc func() (int64, error)
 	// TerminalSessionID is the terminal_sessions row of the Desktop session
 	// the MCP server runs in (WATCHTOWER_TERMINAL_SESSION_ID); 0 = none. Filled
 	// only by `mcp --workbench`; a tuning proposal cites it as evidence.
@@ -125,6 +136,20 @@ type Binding struct {
 	// child's gate). ProposeSessionCall requires it and stores it on the row;
 	// only that token claims, finishes or cancels the row. Unused elsewhere.
 	SessionToken string
+}
+
+// live is b with WorkbenchIDFunc read into WorkbenchID: the binding one
+// registry call runs under. Its error fails that call.
+func (b Binding) live() (Binding, error) {
+	if b.WorkbenchIDFunc == nil {
+		return b, nil
+	}
+	id, err := b.WorkbenchIDFunc()
+	if err != nil {
+		return b, fmt.Errorf("resolving the chat's workbench: %w", err)
+	}
+	b.WorkbenchID, b.WorkbenchIDFunc = id, nil
+	return b, nil
 }
 
 // turnID is the turn a proposal attaches to right now.
@@ -178,6 +203,31 @@ type Tool struct {
 	// Surfaces lists the chat surfaces that may see the tool; empty = every
 	// surface.
 	Surfaces []string
+	// AcceptsWorkbenchArg marks a workbench tool a chat may call: its schema
+	// carries an optional workbench_id. The registry resolves the call's
+	// workbench from the binding and that argument (workbenchArgOf), strips
+	// the argument before the tool's own Validate, Scope and Execute see the
+	// args, and pins the resolved id into a chat row's stored args, so a
+	// later Apply re-checks the same workbench.
+	AcceptsWorkbenchArg bool
+	// chatDescription, when set, is Description as a chat surface lists it
+	// (ListFor): a workbench tool's text speaks to a terminal session, where
+	// a write applies at once; in a chat it is a proposal.
+	chatDescription string
+	// chatSchema, when set, is InputSchema as a chat surface lists it: the
+	// same parameters, worded for a chat (chatSchemaOf). Calls are still
+	// validated against InputSchema.
+	chatSchema *jsonschema.Schema
+	// needsWorkbench marks a workbench tool (WorkbenchTools): it works only
+	// in a workbench, so a binding with none is offered it only when it takes
+	// workbench_id (ListFor).
+	needsWorkbench bool
+	// seesChatWorkbench marks a read that a chat bound to workbench W runs
+	// as W's own session would (get_target, list_targets, search_knowledge,
+	// get_knowledge_document — owner decision, ask #2118): only W's targets
+	// and folder files, never another workbench's. Every other non-workbench
+	// tool runs in a chat with no workbench (workbenchArgOf).
+	seesChatWorkbench bool
 	// Validate runs semantic checks beyond the schema; return *ValidationError
 	// for a message the model should see verbatim.
 	Validate func(ctx context.Context, d *db.DB, args json.RawMessage) error
@@ -392,24 +442,52 @@ func (r *Registry) List(surface string) []*Tool {
 	return out
 }
 
-// visibleOn reports whether surface may see t; a surface-less tool is visible
-// everywhere but on a named-only surface.
-func visibleOn(t *Tool, surface string) bool {
-	if len(t.Surfaces) == 0 {
-		return !namedOnlySurface(surface)
+// ListFor is the tools a binding is offered: List(b.Surface), less the
+// workbench tools that cannot name a workbench by argument when the binding
+// has none — a chat with no workbench is never offered a tool that could only
+// answer "works only in a workbench session". MCP tools/list and the
+// runtime-B loop list through it. A binding whose workbench cannot be read
+// lists as one with none — the same tools a bound chat sees, since every
+// workbench tool on a chat takes workbench_id — and each call then fails on
+// that read (live). That read's error is returned beside the list, which is
+// still the one to serve, for the caller to log.
+func (r *Registry) ListFor(b Binding) ([]*Tool, error) {
+	b, err := b.live()
+	if err != nil {
+		b.WorkbenchID = 0
 	}
-	return slices.Contains(t.Surfaces, surface)
+	out := r.List(b.Surface)
+	if b.Surface != WorkbenchSurface && b.WorkbenchID == 0 {
+		out = slices.DeleteFunc(out, func(t *Tool) bool { return t.needsWorkbench && !t.AcceptsWorkbenchArg })
+	}
+	if !KnownChatSurface(b.Surface) {
+		return out, err
+	}
+	for i, t := range out {
+		if t.chatDescription == "" && t.chatSchema == nil {
+			continue
+		}
+		chat := *t
+		if t.chatDescription != "" {
+			chat.Description = t.chatDescription
+		}
+		if t.chatSchema != nil {
+			chat.InputSchema = t.chatSchema
+		}
+		out[i] = &chat
+	}
+	return out, err
 }
 
-// namedOnlySurface is a surface that sees only the tools naming it: the inbox
-// Tune chat reads only its Inbox, automation and folder tools (spec
-// 2026-11-28-inbox-redesign-design §4), so the surface-less source reads
-// (messages, Jira, people, …) stay off it.
-func namedOnlySurface(surface string) bool { return surface == SurfaceInboxTuning }
+// visibleOn reports whether surface may see t; a surface-less tool is visible
+// everywhere.
+func visibleOn(t *Tool, surface string) bool {
+	return len(t.Surfaces) == 0 || slices.Contains(t.Surfaces, surface)
+}
 
 // VisibleOn reports whether surface may see t (a surface-less tool is
-// visible everywhere but on a named-only surface) — the check Propose makes,
-// for a caller that wants it before paying for the call's arguments.
+// visible everywhere) — the check Propose makes, for a caller that wants it
+// before paying for the call's arguments.
 func (t *Tool) VisibleOn(surface string) bool { return visibleOn(t, surface) }
 
 // All returns every registered tool in registration order.
@@ -472,8 +550,9 @@ func CheckTrustable(t *Tool) error {
 }
 
 // trustSurfaceErr refuses a surface that is no trust place for t: one t is
-// not on, the workbench (DEV-06), the inbox (the owner's own press) and the
-// inbox Tune chat (every write waits for the owner's Approve, plan P8). The
+// not on, the workbench (DEV-06), the inbox (the owner's own press) and, for
+// one of its own Inbox tools, the inbox Tune chat (a route or a recipe change
+// always waits for the owner's Approve, plan P8). The
 // automation surface is a trust place like main (spec 2026-10-14-automations-design §6.2 step 4); its auto grants
 // are a separate table the registry reads first.
 func trustSurfaceErr(t *Tool, surface string) error {
@@ -482,7 +561,7 @@ func trustSurfaceErr(t *Tool, surface string) error {
 		return fmt.Errorf("%w: workbench tools always apply in their own workbench", ErrSurfaceNotOffered)
 	case surface == InboxSurface:
 		return fmt.Errorf("%w: inbox tools run only on the owner's press, which is the approval", ErrSurfaceNotOffered)
-	case surface == SurfaceInboxTuning:
+	case surface == SurfaceInboxTuning && isInboxTuningOwnTool(t):
 		return fmt.Errorf("%w: inbox tuning tools only file an approval card, and the owner's Approve is the approval", ErrSurfaceNotOffered)
 	case strings.TrimSpace(surface) == "" || !visibleOn(t, surface):
 		return fmt.Errorf("%w: %s is not on the %q surface", ErrSurfaceNotOffered, t.Name, surface)
@@ -493,8 +572,11 @@ func trustSurfaceErr(t *Tool, surface string) error {
 // TrustSurfaces is the surfaces of t a trust level is kept for: none for a
 // read tool, and for a write tool every surface but the workbench, whose
 // write tools apply under DirectApply and never read trust (DEV-06, target
-// 167), the inbox, whose press is the owner's approval, and the inbox Tune
-// chat, whose writes always wait for the owner's Approve (P8). The automation
+// 167) — a workbench tool's chat surfaces do take one, so the owner can set,
+// say, update_target to execute on main (spec 2026-12-03 §1) — the inbox,
+// whose press is the owner's approval, and — for one of its own Inbox tools — the inbox Tune chat, whose route and recipe changes
+// always wait for the owner's Approve (P8). A tool the Tune chat shares with
+// main takes trust there as on main (spec 2026-12-03 §1). The automation
 // surface is one (spec §6.2 step 4).
 func TrustSurfaces(t *Tool) []string {
 	out := make([]string, 0, len(t.Surfaces))
@@ -502,12 +584,17 @@ func TrustSurfaces(t *Tool) []string {
 		return out
 	}
 	for _, s := range t.Surfaces {
-		if s != WorkbenchSurface && s != InboxSurface && s != SurfaceInboxTuning {
-			out = append(out, s)
+		if s == WorkbenchSurface || s == InboxSurface || (s == SurfaceInboxTuning && isInboxTuningOwnTool(t)) {
+			continue
 		}
+		out = append(out, s)
 	}
 	return out
 }
+
+// isInboxTuningOwnTool reports whether t is one of the inbox Tune chat's own
+// Inbox tools (inboxTuningOwnTools).
+func isInboxTuningOwnTool(t *Tool) bool { return slices.Contains(inboxTuningOwnTools, t.Name) }
 
 // reasonOf extracts the mandatory "reason" argument every write tool carries.
 func reasonOf(args json.RawMessage) string {
@@ -546,6 +633,10 @@ func (r *Registry) ProposeSessionCall(ctx context.Context, name string, args jso
 }
 
 func (r *Registry) propose(ctx context.Context, name string, args json.RawMessage, b Binding, session bool) (Receipt, error) {
+	b, err := b.live()
+	if err != nil {
+		return Receipt{}, err
+	}
 	t, ok := r.Get(name)
 	if !ok {
 		return Receipt{}, ErrUnknownTool
@@ -561,7 +652,7 @@ func (r *Registry) propose(ctx context.Context, name string, args json.RawMessag
 		// never shown this one.
 		return Receipt{}, &ValidationError{Msg: fmt.Sprintf("%s is not available on the %s surface", t.Name, b.Surface)}
 	}
-	args, b, err := r.admitProposal(ctx, t, args, b)
+	args, b, err = r.admitProposal(ctx, t, args, b)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -637,6 +728,15 @@ func (r *Registry) Approve(ctx context.Context, id int64, patch json.RawMessage)
 // holds the args this call read — a no-patch approve never approves args
 // rewritten in between.
 func (r *Registry) ApproveSeen(ctx context.Context, id int64, patch json.RawMessage, seenArgsSHA256 string) (bool, error) {
+	return r.approveSeen(ctx, id, patch, seenArgsSHA256, func(row *db.AgentAction, args json.RawMessage) (bool, error) {
+		return r.db.ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
+	})
+}
+
+// approveSeen is ApproveSeen with the final write (land) given: every
+// check runs first, so a refused approve writes nothing.
+func (r *Registry) approveSeen(ctx context.Context, id int64, patch json.RawMessage, seenArgsSHA256 string,
+	land func(*db.AgentAction, json.RawMessage) (bool, error)) (bool, error) {
 	row, err := r.db.GetAgentAction(id)
 	if err != nil {
 		return false, err
@@ -665,7 +765,8 @@ func (r *Registry) ApproveSeen(ctx context.Context, id int64, patch json.RawMess
 			return false, err
 		}
 	}
-	return r.approveWithArgs(row, args)
+	ok, err := land(row, args)
+	return r.approveWithArgs(row, ok, err)
 }
 
 // revisedArgs is a pending row's args after the owner's patch (unchanged
@@ -701,8 +802,7 @@ func (r *Registry) Reject(id int64) (bool, error) {
 // landed after this one read the row — refused rather than approving what the
 // owner did not see. Without a patch args are the row's own, so the update
 // only pins them.
-func (r *Registry) approveWithArgs(row *db.AgentAction, args json.RawMessage) (bool, error) {
-	ok, err := r.db.ApproveAgentActionWithArgs(row.ID, row.ArgsJSON, string(args))
+func (r *Registry) approveWithArgs(row *db.AgentAction, ok bool, err error) (bool, error) {
 	if err != nil || ok {
 		return ok, err
 	}
@@ -745,6 +845,10 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	if err := directApplyGate(t, b); err != nil {
 		return nil, b, err
 	}
+	args, b, err = workbenchArgOf(ctx, r.db, t, args, b)
+	if err != nil {
+		return nil, b, err
+	}
 	if t.ValidateBinding != nil {
 		if err := t.ValidateBinding(b, args); err != nil {
 			return nil, b, err
@@ -759,6 +863,13 @@ func (r *Registry) admitProposal(ctx context.Context, t *Tool, args json.RawMess
 	}
 	if err := t.scope(ctx, r.db, args, b); err != nil {
 		return nil, b, err
+	}
+	if t.AcceptsWorkbenchArg && KnownChatSurface(b.Surface) {
+		// A chat row keeps the chat's context, not the workbench's
+		// (newProposalRow): the resolved workbench rides in its args.
+		if args, err = pinWorkbenchArg(args, b.WorkbenchID); err != nil {
+			return nil, b, err
+		}
 	}
 	return args, b, nil
 }
@@ -859,10 +970,11 @@ func (r *Registry) resolveTrust(t *Tool, args json.RawMessage, b Binding) (trust
 	if b.Surface == AutomationSurface {
 		return r.resolveAutomationTrust(t, args, b)
 	}
-	// The inbox and the inbox Tune chat are no trust places
-	// (trustSurfaceErr): a stray tool_trust row for either is never read, so
-	// their proposals always wait for Approve.
-	if t.External || t.AlwaysAsk || b.Surface == InboxSurface || b.Surface == SurfaceInboxTuning {
+	// The inbox, and the inbox Tune chat for its own Inbox tools, are no
+	// trust places (trustSurfaceErr): a stray tool_trust row there is never
+	// read, so those proposals always wait for Approve.
+	if t.External || t.AlwaysAsk || b.Surface == InboxSurface ||
+		(b.Surface == SurfaceInboxTuning && isInboxTuningOwnTool(t)) {
 		return TrustAsk, false, nil
 	}
 	if b.DirectApply {
@@ -922,8 +1034,11 @@ func (r *Registry) automationGrantOrTrust(t *Tool, b Binding) (Trust, bool, erro
 }
 
 // newProposalRow is the agent_actions row a proposal records. A workbench-bound
-// call stores its workbench in context_type/context_id, so Apply — possibly a
-// later `actions apply` — rebuilds the same binding (bindingOf). An
+// call off the chat surfaces (a workbench session's) stores its workbench in
+// context_type/context_id, so Apply — possibly a later `actions apply` —
+// rebuilds the same binding (bindingOf). A chat bound to a workbench keeps
+// its own context (its cards and get_action find the row by it); its
+// workbench tool rows carry the workbench in their args (admitProposal). An
 // automation run's call stores its run instead, even in a workbench
 // automation: the row must reach the Inbox strip with its run label (spec
 // §6.3), so the workbench context is not written for it.
@@ -937,7 +1052,7 @@ func newProposalRow(t *Tool, args json.RawMessage, trust Trust, b Binding) db.Ag
 	switch {
 	case b.AutomationRunID != 0:
 		ctxType, ctxID = AutomationContextType, strconv.FormatInt(b.AutomationRunID, 10)
-	case b.WorkbenchID != 0:
+	case b.WorkbenchID != 0 && !KnownChatSurface(b.Surface):
 		ctxType, ctxID = WorkbenchContextType, strconv.FormatInt(b.WorkbenchID, 10)
 	}
 	row := db.AgentAction{
@@ -975,10 +1090,14 @@ func bindingOf(row *db.AgentAction) Binding {
 // Exported for the MCP adapter's get_action, which reads agent_actions
 // directly rather than through a registry tool.
 func (r *Registry) WorkbenchAlive(ctx context.Context, b Binding) error {
+	b, err := b.live()
+	if err != nil {
+		return err
+	}
 	if b.WorkbenchID == 0 {
 		return nil
 	}
-	_, err := workbenchOf(ctx, r.db, b)
+	_, err = workbenchOf(ctx, r.db, b)
 	return err
 }
 
@@ -1056,6 +1175,10 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	if t.Access != AccessRead {
 		return nil, ErrNotReadable
 	}
+	b, err := b.live()
+	if err != nil {
+		return nil, err
+	}
 	if err := r.WorkbenchAlive(ctx, b); err != nil {
 		return nil, err
 	}
@@ -1068,6 +1191,10 @@ func (r *Registry) CallRead(ctx context.Context, name string, args json.RawMessa
 	}
 	if !json.Valid(args) {
 		return nil, &ValidationError{Msg: "arguments are not valid JSON"}
+	}
+	args, b, err = workbenchArgOf(ctx, r.db, t, args, b)
+	if err != nil {
+		return nil, err
 	}
 	if t.CompanyData {
 		return r.callCompanyRead(ctx, t, args, b)
@@ -1110,6 +1237,11 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	if row.Status != "approved" && row.Status != "failed" {
 		return nil, fmt.Errorf("%w: #%d is %s", ErrBadTransition, id, row.Status)
 	}
+	// A dismissed failed row is settled (db.TransitionAgentAction never
+	// moves one): its error stays, a fresh proposal is the way forward.
+	if row.Status == "failed" && row.DismissedAt != "" {
+		return nil, fmt.Errorf("%w: #%d is closed (%s); a fresh proposal is", ErrBadTransition, id, row.Error)
+	}
 	// A NoRetry tool's failed row is never run again, and its claim takes
 	// only `approved`: an Apply that read `approved` before another Apply
 	// failed the row must not re-run it (Call.Retry is false off that read).
@@ -1147,6 +1279,11 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	// row — an automation run's included, its workbench resolved from the run —
 	// must still belong to a live workbench and touch only its rows.
 	if call.Binding, err = r.automationWorkbench(call.Binding); err != nil {
+		return r.recordFailure(id, from, err)
+	}
+	// A chat's workbench tool row names its workbench in its pinned args:
+	// a workbench deleted since the propose fails here, before Execute.
+	if call.Args, call.Binding, err = workbenchArgOf(ctx, r.db, t, call.Args, call.Binding); err != nil {
 		return r.recordFailure(id, from, err)
 	}
 	if err := r.WorkbenchAlive(ctx, call.Binding); err != nil {

@@ -1,0 +1,12 @@
+{
+  "_comment": "The chat context types whose history the chat-history reads refuse: Go's boundConversation (internal/tools/chat_history.go) and Swift's EmbeddedChatReplay.historyUnreadableContextTypes. TestHistoryUnreadable_GoMatchesTheSharedList and EmbeddedChatReplayTests.testHistoryUnreadableMatchesTheSharedList keep both in step with this list.",
+  "context_types": [
+    "analytics_tuning",
+    "code_question",
+    "inbox_tuning",
+    "owner_ask_explain",
+    "review_reviewer",
+    "session_decision_discuss",
+    "spec_review_thread"
+  ]
+}

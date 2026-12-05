@@ -64,8 +64,9 @@ public struct InboxApprovalModel: Equatable, Sendable {
 
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`; ChatWire's `ChatAgentAction.noRetryTools`):
     /// a failed row of these tools offers no Retry and the tower refuses one; it offers Dismiss with "Ask Tune to
-    /// propose it again." (propose_inbox_route, FOLDER-02).
-    public static let noRetryTools: Set<String> = ["propose_inbox_route"]
+    /// propose it again." (propose_inbox_route, FOLDER-02). builtin_tool_call (a chat's built-in call, #2595) is
+    /// never re-run either: the chat that held it is gone.
+    public static let noRetryTools: Set<String> = ["builtin_tool_call", "propose_inbox_route"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
     public static func target(of card: Card) -> String? {
@@ -79,14 +80,15 @@ public struct InboxApprovalModel: Equatable, Sendable {
     }
 
     /// An approval verb, pinned to the arguments drawn; nil when no proposal
-    /// is named (`target`), since the tower would refuse it.
-    public func request(_ verb: ApprovalVerb, requestID: String) -> ActRequest? {
+    /// is named (`target`), since the tower would refuse it. `always`: an
+    /// approve with the built-in call card's Allow always rule (#2595).
+    public func request(_ verb: ApprovalVerb, requestID: String, always: Bool = false) -> ActRequest? {
         target.map { target in
             ActRequest(
                 requestID: requestID,
                 target: target,
                 verb: .approval,
-                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256)
+                params: ActParams(approvalVerb: verb, argsSHA256: approval?.argsSHA256, always: always ? true : nil)
             )
         }
     }

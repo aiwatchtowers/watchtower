@@ -4253,3 +4253,14 @@ CREATE TABLE IF NOT EXISTS watchman_instructions (
     updated_at TEXT NOT NULL,             -- RFC 3339 UTC
     PRIMARY KEY (scope, ref_id)
 );
+
+-- The owner's "Allow always" rules for a chat's built-in tools (00220). Edit
+-- covers Write/NotebookEdit, Read covers Grep/Glob/LS. pattern: a Bash program
+-- (plus subcommand), an Edit workbench folder, a Read folder or a WebFetch host.
+CREATE TABLE IF NOT EXISTS chat_tool_rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused (a stale Remove cannot hit a newer rule)
+    tool       TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch','Skill')),
+    pattern    TEXT NOT NULL,
+    created_at TEXT NOT NULL,             -- RFC 3339 UTC
+    UNIQUE (tool, pattern)
+);
