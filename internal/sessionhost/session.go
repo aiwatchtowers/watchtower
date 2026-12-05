@@ -11,6 +11,8 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
+
+	"watchtower/internal/agentkind"
 )
 
 // readChunk is the PTY read size; one read becomes one Output frame.
@@ -59,11 +61,12 @@ type session struct {
 	// held while waiting for anything but the write; taken before mu.
 	wmu sync.Mutex
 
-	mu     sync.Mutex // guards the fields below
-	modes  ModeTracker
-	conn   *conn
-	exited bool
-	code   *int
+	mu          sync.Mutex // guards the fields below
+	modes       ModeTracker
+	codexStatus codexProgramStatus
+	conn        *conn
+	exited      bool
+	code        *int
 	// reaped: cmd.Wait returned (the child is gone, its output may still
 	// drain). A Stop after this point finds the exit natural.
 	reaped bool
@@ -121,6 +124,9 @@ func (s *session) readLoop() {
 				s.ringWritten = nil
 			}
 			s.modes.Observe(chunk)
+			if s.agent == string(agentkind.Codex) {
+				s.codexStatus.observe(chunk)
+			}
 			if s.conn != nil {
 				s.conn.send(Output, chunk)
 			}
@@ -214,17 +220,22 @@ func (s *session) bracketedPaste() bool {
 
 // infoLocked returns the session's list entry. The caller holds s.mu.
 func (s *session) infoLocked() SessionInfo {
+	permissionPrompt := s.codexStatus.permissionPrompt
+	if s.reaped || s.exited {
+		permissionPrompt = nil
+	}
 	return SessionInfo{
-		Row:         s.key.row,
-		Run:         s.key.run,
-		Pid:         s.pid,
-		StartedAtMs: s.startedAt.UnixMilli(),
-		Exited:      s.exited,
-		Code:        s.code,
-		Scope:       s.scope,
-		Launch:      s.launch,
-		Agent:       s.agent,
-		Watched:     s.watched,
+		Row:                   s.key.row,
+		Run:                   s.key.run,
+		Pid:                   s.pid,
+		StartedAtMs:           s.startedAt.UnixMilli(),
+		Exited:                s.exited,
+		Code:                  s.code,
+		Scope:                 s.scope,
+		Launch:                s.launch,
+		Agent:                 s.agent,
+		Watched:               s.watched,
+		CodexPermissionPrompt: permissionPrompt,
 	}
 }
 
