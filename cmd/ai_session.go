@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -208,9 +209,12 @@ func sessionPromptOptions(cfg *config.Config, surface string, projectID int64, n
 
 // sessionWiring is what a provider backend needs from the command.
 type sessionWiring struct {
-	cfg           *config.Config
-	database      *db.DB
-	dbPath        string
+	cfg      *config.Config
+	database *db.DB
+	dbPath   string // as configured: the Desktop's sidecar files sit beside it
+	// mcpDBPath is the database file the handle has open, absolute, for the
+	// MCP server of a child running in the chat's folder ("" = dbPath).
+	mcpDBPath     string
 	conv          *db.ChatConversation
 	model         string
 	prompt        string
@@ -253,7 +257,7 @@ func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.Clau
 		Binary:          claude.FindBinary(w.cfg.ClaudePath),
 		Model:           w.model,
 		SystemPrompt:    ai.WithExternalDataRule(w.prompt, ext),
-		MCPConfig:       ai.ChatMCPConfig(w.dbPath, w.mcpArgs, ext),
+		MCPConfig:       ai.ChatMCPConfig(cmp.Or(w.mcpDBPath, w.dbPath), w.mcpArgs, ext),
 		Tools:           builtins.Tools,
 		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
 		DisallowedTools: ai.WithExternalDisallowed(builtins.Disallowed, ext),

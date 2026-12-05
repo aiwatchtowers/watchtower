@@ -152,8 +152,9 @@ func TestCodexChatMountsOnlyAChatServer(t *testing.T) {
 	t.Cleanup(func() { _ = database.Close() })
 	for _, surface := range []string{"main", "target"} {
 		conv := &db.ChatConversation{ID: 7, ContextType: "target", ContextID: "3"}
-		c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+		c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 			mcpArgs: sessionMCPArgs(surface, conv, filepath.Join(t.TempDir(), "turn"), 2)})
+		require.NoError(t, err)
 		assertChatServerArgs(t, "session "+surface, c.ArgsForTest("sys", "msg"))
 	}
 
@@ -183,8 +184,9 @@ func TestCodexSessionClient_MountsConnectionsPerLaunch(t *testing.T) {
 	database, err := db.Open(dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = database.Close() })
-	c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+	c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 		mcpArgs: []string{"--chat", "--surface", "main"}})
+	require.NoError(t, err)
 	override := func() string {
 		for _, a := range c.ArgsForTest("sys", "msg") {
 			if strings.HasPrefix(a, "mcp_servers=") {
@@ -241,6 +243,7 @@ func TestNewSessionBackend_OllamaWithoutAModelIsRefused(t *testing.T) {
 // chat — grants external tools one by one exactly like the one-shot client,
 // never a whole server, and hides the denied ones.
 func TestClaudeSessionOptions_QC02PerToolAllowlist(t *testing.T) {
+	ai.SetChatBuiltinsForTest(t, false) // the built-in lists with the kill switch off
 	ext := []ai.ExternalMCPServer{{Name: "acme", Kind: "http", URL: "https://example.com/mcp",
 		AllowTools: []string{"getIssue"}, DenyTools: []string{"createIssue"}}}
 	opts := claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db",
@@ -255,7 +258,7 @@ func TestClaudeSessionOptions_QC02PerToolAllowlist(t *testing.T) {
 
 	// With the chat built-ins on (#2595) the external tools are still
 	// granted one by one; the built-ins behind the gate are never pre-allowed.
-	ai.SetChatBuiltinsForTest(t, true)
+	ai.SetChatBuiltinsForTest(t, true) // the shipped value, after the off half
 	opts = claudeSessionOptions(sessionWiring{cfg: &config.Config{}, dbPath: "/tmp/wt.db",
 		conv: &db.ChatConversation{}}, ext)
 	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent", opts.AllowedTools)
@@ -296,8 +299,9 @@ func TestCodexTurn_WebSearchFlagMatchesPrompt(t *testing.T) {
 	t.Cleanup(func() { _ = database.Close() })
 	for _, surface := range []string{"main", "target"} {
 		conv := &db.ChatConversation{ID: 7}
-		c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+		c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 			mcpArgs: sessionMCPArgs(surface, conv, filepath.Join(t.TempDir(), "turn"), 0)})
+		require.NoError(t, err)
 		require.True(t, sessionPromptOptions(cfg, surface, 0, time.Now(), chat.ClaudeAIPrompt{}).WebSearch, surface)
 		assert.Equal(t, []string{`web_search="cached"`}, webSearchValues(c.ArgsForTest("sys", "msg")), surface)
 	}

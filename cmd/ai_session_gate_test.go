@@ -121,6 +121,7 @@ func TestAISession_PromptOptionsClaudeAIByProvider(t *testing.T) {
 }
 
 func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
+	ai.SetChatBuiltinsForTest(t, false) // pins the kill switch's claude.ai set
 	claudeAILoginEnv(t)
 	dbPath := filepath.Join(t.TempDir(), "watchtower.db")
 	require.NoError(t, chat.WriteConnectorsFile(connectorsFilePath(dbPath), chat.ConnectorSnapshot{
@@ -172,9 +173,10 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	// The chat built-ins on (#2595): the chat set plus Artifact, the
 	// path-free built-ins pre-allowed and nothing gated, and the same gate
 	// deciding the built-ins with the owner's rules read per call.
-	ai.SetChatBuiltinsForTest(t, true)
+	ai.SetChatBuiltinsForTest(t, true) // the shipped value, after the off half
 	cfg.AI.ClaudeAI.DisabledConnectors = []string{"Gmail"}
-	opts = withChatBuiltins(withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink), w.database, sink)
+	own := chatPlace{cwd: "/ws/chat-work/5", own: true, release: func() {}}
+	opts = withChatBuiltins(withClaudeAI(claudeSessionOptions(w, ext), w, ext, sink), w.database, sink, own)
 	assert.Equal(t, ai.ClaudeAISessionBuiltinTools, opts.Tools)
 	assert.Equal(t, "mcp__watchtower,mcp__acme__getIssue,ToolSearch,WebSearch,TodoWrite,Agent", opts.AllowedTools)
 	hidden = strings.Split(opts.DisallowedTools, ",")
@@ -188,6 +190,10 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	assert.Same(t, sink, opts.Gate.Sink)
 	assert.Same(t, w.claudeAI.publish, opts.Gate.Publish, "claude.ai mode's gate, with the built-in branch on")
 	require.NotNil(t, opts.Gate.Builtin)
+	assert.Equal(t, "/ws/chat-work/5", opts.Gate.Builtin.Cwd)
+	assert.Equal(t, "/ws/chat-work/5", opts.Gate.Builtin.OwnWorkDir, "edits in the chat's own folder need no card")
+	assert.Empty(t, opts.Gate.Builtin.WorkbenchFolder)
+	assert.Equal(t, "/ws/chat-work/5", opts.Gate.WorkDir, "every card records the child's cwd")
 	require.NotNil(t, opts.Gate.LoadRules)
 	require.NoError(t, w.database.AddChatToolRule("Bash", "git status"))
 	rules, err := opts.Gate.LoadRules()
@@ -195,10 +201,14 @@ func TestClaudeSessionOptions_ClaudeAIModeWiring(t *testing.T) {
 	require.Len(t, rules, 1)
 
 	// Outside claude.ai mode the session gets a gate of its own.
-	plain := withChatBuiltins(claudeSessionOptions(w, nil), w.database, sink)
+	bench := chatPlace{cwd: "/repo/acme", folder: true, release: func() {}}
+	plain := withChatBuiltins(claudeSessionOptions(w, nil), w.database, sink, bench)
 	require.NotNil(t, plain.Gate)
 	assert.NotNil(t, plain.Gate.Policy.Disabled)
-	assert.NotNil(t, plain.Gate.Builtin)
+	require.NotNil(t, plain.Gate.Builtin)
+	assert.Equal(t, "/repo/acme", plain.Gate.Builtin.WorkbenchFolder, "a workbench chat's edits get a card")
+	assert.Empty(t, plain.Gate.Builtin.OwnWorkDir)
+	assert.Equal(t, "/repo/acme", plain.Gate.WorkDir)
 	assert.Equal(t, ai.SessionBuiltinTools, plain.Tools)
 }
 
@@ -601,6 +611,7 @@ func TestAISession_ClaudeAIGateEndToEnd(t *testing.T) {
 // With an API key in the environment the session runs exactly as before
 // claude.ai mode — today's argv — and Settings learns why.
 func TestClaudeSessionOptions_APIKeyEnvTurnsClaudeAIOff(t *testing.T) {
+	ai.SetChatBuiltinsForTest(t, false) // pins the argv with the kill switch off
 	claudeAILoginEnv(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-test")
 	bin, dir := gateFakeClaude(t)

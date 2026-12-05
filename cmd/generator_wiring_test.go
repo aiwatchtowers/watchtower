@@ -139,8 +139,7 @@ func TestNewQueryClientWiresEnabledExternalConnections(t *testing.T) {
 	require.NoError(t, err)
 	defer cleanup()
 
-	c, ok := client.(*ai.Client)
-	require.True(t, ok, "claude provider must build *ai.Client, got %T", client)
+	c := claudeLeafClient(t, client) // a machine without the sandbox wraps it in the notice
 
 	servers := c.ExternalServersForTest()
 	require.Len(t, servers, 1)
@@ -177,8 +176,7 @@ func TestNewQueryClientMountsExternalConnectionsOnEveryChatSurface(t *testing.T)
 		client, cleanup, err := newQueryClient(cfg, dbPath, transport.Options{})
 		require.NoError(t, err)
 		defer cleanup()
-		c, ok := client.(*ai.Client)
-		require.True(t, ok, "claude provider must build *ai.Client, got %T", client)
+		c := claudeLeafClient(t, client) // a machine without the sandbox wraps it in the notice
 		return c.ExternalServersForTest()
 	}
 
@@ -235,8 +233,7 @@ func TestNewQueryClientExternalConnectionsMissingTableDegradesGracefully(t *test
 	require.NoError(t, err)
 	defer cleanup()
 
-	c, ok := client.(*ai.Client)
-	require.True(t, ok, "claude provider must build *ai.Client, got %T", client)
+	c := claudeLeafClient(t, client) // a machine without the sandbox wraps it in the notice
 	assert.Empty(t, c.ExternalServersForTest())
 }
 

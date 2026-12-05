@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -46,7 +47,7 @@ type transportWiring struct {
 	// permission gate (#2595, with ai.ChatBuiltinsOn) and returns the
 	// gate's cleanup; nil = the transport has no gate (its chat runs keep
 	// their own flags).
-	queryChatGate func(q ai.Provider, w queryGateWiring) (func(), error)
+	queryChatGate func(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error)
 }
 
 // queryGateWiring is what a one-shot chat run's gate is built from.
@@ -133,61 +134,123 @@ func quickConnectionEnv(provider string) []string {
 	return nil
 }
 
-// newClaudeChatBackend is the warm claude session.
+// newClaudeChatBackend is the warm claude session. Its child runs in the
+// chat's folder (resolveChatPlace: the workbench's home folder or its own
+// chat-work/<id>, fixed for the session's life) inside the file sandbox;
+// without the sandbox it gets no built-in that touches a file or runs a
+// command, and its first turn says so.
 func newClaudeChatBackend(w sessionWiring) (chat.Backend, error) {
-	ext := loadExternalMCPServers(w.cfg, w.dbPath)
+	// The session's open handle, never the configured name again: a link
+	// retargeted since the open cannot mount another database's Quick
+	// Connections.
+	ext := loadExternalMCPServersFrom(w.cfg, w.database, nil)
 	if w.onMounted != nil {
 		w.onMounted(ext)
 	}
+	place, err := resolveChatPlace(w.database, w.conv.ID, w.conv.ContextType, w.conv.ContextID,
+		aiSessionFlagChatWorkbench, "", w.warn)
+	if err != nil {
+		return nil, fmt.Errorf("preparing the chat's folder: %w", err)
+	}
+	if w.claudeAI.publish != nil {
+		// A relative publish path resolves where the child runs.
+		w.claudeAI.publish.SetCwd(place.cwd)
+	}
+	// The child runs in the chat's folder: its MCP server gets the file the
+	// handle has open, never a relative path.
+	w.mcpDBPath = place.dbFile
 	opts := claudeSessionOptions(w, ext)
-	release := func() {}
-	if w.claudeAI.mode.On || ai.ChatBuiltinsOn() {
+	opts.WorkDir, opts.WorkbenchWorkDir = place.cwd, place.folder
+	sandbox, err := chatSandboxFor(place.cwd)
+	if err != nil {
+		warnSandboxless(w.warn, err)
+		opts = withoutBuiltins(opts, ext)
+	} else {
+		opts.Sandbox = sandbox
+	}
+	builtins := sandbox != nil && ai.ChatBuiltinsOn()
+	release := place.release
+	if w.claudeAI.mode.On || builtins {
 		sink := newRegistrySinkFor(buildToolRegistry(w.cfg, w.database), w.database, tools.Binding{
 			Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 			ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		}, w.warn)
 		// Held until the backend closes (a provider switch, the session's
 		// end); the kernel frees it if the process dies first.
-		release = sink.holdLease(chatLeaseDir(w.dbPath))
+		releaseLease := sink.holdLease(place.leaseDir())
+		release = func() { releaseLease(); place.release() }
 		if w.claudeAI.mode.On {
 			opts = withClaudeAI(opts, w, ext, sink)
 		}
-		if ai.ChatBuiltinsOn() {
-			opts = withChatBuiltins(opts, w.database, sink)
+		if builtins {
+			opts = withChatBuiltins(opts, w.database, sink, place)
 		}
 	}
 	return &leasedBackend{Backend: chat.NewClaudeBackend(opts), release: release}, nil
 }
 
-// newClaudeQueryChatGate switches a one-shot Claude chat run onto the
-// stream-json input with the chat's permission gate answering every
-// can_use_tool: the CLI child runs inside the chat's file sandbox (CHAT-05),
-// keeps --strict-mcp-config and sees the chat built-ins. Without the sandbox
-// the run keeps the earlier flags (no built-ins at all).
-func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (func(), error) {
+// newClaudeQueryChatGate puts a one-shot Claude chat run in the chat's
+// folder (resolveChatPlace, held for the run) with no settings source, and
+// switches it onto the stream-json input with the chat's permission gate
+// answering every can_use_tool: the CLI child runs inside the chat's file
+// sandbox (CHAT-05), keeps --strict-mcp-config and sees the chat built-ins.
+// Without the sandbox the run gets ToolSearch alone — a read-folder run
+// (a code question, an ask's or a review round's chat) too: it keeps its
+// folder as the cwd, never its file reads without the sandbox and the
+// gate — and its reply starts with ai.SandboxlessNotice. The returned
+// querier is the one to run.
+func newClaudeQueryChatGate(q ai.Provider, w queryGateWiring) (ai.Provider, func(), error) {
 	c, ok := q.(*ai.Client)
 	if !ok {
-		return nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
+		return nil, nil, fmt.Errorf("the claude querier is a %T, not the claude client", q)
 	}
-	sandbox, err := aiSessionSandbox()
+	database, err := db.Open(w.dbPath)
 	if err != nil {
-		fmt.Fprintf(w.warn, "chat built-ins are off: the file sandbox is not available: %v\n", err)
-		return func() {}, nil
+		return nil, nil, fmt.Errorf("opening the database for the chat gate: %w", err)
 	}
-	g, closeGate, err := newQueryChatGate(w.cfg, w.dbPath, w.readFolder, w.warn)
+	place, err := resolveChatPlace(database, aiFlagConversation, aiFlagContextType, aiFlagContextID,
+		aiFlagChatWorkbench, w.readFolder, w.warn)
 	if err != nil {
-		return nil, err
+		_ = database.Close()
+		return nil, nil, fmt.Errorf("preparing the chat's folder: %w", err)
+	}
+	cleanup := func() { place.release(); _ = database.Close() }
+	// The child runs in another folder: its MCP server gets the file the
+	// handle has open, never a relative path.
+	c.SetDBPath(place.dbFile)
+	if w.readFolder == "" {
+		c.SetChatWorkDir(place.cwd)
+	}
+	sandbox, err := chatSandboxFor(place.cwd)
+	if err != nil {
+		warnSandboxless(w.warn, err)
+		if w.readFolder != "" {
+			// The folder stays the cwd; its file reads go (the cwd is not
+			// the tool grant): a chat run in it is a chat run like any other.
+			c.SetReadFolder("")
+			c.SetChatWorkDir(place.cwd)
+		}
+		return sandboxlessQuerier{q}, cleanup, nil
+	}
+	g, closeGate, err := newQueryChatGate(w.cfg, database, place, w.warn)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
 	}
 	c.SetStreamJSONInput(true)
 	c.SetStreamJSONHooks(ai.StreamJSONHooks{Gate: g, Wrap: sandbox.Command})
-	return closeGate, nil
+	return q, func() { closeGate(); cleanup() }, nil
 }
 
 // newCodexChatBackend is stateless per turn: the backend replays the
 // active path every turn. The MCP server reads the running turn from the
 // turn file.
 func newCodexChatBackend(w sessionWiring) (chat.Backend, error) {
-	return chat.NewTurnBackend(codexSessionClient(w), w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
+	c, err := codexSessionClient(w)
+	if err != nil {
+		return nil, err
+	}
+	return chat.NewTurnBackend(c, w.database, w.conv.ID, chat.WithSystemPrompt(w.prompt)), nil
 }
 
 // newRuntimeBChatBackend is the ollama session's loop. Ollama ships no
@@ -212,9 +275,16 @@ func newRuntimeBChatBackend(w sessionWiring) (chat.Backend, error) {
 // separate). Stop
 // and close cancel the turn: the whole process group goes (ai.ConfigureChild).
 // The session alone searches the web, as only the Claude session unhides
-// WebSearch (ask #533; the prompt reads the capability row).
-func codexSessionClient(w sessionWiring) *codex.Client {
-	c := codex.NewClient(w.model, w.dbPath, w.cfg.CodexPath)
+// WebSearch (ask #533; the prompt reads the capability row). Codex runs in
+// a neutral folder, so its MCP server gets the file the session's handle
+// has open, absolute (chat.DatabaseFile), never the configured name — a
+// relative one would open another database there.
+func codexSessionClient(w sessionWiring) (*codex.Client, error) {
+	file, err := chat.DatabaseFile(w.database)
+	if err != nil {
+		return nil, err
+	}
+	c := codex.NewClient(w.model, cmp.Or(file, w.dbPath), w.cfg.CodexPath)
 	c.SetMCPArgs(w.mcpArgs)
 	c.SetWebSearch()
 	c.SetExternalMCPLoader(func() []ai.ExternalMCPServer {
@@ -227,7 +297,7 @@ func codexSessionClient(w sessionWiring) *codex.Client {
 	}
 	// CHAT-04 (spec §9): the client always routes the system prompt and
 	// replayed history through stdin, never this process's argv.
-	return c
+	return c, nil
 }
 
 // runtimeBSessionClient is the ollama chat session's loop (runtime B): the

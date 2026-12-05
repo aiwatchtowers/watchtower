@@ -71,7 +71,6 @@ cat > /dev/null
 // own goroutine, reports the tool result by id, ends the input after the
 // result event, and tells the gate the child ended — once, after it exited.
 func TestQuery_StreamJSONGateAnswersAndHearsResults(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	for _, events := range []bool{false, true} {
 		dir := t.TempDir()
 		cl := gatedChatClient(t, "")
@@ -176,7 +175,6 @@ func runGatedQuery(t *testing.T, cl *Client, message string) (string, error) {
 // nobody sends — and fails with errOversizedProtocolLine. A skipped huge
 // tool result (a user line) does not.
 func TestQuery_GatedSkippedControlLineCancelsTheChild(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	old := maxStreamLine
 	maxStreamLine = 256
 	t.Cleanup(func() { maxStreamLine = old })
@@ -195,7 +193,6 @@ read -r answer
 // After its result a gated child that keeps its output open is cut after
 // streamDrainGrace; the turn's result stands.
 func TestQuery_GatedDrainIsBounded(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	old := streamDrainGrace
 	streamDrainGrace = 50 * time.Millisecond
 	t.Cleanup(func() { streamDrainGrace = old })
@@ -214,7 +211,6 @@ sleep 60
 
 // The same on the synchronous gated path (QuerySync's stream-json run).
 func TestQuerySync_GatedSkippedControlLineCancelsTheChild(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	old := maxStreamLine
 	maxStreamLine = 256
 	t.Cleanup(func() { maxStreamLine = old })
@@ -249,7 +245,6 @@ func (g *blockingGate) Control(line string, write func(string) error) {
 // write, the drain bound cuts the child, and the result stands
 // (codex r1 P2-4).
 func TestQuery_GatedCloseNeverWaitsForABlockedWrite(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	old := streamDrainGrace
 	streamDrainGrace = 50 * time.Millisecond
 	t.Cleanup(func() { streamDrainGrace = old })
@@ -272,7 +267,6 @@ exec sleep 60
 // A result the child writes right after a lost protocol line is never read
 // as the run's success: forwarding stops at the loss (codex r1 P2-5).
 func TestQuerySync_GatedResultAfterLostLineIsNotASuccess(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	old := maxStreamLine
 	maxStreamLine = 256
 	t.Cleanup(func() { maxStreamLine = old })
@@ -293,7 +287,6 @@ exec sleep 60
 // session-id channel a caller left unread (live item-8 probe, 2026-12-04:
 // the run blocked 14 min on the second send).
 func TestQuery_GatedSecondResultNeverBlocks(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	cl := gatedChatClient(t, "")
 	cl.SetStreamJSONHooks(StreamJSONHooks{Gate: &recordingGate{}, Wrap: unwrapped})
 	cl.claudeCmd = writeReapedMockClaude(t, `read -r msg

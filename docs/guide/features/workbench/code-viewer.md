@@ -89,7 +89,7 @@ action: hotkey:ask-ai
 
 Select code and press ⌘I (**Ask AI**), or press ⌘↩ in Open Quickly. A small popover answers about the selection, or the cursor line, using the code around it and the index. If the answer suggests a change, **Apply** puts it in the editor as one undo step. The **Questions** tab of the inspector lists past questions.
 
-The assistant reads the folder with read-only tools to answer. A model that cannot read files, such as a local Ollama model, answers only from the code around your question. To continue in an agent session, use **Hand to Session** (⌥⌘↩): it pastes the conversation into a running session or a new one.
+With Claude, the assistant works in the workbench folder inside a file sandbox. It reads the folder freely. An edit, a command or a web fetch waits for your **Allow** on a card in the chat, unless an **Allow always** rule you saved covers it. Without the sandbox it reads nothing and says **Commands and file access are off: the file sandbox is unavailable.** With Codex it reads the folder read-only and changes nothing. A model that cannot read files, such as a local Ollama model, answers only from the code around your question. To continue in an agent session, use **Hand to Session** (⌥⌘↩): it pastes the conversation into a running session or a new one.
 
 ## Using it
 

@@ -15,7 +15,6 @@ import (
 // neither the read-folder option nor the chat built-ins (a run without the
 // chat's gate) move a single flag of an ordinary run.
 func TestBuildArgs_WithoutReadFolderIsUnchanged(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	c := NewClient("claude-sonnet-4-6", "", "")
 	args, stdin, err := buildArgsT(t, c, "sys", "hello", "stream-json")
 	require.NoError(t, err)
@@ -79,7 +78,6 @@ func TestBuildArgs_ReadFolderUnhidesOnlyTheReadTools(t *testing.T) {
 // the folder: its reads are not pre-allowed (the gate passes those inside
 // the folder without a card), and the folder's settings still never load.
 func TestBuildArgs_ReadFolderGatedIsTheChatSetInTheFolder(t *testing.T) {
-	SetChatBuiltinsForTest(t, true)
 	args, _, err := buildArgsT(t, gatedChatClient(t, "/work/acme"), "sys", "hello", "stream-json")
 	require.NoError(t, err)
 	assertFlagValue(t, args, "--tools", ChatBuiltinTools)
@@ -98,7 +96,6 @@ func TestBuildArgs_ReadFolderKeepsExternalDenyList(t *testing.T) {
 	require.NoError(t, err)
 	assertFlagValue(t, args, "--disallowedTools", ReadOnlyFolderDisallowedTools+",mcp__trello__create_card")
 
-	SetChatBuiltinsForTest(t, true)
 	g := gatedChatClient(t, "/work/acme")
 	g.SetExternalMCPServers([]ExternalMCPServer{{Name: "trello", Kind: "stdio", Command: "x", DenyTools: []string{"create_card"}}})
 	args, _, err = buildArgsT(t, g, "sys", "hello", "stream-json")
@@ -142,7 +139,6 @@ printf '{"type":"result","subtype":"success","result":"","session_id":"s1"}\n'`)
 	assert.NotEqual(t, folder, got, "without a read folder the CLI never runs in it")
 
 	// A gated chat run (stream-json input) runs in the folder too.
-	SetChatBuiltinsForTest(t, true)
 	gated := gatedChatClient(t, folder)
 	gated.claudeCmd = writeMockClaude(t, `read -r msg
 printf '{"type":"assistant","message":{"content":[{"type":"text","text":"%s"}]}}\n' "$(pwd -P)"
@@ -158,4 +154,28 @@ printf '{"type":"result","subtype":"success","result":"","session_id":"s1"}\n'`)
 	for range sidCh {
 	}
 	assert.Equal(t, folder, text.String())
+}
+
+// TestChatRun_NoSettingSources (#2595 Task 8): a one-shot chat run runs its
+// CLI in the chat's folder (SetChatWorkDir) and loads no settings source,
+// gated or not, so a workbench's .claude hooks and agents never run on a
+// chat turn; a read folder still decides the cwd; an ordinary run keeps
+// project,local.
+func TestChatRun_NoSettingSources(t *testing.T) {
+	own := filepath.Join(t.TempDir(), "chat-work", "7")
+	for name, cl := range map[string]*Client{"plain": NewClient("sonnet", "/tmp/w.db", ""),
+		"gated": gatedChatClient(t, "")} {
+		cl.SetChatWorkDir(own)
+		args, _, err := buildArgsT(t, cl, "sys", "hi", "stream-json")
+		require.NoError(t, err)
+		assertFlagValue(t, args, "--setting-sources", "")
+		assert.Equal(t, own, cl.workDir(), name)
+	}
+	folder := NewClient("sonnet", "/tmp/w.db", "")
+	folder.SetReadFolder("/work/acme")
+	folder.SetChatWorkDir(own)
+	assert.Equal(t, "/work/acme", folder.workDir(), "the read folder wins")
+	ordinary, _, err := buildArgsT(t, NewClient("sonnet", "/tmp/w.db", ""), "sys", "hi", "stream-json")
+	require.NoError(t, err)
+	assertFlagValue(t, ordinary, "--setting-sources", "project,local")
 }

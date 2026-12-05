@@ -219,7 +219,7 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		if err := connectProbeCheck(cfg.AI.Provider); err != nil {
 			return nil, noop, err
 		}
-		opts.DBPath, opts.Model = dbPath, model
+		opts.DBPath, opts.Model = childDBPath(dbPath), model
 		opts.BrowserProbe = true
 		// Nor does the probe's child inherit them from this process.
 		opts.ChildEnv = connectProbeEnv(os.Environ())
@@ -234,7 +234,7 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 			return nil, noop, providers.CapabilityError(cfg.AI.Provider, providers.ToolPreflight,
 				errors.New("this provider cannot guide a connection"))
 		}
-		opts.DBPath, opts.Model = dbPath, model
+		opts.DBPath, opts.Model = childDBPath(dbPath), model
 		opts.MCPArgs = []string{"--connect", aiFlagConnectService}
 		opts.MCPEnvVars = []string{connectwire.SocketEnv, connectwire.TokenEnv}
 		opts.Browser = connectplay.Mode(aiFlagConnectMode) == connectplay.ModeBrowser && c.Connect == caps.ConnectBrowser
@@ -274,7 +274,7 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 		return loop, func() { _ = database.Close() }, nil
 	}
 
-	opts.DBPath, opts.Model = dbPath, model
+	opts.DBPath, opts.Model = childDBPath(dbPath), model
 	if toolSet == "chat" {
 		opts.MCPArgs = chatMCPArgs() // the MCP-child transports reach tools via the MCP subprocess
 		if quickConnectionsOn(aiFlagSurface) {
@@ -284,11 +284,11 @@ func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Option
 	q := buildQuerier(cfg, opts)
 	if gate := wiringFor(cfg.AI.Provider).queryChatGate; aiFlagTools == "chat" && gate != nil && ai.ChatBuiltinsOn() {
 		// The chat's built-ins behind the owner's card (#2595).
-		closeGate, err := gate(q, queryGateWiring{cfg: cfg, dbPath: dbPath, readFolder: opts.ReadFolder, warn: os.Stderr})
+		gated, closeGate, err := gate(q, queryGateWiring{cfg: cfg, dbPath: dbPath, readFolder: opts.ReadFolder, warn: os.Stderr})
 		if err != nil {
 			return nil, noop, err
 		}
-		return q, closeGate, nil
+		return gated, closeGate, nil
 	}
 	return q, noop, nil
 }

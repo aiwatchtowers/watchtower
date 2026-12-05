@@ -1093,3 +1093,16 @@ func TestWithExternalDataRule(t *testing.T) {
 	assert.Equal(t, ExternalDataRule(ext), WithExternalDataRule("", ext))
 	assert.Contains(t, ExternalDataRule(ext), "`a`, `b`")
 }
+
+// TestClient_SetDBPathKeepsTheLastFile (#2595 fix round 3): an empty path
+// keeps the file already set — a chat run never loses its MCP server's
+// database — and a client built without a database stays without one.
+func TestClient_SetDBPathKeepsTheLastFile(t *testing.T) {
+	c := NewClient("sonnet", "rel.db", "/bin/false")
+	c.SetDBPath("/data/acme/watchtower.db")
+	c.SetDBPath("")
+	assert.Equal(t, "/data/acme/watchtower.db", c.dbPath)
+	none := NewClient("sonnet", "", "/bin/false")
+	none.SetDBPath("/data/acme/watchtower.db")
+	assert.Empty(t, none.dbPath, "no MCP server is added")
+}

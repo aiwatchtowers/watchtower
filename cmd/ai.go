@@ -315,6 +315,33 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	return q.Prompt, q.SystemPrompt, nil
 }
 
+// childDBPath is dbPath as a CLI child's MCP server is handed it: the
+// child runs in another folder (codex in a neutral folder or the read
+// folder, a chat in its own), where a relative path would open another
+// database. A relative path — and a relative "file:" URI — is anchored to
+// this process's folder by plain joining, never cleaned: "link/../wt.db"
+// stays the file the OS resolves through the link, as this process opens
+// it. ":memory:", an absolute path and an absolute URI are kept; so is
+// the path when the folder cannot be read.
+func childDBPath(dbPath string) string {
+	path, uri := dbPath, strings.HasPrefix(dbPath, "file:")
+	if uri {
+		path = strings.TrimPrefix(dbPath, "file:")
+	}
+	if path == "" || path == ":memory:" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "?") {
+		return dbPath
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return dbPath
+	}
+	anchored := strings.TrimSuffix(cwd, "/") + "/" + path
+	if uri {
+		return "file:" + anchored
+	}
+	return anchored
+}
+
 func runAIQuery(cmd *cobra.Command, args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	if aiFlagEvents != "v1" && aiFlagEvents != "v2" {

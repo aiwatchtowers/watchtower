@@ -84,6 +84,7 @@ func (e *Engine) discard(ctx context.Context, conv int64) error {
 	}
 	e.admit()
 	e.mu.Unlock()
+	e.removeWorkDir(conv)
 	return nil
 }
 

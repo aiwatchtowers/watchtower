@@ -128,16 +128,37 @@ func TestAIQueryReadFolder_CodexRefusesToolsChat(t *testing.T) {
 }
 
 // On claude (the chat gate) a read-folder run takes the chat tools: it runs
-// in the folder with the folder's reads, as a code question's turn does.
+// in the folder with the chat's built-ins behind the gate (#2595 Task 8:
+// the built-ins ship on), as a code question's turn does. The run is this
+// binary in a child process, so it meets the machine's own sandbox: where
+// none runs (Linux CI) it keeps the folder as its cwd with ToolSearch
+// alone and says so (TestChatChild_ReadFolderWithoutSandboxHasNoFileReads
+// pins that in-process; TestChatChild_CardCwdIsTheChildsCwd the gated one
+// with a stand-in sandbox).
 func TestAIQueryReadFolder_ClaudeAcceptsToolsChat(t *testing.T) {
 	f := newReadFolderFixture(t)
 	code, stdout, stderr := f.run(t, "--read-folder", f.folder, "--tools", "chat", "--surface", "main",
 		"--conversation", "1", "--turn", "t1", "--context-type", "code_question", "--context-id", "1:a.go:1")
 	require.Equal(t, 0, code, stderr)
-	parts := strings.Split(firstText(t, stdout), "|")
+	_, sandboxErr := aiSessionSandbox() // the binary's own default (no test swaps it here)
+	text := firstText(t, stdout)
+	if sandboxErr != nil {
+		assert.Equal(t, ai.SandboxlessNotice+"\n\n", text, "the reply opens with the notice")
+		for i, line := range stdout {
+			if strings.Contains(line, "|") {
+				text = firstText(t, stdout[i:])
+				break
+			}
+		}
+	}
+	parts := strings.Split(text, "|")
 	require.Len(t, parts, 4)
 	assert.Equal(t, f.folder, parts[0], "cwd is the folder")
-	assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "the folder's reads, as without the tools")
+	if sandboxErr != nil {
+		assert.Equal(t, ai.ToolSearchTool, parts[3], "no sandbox: no file reads (%v)", sandboxErr)
+		return
+	}
+	assert.Equal(t, ai.ChatBuiltinTools, parts[3], "the chat's built-ins, behind the gate")
 	args, err := os.ReadFile(filepath.Join(filepath.Dir(f.config), "last-args"))
 	require.NoError(t, err)
 	assert.Contains(t, string(args), `"--chat","--surface","main","--conversation","1","--turn","t1"`,
@@ -204,7 +225,19 @@ func TestAIQuery_ReadFolderToolsChatRoutedToCodexDropsTheTools(t *testing.T) {
 	leaf, cleanup, err = routedQueryLeaf(cfg, dbPath, transport.Options{ReadFolder: folder}, "chat")
 	require.NoError(t, err)
 	cleanup()
-	assert.Contains(t, strings.Join(leaf.(*ai.Client).ArgsForTest("sys", "user"), " "), "--chat")
+	assert.Contains(t, strings.Join(claudeLeafClient(t, leaf).ArgsForTest("sys", "user"), " "), "--chat")
+}
+
+// claudeLeafClient is the claude client of a one-shot leaf, through the
+// notice wrapper a machine without the file sandbox puts on it.
+func claudeLeafClient(t *testing.T, p ai.Provider) *ai.Client {
+	t.Helper()
+	if s, ok := p.(sandboxlessQuerier); ok {
+		p = s.Provider
+	}
+	c, ok := p.(*ai.Client)
+	require.True(t, ok, "%T", p)
+	return c
 }
 
 // promptRecorder is a leaf that keeps the system prompt it was asked with.

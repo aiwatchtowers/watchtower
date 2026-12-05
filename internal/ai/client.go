@@ -198,6 +198,9 @@ type Client struct {
 	// with its file-read tools allowed and unhidden and no settings files
 	// loaded. Empty = today's run in os.TempDir().
 	readFolder string
+	// chatWorkDir, when set (SetChatWorkDir), is a chat run's folder: the
+	// CLI runs there and loads no settings files. Empty = not a chat run.
+	chatWorkDir string
 	// watchtowerTools narrows the watchtower allowlist from the whole server
 	// to these tools when watchtowerToolsSet (SetWatchtowerTools); an empty
 	// set then allows no watchtower tool at all.
@@ -357,6 +360,24 @@ func (c *Client) SetExternalMCPServers(s []ExternalMCPServer) { c.externalServer
 // board drift check, and a read run must start none of them. dir must
 // already be resolved to a workbench folder (cmd's resolveReadFolder).
 func (c *Client) SetReadFolder(dir string) { c.readFolder = dir }
+
+// SetChatWorkDir marks the run a chat run working in dir (#2595, spec
+// 2026-12-03 §3): its CLI child runs there — the chat's workbench folder or
+// its own chat-work/<id> — and loads no settings files (`--setting-sources
+// ""`), so a workbench's .claude hooks (the ask guard, the board drift Stop
+// hook) and project agents never run on a chat turn. A read folder
+// (SetReadFolder) still decides where the child runs.
+func (c *Client) SetChatWorkDir(dir string) { c.chatWorkDir = dir }
+
+// SetDBPath points the MCP server's --db-path at path (the database file a
+// chat run's handle has open, absolute: the child runs in the chat's
+// folder, where a relative path names another file). A client built with
+// no database stays without its MCP server.
+func (c *Client) SetDBPath(path string) {
+	if c.dbPath != "" && path != "" {
+		c.dbPath = path
+	}
+}
 
 // ArgsForTest returns the argv a QuerySync would run (tests outside this
 // package: cmd's spec reviewer wiring). Nothing is written to disk: the
@@ -530,19 +551,25 @@ func (c *Client) disallowedTools() string {
 }
 
 // settingSources is the --setting-sources value: none for a read-folder run
-// (the folder's own .claude settings carry hooks), project and local otherwise.
+// or a chat run (the folder's own .claude settings carry hooks), project and
+// local otherwise.
 func (c *Client) settingSources() string {
-	if c.readFolder != "" {
+	if c.readFolder != "" || c.chatWorkDir != "" {
 		return ""
 	}
 	return "project,local"
 }
 
-// workDir is where the CLI runs: the read folder, or a TCC-neutral
-// directory so the Node-based CLI never inherits a parent CWD inside
-// ~/Documents or ~/Desktop (macOS Files & Folders prompts attributed to
-// Watchtower).
-func (c *Client) workDir() string { return QueryWorkDir(c.readFolder) }
+// workDir is where the CLI runs: the read folder, the chat's folder, or a
+// TCC-neutral directory so the Node-based CLI never inherits a parent CWD
+// inside ~/Documents or ~/Desktop (macOS Files & Folders prompts attributed
+// to Watchtower).
+func (c *Client) workDir() string {
+	if c.readFolder == "" && c.chatWorkDir != "" {
+		return c.chatWorkDir
+	}
+	return QueryWorkDir(c.readFolder)
+}
 
 // turnEnd is what a Query run does at a result line, and its drain bound.
 type turnEnd struct {
@@ -606,30 +633,53 @@ func (c *Client) hasSecret() bool {
 // chatBuiltinsOn turns on the chat built-ins (#2595): every Claude chat run
 // — the warm `ai session`, the one-shot `ai query --tools chat` — sees
 // ChatBuiltinTools behind its permission gate, which asks the owner before
-// a command, an edit, a fetch or a read outside the chat's folder. Off,
-// every chat keeps the earlier set (ToolSearch; WebSearch on the warm
-// session; Artifact and Write in claude.ai mode; the reads on a read-folder
-// run) and the gate serves claude.ai mode only. Task 8 of the plan turns it
-// on in the same commit that gives every chat child its own folder and the
-// file sandbox, so no built-in ever runs outside the sandbox.
-const chatBuiltinsOn = false
+// a command, an edit, a fetch or a read outside the chat's folder. On since
+// Task 8 of the plan, in the same commit that runs every chat child in its
+// own folder inside the file sandbox: no built-in ever runs outside the
+// sandbox (a machine without one gets no built-ins, cmd's chat wiring). It
+// stays the kill switch: false gives every chat the earlier set again
+// (ToolSearch; WebSearch on the warm session; Artifact and Write in
+// claude.ai mode; the reads on a read-folder run) and the gate serves
+// claude.ai mode only.
+const chatBuiltinsOn = true
 
-// chatBuiltinsForTest turns the chat built-ins on for a test
-// (SetChatBuiltinsForTest).
-var chatBuiltinsForTest atomic.Bool
+// chatBuiltinsForTest overrides chatBuiltinsOn for a test
+// (SetChatBuiltinsForTest): 0 none, 1 on, 2 off.
+var chatBuiltinsForTest atomic.Int32
 
 // ChatBuiltinsOn reports whether chat runs get the chat built-ins.
-func ChatBuiltinsOn() bool { return chatBuiltinsOn || chatBuiltinsForTest.Load() }
+func ChatBuiltinsOn() bool {
+	switch chatBuiltinsForTest.Load() {
+	case 1:
+		return true
+	case 2:
+		return false
+	}
+	return chatBuiltinsOn
+}
 
 // SetChatBuiltinsForTest sets ChatBuiltinsOn for t (restored at its
-// cleanup). Outside a test binary it panics (testing.Testing).
+// cleanup): the kill switch's other position stays pinned by tests. Outside
+// a test binary it panics (testing.Testing).
 func SetChatBuiltinsForTest(t testing.TB, on bool) {
 	if !testing.Testing() {
 		panic("ai.SetChatBuiltinsForTest called outside a test binary")
 	}
-	prev := chatBuiltinsForTest.Swap(on)
+	v := int32(2)
+	if on {
+		v = 1
+	}
+	prev := chatBuiltinsForTest.Swap(v)
 	t.Cleanup(func() { chatBuiltinsForTest.Store(prev) })
 }
+
+// SandboxlessBuiltins are a Claude chat run's built-in flags on a machine
+// without the file sandbox: ToolSearch alone and every other built-in
+// hidden — no command, no file access, no web — with nothing pre-allowed.
+var SandboxlessBuiltins = BuiltinLists{Tools: ToolSearchTool, Disallowed: DisallowedTools}
+
+// SandboxlessNotice is the first text of a chat turn on such a machine.
+const SandboxlessNotice = "Commands and file access are off: the file sandbox is unavailable."
 
 // ChatBuiltinTools is the --tools value of every Claude chat run with the
 // chat built-ins on (ChatBuiltinsOn), one-shot and warm alike. --tools is an

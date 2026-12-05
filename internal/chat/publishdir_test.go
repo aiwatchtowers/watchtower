@@ -289,3 +289,26 @@ func TestPublishDir_RemoveOnlyOwnConversation(t *testing.T) {
 	assert.FileExists(t, filepath.Join(outside, "keep.txt"))
 	require.NoError(t, d.Remove(), "idempotent")
 }
+
+// A relative path resolves where the child runs (#2595 fix round 1, P1-2):
+// the chat's own folder, not the work dir the publish dir sits in. A name
+// relative to the work dir no longer reaches inside; a name relative to the
+// chat's folder that leads into the publish dir only through the work dir
+// stays outside too.
+func TestPublishDir_RelativePathsResolveAgainstTheChildsCwd(t *testing.T) {
+	workDir := t.TempDir()
+	d, err := NewPublishDir(workDir, 42)
+	require.NoError(t, err)
+	rel := filepath.Join("publish", PublishDirName(42), "a.html")
+	require.NoError(t, d.Check(rel), "before SetCwd: the work dir")
+
+	cwd := filepath.Join(t.TempDir(), "chat-work", "wt.db", "42")
+	require.NoError(t, os.MkdirAll(cwd, 0o700))
+	d.SetCwd(cwd)
+	assert.ErrorIs(t, d.Check(rel), ErrOutsidePublishDir, "resolved in the chat's folder: outside")
+	assert.ErrorIs(t, d.Check("a.html"), ErrOutsidePublishDir)
+	assert.NoError(t, d.Check(filepath.Join(d.Path(), "a.html")), "an absolute path inside still passes")
+
+	d.SetCwd("relative") // ignored: only an absolute cwd
+	assert.ErrorIs(t, d.Check(rel), ErrOutsidePublishDir)
+}
