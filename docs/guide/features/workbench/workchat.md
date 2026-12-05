@@ -1,10 +1,10 @@
 # Workchat
 
-Workchat shows a workbench session's dialog as a chat, with markdown rendered, and lets you drive the session from it. It's for anyone who would rather read an agent than watch its terminal.
+Workchat displays your conversation with a workbench agent as formatted messages.
 
 ## Why use it
 
-In the terminal a long agent turn scrolls past as raw text; in Workchat you read it as messages, and write, stop the agent or allow a command without the terminal.
+Read long replies, send messages, stop the agent and answer supported permission prompts from the chat.
 
 ## How it works
 <!-- learn
@@ -28,9 +28,9 @@ since: 0.29.4
 action: nav:projects
 -->
 
-Workchat is a session's second mode, in the same place as its terminal, which keeps running while hidden. It is available for Claude Code and Codex sessions in a workbench.
+Each Claude Code or Codex session has a terminal that keeps running while you use Workchat.
 
-Each session opens in the mode you last showed it in. A new session always opens in the terminal, since a fresh agent may stop at a trust or login prompt only the terminal shows.
+New sessions open in **Terminal** for login or trust prompts. Existing sessions reopen in their last mode.
 
 Claude Code's own notices show as quiet lines. When a helper agent or a background command finishes, its line shows a green ✓ (worked), a red ✕ (failed) or a grey mark (stopped or unknown), the agent's name and how it went, such as `finished · 9 tools · 43.5k tokens · 1m 29s`. Click it for the result, **Open output** and **Details** (the task's ids). A message from another session is one grey line; click it for details.
 
@@ -67,7 +67,7 @@ since: 0.24.0
 action: nav:projects
 -->
 
-- In a new Codex session, Workchat shows the session’s terminal for your first message. Answer any startup prompt there, type your message and press Return. Workchat switches to the chat automatically once Codex starts the turn. If the terminal is already open beside Workchat, type in that pane.
+- For your first Codex message, use the terminal inside Workchat or in the adjacent pane. Answer any startup prompt, type your message and press Return. The chat appears when Codex starts its turn.
 - Return sends your line; Shift-Return adds a line break, which the message keeps.
 - A line starting with `/` is typed as written, so `/clear` works.
 - You can send while the agent works. With Claude Code the line shows **Queued · the agent reads it at its next step** until the agent picks it up. If it has to wait a moment, it reads **Queued · sends in a moment**; **Cancel** or quitting drops it. While a Codex session works, the field says **Codex takes your message when this turn ends.** and your line reads **Queued · sends when the agent stops**.
