@@ -510,6 +510,8 @@ final class ScreenshotTourTests: XCTestCase {
         try await shot("C2f", "chat-answering-on-mac", "the Mac runs the turn", ChatRoute(id: Feeds.roadmap), center(Feeds.elsewhere(now: now)))
         try await shot("C2g", "chat-loading", "no feed yet", ChatRoute(id: Feeds.meeting), center(nil))
         try await shot("C2h", "chat-new", "a new chat", .new, center(nil))
+        try await shot("C2j", "chat-builtin-call", "a built-in call waits (Allow, Allow always, Deny)", ChatRoute(id: Feeds.release),
+                       center(Feeds.builtinCall(now: now)))
         let quoting = center(Feeds.quoting(now: now))
         quoting.keepDraft(Feeds.roadmap, text: "", quotes: [Feeds.quote])
         try await shot("C2i", "chat-quote", "a quote waits, older history above", ChatRoute(id: Feeds.roadmap), quoting)
@@ -558,7 +560,9 @@ final class ScreenshotTourTests: XCTestCase {
             updatedAt: at, appVersion: "demo", hubID: DemoSeed.hubID, macName: DemoSeed.macName, flavor: .default,
             lastPublishAt: at, lastRelayAt: at, relayBacklog: 0, accounts: [], enabledAt: at, ownerUser: DemoSeed.ownerUser,
             sharing: .none, hubKind: kind,
-            capabilities: chat == nil && reason == nil ? nil : HeartbeatCapabilities(chat: chat, chatReason: reason?.rawValue)
+            // A hub with chat on takes Allow always (#2595), as the real one advertises it.
+            capabilities: chat == nil && reason == nil ? nil : HeartbeatCapabilities(
+                chat: chat, chatReason: reason?.rawValue, builtinAlways: chat == "on" ? "on" : nil)
         )
     }
 

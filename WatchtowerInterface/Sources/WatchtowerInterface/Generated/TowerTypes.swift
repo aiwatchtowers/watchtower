@@ -15,6 +15,7 @@ public struct ActParams: Codable, Hashable, Sendable {
     public var approvalVerb: ApprovalVerb?
     public var argsSHA256: String?
     public var patch: RawJSON?
+    public var always: Bool?
 
     public init(
         contentHash: String? = nil,
@@ -28,7 +29,8 @@ public struct ActParams: Codable, Hashable, Sendable {
         until: String? = nil,
         approvalVerb: ApprovalVerb? = nil,
         argsSHA256: String? = nil,
-        patch: RawJSON? = nil
+        patch: RawJSON? = nil,
+        always: Bool? = nil
     ) {
         self.contentHash = contentHash
         self.index = index
@@ -42,6 +44,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         self.approvalVerb = approvalVerb
         self.argsSHA256 = argsSHA256
         self.patch = patch
+        self.always = always
     }
 
     enum CodingKeys: String, CodingKey {
@@ -57,6 +60,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         case approvalVerb = "approval_verb"
         case argsSHA256 = "args_sha256"
         case patch
+        case always
     }
 }
 
@@ -243,6 +247,8 @@ public struct Approval: Codable, Hashable, Sendable {
     public var external: Bool?
     public var needsWorkspace: Bool?
     public var actionID: Int64?
+    public var ruleSaved: Bool?
+    public var ruleError: String?
 
     public init(
         tool: String,
@@ -266,7 +272,9 @@ public struct Approval: Codable, Hashable, Sendable {
         argsComplete: Bool? = nil,
         external: Bool? = nil,
         needsWorkspace: Bool? = nil,
-        actionID: Int64? = nil
+        actionID: Int64? = nil,
+        ruleSaved: Bool? = nil,
+        ruleError: String? = nil
     ) {
         self.tool = tool
         self.title = title
@@ -290,6 +298,8 @@ public struct Approval: Codable, Hashable, Sendable {
         self.external = external
         self.needsWorkspace = needsWorkspace
         self.actionID = actionID
+        self.ruleSaved = ruleSaved
+        self.ruleError = ruleError
     }
 
     enum CodingKeys: String, CodingKey {
@@ -315,6 +325,8 @@ public struct Approval: Codable, Hashable, Sendable {
         case external
         case needsWorkspace = "needs_workspace"
         case actionID = "action_id"
+        case ruleSaved = "rule_saved"
+        case ruleError = "rule_error"
     }
 
     public init(from decoder: Decoder) throws {
@@ -341,6 +353,8 @@ public struct Approval: Codable, Hashable, Sendable {
         self.external = try container.decodeIfPresent(Bool.self, forKey: .external)
         self.needsWorkspace = try container.decodeIfPresent(Bool.self, forKey: .needsWorkspace)
         self.actionID = try container.decodeIfPresent(Int64.self, forKey: .actionID)
+        self.ruleSaved = try container.decodeIfPresent(Bool.self, forKey: .ruleSaved)
+        self.ruleError = try container.decodeIfPresent(String.self, forKey: .ruleError)
     }
 }
 

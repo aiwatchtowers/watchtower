@@ -102,6 +102,7 @@ final class ReviewerSurfaceTests: XCTestCase {
         XCTAssertNil(spec.turnToolMode(turnID: "t", options: options, provider: "codex"),
                      "codex reads the round's folder with no tool mode (P2)")
         XCTAssertEqual(spec.persistence, .database(conversationID: 11))
+        XCTAssertTrue(spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(spec.key, EmbeddedChatKey(contextType: "review_reviewer", contextID: "4:feature/registry", conversationID: 11))
         XCTAssertEqual(spec.runOptions(), ChatRunOptions(purpose: "review.reviewer", readFolderRoundID: 7),
                        "the CLI reads the round's folder; never --read-folder (owner, ask #611)")

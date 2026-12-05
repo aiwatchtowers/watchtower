@@ -195,6 +195,7 @@ final class AskExplainSurfaceTests: XCTestCase {
         XCTAssertEqual(spec.key.contextID, "\(fx.projectID):\(ask.id):q2")
         XCTAssertEqual(spec.key.conversationID, 7)
         XCTAssertEqual(spec.persistence, .database(conversationID: 7))
+        XCTAssertTrue(spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(spec.toolAccess, .actions(surface: "main"),
                        "the main chat's tools, every write a proposal (spec 2026-12-03 §1, D2)")
         let options = spec.runOptions()

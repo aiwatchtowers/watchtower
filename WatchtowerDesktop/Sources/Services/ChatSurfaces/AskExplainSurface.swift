@@ -99,6 +99,8 @@ enum AskExplainSurface {
             systemPromptWithTools: { AskExplainPrompt.system(ask: ask, item: item, target: target, hasToolMode: true) },
             // The chat gate is read from the catalog the folder access is.
             catalog: catalog,
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             emptyHint: AskExplainCopy.emptyHint,
             runOptions: runOptions
         )

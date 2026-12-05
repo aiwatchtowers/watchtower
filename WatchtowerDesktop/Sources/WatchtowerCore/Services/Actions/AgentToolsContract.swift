@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 
 package enum AgentSurface: String, Sendable, CaseIterable {
@@ -249,7 +250,10 @@ package enum AgentToolsContract {
         guard !rows.isEmpty else { return nil }
         let lines = rows.map { row -> String in
             var line = "- #\(row.id) \(row.tool): \(status(row))"
-            if row.status == "applied", !row.resultJSON.isEmpty {
+            if row.tool == BuiltinCallProposal.tool {
+                let words = builtinOutcomeWords(row)
+                if !words.isEmpty { line += " — \(words)" }
+            } else if row.status == "applied", !row.resultJSON.isEmpty {
                 line += " — \(row.resultJSON)"
             } else if !row.error.isEmpty {
                 line += " — \(row.error)"
@@ -257,5 +261,49 @@ package enum AgentToolsContract {
             return line
         }
         return "=== ACTIONS SINCE YOUR LAST MESSAGE ===\n" + lines.joined(separator: "\n")
+    }
+
+    /// Go `chatstore.builtinOutcomeWords`: a built-in row for the model — the gate's fixed lifecycle words, then
+    /// what Allow always did. The output went back to the model in its own turn, and a row's free error text can
+    /// carry it, so neither is copied.
+    static func builtinOutcomeWords(_ row: AgentAction) -> String {
+        let keys = BuiltinCallProposal.ResultKeys.read(row.resultJSON)
+        var parts: [String] = []
+        let gateReason = keys.map { !$0.carriesOutput } ?? false
+        let life = builtinLifecycleWords(status: row.status, error: row.error, gateReason: gateReason)
+        if !life.isEmpty { parts.append(life) }
+        if let error = keys?.ruleError, !error.isEmpty {
+            parts.append("rule not saved: \(error)")
+        } else if keys?.rule == "saved" {
+            parts.append("rule saved")
+        }
+        return parts.joined(separator: "; ")
+    }
+
+    /// Go `chatstore.builtinLifecycleWords`: the gate's own fixed reasons mapped to fixed words, only when
+    /// `gateReason` (the row carries no tool output: a failed call's error is the tool's own output, which may say
+    /// "stopped"); anything else is never copied.
+    static func builtinLifecycleWords(status: String, error: String, gateReason: Bool) -> String {
+        if gateReason, let words = gateReasonWords(error) { return words }
+        return status == "rejected" ? "denied" : ""
+    }
+
+    private static func gateReasonWords(_ error: String) -> String? {
+        switch error {
+        case ConnectorCallProposal.stopped: return "stopped before it ran"
+        case ConnectorCallProposal.sessionEndedBeforeApproval: return "expired: the chat ended first"
+        case _ where error.hasPrefix("not approved within "): return "expired: not answered in time"
+        case BuiltinCallProposal.interrupted, ConnectorCallProposal.sessionEndedWhileRunning:
+            return "interrupted: it may have run in part"
+        case "the session ended before the approved call was sent": return "not sent: the chat ended first"
+        case "the approved call has no input",
+             _ where error.hasPrefix("the approved call could not be started: "),
+             _ where error.hasPrefix("reading the approved input: "):
+            return "not sent: it could not be started"
+        case _ where error.hasPrefix("the approved input could not be sent: "):
+            return "not sent: the approved input could not be sent"
+        case "the connector call failed": return "failed with no output"
+        default: return nil
+        }
     }
 }

@@ -47,6 +47,8 @@ enum IdeaChatSurface {
             systemPromptWithTools: { buildSystemPrompt(idea: idea, mentions: mentions, dbPool: dbPool, hasToolMode: true) },
             // Every turn carries the system prompt (no session is resumed,
             // #604 G11), so the idea context is there.
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             turnPrompt: { $0.text },
             emptyHint: "Ask me about this idea — I can pull related messages, people, and other ideas.",
             starterPrompts: starterPrompts

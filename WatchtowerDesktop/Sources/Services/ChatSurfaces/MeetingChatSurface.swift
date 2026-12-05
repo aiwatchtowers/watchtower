@@ -75,6 +75,8 @@ enum MeetingChatSurface {
             },
             // Every turn carries the system prompt (no session is resumed,
             // #604 G11), so the meeting context is there.
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             turnPrompt: { $0.text },
             emptyHint: "Ask about this meeting — what was decided, who said what, or draft a follow-up.",
             starterPrompts: starterPrompts

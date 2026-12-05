@@ -847,6 +847,8 @@ struct ActionStripActionsView: View {
             gestureError: vm.actionFeed.rowErrors[action.id],
             onOpen: onOpen,
             onApproveEdited: { patch in Task { await vm.approve(action.id, shownArgs: action.argsJSON, patch: patch) } },
+            onApproveAlways: { Task { await vm.approveAlways(action.id, shownArgs: action.argsJSON) } },
+            workbenchName: { [names = vm.workbenchNames] in names[$0] },
             onReconnectSlack: onReconnectSlack,
             reconnectSlackWait: reconnectSlackWait,
             contextLabel: vm.actionLabels[action.id],

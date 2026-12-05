@@ -184,6 +184,36 @@ final class AgentActionFeedTests: XCTestCase {
         XCTAssertEqual(runner.invocations, [["actions", "approve", "5", "--args-sha256", digest, "--json"]])
     }
 
+    /// Allow always on a built-in call (#2595): `actions approve --always`, pinned to the digest the card showed; through
+    /// the tower (the Inbox's feed) it is `approveAlways`, never a plain approve.
+    func testApproveAlwaysRunsApproveWithAlways() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        let runner = FakeCLIRunner(stdout: Data(#"{"ok":true,"applied_ok":true,"error":""}"#.utf8))
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: runner)
+        await feed.approveAlways(5, digest: Self.emptyDigest)
+        XCTAssertEqual(runner.invocations, [["actions", "approve", "5", "--args-sha256", Self.emptyDigest, "--always", "--json"]])
+        var sent: [AgentActionFeed.TowerDecision] = []
+        feed.towerDecide = { decision, _ in sent.append(decision); return nil }
+        await feed.approveAlways(6, digest: Self.emptyDigest)
+        XCTAssertEqual(sent, [.approveAlways(argsSHA256: Self.emptyDigest)])
+        XCTAssertEqual(runner.invocations.count, 1, "the tower path runs no CLI")
+    }
+
+    /// A refused Allow always (the CLI's failure) stays on its card as an approve's error, so the card's Allow becomes
+    /// Retry and the row keeps its pending state.
+    func testApproveAlwaysFailureIsAnApproveError() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "no")))
+        await feed.approveAlways(5, digest: Self.emptyDigest)
+        XCTAssertEqual(feed.rowErrors[5]?.isApprove, true)
+        XCTAssertEqual(feed.rowErrors[5]?.isApproveAlways, true, "its Retry presses Allow always again")
+        XCTAssertFalse(feed.inFlight.contains(5))
+        await feed.approve(5, shownArgs: "{}")
+        XCTAssertEqual(feed.rowErrors[5]?.isApproveAlways, false, "a failed plain Allow retries as Allow")
+    }
+
     func testApproveAllPendingForTurn() async throws {
         let (pool, path) = try makePool()
         defer { TestDatabase.cleanup(path: path) }

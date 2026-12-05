@@ -90,6 +90,19 @@ package final class EmbeddedChatEngine {
         } catch { report(error, prefix: "Couldn't load existing actions") }
     }
 
+    /// The conversation's approval cards, for a surface whose feed draws them (`ChatSurfaceSpec.feedDrawsActionCards`):
+    /// read again at each tool step's start and each turn's end (the rows are written by the turn's subprocess, which
+    /// the feed's observation cannot see) and on the feed's own poll; stopped at `shutdown`. Nil for any other chat.
+    package private(set) var actionFeed: AgentActionFeed?
+
+    /// Starts `feed` on this chat's conversation; a memory chat has none, so it holds no feed.
+    package func attach(actionFeed feed: AgentActionFeed) {
+        guard let conversationID = spec.key.conversationID else { return }
+        actionFeed?.stop()
+        actionFeed = feed
+        feed.start(conversationID: conversationID)
+    }
+
     @ObservationIgnored package var onTurnFinished: ((TurnOutcome) -> Void)?
     /// A turn will not come: a queued turn was withdrawn before it started
     /// (Stop, the quit, a shutdown), or the center let the engine go. No
@@ -500,6 +513,7 @@ package final class EmbeddedChatEngine {
     /// so "not found" write errors have nowhere to be shown.
     package func shutdown(quietly: Bool) {
         defer { onTurnDropped?() }
+        actionFeed?.stop()
         isQuiet = quietly
         cancelQueued()
         finishAsPartial()
@@ -875,6 +889,8 @@ package final class EmbeddedChatEngine {
         switch event {
         case .toolStart, .toolEnd:
             onToolEvent?(event)
+            // A built-in call the gate holds is proposed as the step starts.
+            actionFeed?.refresh()
         default:
             break
         }
@@ -1029,6 +1045,7 @@ package final class EmbeddedChatEngine {
         case .notStarted:
             break  // never produced by a turn that ran
         }
+        actionFeed?.refresh()
         onTurnFinished?(outcome)
     }
 

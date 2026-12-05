@@ -145,6 +145,8 @@ enum SpecReviewThreadSurface {
                 buildSystemPrompt(context: context,
                                   capabilities: context.turns.folderAccess == .reads ? capabilities(context) : .none)
             },
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             turnPrompt: { $0.text },
             postTurn: { input in
                 var result = ChatPostTurnResult.identity(input)

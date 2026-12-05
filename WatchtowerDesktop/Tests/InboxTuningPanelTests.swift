@@ -295,6 +295,32 @@ final class InboxTuningPanelTests: XCTestCase {
         XCTAssertNotNil(shared.reconnectSlackWait)
     }
 
+    /// A chat's built-in call held in a Tune turn (#2595: the one-shot `ai query` is gated) draws the shared card with
+    /// Allow always, which goes through the Inbox's feed as `inbox.act` approve with `always`.
+    func testBuiltinCallDrawsSharedCard() async throws {
+        let chat = try await chat()
+        let args = #"{"tool":"Bash","input":{"command":"git log -5"},"cwd":"/work/acme","turn_id":"turn-1","#
+            + #""always_key":"Bash\u0000git log","always_label":"Allow always “git log”","touches_credentials":false,"#
+            + #""reason":"runs a command"}"#
+        let id = try await propose(chat, tool: BuiltinCallProposal.tool, args: args)
+        XCTAssertFalse(InboxTuningCard.drawsOwnCard(BuiltinCallProposal.tool))
+        let vm = inbox()
+        let view = panel(chat, vm: vm)
+        let found = try view.inspect().find(MacAgentActionCard.self) { (try? $0.actualView().action.id) == id }
+        XCTAssertThrowsError(try card(view, id), "no Tune card for a built-in call")
+        let shared = try found.actualView()
+        let always = try XCTUnwrap(shared.services.approveAlways, "the shared card offers Allow always")
+        XCTAssertNotNil(shared.workbenchName, "a workbench-tool card names its workbench (#2595 carryover 6)")
+        XCTAssertEqual(AgentActionCard.builtinButtons(for: shared.action,
+                                                      proposal: BuiltinCallProposal(action: shared.action), canAlways: true),
+                       [.deny, .allowAlways("Allow always “git log”"), .allow])
+        always(shared.action)
+        let sent = await eventually { !self.decisions.isEmpty && vm.actionFeed.inFlight.isEmpty }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(decisions.first?.0, .approveAlways(argsSHA256: AgentActionFeed.argsSHA256(args)))
+        XCTAssertEqual(decisions.first?.1, id)
+    }
+
     /// The chat's own nine tools (Go `tools.InboxTuningOwnTools`) keep the Tune
     /// card; a route still draws it.
     func testOwnToolsKeepTheTuneCard() async throws {

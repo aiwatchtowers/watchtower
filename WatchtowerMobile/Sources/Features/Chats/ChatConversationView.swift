@@ -242,12 +242,14 @@ struct ChatConversationView: View {
         let permissions = inputs.grant?.permissionsAllowed ?? false
         let host = inputs.host
         let retryDismiss = inputs.heartbeat?.capabilities?.chatRetryAndDismiss == true
+        let always = inputs.heartbeat?.capabilities?.builtinAlwaysOn == true
         return ChatPartActions(
             openURL: { openURL($0) },
             copy: { UIPasteboard.general.string = $0 },
             openArtifact: { artifact = $0 },
             openSources: { sources = $0 },
-            approvals: approvals(client: client, permissions: permissions, host: host, retryDismiss: retryDismiss)
+            approvals: approvals(client: client, permissions: permissions, host: host, retryDismiss: retryDismiss,
+                                 builtinAlways: always)
         )
     }
 
@@ -256,7 +258,12 @@ struct ChatConversationView: View {
     /// #1553) go as `chat_action_answer` `retry` / `dismiss`; the card says where to do them instead without the grant
     /// or the hub's `chat_actions` (`ChatApprovalCardModel.settledNote`).
     static func approvals(
-        client: RelayChatClient, permissions: Bool, host: TowerHost, retryDismiss: Bool, runningTurnID: String?
+        client: RelayChatClient,
+        permissions: Bool,
+        host: TowerHost,
+        retryDismiss: Bool,
+        runningTurnID: String?,
+        builtinAlways: Bool = false
     ) -> ChatApprovalServices {
         ChatApprovalServices(
             decide: { action, answer in
@@ -268,15 +275,20 @@ struct ChatConversationView: View {
                 }
             },
             state: { action in client.approvalCard(action, permissions: permissions, host: host, retryDismiss: retryDismiss).state },
+            // Allow always (#2595) only to a hub that takes it (`builtin_always`); an older one offers Allow and Deny.
+            approveAlways: builtinAlways
+                ? { action in Task { await client.decide(action, .approveAlways, permissions: permissions) } } : nil,
             retry: { action in Task { await client.decide(action, .retry, permissions: permissions, retryDismiss: retryDismiss) } },
             dismiss: { action in Task { await client.decide(action, .dismiss, permissions: permissions, retryDismiss: retryDismiss) } },
             sessionHoldsCall: { ConnectorCallProposal.sessionHolds($0, runningTurnID: runningTurnID) }
         )
     }
 
-    private func approvals(client: RelayChatClient, permissions: Bool, host: TowerHost, retryDismiss: Bool) -> ChatApprovalServices {
+    private func approvals(
+        client: RelayChatClient, permissions: Bool, host: TowerHost, retryDismiss: Bool, builtinAlways: Bool
+    ) -> ChatApprovalServices {
         Self.approvals(client: client, permissions: permissions, host: host, retryDismiss: retryDismiss,
-                       runningTurnID: conversation.runningTurnID)
+                       runningTurnID: conversation.runningTurnID, builtinAlways: builtinAlways)
     }
 
     private func keepDraft() {
