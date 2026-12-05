@@ -41,6 +41,8 @@ public final class ChatConversationModel {
     /// A message to show first (a search hit): `followFocus` pages back until it is loaded, and the feed scrolls to it.
     public var focusMessageID: Int64?
     private var ownTurnID: String?
+    /// An older page loaded, and its `hasMore`: from then on the pages, not the feed, say whether more exists.
+    private var earlierPageLoaded = false
     private var earlierHasMore = false
     private var lastRead: Int64 = 0
 
@@ -71,7 +73,25 @@ public final class ChatConversationModel {
         return earlier.filter { !ids.contains($0.id) } + page
     }
 
-    public var hasEarlier: Bool { feed?.hasMore ?? false }
+    /// More history exists above the loaded messages: the feed's `hasMore` until an older page loaded, then the
+    /// last older page's (a later snapshot of the newest page never brings "Load Earlier" back).
+    public var hasEarlier: Bool { earlierPageLoaded ? earlierHasMore : (feed?.hasMore ?? false) }
+
+    /// What a screen keys its `markRead` task on: the newest complete reply and whether the chat is reachable. A
+    /// streaming reply keeps its id when it completes, and a read skipped while unreachable is sent on reconnect, so
+    /// the last message's id alone would leave either unread.
+    public struct ReadKey: Hashable, Sendable {
+        public let messageID: Int64?
+        public let connected: Bool
+    }
+
+    public var readKey: ReadKey {
+        ReadKey(messageID: newestCompleteReply, connected: reachability == .connected)
+    }
+
+    private var newestCompleteReply: Int64? {
+        messages.last { $0.role == "assistant" && $0.status == ChatMessageStatus.complete }?.id
+    }
 
     /// A turn runs in this conversation, whoever started it (G6): the engine's lock is shown as the lease, and the
     /// running reply is `pending`.
@@ -194,9 +214,7 @@ public final class ChatConversationModel {
 
     /// Marks the newest complete reply read (the list's unread dot).
     public func markRead() async {
-        guard let conversationID, reachability == .connected,
-              let newest = messages.last(where: { $0.role == "assistant" && $0.status == ChatMessageStatus.complete })?.id,
-              newest > lastRead else { return }
+        guard let conversationID, reachability == .connected, let newest = newestCompleteReply, newest > lastRead else { return }
         // Marked only once the engine applied it, so a lost read is sent again on the next look.
         if case .applied? = try? await client.send(.read(conversationID: conversationID, messageID: newest)) {
             lastRead = max(lastRead, newest)
@@ -213,8 +231,17 @@ public final class ChatConversationModel {
             report(echo)
             return
         }
+        guard !page.messages.isEmpty else {
+            // The message the page was asked before left the active branch (another device switched it): the pages
+            // stitched so far belong to the old branch, so they go and the feed's own `hasMore` decides again.
+            earlier = []
+            earlierPageLoaded = false
+            earlierHasMore = false
+            return
+        }
         let known = Set(messages.map(\.id))
         earlier = page.messages.filter { !known.contains($0.id) } + earlier
+        earlierPageLoaded = true
         earlierHasMore = page.hasMore
     }
 
@@ -222,15 +249,12 @@ public final class ChatConversationModel {
     /// whenever the loaded messages change; a page that does not bring it asks for the next one.
     public func followFocus() async {
         guard let focus = focusMessageID, conversationID != nil else { return }
-        while !messages.contains(where: { $0.id == focus }), hasEarlierToLoad, !isLoadingEarlier {
+        while !messages.contains(where: { $0.id == focus }), hasEarlier, !isLoadingEarlier {
             let before = messages.first?.id
             await loadEarlier()
             guard messages.first?.id != before else { return }
         }
     }
-
-    /// More history exists above the loaded messages: the feed's `hasMore` until a page loaded, then the last page's.
-    var hasEarlierToLoad: Bool { earlier.isEmpty ? hasEarlier : earlierHasMore }
 
     private func turn(_ mode: ChatTurnMode, messageID: Int64, text: String = "") async {
         guard let conversationID else { return }

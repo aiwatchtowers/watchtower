@@ -85,6 +85,9 @@ public final class ChatComposerModel {
     /// The client key of this composer's own send while its echo is awaited (a fixed answer has none): the shell
     /// knows the composer that sent a turn is still on screen to settle its own field.
     @ObservationIgnored public private(set) var inFlightKey: String?
+    /// The `chat_new` in flight: the first-keystroke prewarm, an attach and a send all await this one creation, so
+    /// they never make two chats or send into a chat other than the one adopted.
+    @ObservationIgnored private var creating: Task<Int64?, Never>?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
 
@@ -166,8 +169,9 @@ public final class ChatComposerModel {
                                   mentions: liveMentions, skill: skill, editing: editing)
         let clientKey = unanswered?.content == content ? unanswered?.key ?? UUID().uuidString : UUID().uuidString
         let text = sendText ?? ""
-        // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start).
-        let createsOnTurn = conversation.conversationID == nil && client.createsConversationOnTurn
+        // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start),
+        // unless a creation is already in flight: the send then goes into that chat.
+        let createsOnTurn = conversation.conversationID == nil && creating == nil && client.createsConversationOnTurn
         let conversationID: Int64
         if createsOnTurn {
             conversationID = 0
@@ -379,9 +383,19 @@ public final class ChatComposerModel {
         draft = ""
     }
 
-    /// The conversation to send into: the open one, or a new one (the first send of a new chat).
+    /// The conversation to send into: the open one, or a new one (the first send of a new chat). Callers that come
+    /// while the new chat is being made wait for the same one.
     private func ensureConversation() async -> Int64? {
         if let id = conversation.conversationID { return id }
+        if let creating { return await creating.value }
+        let task = Task { await createConversation() }
+        creating = task
+        let id = await task.value
+        creating = nil
+        return id
+    }
+
+    private func createConversation() async -> Int64? {
         do {
             switch try await client.send(.new(projectID: projectID, routing: routing ?? ChatRouting(mode: "auto"))) {
             case .applied(.conversation(let id)):
