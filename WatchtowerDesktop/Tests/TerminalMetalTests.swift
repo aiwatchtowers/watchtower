@@ -117,6 +117,7 @@ final class TerminalMetalTests: XCTestCase {
         content.addSubview(text)
         XCTAssertTrue(host.makeFirstResponder(text))
         text.selectAll(nil)
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 0, length: 7))
 
         let point = NSPoint(x: 120, y: 100)
         XCTAssertTrue(content.hitTest(point) === view)
