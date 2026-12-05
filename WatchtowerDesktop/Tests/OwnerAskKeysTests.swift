@@ -304,13 +304,17 @@ final class OwnerAskKeysTests: XCTestCase {
     /// click's runs after it (a nested run loop would not drain it: this
     /// test runs on the main queue).
     private func click(_ page: Page, at point: NSPoint, taker: NSResponder? = nil) async throws {
+        try mouseDown(page, at: point, taker: taker)
+        await mainQueueTurn()
+    }
+
+    private func mouseDown(_ page: Page, at point: NSPoint, taker: NSResponder?) throws {
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
                                                      timestamp: ProcessInfo.processInfo.systemUptime,
                                                      windowNumber: page.window.windowNumber, context: nil,
                                                      eventNumber: 0, clickCount: 1, pressure: 1))
         page.catcher.clicked(event)
         if let taker { XCTAssertTrue(page.window.makeFirstResponder(taker)) }
-        await mainQueueTurn()
     }
 
     /// Runs every main-queue block already queued (the main queue is FIFO):
@@ -424,6 +428,18 @@ final class OwnerAskKeysTests: XCTestCase {
 
         try await click(page, at: Self.inDrawer, taker: field)
         XCTAssertTrue(page.window.firstResponder === field)
+    }
+
+    func testClickBackToSameTerminalBeforeDrawerProcessesSelectionKeepsKeyboard() async throws {
+        let (vm, ask) = try await makeVM("question", payload: Self.questions)
+        let page = try await page(vm, ask)
+        defer { page.window.close() }
+        let text = try XCTUnwrap(textViews(in: page.drawer).first)
+
+        try mouseDown(page, at: Self.inDrawer, taker: text)
+        try mouseDown(page, at: Self.onTerminal, taker: page.terminal)
+        await mainQueueTurn()
+        XCTAssertTrue(page.window.firstResponder === page.terminal)
     }
 
     func testClosingDrawerAfterSelectingTextReturnsFocusToTerminal() async throws {

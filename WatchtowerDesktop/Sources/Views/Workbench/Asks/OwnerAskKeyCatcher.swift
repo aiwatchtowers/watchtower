@@ -118,6 +118,9 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         /// windows only: in the app only a visible key window gets keys.
         var isKey: @MainActor (NSWindow) -> Bool = { $0.isKeyWindow || !$0.isVisible }
         private var clickMonitor: Any?
+        // An outside click cancels outstanding requests to take the keyboard,
+        // even when it puts focus back on the very same terminal.
+        private var outsideClickCount = 0
         /// What a click inside took the keyboard from, until
         /// `handBackKeyboard` or a later click takes it from something else.
         private var currentLoan: OwnerAskKeyboardLoan { loan ?? ownLoan }
@@ -144,8 +147,13 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         func clicked(_ event: NSEvent) {
             guard let window, event.window === window else { return }
             let point = event.locationInWindow
-            onMouseDown?(isInside(point))
-            guard isInside(point), point.x >= convert(bounds, to: nil).minX + resizeEdge else { return }
+            let inside = isInside(point)
+            onMouseDown?(inside)
+            guard inside, point.x >= convert(bounds, to: nil).minX + resizeEdge else {
+                outsideClickCount += 1
+                return
+            }
+            let outsideClicksBefore = outsideClickCount
             // Who has the keyboard before AppKit handles the click, which
             // may move it (into a field, or onto the control itself).
             let before = window.firstResponder
@@ -156,7 +164,8 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
             let selection = editor?.selectedRange
             let canLend = before.map { isWorkspace($0) || !liesInside($0) } ?? false
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.takeKeyboard(in: window, before: before), canLend, let lender else { return }
+                guard let self, self.window === window, self.outsideClickCount == outsideClicksBefore,
+                      self.takeKeyboard(in: window, before: before), canLend, let lender else { return }
                 self.currentLoan.lender = lender
                 self.currentLoan.selection = selection
             }
