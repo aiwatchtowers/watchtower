@@ -38,7 +38,7 @@ extension WorkbenchesViewModel {
     /// The sessions' agent statuses, for `SessionSwitcherPresentation.rows`;
     /// a session waiting in the Undo batch has none (PROJ-17).
     var sessionStatuses: [Int64: SessionAgentStatus] {
-        let statuses = agentStates?.statuses ?? [:]
+        let statuses = agentStates?.displayStatuses ?? [:]
         let hidden = pendingDeletes.ids
         return hidden.isEmpty ? statuses : statuses.filter { !hidden.contains($0.key) }
     }
@@ -51,11 +51,17 @@ extension WorkbenchesViewModel {
         )
     }
 
+    /// Actions use the hooks' permission hold as well as a visible Codex dialog.
+    func sessionControlState(_ session: TerminalSession) -> SessionSwitcherPresentation.State {
+        let statuses = pendingDeletes.ids.contains(session.id) ? [:] : agentStates?.statuses ?? [:]
+        return SessionSwitcherPresentation.state(of: session.id, liveIDs: terminalCenter?.liveIDs ?? [], statuses: statuses)
+    }
+
     /// Whether a live session's agent sits at its prompt after a turn of
     /// this run (`SessionAgentStatus.isAtPrompt`).
     func isSessionAtPrompt(_ session: TerminalSession) -> Bool {
         guard terminalCenter?.liveIDs.contains(session.id) == true else { return false }
-        return sessionStatuses[session.id]?.isAtPrompt == true
+        return !pendingDeletes.ids.contains(session.id) && agentStates?.statuses[session.id]?.isAtPrompt == true
     }
 
     /// A session pane's row; nil once the row is gone (the next load drops
@@ -457,7 +463,7 @@ extension WorkbenchesViewModel {
         ) { [weak self] in
             guard let self else { return false }
             return ReviewChangesModel.agentWorks(
-                sessionID: sessionID, liveIDs: self.terminalCenter?.liveIDs ?? [], statuses: self.sessionStatuses
+                sessionID: sessionID, liveIDs: self.terminalCenter?.liveIDs ?? [], statuses: self.agentStates?.statuses ?? [:]
             )
         }
         reviewModels[sessionID] = model

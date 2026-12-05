@@ -1851,7 +1851,7 @@ final class AppState {
         let reports = SessionReportCenter(runner: cliRunner ?? UnresolvedCLIRunner())
         reports.isTabOnScreen = { [weak vm] in vm?.isTabOnScreen() ?? false }
         reports.watchedWorkbenchID = { [weak vm] in vm?.selectedWorkbenchID }
-        reports.agentState = { [weak agentStates] id in agentStates?.statuses[id]?.state }
+        reports.agentState = { [weak agentStates] id in agentStates?.displayStatuses[id]?.state }
         vm.sessionReports = reports
         vm.watchman = watchmanCenter
         vm.sessionCleanup = SessionCleanupCenter.forWorkbenches(runner: cliRunner, terminals: terminalCenter)

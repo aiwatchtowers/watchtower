@@ -807,6 +807,112 @@ final class SessionAgentStateCenterTests: XCTestCase {
 
     // MARK: - Notices
 
+    func testCodexScreenControlsPresentationWhileHookApprovalStillHoldsInput() async throws {
+        let row = try await session(.codex)
+        let control = FakeSessionHostTransport()
+        let terminal = FakeSessionHostTransport()
+        var transports = [control, terminal]
+        let client = SessionHostClient(socketPath: "/tmp/test.sock", cliPath: { nil }, makeTransport: { _ in
+            transports.removeFirst()
+        })
+        _ = await client.ensureRunning()
+        terminals.sessionHost = client
+        // swiftlint:disable:next discouraged_optional_boolean
+        func info(_ prompt: Bool?, run: String = "current") -> SessionHostSessionInfo {
+            .init(row: row.id, run: run, pid: 0, startedAtMs: Int64(started.timeIntervalSince1970 * 1000),
+                  exited: false, code: nil, launch: 1, codexPermissionPrompt: prompt)
+        }
+        terminals.adopt(row, info: info(nil))
+        await terminal.untilSent(.attach)
+        terminal.push(.json(.attached, info(nil)))
+        let stateAt = stamp(1)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_state = 'approval', agent_state_at = ? WHERE id = ?",
+                           arguments: [stateAt, row.id])
+        }
+        let center = makeCenter()
+        control.listed = [info(false)]
+        _ = await center.poll()
+        XCTAssertEqual(center.displayStatuses[row.id]?.state.kind, .working)
+        XCTAssertNil(center.displayStatuses[row.id]?.at)
+        XCTAssertEqual(center.statuses[row.id]?.state.kind, .needsApproval)
+        XCTAssertTrue(notifier.posted.isEmpty)
+        try await assertCodexHandoffHeld(row, center: center, transport: terminal)
+
+        control.listed = [info(true)]
+        _ = await center.poll()
+        XCTAssertEqual(center.displayStatuses[row.id]?.state.kind, .needsApproval)
+        XCTAssertEqual(notifier.posted.count, 1)
+        control.listed = [info(false)]
+        _ = await center.poll()
+        XCTAssertEqual(center.displayStatuses[row.id]?.state.kind, .working)
+        XCTAssertFalse(notifier.withdrawn.isEmpty)
+
+        for reports in [[info(nil)], [info(false, run: "old")], [info(false), info(false, run: "other")]] {
+            control.listed = reports
+            _ = await center.poll()
+            XCTAssertEqual(center.displayStatuses[row.id]?.state.kind, .needsApproval)
+        }
+        control.listed = [info(false)]
+        control.failedLists = 1
+        _ = await center.poll()
+        XCTAssertEqual(center.displayStatuses[row.id]?.state.kind, .needsApproval)
+        try await assertOlderScreenCannotReturnAfterFailedRead(row)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE terminal_sessions SET agent_state = 'working' WHERE id = ?", arguments: [row.id])
+        }
+        control.listed = [info(true)]
+        _ = await center.poll()
+        XCTAssertEqual(center.displayStatuses[row.id]?.state.kind, .needsApproval)
+        XCTAssertEqual(center.statuses[row.id]?.state.kind, .needsApproval)
+        terminal.push(.json(.exit, SessionHostExit(code: 0)))
+    }
+
+    private func assertOlderScreenCannotReturnAfterFailedRead(_ row: TerminalSession) async throws {
+        let startedRead = CallCount()
+        let resumeRead = CallCount()
+        let stored = try await pool.read { db in try TerminalSessionQueries.fetchAgentStates(db, liveIDs: [row.id]) }
+        let reader: SessionAgentStateCenter.Reader = { _ in
+            await startedRead.bump()
+            if await startedRead.value == 1 {
+                await resumeRead.until(1)
+                return stored
+            }
+            throw CancellationError()
+        }
+        let center = makeCenter(read: reader)
+        let first = Task { await center.poll() }
+        await startedRead.until(1)
+        let second = await center.poll()
+        XCTAssertFalse(second)
+        resumeRead.bump()
+        let firstSucceeded = await first.value
+        XCTAssertTrue(firstSucceeded)
+        XCTAssertEqual(center.displayStatuses[row.id]?.state.kind, .needsApproval)
+    }
+
+    private func assertCodexHandoffHeld(
+        _ row: TerminalSession, center: SessionAgentStateCenter, transport: FakeSessionHostTransport
+    ) async throws {
+        let vm = WorkbenchesViewModel(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), defaults: defaults,
+                                      terminalCenter: terminals, agentStates: center)
+        let projectID = try XCTUnwrap(row.projectID)
+        vm.terminalSessions = [projectID: [row]]
+        let project = try await pool.read { db in try XCTUnwrap(try WorkbenchQueries.fetch(db, id: projectID)) }
+        let handoff = CodeHandoffCenter()
+        handoff.terminalCenter = terminals
+        handoff.workbenches = vm
+        handoff.handQuery("why", project: project, origin: .init(path: "", line: 0, selection: nil))
+        XCTAssertEqual(vm.sessionState(row).kind, .working)
+        XCTAssertEqual(handoff.choices(workbenchID: projectID).map(\.isWaitingForApproval), [true])
+        XCTAssertEqual(handoff.defaultTarget(workbenchID: projectID), .newSession(vm.defaultAgent))
+        let sent = await handoff.send(to: .session(row.id), workbenchID: projectID)
+        XCTAssertFalse(sent)
+        XCTAssertTrue(transport.sent(.input).isEmpty)
+        XCTAssertTrue(transport.sent(.inputTo).isEmpty)
+        XCTAssertTrue(transport.sent(.deliver).isEmpty)
+    }
+
     func testATransitionWithTheAppInactivePostsOneNotice() async throws {
         let center = makeCenter()
         let row = try await session(title: "Release work")
