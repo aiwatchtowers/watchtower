@@ -144,9 +144,9 @@ func ownedDir(dir string) error {
 }
 
 // ensureOwnedDir creates dir (0700) when missing and checks it (ownedDir).
-// One that was already there and that others may enter (an old umask, a
-// manual chmod) is narrowed to 0700 before it is used; one that cannot be
-// narrowed is refused.
+// One that was already there and that others may enter or write (an old
+// umask, a manual chmod) is refused (*WorkDirError): it is never chmodded
+// by path, which a swapped link could redirect.
 func ensureOwnedDir(dir string) error {
 	err := os.Mkdir(dir, 0o700)
 	if err != nil && !errors.Is(err, os.ErrExist) {
@@ -159,11 +159,8 @@ func ensureOwnedDir(dir string) error {
 	if err != nil {
 		return err
 	}
-	if info.Mode().Perm()&0o077 == 0 {
-		return nil
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return &WorkDirError{Dir: dir, Reason: "others can open it and it cannot be narrowed: " + err.Error()}
+	if info.Mode().Perm()&0o077 != 0 {
+		return &WorkDirError{Dir: dir, Reason: fmt.Sprintf("others can open it (mode %04o)", info.Mode().Perm())}
 	}
 	return nil
 }
@@ -219,7 +216,7 @@ func ChatCwd(d *db.DB, dbPath string, conv, workbenchID int64) (cwd string, own 
 			switch {
 			case serr == nil && info.IsDir():
 				return f.FolderPath, false, nil
-			case serr != nil && !errors.Is(serr, fs.ErrNotExist):
+			case serr != nil && !errors.Is(serr, fs.ErrNotExist) && !errors.Is(serr, syscall.ENOTDIR):
 				return "", false, &WorkbenchFolderError{Dir: f.FolderPath, Err: serr}
 			}
 		case !errors.Is(err, db.ErrWorkbenchNotFound):

@@ -264,10 +264,12 @@ func TestAIQueryReadFolder_RunsClaudeInTheFolder(t *testing.T) {
 
 	code, stdout, stderr := f.run(t, "--read-folder", link)
 	require.Equal(t, 0, code, stderr)
-	text := firstText(t, stdout)
-	parts := strings.Split(text, "|")
-	require.Len(t, parts, 4, text)
+	parts, sandboxed := folderRunParts(t, stdout)
 	assert.Equal(t, f.folder, parts[0], "cwd")
+	assert.Empty(t, parts[2], "--setting-sources is empty")
+	if !sandboxed {
+		return // folderRunParts checked the run reads no file
+	}
 	disallowed := strings.Split(parts[1], ",")
 	for _, tool := range []string{"Read", "Grep", "Glob", "LS"} {
 		assert.NotContains(t, disallowed, tool)
@@ -304,7 +306,8 @@ func TestAIQueryReadFolder_RunsInANonHomeBenchFolder(t *testing.T) {
 
 	code, stdout, stderr := f.run(t, "--read-folder", hub)
 	require.Equal(t, 0, code, stderr)
-	assert.Equal(t, hub, strings.Split(firstText(t, stdout), "|")[0], "cwd is the bench's hub folder")
+	parts, _ := folderRunParts(t, stdout)
+	assert.Equal(t, hub, parts[0], "cwd is the bench's hub folder")
 
 	code, stdout, stderr = f.run(t, "--read-folder", gone)
 	assert.Equal(t, 2, code)
@@ -411,6 +414,36 @@ func TestAIQuery_ReadFolderRoutedLeafWithoutFileToolsIsRefused(t *testing.T) {
 	assert.False(t, retry)
 }
 
+// folderRunParts is a read-folder run's stub answer split into
+// "<cwd>|<--disallowedTools>|<--setting-sources>|<--tools>", and whether the
+// run had the file sandbox (the binary's own default, as CI's host has it).
+// With it the run reads the folder; without it (Linux) its reply opens with
+// the sandboxless notice and it reads no file (#2595 final review I-1).
+func folderRunParts(t *testing.T, stdout []string) (parts []string, sandboxed bool) {
+	t.Helper()
+	_, sandboxErr := aiSessionSandbox()
+	text := firstText(t, stdout)
+	if sandboxErr != nil {
+		require.Equal(t, ai.SandboxlessNotice+"\n\n", text, "the reply opens with the notice")
+		text = ""
+		for i, line := range stdout {
+			if strings.Contains(line, "|") {
+				text = firstText(t, stdout[i:])
+				break
+			}
+		}
+	}
+	parts = strings.Split(text, "|")
+	require.Len(t, parts, 4, text)
+	if sandboxErr != nil {
+		assert.Equal(t, ai.ToolSearchTool, parts[3], "no sandbox: no file reads (%v)", sandboxErr)
+		assert.Contains(t, strings.Split(parts[1], ","), "Read")
+		return parts, false
+	}
+	assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "a read-folder run reads the folder")
+	return parts, true
+}
+
 func firstText(t *testing.T, lines []string) string {
 	t.Helper()
 	for _, line := range lines {
@@ -504,10 +537,8 @@ func TestAIQueryReadFolderAsk_ReadsTheReviewersFolder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := f.run(t, "--read-folder-ask", strconv.FormatInt(tc.ask, 10))
 			require.Equal(t, 0, code, stderr)
-			parts := strings.Split(firstText(t, stdout), "|")
-			require.Len(t, parts, 4)
+			parts, _ := folderRunParts(t, stdout)
 			assert.Equal(t, tc.want, parts[0], "cwd")
-			assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "a read-folder run")
 		})
 	}
 }
@@ -646,10 +677,8 @@ func TestAIQueryReadFolderRound_ReadsTheRoundsFolder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			code, stdout, stderr := f.run(t, "--read-folder-round", strconv.FormatInt(tc.round, 10))
 			require.Equal(t, 0, code, stderr)
-			parts := strings.Split(firstText(t, stdout), "|")
-			require.Len(t, parts, 4)
+			parts, _ := folderRunParts(t, stdout)
 			assert.Equal(t, tc.want, parts[0], "cwd")
-			assert.Equal(t, "ToolSearch,Read,Grep,Glob,LS", parts[3], "a read-folder run")
 		})
 	}
 

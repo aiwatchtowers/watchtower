@@ -248,6 +248,10 @@ package final class EmbeddedChatEngine {
         /// have recorded actions (`StreamCursor.hadToolMode`); it lives and
         /// ends with the turn.
         var hadToolMode = false
+        /// The watchdog last found the child waiting on the owner's card:
+        /// once the card is answered the turn gets a fresh interval. Any
+        /// stream event clears it.
+        var waitedOnCard = false
     }
 
     package init(
@@ -848,6 +852,7 @@ package final class EmbeddedChatEngine {
             while let event = try await cursor.next() {
                 guard isCurrent(turn) else { return }
                 running?.lastEvent = clock()
+                running?.waitedOnCard = false
                 if case .failure(let failure) = event {
                     fail(EmbeddedChatErrorClassifier.classify(failure))
                     continue
@@ -978,6 +983,14 @@ package final class EmbeddedChatEngine {
         guard let current = running, clock().timeIntervalSince(current.lastEvent) >= inactivityTimeout else { return }
         if current.hadToolMode, waitsOnTheOwner(turnID: current.turn.turnID) {
             running?.lastEvent = clock()
+            running?.waitedOnCard = true
+            return
+        }
+        if current.waitedOnCard {
+            // The card was answered since the last look, maybe just now: the
+            // child gets a whole interval from here to go on.
+            running?.lastEvent = clock()
+            running?.waitedOnCard = false
             return
         }
         fail(.init(code: nil, message: "The assistant stopped responding (no output for "

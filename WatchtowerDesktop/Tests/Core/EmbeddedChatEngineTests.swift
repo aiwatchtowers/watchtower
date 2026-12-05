@@ -958,8 +958,8 @@ final class EmbeddedChatEngineTests: XCTestCase {
 
     /// A child blocked on the owner's built-in card (15-minute window) is
     /// not idle: the 10-minute watchdog leaves the turn alone while the
-    /// card waits, and counts again once it is answered (#2595 final
-    /// review, codex P2-5).
+    /// card waits, and an answer just before the deadline still gets a
+    /// whole fresh interval (#2595 final review, codex P2-5; residual P2-6).
     func testAPendingCardKeepsTheTurnAlive() async throws {
         let engine = makeEngine(spec: spec(toolAccess: .actions(surface: "main")))
         engine.send("run it")
@@ -978,13 +978,19 @@ final class EmbeddedChatEngineTests: XCTestCase {
         await engine.finished()
         XCTAssertTrue(engine.isStreaming, "the card still waits")
 
+        clock.advance(599)
         try await pool.write { db in
             try db.execute(sql: "UPDATE agent_actions SET status = 'approved' WHERE id = ?", arguments: [cardID])
         }
+        clock.advance(2)
+        engine.checkInactivity()
+        await engine.finished()
+        XCTAssertTrue(engine.isStreaming, "answered 2 s ago: a fresh interval, not the end")
+
         clock.advance(601)
         engine.checkInactivity()
         await engine.finished()
-        XCTAssertFalse(engine.isStreaming, "answered: the count runs again")
+        XCTAssertFalse(engine.isStreaming, "a whole interval with no output after the answer")
         XCTAssertEqual(engine.messages.last?.message.status, "error")
     }
 

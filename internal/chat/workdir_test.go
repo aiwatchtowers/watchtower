@@ -531,23 +531,50 @@ func TestChatCwd_UnreachableWorkbenchFolderFailsTheRun(t *testing.T) {
 	assert.NoDirExists(t, ChatWorkDir(ws, 5), "no fallback to the own folder")
 }
 
-// TestEnsureChatWorkDir_NarrowsAnOpenFolder (#2595 final review, codex
-// P2-7): a chat-work level that was already there and open to others is
-// narrowed to 0700 before the chat uses it.
-func TestEnsureChatWorkDir_NarrowsAnOpenFolder(t *testing.T) {
+// TestEnsureChatWorkDir_RefusesAnOpenFolder (#2595 final review, codex
+// P2-7, residual P1-1/P1-2): a chat-work level that was already there and
+// open to others is refused, at each level, and left as it is (never
+// chmodded by path).
+func TestEnsureChatWorkDir_RefusesAnOpenFolder(t *testing.T) {
 	ws := testDBPath(t)
 	dir := ChatWorkDir(ws, 3)
-	require.NoError(t, os.MkdirAll(dir, 0o700))
 	for _, level := range []string{filepath.Dir(filepath.Dir(dir)), filepath.Dir(dir), dir} {
-		require.NoError(t, os.Chmod(level, 0o777))
-	}
-	got, err := EnsureChatWorkDir(ws, 3)
-	require.NoError(t, err)
-	for _, level := range []string{filepath.Dir(filepath.Dir(got)), filepath.Dir(got), got} {
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.Chmod(level, 0o770))
+		_, err := EnsureChatWorkDir(ws, 3)
+		var wd *WorkDirError
+		require.ErrorAs(t, err, &wd, level)
+		assert.Equal(t, level, wd.Dir)
 		info, err := os.Stat(level)
 		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o700), info.Mode().Perm(), level)
+		assert.Equal(t, os.FileMode(0o770), info.Mode().Perm(), "nothing chmodded: %s", level)
+		require.NoError(t, os.Chmod(level, 0o700))
 	}
+	_, err := EnsureChatWorkDir(ws, 3)
+	require.NoError(t, err, "a private folder is used")
+}
+
+// TestChatCwd_WorkbenchFolderUnderAFileFallsBack (residual P2-5): a home
+// folder whose parent became a file (ENOTDIR) is gone, like a missing one:
+// the chat works in its own folder.
+func TestChatCwd_WorkbenchFolderUnderAFileFallsBack(t *testing.T) {
+	d := db.OpenTestDB(t)
+	ws := testDBPath(t)
+	root, err := db.ResolveWorkbenchFolder(t.TempDir(), nil)
+	require.NoError(t, err)
+	parent := filepath.Join(root, "p")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	folder := filepath.Join(parent, "repo")
+	require.NoError(t, os.Mkdir(folder, 0o700))
+	wb, err := d.CreateWorkbench("Acme", folder)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(parent))
+	require.NoError(t, os.WriteFile(parent, nil, 0o600))
+
+	cwd, own, err := ChatCwd(d, ws, 8, wb)
+	require.NoError(t, err)
+	assert.Equal(t, ChatWorkDir(ws, 8), cwd)
+	assert.True(t, own)
 }
 
 // TestChatWorkDir_DeleteWaitsForLiveTurn (spec failure table "Conversation
