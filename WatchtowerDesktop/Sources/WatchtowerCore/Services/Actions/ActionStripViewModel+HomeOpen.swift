@@ -18,12 +18,17 @@ extension ActionStripViewModel {
         cancelHomeOpen()
         homeOpenRequest = feedLoader?.requested ?? 0
         homeShowsAll = true
+        // The fold opens first, so the selection below can land in it: with
+        // no New row its first row is the one selected (the flooded install).
+        let opensFold = openOlder && !olderOpen
+        if openOlder { olderOpen = true }
         // All on screen, not saved: the owner's pick stays for the next launch.
         if listFilter != .all {
             showFilter(.all)
             autoSelect()
+        } else if opensFold {
+            autoSelect()
         }
-        if openOlder { olderOpen = true }
         guard let cardID else { return }
         pendingHomeCard = cardID
         pendingReply = replyTo

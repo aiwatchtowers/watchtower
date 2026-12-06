@@ -262,6 +262,28 @@ final class InboxListPanelTests: XCTestCase {
         XCTAssertNoThrow(try panel(vm).inspect().find(text: Self.olderTitles[0]))
     }
 
+    /// M-b: Older's "N more in Inbox ›" with no New row (the flooded
+    /// install) opens the fold and selects its first row, from All or from
+    /// another filter, instead of an empty pane.
+    func testHomeOlderWithNoNewRowSelectsTheFirstOlderRow() async throws {
+        let onlyOlder = InboxListFeeds.feed(cards: [
+            try InboxListFeeds.olderApproval("a3", title: "Create target “Old one A”"),
+            try InboxListFeeds.olderApproval("a4", title: "Create target “Old one B”")
+        ])
+        let fromAll = try await fixture(onlyOlder)
+        XCTAssertNil(fromAll.vm.selectedEntryID)
+        await fromAll.vm.openFromHome(cardID: nil, replyTo: nil, openOlder: true)
+        XCTAssertTrue(fromAll.vm.olderOpen)
+        XCTAssertEqual(fromAll.vm.selectedEntryID, "a3")
+
+        let fromFilter = try await fixture(onlyOlder)
+        fromFilter.vm.setListFilter(.waitingForMe)
+        await fromFilter.vm.openFromHome(cardID: nil, replyTo: nil, openOlder: true)
+        XCTAssertEqual(fromFilter.vm.listFilter, .all)
+        XCTAssertTrue(fromFilter.vm.olderOpen)
+        XCTAssertEqual(fromFilter.vm.selectedEntryID, "a3")
+    }
+
     func testReviewFromHomeOpensFoldOnTheRow() async throws {
         let fx = try await fixture(try InboxListFeeds.olderFold())
         fx.vm.setListFilter(.waitingForMe)
