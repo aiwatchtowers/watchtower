@@ -31,9 +31,8 @@ var Signals = []string{
 // WatchtowerDesktop/Sources/WatchtowerCore/Services/Inbox/InboxRoute.swift).
 var navScreens = []string{
 	"home", "chat", "catchUp", "inbox", "calendar", "targets", "projects",
-	"automations", "digests", "people", "memory", "workload", "blockers",
-	"projectMap", "releases", "statistics", "connections", "usage",
-	"mcpServer",
+	"automations", "digests", "people", "memory", "statistics",
+	"connections", "usage", "mcpServer",
 	// InboxRoute.aliasHosts
 	"briefings", "dayPlan", "day-plan", "tracks", "ideas",
 }
