@@ -131,8 +131,7 @@ still decides only the `briefing` feature.
 
 **Sidebar visibility.** A tab shows when its feature rule AND its source
 rule hold (`SidebarDestination.isVisible`, `ConnectedSources`): Calendar
-needs a calendar; Workload, Project Map and Releases need
-Jira, Blockers Jira or Linear; Statistics needs Slack or mail; Catch-Up needs any source
+needs a calendar; Statistics needs Slack or mail; Catch-Up needs any source
 (Slack, mail, Jira, Linear or a calendar). Inbox has neither rule since C1 (it
 also holds the briefings, plans, tracks and ideas, whose tabs had none); Catch-Up needs
 `secretary-inbox`, `slack-digests` or `stream-digests` on (owner decision
