@@ -23,9 +23,13 @@ final class InboxListScreenTests: XCTestCase {
         _ feed: Feed,
         _ filter: InboxListFilter = .all,
         expanding: Set<String> = [],
-        earlierFolded: Bool = true
+        earlierFolded: Bool = true,
+        olderOpen: Bool = false
     ) -> InboxPhoneList {
-        InboxPhoneList(feed: feed, filter: filter, hidden: InboxHiddenRows(), now: now, expanding: expanding, earlierFolded: earlierFolded)
+        InboxPhoneList(
+            feed: feed, filter: filter, hidden: InboxHiddenRows(), now: now, expanding: expanding, earlierFolded: earlierFolded,
+            olderOpen: olderOpen
+        )
     }
 
     /// The demo feed plus one root card from three days ago (Earlier).
@@ -208,7 +212,7 @@ final class InboxListScreenTests: XCTestCase {
         )
         let menu = InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now)
         XCTAssertEqual(menu.items.first?.number, 301)
-        XCTAssertEqual(menu.items.first?.number, InboxRootModel(feed: feed, platform: .phone).badge, "All = the tab badge")
+        XCTAssertEqual(menu.items.first?.number, InboxRootModel(feed: feed, platform: .phone).newBadge, "All = the tab badge")
         let all = list(feed)
         XCTAssertEqual(all.sections.first.map { rows($0).count }, 300)
         XCTAssertEqual(all.waitingMoreLine, "1 more waiting — open on the Mac")
@@ -260,7 +264,9 @@ final class InboxListScreenTests: XCTestCase {
         XCTAssertTrue(hidden.isHidden(card: recipe))
         hidden.observe(feed: feed)
         XCTAssertTrue(hidden.isHidden(card: recipe), "a feed still drawing it counts toward the hide, not past it")
-        let drawn = InboxPhoneList(feed: feed, filter: .all, hidden: hidden, now: now, expanding: [], earlierFolded: false)
+        let drawn = InboxPhoneList(
+            feed: feed, filter: .all, hidden: hidden, now: now, expanding: [], earlierFolded: false, olderOpen: false
+        )
         XCTAssertFalse(drawn.sections.flatMap(\.items).contains { $0.id == "o812" })
         let folder = InboxFolderModel(feed: feed, folderID: Seed.approvalsID, platform: .phone, hidden: hidden, now: now)
         XCTAssertFalse(folder.cards.contains { $0.id == "o812" })
@@ -317,6 +323,80 @@ final class InboxListScreenTests: XCTestCase {
             .card(Seed.slackProposal), .card(Seed.replyProposal), .card("a103"), .card("r104")
         ])
         XCTAssertEqual(approvals.sections, list(feed, .needsApproval).sections)
+    }
+
+    /// Release acme 2.0 holding one New waiting card and two older than 7 days (Go's `waitingOlder`), the folder
+    /// counting 3 waiting, 2 of them older.
+    private func olderFeed() -> Feed {
+        let root = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 0)
+        var release = Seed.folder(Seed.releaseID, .owner, "Release acme 2.0", parent: Seed.rootID, position: 1, count: 3, waiting: 3)
+        release.waitingOlder = 2
+        let fresh = Seed.card("o1", Seed.releaseID, .artifact, "Fresh", source: "Digest", at: now.addingTimeInterval(-600), waiting: 1)
+        let older = [("o2", 9.0), ("o3", 12.0)].map { id, days in
+            var card = Seed.card(id, Seed.releaseID, .artifact, "Old \(id)", source: "Digest", at: now.addingTimeInterval(-days * 86_400), waiting: 1)
+            card.waitingOlder = 1
+            return card
+        }
+        return Feed(v: 1, builtAt: "", folders: [root, release], cards: [fresh] + older)
+    }
+
+    /// Home switches §8 on the phone: under All the older rows fold under "▸ Older than 7 days · M" at the end of
+    /// Waiting for you; a tap opens it in place with the rows under it; a folder never folds.
+    func testOlderFoldOpensInPlace() throws {
+        let closed = try XCTUnwrap(list(olderFeed()).sections.first)
+        XCTAssertEqual(closed.count, 3, "the header counts every waiting row, as today")
+        XCTAssertEqual(closed.items, [.row(try XCTUnwrap(rows(closed).first)), .olderFold(InboxPhoneList.OlderFold(count: 2, isOpen: false))])
+        XCTAssertEqual(rows(closed).map(\.id), ["o1"], "no older row while the fold is closed")
+        XCTAssertEqual(InboxPhoneList.OlderFold(count: 2, isOpen: false).label, "▸ Older than 7 days · 2")
+
+        let open = try XCTUnwrap(list(olderFeed(), olderOpen: true).sections.first)
+        XCTAssertEqual(open.count, 3)
+        XCTAssertEqual(open.items.map(\.id), ["o1", "older-fold", "o2", "o3"])
+        XCTAssertEqual(open.items[1], .olderFold(InboxPhoneList.OlderFold(count: 2, isOpen: true)))
+        XCTAssertEqual(InboxPhoneList.OlderFold(count: 2, isOpen: true).label, "▾ Older than 7 days · 2")
+
+        // A folder filter keeps every row in place, even asked to open.
+        let folder = try XCTUnwrap(list(olderFeed(), .folder(Seed.releaseID), olderOpen: true).sections.first)
+        XCTAssertFalse(folder.items.contains { if case .olderFold = $0 { true } else { false } }, "a folder never folds")
+        XCTAssertEqual(rows(folder).map(\.id), ["o1", "o2", "o3"])
+        let routed = InboxFolderView.list(
+            feed: olderFeed(), folderID: Seed.releaseID, hidden: InboxHiddenRows(), now: now, expanding: [], earlierFolded: true
+        )
+        XCTAssertEqual(routed.sections.first.map { rows($0).map(\.id) }, ["o1", "o2", "o3"], "a pushed folder never folds")
+    }
+
+    /// The demo's Older feed (the screenshots' and mockup `state-phone-inbox-older.png`'s) through the hub's records:
+    /// badge 7, the seven New rows in place, "▸ Older than 7 days · 234" with the cut part counted.
+    func testOlderFoldDemoFeedThroughTheHub() throws {
+        let feed = try HubTransport.assemble(try FakeInboxHub.records(Seed.olderFoldFeed(now: now)))
+        XCTAssertEqual(InboxRootModel(feed: feed, platform: .phone).newBadge, 7)
+        let waiting = try XCTUnwrap(list(feed).sections.first)
+        XCTAssertEqual(rows(waiting).count, 7)
+        XCTAssertEqual(waiting.items.last, .olderFold(InboxPhoneList.OlderFold(count: 234, isOpen: false)))
+        let open = try XCTUnwrap(list(feed, olderOpen: true).sections.first)
+        XCTAssertEqual(rows(open).count, 7 + 12, "the cut drafts stay on the Mac")
+
+        // The demo picks it with the launch argument `-demo.inbox older-fold`, else keeps its usual Inbox.
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "InboxListScreenTests.\(UUID().uuidString)"))
+        XCTAssertEqual(Seed.launchFeed(now: now, defaults: defaults), Seed.feed(now: now))
+        defaults.set("older-fold", forKey: Seed.launchFeedKey)
+        XCTAssertEqual(Seed.launchFeed(now: now, defaults: defaults), Seed.olderFoldFeed(now: now))
+    }
+
+    /// The All row's number on the menu is the tab badge: New only (D12).
+    func testAllRowNumberIsNew() throws {
+        let feed = olderFeed()
+        let all = try XCTUnwrap(InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now).items.first)
+        let newBadge = InboxRootModel(feed: feed, platform: .phone).newBadge
+        XCTAssertEqual(newBadge, 1)
+        XCTAssertEqual(all.number, newBadge)
+        XCTAssertEqual(all.waits, newBadge > 0)
+
+        var allOlder = feed
+        allOlder.folders[1].waitingOlder = 3
+        let quiet = try XCTUnwrap(InboxFilterMenu(feed: allOlder, hidden: InboxHiddenRows(), now: now).items.first)
+        XCTAssertEqual(quiet.number, 0)
+        XCTAssertFalse(quiet.waits, "nothing New waits")
     }
 
     func testWaitingMoreLine() throws {

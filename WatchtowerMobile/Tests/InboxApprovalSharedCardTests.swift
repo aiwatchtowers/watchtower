@@ -245,7 +245,9 @@ final class InboxApprovalServicesTests: XCTestCase {
         let feed = try XCTUnwrap(center.feed)
         let drawn = try XCTUnwrap(feed.cards.first { $0.id == "o812" })
         XCTAssertTrue(center.hidden.isHidden(card: drawn), "the drawn card hides through its target")
-        let list = InboxPhoneList(feed: feed, filter: .all, hidden: center.hidden, now: now, expanding: [], earlierFolded: false)
+        let list = InboxPhoneList(
+            feed: feed, filter: .all, hidden: center.hidden, now: now, expanding: [], earlierFolded: false, olderOpen: false
+        )
         XCTAssertFalse(list.sections.flatMap(\.items).contains { $0.id == "o812" }, "the list no longer draws it")
     }
 
