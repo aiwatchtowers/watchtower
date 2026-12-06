@@ -186,6 +186,8 @@ package struct HomeSnapshot: Equatable, Sendable {
     /// Brief of the day's local half: today's meetings, the targets due, the
     /// next day (before today's brief exists, which comes from the Inbox).
     package let feed: HomeFeed
+    /// Day: today's and tomorrow's timelines, the week, the next meeting.
+    package let day: HomeDay
     /// The right column's Workbench zone: one block per workbench with a live
     /// session to look at or an open ask.
     package let workbench: [HomeWorkbenchBlock]
@@ -208,6 +210,9 @@ package struct HomeSnapshot: Equatable, Sendable {
         gettingReady: GettingReadyZone,
         firstSync: FirstSyncLine?,
         feed: HomeFeed,
+        // An empty day at the call's clock, for snapshots built without a
+        // calendar read (tests, design shots); HomeCenter always passes one.
+        day: HomeDay = HomeDayBuilder.day(HomeFeedData(), now: Date(), calendar: .current),
         workbench: [HomeWorkbenchBlock] = [],
         coach: HomeCoachProposal? = nil,
         workbenchFailed: Bool = false,
@@ -220,6 +225,7 @@ package struct HomeSnapshot: Equatable, Sendable {
         self.gettingReady = gettingReady
         self.firstSync = firstSync
         self.feed = feed
+        self.day = day
         self.workbench = workbench
         self.coach = coach
         self.workbenchFailed = workbenchFailed

@@ -468,10 +468,12 @@ final class HomeCenter {
         sawUnready = step.sawUnready
         if step.memory != memory { store.memory = step.memory }
         let links = HomeLinksBuilder.links(linksData, allowed: inputs.links, now: now, calendar: calendar)
+        let shown = shownFeedData(feedData, sources: inputs.feedSources)
         return HomeSnapshot(
             gettingReady: step.zone,
             firstSync: inputs.firstSync,
-            feed: makeFeed(feedData, sources: inputs.feedSources, now: now, calendar: calendar),
+            feed: HomeFeedBuilder.feed(shown, now: now, calendar: calendar),
+            day: HomeDayBuilder.day(shown, now: now, calendar: calendar),
             workbench: HomeWorkbenchBuilder.blocks(sessions: inputs.sessions, asks: data.asks),
             coach: data.coach,
             workbenchFailed: data.failed,
@@ -484,17 +486,19 @@ final class HomeCenter {
         )
     }
 
-    /// The one feed build: a source Home may not show leaves no row and no
-    /// failure behind.
-    private func makeFeed(_ data: HomeFeedData, sources: Set<FeedSource>, now: Date, calendar: Calendar) -> HomeFeed {
+    /// The feed read as Home may show it, for the feed and Day builds: a
+    /// source Home may not show leaves no row and no failure behind.
+    private func shownFeedData(_ data: HomeFeedData, sources: Set<FeedSource>) -> HomeFeedData {
         var data = data
         if !sources.contains(.targets) { data.targets = [] }
         if !sources.contains(.calendar) {
             data.events = []
+            data.allDayEvents = []
+            data.nextMeetingEvent = nil
             data.prepEventIDs = []
         }
         data.failed.formIntersection(sources)
-        return HomeFeedBuilder.feed(data, now: now, calendar: calendar)
+        return data
     }
 }
 

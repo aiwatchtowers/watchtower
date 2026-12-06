@@ -30,7 +30,7 @@ struct HomeView: View {
                 brief: HomeBriefState(
                     brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
                     briefFailed: appState.homeInbox.readFailed,
-                    readiness: HomeBriefZoneView.readinessLine(
+                    readiness: HomeDayZoneView.readinessLine(
                         appState.readinessCenter.readiness[.briefing], briefingHour: appState.readinessCenter.briefingHour)),
                 onRetryBrief: { parts in appState.retryHomeBrief(parts) },
                 onReconnect: { appState.openAccountConnection(source: $0) },
@@ -74,10 +74,10 @@ struct HomeContent: View {
     /// Where a Waiting for you press opens the Inbox.
     let onOpenInbox: (HomeInboxDestination) -> Void
     let onRetryInbox: () -> Void
-    /// Brief of the day: today's brief from the Inbox feed, its read state
-    /// and the readiness line before it.
+    /// Day: today's brief from the Inbox feed, its read state and the
+    /// readiness line before it.
     let brief: HomeBriefState
-    /// Retry for the Brief of the day reads that failed.
+    /// Retry for the Day reads that failed.
     let onRetryBrief: (Set<HomeBriefPart>) -> Void
     /// Open account purges (board #601): the red banner above Getting ready.
     let purges: [AccountPurge]
@@ -181,9 +181,14 @@ struct HomeContent: View {
             HomeGridLayout(spacing: Spacing.page) {
                 HomeWaitingZoneView(state: inbox, onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
                     .homeGridSlot(.waiting)
-                HomeBriefZoneView(
-                    feed: snapshot.feed, state: brief, onLink: onLink, onOpenBrief: { onOpenInbox(.card($0)) },
-                    onRetry: onRetryBrief, calendar: calendar)
+                HomeDayZoneView(
+                    day: snapshot.day, feed: snapshot.feed, state: brief, view: switches.day,
+                    onView: { view in
+                        var next = switches
+                        next.day = view
+                        onSwitches(next)
+                    },
+                    onLink: onLink, onOpenBrief: { onOpenInbox(.card($0)) }, onRetry: onRetryBrief, calendar: calendar)
                     .homeGridSlot(.day)
                 if Self.showsWorkbench(snapshot, coachNote: coachNote) {
                     WorkbenchZoneView(

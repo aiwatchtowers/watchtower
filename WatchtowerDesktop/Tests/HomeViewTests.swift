@@ -45,7 +45,7 @@ final class HomeViewTests: XCTestCase {
             links: links, linksFailed: linksFailed, numbers: numbers)
     }
 
-    private func texts(_ view: some View) throws -> [String] {
+    func texts(_ view: some View) throws -> [String] {
         try view.inspect().findAll(ViewType.Text.self).map { try $0.string() }
     }
 
@@ -527,7 +527,7 @@ final class HomeViewTests: XCTestCase {
 
     // MARK: - H2 (Inbox redesign Task 15, spec §5)
 
-    private static let feedNow = Date(timeIntervalSince1970: 1_800_000_000)
+    static let feedNow = Date(timeIntervalSince1970: 1_800_000_000)
 
     private static func event(_ id: String, _ title: String, minutes: Double, chip: String = "Meeting") -> FeedEvent {
         let start = feedNow.addingTimeInterval(minutes * 60)
@@ -536,24 +536,13 @@ final class HomeViewTests: XCTestCase {
             prepReady: false, isNext: false, isOngoing: false, link: .calendarEvent(id: id))
     }
 
-    private static func feed(
+    static func feed(
         later: [FeedEvent] = [],
         due: [FeedDue] = [],
         nextDay: FeedDay? = nil,
         failed: Set<FeedSource> = []
     ) -> HomeFeed {
         HomeFeed(ongoing: nil, laterToday: later, due: due, nextDay: nextDay, failed: failed)
-    }
-
-    private func briefZone(
-        _ feed: HomeFeed,
-        state: HomeBriefState = HomeBriefState(),
-        calendar: Calendar = .current,
-        onOpenBrief: @escaping (String) -> Void = { _ in },
-        onRetry: @escaping (Set<HomeBriefPart>) -> Void = { _ in }
-    ) -> HomeBriefZoneView {
-        HomeBriefZoneView(
-            feed: feed, state: state, onLink: { _ in }, onOpenBrief: onOpenBrief, onRetry: onRetry, calendar: calendar)
     }
 
     /// The mockup's Inbox (six rows waiting) as Home's Waiting for you reads it.
@@ -641,19 +630,7 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(opened, [.card("a10")])
     }
 
-    // MARK: - Brief of the day (its meetings and targets; Task 16 adds the brief)
-
-    /// Event times use the builder's calendar zone, not the process's:
-    /// 08:20 UTC is 17:20 in UTC+9.
-    func testBriefTimesUseTheCalendarZone() throws {
-        var tokyo = Calendar(identifier: .gregorian)
-        tokyo.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 9 * 3600))
-        var utc = Calendar(identifier: .gregorian)
-        utc.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
-        let feed = Self.feed(later: [Self.event("e1", "Payments review", minutes: 20)])
-        XCTAssertTrue(try texts(briefZone(feed, calendar: tokyo)).contains("17:20"))
-        XCTAssertTrue(try texts(briefZone(feed, calendar: utc)).contains("08:20"))
-    }
+    // MARK: - Day's brief (Inbox redesign Task 16; Day, Home switches Task 9)
 
     /// Times reuse one formatter per pattern and calendar; another zone gets its own.
     func testFeedTimeReusesFormatters() throws {
@@ -669,24 +646,9 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(FeedTime.string(Self.feedNow, "HH:mm", utc), "08:00")
     }
 
-    func testBriefEmptyAndFailedLines() throws {
-        XCTAssertTrue(try texts(briefZone(Self.feed())).contains("Nothing else today."))
-        let failed = try texts(briefZone(Self.feed(failed: [.calendar, .targets])))
-        XCTAssertEqual(failed.filter { $0 == HomeBriefZoneView.failedLine }.count, 1, "one line for every part")
-        XCTAssertFalse(failed.contains("Nothing else today."), "a failed read is never an empty day")
-    }
-
-    func testTomorrowTitleNeverToday() throws {
-        let monday = FeedDay(title: "Monday", events: [Self.event("e3", "Planning", minutes: 4000)])
-        let all = try texts(briefZone(Self.feed(nextDay: monday)))
-        XCTAssertTrue(all.contains("Monday"))
-        XCTAssertTrue(all.contains("Planning"))
-        XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("today") && $0 != "Nothing else today." })
-    }
-
     // MARK: - Brief of the day, tiles, links (Inbox redesign Task 16)
 
-    private static var utc: Calendar {
+    static var utc: Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
         return calendar
@@ -707,66 +669,10 @@ final class HomeViewTests: XCTestCase {
             attention: attention)])
     }
 
-    /// No brief yet: the readiness line, then today's meetings and the
-    /// targets due from the calendar and the targets. A failed read — the
-    /// calendar, the targets or the Inbox — says "Couldn't read today's
-    /// plan." with Retry for exactly the parts that failed, and the day is
-    /// never drawn as empty.
-    func testBriefOfTheDayBeforeBriefAndOnReadFailure() throws {
-        XCTAssertEqual(HomeBriefZoneView.readinessLine(.ready, briefingHour: 8), "Brief at 8:00 AM")
-        XCTAssertEqual(HomeBriefZoneView.readinessLine(.scheduled(.at(hour: 13, tomorrow: false)), briefingHour: 13),
-                       "Brief at 1:00 PM")
-        XCTAssertEqual(HomeBriefZoneView.readinessLine(.scheduled(.nextCycle(minutes: 15)), briefingHour: 8),
-                       "Brief within ~15 min")
-        XCTAssertEqual(HomeBriefZoneView.readinessLine(.off, briefingHour: 8),
-                       "The brief is off — turn it on in Settings → Features.")
-        XCTAssertEqual(HomeBriefZoneView.readinessLine(.preparing(detail: nil), briefingHour: 8), "Brief: Preparing now")
-        XCTAssertNil(HomeBriefZoneView.readinessLine(nil, briefingHour: 8))
-
-        let feed = Self.feed(
-            later: [Self.event("e1", "Release sync", minutes: 120)],
-            due: [FeedDue(id: 1, title: "Q1 budget", overdue: false), FeedDue(id: 2, title: "Old plan", overdue: true)])
-        let before = briefZone(feed, state: HomeBriefState(readiness: "Brief at 8:00 AM"))
-        let all = try texts(before)
-        let order = ["Daily brief", "Brief at 8:00 AM", "Release sync", "Due today: Q1 budget", "Overdue: Old plan"]
-        XCTAssertEqual(all.filter(order.contains), order)
-        XCTAssertFalse(all.contains("Nothing else today."))
-        XCTAssertThrowsError(try before.inspect().find(button: "Whole brief ›"), "no brief yet")
-        XCTAssertThrowsError(try before.inspect().find(text: HomeBriefZoneView.failedLine))
-
-        // The calendar read failed: said once, Retry re-reads the calendar; never an empty day.
-        var retried: [Set<HomeBriefPart>] = []
-        let calendarFailed = briefZone(
-            Self.feed(failed: [.calendar]), state: HomeBriefState(readiness: "Brief at 8:00 AM")) { _ in } onRetry: {
-                retried.append($0)
-            }
-        let failedTexts = try texts(calendarFailed)
-        XCTAssertTrue(failedTexts.contains(HomeBriefZoneView.failedLine))
-        XCTAssertFalse(failedTexts.contains("Nothing else today."))
-        try calendarFailed.inspect().find(button: "Retry").tap()
-        XCTAssertEqual(retried, [[.calendar]])
-
-        // The Inbox read failed before any brief: Retry re-reads the Inbox (with the targets that failed too).
-        let inboxFailed = briefZone(
-            Self.feed(failed: [.targets]), state: HomeBriefState(briefFailed: true)) { _ in } onRetry: {
-                retried.append($0)
-            }
-        XCTAssertFalse(try texts(inboxFailed).contains("Nothing else today."))
-        try inboxFailed.inspect().find(button: "Retry").tap()
-        XCTAssertEqual(retried.last, [.brief, .targets])
-
-        // With today's brief, a failed calendar read is not the brief's: no error line.
-        let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: try Self.briefFeed(), now: Self.feedNow, calendar: Self.utc))
-        let withBrief = briefZone(Self.feed(failed: [.calendar]), state: HomeBriefState(brief: brief))
-        XCTAssertThrowsError(try withBrief.inspect().find(text: HomeBriefZoneView.failedLine))
-        XCTAssertEqual(HomeBriefZoneView.failedParts(Self.feed(failed: [.calendar]), HomeBriefState(brief: brief)), [])
-    }
-
     /// Today's brief: Go's day title, the meetings with their times in the
-    /// calendar's zone, what is urgent, and Whole brief ›, which opens the
-    /// Inbox on the brief card (Home's `openFromHome`, an owner open that
-    /// marks it read). Home derives no conflict: two overlapping meetings
-    /// that Go does not call a conflict get no chip.
+    /// calendar's zone, what is urgent; Day draws what is urgent and Whole
+    /// brief ›, which opens the Inbox on the brief card (Home's
+    /// `openFromHome`, an owner open that marks it read).
     func testWholeBriefOpensTheInboxOnTheBrief() throws {
         let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: try Self.briefFeed(), now: Self.feedNow, calendar: Self.utc))
         XCTAssertEqual(brief.cardID, "brief-2027-01-15")
@@ -780,13 +686,7 @@ final class HomeViewTests: XCTestCase {
             snapshot: HomeSnapshot(gettingReady: .hidden, firstSync: nil, feed: Self.feed()),
             today: Self.feedNow, calendar: Self.utc, onLink: { _ in }, onHideGettingReady: {},
             onOpenInbox: { opened.append($0) }, brief: HomeBriefState(brief: brief))
-        let all = try texts(page)
-        for text in ["· 3 meetings · 2 urgent", "10:00", "Release sync", "Urgent: acme 2.0 release review, Q1 budget"] {
-            XCTAssertTrue(all.contains(text), text)
-        }
-        // 13:30–14:00 and 13:45–14:30 overlap, and the feed carries no conflict for them.
-        XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("conflict") }, "\(all)")
-        XCTAssertFalse(all.contains("Nothing else today."))
+        XCTAssertTrue(try texts(page).contains("Urgent: acme 2.0 release review, Q1 budget"))
         try page.inspect().find(button: "Whole brief ›").tap()
         XCTAssertEqual(opened, [.card("brief-2027-01-15")])
 
@@ -806,30 +706,16 @@ final class HomeViewTests: XCTestCase {
         let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: try Self.briefFeed(), now: Self.feedNow, calendar: Self.utc))
         let feed = Self.feed(due: [FeedDue(id: 1, title: "Q1 budget", overdue: false),
                                    FeedDue(id: 2, title: "Old plan", overdue: true)])
-        let all = try texts(briefZone(feed, state: HomeBriefState(brief: brief)))
-        let order = ["Release sync", "Urgent: acme 2.0 release review, Q1 budget", "Due today: Q1 budget",
-                     "Overdue: Old plan"]
-        XCTAssertEqual(all.filter(order.contains), order)
+        let all = try texts(dayContent(feed: feed, state: HomeBriefState(brief: brief)))
+        let order = ["Urgent: acme 2.0 release review, Q1 budget", "Due today: Q1 budget", "Overdue: Old plan"]
+        XCTAssertEqual(drawn(all, order), order)
 
         var retried: [Set<HomeBriefPart>] = []
-        let failed = briefZone(Self.feed(failed: [.targets, .calendar]), state: HomeBriefState(brief: brief)) { _ in } onRetry: {
-            retried.append($0)
-        }
+        let retry: (Set<HomeBriefPart>) -> Void = { retried.append($0) }
+        let failed = dayContent(
+            feed: Self.feed(failed: [.targets, .calendar]), state: HomeBriefState(brief: brief), onRetry: retry)
         try failed.inspect().find(button: "Retry").tap()
-        XCTAssertEqual(retried, [[.targets]], "the calendar is the brief's own; the targets are drawn")
-    }
-
-    /// A brief with attention items and no timed plan item says nothing
-    /// about meetings: only Go knows the day had none, so no meetings line.
-    func testBriefWithoutMeetingsHasNoMeetingsLine() throws {
-        let feed = InboxListFeeds.feed(cards: [try InboxListFeeds.todaysBrief(
-            date: "2027-01-15", dayTitle: "1 urgent", meetings: [], attention: [("Q1 budget", "high")])])
-        let brief = try XCTUnwrap(HomeBriefOfTheDay(feed: feed, now: Self.feedNow, calendar: Self.utc))
-        XCTAssertTrue(brief.meetings.isEmpty)
-        let all = try texts(briefZone(Self.feed(), state: HomeBriefState(brief: brief)))
-        XCTAssertTrue(all.contains("Urgent: Q1 budget"))
-        XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("no meetings") }, "\(all)")
-        XCTAssertFalse(all.contains("Nothing else today."))
+        XCTAssertEqual(retried, [[.targets, .calendar]], "Day draws the calendar's timeline itself now")
     }
 
     /// Watchman off (on for no workbench): the tile says what it does and

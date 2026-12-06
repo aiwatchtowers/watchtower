@@ -1,4 +1,5 @@
 import SwiftUI
+import GRDB
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -33,6 +34,7 @@ enum HomeShotFixtures {
         backgroundAI: HomeBackgroundAICard? = nil,
         inbox: HomeInbox = .mockup,
         brief: HomeBrief = .today,
+        dayView: HomeDayView = .today,
         watchmanOff: Bool = false
     ) -> AnyView {
         var zone = gettingReady ? Self.gettingReady : .hidden
@@ -43,7 +45,8 @@ enum HomeShotFixtures {
             return AnyView(HomeContent(
                 snapshot: try snapshot(gettingReady: zone, brief: brief, watchmanOff: watchmanOff),
                 today: now, calendar: calendar,
-                onLink: { _ in }, onHideGettingReady: {}, inbox: try inbox.state(), brief: try brief.state(),
+                onLink: { _ in }, onHideGettingReady: {}, switches: HomeSwitches(day: dayView),
+                inbox: try inbox.state(), brief: try brief.state(),
                 purges: purges, learn: learn,
                 aiSpend: HomeAISpend(value: "≥ $6.40", tooltip: LLMUsagePresentation.homeAISpendTooltip),
                 backgroundAI: backgroundAI))
@@ -103,6 +106,7 @@ enum HomeShotFixtures {
         numbers.meetingsRecorded = 1
         return HomeSnapshot(
             gettingReady: gettingReady, firstSync: nil, feed: feed(failed: brief == .readFailed ? [.calendar] : []),
+            day: day,
             workbench: HomeWorkbenchBuilder.blocks(sessions: sessions, asks: asks),
             coach: HomeCoachProposal(
                 proposal: CoachProposalFixture.make(
@@ -121,6 +125,58 @@ enum HomeShotFixtures {
             watchman: watchmanOff ? nil : WatchmanNightCounts(start: now.addingTimeInterval(-12 * 3600), decided: 4,
                                                               unsure: 1, waiting: 0),
             watchmanOff: watchmanOff)
+    }
+
+    /// Day's sample week (the mockup's): today two overlapping meetings in
+    /// the afternoon, tomorrow two, three on Thursday, an all-day offsite on Friday.
+    static var day: HomeDay {
+        func event(
+            _ id: String,
+            _ title: String,
+            day: Int,
+            _ hour: Int,
+            _ minute: Int = 0,
+            minutes: Double = 30,
+            allDay: Bool = false
+        ) -> CalendarEvent {
+            let midnight = calendar.startOfDay(for: now).addingTimeInterval(Double(day) * 86400)
+            let start = allDay ? midnight : midnight.addingTimeInterval(Double(hour * 3600 + minute * 60))
+            let iso = ISO8601DateFormatter()
+            return CalendarEvent(row: Row([
+                "id": id, "title": title, "start_time": iso.string(from: start),
+                "end_time": iso.string(from: start.addingTimeInterval(allDay ? 86400 : minutes * 60)),
+                "attendees": "[]", "is_all_day": allDay ? 1 : 0
+            ]))
+        }
+        var data = HomeFeedData()
+        data.events = [
+            event("sync", "acme 2.0 release sync", day: 0, 10),
+            event("one", "1:1 with Colleague A", day: 0, 13, 30),
+            event("contractor", "Contractor call", day: 0, 16, minutes: 60),
+            event("budget", "Budget review", day: 0, 16, 30, minutes: 60),
+            event("design", "Design review", day: 1, 9, minutes: 60),
+            event("oneC", "1:1 with Colleague C", day: 1, 11, 30),
+            event("release", "Release sync", day: 2, 9),
+            event("designThu", "Design review", day: 3, 10, minutes: 60),
+            event("vendor", "Vendor call", day: 3, 10, 30),
+            event("sprint", "Sprint planning", day: 3, 14, minutes: 60)
+        ]
+        data.allDayEvents = [event("offsite", "Company offsite", day: 4, 0, allDay: true)]
+        data.nextMeetingEvent = data.events.first { $0.id == "contractor" }
+        return HomeDayBuilder.day(data, now: now, calendar: calendar)
+    }
+
+    /// The Day block alone on Week with Thursday expanded, at its content's height.
+    static func dayWeekExpanded() -> AnyView {
+        let day = Self.day
+        let thursday = day.week.days[3].date
+        let ignore: (Date) -> Void = { _ in }
+        return AnyView(HomeDayContent(
+            day: day, feed: feed(failed: []), state: HomeBriefState(), view: .week, onView: { _ in },
+            onLink: { _ in }, onOpenBrief: { _ in }, onRetry: { _ in }, calendar: calendar, expandedDay: thursday,
+            onToggleDay: ignore)
+            .frame(width: 400)
+            .padding(Spacing.page))
     }
 
     private static func session(
@@ -155,6 +211,7 @@ enum HomeShotFixtures {
             ],
             due: [FeedDue(id: 4, title: "Q1 budget", overdue: false),
                   FeedDue(id: 5, title: "Send the Q4 plan to Bob", overdue: true)],
+            dueTomorrow: [FeedDue(id: 6, title: "Release notes", overdue: false)],
             nextDay: FeedDay(title: "Tomorrow", events: [
                 event("sync", "acme weekly sync", minutes: 1340, length: 60),
                 event("one", "1:1 with Bob", minutes: 1460)
@@ -313,9 +370,9 @@ extension HomeShotFixtures {
                 return HomeBriefState(brief: HomeBriefOfTheDay(
                     feed: InboxListFeeds.feed(cards: [card]), now: now, calendar: calendar))
             case .before:
-                return HomeBriefState(readiness: HomeBriefZoneView.readinessLine(.ready, briefingHour: 8))
+                return HomeBriefState(readiness: HomeDayZoneView.readinessLine(.ready, briefingHour: 8))
             case .readFailed:
-                return HomeBriefState(briefFailed: true, readiness: HomeBriefZoneView.readinessLine(.ready, briefingHour: 8))
+                return HomeBriefState(briefFailed: true, readiness: HomeDayZoneView.readinessLine(.ready, briefingHour: 8))
             }
         }
     }
