@@ -111,6 +111,22 @@ final class LearnZoneViewTests: XCTestCase {
         XCTAssertTrue(strings.contains { $0.contains("3 of 8 new to you") }, "\(strings)")
     }
 
+    /// One unseen card left: the block still shows it, counts it and its
+    /// button works.
+    func testOnePickBlock() throws {
+        let seen = Dictionary(uniqueKeysWithValues: Self.navCards.dropFirst().map { ($0.id, LearnSeenHow.gotIt) })
+        let selection = navSelection(seen: seen)
+        XCTAssertEqual(selection.home.map(\.id), ["inbox"])
+        let box = Box()
+        let page = homePage(learn: selection, actions: box.actions)
+        let block = try page.inspect().find(LearnZoneView.self)
+        XCTAssertEqual(LearnZoneView.detail(selection), "1 of 1 new to you")
+        XCTAssertTrue(try block.findAll(ViewType.Text.self).map { try $0.string() }.contains { $0.contains("1 of 1 new to you") })
+        XCTAssertEqual(try block.findAll(LearnBlockCard.self).count, 1)
+        try block.find(button: "Show me").tap()
+        XCTAssertEqual(box.value.primary, ["inbox"])
+    }
+
     func testShowMeCallsPrimary() throws {
         let box = Box()
         let selection = navSelection()
