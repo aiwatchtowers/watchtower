@@ -35,6 +35,7 @@ enum HomeShotFixtures {
         backgroundAI: HomeBackgroundAICard? = nil,
         inbox: HomeInbox = .mockup,
         waitingView: HomeWaitingView = .new,
+        dismiss: HomeDismissState = HomeDismissState(),
         workbenchHidden: Bool = false,
         brief: HomeBrief = .today,
         dayView: HomeDayView = .today,
@@ -50,7 +51,7 @@ enum HomeShotFixtures {
                     gettingReady: zone, brief: brief, watchmanOff: watchmanOff, workbenchHidden: workbenchHidden),
                 today: now, calendar: calendar,
                 onLink: { _ in }, onHideGettingReady: {}, switches: HomeSwitches(waiting: waitingView, day: dayView),
-                inbox: try inbox.state(), brief: try brief.state(),
+                inbox: try inbox.state(), dismiss: dismiss, brief: try brief.state(),
                 purges: purges, learn: learn,
                 aiSpend: HomeAISpend(value: "≥ $6.40", tooltip: LLMUsagePresentation.homeAISpendTooltip),
                 backgroundAI: backgroundAI))

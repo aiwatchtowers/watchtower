@@ -110,7 +110,7 @@ final class HomeWaitingModelTests: XCTestCase {
         XCTAssertEqual(waiting.more(.new, cap: 5), 7)
         XCTAssertEqual(waiting.more(.older, cap: 5), 229)
         XCTAssertEqual(waiting.more(.new, cap: 50), 7, "never more rows than listed")
-        XCTAssertFalse(waiting.showsDismiss, "Task 8 brings the dismiss plan")
+        XCTAssertFalse(waiting.showsDismiss, "no proposal past 30 days before the read")
     }
 
     func testRowCap() {

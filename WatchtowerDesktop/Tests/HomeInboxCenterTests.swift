@@ -1,0 +1,267 @@
+import XCTest
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerInterface
+import WatchtowerTestSupport
+
+/// Home's "Dismiss all older than 30 days" in `HomeInboxCenter` (Home
+/// switches spec §1, D6): planned from its own fresh whole read, never the
+/// shown feed; confirmed with the count; rejected one at a time, oldest
+/// first, through the existing reject; skipped when decided elsewhere;
+/// reported only when something failed. Times are seeded from now.
+@MainActor
+final class HomeInboxCenterTests: XCTestCase {
+    /// What the center's closures saw.
+    private final class Calls {
+        var reads = 0
+        var freshReads = 0
+        var rejects: [Int64] = []
+        var refreshesAfterDismiss = 0
+        /// `dismiss` as each reject and the refresh after the run saw it.
+        var progress: [(done: Int?, of: Int?)] = []
+        var progressAtRefresh: [Int?] = []
+        weak var center: HomeInboxCenter?
+    }
+
+    private static func iso(_ date: Date) -> String {
+        ISO8601DateFormatter().string(from: date)
+    }
+
+    /// A feed read now whose pending approvals are `ages` days old (ids as given), in `folder`.
+    private static func feed(_ ages: [(id: Int64, days: Double)], folder: Int64 = 2) throws -> Feed {
+        let now = Date()
+        let cards = try ages.map { id, days in
+            var card = try InboxListFeeds.olderApproval("a\(id)", title: "Create target “Old \(id)”")
+            card.folderID = folder
+            card.stamp = iso(now.addingTimeInterval(-days * 86400))
+            card.waitingOlder = days > 7 ? 1 : 0
+            return card
+        }
+        var feed = InboxListFeeds.counted(InboxListFeeds.feed(cards: cards))
+        feed.builtAt = iso(now)
+        return feed
+    }
+
+    private func center(
+        shown: Feed?,
+        fresh: Feed?,
+        steps: [HomeDismissStep] = [],
+        calls: Calls,
+        reject: ((Int64) async -> Void)? = nil
+    ) -> HomeInboxCenter {
+        var remaining = steps
+        let center = HomeInboxCenter(
+            readFeed: {
+                calls.reads += 1
+                if let center = calls.center, center.dismiss.progressOf != nil {
+                    calls.progressAtRefresh.append(center.dismiss.progressDone)
+                }
+                return shown
+            },
+            readRecords: { _ in [:] },
+            send: { _ in nil },
+            readFresh: {
+                calls.freshReads += 1
+                return fresh
+            },
+            reject: { id in
+                calls.rejects.append(id)
+                calls.progress.append((calls.center?.dismiss.progressDone, calls.center?.dismiss.progressOf))
+                await reject?(id)
+                return remaining.isEmpty ? .done : remaining.removeFirst()
+            },
+            refreshAfterDismiss: {
+                calls.refreshesAfterDismiss += 1
+                if let center = calls.center { calls.progressAtRefresh.append(center.dismiss.progressDone) }
+            })
+        calls.center = center
+        return center
+    }
+
+    /// The Inbox open on a folder narrows Home's shown feed; the plan still
+    /// covers every qualifying proposal of All, from the fresh read alone.
+    func testDismissIgnoresTheInboxFolder() async throws {
+        let calls = Calls()
+        let narrowed = try Self.feed([(id: 1, days: 40)], folder: 10)
+        var whole = try Self.feed([(id: 1, days: 40), (id: 2, days: 50)], folder: 10)
+        whole.cards += try Self.feed([(id: 3, days: 35)]).cards
+        let center = center(shown: narrowed, fresh: whole, calls: calls)
+        await center.refresh()
+        let reads = calls.reads
+
+        await center.planDismiss()
+        XCTAssertEqual(center.dismiss.confirm, [2, 1, 3])
+        XCTAssertEqual(calls.freshReads, 1)
+        XCTAssertEqual(calls.reads, reads, "the shown feed's read plays no part in the plan")
+        XCTAssertEqual(center.feed, narrowed, "the fresh read never replaces Home's shown feed")
+        XCTAssertTrue(calls.rejects.isEmpty, "nothing is sent before the confirmation")
+    }
+
+    func testDismissReadFailedSendsNothing() async throws {
+        let calls = Calls()
+        let shown = try Self.feed([(id: 1, days: 40)])
+        let center = center(shown: shown, fresh: nil, calls: calls)
+        await center.refresh()
+
+        await center.planDismiss()
+        XCTAssertTrue(center.dismiss.readFailed)
+        XCTAssertNil(center.dismiss.confirm)
+        XCTAssertTrue(calls.rejects.isEmpty)
+        XCTAssertEqual(center.feed, shown, "Home's rows stay as last shown")
+        XCTAssertFalse(center.readFailed, "Home's own read did not fail")
+
+        await center.confirmDismiss()
+        XCTAssertTrue(calls.rejects.isEmpty, "no plan, nothing to confirm")
+    }
+
+    func testDismissPartlyFails() async throws {
+        let calls = Calls()
+        let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40), (id: 3, days: 60)])
+        let center = center(shown: fresh, fresh: fresh, steps: [.done, .failed, .done], calls: calls)
+        await center.planDismiss()
+        await center.confirmDismiss()
+        XCTAssertEqual(calls.rejects, [3, 2, 1], "oldest first, exactly the plan")
+        XCTAssertEqual(center.dismiss.resultLine, "Dismissed 2 of 3. 1 couldn't be dismissed.")
+        XCTAssertNil(center.dismiss.progressDone)
+        XCTAssertEqual(calls.refreshesAfterDismiss, 1)
+        XCTAssertEqual(calls.reads, 1, "one read after the run")
+
+        // Retry re-plans from a new fresh read; the line goes with it.
+        await center.planDismiss()
+        XCTAssertEqual(calls.freshReads, 2)
+        XCTAssertNil(center.dismiss.resultLine)
+        XCTAssertEqual(center.dismiss.confirm, [3, 2, 1])
+    }
+
+    /// A row decided elsewhere meanwhile comes back `changed`: skipped, never reported.
+    func testDismissSkipsADecidedRow() async throws {
+        let calls = Calls()
+        let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40)])
+        let center = center(shown: fresh, fresh: fresh, steps: [.done, .skipped], calls: calls)
+        await center.planDismiss()
+        await center.confirmDismiss()
+        XCTAssertEqual(calls.rejects.count, 2)
+        XCTAssertNil(center.dismiss.resultLine)
+    }
+
+    func testDismissTwiceSendsOnce() async throws {
+        let calls = Calls()
+        let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40)])
+        let center = center(shown: fresh, fresh: fresh, calls: calls) { _ in await Task.yield() }
+        await center.planDismiss()
+        let first = Task { await center.confirmDismiss() }
+        let second = Task { await center.confirmDismiss() }
+        await first.value
+        await second.value
+        XCTAssertEqual(calls.rejects, [2, 1], "each id rejected once")
+        XCTAssertEqual(calls.refreshesAfterDismiss, 1)
+
+        // A press on the button while a run goes reads and sends nothing.
+        await center.planDismiss()
+        let run = Task { await center.confirmDismiss() }
+        while calls.rejects.count < 3 { await Task.yield() }
+        XCTAssertNotNil(center.dismiss.progressDone)
+        await center.planDismiss()
+        XCTAssertEqual(calls.freshReads, 2, "no read while a run goes")
+        XCTAssertNil(center.dismiss.confirm)
+        await run.value
+        XCTAssertEqual(calls.rejects, [2, 1, 2, 1])
+    }
+
+    /// No tower (`AppState.screenTower` nil): the reject the app wires
+    /// (`rejectFromHome` → `HomeInboxCenter.reject`) fails at once, with no
+    /// tower call and no CLI. Never drives an `AppState` here: its tower is
+    /// the real socket.
+    func testDismissWithoutTowerSendsNothing() async {
+        let tower = RecordingTower(outcome: .ok(ActResult()))
+        let step = await HomeInboxCenter.reject(7, tower: nil)
+        XCTAssertEqual(step, .failed)
+        XCTAssertTrue(tower.requests.isEmpty)
+    }
+
+    /// Each reject is the existing `inbox.act approval reject` on `a<id>`;
+    /// `already` is done, `changed` is skipped, anything else failed.
+    func testRejectIsTheExistingRejectAndItsOutcomes() async throws {
+        let cases: [(TowerActOutcome<ActResult>, HomeDismissStep)] = [
+            (.ok(ActResult()), .done),
+            (.ok(ActResult(already: true)), .done),
+            (.refused(Refusal(code: .changed, sentence: "It was decided elsewhere.")), .skipped),
+            (.refused(Refusal(code: .notFound, sentence: "It is gone.")), .failed),
+            (.unknown, .failed),
+            (.failed(TowerFailure(kind: .down, sentence: "No answer.")), .failed)
+        ]
+        for (outcome, expected) in cases {
+            let tower = RecordingTower(outcome: outcome)
+            let step = await HomeInboxCenter.reject(7, tower: tower)
+            XCTAssertEqual(step, expected, "\(outcome)")
+            let sent = try XCTUnwrap(tower.requests.first)
+            XCTAssertEqual(tower.commands, [.inboxAct])
+            XCTAssertEqual(sent.target, "a7")
+            XCTAssertEqual(sent.verb, .approval)
+            XCTAssertEqual(sent.params.approvalVerb, .reject)
+        }
+    }
+
+    /// Review Focus 2: a large plan counts up one by one, its K fixed, and
+    /// the button stays disabled (a run going) until the read after it.
+    func testDismissLargePlanCountsUp() async throws {
+        let calls = Calls()
+        let fresh = try Self.feed((1...250).map { (id: Int64($0), days: 30.0 + Double($0)) })
+        let center = center(shown: fresh, fresh: fresh, calls: calls)
+        await center.planDismiss()
+        XCTAssertEqual(center.dismiss.confirm?.count, 250)
+        await center.confirmDismiss()
+        XCTAssertEqual(calls.progress.map(\.done), (0..<250).map { $0 }, "before each reject: the ones done")
+        XCTAssertEqual(Set(calls.progress.map(\.of)), [250])
+        XCTAssertEqual(calls.progressAtRefresh, [250, 250], "still going through the refresh and the read after it")
+        XCTAssertNil(center.dismiss.progressDone)
+        XCTAssertNil(center.dismiss.progressOf)
+        XCTAssertNil(center.dismiss.resultLine)
+    }
+
+    func testZeroPlanOpensNoDialog() async throws {
+        let calls = Calls()
+        let fresh = try Self.feed([(id: 1, days: 29)])
+        let center = center(shown: fresh, fresh: fresh, calls: calls)
+        await center.planDismiss()
+        XCTAssertNil(center.dismiss.confirm)
+        XCTAssertEqual(calls.reads, 1, "one read, which hides the button")
+        XCTAssertTrue(calls.rejects.isEmpty)
+    }
+
+    func testCancelSendsNothing() async throws {
+        let calls = Calls()
+        let fresh = try Self.feed([(id: 1, days: 40)])
+        let center = center(shown: fresh, fresh: fresh, calls: calls)
+        await center.planDismiss()
+        center.cancelDismiss()
+        XCTAssertNil(center.dismiss.confirm)
+        await center.confirmDismiss()
+        XCTAssertTrue(calls.rejects.isEmpty)
+    }
+}
+
+/// A tower that records each `inbox.act` and answers `outcome`.
+private final class RecordingTower: TowerSending, @unchecked Sendable {
+    private let lock = NSLock()
+    private let outcome: TowerActOutcome<ActResult>
+    private var recorded: [(TowerCommand, ActRequest)] = []
+    var requests: [ActRequest] { lock.withLock { recorded.map(\.1) } }
+    var commands: [TowerCommand] { lock.withLock { recorded.map(\.0) } }
+
+    init(outcome: TowerActOutcome<ActResult>) {
+        self.outcome = outcome
+    }
+
+    func act<Resp: Decodable & Sendable, Params: Encodable & Sendable>(
+        _ command: TowerCommand, key _: String, params: (String) -> Params
+    ) async -> TowerActOutcome<Resp> {
+        if let request = params("request-1") as? ActRequest { lock.withLock { recorded.append((command, request)) } }
+        switch outcome {
+        case let .ok(result): return (result as? Resp).map { .ok($0) } ?? .unknown
+        case let .refused(refusal): return .refused(refusal)
+        case .unknown: return .unknown
+        case let .failed(failure): return .failed(failure)
+        }
+    }
+}

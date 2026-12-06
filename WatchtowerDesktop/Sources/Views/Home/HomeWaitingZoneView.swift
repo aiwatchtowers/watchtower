@@ -21,7 +21,8 @@ struct HomeWaitingModel: Equatable {
     let newCount: Int
     /// M: Go's older count over the shown folders.
     let olderCount: Int
-    /// "Dismiss all older than 30 days" shows (Task 8 plans it; until then never).
+    /// "Dismiss all older than 30 days" shows: this read plans at least one
+    /// proposal (`HomeDismissPlan`). The press plans again from a fresh read.
     let showsDismiss: Bool
 
     /// `records` are the proposals of the New approval rows
@@ -43,7 +44,7 @@ struct HomeWaitingModel: Equatable {
         let root = InboxRootModel(feed: feed, platform: .mac)
         newCount = root.newBadge
         olderCount = root.badge - root.newBadge
-        showsDismiss = false
+        showsDismiss = !HomeDismissPlan.ids(feed).isEmpty
     }
 
     /// The rows a view shows under `cap`.
@@ -252,8 +253,13 @@ struct HomeWaitingZoneView: View {
     /// Where a press opens the Inbox (`HomeInboxDestination`).
     let onOpen: (HomeInboxDestination) -> Void
     let onRetry: () -> Void
-    /// "Dismiss all older than 30 days" (Task 8 runs it).
+    /// Older's Dismiss (`HomeInboxCenter.dismiss`): its dialog, progress and lines.
+    let dismiss: HomeDismissState
+    /// "Dismiss all older than 30 days" and the Retry under it: plan from a fresh read.
     let onDismiss: () -> Void
+    /// The dialog's "Dismiss K" and "Cancel".
+    let onConfirmDismiss: () -> Void
+    let onCancelDismiss: () -> Void
     /// Measured on screen; a test hands its own in.
     @State private var space: HomeWaitingSpace
     @State private var zoneHeight: CGFloat = 0
@@ -266,7 +272,10 @@ struct HomeWaitingZoneView: View {
         onAct: @escaping (HomeWaitingRow) -> Void,
         onOpen: @escaping (HomeInboxDestination) -> Void,
         onRetry: @escaping () -> Void,
+        dismiss: HomeDismissState = HomeDismissState(),
         onDismiss: @escaping () -> Void = {},
+        onConfirmDismiss: @escaping () -> Void = {},
+        onCancelDismiss: @escaping () -> Void = {},
         space: HomeWaitingSpace = HomeWaitingSpace()
     ) {
         self.state = state
@@ -275,7 +284,10 @@ struct HomeWaitingZoneView: View {
         self.onAct = onAct
         self.onOpen = onOpen
         self.onRetry = onRetry
+        self.dismiss = dismiss
         self.onDismiss = onDismiss
+        self.onConfirmDismiss = onConfirmDismiss
+        self.onCancelDismiss = onCancelDismiss
         _space = State(initialValue: space)
     }
 
@@ -300,6 +312,16 @@ struct HomeWaitingZoneView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
             zoneHeight = height
             measure()
+        }
+        .confirmationDialog(
+            "Dismiss \(dismiss.confirm?.count ?? 0) proposals older than 30 days?",
+            isPresented: Binding(get: { dismiss.confirm != nil }, set: { if !$0 { onCancelDismiss() } }),
+            titleVisibility: .visible
+        ) {
+            Button("Dismiss \(dismiss.confirm?.count ?? 0)", role: .destructive, action: onConfirmDismiss)
+            Button("Cancel", role: .cancel, action: onCancelDismiss)
+        } message: {
+            Text("They are rejected and nothing is sent. They leave the Inbox and Home.")
         }
     }
 
@@ -352,14 +374,11 @@ struct HomeWaitingZoneView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.regular)
-                if waiting.showsDismiss {
-                    Button("Dismiss all older than 30 days", action: onDismiss)
-                        .buttonStyle(.kitSecondary)
-                        .controlSize(.small)
-                }
+                dismissButton(waiting)
             }
             .padding(.vertical, Spacing.tight)
             .homeZoneInset()
+            if let line = dismissLine { warningLine(line, retry: onDismiss) }
             rowList(rows, older: true)
             let more = waiting.more(.older, cap: space.cap)
             if more > 0 { moreButton("\(more) more in Inbox ›", .allOlder) }
@@ -419,13 +438,40 @@ struct HomeWaitingZoneView: View {
     }
 
     private var failedLine: some View {
+        warningLine("Couldn't read the Inbox.", retry: onRetry)
+    }
+
+    /// "Dismiss all older than 30 days" while this read plans a proposal;
+    /// "Dismissing… i of K", disabled, while a run goes.
+    @ViewBuilder
+    private func dismissButton(_ waiting: HomeWaitingModel) -> some View {
+        if let done = dismiss.progressDone {
+            Button("Dismissing… \(done) of \(dismiss.progressOf ?? done)") {}
+                .buttonStyle(.kitSecondary)
+                .controlSize(.small)
+                .disabled(true)
+        } else if waiting.showsDismiss {
+            Button("Dismiss all older than 30 days", action: onDismiss)
+                .buttonStyle(.kitSecondary)
+                .controlSize(.small)
+        }
+    }
+
+    /// The line under the Dismiss button: the fresh read failed, or a run
+    /// left some proposals; Retry plans again either way.
+    private var dismissLine: String? {
+        if dismiss.readFailed { return "Couldn't read the Inbox." }
+        return dismiss.resultLine
+    }
+
+    private func warningLine(_ text: String, retry: @escaping () -> Void) -> some View {
         HStack(spacing: Spacing.regular) {
             Image(systemName: "exclamationmark.triangle")
                 .foregroundStyle(Tone.warning)
                 .accessibilityHidden(true)
-            Text("Couldn't read the Inbox.")
+            Text(text)
                 .foregroundStyle(.secondary)
-            Button("Retry", action: onRetry)
+            Button("Retry", action: retry)
                 .buttonStyle(.kitSecondary)
                 .controlSize(.small)
         }
