@@ -65,7 +65,8 @@ extension AppState {
     }
 
     /// Home's "Inbox ›" (the Inbox as the owner left it), "N more ›" (All),
-    /// Review (the card's row) and a thread's Reply (its row and composer):
+    /// Older's "N more in Inbox ›" (All, the Older fold open), Review (the
+    /// card's row) and a thread's Reply (its row and composer):
     /// `ActionStripViewModel.openFromHome`, which never overwrites the
     /// owner's saved filter.
     func openInboxFromHome(_ destination: HomeInboxDestination) {
@@ -74,6 +75,7 @@ extension AppState {
         switch destination {
         case .inbox: return
         case .all: Task { await strip.openFromHome(cardID: nil, replyTo: nil) }
+        case .allOlder: Task { await strip.openFromHome(cardID: nil, replyTo: nil, openOlder: true) }
         case let .card(cardID): Task { await strip.openFromHome(cardID: cardID, replyTo: nil) }
         case let .reply(cardID, itemID): Task { await strip.openFromHome(cardID: cardID, replyTo: itemID) }
         }

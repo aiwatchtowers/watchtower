@@ -35,6 +35,11 @@ enum InboxListShotFixtures {
         case empty = "inbox-empty"
         /// Tune open in the card pane's place (mockup §4), the waiting row still selected.
         case tune = "inbox-tune"
+        /// Three rows older than 7 days folded at the end of Waiting for you
+        /// (Home switches §8, `state-inbox-older-folded.png`).
+        case olderFolded = "inbox-list-older-folded"
+        /// The fold open on its selected row (`state-inbox-older-open.png`).
+        case olderOpen = "inbox-list-older-open"
     }
 
     static var shots: [DesignShot] {
@@ -98,12 +103,19 @@ enum InboxListShotFixtures {
 
     private static let sdkReason = "SDK 4.1 stops getting patches in January."
 
+    /// Proposals Go flagged older than 7 days, for the Older fold's frames.
+    private static func olderCards() throws -> [Card] {
+        try [("a21", "Archive acme 1.x"), ("a22", "Rotate the staging keys"), ("a23", "Retire the old runbook")]
+            .map { id, text in try InboxListFeeds.olderApproval(id, title: "Create target “\(text)”") }
+    }
+
     private static func view(_ frame: Frame) async throws -> AnyView {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)
         let defaults = UserDefaults(suiteName: defaultsSuite) ?? .standard
         defaults.removePersistentDomain(forName: defaultsSuite)
-        let feed = frame == .empty ? InboxListFeeds.feed(cards: []) : try feed()
+        var feed = frame == .empty ? InboxListFeeds.feed(cards: []) : try feed()
+        if frame == .olderFolded || frame == .olderOpen { feed.cards += try olderCards() }
         // The create-target approval's record (card a1), so its card body
         // and the row's own buttons draw.
         if frame != .empty {
@@ -127,8 +139,11 @@ enum InboxListShotFixtures {
         // swiftlint:enable trailing_closure
         await vm.followWriting(tower)
         switch frame {
-        case .waitingSelected, .switcherMenu, .tune:
+        case .waitingSelected, .switcherMenu, .tune, .olderFolded:
             await vm.selectListEntry("a1", byOwner: false)
+        case .olderOpen:
+            // A selected older row opens the fold on itself.
+            await vm.selectListEntry("a21", byOwner: false)
         case .briefToday:
             await vm.selectListEntry("brief-2025-11-16", byOwner: false)
         case .briefHistory:
