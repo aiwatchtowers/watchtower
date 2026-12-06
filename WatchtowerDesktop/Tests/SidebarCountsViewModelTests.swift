@@ -261,7 +261,7 @@ final class SidebarCountsViewModelTests: XCTestCase {
         let failed = SidebarCountsViewModel(dbPool: manager.dbPool)
         failed.towerInboxBadge = { nil }
         await failed.loadInitial()
-        XCTAssertEqual(failed.inboxStripCount, 0, "a failed link ends the wait; the badge shows the local count (none here)")
+        XCTAssertEqual(failed.inboxStripCount, 0, "a failed link ends the wait; the badge keeps its value")
     }
 
     func testATowerThatNeverAnswersHoldsBackNoOtherBadge() async throws {
@@ -548,28 +548,15 @@ private actor BadgeGate {
     }
 }
 
-// MARK: - New-only badge and its local fallback (Home switches spec, "Inbox badge counts only New")
+// MARK: - New-only badge (Home switches spec, "Inbox badge counts only New")
 
 extension SidebarCountsViewModelTests {
-    /// Two proposals waiting on the owner and two due reminders: the local
-    /// count of everything waiting, with no age split, is 4.
-    private static func seedLocalFour(_ pool: DatabasePool) async throws {
-        let dueAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3600))
-        try await pool.write { db in
-            try TestDatabase.insertAgentAction(db, turnID: "turn-1")
-            try TestDatabase.insertAgentAction(db, turnID: "turn-2")
-            for ref in ["C1@1", "C2@2"] {
-                try db.execute(sql: """
-                    INSERT INTO reminders (message_ref, note, remind_at, status) VALUES (?, 'note', ?, 'pending')
-                    """, arguments: [ref, dueAt])
-            }
-        }
-    }
-
-    func testBadgeFallsBackToLocalCountBeforeTower() async throws {
+    func testBadgeShowsNothingBeforeTower() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        try await Self.seedLocalFour(manager.dbPool)
+        try await manager.dbPool.write { db in
+            try TestDatabase.insertAgentAction(db) // waits on the owner, but Swift counts nothing
+        }
         let gate = BadgeGate()
         addTeardownBlock { await gate.open() }
         let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
@@ -579,24 +566,22 @@ extension SidebarCountsViewModelTests {
         }
         await vm.refresh() // returns while the tower's read waits
 
-        XCTAssertEqual(vm.inboxStripCount, 4, "before the tower answers: everything waiting, New and Older together")
+        XCTAssertEqual(vm.inboxStripCount, 0, "no Swift code counts the Inbox: no badge before the tower answers")
     }
 
     func testBadgeShowsNewCountAfterTowerAnswers() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        try await Self.seedLocalFour(manager.dbPool)
         let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
         vm.towerInboxBadge = { 3 }
         await vm.loadInitial()
 
-        XCTAssertEqual(vm.inboxStripCount, 3, "Go's New count replaces the local count")
+        XCTAssertEqual(vm.inboxStripCount, 3, "Go's New count")
     }
 
-    func testBadgeFallsBackToLocalCountWhenTowerFails() async throws {
+    func testBadgeKeepsTheLastValueWhenTowerFails() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
-        try await Self.seedLocalFour(manager.dbPool)
         let answers = ScriptedBadges([3, nil, 2])
         let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
         vm.towerInboxBadge = { answers.next() }
@@ -605,7 +590,8 @@ extension SidebarCountsViewModelTests {
 
         await vm.refresh()
         await Self.settleBadge(vm)
-        XCTAssertEqual(vm.inboxStripCount, 4, "a failed read shows the local count: never 0, never the stale 3")
+        XCTAssertEqual(answers.calls, 2)
+        XCTAssertEqual(vm.inboxStripCount, 3, "a failed read keeps the last known count: never 0 because of a failure")
 
         await vm.refresh()
         await Self.settleBadge(vm)
