@@ -301,6 +301,40 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertEqual(ids(try model(feed), .waiting), ["o101", "r1"], "All partitions across folders (P4)")
     }
 
+    /// Home switches §1 "The split": a row the Needs approval recipe draws is
+    /// aged by its proposal's `created_at` (the stamp of the action ref Go
+    /// names in `Approval.actionID`), never by its artifact's write, which
+    /// every redraw moves forward. Both directions: a fresh artifact over a
+    /// 40-day proposal reads 40 days old, an old artifact over a fresh
+    /// proposal reads fresh; a card without that ref keeps its own stamp.
+    func testRecipeApprovalIsStampedByItsAction() throws {
+        func recipe(_ id: String, artifact: String, action: String, older: Int) throws -> Card {
+            var card = try Fix.artifact(
+                id, folder: 2, stamp: artifact, unread: true, waiting: 1, waitingOlder: older, group: .waiting,
+                refs: [Fix.ref(.inboxItem, 7), Fix.ref(.action, Int64(id.dropFirst()) ?? 0) { $0.stamp = action }]
+            )
+            card.automation?.builtinID = "needs-approval"
+            card.approval = try XCTUnwrap(try Fix.approval().approval)
+            card.approval?.actionID = Int64(id.dropFirst())
+            return card
+        }
+        let stale = try recipe("o41", artifact: "2026-11-16T11:00:00Z", action: "2026-10-07T12:00:00Z", older: 1)
+        let fresh = try recipe("o42", artifact: "2026-10-07T12:00:00Z", action: "2026-11-16T11:00:00Z", older: 0)
+        var unnamed = try recipe("o43", artifact: "2026-11-15T12:00:00Z", action: "2026-10-07T12:00:00Z", older: 0)
+        unnamed.approval?.actionID = nil
+        let list = try model(Fix.feed(folders: [Fix.root, Self.approvals], cards: [stale, fresh, unnamed]))
+        let waiting = try XCTUnwrap(list.groups.first { $0.group == .waiting })
+        let all = waiting.entries + (waiting.olderFold?.entries ?? [])
+        let byID = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
+        let staleRow = try XCTUnwrap(byID["o41"])
+        let freshRow = try XCTUnwrap(byID["o42"])
+        XCTAssertEqual(staleRow.stamp, try Fix.date("2026-10-07T12:00:00Z"))
+        XCTAssertTrue(staleRow.meta.hasSuffix("40 d"), staleRow.meta)
+        XCTAssertEqual(freshRow.stamp, try Fix.date("2026-11-16T11:00:00Z"))
+        XCTAssertTrue(freshRow.meta.hasSuffix("1 h"), freshRow.meta)
+        XCTAssertEqual(byID["o43"]?.stamp, try Fix.date("2026-11-15T12:00:00Z"), "no named ref: the card's stamp")
+    }
+
     /// Go's root order (`TestFeed_RootOrderGroupThenKindThenStamp`: a1, o102,
     /// r1, o1) is kept; the Needs approval recipe's card drawing a due
     /// reminder (an artifact with a reminder ref, no proposal and no kind of

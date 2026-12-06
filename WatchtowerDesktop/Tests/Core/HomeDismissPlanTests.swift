@@ -76,6 +76,24 @@ final class HomeDismissPlanTests: XCTestCase {
         XCTAssertEqual(HomeDismissPlan.ids(feed([recipe])), [42])
     }
 
+    /// I1: a recipe-drawn approval is planned by its proposal's
+    /// `created_at` (the stamp of the action ref `Approval.actionID` names),
+    /// never its artifact's write, which every redraw moves forward. A fresh
+    /// artifact over a 40-day proposal is planned (Go flags it older); an
+    /// old artifact over a fresh proposal is not (Go keeps it New).
+    func testRecipeDrawnRowAgedByItsAction() {
+        func recipe(_ id: String, action: Int64, artifactDays: Double, actionDays: Double) -> Card {
+            var card = card(id, kind: .artifact, days: artifactDays, refs: [Self.ref(.action, action, stamp: stamp(days: actionDays))],
+                            approval: Self.approval("pending"))
+            card.automation = CardAutomation(id: 9, name: "Needs approval", builtinID: "needs-approval", runID: 1)
+            card.approval?.actionID = action
+            card.waitingOlder = actionDays > 7 ? 1 : 0
+            return card
+        }
+        XCTAssertEqual(HomeDismissPlan.ids(feed([recipe("o5", action: 42, artifactDays: 1, actionDays: 40)])), [42])
+        XCTAssertEqual(HomeDismissPlan.ids(feed([recipe("o6", action: 43, artifactDays: 40, actionDays: 1)])), [])
+    }
+
     func testOldestFirst() {
         let plan = HomeDismissPlan.ids(feed([pending(1, days: 33), pending(2, days: 60), pending(3, days: 45)]))
         XCTAssertEqual(plan, [2, 3, 1])

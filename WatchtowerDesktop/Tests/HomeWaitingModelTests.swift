@@ -71,6 +71,36 @@ final class HomeWaitingModelTests: XCTestCase {
         XCTAssertEqual(model([fresh], records: records).newRows.first?.press.label, "Approve")
     }
 
+    /// I1: a recipe-drawn approval's age and sort place come from its
+    /// proposal's `created_at` (the action ref `Approval.actionID` names),
+    /// never its artifact's write: a redrawn 40-day proposal sits under
+    /// Older reading "40 d", and an old artifact over a fresh proposal stays
+    /// New reading its own age.
+    func testRecipeDrawnApprovalAgedByItsAction() throws {
+        func recipe(_ id: String, action: Int64, artifactAgo: TimeInterval, actionAgo: TimeInterval) throws -> Card {
+            var card = try InboxListFeeds.artifact(id, folder: 2, title: "Recipe \(id)", unread: true, waiting: 1, group: .waiting,
+                                                   refs: [InboxListFeeds.ref(.action, action) { $0.stamp = stamp(actionAgo) }])
+            card.stamp = stamp(artifactAgo)
+            card.automation = CardAutomation(id: 9, name: "Needs approval", builtinID: "needs-approval", runID: 1)
+            card.approval = try InboxListFeeds.approval("a\(action)", title: "Create target “Recipe \(id)”").approval
+            card.approval?.actionID = action
+            card.waitingOlder = actionAgo > 7 * 86400 ? 1 : 0
+            return card
+        }
+        var older = try InboxListFeeds.olderApproval("a1", title: "Create target “Native”")
+        older.stamp = stamp(20 * 86400)
+        let waiting = model([
+            older,
+            try recipe("o40", action: 40, artifactAgo: 3600, actionAgo: 40 * 86400),
+            try recipe("o41", action: 41, artifactAgo: 40 * 86400, actionAgo: 2 * 3600),
+            try InboxListFeeds.approval("a2", title: "Create target “New native”")
+        ])
+        XCTAssertEqual(waiting.olderRows.map(\.entry.cardID), ["o40", "a1"], "oldest first by the proposal's time")
+        XCTAssertEqual(waiting.olderRows.first?.age, "40 d")
+        let fresh = try XCTUnwrap(waiting.newRows.first { $0.entry.cardID == "o41" })
+        XCTAssertEqual(fresh.age, "2 h")
+    }
+
     /// Review Focus 1: a row with no stamp reads as New, sorts last and shows no age.
     func testRowWithoutStampSortsLast() throws {
         var unstamped = try InboxListFeeds.approval("a1", title: "Create target “No stamp”")

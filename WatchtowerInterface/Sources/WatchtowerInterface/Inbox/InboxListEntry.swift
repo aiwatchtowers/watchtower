@@ -65,8 +65,9 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     /// row from its card (`Card.waitingOlder > 0`). Swift never recomputes
     /// the cutoff; an older tower's rows read false.
     public let older: Bool
-    /// The row's own time: a thread row's ref stamp, every other row's card
-    /// stamp; nil when empty or unparseable.
+    /// The row's own time: a thread row's ref stamp, an approval's proposal
+    /// time (`approvalStamp`), every other row's card stamp; nil when empty
+    /// or unparseable.
     public let stamp: Date?
     /// An exploded row's ref.
     private let ref: RefFacts?
@@ -91,6 +92,7 @@ extension InboxListEntry {
     private init(
         waiting card: Card,
         ref: RefFacts? = nil,
+        stamp: String? = nil,
         symbol: String,
         tint: InboxTone,
         title: String,
@@ -105,7 +107,7 @@ extension InboxListEntry {
             dot: .waiting,
             symbol: symbol, tint: tint, title: title, meta: meta, nextStep: nextStep, status: nil, statusTone: tint,
             detail: detail, historyLink: nil, canDecideInline: canDecideInline,
-            older: ref?.older ?? (card.waitingOlder > 0), stamp: InboxTime.parse(ref?.stamp ?? card.stamp), ref: ref
+            older: ref?.older ?? (card.waitingOlder > 0), stamp: InboxTime.parse(stamp ?? ref?.stamp ?? card.stamp), ref: ref
         )
     }
 
@@ -128,14 +130,28 @@ extension InboxListEntry {
         default: nil
         }
         let proposer = approval?.proposer ?? ""
+        let stamp = approvalStamp(card)
         return Self(
-            waiting: card, symbol: "checkmark.circle", tint: .amber,
+            waiting: card, stamp: stamp, symbol: "checkmark.circle", tint: .amber,
             title: nonEmpty(approval?.title, card.title),
-            meta: joined(proposer.isEmpty ? card.sourceLine : proposer, age(card, now: now)),
+            meta: joined(proposer.isEmpty ? card.sourceLine : proposer, age(stamp, now: now)),
             nextStep: nextStep,
             detail: nonEmpty(approval?.reason, approval?.summary, card.preview),
             canDecideInline: inline
         )
+    }
+
+    /// The time an approval is aged by (Home switches §1 "The split", Go's
+    /// `approvalStamp`): its proposal's `created_at`. A native card is
+    /// stamped with it; a card the Needs approval recipe draws is stamped
+    /// with its artifact's write, which every redraw moves forward, so it
+    /// reads the stamp of the action ref `Approval.actionID` names, else
+    /// (no such ref, or an empty stamp) the card's.
+    static func approvalStamp(_ card: Card) -> String {
+        guard card.cardKind != .approvalNative, let id = card.approval?.actionID,
+              let action = card.refFacts.first(where: { $0.kind == .action && $0.id == id }),
+              !action.stamp.isEmpty else { return card.stamp }
+        return action.stamp
     }
 
     /// A failed approval's step, as the Mac's card offers it
@@ -169,7 +185,7 @@ extension InboxListEntry {
         let native = card.cardKind == .reminder
         let meta = native
             ? InboxTime.parse(card.stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? ""
-            : age(card, now: now)
+            : age(card.stamp, now: now)
         let hasRef = native || card.refFacts.contains { $0.kind == .reminder }
         return Self(
             waiting: card, symbol: "clock", tint: .blue, title: card.title,
@@ -208,7 +224,7 @@ extension InboxListEntry {
     static func waitingCard(_ card: Card, now: Date) -> Self {
         Self(
             waiting: card, symbol: symbol(card), tint: tint(card), title: card.title,
-            meta: joined(card.sourceLine, age(card, now: now)), nextStep: nil, detail: card.preview
+            meta: joined(card.sourceLine, age(card.stamp, now: now)), nextStep: nil, detail: card.preview
         )
     }
 
@@ -287,9 +303,9 @@ extension InboxListEntry {
         }
     }
 
-    /// "12 min", "2 h" since the card's stamp; "" without one.
-    private static func age(_ card: Card, now: Date) -> String {
-        InboxTime.parse(card.stamp).map { InboxTime.relative(now.timeIntervalSince($0)) } ?? ""
+    /// "12 min", "2 h" since `stamp`; "" without one.
+    private static func age(_ stamp: String, now: Date) -> String {
+        InboxTime.parse(stamp).map { InboxTime.relative(now.timeIntervalSince($0)) } ?? ""
     }
 
     private static func joined(_ parts: String...) -> String {
