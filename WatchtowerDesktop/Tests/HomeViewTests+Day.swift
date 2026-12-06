@@ -31,15 +31,26 @@ extension HomeViewTests {
         utc.startOfDay(for: day).addingTimeInterval(Double(hour * 3600 + minute * 60))
     }
 
-    private static var weekMonday: Date { HomeDayBuilder.weekStart(containing: dayNow, calendar: utc) }
+    /// The week's first two days (0 = Monday) that are neither today nor
+    /// tomorrow: the sample's week meetings sit there, so they never touch
+    /// today's or tomorrow's whatever weekday the tests run on.
+    private static func freeWeekdays(now: Date? = nil) -> (review: Int, planning: Int) {
+        let now = now ?? dayNow
+        let monday = HomeDayBuilder.weekStart(containing: now, calendar: utc)
+        let busy = [utc.startOfDay(for: now), utc.startOfDay(for: now.addingTimeInterval(86400))]
+        let free = (0..<7).filter { !busy.contains(monday.addingTimeInterval(Double($0) * 86400)) }
+        return (free[0], free[1])
+    }
 
-    private static func weekday(_ offset: Int) -> Date { weekMonday.addingTimeInterval(Double(offset) * 86400) }
-
-    /// Today a standup at 10:00 and two overlapping meetings in the afternoon, tomorrow two
-    /// overlapping ones, Thursday and Friday of this week one each.
+    /// Today a standup at 10:00 and two overlapping meetings in the afternoon,
+    /// tomorrow two overlapping ones, and two more days of this week one each
+    /// (`freeWeekdays`).
     private static func sampleDay(now: Date? = nil, next: CalendarEvent? = nil) -> HomeDay {
         let now = now ?? dayNow
         let tomorrow = now.addingTimeInterval(86400)
+        let monday = HomeDayBuilder.weekStart(containing: now, calendar: utc)
+        let free = freeWeekdays(now: now)
+        func weekday(_ offset: Int) -> Date { monday.addingTimeInterval(Double(offset) * 86400) }
         var data = HomeFeedData()
         data.events = [
             dayEvent("standup", "Standup", time(now, 10), minutes: 30),
@@ -47,8 +58,8 @@ extension HomeViewTests {
             dayEvent("budget", "Budget review", time(now, 16, 30), minutes: 60),
             dayEvent("design", "Design sync", time(tomorrow, 9), minutes: 60),
             dayEvent("vendor", "Vendor call", time(tomorrow, 9, 30), minutes: 30),
-            dayEvent("thu", "Thursday review", time(weekday(3), 10), minutes: 60),
-            dayEvent("fri", "Friday planning", time(weekday(4), 14), minutes: 30)
+            dayEvent("review", "Week review", time(weekday(free.review), 10), minutes: 60),
+            dayEvent("planning", "Week planning", time(weekday(free.planning), 14), minutes: 30)
         ]
         data.nextMeetingEvent = next
         return HomeDayBuilder.day(data, now: now, calendar: utc)
@@ -92,12 +103,12 @@ extension HomeViewTests {
     /// second click collapses it; the switch is never touched.
     func testWeekDayExpandsInline() throws {
         let day = Self.sampleDay()
-        let thursday = day.week.days[3]
+        let thursday = day.week.days[Self.freeWeekdays().review]
         var toggled: [Date] = []
         var views: [HomeDayView] = []
         let collapsed = dayContent(
             day: day, view: .week, onView: { views.append($0) }, onToggleDay: { toggled.append($0) })
-        XCTAssertFalse(try texts(collapsed).contains { $0.hasPrefix("10:00 Thursday review") })
+        XCTAssertFalse(try texts(collapsed).contains { $0.hasPrefix("10:00 Week review") })
         try tapWeekRow(thursday.title, in: collapsed)
         XCTAssertEqual(toggled, [thursday.date])
 
@@ -106,23 +117,23 @@ extension HomeViewTests {
             toggled.append($0)
         }
         let all = try texts(open)
-        XCTAssertLessThan(try firstIndex(all, thursday.title), try firstIndex(all, "10:00 Thursday review"))
-        XCTAssertLessThan(try firstIndex(all, "10:00 Thursday review"), try firstIndex(all, day.week.days[4].title))
+        XCTAssertLessThan(try firstIndex(all, thursday.title), try firstIndex(all, "10:00 Week review"))
+        XCTAssertLessThan(try firstIndex(all, "10:00 Week review"), try firstIndex(all, day.week.days[Self.freeWeekdays().review + 1].title))
         try tapWeekRow(thursday.title, in: open)
         XCTAssertNil(HomeWeekExpansion.toggle(expanded, tapped: try XCTUnwrap(toggled.last)))
         let closed = dayContent(day: day, view: .week, expandedDay: nil)
-        XCTAssertFalse(try texts(closed).contains { $0.hasPrefix("10:00 Thursday review") })
+        XCTAssertFalse(try texts(closed).contains { $0.hasPrefix("10:00 Week review") })
         XCTAssertTrue(views.isEmpty, "a row never changes the switch")
     }
 
     func testWeekOneDayExpandedAtATime() throws {
         let day = Self.sampleDay()
-        let thursday = day.week.days[3].date
-        let friday = day.week.days[4].date
+        let thursday = day.week.days[Self.freeWeekdays().review].date
+        let friday = day.week.days[Self.freeWeekdays().planning].date
         XCTAssertEqual(HomeWeekExpansion.toggle(thursday, tapped: friday), friday)
         let all = try texts(dayContent(day: day, view: .week, expandedDay: friday))
-        XCTAssertTrue(all.contains { $0.hasPrefix("14:00 Friday planning") })
-        XCTAssertFalse(all.contains { $0.hasPrefix("10:00 Thursday review") })
+        XCTAssertTrue(all.contains { $0.hasPrefix("14:00 Week planning") })
+        XCTAssertFalse(all.contains { $0.hasPrefix("10:00 Week review") })
     }
 
     /// The expanded day is view state: no defaults key is written, and a
@@ -133,12 +144,12 @@ extension HomeViewTests {
         let zone = HomeDayZoneView(
             day: day, feed: Self.feed(), view: .week, onView: { _ in XCTFail("no switch change") }, onLink: { _ in },
             calendar: Self.utc)
-        try tapWeekRow(day.week.days[3].title, in: zone)
+        try tapWeekRow(day.week.days[Self.freeWeekdays().review].title, in: zone)
         let after = UserDefaults.standard.dictionaryRepresentation().keys.filter { $0.hasPrefix("home.") }
         XCTAssertEqual(Set(after), Set(before))
         let fresh = HomeDayZoneView(day: day, feed: Self.feed(), view: .week, onView: { _ in }, onLink: { _ in },
                                     calendar: Self.utc)
-        XCTAssertFalse(try texts(fresh).contains { $0.hasPrefix("10:00 Thursday review") })
+        XCTAssertFalse(try texts(fresh).contains { $0.hasPrefix("10:00 Week review") })
     }
 
     /// Sunday becomes Monday: the expanded day is not in the new week and
