@@ -30,8 +30,18 @@ public enum ActionHeadline {
 
     /// A non-built-in action's headline says its whole reason: there is one, on one line.
     public static func reasonIsHeadline(_ action: ChatAgentAction) -> Bool {
-        let reason = action.reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !reason.isEmpty && !reason.contains(where: \.isNewline)
+        isOneLine(action.reason)
+    }
+
+    /// A built-in call's headline says its whole description: there is one, on one line.
+    public static func descriptionIsHeadline(_ proposal: BuiltinCallProposal) -> Bool {
+        isOneLine(proposal.description)
+    }
+
+    /// `text` is non-empty and on one line, so a headline made of it (`firstLine`) loses nothing but a tail cut.
+    static func isOneLine(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && !trimmed.contains(where: \.isNewline)
     }
 
     /// The action is answered for good: not waiting for the owner, not approved or running (spec goal 1). A row with

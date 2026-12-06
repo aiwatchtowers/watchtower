@@ -116,10 +116,12 @@ extension AgentActionCard {
         return lines
     }
 
-    /// The labelled values the body lists: outside the feed the description among them, in its sorted place, as
-    /// before the feed made it the headline.
+    /// The labelled values the body lists, the description among them in its sorted place — except on the feed's card
+    /// whose headline already says the whole description (one line). A row's details always list it: the row's
+    /// one-line headline may cut it.
     private static func fields(of proposal: BuiltinCallProposal, presentation: Presentation) -> [BuiltinCallProposal.Field] {
-        guard presentation == .standard, !proposal.description.isEmpty else { return proposal.fields }
+        guard !proposal.description.isEmpty,
+              presentation != .feed || !ActionHeadline.descriptionIsHeadline(proposal) else { return proposal.fields }
         var fields = proposal.fields
         let field = BuiltinCallProposal.Field(label: "description", value: proposal.description)
         fields.insert(field, at: fields.firstIndex { $0.label > field.label } ?? fields.endIndex)

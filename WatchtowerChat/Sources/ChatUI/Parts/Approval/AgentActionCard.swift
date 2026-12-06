@@ -90,11 +90,12 @@ public struct AgentActionCard: View {
         return (headline, headline == cardTitle ? nil : cardTitle)
     }
 
-    /// The italic reason line under the body: outside the feed always; in the feed only when the headline could not
-    /// carry the whole reason (it has more than one line).
+    /// The italic reason line under the body: outside the feed and in a row's details always (the row's one-line
+    /// headline may cut it); on the feed's card only when the headline could not carry the whole reason (it has more
+    /// than one line).
     static func showsReasonLine(_ action: ChatAgentAction, presentation: Presentation) -> Bool {
         guard !action.reason.isEmpty else { return false }
-        return presentation == .standard || !ActionHeadline.reasonIsHeadline(action)
+        return presentation != .feed || !ActionHeadline.reasonIsHeadline(action)
     }
 
     /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input.

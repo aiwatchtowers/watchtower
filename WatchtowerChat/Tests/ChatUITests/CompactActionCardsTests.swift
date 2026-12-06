@@ -133,8 +133,9 @@ final class CompactActionCardsTests: XCTestCase {
         XCTAssertEqual(AgentActionCard.builtinLines(for: allowed, proposal: BuiltinCallProposal(action: allowed),
                                                     diffShown: false, cutNote: "cut", home: "/Users/owner",
                                                     presentation: .details),
-                       [.init(.code, "git log --oneline -5"), .init(.secondary, "in ~/IdeaProjects/acme")],
-                       "the description is the row's headline, the status says Allowed")
+                       [.init(.code, "git log --oneline -5"), .init(.field("description"), "List recent commits"),
+                        .init(.secondary, "in ~/IdeaProjects/acme")],
+                       "the description is readable whole (the row's headline may cut it), the status says Allowed")
         let expired = builtin(#"{"command":"ls"}"#, status: "rejected", error: ConnectorCallProposal.notApprovedInTime)
         XCTAssertEqual(AgentActionCard.builtinLines(for: expired, proposal: BuiltinCallProposal(action: expired),
                                                     diffShown: false, cutNote: "cut", home: "/Users/owner",
@@ -161,6 +162,11 @@ final class CompactActionCardsTests: XCTestCase {
         XCTAssertEqual(titles.title, "List recent commits")
         XCTAssertEqual(titles.label, "Run a command")
         XCTAssertNil(AgentActionCard.headerTitles(presentation: .feed, cardTitle: "Remind me", headline: "Remind me").label)
+        let multi = builtin(#"{"command":"ls","description":"List files\nthen count them"}"#, status: "pending")
+        XCTAssertTrue(AgentActionCard.builtinLines(for: multi, proposal: BuiltinCallProposal(action: multi), diffShown: false,
+                                                   cutNote: "cut", home: "/Users/owner", presentation: .feed)
+                        .contains(.init(.field("description"), "List files\nthen count them")),
+                      "a description the headline cuts to its first line stays a field on the feed's card")
         XCTAssertEqual(AgentActionCard.headerTitles(presentation: .standard, cardTitle: "Run a command", headline: "x").title,
                        "Run a command")
     }
@@ -169,7 +175,7 @@ final class CompactActionCardsTests: XCTestCase {
         let oneLine = ChatAgentAction(id: 1, tool: "remind_me", reason: "So you call back")
         let twoLines = ChatAgentAction(id: 2, tool: "remind_me", reason: "So you call back\nbefore Friday")
         XCTAssertFalse(AgentActionCard.showsReasonLine(oneLine, presentation: .feed))
-        XCTAssertFalse(AgentActionCard.showsReasonLine(oneLine, presentation: .details))
+        XCTAssertTrue(AgentActionCard.showsReasonLine(oneLine, presentation: .details), "the row's headline may cut it")
         XCTAssertTrue(AgentActionCard.showsReasonLine(oneLine, presentation: .standard))
         XCTAssertTrue(AgentActionCard.showsReasonLine(twoLines, presentation: .feed))
         XCTAssertFalse(AgentActionCard.showsReasonLine(ChatAgentAction(id: 3, tool: "remind_me"), presentation: .standard))
