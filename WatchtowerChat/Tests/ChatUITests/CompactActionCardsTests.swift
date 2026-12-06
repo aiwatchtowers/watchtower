@@ -114,12 +114,14 @@ final class CompactActionCardsTests: XCTestCase {
                        "a reply still being written keeps its applied cards")
         let done = ChatUIFixtures.message(3, status: "complete", parts: parts)
         XCTAssertEqual(ChatFeedLayout.fold(parts, of: done, services: ChatApprovalServices()).settled.map(\.id), [1, 2])
-        let marked = ChatApprovalServices(highlighted: { $0.id == 2 })
+        var marked = ChatApprovalServices()
+        marked.highlighted = { $0.id == 2 }
         XCTAssertEqual(ChatFeedLayout.fold(parts, of: done, services: marked).settled.map(\.id), [1],
                        "a card under review stays a card")
-        let rows = ChatApprovalServices(resolve: { payload in
+        var rows = ChatApprovalServices()
+        rows.resolve = { payload in
             ChatAgentAction(id: payload.id, tool: payload.tool, status: payload.id == 1 ? "pending" : "applied")
-        })
+        }
         XCTAssertEqual(ChatFeedLayout.fold(parts, of: done, services: rows).settled.map(\.id), [2],
                        "the screen's row wins over the payload's status")
     }
