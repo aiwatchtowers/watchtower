@@ -7,7 +7,7 @@ import WatchtowerInterface
 /// the Inbox feed — the open Inbox's feed while its last read succeeded,
 /// else one whole read beside the screen (no folder, no limit, the owner's
 /// zone), never the badge's one-card read; Brief of the day takes today's
-/// brief card from the same read — the approval records of the rows shown,
+/// brief card from the same read — the approval records of the New rows,
 /// and the rows' presses (`HomeInboxSender`). App-wide, so coming back to
 /// Home shows the last read.
 @MainActor
@@ -72,13 +72,13 @@ final class HomeInboxCenter {
             }
             return
         }
-        let records = await readRecords(HomeWaitingModel.shownApprovalIDs(read, now: Date()))
+        let records = await readRecords(HomeWaitingModel.newApprovalIDs(read, now: Date()))
         guard current == generation else { return }
         feed = read
         self.records = records
         readFailed = false
-        let shown = Set(state(now: Date()).waiting?.rows.map(\.id) ?? [])
-        failures = failures.filter { shown.contains($0.key) }
+        let listed = state(now: Date()).waiting.map { Set(($0.newRows + $0.olderRows).map(\.id)) } ?? []
+        failures = failures.filter { listed.contains($0.key) }
         release(upTo: current)
     }
 
