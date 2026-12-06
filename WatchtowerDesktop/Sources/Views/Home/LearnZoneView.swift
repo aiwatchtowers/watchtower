@@ -4,24 +4,20 @@ import WatchtowerCore
 /// Home's Learn Watchtower block (Home switches spec §4, D4): up to three
 /// unseen cards side by side, each with its title, one line of text and the
 /// card's own primary button (Show me for a screen); "N of M new to you" and
-/// See all, which opens `LearnAllSheet`. No Got it here: it stays in See all.
+/// See all, which asks `HomeContent` to open `LearnAllSheet`. No Got it here: it stays in See all.
 /// The cards take the height the grid gives the block.
 struct LearnZoneView: View {
     let selection: LearnSelection
     let actions: LearnZoneActions
-    @State private var showsAll: Bool
+    /// Opens See all; `HomeContent` hosts the one sheet, so it outlives the
+    /// block hiding under it.
+    let onSeeAll: () -> Void
 
     static let title = "Learn Watchtower"
 
-    init(selection: LearnSelection, actions: LearnZoneActions, showsAll: Bool = false) {
-        self.selection = selection
-        self.actions = actions
-        _showsAll = State(initialValue: showsAll)
-    }
-
     var body: some View {
         HomeZone(title: Self.title, detail: Self.detail(selection)) {
-            Button("See all ›") { showsAll = true }
+            Button("See all ›", action: onSeeAll)
         } content: {
             HStack(alignment: .top, spacing: Spacing.regular) {
                 ForEach(selection.home) { pick in
@@ -31,9 +27,6 @@ struct LearnZoneView: View {
             .frame(maxHeight: .infinity, alignment: .top)
             .homeZoneInset()
             .padding(.top, Spacing.small)
-        }
-        .sheet(isPresented: $showsAll) {
-            LearnAllSheet(selection: selection, actions: actions) { showsAll = false }
         }
     }
 

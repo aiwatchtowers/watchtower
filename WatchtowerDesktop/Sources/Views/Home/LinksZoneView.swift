@@ -10,12 +10,11 @@ import WatchtowerCore
 struct LinksZoneView: View {
     let links: [HomeLinkRow]
     let failed: Bool
-    /// nil leaves Learn Watchtower out (the block shows, or the catalog
-    /// failed or is empty; `HomeContent.linksLearn`).
-    var learn: LearnSelection?
-    var learnActions: LearnZoneActions = .none
+    /// Opens See all (`HomeContent`'s one sheet); nil leaves Learn
+    /// Watchtower out (the block shows, or the catalog failed or is empty;
+    /// `HomeContent.showsLearnLink`).
+    var onLearn: (() -> Void)?
     let onLink: (HomeLink) -> Void
-    @State private var showsLearn = false
 
     static let learnTitle = "Learn Watchtower"
 
@@ -27,9 +26,9 @@ struct LinksZoneView: View {
                     Button(row.title) { onLink(row.link) }
                         .help(row.status ?? "")
                 }
-                if learn != nil {
+                if let onLearn {
                     if !links.isEmpty { separator }
-                    Button(Self.learnTitle) { showsLearn = true }
+                    Button(Self.learnTitle, action: onLearn)
                 }
             }
             .buttonStyle(.kitQuiet)
@@ -39,11 +38,6 @@ struct LinksZoneView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .sheet(isPresented: $showsLearn) {
-            if let learn {
-                LearnAllSheet(selection: learn, actions: learnActions) { showsLearn = false }
-            }
-        }
     }
 
     private var separator: some View {

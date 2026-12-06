@@ -107,14 +107,14 @@ final class LearnZoneViewTests: XCTestCase {
         let selection = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: cards), seen: seen))
         XCTAssertEqual(selection.home.count, 3)
         XCTAssertEqual(LearnZoneView.detail(selection), "3 of 8 new to you")
-        let strings = try texts(LearnZoneView(selection: selection, actions: .none))
+        let strings = try texts(LearnZoneView(selection: selection, actions: .none) {})
         XCTAssertTrue(strings.contains { $0.contains("3 of 8 new to you") }, "\(strings)")
     }
 
     func testShowMeCallsPrimary() throws {
         let box = Box()
         let selection = navSelection()
-        let block = LearnZoneView(selection: selection, actions: box.actions)
+        let block = LearnZoneView(selection: selection, actions: box.actions) {}
         try block.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Show me" }[1].tap()
         XCTAssertEqual(box.value.primary, [selection.home[1].id])
         XCTAssertEqual(box.value.gotIt, [])
@@ -130,7 +130,7 @@ final class LearnZoneViewTests: XCTestCase {
         ]
         let selection = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: cards)))
         XCTAssertEqual(Set(selection.home.map(\.id)), ["connect", "turn-on", "nav"])
-        let block = LearnZoneView(selection: selection, actions: .none)
+        let block = LearnZoneView(selection: selection, actions: .none) {}
         func card(_ id: String) throws -> InspectableView<ViewType.View<LearnBlockCard>> {
             try block.inspect().find(LearnBlockCard.self) { try $0.actualView().pick.id == id }
         }
@@ -143,17 +143,17 @@ final class LearnZoneViewTests: XCTestCase {
         XCTAssertEqual(LearnZoneView.buttonTitle(connect), LearnText.primaryTitle(.connect(source: "jira")))
     }
 
-    func testSeeAllOpensTheSheet() throws {
-        let selection = navSelection()
-        let block = LearnZoneView(selection: selection, actions: .none)
-        XCTAssertNoThrow(try block.inspect().find(button: "See all ›").tap())
-        XCTAssertThrowsError(try block.inspect().find(LearnAllSheet.self), "closed until See all")
-        let open = LearnZoneView(selection: selection, actions: .none, showsAll: true)
-        XCTAssertNoThrow(try open.inspect().find(LearnAllSheet.self))
+    /// See all asks Home for its one sheet (`HomeContent` hosts it).
+    func testSeeAllCallsTheClosure() throws {
+        var opened = 0
+        let block = LearnZoneView(selection: navSelection(), actions: .none) { opened += 1 }
+        try block.inspect().find(button: "See all ›").tap()
+        XCTAssertEqual(opened, 1)
+        XCTAssertThrowsError(try block.inspect().find(LearnAllSheet.self), "the block hosts no sheet")
     }
 
     func testNoGotItOnTheBlock() throws {
-        let block = LearnZoneView(selection: navSelection(), actions: .none)
+        let block = LearnZoneView(selection: navSelection(), actions: .none) {}
         XCTAssertThrowsError(try block.inspect().find(button: "Got it"))
     }
 

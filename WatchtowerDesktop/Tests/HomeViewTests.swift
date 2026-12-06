@@ -698,8 +698,8 @@ final class HomeViewTests: XCTestCase {
     func testLinksAreOneLine() throws {
         let card = LearnCard(id: "inbox", title: "Title inbox", text: "Text.", area: .communication, level: .basics,
                              kind: .feature, since: "0.24.0")
-        let learn = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: [card])))
-        let line = LinksZoneView(links: Self.links, failed: false, learn: learn) { _ in }
+        var opened = 0
+        let line = LinksZoneView(links: Self.links, failed: false, onLearn: { opened += 1 }, onLink: { _ in })
         let row = try line.inspect().find(ViewType.HStack.self)
         let titles = try row.findAll(ViewType.Button.self).map { try $0.labelView().text().string() }
         XCTAssertEqual(titles, ["Briefing", "Day plan", "Catch-Up", "Digests", "Learn Watchtower"])
@@ -707,6 +707,8 @@ final class HomeViewTests: XCTestCase {
         XCTAssertFalse(all.contains("Links"), "no zone title")
         XCTAssertEqual(try line.inspect().find(button: "Briefing").help().string(), "ready 08:12", "statuses are tooltips")
         XCTAssertFalse(all.contains("Title inbox"), "no Learn cards on Home")
+        try line.inspect().find(button: "Learn Watchtower").tap()
+        XCTAssertEqual(opened, 1, "the link asks Home for its See all sheet")
 
         let allSeen = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: [card]), seen: ["inbox": .gotIt]))
         let page = HomeContent(

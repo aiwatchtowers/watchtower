@@ -17,7 +17,7 @@ extension HomeViewTests {
                   kind: .feature, since: "0.24.0", action: "nav:ideas")
     ]
 
-    private static func learnPage(_ learn: LearnSelection?) -> HomeContent {
+    private static func learnPage(_ learn: LearnSelection?, showsLearnAll: Bool = false) -> HomeContent {
         let snapshot = HomeSnapshot(
             gettingReady: .hidden, firstSync: nil,
             feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current),
@@ -26,7 +26,8 @@ extension HomeViewTests {
                 HomeLinkRow(kind: .catchUp, title: "Catch-Up", status: nil, highlighted: false, link: .catchUp)
             ],
             numbers: HomeNumbers())
-        return HomeContent(snapshot: snapshot, today: Date(), onLink: { _ in }, onHideGettingReady: {}, learn: learn)
+        return HomeContent(snapshot: snapshot, today: Date(), onLink: { _ in }, onHideGettingReady: {}, learn: learn,
+                           showsLearnAll: showsLearnAll)
     }
 
     private static func linkTitles(_ page: HomeContent) throws -> [String] {
@@ -70,5 +71,41 @@ extension HomeViewTests {
         let empty = Self.learnPage(LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: []))))
         XCTAssertThrowsError(try empty.inspect().find(LearnZoneView.self))
         XCTAssertFalse(try Self.linkTitles(empty).contains("Learn Watchtower"))
+    }
+
+    // MARK: - See all, one sheet on the page
+
+    private static func selection(seen ids: [String]) -> LearnSelection {
+        let seen = Dictionary(uniqueKeysWithValues: ids.map { ($0, LearnSeenHow.gotIt) })
+        return LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: learnCards), seen: seen))
+    }
+
+    /// Opened from the link (every card seen), Show again brings a card back
+    /// and the block returns: the sheet stays, with its Done.
+    func testSeeAllSurvivesShowAgainFromTheLink() throws {
+        let allSeen = Self.learnPage(Self.selection(seen: ["inbox", "ideas"]), showsLearnAll: true)
+        XCTAssertNoThrow(try allSeen.inspect().find(LearnAllSheet.self))
+        let afterShowAgain = Self.learnPage(Self.selection(seen: ["ideas"]), showsLearnAll: true)
+        XCTAssertNoThrow(try afterShowAgain.inspect().find(LearnZoneView.self), "the block is back")
+        let sheet = try afterShowAgain.inspect().find(LearnAllSheet.self)
+        XCTAssertNoThrow(try sheet.find(button: "Done").tap())
+        XCTAssertNoThrow(try sheet.find(button: "Show again"))
+    }
+
+    /// Opened from the block, Got it on the last unseen card hides the block:
+    /// the sheet stays open.
+    func testSeeAllSurvivesTheLastGotIt() throws {
+        let oneLeft = Self.learnPage(Self.selection(seen: ["inbox"]), showsLearnAll: true)
+        XCTAssertNoThrow(try oneLeft.inspect().find(LearnZoneView.self))
+        XCTAssertNoThrow(try oneLeft.inspect().find(LearnAllSheet.self).find(button: "Got it"))
+        let afterGotIt = Self.learnPage(Self.selection(seen: ["inbox", "ideas"]), showsLearnAll: true)
+        XCTAssertThrowsError(try afterGotIt.inspect().find(LearnZoneView.self), "the block hid")
+        XCTAssertNoThrow(try afterGotIt.inspect().find(LearnAllSheet.self).find(button: "Done"))
+    }
+
+    /// Closed until See all, whichever entry shows.
+    func testSeeAllClosedByDefault() throws {
+        XCTAssertThrowsError(try Self.learnPage(Self.selection(seen: [])).inspect().find(LearnAllSheet.self))
+        XCTAssertThrowsError(try Self.learnPage(Self.selection(seen: ["inbox", "ideas"])).inspect().find(LearnAllSheet.self))
     }
 }
