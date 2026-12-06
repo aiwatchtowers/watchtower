@@ -122,6 +122,48 @@ final class HomeWorkbenchSummaryTests: XCTestCase {
             ["2 asks · 1 check, 1 folder"], "kinds in the order question, review, check, folder")
     }
 
+    func testSessionStatePartsAfterRunning() throws {
+        let sessions = [
+            session(1, workbench: 1, name: "alpha", .needsApproval),
+            session(2, workbench: 2, name: "bravo", .failed),
+            session(3, workbench: 2, name: "bravo", .working),
+            session(4, workbench: 2, name: "bravo", .working)
+        ]
+        let summary = HomeWorkbenchSummary.build(sessions: sessions, asks: Self.noAsks, now: now)
+        XCTAssertEqual(summary.lines.map(\.activity), ["1 needs approval", "2 running · 1 failed"])
+        let two = HomeWorkbenchSummary.build(
+            sessions: [session(1, .needsApproval), session(2, .needsApproval), session(3, .failed), session(4, .failed)],
+            asks: Self.noAsks, now: now)
+        XCTAssertEqual(two.lines.map(\.activity), ["2 needs approval · 2 failed"], "state labels for every count")
+    }
+
+    /// A workbench with only ready, background or spec review sessions and
+    /// no ask has nothing to say on a line (spec D17): no bare name.
+    func testNoBareNameLine() {
+        let sessions = [
+            session(1, workbench: 1, name: "alpha", .readyToCheck),
+            session(2, workbench: 2, name: "bravo", .background),
+            session(3, workbench: 3, name: "charlie", .specReview)
+        ]
+        let summary = HomeWorkbenchSummary.build(sessions: sessions, asks: Self.noAsks, now: now)
+        XCTAssertTrue(summary.lines.isEmpty)
+        XCTAssertEqual(summary.moreLines, 0)
+        XCTAssertEqual(summary.ready.map(\.sessionID), [1], "the ready session still shows as a ready row")
+        XCTAssertFalse(summary.isEmpty)
+    }
+
+    func testDroppedLinesIgnoredByCap() {
+        let quiet = (1...4).map { index in
+            session(Int64(index), workbench: Int64(index), name: "quiet \(index)", .background)
+        }
+        let busy = (5...10).map { index in
+            session(Int64(index), workbench: Int64(index), name: "busy \(index)", .working)
+        }
+        let summary = HomeWorkbenchSummary.build(sessions: quiet + busy, asks: Self.noAsks, now: now)
+        XCTAssertEqual(summary.lines.map(\.name), ["busy 10", "busy 5", "busy 6", "busy 7", "busy 8"])
+        XCTAssertEqual(summary.moreLines, 1, "busy 9 only; the quiet workbenches are not lines")
+    }
+
     func testOldestAmberAfterSevenDays() throws {
         let week = 7 * Self.day
         for (ago, stale) in [(week + 1, true), (week - 1, false)] {

@@ -98,13 +98,11 @@ struct WorkbenchZoneView: View {
                 Text(line.name)
                     .fontWeight(.semibold)
                     .lineLimit(1)
-                if !line.activity.isEmpty {
-                    Text(line.activity)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
+                Text(line.activity)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: Spacing.regular)
                 if let oldest = line.oldest {
                     Text(oldest)

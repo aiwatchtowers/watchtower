@@ -17,7 +17,9 @@ package struct HomeReadySession: Equatable, Sendable {
 package struct HomeWorkbenchLine: Equatable, Sendable {
     package let workbenchID: Int64
     package let name: String
-    /// "2 running · 4 asks · 3 questions, 1 review"; zero parts left out.
+    /// "2 running · 1 needs approval · 1 failed · 4 asks · 3 questions,
+    /// 1 review"; zero parts left out. Never empty: a workbench with
+    /// nothing to say here and no open ask gets no line.
     package let activity: String
     /// "oldest 3 h"; nil with no open ask (or an unreadable stamp).
     package let oldest: String?
@@ -39,7 +41,8 @@ package struct HomeWorkbenchSummary: Equatable, Sendable {
     /// At most `readyShown`, the oldest state first.
     package let ready: [HomeReadySession]
     /// At most `linesShown`: the workbench with the oldest open ask first,
-    /// then the workbenches without an ask by name.
+    /// then the workbenches without an ask by name. A workbench whose only
+    /// shown sessions are ready, background or spec review gets none.
     package let lines: [HomeWorkbenchLine]
     /// The lines past `linesShown` ("N more ›").
     package let moreLines: Int
@@ -110,12 +113,12 @@ package struct HomeWorkbenchSummary: Equatable, Sendable {
             asksByID[row.ask.projectID, default: []].append(row.ask)
             if firstAskIndex[row.ask.projectID] == nil { firstAskIndex[row.ask.projectID] = index }
         }
-        var workingByID: [Int64: Int] = [:]
+        var kindsByID: [Int64: [SessionSwitcherPresentation.State.Kind: Int]] = [:]
         var ids = Set(asksByID.keys)
         for status in shown {
             guard let id = status.workbenchID else { continue }
             ids.insert(id)
-            if status.state.kind == .working { workingByID[id, default: 0] += 1 }
+            kindsByID[id, default: [:]][status.state.kind, default: 0] += 1
         }
         let ordered = ids.sorted { lhs, rhs in
             switch (firstAskIndex[lhs], firstAskIndex[rhs]) {
@@ -127,26 +130,33 @@ package struct HomeWorkbenchSummary: Equatable, Sendable {
                 return order != .orderedSame ? order == .orderedAscending : lhs < rhs
             }
         }
-        return ordered.map { id in
+        return ordered.compactMap { id in
             let open = asksByID[id] ?? []
             let oldestDate = open.first.flatMap { AutomationDates.parse($0.createdAt) }
+            let activity = activity(sessions: kindsByID[id] ?? [:], asks: open)
+            // Only ready, background or spec review sessions: nothing to say
+            // beyond the ready rows, so no bare-name line (spec D17).
+            guard !activity.isEmpty || oldestDate != nil else { return nil }
             return HomeWorkbenchLine(
                 workbenchID: id, name: names[id] ?? "",
-                activity: activity(working: workingByID[id] ?? 0, asks: open),
+                activity: activity,
                 oldest: oldestDate.map { "oldest \(HomeAge.short(from: $0, now: now))" },
                 oldestStale: oldestDate.map { now.timeIntervalSince($0) > staleAfter } ?? false,
                 link: .workbenchWaiting(projectID: id))
         }
     }
 
-    /// "2 running · 4 asks · 3 questions, 1 review".
-    private static func activity(working: Int, asks: [OwnerAsk]) -> String {
+    /// "2 running · 1 needs approval · 1 failed · 4 asks · 3 questions, 1 review".
+    private static func activity(sessions: [SessionSwitcherPresentation.State.Kind: Int], asks: [OwnerAsk]) -> String {
         let kinds = joined(kindOrder.map { kind in
             let n = asks.filter { $0.kind == kind }.count
             return count(n, kind.rawValue, kind.rawValue + "s")
         }, ", ")
         return joined([
-            count(working, "running", "running"),
+            count(sessions[.working] ?? 0, "running", "running"),
+            // State labels, the same for every count.
+            count(sessions[.needsApproval] ?? 0, "needs approval", "needs approval"),
+            count(sessions[.failed] ?? 0, "failed", "failed"),
             count(asks.count, "ask", "asks"),
             kinds.isEmpty ? nil : kinds
         ], " · ")
