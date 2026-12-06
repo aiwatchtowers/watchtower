@@ -316,7 +316,8 @@ func TestAgentRun_ClaudeLiveConnectorNotConnected(t *testing.T) {
 }
 
 // The stream-json mode is opt-in: an agent() child of a recipe without
-// slack:live keeps today's argv byte for byte (claude), and codex gets no
+// slack:live keeps today's argv byte for byte (claude; an agent() child has
+// no chat gate, so it keeps the earlier built-in set, ToolSearch), and codex gets no
 // apps.
 func TestAgentRun_NoSlackLiveKeepsArgv(t *testing.T) {
 	stub := newClaudeStub(t, `{"type":"result","subtype":"success","is_error":false,"result":"done","usage":{"input_tokens":7,"output_tokens":3}}`)
@@ -329,7 +330,7 @@ func TestAgentRun_NoSlackLiveKeepsArgv(t *testing.T) {
 	argv[i+1] = "<mcp-config>"
 	assert.Equal(t, []string{"-p", "--output-format", "json", "--model", argv[4],
 		"--allowedTools", "mcp__watchtower__create_target,mcp__watchtower__list_targets,mcp__watchtower__get_action",
-		"--tools", ai.ChatBuiltinTools, "--disallowedTools", ai.DisallowedTools, "--setting-sources", "project,local", "--strict-mcp-config",
+		"--tools", ai.ToolSearchTool, "--disallowedTools", ai.DisallowedTools, "--setting-sources", "project,local", "--strict-mcp-config",
 		"--max-turns", "12", "--mcp-config", "<mcp-config>", "--no-session-persistence", "--system-prompt-file", "/dev/fd/3"}, argv)
 
 	cstub, cf := codexAgentFixture(t, codexResponses(1), codexRollout(1), false)

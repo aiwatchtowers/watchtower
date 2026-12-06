@@ -18,7 +18,6 @@ import (
 	"watchtower/internal/auth"
 	"watchtower/internal/fsutil"
 	"watchtower/internal/logredact"
-	"watchtower/internal/oauthpage"
 )
 
 const (
@@ -457,11 +456,6 @@ func Login(ctx context.Context, cfg JiraOAuthConfig, out io.Writer, opts ...Logi
 	addr := listener.Addr().String()
 	redirectURI := fmt.Sprintf("http://localhost:%s%s", auth.PortFromAddr(addr), callbackPath)
 
-	state, err := auth.RandomState()
-	if err != nil {
-		return nil, fmt.Errorf("generating state: %w", err)
-	}
-
 	scope := JiraScopes
 	if opt.WithConfluence || opt.WithConfluenceWrite {
 		scope = OAuthScopes
@@ -472,51 +466,30 @@ func Login(ctx context.Context, cfg JiraOAuthConfig, out io.Writer, opts ...Logi
 	if opt.WithPersonalDataReporting {
 		scope += " " + PDRScope
 	}
-	authorizeURL := buildAuthURL(cfg, redirectURI, state, scope)
 
-	successPage := oauthpage.Success("Jira", opt.AppReturn)
-	errorPage := func(reason string) string { return oauthpage.Error(reason, opt.AppReturn) }
-
-	mux := http.NewServeMux()
-	callback, resultCh := auth.NewCallbackHandler(state, successPage, errorPage)
-	mux.HandleFunc(callbackPath, callback)
-
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go server.Serve(listener)
-	defer oauthpage.CloseCallbackServer(server)
-
-	if opt.SkipBrowserOpen {
-		fmt.Fprintf(out, "Authorize URL:\n\n  %s\n\n", authorizeURL)
-		fmt.Fprintf(out, "Waiting for authorization callback...\n")
-	} else {
-		fmt.Fprintf(out, "Opening browser for Jira authorization...\n")
-		fmt.Fprintf(out, "If the browser doesn't open, visit this URL:\n\n  %s\n\n", authorizeURL)
-		getOpenBrowserFunc()(authorizeURL)
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
-	defer cancel()
-
-	var cb auth.CallbackResult
-	select {
-	case cb = <-resultCh:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w after %s", oauthpage.ErrLoginTimedOut, loginTimeout)
-	}
-
-	if cb.Err == "invalid_scope" {
-		return nil, fmt.Errorf("jira authorization denied: %s: %w", cb.Err, ErrScopeRefused)
-	}
-	if cb.Err != "" {
-		return nil, fmt.Errorf("jira authorization denied: %s", cb.Err)
-	}
-	if cb.Code == "" {
-		return nil, fmt.Errorf("no authorization code received")
-	}
-
-	token, err := exchangeCode(ctx, cfg, cb.Code, redirectURI)
+	token, err := auth.RunLoopback(ctx, listener, auth.LoopbackSpec{
+		Out:          out,
+		CallbackPath: callbackPath,
+		AuthorizeURL: func(state, _ string) string {
+			return buildAuthURL(cfg, redirectURI, state, scope)
+		},
+		PageName:        "Jira",
+		BrowserName:     "Jira",
+		AppReturn:       opt.AppReturn,
+		SkipBrowserOpen: opt.SkipBrowserOpen,
+		OpenBrowser:     getOpenBrowserFunc(),
+		Timeout:         loginTimeout,
+		Denied: func(reason string) error {
+			if reason == "invalid_scope" {
+				return fmt.Errorf("jira authorization denied: %s: %w", reason, ErrScopeRefused)
+			}
+			return fmt.Errorf("jira authorization denied: %s", reason)
+		},
+	}, func(ctx context.Context, code, _ string) (*OAuthToken, error) {
+		return exchangeCode(ctx, cfg, code, redirectURI)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("exchanging code for token: %w", err)
+		return nil, err
 	}
 	token.RequestedScope = scope
 	return token, nil

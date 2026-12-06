@@ -133,14 +133,22 @@ final class HomeLinkTests: XCTestCase {
         }
     }
 
+    /// Linear's card opens Connections → Linear.
+    func testLinearOpensConnectionsOnLinear() {
+        let appState = AppState.isolated()
+        appState.selectedDestination = .home
+        appState.openHomeLink(.feature(.linear))
+        XCTAssertEqual(appState.selectedDestination, .connections)
+        XCTAssertEqual(appState.selectedConnection, .linear)
+    }
+
     /// Each feature opens a tab — or an Inbox entry — whose empty state is
-    /// about that feature (or its sibling: stream digests on Digests, Linear
-    /// on Blockers, whose row speaks for both trackers,
+    /// about that feature (or its sibling: stream digests on Digests,
     /// the day plan on the day card, which speaks for the brief); Knowledge
-    /// search opens AI Chat, which keeps its own empty state, and Jira
-    /// Connections → Jira, which has none.
+    /// search opens AI Chat, which keeps its own empty state, and Jira and
+    /// Linear their Connections page, which has none.
     func testEveryFeatureHasADestination() throws {
-        let siblings: [ReadinessFeature: ReadinessFeature] = [.streamDigests: .digests, .linear: .jira, .dayPlan: .briefing]
+        let siblings: [ReadinessFeature: ReadinessFeature] = [.streamDigests: .digests, .dayPlan: .briefing]
         for feature in ReadinessFeature.allCases {
             let key: String
             if let route = InboxRoute.forFeature(feature, today: "2026-10-22") {
@@ -151,8 +159,10 @@ final class HomeLinkTests: XCTestCase {
             }
             guard let copy = EmptyStateCopyTable.copy(for: key, briefingHour: 8),
                   let copyFeature = copy.feature else {
-                // The two whose screen has no feature empty state.
-                let exempt: [ReadinessFeature: SidebarDestination] = [.knowledgeIndex: .chat, .jira: .connections]
+                // The three whose screen has no feature empty state.
+                let exempt: [ReadinessFeature: SidebarDestination] = [
+                    .knowledgeIndex: .chat, .jira: .connections, .linear: .connections
+                ]
                 XCTAssertEqual(exempt[feature]?.rawValue, key, "\(feature) → \(key) has no empty state")
                 continue
             }

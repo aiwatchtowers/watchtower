@@ -90,7 +90,11 @@ struct InboxRefRowActions {
         case let .refused(sentence, retry)?:
             actions.error = sentence
             actions.retry = (state?.retryTitle ?? InboxText.retry, { [center] in Task { await center.retry(retry) } })
-        case .unknown?: actions.error = InboxText.didntConfirmPhone
+        case .unknown?:
+            // Never sent again: the row's own Refresh forgets that press (no other row's) and reads the Inbox again.
+            actions.error = InboxText.didntConfirmPhone
+            let key = row.key
+            actions.retry = (InboxText.refresh, { [center] in Task { await center.refresh(rows: [key]) } })
         case nil: break
         }
         return actions
@@ -147,12 +151,12 @@ enum InboxPlanTime {
     }
 }
 
-/// A ref row's detail (mockup §2c): who and where with the age badge, the text, the link out, and the row's
-/// verbs in the bottom bar — Snooze ▾, Reply…, Done. From the row as the card's document draws it.
+/// A ref row's detail (mockup §2c): who with the age badge, the text, the link out, and the row's verbs in the bottom
+/// bar — Snooze ▾, Reply…, Done. From the row as the card's document draws it: its title whole as who ("Colleague A
+/// in #release-acme", never parsed: Go's display string), its subtitle as the text.
 struct InboxRowDetailModel: Equatable {
     let who: String
     let initials: String
-    let place: String
     let badge: ArtifactBadge?
     let text: String
     /// "Open in Slack ↗"; nil without a link.
@@ -160,13 +164,10 @@ struct InboxRowDetailModel: Equatable {
 
     init(row: InboxRefRowModel, document: ArtifactDocument?) {
         let drawn = document.flatMap { Self.row(row.facts, in: $0) }
-        let subtitle = drawn?.subtitle ?? ""
-        let parts = subtitle.components(separatedBy: " · ")
-        who = parts.first ?? ""
-        place = parts.dropFirst().joined(separator: " · ")
+        who = drawn?.title ?? ""
         initials = PhoneArtifactLayout.initials(who)
         badge = drawn?.badge
-        text = drawn?.title ?? ""
+        text = drawn?.subtitle ?? ""
         openTitle = row.facts.link.isEmpty ? nil : InboxPhoneText.openInDetail(InboxText.openLabel(trigger: row.facts.triggerType))
     }
 
@@ -199,7 +200,7 @@ struct InboxRowDetailView: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $replying) { row in
-            InboxReplySheet(center: center, cardID: cardID, row: row, place: place(row))
+            InboxReplySheet(center: center, cardID: cardID, row: row)
         }
         .onAppear {
             if showsReply, let row = model(now: Date())?.row { replying = row }
@@ -207,15 +208,19 @@ struct InboxRowDetailView: View {
     }
 
     private func model(now: Date) -> (card: InboxCardModel, row: InboxRefRowModel, detail: InboxRowDetailModel)? {
-        guard let feed = center.feed, let card = feed.cards.first(where: { $0.id == cardID }) else { return nil }
+        Self.found(center: center, cardID: cardID, rowKey: rowKey, grants: grants, now: now)
+    }
+
+    /// The row on its card, resolved as the card screen resolves it (`InboxCenter.card`): a past brief day's plan
+    /// item through the day's record. Nil once the card or the row is gone.
+    static func found(
+        center: InboxCenter, cardID: String, rowKey: String, grants: Grants, now: Date
+    ) -> (card: InboxCardModel, row: InboxRefRowModel, detail: InboxRowDetailModel)? {
+        guard let card = center.card(cardID) else { return nil }
         let model = InboxCardModel(card: card, platform: .phone, grants: grants, blocksReadable: true, now: now, hidden: center.hidden)
         guard let row = model.refRows.first(where: { $0.key == rowKey }) else { return nil }
         let document: ArtifactDocument? = if case let .document(document) = ArtifactDocument.decode(card.blocks) { document } else { nil }
         return (model, row, InboxRowDetailModel(row: row, document: document))
-    }
-
-    private func place(_ row: InboxRefRowModel) -> String {
-        model(now: Date())?.detail.place ?? ""
     }
 
     @ViewBuilder
@@ -242,7 +247,10 @@ struct InboxRowDetailView: View {
                 .padding(.top, Spacing.regular)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { bar(row, actions) }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                let state = actions(ArtifactRef(kind: ArtifactRefKind(rawValue: row.facts.kind.rawValue) ?? .inboxItem, id: row.facts.id))
+                bar(row, actions, state: state)
+            }
         } else {
             // Closed or hidden meanwhile: nothing left to act on.
             Color.clear.onAppear { dismiss() }
@@ -258,22 +266,49 @@ struct InboxRowDetailView: View {
                 .background(Fill.rest, in: Circle())
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 Text(detail.who).font(TypeScale.rowEmphasis)
-                HStack(spacing: Spacing.compact) {
-                    Text(detail.place).font(TypeScale.meta).foregroundStyle(.secondary)
-                    if let badge = detail.badge {
-                        Pill(text: badge.text, tone: PhoneTone.artifact(badge.tone))
-                    }
+                if let badge = detail.badge {
+                    Pill(text: badge.text, tone: PhoneTone.artifact(badge.tone))
                 }
             }
         }
         .accessibilityElement(children: .combine)
     }
 
-    private func bar(_ row: InboxRefRowModel, _ actions: InboxRefRowActions) -> some View {
+    /// The row's own verdicts, drawn in its bar: an idea to judge's Approve, Not now and Reject (the list's
+    /// "Approve, not now or reject"), as the card draws them inline (`InboxRefRowActions`); none on any other row.
+    /// Off, not gone, while a press on the row is on its way.
+    static func verdicts(_ state: PhoneRefRowActions) -> [PhoneMenuEntry] {
+        state.inline.map { entry in
+            var entry = entry
+            entry.enabled = entry.enabled && state.busyLabel == nil
+            return entry
+        }
+    }
+
+    /// The bar's named Retry of a refused or Not delivered press on the row ("Retry Approve"), as the card's row
+    /// offers it.
+    static func retryTitle(_ state: PhoneRefRowActions) -> String? {
+        state.retry?.title
+    }
+
+    private func bar(_ row: InboxRefRowModel, _ actions: InboxRefRowActions, state: PhoneRefRowActions) -> some View {
         let done = row.menu.first { [.resolve, .done, .check].contains($0) }
         let snoozes = row.menu.contains(.snooze)
         return BottomActionBar {
             HStack(spacing: Spacing.regular) {
+                if let retry = state.retry {
+                    Button(retry.title, action: retry.action).buttonStyle(ProminentActionStyle())
+                }
+                ForEach(Array(Self.verdicts(state).enumerated()), id: \.element.id) { index, verdict in
+                    Group {
+                        if index == 0, state.retry == nil {
+                            Button(verdict.title, action: verdict.action).buttonStyle(ProminentActionStyle())
+                        } else {
+                            Button(verdict.title, action: verdict.action).buttonStyle(SecondaryActionStyle())
+                        }
+                    }
+                    .disabled(!verdict.enabled)
+                }
                 if snoozes {
                     Menu {
                         ForEach(row.facts.kind == .reminder ? [InboxSnooze.hour] : InboxSnooze.menu, id: \.self) { choice in

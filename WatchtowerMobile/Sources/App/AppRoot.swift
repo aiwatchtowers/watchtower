@@ -1252,8 +1252,8 @@ extension AppRoot: LinkHost {
         }
     }
 
-    func openNow() {
-        env.navigation.tab = .now
+    func openInbox() {
+        env.navigation.tab = .inbox
     }
 
     /// A tapped work alert: the alert's hub on screen (a switch resets every stack), then its screen on the

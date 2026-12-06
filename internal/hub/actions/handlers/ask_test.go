@@ -149,6 +149,30 @@ func TestARerunWithNoKeptDeliveryIsAppliedWithoutOne(t *testing.T) {
 	}
 }
 
+// The answer is saved, then the kept delivery cannot be read: the re-run is
+// applied without a delivery, never write_failed (the phone would read it as
+// an answer not saved) (#2577).
+func TestARerunWhoseKeptDeliveryIsUnreadableIsAppliedWithoutOne(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk(asks.KindQuestion, questions)
+	e.port.start(s.session)
+	e.port.result = DeliverResult{Outcome: DeliverTyped}
+	req := e.answerAction(s, yes)
+	wantDelivery(t, e.h.askAnswer(context.Background(), req), deliveryTyped)
+	err := e.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`ALTER TABLE ask_answer_deliveries RENAME TO ask_answer_deliveries_gone`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantDelivery(t, e.h.askAnswer(context.Background(), req), "")
+	if n := len(e.port.lines()); n != 1 {
+		t.Fatalf("lines delivered = %d, want 1", n)
+	}
+}
+
 // MARK: - Go's answer fixtures
 
 type answerFixture struct {
@@ -330,6 +354,7 @@ func TestAskAnswerIsStoredBeforeAnythingIsDelivered(t *testing.T) {
 	before := len(e.port.lines())
 	got := e.h.askAnswer(context.Background(), e.answerAction(hidden, yes))
 	wantOutcome(t, got, wire.StatusFailed, reasonAskNotOpen)
+	wantMessage(t, got, askNotOpenMessage)
 	if len(e.port.lines()) != before {
 		t.Fatal("nothing is delivered for an answer not stored")
 	}
@@ -348,6 +373,7 @@ func TestASupersededAskIsNotOpen(t *testing.T) {
 	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
 
 	wantOutcome(t, got, wire.StatusFailed, reasonAskNotOpen)
+	wantMessage(t, got, askNotOpenMessage)
 	if _, a := e.stored(s.ask); a != "" {
 		t.Fatalf("answer = %q", a)
 	}
@@ -366,6 +392,7 @@ func TestAnAskAnsweredOnTheMacIsNotOpen(t *testing.T) {
 	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
 
 	wantOutcome(t, got, wire.StatusFailed, reasonAskNotOpen)
+	wantMessage(t, got, askNotOpenMessage)
 	if _, a := e.stored(s.ask); a != mac {
 		t.Fatal("the Mac's answer stays")
 	}
@@ -541,7 +568,8 @@ func TestAFailedWriteIsWriteFailed(t *testing.T) {
 	got := e.h.askAnswer(context.Background(), e.answerAction(s, yes))
 
 	wantOutcome(t, got, wire.StatusFailed, reasonWriteFailed)
-	if !strings.Contains(got.Message, "disk full") {
+	// A sentence, never the database error's text (#2577).
+	if got.Message == "" || strings.Contains(got.Message, "disk full") {
 		t.Fatalf("message = %q", got.Message)
 	}
 	if len(e.port.lines()) != 0 {

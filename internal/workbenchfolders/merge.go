@@ -30,6 +30,9 @@ type MergeReport struct {
 	// and that is still on disk (spec §6.13); never nil. Nothing else: a
 	// repository outside the bench is never written.
 	Reinstall []string
+	// ClosedActions are the chat proposals the merge closed
+	// (closeChatProposals); the approval hook has been told of each.
+	ClosedActions []int64
 }
 
 // mergeOp is what a merge does with one table's rows of the merged bench.
@@ -75,6 +78,9 @@ var mergeTables = []mergeTable{
 	{table: "terminal_sessions", column: "project_id", op: opCustom, apply: pinHomeThenMove("terminal_sessions", "workbench_folder_id", "")},
 	{table: "owner_asks", column: "project_id", op: opCustom, apply: moveAsks},
 	{table: "coach_proposals", column: "workbench_id", op: opMove},
+	// The decisions journal (00219, SDEC-02): rows are re-keyed, never dropped; the
+	// unique key (session_id, decision) has no workbench_id, so no clash.
+	{table: "session_decisions", column: "workbench_id", op: opMove},
 	// Keyed by folder too (00209): B's folders came along, so no clash.
 	{table: "workbench_pr_states", column: "project_id", op: opMove},
 	{table: "review_reviewer_threads", column: "project_id", op: opMove},
@@ -100,7 +106,9 @@ var mergeTables = []mergeTable{
 	{table: "watchman_profile", column: "workbench_id", op: opDedupe},
 	{table: "watchman_cursors", column: "workbench_id", op: opDrop},
 	{table: "watchman_backtests", column: "workbench_id", op: opMove},
-	{table: "watchman_items", column: "workbench_id", op: opMove},
+	// A merge item's NULL folder means B's home, as a target's does
+	// (#2568 X3).
+	{table: "watchman_items", column: "workbench_id", op: opCustom, apply: pinWatchmanItemsThenMove},
 }
 
 // mergeStepHook, when set (tests only), runs before each table's step; its
@@ -116,9 +124,13 @@ const rollupTrigger = "targets_project_status_rollup_au"
 
 // merger is one merge's state inside its transaction.
 type merger struct {
+	d          *db.DB
 	from, into int64
-	fromName   string
-	intoName   string
+	// afterCommit runs once the merge committed (the approval hook of the
+	// chat proposals it closed).
+	afterCommit []func()
+	fromName    string
+	intoName    string
 	// fromHome is the merged bench's home folder: its rows that name it by
 	// NULL are pinned to it before they move (on the surviving bench NULL
 	// means that bench's own home).
@@ -156,8 +168,9 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 	}
 	report := MergeReport{MovedFolders: []db.WorkbenchFolder{}, Reinstall: []string{}}
 	var cwds []string
+	var m *merger
 	err := withTx(ctx, d, func(tx *sql.Tx) error {
-		m := &merger{from: from, into: into, report: &report}
+		m = &merger{d: d, from: from, into: into, report: &report}
 		if err := tx.QueryRowContext(ctx, `SELECT name FROM projects WHERE id = ?`, into).Scan(&m.intoName); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("workbench %d: %w", into, db.ErrWorkbenchNotFound)
@@ -214,6 +227,10 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 	})
 	if err != nil {
 		return MergeReport{}, err
+	}
+	// After the commit, outside the transaction: Needs approval drops them.
+	for _, notify := range m.afterCommit {
+		notify()
 	}
 	report.Reinstall = reinstallPlaces(report.MovedFolders, cwds)
 	return report, nil
@@ -362,14 +379,37 @@ var homePins = []struct{ table, column, where string }{
 }
 
 // pinHomeRows pins every homePins row of workbench wb to its home folder
-// home, inside tx.
+// home, inside tx, and its Watchman merge items' NULL folder too
+// (pinWatchmanItemsSQL).
 func pinHomeRows(ctx context.Context, tx *sql.Tx, wb, home int64) error {
 	for _, p := range homePins {
 		if _, err := tx.ExecContext(ctx, pinHomeSQL(p.table, p.column, p.where), home, wb); err != nil {
 			return fmt.Errorf("pinning the %s of workbench %d to its home folder: %w", p.table, wb, err)
 		}
 	}
+	if _, err := tx.ExecContext(ctx, pinWatchmanItemsSQL, home, wb); err != nil {
+		return fmt.Errorf("pinning the watchman_items of workbench %d to its home folder: %w", wb, err)
+	}
 	return nil
+}
+
+// pinWatchmanItemsSQL pins the merge items of the bench in the second
+// argument whose workbench_folder_id is NULL — its home folder, the drift
+// check's COALESCE rule — to the folder in the first. Keyed by workbench_id,
+// not project_id, so it is not a homePins row.
+const pinWatchmanItemsSQL = `UPDATE watchman_items SET workbench_folder_id = ?
+	WHERE workbench_id = ? AND kind = 'merge' AND workbench_folder_id IS NULL`
+
+// pinWatchmanItemsThenMove pins the merged bench's merge items naming its
+// home by NULL to that folder, then re-keys every item of the bench: on the
+// surviving bench NULL would read as its own home, a false folder drift for
+// a final item whose target was pinned to B's home (moveTargets).
+func pinWatchmanItemsThenMove(ctx context.Context, tx *sql.Tx, m *merger) error {
+	if _, err := tx.ExecContext(ctx, pinWatchmanItemsSQL, m.fromHome, m.from); err != nil {
+		return err //nolint:wrapcheck // Merge names the table
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE watchman_items SET workbench_id = ? WHERE workbench_id = ?`, m.into, m.from)
+	return err //nolint:wrapcheck // Merge names the table
 }
 
 // moveAsks moves the merged bench's asks (a review ask naming B's home by a
@@ -406,7 +446,12 @@ const chatContextsStep = "chat_conversations"
 // and its agent action proposals still waiting for a decision or an apply
 // (agent_actions context 'project' = tools.WorkbenchContextType, context_id
 // the bench id; status pending or approved). A decided, running or applied
-// row stays B's: audit rows outlive their workbench (inventory). The ask
+// row stays B's: audit rows outlive their workbench (inventory). A chat's
+// proposal of a workbench tool names its bench in args_json's pinned
+// workbench_id (tools.pinWorkbenchArg) rather than its context; a pending or
+// approved one is closed as failed (closeChatProposals), never re-pinned:
+// the owner approved those arguments (AGENT-07), and B's paths and folder
+// names need not mean the same on A. The ask
 // explain chats' queued follow-ups (`chat_queued_drafts`, keyed by the
 // chat's surface key) move with them.
 func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
@@ -416,9 +461,12 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		strconv.FormatInt(m.into, 10), strconv.FormatInt(m.from, 10)); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
+	if err := closeChatProposals(ctx, tx, m); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? || substr(context_id, length(?) + 1)
-		WHERE context_type IN ('code_question', ?, ?) AND substr(context_id, 1, length(?)) = ?`,
-		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, from, from); err != nil {
+		WHERE context_type IN ('code_question', ?, ?, ?) AND substr(context_id, 1, length(?)) = ?`,
+		into, from, db.SpecReviewThreadContextType, db.AskExplainContextType, db.SessionDecisionDiscussContextType, from, from); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
 	// The "Not clear?" chats' queued follow-ups follow their conversations:
@@ -430,6 +478,12 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		WHERE substr(surface_key, 1, length(?)) = ?`, draftInto, draftFrom, draftFrom, draftFrom); err != nil {
 		return err //nolint:wrapcheck // Merge names the step
 	}
+	// A decision's "Discuss" chat drafts: `session_decision_discuss.<wb>:<decision>.<conversation>`.
+	discussFrom, discussInto := db.SessionDecisionDiscussDraftKeyPrefix(m.from), db.SessionDecisionDiscussDraftKeyPrefix(m.into)
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_drafts SET surface_key = ? || substr(surface_key, length(?) + 1)
+		WHERE substr(surface_key, 1, length(?)) = ?`, discussInto, discussFrom, discussFrom, discussFrom); err != nil {
+		return err //nolint:wrapcheck // Merge names the step
+	}
 	// A branch name never holds a colon (git refuses one): a rest with a
 	// colon is already `f<folder>:<branch>`.
 	_, err := tx.ExecContext(ctx, `UPDATE chat_conversations SET context_id = ? ||
@@ -439,6 +493,76 @@ func reKeyChats(ctx context.Context, tx *sql.Tx, m *merger) error {
 		into, from, m.fromHome, from, from, from)
 	return err //nolint:wrapcheck // Merge names the step
 }
+
+// ChatPinnedTools are the workbench write tools a chat may propose — the
+// tools whose chat rows carry a pinned workbench_id (tools.pinWorkbenchArg;
+// internal/tools pins this list to the registry). ChatSurfaces are the
+// surfaces such a row is proposed on (tools.AllChatSurfaces, pinned there
+// too). This package cannot import tools (tools imports it).
+var (
+	ChatPinnedTools = []string{"add_comment", "add_workbench_source", "ask_owner", "create_targets",
+		"remove_workbench_source", "reply_review_comment", "resolve_comment", "suggest_workbench_folder",
+		"update_target", "update_workbench", "withdraw_ask"}
+	ChatSurfaces = []string{"main", "target", "automation_editor", "inbox_tuning"}
+)
+
+// closeChatProposals settles every pending or approved chat proposal of a
+// workbench tool pinned to the merged bench (db.SettleAgentActionsTx: failed
+// with the reason, dismissed, applied_at stamped — a terminal close that
+// waits on no one and offers no Retry): its Apply would fail on the gone
+// bench, and re-pinning would change what the owner approved. An executing
+// row is its Apply's (that Apply fails on the gone bench); a decided row is
+// history; any other row is not touched. Merge notifies the approval hook
+// of the closed ids after its commit.
+func closeChatProposals(ctx context.Context, tx *sql.Tx, m *merger) error {
+	args := []any{}
+	for _, v := range ChatSurfaces {
+		args = append(args, v)
+	}
+	for _, v := range ChatPinnedTools {
+		args = append(args, v)
+	}
+	args = append(args, m.from)
+	ids, err := chatProposalIDs(ctx, tx, args)
+	if err != nil {
+		return err
+	}
+	reason := fmt.Sprintf("workbench %d (%s) was merged into workbench %d (%s); ask the chat again",
+		m.from, m.fromName, m.into, m.intoName)
+	closed, notify, err := m.d.SettleAgentActionsTx(tx, ids, []string{"pending", "approved"}, reason)
+	if err != nil {
+		return err //nolint:wrapcheck // db names the row
+	}
+	m.report.ClosedActions = append(m.report.ClosedActions, closed...)
+	m.afterCommit = append(m.afterCommit, notify)
+	return nil
+}
+
+// chatProposalIDs is the ids of closeChatProposals' rows (args: the chat
+// surfaces, the pinned tools, the merged bench's id).
+func chatProposalIDs(ctx context.Context, tx *sql.Tx, args []any) ([]int64, error) {
+	//nolint:gosec // G202: only "?" placeholders are joined in; every value is a bound arg.
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM agent_actions WHERE status IN ('pending', 'approved')
+		AND surface IN (`+placeholders(len(ChatSurfaces))+`) AND tool IN (`+placeholders(len(ChatPinnedTools))+`)
+		AND json_valid(args_json) AND json_type(args_json, '$.workbench_id') = 'integer'
+		AND json_extract(args_json, '$.workbench_id') = ?`, args...)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // Merge names the step
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err //nolint:wrapcheck // Merge names the step
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err() //nolint:wrapcheck // Merge names the step
+}
+
+// placeholders is n comma-separated "?".
+func placeholders(n int) string { return strings.TrimSuffix(strings.Repeat("?, ", n), ", ") }
 
 // moveAutomations moves the merged bench's recipes; a slug the surviving
 // bench already holds becomes <folder name>/<slug> (the indexer's own name

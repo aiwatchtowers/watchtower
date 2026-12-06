@@ -244,9 +244,9 @@ package final class InboxArtifactMenuModel {
         }
     }
 
-    // MARK: - + New Artifact…
+    // MARK: - + New Automation
 
-    /// **+ New Artifact…** from the selected folder: an owner folder is the
+    /// **+ New Automation** from the selected folder: an owner folder is the
     /// route its save sets; the root and Needs approval send none.
     package static func newArtifactRoute(_ tree: InboxFolderTree, selected: Int64) -> InboxNewArtifactRoute? {
         guard let folder = tree.folder(selected), folder.kind == .owner else { return nil }

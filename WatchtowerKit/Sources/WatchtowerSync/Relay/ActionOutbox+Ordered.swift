@@ -421,31 +421,32 @@ extension ActionOutbox {
 
     // MARK: Echoes
 
-    /// An ordered echo: any echo moves a `queued` row to `sent`; `held` without a reason changes no overlay (it only
-    /// means "ahead of a gap", Ruling 4); `held` with a reason and `received` are recorded as on the legacy path;
+    /// An ordered echo: any echo moves a `queued` row to `sent`; `held` without a reason changes no overlay (the row
+    /// stays pending: "ahead of a gap", Ruling 4, or work running past the hub's deadline whose own echo follows,
+    /// #2572) beyond `answeredAt`, which every `received` or `held` stamps in the same write (#2583); `held` with a
+    /// reason and `received` are recorded as on the legacy path;
     /// `applied` removes the row in any delivery state (observer fired); `failed`, `expired` and `cancelled` mark
     /// it failed and `settled`, which also takes a Not delivered row off the list. Returns whether it was final.
     @discardableResult
     func applyOrderedEcho(_ action: ActionRequestPayload) throws -> Bool {
         guard action.status != .pending else { return false }
         if action.status.isFinal, let seq = action.actionSeq { try store.closeResendFloor(atOrBelow: seq) }
-        // Only a `queued` row moves; the echo carries no version of the phone's write, so none is kept.
-        try store.markSent(actionID: action.id, recordSeq: nil, at: now())
+        // Only a `queued` row moves to `sent`; the echo carries no version of the phone's write, so none is kept.
         switch action.status {
         case .pending:
             return false
         case .received, .held:
-            if action.status == .received || action.reason != nil {
-                try store.markPendingActionEcho(id: action.id, status: action.status, reason: action.reason)
-            }
+            try store.markAnswered(actionID: action.id, status: action.status, reason: action.reason, at: now())
             return false
         case .applied:
+            try store.markSent(actionID: action.id, recordSeq: nil, at: now())
             if try store.removeAppliedAction(id: action.id) {
                 appliedObserver?(action)
             }
             stampLatency { try self.store.latencyAnswered(actionID: action.id, applied: true, at: self.now()) }
             return true
         case .failed, .expired, .cancelled:
+            try store.markSent(actionID: action.id, recordSeq: nil, at: now())
             try store.settleFailedAction(
                 id: action.id, errorMessage: action.errorMessage ?? Self.noMessageFallback, reason: action.reason,
                 result: action.result)

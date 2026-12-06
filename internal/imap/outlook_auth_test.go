@@ -42,35 +42,6 @@ func TestValidateGrantedScopes_GrantedScopeAccepted(t *testing.T) {
 	require.NoError(t, ValidateGrantedScopes(ScopeOutlookIMAP))
 }
 
-func TestNewPKCEPair_Format(t *testing.T) {
-	pkce, err := newPKCEPair()
-	require.NoError(t, err)
-
-	// RFC 7636: verifier must be 43-128 chars from the unreserved charset.
-	assert.GreaterOrEqual(t, len(pkce.verifier), 43)
-	assert.LessOrEqual(t, len(pkce.verifier), 128)
-	for _, r := range pkce.verifier {
-		assert.Contains(t, pkceVerifierCharset, string(r), "verifier has a non-unreserved char")
-	}
-
-	// Challenge must be base64url (no padding) of sha256(verifier).
-	assert.NotContains(t, pkce.challenge, "=")
-	assert.NotContains(t, pkce.challenge, "+")
-	assert.NotContains(t, pkce.challenge, "/")
-	decoded, err := base64.RawURLEncoding.DecodeString(pkce.challenge)
-	require.NoError(t, err)
-	assert.Len(t, decoded, 32) // sha256 digest size
-}
-
-func TestNewPKCEPair_UniquePerCall(t *testing.T) {
-	p1, err := newPKCEPair()
-	require.NoError(t, err)
-	p2, err := newPKCEPair()
-	require.NoError(t, err)
-	assert.NotEqual(t, p1.verifier, p2.verifier)
-	assert.NotEqual(t, p1.challenge, p2.challenge)
-}
-
 func TestBuildMicrosoftAuthURL(t *testing.T) {
 	cfg := MicrosoftOAuthConfig{ClientID: "client-123"}
 	got := buildMicrosoftAuthURL(cfg, "http://127.0.0.1:18531/callback", "state-abc", "challenge-xyz")

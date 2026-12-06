@@ -3,11 +3,14 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"watchtower/internal/automations/authoring"
 	"watchtower/internal/config"
 	"watchtower/internal/confluence"
 	"watchtower/internal/db"
+	"watchtower/internal/features"
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/jira"
 	"watchtower/internal/linear"
 	watchtowerslack "watchtower/internal/slack"
@@ -235,17 +238,26 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	// (#737): recorded and run only by that chat session, never listed on any
 	// surface (Tool.AppliedBySession).
 	regTools = append(regTools, tools.NewClaudeAIConnectorCall())
+	// A Claude Code built-in call (a command, an edit, a fetch) held by a
+	// chat's permission gate (#2595): recorded and run only by that chat
+	// process, never listed on any surface (Tool.AppliedBySession).
+	regTools = append(regTools, tools.NewBuiltinToolCall())
 	// The Inbox's track-action press (spec 2026-10-22 §6.2, gap 17): the
 	// inbox surface only, which no MCP server or chat mounts; `actions
 	// propose --approve` is its one way in.
 	regTools = append(regTools, tools.NewApplyTrackAction())
-	// The workbench tools (surface "project" only, spec 2026-10-02 A1):
-	// mounted by `mcp --workbench N`, which applies them directly under
-	// Binding.DirectApply (DEV-06).
+	// The workbench tools (spec 2026-10-02 A1): mounted by `mcp --workbench
+	// N`, which applies them directly under Binding.DirectApply (DEV-06), and
+	// — all but the ones acting for the calling terminal session — by every
+	// chat as proposals, bound to the chat's workbench or naming one by
+	// workbench_id (spec 2026-12-03-chat-workbench-parity-design §1);
+	// list_workbenches finds the id.
 	regTools = append(regTools, tools.WorkbenchTools(tools.WorkbenchDeps{
 		Files: workbenchfiles.New(cfg.WorkspaceDir()), LaunchSpecReview: specReviewLauncher(cfg),
 		WakeWatchman: watchmanWaitPointWake(cfg), Sessions: workbenchSessionDeps(cfg),
+		OwnerTurns: sessionOwnerTurns(database),
 	})...)
+	regTools = append(regTools, tools.NewListWorkbenches())
 	// Every migrated read tool. Chat mode dispatches these through the registry's
 	// read branch; the runtime-B loop calls them in-process. Dev-mode MCP mounts
 	// the same list via tools.NewReadRegistry.
@@ -256,6 +268,15 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	deps := tuningDeps(cfg)
 	regTools = append(regTools, tuning.ReadTools(deps)...)
 	regTools = append(regTools, tuning.ProposalTools(deps)...)
+	// The inbox Tune chat's tools (spec 2026-11-28-inbox-redesign-design §4):
+	// the inbox_tuning surface only. Its writes are save_automation and
+	// propose_inbox_route, both AlwaysAsk pending proposals (plan P8,
+	// FOLDER-02).
+	regTools = append(regTools, inboxtune.ReadTools(inboxtune.Deps{
+		Now:              time.Now,
+		DisabledFeatures: func() []string { return features.DisabledIDs(cfg) },
+	})...)
+	regTools = append(regTools, inboxtune.RouteTool())
 	for _, t := range regTools {
 		if err := reg.Register(t); err != nil {
 			panic("tool registry: " + err.Error())

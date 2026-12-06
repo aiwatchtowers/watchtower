@@ -767,6 +767,29 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertNil(filesOnly.followed(by: ChatComposerDraft(text: "More")).clientKey)
     }
 
+    /// A queued send names its key while its echo is awaited, as a Send does (`inFlightKey`): the shell knows the
+    /// composer that queued it is still there to settle it. Its draft carries the quotes' ids too.
+    func testAQueuedSendIsInFlightUnderItsKeyWithItsQuoteIDs() async {
+        startTurn()
+        let quote = ChatQuoteDraft(quote: "Q3 is late", comment: "")
+        composer.quotes = [quote]
+        await queue("And the budget?")
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return Self.started(6)
+        }
+        endTurn()
+        await until(turnRequests().count == 1, "the queued message went")
+        let request = turnRequests().first
+        XCTAssertNotNil(composer.inFlightKey)
+        XCTAssertEqual(composer.inFlightKey, request?.clientKey)
+        XCTAssertEqual(request?.draft?.quoteIDs, [quote.id])
+        await gate.release()
+        await until(composer.queued.isEmpty, "applied")
+        XCTAssertNil(composer.inFlightKey, "the echo came: nothing is in flight")
+    }
+
     /// A Send applied after the chat was left hands back what it sent, so the shell takes exactly that out of the
     /// left chat's kept draft (what the owner typed after it stays); a Send applied on screen hands back nothing.
     func testASendAppliedAfterLeavingHandsBackWhatItSent() async {

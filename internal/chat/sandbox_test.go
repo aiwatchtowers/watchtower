@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/chatsandbox"
 	"watchtower/internal/fsutil"
 )
 
@@ -273,4 +274,200 @@ func TestChildSandbox_RealProfileReadsInheritedFD(t *testing.T) {
 	closePayloads()
 	require.NoError(t, cmd.Wait())
 	assert.Equal(t, "PROMPT-OK\n{\"mcpServers\":{}}", out.String())
+}
+
+// sandboxParams are the -D parameters of a sandboxed argv, by name.
+func sandboxParams(argv []string) map[string]string {
+	out := map[string]string{}
+	for i := 0; i+1 < len(argv) && argv[i] != "--"; i++ {
+		if argv[i] == "-D" {
+			k, v, _ := strings.Cut(argv[i+1], "=")
+			out[k] = v
+			i++
+		}
+	}
+	return out
+}
+
+// TestChildSandbox_ProfileDeniesEverySandboxSecret (CHAT-05 extended,
+// #2595): every sandbox-denied entry of chatsandbox.SecretPaths reaches the
+// profile as a denied parameter, after the cwd allowance; no gate-denied
+// entry does — the chat's own chain (the watchtower MCP server, the CLI's
+// login) reads those.
+func TestChildSandbox_ProfileDeniesEverySandboxSecret(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "sandbox-exec")
+	require.NoError(t, os.WriteFile(bin, []byte(fakeSandboxExec), 0o700))
+	home := sandboxTestHome(t)
+	s, err := NewChildSandboxAt(bin, []string{home})
+	require.NoError(t, err)
+	_, argv := s.WithCwd(filepath.Join(home, "Documents", "acme")).command("/bin/claude", nil)
+	params := sandboxParams(argv)
+	denied := map[string]bool{}
+	for k, v := range params {
+		if strings.HasPrefix(k, "S") {
+			denied[v] = true
+		}
+	}
+	sawSandbox, sawGate := 0, 0
+	for _, sp := range chatsandbox.SecretPaths {
+		switch sp.Kind {
+		case chatsandbox.SandboxDenied:
+			sawSandbox++
+			assert.True(t, denied[sp.Path], "sandbox-denied %s is not in the profile", sp.Path)
+		case chatsandbox.GateDenied:
+			sawGate++
+			assert.False(t, denied[sp.Path], "gate-denied %s must stay open to the chain", sp.Path)
+		}
+	}
+	require.Positive(t, sawSandbox)
+	require.Positive(t, sawGate)
+	assert.True(t, denied[filepath.Join(home, ".ssh")], "the sandbox's own homes too")
+
+	profile := argv[indexOf(argv, "--")-1]
+	allow := strings.Index(profile, "(allow file-read* file-write* file-test-existence")
+	deny := strings.LastIndex(profile, "(deny file-read* file-write* file-test-existence")
+	require.Positive(t, allow, profile)
+	assert.Less(t, allow, deny, "the secrets are denied last: the last matching rule wins")
+	assert.Contains(t, profile, `(subpath (param "S0"))`)
+	assert.Contains(t, profile, `(subpath (param "C0"))`)
+	assert.Equal(t, filepath.Join(home, "Documents", "acme"), params["C0"])
+	assert.NotContains(t, profile, home, "paths travel as parameters only")
+}
+
+// WithCwd allows a chat's folder only when it lies strictly inside a
+// protected folder (chatsandbox.Exempt, the gate's R-N); a folder elsewhere
+// (the chat's own chat-work, a workbench in ~/code) adds nothing, and
+// neither does a protected folder or root itself, a folder holding one (the
+// home), or a link resolving to one (#2595 fix round 1, I1/P1-3).
+func TestChildSandbox_WithCwdOnlyReopensAFolderInsideAProtectedOne(t *testing.T) {
+	home := sandboxTestHome(t)
+	s := &ChildSandbox{exec: "/x/sandbox-exec", roots: protectedRoots, homes: []string{home}}
+	links := t.TempDir()
+	toDocuments := filepath.Join(links, "docs")
+	require.NoError(t, os.Symlink(filepath.Join(home, "Documents"), toDocuments))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "Documents", "acme"), 0o700))
+	toBench := filepath.Join(links, "bench")
+	require.NoError(t, os.Symlink(filepath.Join(home, "Documents", "acme"), toBench))
+	for _, cwd := range []string{
+		filepath.Join(home, "open"), filepath.Join(home, "code", "acme"), "", "relative",
+		home, filepath.Join(home, "Documents"), filepath.Join(home, "Desktop"),
+		filepath.Join(home, "Library", "Mobile Documents"), filepath.Join(home, "Library"),
+		"/Volumes", "/", toDocuments,
+	} {
+		assert.Empty(t, s.WithCwd(cwd).cwds, "%q reopens nothing", cwd)
+	}
+	assert.Equal(t, []string{filepath.Join(home, "Documents", "acme")}, s.WithCwd(filepath.Join(home, "Documents", "acme")).cwds)
+	assert.Contains(t, s.WithCwd(toBench).cwds, filepath.Join(home, "Documents", "acme"),
+		"a link to a folder strictly inside: the folder it leads to")
+	assert.NotContains(t, s.WithCwd(toBench).cwds, toBench, "the link itself is outside every protected folder")
+	assert.Empty(t, s.cwds, "WithCwd copies")
+}
+
+// A link inside a protected folder that leads back to the folder itself
+// (~/Documents/x → ~/Documents) reopens nothing: only a resolved folder
+// strictly inside a protected one is allowed, and the link's own path —
+// lexically inside — is never taken for it (#2595 fix round 2, opus M-B).
+func TestChildSandbox_LinkBackToAProtectedFolderReopensNothing(t *testing.T) {
+	home := sandboxTestHome(t)
+	s := &ChildSandbox{exec: "/x/sandbox-exec", roots: protectedRoots, homes: []string{home}}
+	docs := filepath.Join(home, "Documents")
+	require.NoError(t, os.MkdirAll(docs, 0o700))
+	back := filepath.Join(docs, "x")
+	require.NoError(t, os.Symlink(docs, back))
+	up := filepath.Join(docs, "up")
+	require.NoError(t, os.Symlink(home, up))
+	for _, cwd := range []string{back, up, filepath.Join(back, "x")} {
+		got := s.WithCwd(cwd)
+		assert.Empty(t, got.cwds, "%q reopens nothing", cwd)
+		_, argv := got.command("/bin/claude", nil)
+		for k, v := range sandboxParams(argv) {
+			if strings.HasPrefix(k, "C") {
+				assert.NotEqual(t, docs, v, "%q: ~/Documents never allowed (%s)", cwd, k)
+			}
+		}
+	}
+}
+
+// A credential folder linked into the chat's allowed folder is denied where
+// it lands: the secrets' aliases are found again with the folder walkable
+// (#2595 fix round 1, P1-4).
+func TestChildSandbox_SecretLinkedIntoTheAllowedFolderIsDenied(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "sandbox-exec")
+	require.NoError(t, os.WriteFile(bin, []byte(fakeSandboxExec), 0o700))
+	home := sandboxTestHome(t)
+	bench := filepath.Join(home, "Documents", "acme")
+	creds := filepath.Join(bench, "aws-creds")
+	require.NoError(t, os.MkdirAll(creds, 0o700))
+	require.NoError(t, os.Symlink(creds, filepath.Join(home, ".aws")))
+	s, err := NewChildSandboxAt(bin, []string{home})
+	require.NoError(t, err)
+	denied := func(sb *ChildSandbox) []string {
+		_, argv := sb.command("/bin/claude", nil)
+		var out []string
+		for k, v := range sandboxParams(argv) {
+			if strings.HasPrefix(k, "S") {
+				out = append(out, v)
+			}
+		}
+		return out
+	}
+	assert.Contains(t, denied(s.WithCwd(bench)), creds, "the link's target inside the allowed folder")
+	assert.Contains(t, denied(s.WithCwd(bench)), filepath.Join(home, ".aws"))
+}
+
+// No sandbox-denied secret is a Prefix family: the profile denies whole
+// paths only, so one would make every chat sandbox fail to build — every
+// chat silently losing its built-ins (review M6).
+func TestChildSandbox_NoSandboxDeniedSecretIsAFamily(t *testing.T) {
+	for _, sp := range chatsandbox.SecretPaths {
+		assert.False(t, sp.Kind == chatsandbox.SandboxDenied && sp.Prefix, "%s is a sandbox-denied family", sp.Path)
+	}
+	_, err := sandboxDeniedSecrets([]string{sandboxTestHome(t)})
+	require.NoError(t, err)
+}
+
+// TestChatSandbox_SecretPathsDenied (real sandbox-exec): under the chat
+// sandbox a command cannot read a sandbox-denied secret (~/.ssh) — EPERM,
+// even from a chat whose folder is inside a protected one and allowed —
+// while a gate-denied one (Watchtower's config, which its own MCP server
+// reads) stays readable, as does the allowed folder; the rest of the
+// protected folder stays denied.
+func TestChatSandbox_SecretPathsDenied(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("sandbox-exec is macOS only")
+	}
+	home := sandboxTestHome(t)
+	for rel, body := range map[string]string{
+		".ssh/x": "SSH-KEY", ".config/watchtower/config.yaml": "workspace: acme",
+		"Documents/acme/notes.md": "BENCH-NOTES",
+	} {
+		p := filepath.Join(home, rel)
+		require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o700))
+		require.NoError(t, os.WriteFile(p, []byte(body), 0o600))
+	}
+	base, err := NewChildSandboxAt(sandboxExecPath, []string{home})
+	require.NoError(t, err)
+	s := base.WithCwd(filepath.Join(home, "Documents", "acme"))
+	run := func(script string) (string, error) {
+		name, args := s.command("/bin/sh", []string{"-c", script})
+		out, err := exec.Command(name, args...).CombinedOutput()
+		return string(out), err
+	}
+	out, err := run(`cat ` + shQuote(filepath.Join(home, ".ssh", "x")))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Operation not permitted")
+	assert.NotContains(t, out, "SSH-KEY")
+	out, err = run(`ls ` + shQuote(filepath.Join(home, ".ssh")))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Operation not permitted")
+
+	out, err = run(`cat ` + shQuote(filepath.Join(home, ".config", "watchtower", "config.yaml")))
+	require.NoError(t, err, out)
+	assert.Equal(t, "workspace: acme", out)
+	out, err = run(`cat ` + shQuote(filepath.Join(home, "Documents", "acme", "notes.md")))
+	require.NoError(t, err, out)
+	assert.Equal(t, "BENCH-NOTES", out, "the chat's own folder inside Documents is open")
+	out, err = run(`cat ` + shQuote(filepath.Join(home, "Documents", "canary.md")))
+	require.Error(t, err, out)
+	assert.Contains(t, out, "Operation not permitted", "the rest of Documents stays denied")
 }

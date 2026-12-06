@@ -42,6 +42,13 @@ const (
 // itself was stored, only its line could not be typed.
 const cannotTypeSavedMessage = "Your answer was saved. " + CannotTypeMessage
 
+// askNotOpenMessage is the ask_not_open echo's sentence; the phone's Ask
+// screen names the ask's state from the reason itself.
+const askNotOpenMessage = "This ask is no longer open on your tower"
+
+// askUnreadableMessage answers an ask the tower could not read.
+const askUnreadableMessage = "Your tower could not read this ask — try again"
+
 // askAnswer is `ask_answer` (params {workbench_id, answer}, entity the ask
 // id): the answer re-validated by Go's own reader, stored in one guarded write
 // (WHERE status = 'open'), then delivered, held or left to the brief
@@ -68,7 +75,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 		return failed(reasonNotFound, "No such ask on this workbench")
 	}
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("ask_answer: reading the ask", err, askUnreadableMessage)
 	}
 	var payload asks.Payload
 	if err := json.Unmarshal([]byte(ask.Payload), &payload); err != nil {
@@ -88,7 +95,7 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 
 	answer, err := h.specReviewAnswer(ask, given)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the spec review's comments: "+err.Error())
+		return writeFailed("ask_answer: reading the spec review's comments", err, "Your tower could not read the spec review's comments — try again")
 	}
 	answer = normalizeAnswer(answer, payload)
 	if problem := answerProblem(ask.Kind, payload, answer); problem != nil {
@@ -96,10 +103,10 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 	}
 	res, err := h.d.Answerer.Answer(ctx, askanswer.AnswerRequest{Ask: ask, Answer: answer})
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not save the answer: "+err.Error())
+		return writeFailed("ask_answer: saving the answer", err, "Your tower could not save the answer — try again")
 	}
 	if !res.Stored {
-		return failed(reasonAskNotOpen, "")
+		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	delivery := res.Delivery
 	h.rememberDelivery(r.RecordName, delivery)
@@ -114,19 +121,21 @@ func (h *Handlers) applyAskAnswer(ctx context.Context, r actions.Request) action
 
 // rerun answers an ask no longer open: applied again when it holds this very
 // answer (answered, or delivered by the brief since), echoing the delivery the
-// sidecar kept — none when the hub stopped before keeping it; otherwise
-// ask_not_open.
+// sidecar kept — none when the hub stopped before keeping it, or when the
+// sidecar cannot be read (the answer is saved: the phone is never told it is
+// not); otherwise ask_not_open.
 func (h *Handlers) rerun(r actions.Request, ask *db.OwnerAsk, payload asks.Payload, given asks.Answer) actions.Outcome {
 	if ask.Status != "answered" && ask.Status != "delivered" {
-		return failed(reasonAskNotOpen, "")
+		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	stored, err := asks.ParseAnswer([]byte(ask.Answer))
 	if err != nil || !reflect.DeepEqual(stored, normalizeAnswer(given, payload)) {
-		return failed(reasonAskNotOpen, "")
+		return failed(reasonAskNotOpen, askNotOpenMessage)
 	}
 	delivery, err := h.keptDelivery(r.RecordName)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		log.Printf("hub handlers: %s", failureClass("ask_answer: reading the kept delivery", err))
+		delivery = ""
 	}
 	if delivery == deliveryCannotType {
 		return failed(reasonCannotType, cannotTypeSavedMessage)
@@ -177,10 +186,14 @@ func vouch(s sessionstate.State, row sessionstate.Row, fresh bool) CheckAnswer {
 }
 
 // DeliverHeld tries every held answer again (askanswer.Answerer.DeliverHeld,
-// after a read of the session states), then the held phone lines (PROJ-16).
+// after a read of the session states), then the held phone lines (PROJ-16),
+// then the running actions' late echoes due again.
 func (h *Handlers) DeliverHeld(ctx context.Context) {
 	h.d.Answerer.DeliverHeld(ctx)
 	h.deliverHeldLines(ctx)
+	// Late echoes of running actions that failed while this hub stayed
+	// attached, once their backoff ended (#2572 F1).
+	h.d.Running.RetryDone()
 }
 
 // rememberDelivery keeps the delivery of a stored answer for a re-run of the

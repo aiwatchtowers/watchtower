@@ -27,4 +27,13 @@ final class ComposerButtonModeTests: XCTestCase {
                        .sendButton(active: true))
         XCTAssertFalse(ChatComposerFieldConfig(placeholder: "").sendWhileStreaming)
     }
+
+    /// The phone's Tune sheet: a reply this device may not stop shows Send (off), never a dead Stop.
+    func testStopOnlyWhenActiveShowsNoDeadStop() {
+        XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: true, sendWhileStreaming: false, canSend: false, canStop: false,
+                                                  stopOnlyWhenActive: true), .sendButton(active: false))
+        XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: true, sendWhileStreaming: false, canSend: false, canStop: true,
+                                                  stopOnlyWhenActive: true), .stopButton(active: true))
+        XCTAssertFalse(ChatComposerFieldConfig(placeholder: "").stopOnlyWhenActive)
+    }
 }

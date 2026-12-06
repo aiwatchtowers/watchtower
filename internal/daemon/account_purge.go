@@ -146,26 +146,21 @@ func (d *Daemon) refreshPurgeHold() {
 	if d.db == nil {
 		return
 	}
-	accounts, err := d.db.ListPurgeAccounts()
+	accounts, ledger, err := d.db.PurgeSnapshot(context.Background())
 	if err != nil {
-		d.logger.Printf("account purge: reading accounts: %v", err)
+		d.logger.Printf("account purge: reading accounts and ledger: %v", err)
 		return
 	}
-	ledger, err := d.db.ListAccountPurges(false)
-	if err != nil {
-		d.logger.Printf("account purge: reading ledger: %v", err)
-		return
-	}
-	verifyHeld := purge.VerifyHeld(accounts, ledger)
 	on, _ := purge.Enabled(d.config)
+	held := purge.Holds(accounts, ledger, on)
 	hold := map[purgeKey]bool{}
 	for _, a := range accounts {
-		if a.Status == "purged" || (on && verifyHeld(a.Source, a.ID)) {
+		if held(a.Source, a.ID) {
 			hold[purgeKey{a.Source, a.ID}] = true
 		}
 	}
 	for _, p := range ledger {
-		if p.State == "running" {
+		if held(p.Source, p.AccountID) {
 			hold[purgeKey{p.Source, p.AccountID}] = true
 		}
 	}

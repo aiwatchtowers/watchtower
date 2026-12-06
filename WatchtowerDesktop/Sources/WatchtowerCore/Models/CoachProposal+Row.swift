@@ -17,6 +17,8 @@ extension CoachProposal {
             skill: row["skill"], origin: row["origin"], conversationID: row["conversation_id"],
             writtenBranch: row["written_branch"], measureFrom: row["measure_from"],
             folderBranch: nil, prURL: (row["pr_url"] as String?) ?? "",
-            revertPRURL: (row["revert_pr_url"] as String?) ?? "")
+            revertPRURL: (row["revert_pr_url"] as String?) ?? "",
+            signal: (row["signal"] as String?) ?? "", signalArg: (row["signal_arg"] as String?) ?? "",
+            contextBaseline: row["context_baseline"], contextValue: row["context_value"])
     }
 }

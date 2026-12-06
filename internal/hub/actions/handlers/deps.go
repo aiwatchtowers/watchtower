@@ -7,6 +7,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strconv"
@@ -17,10 +18,12 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/logreason"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/sessionagent"
+	"watchtower/internal/sqlcipher"
 	"watchtower/internal/tower"
 )
 
@@ -92,7 +95,12 @@ const (
 	serverAllowStepPrefix    = ". On your tower, run:"
 	startNotAllowedLead      = "This phone is not allowed to start sessions"
 	automationNotAllowedLead = "This phone is not allowed to run automations"
+	stopNotAllowedLead       = "This phone is not allowed to stop sessions"
 )
+
+// grantsUnreadableMessage answers an action whose device's grants could not
+// be read.
+const grantsUnreadableMessage = "Your tower could not read this phone's permissions — try again"
 
 // typingNotAllowed is the refusal of a line from device without the typing
 // grant.
@@ -197,6 +205,12 @@ type Deps struct {
 	// (shared with Watchman by the daemon); nil = Register builds one over
 	// DB, Sessions, Store (the held answers' ledger) and Clock.
 	Answerer *askanswer.Answerer
+	// Running is the actions running past their deadline (withLateOutcome),
+	// shared by every hub of the process; nil = a set of this hub's own.
+	Running *Running
+	// Unfinished is the typed phone lines whose end was not stored, shared
+	// by every hub of the process; nil = a set of this hub's own.
+	Unfinished *Unfinished
 	// Tower is the daemon's tower the phone Inbox's inbox_act calls
 	// (inbox.act, as the Mac does over the socket); nil = this hub has no
 	// Inbox, and inbox_act is refused not_supported.
@@ -216,6 +230,12 @@ type Handlers struct {
 	releaseHooks func()
 	// chatWG tracks the chat work run after an answer (chatAsync).
 	chatWG sync.WaitGroup
+	// tuneMu guards the Tune kinds' state for the hub's life: each
+	// conversation's turn lock (tune_turn runs one at a time per chat) and
+	// the conversation each tune_start client key was answered with.
+	tuneMu     sync.Mutex
+	tuneConvs  map[int64]*sync.Mutex
+	tuneStarts map[string]int64
 }
 
 // Register adds every handler kind of this plan to d and returns the set;
@@ -237,6 +257,12 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 				return err == nil && fresh
 			}
 		}
+	}
+	if deps.Running == nil {
+		deps.Running = NewRunning()
+	}
+	if deps.Unfinished == nil {
+		deps.Unfinished = NewUnfinished()
 	}
 	if deps.Answerer == nil {
 		ad := askanswer.Deps{DB: deps.DB, Sessions: deps.Sessions, Clock: deps.Clock}
@@ -267,6 +293,9 @@ func Register(d *actions.Dispatcher, deps Deps) *Handlers {
 	reg("session_report_request", h.sessionReportRequest)
 	reg("session_chat_request", h.sessionChatRequest)
 	for kind, fn := range h.chatKinds() {
+		reg(kind, fn)
+	}
+	for kind, fn := range h.tuneKinds() {
 		reg(kind, fn)
 	}
 	// chat_attachment, like recording_upload, is no action kind: the
@@ -306,6 +335,18 @@ func nudgeNames(kind string) []string {
 // to check on the Mac. name is a fixed label for the log, never
 // payload-derived.
 func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(context.Context) actions.Outcome) actions.Outcome {
+	o, later := h.await(ctx, name, work)
+	if later != nil {
+		return failed(reasonOutcomeUnknown, msg)
+	}
+	return o
+}
+
+// await runs work in its own goroutine on a context the pass cannot cancel
+// and answers its outcome; later is nil then. When the handler's deadline
+// (or the pass) ends first, later delivers the outcome once the work ends: it
+// is never cut mid-write.
+func (h *Handlers) await(ctx context.Context, name string, work func(context.Context) actions.Outcome) (o actions.Outcome, later <-chan actions.Outcome) {
 	done := make(chan actions.Outcome, 1)
 	go func() {
 		defer func() {
@@ -320,15 +361,45 @@ func (h *Handlers) withTimeout(ctx context.Context, name, msg string, work func(
 	defer t.Stop()
 	select {
 	case o := <-done:
-		return o
+		return o, nil
 	case <-t.C:
 	case <-ctx.Done():
 	}
-	return failed(reasonOutcomeUnknown, msg)
+	return actions.Outcome{}, done
 }
 
+// failed is a failed outcome; an empty message becomes reason's
+// actions.FallbackMessage (#2570).
 func failed(reason, message string) actions.Outcome {
+	if message == "" {
+		message = actions.FallbackMessage(reason)
+	}
 	return actions.Outcome{Status: wire.StatusFailed, Reason: reason, Message: message}
+}
+
+// writeFailed is the write_failed echo of err met while step: the log line
+// names err by its class only (logreason, never its text), and the phone
+// gets message, or the reason's FallbackMessage when it is empty — a
+// database error's text never reaches the phone (#2577).
+func writeFailed(step string, err error, message string) actions.Outcome {
+	log.Printf("hub handlers: %s", failureClass(step, err))
+	return failed(reasonWriteFailed, message)
+}
+
+// failureClass is step followed by err's class for the log: a SQLite error's
+// codes, a context's end by name, else logreason's (a Go type name) — never
+// the error's text.
+func failureClass(step string, err error) string {
+	var se sqlcipher.Error
+	switch {
+	case errors.As(err, &se):
+		return fmt.Sprintf("%s: sqlite code %d extended %d", step, int(se.Code), int(se.ExtendedCode))
+	case errors.Is(err, context.Canceled):
+		return step + ": context canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return step + ": context deadline exceeded"
+	}
+	return logreason.With(step, err)
 }
 
 func applied(result map[string]any) actions.Outcome {

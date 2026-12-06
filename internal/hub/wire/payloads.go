@@ -205,7 +205,25 @@ type HeartbeatCapabilities struct {
 	ChatActions string `json:"chat_actions,omitempty"`
 	Inbox       string `json:"inbox,omitempty"`
 	InboxReason string `json:"inbox_reason,omitempty"`
+	// InboxTune is the Inbox Tune chat over the relay (#2427, ask #1997):
+	// InboxTuneOn from a hub that serves the tune_* kinds while chat is on;
+	// absent otherwise and from an older hub, which answers the kinds as
+	// unknown.
+	InboxTune string `json:"inbox_tune,omitempty"`
+	// BuiltinAlways is Allow always on a chat's built-in call card (#2595):
+	// BuiltinAlwaysOn from a hub whose chat_action_answer and inbox.act take
+	// `always`, while chat or the Inbox is on; absent from an older hub,
+	// whose phone then offers only Allow and Deny.
+	BuiltinAlways string `json:"builtin_always,omitempty"`
 }
+
+// BuiltinAlwaysOn is the builtin_always capability of a hub that takes
+// Allow always.
+const BuiltinAlwaysOn = "on"
+
+// InboxTuneOn is the inbox_tune capability of a hub that serves the Tune
+// kinds.
+const InboxTuneOn = "on"
 
 // The inbox capability's values and its off reason.
 const (

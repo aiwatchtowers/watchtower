@@ -2982,7 +2982,8 @@ CREATE TABLE IF NOT EXISTS spec_review_thread_findings (
 -- Agent coach (00162): one proposed edit to the owner's setup and its outcome.
 -- 00184 (tuning chat): the user skill, pack overlay, Codex and workbench
 -- repository (repo_*) destinations, and origin/skill/conversation_id/
--- written_branch/measure_from.
+-- written_branch/measure_from. 00218 (coach v2): signal/signal_arg,
+-- context_baseline/context_value and the not_measured verdict.
 CREATE TABLE IF NOT EXISTS coach_proposals (
     id            INTEGER PRIMARY KEY,
     fingerprint   TEXT NOT NULL UNIQUE,
@@ -3005,7 +3006,7 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
     decided_at    TEXT NOT NULL DEFAULT '',
     baseline      REAL,
     baseline_n    INTEGER NOT NULL DEFAULT 0,
-    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data')),
+    verdict       TEXT NOT NULL DEFAULT '' CHECK (verdict IN ('','works','no_effect','too_little_data','not_measured')),
     verdict_value REAL,
     verdict_at    TEXT NOT NULL DEFAULT '',
     origin          TEXT NOT NULL DEFAULT 'weekly' CHECK (origin IN ('weekly','chat')), -- 'chat' = filed by a tuning conversation
@@ -3014,7 +3015,11 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
     written_branch  TEXT NOT NULL DEFAULT '',  -- repo_*: the branch Accept wrote on
     measure_from    TEXT,                      -- repo_*: when the edit was first seen at HEAD; NULL = not yet / not repo_*
     pr_url          TEXT NOT NULL DEFAULT '',  -- 00208: the pull request a repo_* Accept opened ('' = not a PR row)
-    revert_pr_url   TEXT NOT NULL DEFAULT ''   -- 00208: the pull request a Rollback opened to undo it
+    revert_pr_url   TEXT NOT NULL DEFAULT '',  -- 00208: the pull request a Rollback opened to undo it
+    signal           TEXT NOT NULL DEFAULT '', -- 00218: the per-session signal the edit targets ('' = before v2)
+    signal_arg       TEXT NOT NULL DEFAULT '', -- 00218: the signal's argument (denied: a shell verb or tool name)
+    context_baseline REAL,                     -- 00218: the workbench-wide metric at Accept (NULL = before v2)
+    context_value    REAL                      -- 00218: the workbench-wide metric at the verdict
 );
 CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conversation_id);
 
@@ -3655,6 +3660,43 @@ CREATE TABLE IF NOT EXISTS instruction_chat_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_instruction_chat_lines_message ON instruction_chat_lines(message_id);
 
+-- The outcome of each `remember:` owner message a composed Tune turn ran
+-- (00217, `ai query --persist --compose inbox_tuning`), by owner message id;
+-- written only by that turn's process. outcome: added (line_id = its
+-- instruction_chat_lines row) | already_present | too_long | empty |
+-- not_owner_text | failed. No foreign key: chat rows may be deleted.
+CREATE TABLE IF NOT EXISTS instruction_chat_outcomes (
+    message_id      INTEGER PRIMARY KEY,
+    conversation_id INTEGER NOT NULL,
+    outcome         TEXT NOT NULL CHECK (outcome IN ('added','already_present','too_long','empty','not_owner_text','failed')),
+    line_id         INTEGER NULL,
+    added_at        TEXT NOT NULL
+);
+
+-- Session decisions journal (00219, #2640): one row per decision a workbench session recorded through the
+-- record_decision tool. Append-only (SDEC-02): nothing updates or deletes a
+-- row; the workbench's delete cascades, a deleted session, target or ask only
+-- nulls its link (the journal outlives them). decided_by is set by Go from the
+-- session's own state, never from the agent's word (SDEC-01). The UNIQUE key
+-- makes a retried call return the existing row instead of a second one.
+CREATE TABLE IF NOT EXISTS session_decisions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    session_id   INTEGER REFERENCES terminal_sessions(id) ON DELETE SET NULL,
+    target_id    INTEGER REFERENCES targets(id) ON DELETE SET NULL,
+    ask_id       INTEGER REFERENCES owner_asks(id) ON DELETE SET NULL,
+    owner_quote  TEXT NOT NULL DEFAULT '',
+    decided_by   TEXT NOT NULL CHECK (decided_by IN ('owner','watchman','agent')),
+    decision     TEXT NOT NULL,
+    why          TEXT NOT NULL DEFAULT '',
+    if_wrong     TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    UNIQUE (session_id, decision)
+);
+CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
+CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
+
 -- Database maintenance (00145, #850): compaction state for `watchtower db compact`.
 -- Keys: last_compacted_version, compacted_at (RFC 3339 UTC), compact_failures,
 -- compact_failures_version. Absent key = never compacted / no failures.
@@ -4103,7 +4145,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     workbench_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     session_id    INTEGER,
     target_id     INTEGER,
-    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),  -- 'stall': a handed agent that stopped and did not go on after 3 pings (00212); 'merge': merge an approved PR, 'relevance': close a leaf main already did, 'drive': start the next open leaf (00214)
+    kind          TEXT NOT NULL CHECK (kind IN ('ask','review_doc','check','handover','permission','review_code','guard','stall','merge','relevance','drive')),  -- 'stall': a handed agent that stopped and did not go on after 3 pings (00212); 'merge': merge an approved PR, 'relevance': close a leaf main already did, 'drive': start the next open leaf (00215)
     ref_kind      TEXT NOT NULL CHECK (ref_kind IN ('ask','permission','session','round','guard','target','start')),  -- 'guard': a guard hook denial, ref_id its own number (00205); 'target' / 'start': autofinish items (00215)
     ref_id        INTEGER NOT NULL,
     state         TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued','deciding','waiting_fix','done')),  -- 'waiting_fix': a merge item waits for the agent's fix (00215)
@@ -4210,4 +4252,15 @@ CREATE TABLE IF NOT EXISTS watchman_instructions (
     text       TEXT NOT NULL,             -- trimmed, at most 2000 runes
     updated_at TEXT NOT NULL,             -- RFC 3339 UTC
     PRIMARY KEY (scope, ref_id)
+);
+
+-- The owner's "Allow always" rules for a chat's built-in tools (00220). Edit
+-- covers Write/NotebookEdit, Read covers Grep/Glob/LS. pattern: a Bash program
+-- (plus subcommand), an Edit workbench folder, a Read folder or a WebFetch host.
+CREATE TABLE IF NOT EXISTS chat_tool_rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused (a stale Remove cannot hit a newer rule)
+    tool       TEXT NOT NULL CHECK (tool IN ('Bash','Edit','Read','WebFetch','Skill')),
+    pattern    TEXT NOT NULL,
+    created_at TEXT NOT NULL,             -- RFC 3339 UTC
+    UNIQUE (tool, pattern)
 );

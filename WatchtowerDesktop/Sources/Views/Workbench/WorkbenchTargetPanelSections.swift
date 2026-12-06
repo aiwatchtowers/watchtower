@@ -128,6 +128,9 @@ struct WorkbenchPanelActivity: View {
 /// write shows here too) over the pinned comment field.
 struct WorkbenchPanelComposer: View {
     let vm: WorkbenchBoardViewModel
+    /// False while a decision's Discuss chat holds the panel (its own
+    /// composer is the one to type in); the error row still shows.
+    var showsField = true
 
     /// The open target's own draft (`WorkbenchBoardViewModel.commentDraft`):
     /// switching the panel to another target switches the draft with it.
@@ -140,7 +143,7 @@ struct WorkbenchPanelComposer: View {
             if let error = vm.errorMessage {
                 errorRow(error)
             }
-            field
+            if showsField { field }
         }
     }
 

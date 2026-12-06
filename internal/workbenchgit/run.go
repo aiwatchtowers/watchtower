@@ -99,7 +99,13 @@ func (e *runError) Unwrap() error { return e.err }
 // a fetch from origin also runs no credential helper, askpass or ssh prompt
 // (gitbin.FetchArgs, gitbin.ExecFetch). The network calls of an owner's
 // Publish (ctx from withOwnerNetwork) keep the owner's credentials and still
-// never prompt (gitbin.ExecOwnerNetwork).
+// never prompt (gitbin.ExecOwnerNetwork). A checkout of spare work
+// (withSpareWork) blanks every filter driver of the repository's; one of an
+// unattended place (WithUnattendedCheckout) every one but git-lfs's
+// standard driver, with the folder's own network helpers replaced by the
+// owner's, network protocols only, and it is refused in a repository whose
+// own config includes another file (gitbin.UnattendedCheckoutArgsIn,
+// gitbin.ExecUnattendedCheckout).
 func execRunner(ctx context.Context, dir string, stdin []byte, name string, args ...string) ([]byte, int, error) {
 	var stdout, stderr []byte
 	var err error
@@ -112,6 +118,7 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 		stdout, stderr, err = gitbin.ExecFetch(ctx, dir, isUnattended(ctx), name, gitbin.FetchArgs(args...)...)
 	} else {
 		argv := gitbin.OwnerArgs(args...)
+		unattended := false
 		if !ownerWrite(args) {
 			guard := gitbin.ReadArgsIn
 			if gitDir, workTree, sub, ok := pinnedArgs(args); ok && isSpareWork(ctx) && spareContentWrite(sub) {
@@ -129,14 +136,24 @@ func execRunner(ctx context.Context, dir string, stdin []byte, name string, args
 				guard = func(ctx context.Context, bin, dir string, args ...string) ([]string, error) {
 					return gitbin.BackgroundWriteArgsIn(ctx, bin, dir, "", args...)
 				}
+			} else if IsUnattendedCheckout(ctx) && checkoutWrite(args) {
+				guard, unattended = gitbin.UnattendedCheckoutArgsIn, true
 			}
 			read, readErr := guard(ctx, name, dir, args...)
+			if errors.Is(readErr, gitbin.ErrRepositoryInclude) {
+				// Its words first, not after the argv: the place card shows them.
+				return nil, -1, &runError{args: args, err: readErr, stderr: readErr.Error()}
+			}
 			if readErr != nil {
 				return nil, -1, &runError{args: args, err: readErr}
 			}
 			argv = read
 		}
-		stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		if unattended { // network protocols only, its own process group
+			stdout, stderr, err = gitbin.ExecUnattendedCheckout(ctx, dir, name, argv...)
+		} else {
+			stdout, stderr, err = gitbin.Exec(ctx, dir, stdin, name, argv...)
+		}
 	}
 	var exitErr *exec.ExitError
 	switch {
@@ -163,6 +180,41 @@ func withSpareWork(ctx context.Context) context.Context {
 func isSpareWork(ctx context.Context) bool {
 	v, _ := ctx.Value(spareWorkKey{}).(bool)
 	return v
+}
+
+// unattendedCheckoutKey marks a context whose worktree adds no owner asked
+// for: a place Watchman makes (spec 2026-12-02 §2a). Its checkouts run no
+// filter driver of the repository's but git-lfs's standard one
+// (gitbin.UnattendedCheckoutArgsIn). Spare work keeps its own, stricter
+// rule (withSpareWork).
+type unattendedCheckoutKey struct{}
+
+// WithUnattendedCheckout marks ctx's worktree adds as unattended: the
+// placement of a session Watchman starts, and a branch worktree it makes.
+// The owner's own clicks and starts never carry it.
+func WithUnattendedCheckout(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unattendedCheckoutKey{}, true)
+}
+
+// IsUnattendedCheckout reports whether ctx carries WithUnattendedCheckout.
+func IsUnattendedCheckout(ctx context.Context) bool {
+	v, _ := ctx.Value(unattendedCheckoutKey{}).(bool)
+	return v
+}
+
+// checkoutWrite: args, after any leading `-c k=v` pairs, check files out
+// into a work tree — `worktree add`, `checkout`, `read-tree`.
+func checkoutWrite(args []string) bool {
+	for len(args) > 1 && args[0] == "-c" {
+		args = args[2:]
+	}
+	switch {
+	case len(args) > 0 && (args[0] == "checkout" || args[0] == "read-tree"):
+		return true
+	case len(args) > 1 && args[0] == "worktree":
+		return args[1] == "add"
+	}
+	return false
 }
 
 // spareContentWrite: args write or check a work tree's files —
@@ -194,13 +246,16 @@ func pinnedArgs(args []string) (gitDir, workTree string, sub []string, ok bool) 
 }
 
 // ownerWrite: the call is part of a branch switch or create the owner
-// confirmed (PROJ-10) — `switch`, `stash push`, `stash apply`.
+// confirmed (PROJ-10) — `switch`, `stash push`, `stash apply` — or the
+// owner's Remove from Git of the automation recipes (`rm --cached`, #2596).
 func ownerWrite(args []string) bool {
 	switch {
 	case len(args) == 0:
 		return false
 	case args[0] == "switch":
 		return true
+	case args[0] == "rm":
+		return len(args) > 1 && args[1] == "--cached"
 	case args[0] == "stash" && len(args) > 1:
 		return args[1] == "push" || args[1] == "apply"
 	}
@@ -254,7 +309,8 @@ const worktreeLockName = "watchtower-worktree.lock"
 
 // LockWorktrees takes that lock of the repository whose git common dir is
 // commonDir, waiting until ctx is done; every `git worktree add`, `remove`
-// and `prune` Watchtower runs holds it. A lock file that cannot be created
+// and `prune` Watchtower runs holds it, and so does a coach publish's fetch
+// (fetchBase, #2470). A lock file that cannot be created
 // (a read-only .git) is no failure: git then runs unserialized, as before
 // the lock existed. Any other locking failure is returned.
 func LockWorktrees(ctx context.Context, commonDir string) (func(), error) {
@@ -264,8 +320,18 @@ func LockWorktrees(ctx context.Context, commonDir string) (func(), error) {
 		return func() {}, nil //nolint:nilerr // no lock file can be created: git runs unserialized, as before the lock
 	}
 	_ = f.Close()
+	if waiting, ok := ctx.Value(lockWaitKey{}).(func(context.Context)); ok {
+		if unlock, free, err := fsutil.TryLockFile(path); err == nil && free {
+			return unlock, nil
+		}
+		waiting(ctx)
+	}
 	return fsutil.LockFile(ctx, path)
 }
+
+// lockWaitKey carries a test's func that LockWorktrees calls when it finds
+// the lock held and starts to wait (withLockWait, tests only).
+type lockWaitKey struct{}
 
 // paths is where the folder's repository lives.
 type paths struct {

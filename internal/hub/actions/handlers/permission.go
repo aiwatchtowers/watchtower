@@ -27,18 +27,23 @@ const (
 	// not land on a later turn the owner never saw.
 	InterruptMaxAge = 120 * time.Second
 
-	permissionTimeoutMessage   = "Your tower did not finish this in time — check the session there"
-	answeredOnMacMessage       = "Answered on your tower"
-	tooLateMessage             = "Too late — answer on your tower"
-	sessionGoneMessage         = "This session no longer exists on your tower"
-	promptMayBeOpenMessage     = "A permission prompt may be open — answer it on your tower or with Deny"
-	notRunningMessage          = "This session is not running on your tower"
-	notWorkingMessage          = "The agent is not working right now"
-	requestGoneMessage         = "This permission request no longer exists on your tower"
-	permissionsNotAllowedMsg   = "This phone is not allowed to answer permission prompts"
-	unnamedDevice              = "phone"
-	permissionAnswerParamsMsg  = "permission_answer needs a session id, request_id and behavior"
-	permissionBehaviorParamMsg = "behavior must be allow or deny"
+	permissionTimeoutMessage = "Your tower did not finish this in time — check the session there"
+	answeredOnMacMessage     = "Answered on your tower"
+	tooLateMessage           = "Too late — answer on your tower"
+	sessionGoneMessage       = "This session no longer exists on your tower"
+	promptMayBeOpenMessage   = "A permission prompt may be open — answer it on your tower or with Deny"
+	notRunningMessage        = "This session is not running on your tower"
+	// sessionUnreadableMessage and sessionHostUnreachableMessage answer a
+	// session the tower could not read, or whose host it could not reach.
+	sessionUnreadableMessage      = "Your tower could not read this session — try again"
+	sessionHostUnreachableMessage = "Your tower could not reach its sessions — try again"
+	requestUnreadableMessage      = "Your tower could not read this permission request — try again"
+	notWorkingMessage             = "The agent is not working right now"
+	requestGoneMessage            = "This permission request no longer exists on your tower"
+	permissionsNotAllowedMsg      = "This phone is not allowed to answer permission prompts"
+	unnamedDevice                 = "phone"
+	permissionAnswerParamsMsg     = "permission_answer needs a session id, request_id and behavior"
+	permissionBehaviorParamMsg    = "behavior must be allow or deny"
 )
 
 // permissionAnswer is `permission_answer` (#517, spec
@@ -80,14 +85,14 @@ func (h *Handlers) applyPermissionAnswer(ctx context.Context, r actions.Request)
 	}
 	device, linked, err := h.d.Store.Device(r.Device.String())
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("permission_answer: reading the device", err, grantsUnreadableMessage)
 	}
 	if !linked || !device.PermissionsAllowed {
 		return failed(reasonDeviceNotAllowed, h.withServerAllowStep(permissionsNotAllowedMsg, r.Device, "permissions"))
 	}
 	agent, board, err := h.boardSession(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("permission_answer: reading the session", err, sessionUnreadableMessage)
 	}
 	if !board {
 		return failed(reasonNotFound, requestGoneMessage)
@@ -97,7 +102,7 @@ func (h *Handlers) applyPermissionAnswer(ctx context.Context, r actions.Request)
 	}
 	stored, found, err := h.storedRequest(ctx, requestID, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("permission_answer: reading the request", err, requestUnreadableMessage)
 	}
 	if !found {
 		return failed(reasonNotFound, requestGoneMessage)
@@ -112,7 +117,7 @@ func (h *Handlers) applyPermissionAnswer(ctx context.Context, r actions.Request)
 	}
 	live, ok, err := h.d.Sessions.Live(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("permission_answer: reaching the session host", err, sessionHostUnreachableMessage)
 	}
 	if !ok || live.Exited {
 		return failed(reasonSessionNotRunning, notRunningMessage)
@@ -131,12 +136,12 @@ func (h *Handlers) applyPermissionAnswer(ctx context.Context, r actions.Request)
 		RequestID: requestID, SessionID: sessionID, Allow: allow, DecidedBy: name,
 	})
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("permission_answer: saving the answer", err, "Your tower could not save this answer — try again")
 	}
 	if !closed {
 		after, _, err := h.storedRequest(ctx, requestID, sessionID)
 		if err != nil {
-			return failed(reasonWriteFailed, err.Error())
+			return writeFailed("permission_answer: reading the request", err, requestUnreadableMessage)
 		}
 		return notPending(after.status)
 	}
@@ -200,14 +205,14 @@ func (h *Handlers) applySessionInterrupt(ctx context.Context, r actions.Request)
 	}
 	device, linked, err := h.d.Store.Device(r.Device.String())
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("session_interrupt: reading the device", err, grantsUnreadableMessage)
 	}
 	if !linked || !device.TypingAllowed {
 		return failed(reasonDeviceNotAllowed, h.withServerAllowStep(typingNotAllowedLead, r.Device, "typing"))
 	}
 	agent, board, err := h.boardSession(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("session_interrupt: reading the session", err, sessionUnreadableMessage)
 	}
 	if !board {
 		return failed(reasonNotFound, sessionGoneMessage)
@@ -217,7 +222,7 @@ func (h *Handlers) applySessionInterrupt(ctx context.Context, r actions.Request)
 	}
 	live, running, err := h.d.Sessions.Live(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("session_interrupt: reaching the session host", err, sessionHostUnreachableMessage)
 	}
 	if !running || live.Exited {
 		return failed(reasonSessionNotRunning, notRunningMessage)
@@ -226,11 +231,11 @@ func (h *Handlers) applySessionInterrupt(ctx context.Context, r actions.Request)
 		return failed(reasonNotWorking, notWorkingMessage)
 	}
 	if h.d.Clock().Sub(r.Action.CreatedAt.Time) > InterruptMaxAge {
-		return actions.Outcome{Status: wire.StatusExpired, Reason: reasonExpired}
+		return actions.Outcome{Status: wire.StatusExpired, Reason: reasonExpired, Message: actions.FallbackMessage(reasonExpired)}
 	}
 	pending, err := h.hasPendingRequest(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, err.Error())
+		return writeFailed("session_interrupt: reading the pending requests", err, "Your tower could not read this session's permission prompts — try again")
 	}
 	if pending {
 		return failed(reasonNotWorking, promptMayBeOpenMessage)

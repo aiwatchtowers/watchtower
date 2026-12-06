@@ -1,7 +1,9 @@
 package db
 
 import (
+	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -64,6 +66,96 @@ func TestAgentActions_TransitionIsConditional(t *testing.T) {
 	assert.Equal(t, "applied", row.Status)
 	assert.Equal(t, `{"target_id":3}`, row.ResultJSON)
 	assert.NotEmpty(t, row.AppliedAt)
+}
+
+// AGENT-05 (ask #1985): a save_automation proposal saved from the editor's
+// draft settles only while it is pending; a decision that landed first wins,
+// and no other tool's row is ever settled this way.
+func TestAgent05_SettleFromDraftOnlyFromPending(t *testing.T) {
+	database := openTestDB(t)
+	defer database.Close()
+	const path = "/acme/automations/digest.md"
+	automation, err := database.UpsertAutomationIndex(Automation{Slug: "digest", Scope: "personal", Path: path,
+		Name: "digest", TriggerKind: "manual", TriggerSpec: `{"manual":true}`, RecipeText: "x", ContentHash: "c1",
+		ApprovalHash: "h1"})
+	require.NoError(t, err)
+	settle := func(id int64, result string) bool {
+		t.Helper()
+		ok, err := database.SettleSaveAutomationFromDraft(id, automation, path, "c1", result)
+		require.NoError(t, err)
+		return ok
+	}
+	pending, err := database.InsertAgentAction(AgentAction{Tool: "save_automation", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	rejected, err := database.InsertAgentAction(AgentAction{Tool: "save_automation", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	other, err := database.InsertAgentAction(AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+	require.NoError(t, err)
+	ok, err := database.TransitionAgentAction(rejected, []string{"pending"}, "rejected", "", "")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	assert.True(t, settle(pending, `{"saved_from_draft":true}`))
+	row, err := database.GetAgentAction(pending)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", row.Status)
+	assert.Equal(t, `{"saved_from_draft":true}`, row.ResultJSON)
+	assert.NotEmpty(t, row.DecidedAt)
+	assert.NotEmpty(t, row.AppliedAt)
+
+	// Settled once: a second settle is a no-op.
+	assert.False(t, settle(pending, `{"again":true}`))
+	row, _ = database.GetAgentAction(pending)
+	assert.Equal(t, `{"saved_from_draft":true}`, row.ResultJSON)
+
+	// Decided elsewhere first: the first decider wins.
+	assert.False(t, settle(rejected, `{}`))
+	row, _ = database.GetAgentAction(rejected)
+	assert.Equal(t, "rejected", row.Status)
+
+	// Another tool's pending row is never settled.
+	assert.False(t, settle(other, `{}`))
+	row, _ = database.GetAgentAction(other)
+	assert.Equal(t, "pending", row.Status)
+
+	// A row that is gone.
+	assert.False(t, settle(9999, `{}`))
+}
+
+// AGENT-05 (ask #1985, review round 2): the saved revision is checked inside
+// the UPDATE — another content hash, another path, another automation or a
+// removed one settles nothing, however late it landed.
+func TestAgent05_SettleFromDraftOnlyAtTheSavedRevision(t *testing.T) {
+	database := openTestDB(t)
+	defer database.Close()
+	const path = "/acme/automations/digest.md"
+	automation, err := database.UpsertAutomationIndex(Automation{Slug: "digest", Scope: "personal", Path: path,
+		Name: "digest", TriggerKind: "manual", TriggerSpec: `{"manual":true}`, RecipeText: "x", ContentHash: "c1",
+		ApprovalHash: "h1"})
+	require.NoError(t, err)
+	pending, err := database.InsertAgentAction(AgentAction{Tool: "save_automation", ArgsJSON: `{}`})
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name         string
+		automationID int64
+		path, hash   string
+	}{
+		{"another revision", automation, path, "c-later"},
+		{"another path", automation, "/acme/automations/other.md", "c1"},
+		{"another automation", automation + 1, path, "c1"},
+	} {
+		ok, err := database.SettleSaveAutomationFromDraft(pending, tc.automationID, tc.path, tc.hash, `{}`)
+		require.NoError(t, err, tc.name)
+		assert.False(t, ok, tc.name)
+	}
+	_, err = database.MarkAutomationsRemovedExcept("personal", 0, nil, time.Now())
+	require.NoError(t, err)
+	ok, err := database.SettleSaveAutomationFromDraft(pending, automation, path, "c1", `{}`)
+	require.NoError(t, err)
+	assert.False(t, ok, "a removed automation")
+	row, _ := database.GetAgentAction(pending)
+	assert.Equal(t, "pending", row.Status)
 }
 
 func TestToolTrust_DefaultAskAndUpsert(t *testing.T) {
@@ -137,4 +229,57 @@ func TestAgentActionIDsAfter_OnlyNewerRowsOfTheContext(t *testing.T) {
 	got, err = d.AgentActionIDsAfter("automation_run", "9", 0)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{}, got, "none is an empty list, not nil")
+}
+
+// SettleAgentActionsTx is a terminal close: the pending and approved rows it
+// names become failed with the reason, applied_at and dismissed_at stamped;
+// they no longer wait on the owner (AwaitingOwnerClause), no transition
+// (a Retry's claim) moves them again, and the hook hears of them only
+// through NotifyActionsChanged after the commit. An executing row and a row
+// not named are untouched.
+func TestSettleAgentActionsTx_ClosesForGood(t *testing.T) {
+	d := openTestDB(t)
+	h := recordHook(t, d)
+	insert := func(status string) int64 {
+		id, err := d.InsertAgentAction(AgentAction{Tool: "update_target", ArgsJSON: `{}`, Status: status})
+		require.NoError(t, err)
+		return id
+	}
+	pending, approved, executing := insert("pending"), insert("approved"), insert("executing")
+	insert("pending") // not named: still waits
+	h.take()
+	awaiting := func() int {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE `+AwaitingOwnerClause).Scan(&n))
+		return n
+	}
+	require.Equal(t, 2, awaiting())
+
+	var closed []int64
+	var notify func()
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		closed, notify, err = d.SettleAgentActionsTx(tx, []int64{pending, approved, executing}, []string{"pending", "approved"}, "merged")
+		return err
+	}))
+	assert.Equal(t, []int64{pending, approved}, closed)
+	assert.Empty(t, h.take(), "nothing notifies inside the transaction")
+	notify()
+	assert.Equal(t, []string{ActionRef(pending), ActionRef(approved)}, h.take())
+
+	for _, id := range closed {
+		row, err := d.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, "failed", row.Status)
+		assert.Equal(t, "merged", row.Error)
+		assert.NotEmpty(t, row.AppliedAt)
+		assert.NotEmpty(t, row.DismissedAt)
+		ok, err := d.TransitionAgentAction(id, []string{"approved", "failed"}, "executing", "", row.Error)
+		require.NoError(t, err)
+		assert.False(t, ok, "a settled row is never claimed again")
+	}
+	assert.Equal(t, 1, awaiting(), "only the row not named still waits")
+	row, err := d.GetAgentAction(executing)
+	require.NoError(t, err)
+	assert.Equal(t, "executing", row.Status)
 }

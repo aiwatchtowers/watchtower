@@ -74,8 +74,14 @@ type Config struct {
 	ChatRouting func(context.Context) *chatengine.RoutingCatalog
 
 	// InboxFeed (nil = no Inbox on the phone) builds the Inbox feed for
-	// inbox_folder and inbox_card (published only under "allowed").
+	// inbox_folder, inbox_card and inbox_brief_day (published only under
+	// "allowed"); the brief days are its Day requests.
 	InboxFeed InboxFeed
+	// Tune (nil = no Inbox Tune on the phone) is the tune_feed source's
+	// wiring, published only under "allowed"; its Grant is the hub state's
+	// AnyChatPhone and its Watches (nil = a new registry, returned in
+	// Set.TuneWatches) the Tune sheet's requests.
+	Tune *TuneFeedOptions
 }
 
 // Set is the hub's sources and what the runtime must start and tell.
@@ -103,6 +109,9 @@ type Set struct {
 	// ChatWatches is the AI chat's request registry the handlers write
 	// (nil unless the mode publishes the chat).
 	ChatWatches *ChatWatches
+	// TuneWatches is the Inbox Tune sheet's request registry the handlers
+	// write (nil unless tune_feed is published).
+	TuneWatches *ChatWatches
 }
 
 // StagedAssets forgets what a source staged after the runtime removed its
@@ -125,7 +134,9 @@ var WorkbenchOnlyKinds = []slices.Kind{
 // chat_* table is here either (unified chat §6.4): every chat write goes
 // through the daemon's engine, whose OnChange publishes chat_list and
 // chat_feed; agent_actions stays, as a tool's proposal is written by the
-// session's MCP process, not the engine. spec_reviews feeds every kind whose
+// session's MCP process, not the engine. tune_feed rides on agent_actions
+// too: that makes it a database kind, which every commit of another process
+// marks dirty (the Mac's Tune turns and decisions), with no chat_* key. spec_reviews feeds every kind whose
 // read hides the author loop's asks (askVisible) or reads the loop round
 // (db.SpecLoopRoundSQL): a queue or a reveal writes only that table (#1945).
 var ChangeTables = withInboxTables(map[string][]slices.Kind{
@@ -145,14 +156,14 @@ var ChangeTables = withInboxTables(map[string][]slices.Kind{
 	"meeting_prep_cache":       {"calendar_event"},
 	"meeting_transcripts":      {"calendar_event", "meeting_transcript"},
 	"meeting_recaps":           {"meeting_transcript"},
-	"agent_actions":            {slices.KindChatList, slices.KindChatFeed},
+	"agent_actions":            {slices.KindChatList, slices.KindChatFeed, slices.KindTuneFeed},
 })
 
-// withInboxTables adds inbox_folder and inbox_card to every table inbox.feed
-// reads (inboxfeed.ChangeTables, its registration's).
+// withInboxTables adds inbox_folder, inbox_card and inbox_brief_day to every
+// table inbox.feed reads (inboxfeed.ChangeTables, its registration's).
 func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 	for _, table := range inboxfeed.ChangeTables {
-		m[table] = append(m[table], slices.KindInboxFolder, slices.KindInboxCard)
+		m[table] = append(m[table], slices.KindInboxFolder, slices.KindInboxCard, slices.KindInboxBriefDay)
 	}
 	return m
 }
@@ -163,8 +174,8 @@ func withInboxTables(m map[string][]slices.Kind) map[string][]slices.Kind {
 //     requests, alerts, the session chat and the report;
 //   - allowed: those plus calendar events, meeting transcripts, recording
 //     jobs, the AI chat (chat_list, chat_feed, chat_page, chat_search) and
-//     the Inbox (inbox_folder, inbox_card, when InboxFeed is set): company
-//     data, so never under workbench_only;
+//     the Inbox (inbox_folder, inbox_card, inbox_brief_day, when InboxFeed
+//     is set): company data, so never under workbench_only;
 //   - any other mode (off, unknown): nothing; unknown modes fail closed on
 //     purpose, so a mistyped policy never widens what the phone sees.
 //
@@ -257,6 +268,15 @@ func All(c Config) (*Set, error) {
 			ChatFeed(c.ChatEngine, feed), ChatPage(c.ChatEngine, feed), ChatSearch(c.ChatEngine, feed))
 		if c.InboxFeed != nil {
 			set.Sources = append(set.Sources, InboxSource(c.InboxFeed, now)...)
+		}
+		if c.Tune != nil {
+			tune := *c.Tune
+			if tune.Watches == nil {
+				tune.Watches = NewChatWatches()
+			}
+			tune.Grant, tune.Now = c.Store.AnyChatPhone, now
+			set.TuneWatches = tune.Watches
+			set.Sources = append(set.Sources, TuneFeed(c.DB, tune))
 		}
 	}
 	return set, nil

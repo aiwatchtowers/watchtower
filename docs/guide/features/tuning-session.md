@@ -72,5 +72,6 @@ For a workbench file in a GitHub folder the **Accepted edits** row reads **Waiti
 - [Agent analytics](agent-analytics.md)
 - [Agent coach](agent-coach.md)
 - [Methodology](workbench/methodology.md)
+- [Tune the Inbox](inbox-tune.md): the Inbox's **Tune** is a different thing, a chat that changes what lands in your Inbox
 
 For developers: [docs/features/tuning-session.md](../../features/tuning-session.md)

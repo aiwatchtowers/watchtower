@@ -37,12 +37,11 @@ func NewCreateTrack() *Tool {
 			"keep an eye on or follow something over time.",
 		InputSchema: schema,
 		Access:      AccessWrite,
-		// The reaction path (REACT-02 binds the reacted message), the main
-		// chat, where the owner asks for it directly, and automations (spec
-		// 2026-10-14 §6.1). Never the target chat:
-		// its mandate forbids creating work outside the target's vertical line
-		// (TGT-BRIEF-01 axis 3).
-		Surfaces: []string{"reaction", "main", AutomationSurface},
+		// The reaction path (REACT-02 binds the reacted message), every chat,
+		// where the owner asks for it directly (spec 2026-12-03 §1: one chat
+		// tool set; each call is a proposal the owner approves), and
+		// automations (spec 2026-10-14 §6.1).
+		Surfaces: append(AllChatSurfaces(), "reaction", AutomationSurface),
 		Validate: func(_ context.Context, _ *db.DB, raw json.RawMessage) error {
 			var a createTrackArgs
 			if err := decodeStrict(raw, &a); err != nil {
@@ -190,10 +189,9 @@ func NewDismissTracks() *Tool {
 		InputSchema: schema,
 		Access:      AccessWrite,
 		AlwaysAsk:   true,
-		// The main chat only: the target chat's mandate stays on its own
-		// vertical line (TGT-BRIEF-01 axis 3), the reaction path has no
-		// track to bind to.
-		Surfaces:  []string{"main"},
+		// Every chat (spec 2026-12-03 §1); the reaction path has no track to
+		// bind to.
+		Surfaces:  AllChatSurfaces(),
 		Validate:  validateDismissTracks,
 		Normalize: normalizeDismissTracks,
 		Execute: func(_ context.Context, d *db.DB, call Call) (any, error) {

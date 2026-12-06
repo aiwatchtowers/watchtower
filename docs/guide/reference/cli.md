@@ -74,7 +74,7 @@ Account groups differ: Slack, Google, Jira and Linear list with `accounts`, the 
 
 ### Why the app asks you to confirm a command
 
-Some commands are yours alone: `actions approve`, `dismiss`, `apply` and `propose --approve`, `actions trust … execute`, `tracks start`, `tracks watch`, `tracks instruction` and `tracks enable` of a watch, `automations confirm`, `enable`, `delete`, `reset`, `reply`, `auto … on` and `dry-run` of a recipe not confirmed yet, review Undo, lessons, send and approve, and the ask guard and finish check of `workbench methodology`. Run one from a terminal and Watchtower shows a **Confirm in Watchtower** window with the whole command and what it changes (the action's args, the recipe, the hunk). The command waits up to 100 seconds; **Confirm** turns on after a second, and **Deny**, Return and Escape refuse it.
+Some commands are yours alone: `actions approve`, `dismiss`, `apply`, `settle-draft` and `propose --approve`, `actions trust … execute`, `tracks start`, `tracks watch`, `tracks instruction` and `tracks enable` of a watch, `automations confirm`, `enable`, `delete`, `reset`, `reply`, `auto … on` and `dry-run` of a recipe not confirmed yet, review Undo, lessons, send and approve, and the ask guard and finish check of `workbench methodology`. Run one from a terminal and Watchtower shows a **Confirm in Watchtower** window with the whole command and what it changes (the action's args, the recipe, the hunk). The command waits up to 100 seconds; **Confirm** turns on after a second, and **Deny**, Return and Escape refuse it.
 
 - The buttons in the app never ask: the app confirms its own commands.
 - With the app closed, the command is refused with **open Watchtower to confirm this**.
@@ -89,6 +89,7 @@ This keeps an agent that was talked into running such a command from going ahead
 | Command | What it does |
 |---|---|
 | `watchtower workbench` | [Workbenches](../features/workbench/README.md): board, comments, sessions, asks, review, cleanup |
+| `watchtower workbench folder automations --workbench <id> --folder <name> [--set git\|local] [--untrack]` | Whether a folder's recipes go to git or stay [only on this Mac](../features/workbench/folders.md#keep-automations-out-of-git); `--untrack` stages their removal from git and commits nothing. A coding agent's shell can only read it |
 | `watchtower integrate claude-code\|codex\|status\|remove` | Wire Watchtower into [Claude Code or Codex](../features/claude-code-integration.md) |
 | `watchtower mcp` | Run the MCP server over stdio |
 | `watchtower mcp --connect <service>` | The [connect assistant](../features/connect-with-an-agent.md)'s tools for one service; runs only inside a connect run the app started, and alone (no other `mcp` flag) |
@@ -125,6 +126,7 @@ Commands for a [headless host](../features/headless-host.md): a Linux box or a M
 | Command | What it does |
 |---|---|
 | `watchtower ai models` | Models per provider and tier |
+| `watchtower chat-rules list [--json]`, `chat-rules remove <id>` | The **Allow always** rules of [Commands and files in Chats](../features/ai-chat-permissions.md); after `remove`, a chat asks again from its next call |
 | `watchtower ai background status [--json]` | Whether [background AI](../concepts/features-on-and-off.md#paused-is-not-off-background-ai) may run and who decided: you, nobody yet, or your organization (`effective`, `reason`, `answer`, `policy`) |
 | `watchtower ai background allow [--yes]` | Let Watchtower run AI on its own. On a terminal it shows what runs and asks **Allow background AI? [y/N]**; without a terminal it needs `--yes`. Refused when your organization turned background AI off. Wakes the running daemon |
 | `watchtower ai background pause` | Pause it; sync and everything you start yourself keep running |

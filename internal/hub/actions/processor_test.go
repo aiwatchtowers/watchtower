@@ -507,6 +507,36 @@ func TestHandlerFailureEchoesFailedWithClass(t *testing.T) {
 	}
 }
 
+// TestRepeatOfPrunedSeqIsNeverApplied: a repeat of a seq whose ledger row was
+// pruned does not know its first answer (here a refusal), so it is answered
+// outcome_unknown with its sentence, never applied (#2577).
+func TestRepeatOfPrunedSeqIsNeverApplied(t *testing.T) {
+	w := newWorld(t, transport.KindRelay)
+	w.disp.Register("ask_answer", func(context.Context, Request) Outcome {
+		return Outcome{Status: wire.StatusFailed, Reason: "ask_not_open", Message: "The ask was closed"}
+	}, KindOptions{})
+	a := w.act("ask_answer")
+	w.settle()
+	w.wantEcho(a, wire.StatusFailed, "ask_not_open")
+	if n, err := w.st.PruneLedger(w.clock().Add(time.Hour)); err != nil || n == 0 {
+		t.Fatalf("prune: %d, %v", n, err)
+	}
+	if phase, _, _, _ := w.st.Phase(w.ledgerKey(a)); phase != "" {
+		t.Fatalf("ledger row of %d still there: %q", a, phase)
+	}
+	if err := w.phone.WriteCopy(a); err != nil {
+		t.Fatal(err)
+	}
+	if r := w.pass(); r.Repeats != 1 || r.Applied != 0 {
+		t.Fatalf("repeat pass %+v", r)
+	}
+	w.sync(w.phone)
+	e := w.wantEcho(a, wire.StatusFailed, reasonOutcomeUnknown)
+	if e.ErrorMessage == nil || *e.ErrorMessage != outcomeUnknownMessage {
+		t.Errorf("message %v, want %q", e.ErrorMessage, outcomeUnknownMessage)
+	}
+}
+
 func TestActionOlderThan7DaysExpires(t *testing.T) {
 	w := newWorld(t, transport.KindRelay)
 	w.disp.Register("session_input", w.recording(Outcome{Status: wire.StatusApplied}), KindOptions{})
@@ -520,9 +550,9 @@ func TestActionOlderThan7DaysExpires(t *testing.T) {
 	fresh := at("test_noop", now.Add(-ActionMaxAge+time.Minute))
 	staleSession := at("session_input", now.Add(-SessionRequestMaxAge-time.Second))
 	w.settle()
-	w.wantEcho(old, wire.StatusExpired, reasonExpired)
+	wantEchoMessage(t, w.wantEcho(old, wire.StatusExpired, reasonExpired), expiredMessage)
 	w.wantEcho(fresh, wire.StatusApplied, "")
-	w.wantEcho(staleSession, wire.StatusExpired, reasonExpired)
+	wantEchoMessage(t, w.wantEcho(staleSession, wire.StatusExpired, reasonExpired), expiredMessage)
 	w.wantCalls("test_noop:2")
 	if d := w.device(w.phone); d.LastAppliedActionSeq != staleSession {
 		t.Errorf("last applied %d", d.LastAppliedActionSeq)
@@ -555,8 +585,12 @@ func TestRefusedKindsFailWithoutHandler(t *testing.T) {
 		seqs = append(seqs, w.act(k))
 	}
 	w.settle()
-	for _, seq := range seqs {
-		w.wantEcho(seq, wire.StatusFailed, reasonUnsupported)
+	for i, seq := range seqs {
+		want := refusedKindMessage // never taken from the phone
+		if i == len(seqs)-1 {
+			want = unsupportedMessage // a kind this tower does not know yet
+		}
+		wantEchoMessage(t, w.wantEcho(seq, wire.StatusFailed, reasonUnsupported), want)
 	}
 	w.wantCalls()
 	if d := w.device(w.phone); d.LastAppliedActionSeq != seqs[len(seqs)-1] {

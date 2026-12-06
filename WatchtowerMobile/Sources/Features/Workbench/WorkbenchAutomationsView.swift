@@ -62,7 +62,8 @@ struct WorkbenchAutomationsView: View {
         Task {
             do {
                 sendError = nil
-                try await writer.runAutomation(automation, workbenchID: workbenchID, confirmed: confirmed)
+                let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
+                try await writer.runAutomation(current, workbenchID: workbenchID, confirmed: confirmed)
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }

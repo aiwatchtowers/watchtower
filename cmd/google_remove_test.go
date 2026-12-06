@@ -140,6 +140,43 @@ func TestRemoveGoogleAccount_DeletesLegacyTokenLeftovers(t *testing.T) {
 	assert.Contains(t, removed, "legacy gmail token")
 }
 
+// C3 (#2559 review): removing the last Google account deletes the legacy
+// token files under the lock, before the row: by the time the row is gone
+// (seen from the revoke, which runs after the lock) no legacy file is left
+// for ensureLegacyGoogleAccount to seed a new account from.
+func TestRemoveGoogleAccount_LegacyFilesGoBeforeTheRow(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := &config.Config{ActiveWorkspace: "test"}
+	database := db.OpenTestDB(t)
+	id, err := database.CreateGoogleAccount(db.GoogleAccount{CalendarEnabled: true})
+	require.NoError(t, err)
+	require.NoError(t, calendar.NewAccountTokenStore(cfg.WorkspaceDir(), id).Save(&calendar.OAuthToken{RefreshToken: "rt"}))
+	require.NoError(t, calendar.NewTokenStore(cfg.WorkspaceDir()).Save(&calendar.OAuthToken{RefreshToken: "legacy-cal"}))
+	require.NoError(t, gmail.NewTokenStore(cfg.WorkspaceDir()).Save(&gmail.OAuthToken{RefreshToken: "legacy-gmail"}))
+
+	var revoked bool
+	var rowGone, legacyLeft bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		revoked = true
+		accounts, err := database.ListGoogleAccounts()
+		rowGone = err == nil && len(accounts) == 0
+		legacyLeft = calendar.NewTokenStore(cfg.WorkspaceDir()).Exists() || gmail.NewTokenStore(cfg.WorkspaceDir()).Exists()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	restore := calendar.SetGoogleRevokeEndpointForTest(srv.URL)
+	defer restore()
+
+	_, err = removeGoogleAccount(context.Background(), cfg, database, id, &bytes.Buffer{})
+	require.NoError(t, err)
+	require.True(t, revoked)
+	assert.True(t, rowGone, "the row is gone when the revoke runs")
+	assert.False(t, legacyLeft, "no legacy file is left once the row is gone")
+	got, err := ensureLegacyGoogleAccount(context.Background(), cfg, database, quietTestLogger())
+	require.NoError(t, err)
+	assert.Zero(t, got, "nothing to seed a new account from")
+}
+
 // seedGmailAccount creates a Gmail-enabled Google account owning one received
 // message in threadID, and returns the new account id. The message is synced
 // relative to now so the detector's synced_at window always covers it.

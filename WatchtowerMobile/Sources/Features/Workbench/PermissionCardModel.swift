@@ -8,11 +8,14 @@ import WatchtowerSync
 enum PermissionHint: Equatable {
     case turnOn
     case waitingForMac(TowerHost)
+    /// This phone's grant record did not read (#2574): whether the Mac allowed it is unknown.
+    case grantProblem(GrantProblem, hubName: String)
 
     var text: String {
         switch self {
         case .turnOn: "Turn on \"Answer permission prompts from this phone\" to answer here."
         case let .waitingForMac(host): host.permissionsWait
+        case let .grantProblem(problem, hubName): problem.text(hubName)
         }
     }
 }
@@ -22,9 +25,22 @@ enum PermissionHint: Equatable {
 /// request whose answer the Mac applied this run.
 struct PermissionAccess: Equatable {
     var grant: DeviceGrant?
+    /// `WorkbenchReplicaSnapshot.grantProblem`, with the hub's name for its line.
+    var grantProblem: GrantProblem?
+    var hubName = ""
     var requested = false
     var inFlight: Set<String> = []
     var sentRequestID: Int64?
+}
+
+extension PermissionAccess {
+    /// The workchat's access: this phone's grant from the replica, or why it did not read, with the hub's name.
+    init(replica: WorkbenchReplicaSnapshot, deviceID: String?, requested: Bool, inFlight: Set<String>, sentRequestID: Int64?) {
+        self.init(
+            grant: replica.grant(for: deviceID), grantProblem: replica.grantProblem, hubName: replica.heartbeat?.macName ?? "",
+            requested: requested, inFlight: inFlight, sentRequestID: sentRequestID
+        )
+    }
 }
 
 /// The card of a live Claude session's pending permission prompt (#517,
@@ -96,6 +112,8 @@ struct PermissionCardModel: Equatable {
             .turnOn
         } else if access.grant?.permissionsAllowed == true {
             nil
+        } else if access.grant == nil, let problem = access.grantProblem {
+            .grantProblem(problem, hubName: access.hubName)
         } else {
             .waitingForMac(host)
         }

@@ -22,6 +22,11 @@ const (
 	// without a target, in characters.
 	StartBriefLimit     = 4000
 	startTimeoutMessage = "Your tower did not finish this in time — check the session there"
+	// workbenchUnreadableMessage answers a workbench the tower could not read.
+	workbenchUnreadableMessage = "Your tower could not read this workbench — try again"
+	// sessionRestartedMessage answers a stop whose session relaunched
+	// between the handler's read and its Stop: the new launch keeps running.
+	sessionRestartedMessage = "This session restarted on your tower — stop it again if you mean to"
 )
 
 // Start refusals the session port answers with (WorkbenchesViewModel's
@@ -61,10 +66,11 @@ var startStopKinds = []string{"session_start", "session_stop"}
 // has no window and ignores it); false moves nothing on the Mac's screen.
 // applied carries {session_id, stage: starting}.
 //
-// session_stop (entity the session id) is a host Stop request on a live
-// board session; one that is not live is applied with no request.
+// session_stop (entity the session id), under the typing grant (as
+// session_interrupt), is a host Stop request on a live board session; see
+// stopSession (#2577).
 func (h *Handlers) sessionStartStop(ctx context.Context, r actions.Request) actions.Outcome {
-	return h.withTimeout(ctx, "session_start_stop", startTimeoutMessage, func(ctx context.Context) actions.Outcome {
+	return h.withLateOutcome(ctx, r, "session_start_stop", startTimeoutMessage, func(ctx context.Context) actions.Outcome {
 		if r.Action.Kind == "session_stop" {
 			return h.stopSession(ctx, r)
 		}
@@ -110,7 +116,10 @@ func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID 
 		}
 		brief = text
 	}
-	mayStart, typing := h.startGrant(r)
+	mayStart, typing, err := h.startGrant(r)
+	if err != nil {
+		return writeFailed("session_start: reading the device", err, grantsUnreadableMessage)
+	}
 	if !mayStart {
 		return failed(reasonDeviceNotAllowed, h.startNotAllowed(startNotAllowedLead, r.Device))
 	}
@@ -147,12 +156,16 @@ func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workb
 	if uniseg.GraphemeClusterCount(brief) > StartBriefLimit {
 		return failed(reasonInvalidParams, "The task description is longer than "+strconv.Itoa(StartBriefLimit)+" characters")
 	}
-	if mayStart, typing := h.startGrant(r); !mayStart || !typing {
+	mayStart, typing, err := h.startGrant(r)
+	if err != nil {
+		return writeFailed("session_start: reading the device", err, grantsUnreadableMessage)
+	}
+	if !mayStart || !typing {
 		return failed(reasonDeviceNotAllowed, h.startNotAllowed(startNotAllowedLead, r.Device))
 	}
 	exists, err := h.workbenchExists(ctx, workbenchID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the workbench: "+err.Error())
+		return writeFailed("session_start: reading the workbench", err, workbenchUnreadableMessage)
 	}
 	if !exists {
 		return failed(reasonNotFound, "This workbench no longer exists on your tower")
@@ -182,26 +195,26 @@ func (h *Handlers) launch(ctx context.Context, req StartRequest) actions.Outcome
 	case errors.Is(err, ErrStartCleaningUp):
 		return failed(reasonConflict, "This session is being cleaned up on your tower")
 	}
-	return failed(reasonWriteFailed, err.Error())
+	return writeFailed("session_start: starting the session", err, "Your tower could not start this session")
 }
 
 // startGrant reads the request's device's grants: mayStart is
 // HubSyncState.mayStartSessions (the owner's start grant, typing and the
-// phone's own toggle), typing its typing grant. A device not linked, or
-// grants that cannot be read, may do neither.
-func (h *Handlers) startGrant(r actions.Request) (mayStart, typing bool) {
+// phone's own toggle), typing its typing grant. A device not linked may do
+// neither; err is grants that could not be read.
+func (h *Handlers) startGrant(r actions.Request) (mayStart, typing bool, err error) {
 	d, linked, err := h.d.Store.Device(r.Device.String())
 	if err != nil || !linked {
-		return false, false
+		return false, false, err
 	}
-	return d.StartSessionsGranted && d.TypingAllowed && d.StartSessionsAllowed, d.TypingAllowed
+	return d.StartSessionsGranted && d.TypingAllowed && d.StartSessionsAllowed, d.TypingAllowed, nil
 }
 
 // startScope is nil when the target is on workbenchID's board (§5.2 rule 3).
 func (h *Handlers) startScope(ctx context.Context, targetID, workbenchID int64) *actions.Outcome {
 	exists, err := h.workbenchExists(ctx, workbenchID)
 	if err != nil {
-		o := failed(reasonWriteFailed, "Could not read the workbench: "+err.Error())
+		o := writeFailed("session_start: reading the workbench", err, workbenchUnreadableMessage)
 		return &o
 	}
 	if !exists {
@@ -215,7 +228,7 @@ func (h *Handlers) startScope(ctx context.Context, targetID, workbenchID int64) 
 		return &o
 	}
 	if err != nil {
-		o := failed(reasonWriteFailed, "Could not read the target: "+err.Error())
+		o := writeFailed("session_start: reading the target", err, "Your tower could not read this target — try again")
 		return &o
 	}
 	if !project.Valid || project.Int64 != workbenchID {
@@ -235,31 +248,68 @@ func (h *Handlers) workbenchExists(ctx context.Context, workbenchID int64) (bool
 }
 
 // stopSession is a host Stop request (SIGHUP to the process group, then
-// SIGKILL after the grace; its Exit carries requested: true). Idempotent: a
-// session that is not live is applied with no request. A board session only:
-// the phone sees the agent sessions of a workbench and nothing else.
+// SIGKILL after the grace; its Exit carries requested: true) on a live board
+// session, under the typing grant (as session_interrupt: whoever may type
+// Esc into a session may stop it). A board session only: the phone sees the
+// agent sessions of a workbench and nothing else. The Stop is bound to the
+// launch the handler read (StopLaunch), so a session that relaunched since is
+// never stopped in its place. A session that has already ended answers
+// applied with no Stop sent (the outcome the phone asked for holds: a stop
+// racing the session's own exit, or a retry of one that worked); only a
+// tower with no session host, where nothing can run, answers
+// session_not_running (#2577).
 func (h *Handlers) stopSession(ctx context.Context, r actions.Request) actions.Outcome {
 	sessionID, ok := entityID(r)
 	if !ok {
 		return failed(reasonInvalidParams, "session_stop needs a session id")
 	}
+	device, linked, err := h.d.Store.Device(r.Device.String())
+	if err != nil {
+		return writeFailed("session_stop: reading the device", err, grantsUnreadableMessage)
+	}
+	if !linked || !device.TypingAllowed {
+		return failed(reasonDeviceNotAllowed, h.withServerAllowStep(stopNotAllowedLead, r.Device, "typing"))
+	}
 	_, onBoard, err := h.boardSession(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the session: "+err.Error())
+		return writeFailed("session_stop: reading the session", err, sessionUnreadableMessage)
 	}
 	if !onBoard {
 		return failed(reasonNotFound, sessionGoneMessage)
 	}
+	if _, hostless := h.d.Sessions.(Hostless); hostless {
+		return failed(reasonSessionNotRunning, notRunningMessage)
+	}
 	live, running, err := h.d.Sessions.Live(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not reach the session host")
+		return writeFailed("session_stop: reaching the session host", err, sessionHostUnreachableMessage)
 	}
-	if running && !live.Exited {
-		if err := h.d.Sessions.Stop(ctx, sessionID); err != nil {
-			return failed(reasonWriteFailed, "Could not stop the session: "+err.Error())
-		}
+	if !running || live.Exited {
+		return applied(nil)
+	}
+	err = h.d.Sessions.StopLaunch(ctx, sessionID, live.Run)
+	if errors.Is(err, ErrRunChanged) {
+		return h.stopAfterRunChanged(ctx, sessionID)
+	}
+	if err != nil {
+		return writeFailed("session_stop: stopping the session", err, "Your tower could not stop this session — check it there")
 	}
 	return applied(nil)
+}
+
+// stopAfterRunChanged answers a stop whose launch ended or was replaced
+// before the Stop reached it: ended with nothing running now is applied; a
+// new launch is the owner's to stop again, never stopped in the old one's
+// place.
+func (h *Handlers) stopAfterRunChanged(ctx context.Context, sessionID int64) actions.Outcome {
+	live, running, err := h.d.Sessions.Live(ctx, sessionID)
+	if err != nil {
+		return writeFailed("session_stop: reaching the session host", err, sessionHostUnreachableMessage)
+	}
+	if !running || live.Exited {
+		return applied(nil)
+	}
+	return failed(reasonConflict, sessionRestartedMessage)
 }
 
 // boolParam is params[name] when it is a JSON boolean.

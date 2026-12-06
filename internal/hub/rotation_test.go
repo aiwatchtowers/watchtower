@@ -630,7 +630,8 @@ func (s *rotSessions) Start(context.Context, handlers.StartRequest) (handlers.St
 	return handlers.StartResult{}, os.ErrInvalid
 }
 
-func (s *rotSessions) Stop(context.Context, int64) error { return os.ErrInvalid }
+func (s *rotSessions) Stop(context.Context, int64) error               { return os.ErrInvalid }
+func (s *rotSessions) StopLaunch(context.Context, int64, uint64) error { return os.ErrInvalid }
 
 func (s *rotSessions) interrupts() int {
 	s.mu.Lock()

@@ -33,6 +33,12 @@ final class EmbeddedChatWiringTests: XCTestCase {
         XCTAssertFalse(EmbeddedChatEngineFactory.savesKnowledge(contextType: "owner_ask_explain"))
     }
 
+    /// A decision's Discuss chat holds the agent's decision and the
+    /// folder's text: it never saves a decision or fact (board #2640).
+    func testDiscussDoesNotSaveKnowledge() {
+        XCTAssertFalse(EmbeddedChatEngineFactory.savesKnowledge(contextType: "session_decision_discuss"))
+    }
+
     /// The owner's `решили:` line stored in a Discuss thread writes no idea;
     /// the same line in another embedded chat does.
     func testADecisionPrefixInAThreadWritesNoIdea() async throws {

@@ -74,13 +74,17 @@ public struct ChatTurnRequest: Sendable, Equatable, Codable {
 public struct ChatTurnDraft: Sendable, Hashable {
     public let text: String
     public let quotes: [String]
+    /// The composer's ids of those quotes, in order (empty from a producer that has none): a kept draft settles the
+    /// quotes that were sent, never another quote of the same passage.
+    public let quoteIDs: [UUID]
     /// The files a client staged itself (the phone's pills) that go with this turn: the ones staged now (nil), or a
     /// queued message's own, frozen when it was queued under this key (`ChatShellFiles.key`; "" for none).
     public let frozenFilesKey: String?
 
-    public init(text: String, quotes: [String] = [], frozenFilesKey: String? = nil) {
+    public init(text: String, quotes: [String] = [], quoteIDs: [UUID] = [], frozenFilesKey: String? = nil) {
         self.text = text
         self.quotes = quotes
+        self.quoteIDs = quoteIDs
         self.frozenFilesKey = frozenFilesKey
     }
 }

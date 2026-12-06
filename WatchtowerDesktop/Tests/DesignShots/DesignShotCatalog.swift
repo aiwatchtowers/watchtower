@@ -48,6 +48,13 @@ enum DesignShotCatalog {
             DesignShot(name: "workbench-header", size: NSSize(width: 760, height: 44)) {
                 AnyView(DesignShotFixtures.workbenchHeader().padding(8).shotFrame().detailBackground())
             },
+            // The pane chrome the Workbench and the Inbox share (#2427), each piece alone.
+            DesignShot(name: "kit-pane-header", size: NSSize(width: 640, height: 48)) {
+                AnyView(PaneChromeSample.header().shotFrame().detailBackground())
+            },
+            DesignShot(name: "kit-pane-strip", size: NSSize(width: 640, height: 34)) {
+                AnyView(PaneChromeSample.strip().shotFrame().detailBackground())
+            },
             DesignShot(name: "workbench-board-cards", size: NSSize(width: 480, height: 280)) {
                 AnyView(DesignShotFixtures.boardCards().padding(12).shotFrame().detailBackground())
             },
@@ -209,12 +216,30 @@ enum DesignShotCatalog {
             DesignShot(name: "chat-project-page-empty", size: NSSize(width: 1100, height: 520)) {
                 ProjectPageShotFixtures.page(empty: true)
             },
-            // Home (#717): two columns from 900 pt of content, one below.
+            // Home H2 (Inbox redesign Task 15): rows from 900 pt of content, one column below.
             DesignShot(name: "home-wide", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home()
             },
             DesignShot(name: "home-narrow", size: NSSize(width: 780, height: 1440)) {
                 HomeShotFixtures.home()
+            },
+            // Nothing waits: row 1 shrinks to Brief of the day.
+            DesignShot(name: "home-waiting-all-clear", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear)
+            },
+            // The Inbox read failed: said with Retry, never the all-clear;
+            // Brief of the day says the same for its part.
+            DesignShot(name: "home-waiting-read-failed", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .readFailed, brief: .readFailed)
+            },
+            // Before today's brief (Task 16): "Brief at 8:00 AM", then today's
+            // meetings and the targets due; nothing waits.
+            DesignShot(name: "home-brief-before", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .allClear, brief: .before)
+            },
+            // Watchman off: its tile is the Turn On empty state.
+            DesignShot(name: "home-watchman-off", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(watchmanOff: true)
             },
             // A wide window: the columns fill it; Getting ready on top.
             DesignShot(name: "home-getting-ready", size: NSSize(width: 1800, height: 1100)) {
@@ -224,16 +249,10 @@ enum DesignShotCatalog {
             DesignShot(name: "home-account-purge", size: NSSize(width: 1280, height: 720)) {
                 HomeShotFixtures.home(purges: HomeShotFixtures.purges)
             },
-            // Learn Watchtower (#718): the last zone of the right column, the
-            // all-seen line, and See all.
-            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 1560)) {
+            // Learn Watchtower (#718): the last link of the links line (C4),
+            // which opens the list.
+            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(learn: LearnShotFixtures.selection())
-            },
-            DesignShot(name: "learn-zone", size: NSSize(width: 440, height: 0)) {
-                AnyView(LearnShotFixtures.zone().shotFrame().detailBackground())
-            },
-            DesignShot(name: "learn-zone-all-seen", size: NSSize(width: 440, height: 0)) {
-                AnyView(LearnShotFixtures.zone(allSeen: true).shotFrame().detailBackground())
             },
             DesignShot(name: "learn-all-sheet", size: NSSize(width: 680, height: 760)) {
                 AnyView(LearnShotFixtures.sheet().shotFrame())
@@ -522,7 +541,7 @@ enum DesignShotCatalog {
                 ReviewShotFixtures.chapterRisks()
             },
             // Agent Settings as a page screen (#1150).
-            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 900)) {
+            DesignShot(name: "workbench-agent-settings", size: NSSize(width: 1040, height: 1500)) {
                 AgentSettingsShotFixtures.screen()
             },
             // The coach on the Analytics pane (#1120, Plan 2).
@@ -577,6 +596,13 @@ enum DesignShotCatalog {
             },
             DesignShot(name: "usage-progress-run", size: NSSize(width: 860, height: 420)) {
                 LLMUsageShotFixtures.progress()
+            },
+            // Settings -> Profile -> Allowed without asking (chat workbench parity mockup §4).
+            DesignShot(name: "chat-tool-rules", size: NSSize(width: 640, height: 300)) {
+                ChatToolRulesShotFixtures.section(empty: false)
+            },
+            DesignShot(name: "chat-tool-rules-empty", size: NSSize(width: 640, height: 160)) {
+                ChatToolRulesShotFixtures.section(empty: true)
             },
             // The tray's Pause Sync / Resume Sync (mobile Inbox spec §3, mockup §8).
             DesignShot(name: "tray-menu-running", size: NSSize(width: 300, height: 280)) {
@@ -656,10 +682,12 @@ enum DesignShotCatalog {
                     .detailBackground())
             }
         } + ProviderFallbackShotFixtures.runtimeShots + InboxBuilderAShotFixtures.shots + InboxBuilderBShotFixtures.shots
+            + InboxListShotFixtures.shots // The Inbox list and card pane (#2427).
             + AutoCleanupShotFixtures.shots
             + ClosedAsksShotFixtures.shots
             + TuningSessionShotFixtures.shots // The tuning session panel beside the Analytics pane (#2425).
             + CoachRepoPRsShotFixtures.shots // Coach repository edits as pull requests (spec 2026-11-19 §4.6).
+            + CoachSignalsShotFixtures.shots // Coach v2 Accepted edits: signal, context, not measured (#2594).
             + SlackFullLiveShotFixtures.shots // Slack Full / Live screens spec (#1779), design only.
             + SlackAdaptiveSyncShotFixtures.shots // Adaptive Slack sync, Statistics → Channels (#1709).
             + JiraBoardSearchShotFixtures.shots // Jira board search and filters (spec 2026-12-01 §2).
@@ -681,6 +709,8 @@ enum DesignShotCatalog {
             + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.
             + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
             + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
+            + SessionDecisionsMockShotFixtures.shots // Session decisions journal (#2640), design only.
+            + SessionDecisionsBuiltShotFixtures.shots // The same list as built (#2640 T6), against the mockups.
             + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.
             + WorkchatPolishMockShotFixtures.shots // Workchat polish spec (#2201), design only.
             + WorkchatHighlightShotFixtures.shots // The agent text's highlights on the built feed (#2201 T2).
@@ -723,6 +753,8 @@ enum DesignShotFixtures {
         ReviewerShotFixtures.cleanUp()
         SpecReviewShotFixtures.cleanUp()
         InboxShotFixtures.cleanUp()
+        InboxListShotFixtures.cleanUp()
+        InboxTuneShotFixtures.cleanUp()
         OneInboxShotFixtures.cleanUp()
         AutomationShotFixtures.cleanUp()
         BuiltinShotFixtures.cleanUp()
@@ -731,8 +763,8 @@ enum DesignShotFixtures {
         AgentSettingsShotFixtures.cleanUp()
         CoachShotFixtures.cleanUp()
         CoachRepoPRsShotFixtures.cleanUp()
+        CoachSignalsShotFixtures.cleanUp()
         InboxFolderMenuShotFixtures.cleanUp()
-        InboxFoldersShotFixtures.cleanUp()
         InboxApprovalsShotFixtures.cleanUp()
         InboxFeedStateShotFixtures.cleanUp()
         TuningSessionShotFixtures.cleanUp()
@@ -749,6 +781,7 @@ enum DesignShotFixtures {
         ApprovalCardShotFixtures.cleanUp()
         SignInWaitBuiltShots.cleanUp()
         AskExplainBuiltShotFixtures.cleanUp()
+        SessionDecisionsBuiltShotFixtures.cleanUp()
         RoutingPillShotFixtures.cleanUp()
         if let newTaskPoolPath { TestDatabase.cleanup(path: newTaskPoolPath) }
         newTaskPoolPath = nil

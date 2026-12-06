@@ -32,6 +32,7 @@ The Atlassian step of the company setup: the assistant builds your company's Atl
 The assistant's panel always offers **Set up by hand**, which opens the setup wizard: the wizard and the panel share one draft.
 
 - **"Atlassian refused the sign-in" with a code.** Check the Client ID and the secret, and that Watchtower's callback URLs are in the app's Authorization settings (step 4). Run the check again.
+- **"The sign-in was not saved to your account" with a reason.** Watchtower refused it, not Atlassian: the reason says why, for example the account's data is being deleted, or the sign-in lacks Confluence access an account on this site already uses. Do what it says, then run the check again.
 - **Atlassian's page says the callback URL does not match.** Another app holds port 18511, so Watchtower's sign-in moved to another port. Quit that app, then run the check again.
 - **"Watchtower needs your company's name before this check".** Tell the assistant the name and run the check again.
 - **"Could not reach Atlassian" with a reason.** Nothing was saved. Check the network and run the check again.

@@ -7,6 +7,9 @@ enum AutomationRunText {
     static let segment = "Automations"
     static let run = "Run"
     static let running = "Running"
+    /// The tower answered the run (`received`, or `held` with no reason: past the hub's deadline, #2572, or ahead of a
+    /// gap): it has the run, which is not proof it is running; its result comes later (#2583).
+    static let receivedByTower = "Received by your tower"
     static let runFailed = "Your tower could not run the automation"
     /// The Mac allows runs from the phone with its start-sessions grant.
     static func notAllowed(_ host: TowerHost) -> String { host.notAllowed("run automations") }
@@ -27,7 +30,8 @@ struct WorkbenchAutomationsModel: Equatable {
         enum Action: Equatable {
             /// Run (with a confirmation first when `asksFirst`).
             case run
-            /// The phone's run is on its way.
+            /// The phone's run is on its way ("Sending…"), or the tower answered it and runs it on ("Received by your
+            /// tower"): a caption beside a spinner until its result.
             case sending(String)
             /// A run is in progress on the Mac.
             case running
@@ -58,16 +62,33 @@ struct WorkbenchAutomationsModel: Equatable {
 
     init(workbenchID: Int64, snapshot: WorkbenchReplicaSnapshot, grant: DeviceGrant?, inFlight: Set<String>, now: Date) {
         let allowed = StartGrant(grant).startSessionsAllowed
-        notAllowed = allowed ? nil : AutomationRunText.notAllowed(TowerHost(snapshot.heartbeat, device: grant?.deviceID))
+        notAllowed = if allowed {
+            nil
+        } else if grant == nil, let problem = snapshot.grantProblem {
+            problem.text(snapshot.heartbeat?.macName ?? "")
+        } else {
+            AutomationRunText.notAllowed(TowerHost(snapshot.heartbeat, device: grant?.deviceID))
+        }
         let online = MacStatus(heartbeat: snapshot.heartbeat, now: now).isOnline
         rows = (snapshot.workbench(workbenchID)?.automations ?? []).map { automation in
             let entity = BoardWriter.automationRecordName(automation.id)
             let pending = snapshot.pending.filter { $0.action.kind == .automationRun && $0.entityRecordName == entity }
-            let sending = inFlight.contains(BoardWriter.key(.automationRun, entity)) || pending.contains { $0.state == .pending }
+            // The run's overlay: before its echo the run is still on its way; after it the tower took the run and
+            // only the slice is behind (#2576). A row the hub answered `held` or `received` is with the tower, which
+            // may hold it past the hub's deadline or ahead of a gap until its own echo (#2572, #2583).
+            let overlay = snapshot.runOverlay(automation.id)
+            let inProgress = pending.filter { $0.state == .pending }
+            let onTower = inProgress.contains(where: \.hubAnswered)
+            let sending = inFlight.contains(BoardWriter.key(.automationRun, entity)) || inProgress.contains { !$0.hubAnswered }
+                || (overlay != nil && overlay?.echo == nil && !onTower)
             let failed = pending.last { $0.state == .failed }
             let action: Row.Action
             if sending {
                 action = .sending(online ? BoardWriteText.sending : BoardWriteText.waitingForMac)
+            } else if onTower {
+                action = .sending(AutomationRunText.receivedByTower)
+            } else if overlay != nil {
+                action = .running
             } else {
                 action = Self.action(automation.state, allowed: allowed)
             }
@@ -78,6 +99,12 @@ struct WorkbenchAutomationsModel: Equatable {
                 failure: failed.map { Failure(message: SessionStartText.failure($0, fallback: AutomationRunText.runFailed), pending: $0) }
             )
         }
+    }
+
+    /// The automation as the replica holds it now (a confirmation may have stayed open across a slice), else as
+    /// given: a run's overlay compares the slice with the last run the phone showed at the send.
+    static func current(_ automation: WorkbenchAutomation, workbenchID: Int64, in snapshot: WorkbenchReplicaSnapshot) -> WorkbenchAutomation {
+        snapshot.workbench(workbenchID)?.automations?.first { $0.id == automation.id } ?? automation
     }
 
     private static func action(_ state: WorkbenchAutomation.State, allowed: Bool) -> Row.Action {

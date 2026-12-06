@@ -406,6 +406,29 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(try pending(phone, one.id)?.reason, .agentBusy)
     }
 
+    /// #2583: a reason-less `held` (work past the hub's deadline, #2572) records no `echoStatus`, yet the row reads
+    /// answered: the hub has it. A later echo keeps the first answer's time.
+    func testAHeldOrReceivedEchoMarksTheRowAnswered() async throws {
+        let phone = try await makePhone()
+        let one = try await insert(phone)
+        _ = try await phone.outbox.flush()
+        XCTAssertFalse(try XCTUnwrap(pending(phone, one.id)).hubAnswered, "sent, no answer yet")
+
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .held))
+        let held = try XCTUnwrap(pending(phone, one.id))
+        XCTAssertNil(held.echoStatus)
+        XCTAssertTrue(held.hubAnswered)
+        XCTAssertEqual(held.answeredAt, base)
+
+        phone.advance(by: 60)
+        try await phone.outbox.applyEcho(echo(one.id, seq: 1, status: .received))
+        XCTAssertEqual(try pending(phone, one.id)?.answeredAt, base)
+
+        let two = try await insert(phone)
+        try await phone.outbox.applyEcho(echo(two.id, seq: 2, status: .received))
+        XCTAssertTrue(try XCTUnwrap(pending(phone, two.id)).hubAnswered)
+    }
+
     func testAnyEchoOfAQueuedRowMakesItSent() async throws {
         let phone = try await makePhone()
         let one = try await insert(phone)
@@ -414,6 +437,35 @@ final class ActionOutboxOrderedTests: XCTestCase {
 
         XCTAssertEqual(try pending(phone, one.id)?.delivery, .sent)
         XCTAssertEqual(try pending(phone, one.id)?.echoStatus, .received)
+    }
+
+    /// #2570: `hubMessage` is the hub's own sentence only; `failureText` falls back to the reason, then the screen's.
+    func testHubMessageIsTheHubsOwnSentenceOnly() {
+        func row(_ message: String?, _ reason: ActionReason? = nil) -> PendingAction {
+            let action = ActionRequestPayload(
+                id: "a", kind: .sessionInput, entityID: nil, params: [:], createdAt: Date(timeIntervalSince1970: 0), deviceID: "phone"
+            )
+            return PendingAction(
+                id: "a", action: action, entityRecordName: nil, createdAt: action.createdAt, state: .failed,
+                errorMessage: message, reason: reason, result: nil, echoStatus: nil,
+                actionSeq: nil, epoch: nil, delivery: nil, undeliveredReason: nil
+            )
+        }
+        XCTAssertNil(row(nil).hubMessage)
+        XCTAssertNil(row("").hubMessage)
+        XCTAssertNil(row(ActionOutbox.noMessageFallback).hubMessage)
+        XCTAssertEqual(row("The ask was closed").hubMessage, "The ask was closed")
+
+        XCTAssertEqual(row("The ask was closed", .expired).failureText(fallback: "x"), "The ask was closed")
+        XCTAssertEqual(
+            row(ActionOutbox.noMessageFallback, .expired).failureText(fallback: "x"), "Your tower did not get this in time — send it again"
+        )
+        XCTAssertEqual(row("", .outcomeUnknown).failureText(fallback: "x"), "Your tower may have done this — check it there")
+        XCTAssertEqual(row(nil, .notFound).failureText(fallback: "x"), "x")
+        // The go hub's actions.FallbackMessage words the same reasons (TestFallbackMessagesMatchThePhone).
+        XCTAssertEqual(row(nil, .notSupported).failureText(fallback: "x"), "Your tower can't do this from the phone")
+        XCTAssertEqual(row(nil, .unsupportedInPOC).failureText(fallback: "x"), "Your tower's Watchtower can't do this yet — update it")
+        XCTAssertEqual(row(nil, .writeFailed).failureText(fallback: "x"), "Your tower could not save this")
     }
 
     /// A final echo settles a sent row (never through `dismissAction`, which refuses a row on its way): `applied`
@@ -437,6 +489,7 @@ final class ActionOutboxOrderedTests: XCTestCase {
         XCTAssertEqual(settled.delivery, .settled)
         XCTAssertEqual(settled.state, .failed)
         XCTAssertEqual(settled.errorMessage, ActionOutbox.noMessageFallback)
+        XCTAssertNil(settled.hubMessage, "the fallback is no sentence of the hub's (#2570)")
 
         var legacy = echo("legacy", seq: 1, status: .applied)
         legacy.actionSeq = nil

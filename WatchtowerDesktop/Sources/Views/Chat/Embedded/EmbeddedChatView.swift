@@ -3,6 +3,7 @@ import ChatUI
 import ChatWire
 import SwiftUI
 import WatchtowerChatText
+import WatchtowerDesign
 import WatchtowerCore
 
 /// How roomy a chat is: tab-sized embedded chats use `.regular`; docks, the setup side panel, popovers and collapsible
@@ -61,6 +62,7 @@ struct EmbeddedChatView<Accessory: View, Footer: View>: View {
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
+        .showsActionCards(of: engine.actionFeed)
     }
 }
 
@@ -95,6 +97,7 @@ struct EmbeddedChatRows<Accessory: View>: View {
         }
         .embeddedArtifactSheet($artifact)
         .macChatStyle(hooks: .app, look: .embedded)
+        .showsActionCards(of: engine.actionFeed)
     }
 }
 
@@ -114,10 +117,15 @@ struct EmbeddedChatFeed<Accessory: View> {
     let density: ChatDensity
     let accessory: (ChatThreadItem) -> Accessory
     let openArtifact: (ChatArtifactContent) -> Void
+    /// The hint and starter prompts of an empty chat; off for a surface with its own (the Inbox Tune chat).
+    var showsEmptyState = true
 
     static var queuedCaption: String { "Queued" }
     static var notSavedLine: String { "Not saved" }
     static var stoppedLine: String { "Stopped" }
+    /// The surface's line under the newest reply while another process runs
+    /// its turn (`EmbeddedChatEngine.turnHeldElsewhere`); nil draws none.
+    var runningElsewhereLine: String?
 
     /// The streaming reply when it is the last row: drawn after the rows by its own view.
     private var streaming: (live: LiveTurn, item: ChatThreadItem)? {
@@ -128,14 +136,24 @@ struct EmbeddedChatFeed<Accessory: View> {
     /// The rows the feed lays out; the streaming reply is drawn in the footer instead.
     var messages: [ChatFeed.Message] {
         let rows = streaming == nil ? engine.messages : Array(engine.messages.dropLast())
-        return EmbeddedChatFeedAdapter.messages(rows: rows, live: streaming == nil ? engine.liveTurn : nil)
+        return EmbeddedChatFeedAdapter.messages(rows: rows, live: streaming == nil ? engine.liveTurn : nil,
+                                                runningElsewhere: runningElsewhereID)
+    }
+
+    /// The newest reply while another process still writes it.
+    private var runningElsewhereID: Int64? {
+        guard engine.turnHeldElsewhere else { return nil }
+        return engine.messages.last { $0.message.isAssistant }?.id
     }
 
     func context(follows: Bool) -> ChatFeedContext {
         let items = Dictionary(engine.messages.map { ($0.id, $0) }) { _, last in last }
         let lastAssistantID = engine.messages.last { $0.message.isAssistant }?.id
         var context = ChatFeedContext(
-            isTurnRunning: engine.isBusy,
+            // A reply another process still writes is running too (no
+            // answerable question card); the composer's Stop stays the
+            // engine's own (`EmbeddedChatComposer`).
+            isTurnRunning: engine.isBusy || engine.turnHeldElsewhere,
             partActions: partActions(lastAssistantID: lastAssistantID),
             rowActions: rowActions
         )
@@ -180,9 +198,10 @@ struct EmbeddedChatFeed<Accessory: View> {
         return actions
     }
 
-    /// Retry sits on the last failed reply only, and only while nothing runs.
+    /// Retry sits on the last failed reply only, and only while nothing runs
+    /// — here or in another process (`turnHeldElsewhere`).
     static func offersRetry(engine: EmbeddedChatEngine, messageID: Int64, lastAssistantID: Int64?) -> Bool {
-        engine.canRetry && !engine.isBusy && messageID == lastAssistantID
+        engine.canRetry && !engine.isBusy && !engine.turnHeldElsewhere && messageID == lastAssistantID
     }
 
     /// "model · time" under a row.
@@ -204,7 +223,11 @@ struct EmbeddedChatFeed<Accessory: View> {
         if item.message.isAssistant, item.message.status == "partial", item.message.errorCode == nil,
            engine.liveTurn?.messageID != item.id {
             HStack(spacing: Spacing.regular) {
-                if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
+                if engine.turnHeldElsewhere, item.id == lastAssistantID {
+                    if let runningElsewhereLine {
+                        Text(runningElsewhereLine).font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if Self.offersRetry(engine: engine, messageID: item.id, lastAssistantID: lastAssistantID) {
                     Text(Self.notSavedLine).font(.caption).foregroundStyle(.secondary)
                     Button("Retry") { engine.retry() }.controlSize(.small)
                 } else {
@@ -218,6 +241,10 @@ struct EmbeddedChatFeed<Accessory: View> {
                 .foregroundStyle(Tone.warning)
         }
         accessory(item)
+        if item.message.isAssistant, let feed = engine.actionFeed {
+            EmbeddedChatActionCards(feed: feed, turnID: item.message.turnID,
+                                    takesUnattached: item.id == lastAssistantID, messages: engine.messages)
+        }
         if engine.reviewedMessageID == item.id {
             ChatActionReviewView(actions: engine.reviewedActions)
         }
@@ -226,7 +253,7 @@ struct EmbeddedChatFeed<Accessory: View> {
     @ViewBuilder
     private func footer(lastAssistantID: Int64?) -> some View {
         let engine = engine
-        if engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil {
+        if showsEmptyState, engine.messages.isEmpty && !engine.isQueued && engine.pendingOwnerText == nil {
             EmbeddedChatEmptyState(hint: engine.spec.emptyHint, prompts: engine.spec.starterPrompts) { prompt in
                 if prompt.sendsImmediately {
                     engine.send(prompt.text)
@@ -298,6 +325,19 @@ struct EmbeddedChatComposer: View {
     var hidesError = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            composerBar
+            if let line = engine.builtinsNeedClaudeLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.medium)
+                    .accessibilityIdentifier("chat.composer.builtinsNeedClaude")
+            }
+        }
+    }
+
+    private var composerBar: some View {
         ChatComposerBar(
             status: Self.status(of: engine, hidesError: hidesError),
             onCancelQueued: { engine.cancelQueued() },
@@ -372,5 +412,44 @@ extension View {
                 center.markHidden(old)
                 center.markShown(new)
             }
+    }
+}
+
+/// The approval cards of one reply in a chat whose feed draws them (`ChatSurfaceSpec.feedDrawsActionCards`): the
+/// shared card on the conversation's action feed, as the target chat draws its own (decisions through `watchtower
+/// actions …`, Allow always included). The newest reply also takes a card whose turn names no reply here (a turn
+/// whose reply is not written yet).
+struct EmbeddedChatActionCards: View {
+    let feed: AgentActionFeed
+    let turnID: String
+    let takesUnattached: Bool
+    let messages: [ChatThreadItem]
+    /// Every card of the chat, settled ones too, in their order: a surface whose rows carry no turn to hang a card
+    /// under (the spec review thread) still shows past decisions and their rule lines on reopen.
+    var takesAll = false
+
+    var body: some View {
+        let unattached = takesUnattached
+            ? AgentActionFeed.unattached(rows: feed.rows, messageTurnIDs: Set(messages.map(\.message.turnID)))
+            : []
+        let cards = takesAll ? feed.rows : (turnID.isEmpty ? [] : feed.cards(forTurn: turnID)) + unattached
+        ForEach(cards) { action in
+            MacAgentActionCard.targetChat(action, feed: feed)
+        }
+    }
+}
+
+extension View {
+    /// The panel draws `feed`'s cards while it is on screen: a feed that polls only while shown polls then
+    /// (`AgentActionFeed.viewerAppeared`); nil (a chat that draws no cards) changes nothing. Keyed on the feed, so a
+    /// feed that arrives after the panel appeared (a thread still opening) is counted too.
+    func showsActionCards(of feed: AgentActionFeed?) -> some View {
+        task(id: feed.map(ObjectIdentifier.init)) { @MainActor in
+            guard let feed else { return }
+            feed.viewerAppeared()
+            // Parked until the view goes or the feed changes (SwiftUI cancels the task then).
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+            feed.viewerDisappeared()
+        }
     }
 }

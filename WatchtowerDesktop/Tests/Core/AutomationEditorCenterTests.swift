@@ -1019,11 +1019,45 @@ final class AutomationEditorCenterTests: XCTestCase {
         let center = makeCenter()
         await center.beginEdit(7, chatNewestText: nil)
         let plan = try await checkedPlan(center, 7)
-        await center.confirmShown(7, plan: plan, turnOn: true)
+        await center.confirmShown(7, plan: plan, switching: .enable)
         XCTAssertEqual(runner.invocations.suffix(2),
                        [["automations", "confirm", "7", "--hash", "h1"], ["automations", "enable", "7"]])
         XCTAssertFalse(subcommands.contains("save"), "unchanged bytes are confirmed, not saved")
         XCTAssertEqual(center.confirmations[7], .done)
+    }
+
+    /// A check whose flush is still under way when a save starts leaves the
+    /// save's state alone: `.saving` is never turned back into `.validating`.
+    func testACheckOvertakenByASaveDuringItsFlushLeavesTheSave() async throws {
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
+        runner.on("save") { _ in Self.saveJSON(approval: "h1") }
+        let center = makeCenter()
+        await center.beginEdit(7, chatNewestText: nil)
+        let form = try XCTUnwrap(center.drafts[7])
+        form.fields.name = "Weekly digest"
+        let plan = try await checkedPlan(center, 7)
+        let (entered, enteredNow) = AsyncStream<Void>.makeStream()
+        let (open, opening) = AsyncStream<Void>.makeStream()
+        var flushes = 0
+        form.buffer.flushPending = {
+            flushes += 1
+            guard flushes == 1 else { return }
+            enteredNow.yield()
+            for await _ in open { break }
+        }
+        defer { opening.finish() }
+        let check = Task { await center.check(7) }
+        for await _ in entered { break }
+        runner.hold("save")
+        let save = Task { await center.commit(7, plan: plan, turnOn: false, setsEnabled: false) }
+        await runner.until { $0.isHolding }
+        XCTAssertEqual(center.saving[7], .saving)
+        opening.yield()
+        await check.value
+        XCTAssertEqual(center.saving[7], .saving, "the check left the save's state alone")
+        runner.release()
+        _ = await save.value
+        XCTAssertEqual(center.saving[7], .done)
     }
 
     // MARK: - Confirm

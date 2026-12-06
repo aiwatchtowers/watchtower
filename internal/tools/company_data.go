@@ -12,6 +12,7 @@ import (
 var unmarkedReadTools = map[string]string{
 	"workbench_info":       "the owner's own board",
 	"workbench_board":      "the owner's own board",
+	"list_workbenches":     "the owner's own workbenches: names and folders",
 	"list_targets":         "the owner's own board",
 	"get_target":           "the owner's own board",
 	"list_comments":        "the owner's own board",
@@ -25,12 +26,13 @@ var unmarkedReadTools = map[string]string{
 	"list_jira_projects":   "project names only, no issue content",
 	"list_linear_teams":    "team names only, no issue content",
 	"list_slack_channels":  "channel names only, no message content",
-	"list_inbox_folders":   "the owner's own Inbox menu: folder titles only",
+	"list_inbox_folders":   "folder titles and the owner's routes",
 	"get_track_counts":     "counts only, no track content",
 	"draft_automation":     "the owner's own recipe draft",
 	"list_automations":     "the owner's own recipes",
 	"get_automation":       "the owner's own recipe",
 	"list_automation_runs": "run metadata only (trigger, status, times, tokens, error); no step results or outputs",
+	"inbox_presses":        "counts per automation and the owner's own recipe names; no card text",
 }
 
 // UndecidedReadTools returns one problem per read tool in ts that is neither

@@ -1,0 +1,260 @@
+import ChatUI
+import ChatWire
+import SwiftUI
+import UIKit
+import WatchtowerChatText
+import WatchtowerDesign
+import WatchtowerInterface
+import WatchtowerKit
+import WatchtowerSync
+
+/// The Tune sheet's words.
+enum TuneText {
+    static let title = "Tune Inbox"
+    static let button = "Tune"
+    static let close = "Close"
+    static let placeholder = "Tell me what to change…"
+
+    /// A proposal's kind, as its status line names it.
+    static func tool(_ tool: String) -> String {
+        switch tool {
+        case "propose_inbox_route": "Route rule"
+        case "save_automation": "Automation"
+        case BuiltinCallProposal.tool: "Built-in call"
+        default: tool
+        }
+    }
+
+    /// A proposal's status, in the approval card's words (`AgentActionCard.statusLabel`).
+    static func status(_ status: String) -> String {
+        switch status {
+        case "pending": "Awaiting your approval"
+        case "approved": "Approved"
+        case "executing": "Executing…"
+        case "applied": "Done"
+        case "rejected": "Rejected"
+        case "failed": "Failed"
+        default: status
+        }
+    }
+
+    /// "Route rule · Done".
+    static func proposalLine(_ proposal: TuneFeed.Proposal) -> String {
+        "\(tool(proposal.tool)) · \(status(proposal.status))"
+    }
+}
+
+/// Where the Tune button shows and what the sheet may show (inbox redesign spec, "Grant"): only from a hub that serves
+/// the Tune kinds (`inbox_tune` "on"; an older Mac has none) and only to a phone whose grant record allows chat — a
+/// missing record hides Tune, stricter than the Chats tab.
+enum InboxTune {
+    static func showsButton(heartbeat: HeartbeatPayload?, grant: DeviceGrant?) -> Bool {
+        heartbeat?.capabilities?.inboxTuneOn == true && contentAllowed(grant: grant)
+    }
+
+    /// The sheet's content: a revoke while it is open replaces it with the not-allowed state.
+    static func contentAllowed(grant: DeviceGrant?) -> Bool {
+        grant?.chatAllowed == true
+    }
+
+    /// The root's Tune button's folder: whenever the Inbox is read, an empty one included (Tune is how it gets
+    /// cards); none before the first read.
+    static func buttonFolderID(feed: Feed?, filter: InboxListFilter) -> Int64? {
+        feed.flatMap { folderID(filter: filter, feed: $0) }
+    }
+
+    /// The folder the root's filter shows: a folder's own id, Needs approval's, else the root folder's.
+    static func folderID(filter: InboxListFilter, feed: Feed) -> Int64? {
+        switch filter {
+        case let .folder(id): id
+        case .needsApproval: feed.folders.first { $0.kind == .approvals }?.id
+        case .all, .waitingForMe: InboxRootModel(feed: feed, platform: .phone).rootFolderID
+        }
+    }
+}
+
+/// The proposals strip above the composer, oldest first: a proposal on the phone's Inbox is its Needs approval card
+/// (`InboxApprovalCard`, so Approve and Decline are `inbox.act` with the Inbox's own rules: `save_automation` says to
+/// open its draft on the Mac, no `permissions` grant says Approve on the Mac); one the Inbox does not hold (decided
+/// on the Mac, or cut by the card limit) shows its status line only.
+enum InboxTuneProposals {
+    enum Row: Equatable {
+        case card(InboxCard)
+        case status(String)
+    }
+
+    @MainActor
+    static func rows(_ proposals: [TuneFeed.Proposal], inbox: InboxCenter) -> [Row] {
+        proposals.map { proposal in
+            inbox.approvalCard(actionID: proposal.actionID).map(Row.card) ?? .status(TuneText.proposalLine(proposal))
+        }
+    }
+}
+
+/// The screenshot tour's Tune sheet: its gate and Inbox inputs (no hub behind it).
+struct InboxTuneShot {
+    let gate: ChatsGateInputs
+    let inbox: InboxInputs
+}
+
+/// The Tune sheet (inbox redesign spec, "Phone Tune over the hub"): `ChatUI`'s feed and composer over
+/// `TuneChatClient` — "Tune Inbox", Close leading, "Tell me what to change…"; no paperclip, routing pill, pickers,
+/// regenerate or edit; Stop only on this phone's own turn; the proposals strip; Send held with "Waiting for your Mac…"
+/// while the Mac is away. A reply that ends after the sheet closed is in the record when it opens again (no push).
+struct InboxTuneSheet: View {
+    private static let style: any ChatUIStyle = PhoneChatStyle()
+
+    @Environment(AppEnvironment.self) private var env
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    let session: InboxTuneSession
+    let chats: ChatsCenter
+    let inbox: InboxCenter
+    var shot: InboxTuneShot?
+
+    var body: some View {
+        NavigationStack {
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                screen(
+                    gateInputs: shot?.gate ?? ChatsGateInputs.current(env, shot: nil, center: chats, now: context.date),
+                    inbox: shot?.inbox ?? InboxInputs.current(env, now: context.date)
+                )
+            }
+            .navigationTitle(TuneText.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(TuneText.close) { dismiss() }
+                }
+            }
+        }
+        .onAppear { session.setVisible(true) }
+        .onDisappear { session.setVisible(false) }
+        .sheet(item: Binding(get: { session.artifact }, set: { session.artifact = $0 })) { artifact in
+            NavigationStack {
+                ScrollView {
+                    ArtifactViewer(artifact: artifact, openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
+                        .padding(Spacing.large)
+                        .environment(\.chatUIStyle, Self.style)
+                }
+                .navigationTitle(artifact.title)
+                .navigationBarTitleDisplayMode(.inline)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func screen(gateInputs: ChatsGateInputs, inbox inputs: InboxInputs) -> some View {
+        Group {
+            switch session.content {
+            case .chat:
+                chat(inputs)
+                    .environment(\.chatUIStyle, Self.style)
+                    .environment(\.chatHostText, .phone(gateInputs.heartbeat?.macName ?? ""))
+            case let .blocked(title, line):
+                VStack(spacing: Spacing.regular) {
+                    Text(title).font(TypeScale.screenTitle)
+                    Text(line).font(TypeScale.rowTitle).foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, Spacing.wide)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .onChange(of: gateInputs, initial: true) { session.follow(gateInputs) }
+    }
+
+    private func chat(_ inputs: InboxInputs) -> some View {
+        let conversation = session.conversation
+        let tune = conversation.conversationID.flatMap(session.client.tuneFeed)
+        let context = session.feedContext(openURL: { openURL($0) }, copy: { UIPasteboard.general.string = $0 })
+        return VStack(spacing: 0) {
+            ChatFeedView(messages: conversation.messages, context: context)
+            ForEach([session.notice, tune?.notice].compactMap { $0 }.filter { !$0.isEmpty }, id: \.self) { line in
+                Text(line)
+                    .font(TypeScale.meta)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, Spacing.large)
+            }
+            proposals(tune?.proposals ?? [], inputs: inputs)
+            // Labelled: a trailing closure would bind to `onAttach` (the paperclip), not to Send.
+            let send = { session.send() }
+            ChatComposerView(model: session.composer, field: InboxTuneSession.fieldConfig, onSend: send)
+        }
+        .onChange(of: session.composer.draft) { session.keepDraft() }
+        .onChange(of: session.currentHold) { session.updateHold() }
+    }
+
+    @ViewBuilder
+    private func proposals(_ proposals: [TuneFeed.Proposal], inputs: InboxInputs) -> some View {
+        let rows = InboxTuneProposals.rows(proposals, inbox: inbox)
+        InboxNoticeLine(center: inbox).padding(.horizontal, Spacing.large)
+        if !rows.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Spacing.regular) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        switch row {
+                        case let .card(card):
+                            InboxApprovalCard(
+                                center: inbox,
+                                card: InboxCardModel(card: card, platform: .phone, grants: inputs.grants, blocksReadable: true, now: inputs.now),
+                                inputs: inputs
+                            )
+                        case let .status(line):
+                            Text(line).font(TypeScale.meta).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, Spacing.large)
+            }
+            .frame(maxHeight: PhoneMetrics.tuneProposals)
+        }
+    }
+}
+
+/// The Tune button of the Inbox's root (in its header row: the root hides the navigation bar) and folders (in the
+/// toolbar, `inboxTuneButton`): shown only when the hub serves Tune and this phone's grant allows chat, an empty
+/// Inbox included. A press makes the sheet's session, which keeps its folder for the sheet's life.
+struct InboxTuneInlineButton: View {
+    @Environment(AppEnvironment.self) private var env
+    let folderID: Int64?
+    @State private var session: InboxTuneSession?
+
+    var body: some View {
+        let replica = env.workbenchReplica.snapshot
+        let grant = replica.grant(for: env.linkedDevice?.deviceID)
+        // The sheet hangs off a container that stays, so a grant or folder change while it is open does not close it.
+        ZStack {
+            if InboxTune.showsButton(heartbeat: replica.heartbeat, grant: grant), let folderID {
+                Button {
+                    session = env.chats.tuneSession(folderID: folderID, deviceID: env.linkedDevice?.deviceID)
+                } label: {
+                    Label(TuneText.button, systemImage: "slider.horizontal.3")
+                }
+                .frame(minHeight: PhoneMetrics.minTouch)
+            }
+        }
+        .sheet(item: $session) { session in
+            InboxTuneSheet(session: session, chats: env.chats, inbox: env.inbox)
+        }
+    }
+}
+
+/// The Tune toolbar button of a pushed folder screen (`InboxTuneInlineButton` in the toolbar).
+struct InboxTuneButton: ViewModifier {
+    let folderID: Int64?
+
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                InboxTuneInlineButton(folderID: folderID)
+            }
+        }
+    }
+}
+
+extension View {
+    func inboxTuneButton(folderID: Int64?) -> some View {
+        modifier(InboxTuneButton(folderID: folderID))
+    }
+}

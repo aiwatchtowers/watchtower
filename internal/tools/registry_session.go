@@ -69,7 +69,9 @@ func (r *Registry) ClaimSessionCall(id int64, token string) (*db.AgentAction, bo
 	if err != nil {
 		return nil, false, err
 	}
-	ok, err := r.db.TransitionAgentAction(id, []string{"approved"}, "executing", "", "")
+	// The claim keeps result_json: a builtin_tool_call row carries its
+	// Allow always outcome there (FinishSessionCall keeps it).
+	ok, err := r.db.ClaimSessionAgentAction(id)
 	if err != nil {
 		return nil, false, err
 	}
@@ -92,14 +94,24 @@ func (r *Registry) ClaimSessionCall(id int64, token string) (*db.AgentAction, bo
 // gave none. A result that is not JSON (a tool result's text) is stored as a
 // JSON string, so result_json always decodes. A row no longer executing
 // (expired meanwhile) is ErrBadTransition, and the error carries the outcome
-// the row could not record, for the caller to log.
+// the row could not record, for the caller to log. A builtin_tool_call row
+// that carries the outcome of an Allow always press keeps it: the stored
+// result is {"rule"|"rule_error": …, "result": <call result>}. Nothing else
+// writes result_json while the row is executing, so the row read here is
+// the one the conditional update below lands on.
 func (r *Registry) FinishSessionCall(id int64, token, resultJSON, callErr string) error {
-	if _, err := r.sessionRow(id, token); err != nil {
+	row, err := r.sessionRow(id, token)
+	if err != nil {
 		return err
 	}
 	if resultJSON != "" && !json.Valid([]byte(resultJSON)) {
 		quoted, _ := json.Marshal(resultJSON) // a Go string always marshals
 		resultJSON = string(quoted)
+	}
+	if row.Tool == BuiltinToolCallTool {
+		if merged := withRuleOutcome(row.ResultJSON, resultJSON); merged != "" {
+			resultJSON = merged
+		}
 	}
 	to := "applied"
 	if callErr != "" {
@@ -143,22 +155,60 @@ func (r *Registry) CancelSessionCall(id int64, token, reason string) (*db.AgentA
 // an approved row: the owner's Approve stands in the audit trail, the error
 // says why it did not run. False means the row was already claimed or settled.
 func (r *Registry) ExpireSessionCall(id int64, token, reason string) (bool, error) {
-	if _, err := r.sessionRow(id, token); err != nil {
+	row, err := r.sessionRow(id, token)
+	if err != nil {
 		return false, err
 	}
-	return r.db.TransitionAgentAction(id, []string{"pending", "approved"}, "failed", "", reason)
+	return r.expireSessionRow(row, []string{"pending", "approved"}, reason)
 }
 
-// ExpireSessionCalls fails every open session call whose session is gone:
-// the rows of conversationID (its session is starting anew, so the old one
-// is dead) whatever their age, and the rows of any other conversation created
-// before staleBefore (no live session waits that long). A pending or approved
+// expireSessionRow fails row (from one of from) with msg. A
+// builtin_tool_call row keeps its Allow always outcome, read inside the
+// UPDATE (an approve landing just before is kept); any other row's
+// result_json is cleared, as before.
+func (r *Registry) expireSessionRow(row *db.AgentAction, from []string, msg string) (bool, error) {
+	if row.Tool == BuiltinToolCallTool {
+		return r.db.ExpireAgentActionKeepingRule(row.ID, from, msg)
+	}
+	return r.db.TransitionAgentAction(row.ID, from, "failed", "", msg)
+}
+
+// SessionState is what a session token's liveness lease says about the
+// process that proposed a row (SessionLiveness).
+type SessionState int
+
+const (
+	// SessionUnknown: no lease to ask (a row of a build without leases,
+	// a token whose lease file is gone): the age and conversation rules
+	// decide.
+	SessionUnknown SessionState = iota
+	// SessionLive: the lease is held — the process runs; its rows are
+	// never swept.
+	SessionLive
+	// SessionDead: the lease is free — the process is gone (the kernel
+	// dropped its lock); its rows are swept whatever their age.
+	SessionDead
+)
+
+// SessionLiveness reports a session token's state.
+type SessionLiveness func(token string) SessionState
+
+// ExpireSessionCalls fails every open session call whose session is gone.
+// With live, a row whose token's lease is held is left alone (a concurrent
+// run of the same conversation included) and one whose lease is free is
+// swept whatever its age. A row live cannot vouch for (SessionUnknown, or
+// live nil) falls back to the age rules: the rows of conversationID (its
+// session is starting anew, so the old one is dead) whatever their age, and
+// the rows of any other conversation created before staleBefore (no live
+// session waits that long). A pending or approved
 // row lands `failed` with "session ended before approval"; an executing one
-// with "session ended while the call ran; outcome unknown". Such a row can
+// with "session ended while the call ran; outcome unknown" — a
+// builtin_tool_call with "interrupted" (a command cut off mid-run; NoRetry,
+// so it is never run again). Such a row can
 // never run again: Apply refuses it and only a live CLI request could. Each
 // row moves by its own conditional update, so a row a live session claims
 // meanwhile is left alone. Returns how many rows it failed.
-func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Time) (int, error) {
+func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Time, live SessionLiveness) (int, error) {
 	cutoff := staleBefore.UTC().Format(agentActionTimeLayout)
 	n := 0
 	for _, status := range []string{"pending", "approved", "executing"} {
@@ -166,19 +216,29 @@ func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Tim
 		if err != nil {
 			return n, err
 		}
-		msg := sessionEndedBeforeApproval
-		if status == "executing" {
-			msg = sessionEndedWhileRunning
-		}
 		for _, row := range rows {
 			if !r.sessionApplied(row.Tool) {
 				continue
 			}
+			msg := sessionEndedBeforeApproval
+			switch {
+			case status == "executing" && row.Tool == BuiltinToolCallTool:
+				msg = builtinCallInterrupted
+			case status == "executing":
+				msg = sessionEndedWhileRunning
+			}
+			state := SessionUnknown
+			if live != nil && row.SessionToken != "" {
+				state = live(row.SessionToken)
+			}
 			own := conversationID != 0 && row.ConversationID == conversationID
-			if !own && row.CreatedAt >= cutoff {
+			switch {
+			case state == SessionLive:
+				continue
+			case state == SessionUnknown && !own && row.CreatedAt >= cutoff:
 				continue
 			}
-			ok, err := r.db.TransitionAgentAction(row.ID, []string{status}, "failed", "", msg)
+			ok, err := r.expireSessionRow(&row, []string{status}, msg)
 			if err != nil {
 				return n, err
 			}
@@ -198,20 +258,82 @@ func (r *Registry) ExpireSessionCalls(conversationID int64, staleBefore time.Tim
 // already dismissed is a no-op; any other row (another tool or reason, one
 // still open) is ErrBadTransition, ErrNotFound when it is gone.
 func (r *Registry) DismissSessionCall(id int64) error {
+	_, err := r.dismissSessionCall(id)
+	return err
+}
+
+// dismissSessionCall is DismissSessionCall, true when this call stamped
+// dismissed_at (false: it was already stamped, by another call too).
+func (r *Registry) dismissSessionCall(id int64) (bool, error) {
 	row, err := r.db.GetAgentAction(id)
 	if err != nil {
-		return fmt.Errorf("reading action #%d: %w", id, err)
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
 	}
 	if row == nil {
-		return ErrNotFound
+		return false, ErrNotFound
 	}
 	if !r.sessionApplied(row.Tool) || row.Status != "failed" || row.Error != sessionEndedWhileRunning {
-		return fmt.Errorf("%w: #%d is not a chat-session call whose outcome is unknown", ErrBadTransition, id)
+		return false, fmt.Errorf("%w: #%d is not a chat-session call whose outcome is unknown", ErrBadTransition, id)
 	}
-	if _, err := r.db.DismissAgentAction(id, sessionEndedWhileRunning); err != nil {
-		return fmt.Errorf("dismissing action #%d: %w", id, err)
+	stamped, err := r.db.DismissAgentAction(id, sessionEndedWhileRunning)
+	if err != nil {
+		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
 	}
-	return nil
+	return stamped, nil
+}
+
+// DismissFailed is the owner's acknowledgement of a failed row of a NoRetry
+// tool (propose_inbox_route): nothing runs such a row again, so this stamps
+// its dismissed_at and it leaves what waits on the owner. The status and
+// error stay. A row already dismissed is a no-op; any other row (a tool
+// that retries, a row not failed) is ErrBadTransition, ErrNotFound when it
+// is gone.
+func (r *Registry) DismissFailed(id int64) error {
+	_, err := r.dismissFailed(id)
+	return err
+}
+
+// dismissFailed is DismissFailed, true when this call stamped dismissed_at
+// (false: it was already stamped, by another call too).
+func (r *Registry) dismissFailed(id int64) (bool, error) {
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row == nil {
+		return false, ErrNotFound
+	}
+	t, ok := r.Get(row.Tool)
+	if !ok || !t.NoRetry || row.Status != "failed" {
+		return false, fmt.Errorf("%w: #%d is not a failed row of a tool that is never retried", ErrBadTransition, id)
+	}
+	if row.DismissedAt != "" {
+		return false, nil
+	}
+	stamped, err := r.db.DismissAgentAction(id, row.Error)
+	if err != nil {
+		return false, fmt.Errorf("dismissing action #%d: %w", id, err)
+	}
+	return stamped, nil
+}
+
+// Dismiss is the owner's one Dismiss of an approval row: a failed NoRetry
+// row (DismissFailed), else a session call whose outcome is unknown
+// (DismissSessionCall), which refuses any other row. True when this call
+// stamped dismissed_at; false when it was already dismissed (a concurrent
+// Dismiss included, or a row that moved on meanwhile: the caller re-reads).
+func (r *Registry) Dismiss(id int64) (bool, error) {
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row == nil {
+		return false, ErrNotFound
+	}
+	if t, ok := r.Get(row.Tool); ok && t.NoRetry {
+		return r.dismissFailed(id)
+	}
+	return r.dismissSessionCall(id)
 }
 
 // sessionApplied reports whether name is a registered AppliedBySession tool.

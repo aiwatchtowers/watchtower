@@ -247,6 +247,27 @@ func accessSinceScheduled(a db.PurgeAccount, p db.AccountPurge) bool {
 	return ok && !okAt.Before(scheduledAt) // a same-second tie keeps the data
 }
 
+// Holds returns whether the purge holds an account, from one snapshot of the
+// accounts and the ledger (db.PurgeSnapshot): status purged, a purge running,
+// or — when verifyHolds — held after a failed verify count (VerifyHeld). The
+// daemon's sync phases pass the purge switch as verifyHolds; the legacy
+// Google token move passes true, whatever the switch says.
+func Holds(accounts []db.PurgeAccount, rows []db.AccountPurge, verifyHolds bool) func(source string, id int64) bool {
+	held := map[accountKey]bool{}
+	verifyHeld := VerifyHeld(accounts, rows)
+	for _, a := range accounts {
+		if a.Status == "purged" || (verifyHolds && verifyHeld(a.Source, a.ID)) {
+			held[accountKey{a.Source, a.ID}] = true
+		}
+	}
+	for _, r := range rows {
+		if r.State == "running" {
+			held[accountKey{r.Source, r.AccountID}] = true
+		}
+	}
+	return func(source string, id int64) bool { return held[accountKey{source, id}] }
+}
+
 // VerifyHeld returns whether an account is held after a failed verify count
 // (#1769, spec §9 "the account stays held"): an account that does not sync
 // anyway (revoked or removed) whose newest ledger row is failed with rows

@@ -153,6 +153,14 @@ public enum ActionToolCatalog {
             destination: "Slack",
             alwaysAsks: true
         ),
+        // The inbox Tune chat only (FOLDER-02) — local but AlwaysAsk: a
+        // route is written only after the owner's Approve.
+        "propose_inbox_route": ReactionToolInfo(
+            title: "Move to a folder",
+            summary: "Sends an automation's Inbox cards, its open past ones included, to a folder",
+            destination: "Inbox",
+            alwaysAsks: true
+        ),
         // Main chat only (spec 2026-10-16 D5) — External, AlwaysAsk, applied
         // by the chat session itself once approved.
         ConnectorCallProposal.tool: ReactionToolInfo(

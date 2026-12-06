@@ -47,6 +47,19 @@ public struct InboxRefRowModel: Equatable, Sendable {
         until: String? = nil,
         eventID: Int64? = nil
     ) -> ActRequest {
+        Self.request(verb, facts: facts, cardID: cardID, requestID: requestID, until: until, eventID: eventID)
+    }
+
+    /// The `inbox.act` request of `verb` on the row `facts` of card `cardID`
+    /// (the list's exploded rows send it too, `InboxListEntry.refRequest`).
+    static func request(
+        _ verb: RefVerb,
+        facts: RefFacts,
+        cardID: String,
+        requestID: String,
+        until: String?,
+        eventID: Int64?
+    ) -> ActRequest {
         ActRequest(
             requestID: requestID,
             target: cardID,

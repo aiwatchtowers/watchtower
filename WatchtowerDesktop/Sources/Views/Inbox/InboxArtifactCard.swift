@@ -65,6 +65,7 @@ struct InboxArtifactCard: View {
 
     /// An agent press waiting for the owner's workbench.
     @State private var pickingTask: String?
+    @Environment(\.inboxShownPrimaries) private var shownPrimaries
 
     private var layout: InboxCardLayout { .artifact(result, cardActions: cardActions) }
 
@@ -91,6 +92,29 @@ struct InboxArtifactCard: View {
                              drawsOwnActions: false, targets: targets, showsDoneDismiss: showsDoneDismiss)
                 .padding(.top, Spacing.small)
         }
+        // ⌘↩ in the Inbox list presses the card's prominent action as drawn,
+        // through the blocks' own press (`ArtifactEnvironment.onAction`).
+        .modifier(ShowsPrimary(
+            vm: shownPrimaries, key: ShownPrimary.cardKey("o\(card.id)"),
+            press: Self.shownPrimary(cardActions: cardActions, pressable: layout.pressable, cardID: card.id,
+                                     contentHash: card.contentHash, environment: environment(buttons: buttons))))
+    }
+
+    /// ⌘↩'s press on a card drawn from blocks: the card-level action
+    /// `ArtifactActionsView` draws prominent (`ArtifactCardBody.prominentIndex`), by the
+    /// same `environment` its button presses and enables through. Nil when
+    /// there is none, or it is a target proposal, not pressable or disabled.
+    static func shownPrimary(
+        cardActions: [ArtifactAction],
+        pressable: [InboxCardAction],
+        cardID: Int64,
+        contentHash: String,
+        environment: ArtifactEnvironment
+    ) -> ShownPrimary? {
+        guard let index = ArtifactCardBody.prominentIndex(cardActions) else { return nil }
+        if case .target = cardActions[index].payload { return nil }
+        guard pressable.contains(where: { $0.index == index }), environment.isActionEnabled(index) else { return nil }
+        return ShownPrimary(id: "card:o\(cardID):\(index):\(contentHash)") { environment.onAction(index) }
     }
 
     /// The chat's markdown renderer for a block's `md` text: the Inbox

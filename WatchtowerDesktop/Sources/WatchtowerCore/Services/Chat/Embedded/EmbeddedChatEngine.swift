@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 import Observation
 
@@ -58,6 +59,9 @@ package final class EmbeddedChatEngine {
     /// that one for `LiveAssistantRow`). Never touched by a delta.
     package private(set) var messages: [ChatThreadItem] = []
     package private(set) var liveTurn: LiveTurn?
+    /// The provider the running turn actually ran on, once the engine's `.routing` event names it (a quota fallback
+    /// may differ from the proposal); nil before that and between turns.
+    package private(set) var routedProvider: String?
     /// The owner text of a turn waiting for a free slot; nil when none (or
     /// when the waiting turn is a follow-up with no owner text).
     package private(set) var queuedText: String?
@@ -71,6 +75,10 @@ package final class EmbeddedChatEngine {
     package private(set) var postTurnResults: [Int64: ChatPostTurnResult] = [:]
     /// The latest turn failed on the provider's side: Retry may rerun it.
     package private(set) var canRetry = false
+    /// Another process runs a turn in this conversation now (the Inbox Tune
+    /// chat's turn lock, probed by its panel): no Retry is offered, so a
+    /// reply that still streams elsewhere is never called stopped early.
+    package private(set) var turnHeldElsewhere = false
     package private(set) var reviewedMessageID: Int64?
     package private(set) var reviewedActions: [AgentAction] = []
 
@@ -81,6 +89,19 @@ package final class EmbeddedChatEngine {
             reviewedActions = try store.actions(turnID: message.turnID)
             reviewedMessageID = messageID
         } catch { report(error, prefix: "Couldn't load existing actions") }
+    }
+
+    /// The conversation's approval cards, for a surface whose feed draws them (`ChatSurfaceSpec.feedDrawsActionCards`):
+    /// read again at each tool step's start and each turn's end (the rows are written by the turn's subprocess, which
+    /// the feed's observation cannot see) and on the feed's own poll; stopped at `shutdown`. Nil for any other chat.
+    package private(set) var actionFeed: AgentActionFeed?
+
+    /// Starts `feed` on this chat's conversation; a memory chat has none, so it holds no feed.
+    package func attach(actionFeed feed: AgentActionFeed) {
+        guard let conversationID = spec.key.conversationID else { return }
+        actionFeed?.stop()
+        actionFeed = feed
+        feed.start(conversationID: conversationID)
     }
 
     @ObservationIgnored package var onTurnFinished: ((TurnOutcome) -> Void)?
@@ -137,7 +158,10 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private let aiService: any AIServiceProtocol
     @ObservationIgnored private let gate: EmbeddedStreamGate
     @ObservationIgnored private let draftMirror: EmbeddedDraftMirror?
-    @ObservationIgnored private let provider: String?
+    /// The configured provider, read when each turn starts (the owner may
+    /// switch it in Settings while a cached engine lives on); a turn's own
+    /// `--provider` (`ChatRunOptions.provider`) wins over it.
+    @ObservationIgnored private let currentProvider: @MainActor () -> String?
     @ObservationIgnored private let inactivityTimeout: TimeInterval
     @ObservationIgnored private let clock: () -> Date
     /// The history could not be read: sending would replay a wrong one, so
@@ -148,6 +172,14 @@ package final class EmbeddedChatEngine {
     @ObservationIgnored private var running: RunningTurn?
     @ObservationIgnored private var pending: TurnRequest?
     @ObservationIgnored private var lastRequest: TurnRequest?
+    /// The reply row of the latest turn this engine started itself: the Tune
+    /// panel tells its own held lock (its child exiting after a Stop) from
+    /// another process's. Never a reply this engine only offers to Retry.
+    @ObservationIgnored package private(set) var ownReplyID: Int64?
+    /// The reply the current Retry reruns (this engine's own failed turn,
+    /// or a stored reply it offers): a newer reply drops that Retry, and a
+    /// composed Retry names it to the CLI (`--expect-reply`).
+    @ObservationIgnored private var retryReplyID: Int64?
     /// What the latest failed turn had already applied; a Retry hands it to
     /// the surface. Lives here, not on a surface controller, because the
     /// engine (and its Retry) outlives the screen that made it.
@@ -184,6 +216,10 @@ package final class EmbeddedChatEngine {
         let previousOwnerMessageAt: Date?
         /// A Retry's `ChatTurnInput.alreadyApplied`; empty for every other turn.
         var alreadyApplied: [ChatAppliedChange] = []
+        /// A composing surface's Retry: the reply it reruns, which must still
+        /// be the newest when the turn starts (it may wait for a slot); the
+        /// child checks it again under the turn lock (`--expect-reply`).
+        var retriesReplyID: Int64?
 
         var promptText: String {
             let carried = carriedFollowUps.joined(separator: "\n")
@@ -208,6 +244,14 @@ package final class EmbeddedChatEngine {
         /// The reply's text when its latest tool step started: what follows
         /// it is `ChatPostTurnInput.finalText`.
         var textAtLastStep = ""
+        /// The turn's process ran with a tool mode, so its tool calls may
+        /// have recorded actions (`StreamCursor.hadToolMode`); it lives and
+        /// ends with the turn.
+        var hadToolMode = false
+        /// The watchdog last found the child waiting on the owner's card:
+        /// once the card is answered the turn gets a fresh interval. Any
+        /// stream event clears it.
+        var waitedOnCard = false
     }
 
     package init(
@@ -217,6 +261,8 @@ package final class EmbeddedChatEngine {
         gate: EmbeddedStreamGate,
         draftMirror: EmbeddedDraftMirror? = nil,
         provider: String? = nil,
+        // Overrides `provider`: the configured provider as of each turn.
+        currentProvider: (@MainActor () -> String?)? = nil,
         // A turn that streams nothing this long ends as an error, so a hung
         // `ai query` cannot hold one of the app-wide slots for good.
         inactivityTimeout: TimeInterval = 600,
@@ -227,7 +273,7 @@ package final class EmbeddedChatEngine {
         self.aiService = aiService
         self.gate = gate
         self.draftMirror = draftMirror
-        self.provider = provider
+        self.currentProvider = currentProvider ?? { provider }
         self.inactivityTimeout = inactivityTimeout
         self.clock = clock
         loadHistory()
@@ -321,10 +367,11 @@ package final class EmbeddedChatEngine {
     /// Reruns the failed latest turn under a new reply row, with every
     /// follow-up waiting since; the owner row is never written twice.
     package func retry() {
-        guard canRetry, !isBusy, let last = lastRequest, spec.mayContinue() else { return }
+        guard canRetry, !isBusy, !turnHeldElsewhere, let last = lastRequest, spec.mayContinue() else { return }
         let request = TurnRequest(ownerText: nil, basePrompt: last.basePrompt, carriedFollowUps: takeFollowUps(),
                                   previousOwnerMessageAt: last.previousOwnerMessageAt,
-                                  alreadyApplied: appliedBeforeFailure)
+                                  alreadyApplied: appliedBeforeFailure,
+                                  retriesReplyID: spec.compose == nil ? nil : retryReplyID)
         guard !request.promptText.isEmpty else { return }
         start(request)
     }
@@ -342,12 +389,14 @@ package final class EmbeddedChatEngine {
     /// an app quit (`finishAsPartial`) from the owner's Stop — both are
     /// finished `partial` with no code.
     package func offerRetryOfStoredReply(hiddenPrompt: String) {
-        guard !isBusy, lastRequest == nil, !canRetry, let last = messages.last?.message, last.isAssistant,
+        guard !isBusy, !turnHeldElsewhere, lastRequest == nil, !canRetry, let last = messages.last?.message,
+              last.isAssistant, isLastWrittenReply(last.id),
               last.status == "partial" || last.status == "error",
               ChatErrorPresentation.isRetryable(last.errorCode) else { return }
         let owner = messages.dropLast().last { $0.message.isUser }?.message
         lastRequest = TurnRequest(ownerText: nil, basePrompt: owner?.text ?? hiddenPrompt, carriedFollowUps: [],
                                   previousOwnerMessageAt: nil)
+        retryReplyID = last.id
         canRetry = true
     }
 
@@ -377,10 +426,76 @@ package final class EmbeddedChatEngine {
         await writes.idle()
     }
 
-    /// Re-reads the rows (another surface wrote to the conversation).
+    /// Re-reads the rows (another surface or process wrote to the
+    /// conversation). Skipped while this engine's own turn streams. A
+    /// composing surface's Retry follows the newest stored reply
+    /// (`retryFromNewestReply`).
     package func refresh() {
         guard !isStreaming else { return }
         refreshRows()
+        retryFromNewestReply()
+    }
+
+    /// A composing surface (`spec.compose`) gets turns from another process
+    /// too (the phone's, through the hub), so its Retry follows the newest
+    /// stored reply (spec 2026-11-28, "The turn lock"):
+    /// - a newer reply than this engine's latest turn's drops that turn's
+    ///   Retry, which would resend the old text over the newer turn;
+    /// - once no other process holds the turn, a newest reply that ended in
+    ///   a retryable error offers Retry of the owner message before it.
+    /// A completed, stopped or non-retryable reply offers none. Every other
+    /// surface is untouched: rows others write (a target's brief run) leave
+    /// its own Retry alone.
+    package func retryFromNewestReply() {
+        guard spec.compose != nil, !isBusy,
+              let newest = messages.last(where: { $0.message.isAssistant })?.message else { return }
+        // A newer reply, or one written later with an earlier created_at
+        // (the Retry's reply is no longer the last written), drops it.
+        let retriedIsLastWritten = retryReplyID.map(isLastWrittenReply) ?? true
+        if newest.id != retryReplyID || !retriedIsLastWritten, lastRequest != nil || canRetry {
+            lastRequest = nil
+            canRetry = false
+            appliedBeforeFailure = []
+        }
+        guard !turnHeldElsewhere, !canRetry, lastRequest == nil, newest.status == "error",
+              ChatErrorPresentation.isRetryable(newest.errorCode), isLastWrittenReply(newest.id),
+              let owner = messages.last(where: { $0.message.isUser && $0.id < newest.id })?.message else { return }
+        lastRequest = TurnRequest(ownerText: nil, basePrompt: owner.text, carriedFollowUps: [],
+                                  previousOwnerMessageAt: nil)
+        retryReplyID = newest.id
+        canRetry = true
+    }
+
+    /// On a composing surface, the CLI's `--expect-reply` rule: a stored
+    /// reply is retried only when it is both the newest in the chat's order
+    /// (created_at, then id) and the last written (the highest reply id). A
+    /// clock that went back otherwise offers a Retry the CLI can only
+    /// refuse. Every other surface keeps its rule.
+    private func isLastWrittenReply(_ id: Int64) -> Bool {
+        guard spec.compose != nil else { return true }
+        return id == messages.filter { $0.message.isAssistant }.map { $0.id }.max()
+    }
+
+    /// A Retry refused as stale (a newer reply landed while it waited, seen
+    /// here or by the composed child under the turn lock, which then wrote
+    /// nothing): it goes, quietly, and the chat is read again — the newest
+    /// reply may offer its own Retry. The surface hears a turn that did not
+    /// start, so it looks at the chat again too.
+    private func dropStaleRetry() {
+        log("dropping a Retry: \(EmbeddedChatErrorClassifier.staleRetryReason)")
+        lastRequest = nil
+        canRetry = false
+        appliedBeforeFailure = []
+        refreshRows()
+        retryFromNewestReply()
+        onTurnFinished?(.notStarted(message: EmbeddedChatErrorClassifier.staleRetrySentence))
+    }
+
+    /// The panel's probe of the turn lock: whether another process runs a
+    /// turn in this conversation now.
+    package func setTurnHeldElsewhere(_ held: Bool) {
+        guard held != turnHeldElsewhere else { return }
+        turnHeldElsewhere = held
     }
 
     /// App quit, step 1: a queued turn never starts during termination. Its
@@ -403,6 +518,7 @@ package final class EmbeddedChatEngine {
     /// so "not found" write errors have nowhere to be shown.
     package func shutdown(quietly: Bool) {
         defer { onTurnDropped?() }
+        actionFeed?.stop()
         isQuiet = quietly
         cancelQueued()
         finishAsPartial()
@@ -418,6 +534,12 @@ package final class EmbeddedChatEngine {
         guard !queuedFollowUps.isEmpty else { return }
         log("dropping \(queuedFollowUps.count) follow-up(s): \(reason)")
         queuedFollowUps.removeAll()
+    }
+
+    /// The footer line for a provider without the chat gate (#2595 Task 9), read
+    /// for the provider the next turn runs on (the surface's pick, else the configured one).
+    package var builtinsNeedClaudeLine: String? {
+        spec.builtinsNeedClaudeLine(provider: routedProvider ?? spec.proposedProvider() ?? currentProvider() ?? "")
     }
 
     /// The surface asked for its engine again (see `spec`).
@@ -479,6 +601,17 @@ package final class EmbeddedChatEngine {
     }
 
     private func begin(_ request: TurnRequest) {
+        if spec.compose != nil, let expected = request.retriesReplyID {
+            refreshRows()
+            if messages.last(where: { $0.message.isAssistant })?.id != expected {
+                // A newer reply landed while the Retry waited for a slot (a
+                // fast path: the child checks it again under the turn lock).
+                gate.release(request.slot)
+                queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
+                dropStaleRetry()
+                return
+            }
+        }
         let turnID = UUID().uuidString
         let options = spec.runOptions()
         isStarting = true
@@ -497,13 +630,15 @@ package final class EmbeddedChatEngine {
     /// and the turn begins at its `started`.
     private func writeRowsAndStart(_ request: TurnRequest, turnID: String, options: ChatRunOptions) async {
         let store = self.store
-        let provider = options.provider ?? self.provider
+        let provider = options.provider ?? currentProvider()
         let ids: (ownerID: Int64?, assistantID: Int64)
         var cursor: StreamCursor?
         do {
             if let conversationID = store.persistedConversationID {
-                let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID, ownerText: request.ownerText)
-                let opened = StreamCursor(makeStream(request, turnID: turnID, options: options, persist: persist))
+                let persist = ChatQueryPersist(conversationID: conversationID, turnID: turnID,
+                                               ownerText: request.ownerText, compose: spec.compose,
+                                               expectReply: request.retriesReplyID)
+                let opened = makeStream(request, turnID: turnID, options: options, persist: persist)
                 ids = try await opened.started()
                 cursor = opened
             } else {
@@ -523,8 +658,23 @@ package final class EmbeddedChatEngine {
             }
             queuedFollowUps.insert(contentsOf: request.carriedFollowUps, at: 0)
             hiddenTurnNotStarted = request.ownerText == nil
-            report(error, prefix: "Couldn't send")
-            onTurnFinished?(.notStarted(message: "Couldn't send: \(error.localizedDescription)"))
+            if EmbeddedChatErrorClassifier.isStaleRetry(error) {
+                dropStaleRetry()
+                return
+            }
+            if EmbeddedChatErrorClassifier.isBusy(error) {
+                // Another device's turn holds the conversation (the Tune
+                // chat's turn lock): nothing was written, the text is back.
+                let failure = EmbeddedChatErrorClassifier.classify(error)
+                log("send refused: \(EmbeddedChatErrorClassifier.busyReason)")
+                bannerError = failure.message
+                onTurnFinished?(.notStarted(message: failure.message))
+                return
+            }
+            // Any other refusal before `started` reads as before: its sentence.
+            let shown = (error as? ChatSessionError).map { ChatWriteError(sentence: $0.message) } ?? error
+            report(shown, prefix: "Couldn't send")
+            onTurnFinished?(.notStarted(message: "Couldn't send: \(shown.localizedDescription)"))
             return
         }
         isStarting = false
@@ -536,11 +686,14 @@ package final class EmbeddedChatEngine {
         }
         canRetry = false
         lastRequest = request
+        ownReplyID = ids.assistantID
+        retryReplyID = ids.assistantID
         // Still applied if this turn fails before its postTurn runs.
         appliedBeforeFailure = request.alreadyApplied
         let now = clock()
         let turn = LiveTurn(messageID: ids.assistantID, turnID: turnID, startedAt: now)
         liveTurn = turn
+        routedProvider = nil
         running = RunningTurn(request: request, turn: turn, lastFlush: now,
                               lastEvent: now, bannerAtBegin: bannerError)
         refreshRows()
@@ -562,29 +715,37 @@ package final class EmbeddedChatEngine {
     /// Go replay does.
     private func makeStream(
         _ request: TurnRequest, turnID: String, options: ChatRunOptions, persist: ChatQueryPersist?
-    ) -> AsyncThrowingStream<StreamEvent, Error> {
+    ) -> StreamCursor {
         let input = ChatTurnInput(text: request.promptText,
                                   previousOwnerMessageAt: request.previousOwnerMessageAt, turnID: turnID,
                                   alreadyApplied: request.alreadyApplied)
-        let prompt = (replayBlock(before: turnID, prompt: request.promptText) ?? "") + spec.turnPrompt(input)
         if let connectArgs = spec.toolAccess.connectArgs {
+            let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: nil) : nil
+            let prompt = (replay ?? "") + spec.turnPrompt(input)
             // A connect run is a memory chat: it never persists, and its
             // socket and token go in the child's environment only.
-            return aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
-                                    model: options.model, provider: options.provider, connectArgs: connectArgs,
-                                    extraEnvironment: spec.extraEnvironment())
+            return StreamCursor(aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
+                                                 model: options.model, provider: options.provider,
+                                                 connectArgs: connectArgs, extraEnvironment: spec.extraEnvironment()))
         }
-        let toolMode = spec.toolAccess.toolMode(key: spec.key, turnID: turnID)
+        // The turn's provider, as `ai query` resolves it: the run's pick,
+        // else the configured one now ("" when neither is known: no chat gate).
+        let toolMode = spec.turnToolMode(turnID: turnID, options: options,
+                                         provider: options.provider ?? currentProvider() ?? "")
+        let replay = spec.historyInPrompt ? replayBlock(before: turnID, prompt: request.promptText, toolMode: toolMode) : nil
+        let prompt = (replay ?? "") + spec.turnPrompt(input)
+        let systemPrompt = Self.systemPrompt(spec.systemPrompt(hasToolMode: toolMode != nil), toolMode: toolMode)
         if let persist {
-            return aiService.stream(prompt: prompt, systemPrompt: spec.systemPrompt(), dbPath: store.dbPath,
-                                    model: options.model, provider: options.provider, toolMode: toolMode,
-                                    readFolder: options.readFolder, ownerInstructions: spec.ownerInstructions,
-                                    purpose: options.purpose, readFolderAskID: options.readFolderAskID,
-                                    readFolderRoundID: options.readFolderRoundID, persist: persist)
+            return StreamCursor(aiService.stream(
+                prompt: prompt, systemPrompt: systemPrompt, dbPath: store.dbPath,
+                model: options.model, provider: options.provider, toolMode: toolMode,
+                readFolder: options.readFolder, ownerInstructions: spec.ownerInstructions,
+                purpose: options.purpose, readFolderAskID: options.readFolderAskID,
+                readFolderRoundID: options.readFolderRoundID, persist: persist), hadToolMode: toolMode != nil)
         }
-        return aiService.stream(
+        return StreamCursor(aiService.stream(
             prompt: prompt,
-            systemPrompt: spec.systemPrompt(),
+            systemPrompt: systemPrompt,
             sessionID: nil,
             dbPath: store.dbPath,
             model: options.model,  // nil = the provider's resolved strong-tier model
@@ -595,11 +756,90 @@ package final class EmbeddedChatEngine {
             purpose: options.purpose,
             readFolderAskID: options.readFolderAskID,
             readFolderRoundID: options.readFolderRoundID
-        )
+        ), hadToolMode: toolMode != nil)
+    }
+
+    /// The reply of a turn whose tool calls recorded `actions` and that
+    /// wrote no prose, one line per outcome: what ran (a tool the owner
+    /// pre-approved), what failed, what waits for the owner in Needs
+    /// approval (`cardsInChat`: on the cards below the reply), what is being
+    /// applied and what was rejected.
+    static func actionsOnlyText(_ actions: [AgentAction], cardsInChat: Bool = false) -> String {
+        func named(_ list: [AgentAction], detail: (AgentAction) -> String) -> String {
+            let parts = list.map { action in
+                let name = builtinToolName(action) ?? action.tool
+                let more = detail(action).trimmingCharacters(in: .whitespacesAndNewlines)
+                return more.isEmpty ? name : "\(name) (\(more))"
+            }
+            return parts.joined(separator: ", ")
+        }
+        let applied = actions.filter { $0.status == "applied" }
+        let failed = actions.filter { $0.status == "failed" }
+        let pending = actions.filter(\.isPending)
+        let running = actions.filter { $0.status == "approved" || $0.status == "executing" }
+        let rejected = actions.filter { $0.status == "rejected" }
+        var lines: [String] = []
+        if !applied.isEmpty { lines.append("Done: \(named(applied) { $0.reason }).") }
+        if !failed.isEmpty { lines.append("Failed: \(named(failed) { failureWords($0) }).") }
+        if !pending.isEmpty {
+            let place = cardsInChat ? "below" : "in Inbox › Needs approval"
+            lines.append("Proposed \(pending.count) change(s) — approve or reject them \(place).")
+        }
+        if !running.isEmpty { lines.append("Applying \(running.count) change(s).") }
+        if !rejected.isEmpty { lines.append("Rejected: \(named(rejected) { _ in "" }).") }
+        return lines.joined(separator: "\n")
+    }
+
+    /// What a failed row says in the reply: its error, or for a chat's
+    /// built-in call (Bash, Edit…) only its fixed lifecycle word — its
+    /// error is the command's raw output, which belongs on its card.
+    private static func failureWords(_ action: AgentAction) -> String {
+        guard action.tool == BuiltinCallProposal.tool else { return action.error }
+        let state = BuiltinCallProposal.state(of: action, proposal: nil)
+        switch state {
+        case .expired, .stopped, .interrupted: return BuiltinCallProposal.statusLabel(state).lowercased()
+        default: return "failed"
+        }
+    }
+
+    /// The Claude Code tool a built-in call row records (`Bash`, `Edit`…);
+    /// nil for any other row or one whose args do not name it.
+    private static func builtinToolName(_ action: AgentAction) -> String? {
+        guard action.tool == BuiltinCallProposal.tool,
+              let object = try? JSONSerialization.jsonObject(with: Data(action.argsJSON.utf8)) as? [String: Any],
+              let tool = object["tool"] as? String, !tool.isEmpty else { return nil }
+        return tool
+    }
+
+    /// Failure text of a turn whose recorded tool calls could not be read.
+    static func actionsUnreadableMessage(_ error: Error) -> String {
+        "Couldn't read what this reply's tools did: \(error.localizedDescription)"
+    }
+
+    /// Whether the replay's omitted-count hint names the chat-history reads:
+    /// only when this turn mounts them (it has a tool mode on a surface
+    /// whose set holds them) and Go's `boundConversation` reads the
+    /// conversation (its context type is not one whose history stays out of
+    /// tools); otherwise the bare count (CHAT inventory, 2026-11-16).
+    static func namesHistoryReads(_ spec: ChatSurfaceSpec, toolMode: ChatToolMode?) -> Bool {
+        guard toolMode != nil, spec.toolAccess.readsChatHistory else { return false }
+        return !EmbeddedChatReplay.historyUnreadableContextTypes.contains(spec.key.contextType)
+    }
+
+    /// A turn with the `main` tool mode — a chat that took the main chat's
+    /// tool set (the former draft-only chats, spec 2026-12-03 §1) — is
+    /// taught how its write tools work: the main chat's AGENT ACTIONS block
+    /// (`chat.ActionsContract("main")`, which the Go main chat appends) after
+    /// the surface's own prompt. A turn without it (no tool mode, or a
+    /// surface whose prompt carries its own block) sends the prompt as is.
+    static func systemPrompt(_ surfacePrompt: String, toolMode: ChatToolMode?) -> String {
+        guard toolMode?.surface == AgentSurface.main.rawValue, !surfacePrompt.isEmpty else { return surfacePrompt }
+        return surfacePrompt + "\n\n" + AgentToolsContract.promptBlock(surface: .main)
     }
 
     private func startStream(_ request: TurnRequest, turn: LiveTurn, options: ChatRunOptions, cursor: StreamCursor?) {
-        let cursor = cursor ?? StreamCursor(makeStream(request, turnID: turn.turnID, options: options, persist: nil))
+        let cursor = cursor ?? makeStream(request, turnID: turn.turnID, options: options, persist: nil)
+        running?.hadToolMode = cursor.hadToolMode
         streamTask = Task { [weak self] in
             await self?.consume(cursor, turn: turn)
         }
@@ -612,6 +852,7 @@ package final class EmbeddedChatEngine {
             while let event = try await cursor.next() {
                 guard isCurrent(turn) else { return }
                 running?.lastEvent = clock()
+                running?.waitedOnCard = false
                 if case .failure(let failure) = event {
                     fail(EmbeddedChatErrorClassifier.classify(failure))
                     continue
@@ -626,6 +867,7 @@ package final class EmbeddedChatEngine {
                     continue
                 }
                 if case let .routing(provider, model, _) = event {
+                    routedProvider = provider
                     let store = store
                     await writes.run { [self] in
                         do {
@@ -675,6 +917,8 @@ package final class EmbeddedChatEngine {
         switch event {
         case .toolStart, .toolEnd:
             onToolEvent?(event)
+            // A built-in call the gate holds is proposed as the step starts.
+            actionFeed?.refresh()
         default:
             break
         }
@@ -732,12 +976,37 @@ package final class EmbeddedChatEngine {
     }
 
     /// Ends a turn that has streamed nothing for `inactivityTimeout`. Run by
-    /// the watchdog; tests call it directly.
+    /// the watchdog; tests call it directly. A turn whose child waits on the
+    /// owner's card (a built-in or connector call, its own 15-minute
+    /// window) is not idle: the wait restarts the count when it ends.
     package func checkInactivity() {
         guard let current = running, clock().timeIntervalSince(current.lastEvent) >= inactivityTimeout else { return }
+        if current.hadToolMode, waitsOnTheOwner(turnID: current.turn.turnID) {
+            running?.lastEvent = clock()
+            running?.waitedOnCard = true
+            return
+        }
+        if current.waitedOnCard {
+            // The card was answered since the last look, maybe just now: the
+            // child gets a whole interval from here to go on.
+            running?.lastEvent = clock()
+            running?.waitedOnCard = false
+            return
+        }
         fail(.init(code: nil, message: "The assistant stopped responding (no output for "
                    + "\(Int(inactivityTimeout / 60)) min)."))
         endRunningTurn()
+    }
+
+    /// Whether the turn has a session-applied card still waiting for the
+    /// owner (the child is blocked on it); a failed read is no.
+    private func waitsOnTheOwner(turnID: String) -> Bool {
+        do {
+            return try store.actions(turnID: turnID).contains { $0.isPending && $0.isSessionApplied }
+        } catch {
+            log("reading the turn's cards: \(error)")
+            return false
+        }
     }
 
     private func flushIfDue(_ turn: LiveTurn) {
@@ -756,11 +1025,11 @@ package final class EmbeddedChatEngine {
 
     /// The earlier turns of this chat as a replay block; nil on the first
     /// turn. A failed read sends the turn without them, logged.
-    private func replayBlock(before turnID: String, prompt: String) -> String? {
+    private func replayBlock(before turnID: String, prompt: String, toolMode: ChatToolMode?) -> String? {
         do {
             return EmbeddedChatReplay.block(
                 messages: try store.loadMessages(), before: turnID, prompt: prompt,
-                historyTools: spec.key.conversationID != nil && spec.toolAccess.readsChatHistory
+                historyTools: Self.namesHistoryReads(spec, toolMode: toolMode)
             )
         } catch {
             log("reading the history to replay: \(error)")
@@ -807,6 +1076,7 @@ package final class EmbeddedChatEngine {
     /// what waits started.
     private func settle(_ current: RunningTurn, outcome: TurnOutcome, earlierBanner: String?) {
         liveTurn = nil
+        routedProvider = nil
         gate.release(current.request.slot)
         refreshRows()
         switch outcome {
@@ -828,6 +1098,7 @@ package final class EmbeddedChatEngine {
         case .notStarted:
             break  // never produced by a turn that ran
         }
+        actionFeed?.refresh()
         onTurnFinished?(outcome)
     }
 
@@ -866,13 +1137,32 @@ package final class EmbeddedChatEngine {
 
     private func finalizeCompleted(_ current: RunningTurn, reply text: String) async -> TurnOutcome {
         let turn = current.turn
-        let result = await spec.postTurn(ChatPostTurnInput(
+        var result = await spec.postTurn(ChatPostTurnInput(
             reply: text, finalText: ChatPostTurnInput.textAfter(current.textAtLastStep, in: text),
             turnID: turn.turnID, messageID: turn.messageID, alreadyApplied: current.request.alreadyApplied))
         // An action surface may answer with tool proposals only and show a
         // placeholder; a reply that still has nothing to show is an error.
+        // A turn whose tool calls recorded proposals is not empty: failing it
+        // would offer a Retry that proposes them again under a new turn id.
+        // Only a turn that ran with a tool mode can have recorded any; a
+        // lookup that fails stores `tools_unverified`, which no Retry ever
+        // reruns, live or after a reopen: a pre-approved tool may have run.
         if result.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
+            guard current.hadToolMode else {
+                return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
+            }
+            let actions: [AgentAction]
+            do {
+                actions = try store.actions(turnID: turn.turnID)
+            } catch {
+                log("reading the turn's actions: \(error)")
+                return await failTurn(turn, text: text, failure: .init(
+                    code: .toolsUnverified, message: Self.actionsUnreadableMessage(error), retryable: false))
+            }
+            guard !actions.isEmpty else {
+                return await failTurn(turn, text: text, failure: .init(code: nil, message: Self.emptyReplyMessage))
+            }
+            result.displayText = Self.actionsOnlyText(actions, cardsInChat: spec.actionCardsInChat)
         }
         guard await persistFinal(turn, text: result.displayText, status: "complete", failure: nil) else {
             // The reply is not on disk: not a successful turn. What postTurn
@@ -1059,9 +1349,12 @@ package final class EmbeddedChatEngine {
 @MainActor
 private final class StreamCursor {
     private var iterator: AsyncThrowingStream<StreamEvent, Error>.AsyncIterator
+    /// The process runs with a tool mode (see `RunningTurn.hadToolMode`).
+    let hadToolMode: Bool
 
-    init(_ stream: AsyncThrowingStream<StreamEvent, Error>) {
+    init(_ stream: AsyncThrowingStream<StreamEvent, Error>, hadToolMode: Bool = false) {
         iterator = stream.makeAsyncIterator()
+        self.hadToolMode = hadToolMode
     }
 
     func next() async throws -> StreamEvent? {
@@ -1073,7 +1366,9 @@ private final class StreamCursor {
 
     /// Reads up to the process's `started`: the turn's rows are on disk.
     /// Anything else first — a failure, the end, or a run that saves nothing
-    /// — means nothing was written.
+    /// — means nothing was written. A failure event is thrown as it came
+    /// (`ChatSessionError`), so its reason (`conversation_busy`) reaches
+    /// the classifier.
     func started() async throws -> (ownerID: Int64?, assistantID: Int64) {
         while let event = try await next() {
             switch event {
@@ -1082,7 +1377,7 @@ private final class StreamCursor {
             case .routing:
                 continue
             case let .failure(failure):
-                throw ChatWriteError(sentence: failure.message)
+                throw failure
             case let .error(message):
                 throw ChatWriteError(sentence: message)
             default:

@@ -53,6 +53,107 @@ final class CoachPresentationTests: XCTestCase {
         XCTAssertEqual(CoachTrend.of(metric(0.4, prev: 0.31), points: true), .worse("↑ 9 pts · was 31%"))
     }
 
+    func testTrendPrecisionSmallPrevious() {
+        XCTAssertEqual(CoachTrend.of(metric(0.05, prev: 0.03), points: false), .worse("↑ 67% · was 0.03"))
+        XCTAssertEqual(CoachTrend.of(metric(3.0, prev: 2.0), points: false), .worse("↑ 50% · was 2.0"))
+    }
+
+    private func v2(
+        verdict: String,
+        signal: String = "repeat_runs",
+        arg: String = "",
+        baseline: Double? = 0.4,
+        value: Double? = 0.2,
+        context: (Double?, Double?) = (nil, nil)
+    ) -> CoachProposal {
+        var extra: [String: Any] = ["signal": signal, "signal_arg": arg]
+        if let base = context.0 { extra["context_baseline"] = base }
+        if let val = context.1 { extra["context_value"] = val }
+        return proposal(status: "accepted", decided: "2026-10-11T09:00:00Z", verdict: verdict,
+                        baseline: baseline, verdictValue: value, extra: extra)
+    }
+
+    func testMovesChipNamesTheSignal() {
+        XCTAssertEqual(v2(verdict: "").movesChip, "moves: repeat build/test runs per session")
+        XCTAssertEqual(v2(verdict: "", signal: "denied", arg: "git").movesChip, "moves: denied git calls per session")
+        XCTAssertEqual(v2(verdict: "", signal: "none").movesChip, "not measured")
+        XCTAssertEqual(proposal(metricName: "owner_loop").movesChip, "moves: you in the loop", "pre-v2 keeps the metric")
+    }
+
+    func testVerdictLineV2Works() {
+        XCTAssertEqual(v2(verdict: "works").verdictLine(hasCut: false, now: Date()),
+                       "works · repeat build/test runs per session 0.4 → 0.2 since this edit")
+        XCTAssertEqual(v2(verdict: "works", signal: "denied", arg: "git", baseline: 3, value: 1)
+                        .verdictLine(hasCut: false, now: Date()),
+                       "works · denied git calls per session 3 → 1 since this edit")
+    }
+
+    func testVerdictLineLowRatesStayVisible() {
+        XCTAssertEqual(v2(verdict: "works", baseline: 0.04, value: 0.02).verdictLine(hasCut: false, now: Date()),
+                       "works · repeat build/test runs per session 0.04 → 0.02 since this edit")
+        XCTAssertEqual(v2(verdict: "works", baseline: 2.46, value: 1).verdictLine(hasCut: false, now: Date()),
+                       "works · repeat build/test runs per session 2.5 → 1 since this edit")
+    }
+
+    func testVerdictLineV2NoEffectWithCut() {
+        XCTAssertEqual(v2(verdict: "no_effect", baseline: 0.4, value: 0.4).verdictLine(hasCut: true, now: Date()),
+                       "no effect · repeat build/test runs per session 0.4 → 0.4 · a cut is proposed")
+        XCTAssertEqual(v2(verdict: "no_effect", baseline: 0.4, value: 0.4).verdictLine(hasCut: false, now: Date()),
+                       "no effect · repeat build/test runs per session 0.4 → 0.4")
+    }
+
+    func testVerdictLineNotMeasured() {
+        XCTAssertEqual(v2(verdict: "not_measured", signal: "none", baseline: nil, value: nil)
+                        .verdictLine(hasCut: false, now: Date()),
+                       "not measured · the coach cannot count this edit")
+    }
+
+    func testContextLine() {
+        XCTAssertEqual(v2(verdict: "works", context: (2.5, 2)).contextLine, "context: corrections 2.5 → 2")
+        XCTAssertEqual(proposal(status: "accepted", verdict: "works", metricName: "owner_loop",
+                                extra: ["signal": "owner_wait", "context_baseline": 0.31, "context_value": 0.22]).contextLine,
+                       "context: you in the loop 0.31 → 0.22")
+        XCTAssertEqual(proposal(status: "accepted", verdict: "works", baseline: 3, verdictValue: 2, metricName: "task_cost")
+                        .verdictLine(hasCut: false, now: Date()),
+                       "works · cost per task 3 → 2 since this edit", "the pre-v2 works line names the metric plainly")
+        XCTAssertEqual(v2(verdict: "", context: (2.5, nil)).contextLine, "context: corrections 2.5 → ?")
+        XCTAssertNil(v2(verdict: "works").contextLine)
+        XCTAssertNil(proposal(status: "accepted", verdict: "works", baseline: 3, verdictValue: 2).contextLine)
+    }
+
+    func testPreV2LabelOnlyOnDecidedRows() {
+        let label = "judged by the workbench-wide metric (before v2)"
+        XCTAssertEqual(proposal(status: "accepted", verdict: "works", baseline: 3, verdictValue: 2).preV2Label, label)
+        XCTAssertEqual(proposal(status: "accepted", verdict: "no_effect").preV2Label, label)
+        XCTAssertNil(proposal(status: "accepted", verdict: "").preV2Label)
+        XCTAssertNil(proposal(status: "accepted", verdict: "too_little_data").preV2Label)
+        XCTAssertNil(v2(verdict: "works").preV2Label)
+        XCTAssertNil(v2(verdict: "no_effect").preV2Label)
+    }
+
+    func testVerdictDotNotMeasuredIsOwnState() {
+        XCTAssertEqual(v2(verdict: "not_measured", signal: "none").verdictDot, .notMeasured)
+        XCTAssertEqual(v2(verdict: "no_effect").verdictDot, .noEffect)
+        XCTAssertEqual(v2(verdict: "works").verdictDot, .works)
+        XCTAssertEqual(v2(verdict: "").verdictDot, .pending)
+        XCTAssertEqual(v2(verdict: "too_little_data").verdictDot, .pending)
+        XCTAssertNotEqual(CoachVerdictDot.notMeasured, CoachVerdictDot.noEffect)
+    }
+
+    /// The table Go's `agentreport.SignalLabel` is tested against too.
+    func testSignalLabelsMatchGo() throws {
+        struct Row: Decodable { let id: String; let arg: String; let label: String }
+        // Tests/Core/<file> → the repository root.
+        let root = (0..<4).reduce(URL(fileURLWithPath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let url = root.appendingPathComponent("internal/agentreport/testdata/signal_labels.json")
+        let rows = try JSONDecoder().decode([Row].self, from: Data(contentsOf: url))
+        XCTAssertFalse(rows.isEmpty)
+        for r in rows {
+            XCTAssertEqual(CoachSignalLabel.label(r.id, arg: r.arg), r.label, "\(r.id) \(r.arg)")
+        }
+        XCTAssertEqual(CoachSignalLabel.label("unknown_id", arg: ""), "unknown_id")
+    }
+
     func testForPane() {
         let all = [
             proposal(id: 1, workbench: 1, created: "2026-10-20T00:00:00Z"),

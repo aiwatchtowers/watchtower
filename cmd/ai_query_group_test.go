@@ -19,7 +19,8 @@ import (
 )
 
 // cliTreeStub is a fake provider CLI named name (codex or claude) that
-// answers --version with version and otherwise starts a grandchild (a
+// answers --version with version and otherwise drains its stdin in the
+// background and starts a grandchild (a
 // background sleep, which a non-interactive shell runs with SIGINT ignored,
 // holding the CLI's stdout) and waits for it. It writes its own pid to
 // <dir>/stub.pid and the grandchild's to <dir>/grandchild once it is running.
@@ -32,7 +33,9 @@ func cliTreeStub(t *testing.T, name, version string) (bin string, grandchild fun
 	script := "#!/bin/sh\n" +
 		`case "$1" in --version) echo "` + version + `"; exit 0;; esac` + "\n" +
 		"echo $$ > " + stubPidFile + "\n" +
-		"cat > /dev/null\n" +
+		// In the background: a gated stream-json run (#2595 Task 8) keeps
+		// the CLI's stdin open for its control answers, so EOF never comes.
+		"cat > /dev/null &\n" +
 		"sleep 30 &\n" +
 		"echo $! > " + pidFile + ".tmp; mv " + pidFile + ".tmp " + pidFile + "\n" +
 		"wait\n"
@@ -127,8 +130,9 @@ func groupTestConfig(t *testing.T, provider, bin string, routed bool) (*config.C
 func TestCodexSessionClient_CancelKillsTheProcessTree(t *testing.T) {
 	bin, grandchild := cliTreeStub(t, "codex", "codex-cli 0.200.0")
 	cfg, database, dbPath := groupTestConfig(t, "codex", bin, false)
-	c := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
+	c, err := codexSessionClient(sessionWiring{cfg: cfg, database: database, dbPath: dbPath, model: "m",
 		mcpArgs: []string{"--chat", "--surface", "main"}})
+	require.NoError(t, err)
 	assertTreeDiesOnCancel(t, c, grandchild)
 }
 

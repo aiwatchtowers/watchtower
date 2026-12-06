@@ -65,6 +65,11 @@ package struct SaveAutomationCardModel {
     package let path: String
     /// Whether the save writes a new recipe (else it replaces the saved one at `path`).
     package let isNew: Bool
+    /// The `agent_actions` row this card is.
+    package let actionID: Int64
+    /// The content hash of the file at `path` that `Normalize` pinned when
+    /// the proposal was made; "" for a new recipe (no file).
+    package let existingContentHash: String
 
     package static let appliedNewNote = "Saved and confirmed. It's off until you turn it on in Automations."
     package static let appliedEditNote = "Saved and confirmed. Whether it runs is still set by its switch in Automations."
@@ -86,12 +91,14 @@ package struct SaveAutomationCardModel {
         var previousRecipeText = ""
         var dryRunSummary = ""
         var workbenchID: Int64?
+        var existingContentHash = ""
 
         enum CodingKeys: String, CodingKey {
             case name, slug, permissions, outputs, widening, missed, concurrency, path
             case triggerKind = "trigger_kind", budgetTokens = "budget_tokens", budgetMinutes = "budget_minutes"
             case isNew = "is_new", recipeText = "recipe_text", previousRecipeText = "previous_recipe_text"
             case dryRunSummary = "dry_run_summary", workbenchID = "workbench_id"
+            case existingContentHash = "existing_content_hash"
         }
 
         init() {}
@@ -114,6 +121,7 @@ package struct SaveAutomationCardModel {
             previousRecipeText = try c.decodeIfPresent(String.self, forKey: .previousRecipeText) ?? ""
             dryRunSummary = try c.decodeIfPresent(String.self, forKey: .dryRunSummary) ?? ""
             workbenchID = try c.decodeIfPresent(Int64.self, forKey: .workbenchID)
+            existingContentHash = try c.decodeIfPresent(String.self, forKey: .existingContentHash) ?? ""
         }
     }
 
@@ -158,6 +166,15 @@ package struct SaveAutomationCardModel {
         permissions = args.permissions
         path = args.path
         isNew = args.isNew
+        actionID = action.id
+        existingContentHash = args.existingContentHash
+    }
+
+    /// What the editor keeps of this proposal while its **Open Draft** is
+    /// open: the save refuses a recipe changed since, and settles this row.
+    package var proposalLink: SaveProposalLink {
+        SaveProposalLink(actionID: actionID, path: path, existingContentHash: isNew ? nil : existingContentHash,
+                         recipeText: recipeText)
     }
 
     /// "For: Personal" / "For: workbench <name>" (`#<id>` when the name is

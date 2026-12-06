@@ -311,13 +311,197 @@ func TestBringForwardOffStartsInTheBackground(t *testing.T) {
 
 // MARK: - Stop
 
+// A stop of a session that has already ended on a tower with a session host
+// is applied with no Stop sent: what the phone asked for holds (a stop racing
+// the session's own exit, or a retry of one that worked) (#2577).
 func TestStopOnAStoppedSessionIsAppliedWithNoRequest(t *testing.T) {
 	le := startEnv(t)
 	sid := le.agentSession("claude")
 
 	wantOutcome(t, le.stopOutcome(sid), wire.StatusApplied, "")
+	exited := le.liveSession()
+	le.lp.fakePort.mu.Lock()
+	run := le.lp.live[exited]
+	run.Exited = true
+	le.lp.live[exited] = run
+	le.lp.fakePort.mu.Unlock()
+	wantOutcome(t, le.stopOutcome(exited), wire.StatusApplied, "")
 	if len(le.lp.stopCalls()) != 0 {
 		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+}
+
+// hostlessPort is the hub's noSessionHost (internal/hub/wiring.go) over a
+// linePort: no session is live, and a Stop fails.
+type hostlessPort struct{ *linePort }
+
+func (hostlessPort) Live(context.Context, int64) (LiveRun, bool, error) { return LiveRun{}, false, nil }
+func (hostlessPort) Stop(context.Context, int64) error {
+	return errors.New("hub: no session host")
+}
+func (hostlessPort) StopLaunch(context.Context, int64, uint64) error {
+	return errors.New("hub: no session host")
+}
+func (hostlessPort) Hostless() {}
+
+// On a hub without a session host a stop of a board session the phone still
+// lists is failed session_not_running, never applied (#2577).
+func TestStopOnAHostWithoutASessionHostFailsNotRunning(t *testing.T) {
+	le := startEnv(t)
+	sid := le.agentSession("claude")
+	le.lp.start(sid) // live on the fake, but this hub has no host to ask
+	le.last.StopRunning()
+	h := Register(actions.NewDispatcher(), Deps{
+		DB: le.db, Store: le.store, Sessions: hostlessPort{le.lp},
+		Clock: le.clock.Now, LateEcho: le.echoes.add, Timeout: le.timeout, Running: le.running,
+		Unfinished: le.unfinished,
+	})
+	h.StartRunning()
+	le.last, le.h = h, h
+
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonSessionNotRunning)
+	if out.Message == "" {
+		t.Fatal("a failed stop without a sentence")
+	}
+	if len(le.lp.stopCalls()) != 0 {
+		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+}
+
+// A stop needs the typing grant, as an interrupt does (whoever may type Esc
+// into a session may stop it); a refused one sends no Stop. The start grant
+// is not asked for (#2577).
+func TestStopFromADeviceNotAllowedToTypeFailsDeviceNotAllowed(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	le.setTyping(false)
+	out := le.stopOutcome(sid)
+	if out.Status != wire.StatusFailed || out.Reason != reasonDeviceNotAllowed || out.Message != stopNotAllowedLead {
+		t.Fatalf("Mac hub: %+v", out)
+	}
+	le.h.d.ServerHost = true
+	out = le.stopOutcome(sid)
+	want := stopNotAllowedLead + ". On your tower, run:\nwatchtower hub allow " + le.device.String() + " typing"
+	if out.Status != wire.StatusFailed || out.Reason != reasonDeviceNotAllowed || out.Message != want {
+		t.Fatalf("server hub: %+v", out)
+	}
+	if len(le.lp.stopCalls()) != 0 {
+		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+
+	le.setTyping(true)
+	le.setStartGrants(false, false)
+	wantOutcome(t, le.stopOutcome(sid), wire.StatusApplied, "")
+	if !slices.Equal(le.lp.stopCalls(), []int64{sid}) || !slices.Equal(le.lp.launchCalls(), []uint64{1}) {
+		t.Fatalf("stops %v, launches %v", le.lp.stopCalls(), le.lp.launchCalls())
+	}
+}
+
+// Grants that cannot be read are write_failed with a sentence, for a stop
+// and a start alike, never device_not_allowed.
+func TestUnreadableGrantsFailAStopAndAStartWriteFailed(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	target := le.target(le.wb, 0, "Ship it")
+	err := le.store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		_, err := tx.Exec(`ALTER TABLE devices RENAME TO devices_gone`)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, out := range map[string]actions.Outcome{
+		"stop":       le.stopOutcome(sid),
+		"start":      le.startOutcome(&target, startParams(le.wb, "new", false, nil)),
+		"untargeted": le.startOutcome(nil, startParams(le.wb, "new", false, "Do it")),
+	} {
+		if out.Status != wire.StatusFailed || out.Reason != reasonWriteFailed || out.Message != grantsUnreadableMessage {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	if len(le.lp.stopCalls()) != 0 {
+		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+	wantStarts(t, le)
+}
+
+// The Stop is bound to the launch the handler read: one that ended before
+// the Stop reached it, with nothing running now, is applied (#2577).
+func TestAStopWhoseRunEndedMeanwhileIsApplied(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	le.lp.mu.Lock()
+	le.lp.duringStop = func() error {
+		le.lp.fakePort.mu.Lock()
+		delete(le.lp.live, sid)
+		le.lp.fakePort.mu.Unlock()
+		return ErrRunChanged
+	}
+	le.lp.mu.Unlock()
+
+	wantOutcome(t, le.stopOutcome(sid), wire.StatusApplied, "")
+	if len(le.lp.stopCalls()) != 0 {
+		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+}
+
+// A session that relaunched between the read and the Stop keeps its new
+// launch running: the phone is told to stop it again (#2577).
+func TestAStopWhoseSessionRelaunchedMeanwhileFailsConflict(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	le.lp.mu.Lock()
+	le.lp.duringStop = func() error {
+		le.lp.fakePort.mu.Lock()
+		run := le.lp.live[sid]
+		run.Run = 2
+		le.lp.live[sid] = run
+		le.lp.fakePort.mu.Unlock()
+		return ErrRunChanged
+	}
+	le.lp.mu.Unlock()
+
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonConflict)
+	if out.Message != sessionRestartedMessage {
+		t.Fatalf("message %q", out.Message)
+	}
+	if len(le.lp.stopCalls()) != 0 {
+		t.Fatalf("stops %v", le.lp.stopCalls())
+	}
+}
+
+// A database error reaches the log by its class and the phone as a sentence,
+// never as the error's text (#2577).
+func TestAStopsReadFailureAnswersASentenceNotTheErrorText(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	if _, err := le.db.Exec(`ALTER TABLE terminal_sessions RENAME TO terminal_sessions_gone`); err != nil {
+		t.Fatal(err)
+	}
+
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonWriteFailed)
+	if out.Message != sessionUnreadableMessage || strings.Contains(out.Message, "terminal_sessions") {
+		t.Fatalf("message %q", out.Message)
+	}
+}
+
+// A session host that cannot be reached is a sentence too, not the port's
+// error.
+func TestAStopsHostFailureAnswersASentenceNotTheErrorText(t *testing.T) {
+	le := startEnv(t)
+	sid := le.liveSession()
+	le.lp.fakePort.mu.Lock()
+	le.lp.liveErr = errors.New("dial unix /tmp/acme/session-host.sock: connect: refused")
+	le.lp.fakePort.mu.Unlock()
+
+	out := le.stopOutcome(sid)
+	wantOutcome(t, out, wire.StatusFailed, reasonWriteFailed)
+	if out.Message != sessionHostUnreachableMessage {
+		t.Fatalf("message %q", out.Message)
 	}
 }
 
@@ -326,8 +510,8 @@ func TestStopOnALiveSessionStopsItOnce(t *testing.T) {
 	sid := le.liveSession()
 
 	wantOutcome(t, le.stopOutcome(sid), wire.StatusApplied, "")
-	if !slices.Equal(le.lp.stopCalls(), []int64{sid}) {
-		t.Fatalf("stops %v", le.lp.stopCalls())
+	if !slices.Equal(le.lp.stopCalls(), []int64{sid}) || !slices.Equal(le.lp.launchCalls(), []uint64{1}) {
+		t.Fatalf("stops %v, launches %v", le.lp.stopCalls(), le.lp.launchCalls())
 	}
 }
 

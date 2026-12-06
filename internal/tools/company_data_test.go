@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"watchtower/internal/automations/authoring"
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/tools"
 )
 
@@ -23,6 +24,7 @@ func allReadCandidates() []*tools.Tool {
 		tools.NewGetEmail(),
 		tools.NewListSlackChannels(),
 		tools.NewListInboxFolders(),
+		tools.NewListWorkbenches(),
 		tools.NewClaudeAIConnectorCall(),
 		tools.NewApplyTrackAction(),
 		authoring.NewDraftAutomation(deps),
@@ -33,6 +35,7 @@ func allReadCandidates() []*tools.Tool {
 		authoring.NewGetAutomation(deps),
 	}
 	all = append(all, tools.AutomationReadTools()...)
+	all = append(all, inboxtune.ReadTools(inboxtune.Deps{})...)
 	all = append(all, tools.WorkbenchTools(tools.WorkbenchDeps{})...)
 	all = append(all, tools.ReadTools()...)
 	all = append(all, tools.DependentReadTools(tools.ReadDeps{})...)

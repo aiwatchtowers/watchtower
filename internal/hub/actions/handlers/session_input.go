@@ -60,6 +60,7 @@ const (
 	expiredMessage         = "Held for a day without the session getting idle"
 	cancelledMessage       = "Cancelled on the phone"
 	foreignCancelMessage   = "Only the phone that sent this message can cancel it"
+	cancelNotStoredMessage = "Your tower could not cancel this message — try again"
 	// lostWhileTypingMessage: the host connection failed during a Deliver,
 	// so whether the line reached the prompt is not known.
 	lostWhileTypingMessage = "Your tower lost the session while typing this — check the session there"
@@ -211,7 +212,7 @@ func (h *Handlers) sendLine(ctx context.Context, r actions.Request, commit func(
 	}
 	agent, onBoard, err := h.boardSession(ctx, sessionID)
 	if err != nil {
-		return failed(reasonWriteFailed, "Could not read the session: "+err.Error())
+		return writeFailed("session_input: reading the session", err, sessionUnreadableMessage)
 	}
 	if !onBoard {
 		return failed(reasonNotFound, sessionGoneMessage)
@@ -435,6 +436,10 @@ func (h *Handlers) lineFailure(reason string, device secure.ID) actions.Outcome 
 // tried once more. A line held again keeps its row (its new reason stored and
 // echoed when it changed); a line that ends is removed and echoed late.
 func (h *Handlers) deliverHeldLines(ctx context.Context) {
+	// The typed lines whose end was not stored, and the late echoes a
+	// failed write left owed.
+	h.finishUnfinished()
+	h.kickEchoes()
 	rows, err := h.heldLines()
 	if err != nil {
 		log.Printf("hub handlers: held lines not read for a retry")
@@ -456,15 +461,15 @@ func (h *Handlers) deliverHeldLines(ctx context.Context) {
 		switch {
 		case res.gone:
 		case res.final != nil:
-			h.finishLine(l, res.claimed, *res.final)
+			_ = h.finishLine(l, res.claimed, *res.final) // logged; the row stays for the next pass
 		default:
-			changed, err := h.reholdLine(l.req.RecordName, res.held, res.claimed, res.run, res.launch)
+			changed, err := h.reholdLine(l.req, res.held, res.claimed, res.run, res.launch)
 			if err != nil {
 				log.Printf("hub handlers: a held line of session %d was not updated", l.sessionID)
 				continue
 			}
 			if changed {
-				h.lateEcho(l.req, heldOutcome(res.held))
+				h.oweKick()
 			}
 		}
 	}
@@ -492,7 +497,10 @@ func (h *Handlers) cancelLine(r actions.Request) actions.Outcome {
 		if l.typing {
 			return applied(nil)
 		}
-		h.finishLine(l, false, actions.Outcome{Status: wire.StatusCancelled, Reason: inputReasonCancelled, Message: cancelledMessage})
+		if err := h.finishLine(l, false, actions.Outcome{Status: wire.StatusCancelled, Reason: inputReasonCancelled, Message: cancelledMessage}); err != nil {
+			// The line is still held: the phone must not take it as cancelled.
+			return failed(reasonWriteFailed, cancelNotStoredMessage)
+		}
 		return applied(nil)
 	}
 	return applied(nil)

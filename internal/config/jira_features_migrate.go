@@ -22,19 +22,17 @@ const JiraFeaturesMigratedKey = "jira.features_migrated"
 //
 // TestSquashedJiraFeatureKeys_MatchStruct derives both halves from
 // JiraFeatureToggles by reflection, so a renamed field cannot drift. The
-// retired who_ping/write_back_suggestions toggles (whoping,
-// writebacksuggestions) are deliberately absent: a squashed key of theirs on
-// an unrepaired install is left in place, where — like their readable
-// spellings — it decodes into nothing and is inert.
+// retired who_ping/write_back_suggestions/team_workload/blocker_map/
+// release_dashboard toggles (whoping, writebacksuggestions, teamworkload,
+// blockermap, releasedashboard) are deliberately absent: a squashed key of
+// theirs on an unrepaired install is left in place, where — like their
+// readable spellings — it decodes into nothing and is inert.
 var squashedJiraFeatureKeys = map[string]string{
 	"myissuesinbriefing":   "my_issues_in_briefing",
 	"awaitingmyinput":      "awaiting_my_input",
 	"trackjiralinking":     "track_jira_linking",
-	"teamworkload":         "team_workload",
-	"blockermap":           "blocker_map",
 	"iterationprogress":    "iteration_progress",
 	"epicprogress":         "epic_progress",
-	"releasedashboard":     "release_dashboard",
 	"withoutjiradetection": "without_jira_detection",
 }
 

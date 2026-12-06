@@ -271,6 +271,274 @@ final class ChatConversationModelTests: XCTestCase {
         XCTAssertEqual(first.draft, "")
     }
 
+    func testPrewarmAndSendShareOneNewChat() async {
+        let fresh = ChatConversationModel(client: client, conversationID: nil)
+        let first = ChatComposerModel(conversation: fresh)
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.conversation(id: 12))
+        }
+        client.respond { _ in Self.started }
+        let prewarm = Task { await first.prepareConversation() }
+        guard case .new? = await client.nextOp() else { return XCTFail("chat_new") }
+        first.draft = "New topic"
+        let send = Task { await first.send() }
+        // Once Send is on, the send is already suspended on the creation: nothing in between awaits.
+        while !first.isSending { await Task.yield() }
+        await gate.release()
+        let prepared = await prewarm.value
+        let sent = await send.value
+        XCTAssertEqual(prepared, 12)
+        XCTAssertTrue(sent)
+        XCTAssertEqual(client.ops.filter { if case .new = $0 { true } else { false } }.count, 1, "one chat_new")
+        XCTAssertEqual(turnRequest(client.ops.last)?.conversationID, 12)
+        XCTAssertEqual(fresh.conversationID, 12)
+    }
+
+    func testSendOnATurnCreatingClientWaitsForThePrewarmedChat() async {
+        client.createsOnTurn = true
+        let fresh = ChatConversationModel(client: client, conversationID: nil)
+        let first = ChatComposerModel(conversation: fresh)
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.conversation(id: 12))
+        }
+        client.respond { _ in Self.started }
+        let prewarm = Task { await first.prepareConversation() }
+        guard case .new? = await client.nextOp() else { return XCTFail("chat_new") }
+        first.draft = "New topic"
+        let send = Task { await first.send() }
+        // Once Send is on, the send is already suspended on the creation: nothing in between awaits.
+        while !first.isSending { await Task.yield() }
+        await gate.release()
+        _ = await prewarm.value
+        _ = await send.value
+        XCTAssertEqual(turnRequest(client.ops.last)?.conversationID, 12, "the turn goes into the prewarmed chat, not a second one")
+    }
+
+    func testPrewarmDuringATurnCreatingSendJoinsTheCreatedChat() async {
+        client.createsOnTurn = true
+        let fresh = ChatConversationModel(client: client, conversationID: nil)
+        let first = ChatComposerModel(conversation: fresh)
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.turn(ChatTurnStarted(userMessageID: 3, assistantMessageID: 4, turnID: "t1", conversationID: 12)))
+        }
+        first.draft = "New topic"
+        let send = Task { await first.send() }
+        guard case .turn? = await client.nextOp() else { return XCTFail("chat_turn") }
+        // The keystroke prewarm (or an attach) while the creating turn is in flight. Once `entered` is seen the prewarm
+        // has run on the main actor up to its first suspension: the creation await (or, unfixed, its own chat_new).
+        var entered = false
+        let prewarm = Task {
+            entered = true
+            return await first.prepareConversation()
+        }
+        while !entered { await Task.yield() }
+        await gate.release()
+        let sent = await send.value
+        let prepared = await prewarm.value
+        XCTAssertTrue(sent)
+        XCTAssertEqual(prepared, 12, "the prewarm gets the chat the turn created")
+        XCTAssertFalse(client.ops.contains { if case .new = $0 { true } else { false } }, "no second chat_new")
+    }
+
+    func testAnAttachDuringARefusedCreatingTurnSaysWhy() async {
+        client.createsOnTurn = true
+        let fresh = ChatConversationModel(client: client, conversationID: nil)
+        let first = ChatComposerModel(conversation: fresh)
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "invalid", message: "The hub refused it.")
+        }
+        first.draft = "New topic"
+        let send = Task { await first.send() }
+        guard case .turn? = await client.nextOp() else { return XCTFail("chat_turn") }
+        var entered = 0
+        let attach = Task {
+            entered += 1
+            await first.attach(.path("/tmp/acme-notes.md"))
+        }
+        let second = Task {
+            entered += 1
+            await first.attach(.path("/tmp/acme-plan.md"))
+        }
+        while entered < 2 { await Task.yield() }
+        await gate.release()
+        let sent = await send.value
+        await attach.value
+        await second.value
+        XCTAssertFalse(sent)
+        XCTAssertTrue(["acme-notes.md: The hub refused it.", "acme-plan.md: The hub refused it."].contains(first.line),
+                      "the file is named with the creation's own reason, not another file's line: \(first.line ?? "nil")")
+        XCTAssertTrue(first.importing.isEmpty)
+        XCTAssertFalse(client.ops.contains { if case .new = $0 { true } else { false } }, "no second chat_new")
+    }
+
+    func testLoadEarlierHidesAfterTheLastPage() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        XCTAssertTrue(conversation.hasEarlier)
+        let last = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: false)
+        client.respond { _ in .applied(.page(last)) }
+        await conversation.loadEarlier()
+        XCTAssertFalse(conversation.hasEarlier, "the last older page leaves nothing to load")
+        XCTAssertFalse(conversation.feedContext(composer: composer, partActions: ChatPartActions()).hasEarlier)
+        // A later snapshot of the newest page still says hasMore: the older pages already answered.
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        XCTAssertFalse(conversation.hasEarlier)
+    }
+
+    func testAPageForAMessageOffTheBranchDropsTheStalePages() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let older = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: true)
+        client.respond { _ in .applied(.page(older)) }
+        await conversation.loadEarlier()
+        // Another device switched the branch: message 40 left it, so its page comes back empty.
+        client.respond { _ in .applied(.page(ChatPage(messages: [], hasMore: false))) }
+        await conversation.loadEarlier()
+        XCTAssertEqual(conversation.messages.map(\.id), [61, 62], "the old branch's pages go")
+        XCTAssertTrue(conversation.hasEarlier, "the feed's own hasMore decides again")
+        await conversation.loadEarlier()
+        XCTAssertEqual(client.ops.last, .page(conversationID: 7, beforeMessageID: 61))
+    }
+
+    func testABranchSwitchAboveTheNewestPageDropsTheOlderPages() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let last = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: false)
+        client.respond { _ in .applied(.page(last)) }
+        await conversation.loadEarlier()
+        XCTAssertFalse(conversation.hasEarlier)
+        // Another device switched to a branch whose point lies above the newest page: no loaded message leads into it.
+        let switched = [ChatUIFixtures.message(90, role: "user"), ChatUIFixtures.message(91)]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: switched, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [90, 91], "the old branch's pages go")
+        XCTAssertTrue(conversation.hasEarlier, "the feed's own hasMore decides again")
+        await conversation.loadEarlier()
+        XCTAssertEqual(client.ops.last, .page(conversationID: 7, beforeMessageID: 90))
+    }
+
+    func testANewestPageThatSlidesForwardKeepsTheOlderPagesWhole() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let last = ChatPage(messages: [ChatUIFixtures.message(40, role: "user"), ChatUIFixtures.message(41)], hasMore: false)
+        client.respond { _ in .applied(.page(last)) }
+        await conversation.loadEarlier()
+        // A new reply pushed message 61 out of the newest page: it was loaded, so it stays between the pages.
+        let slid = [ChatUIFixtures.message(62), ChatUIFixtures.message(63, role: "user")]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: slid, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [40, 41, 61, 62, 63])
+        XCTAssertFalse(conversation.hasEarlier, "the older pages still answer")
+        // A branch switched below the page's oldest message: what is above it stays, the old branch's rows go.
+        let below = [ChatUIFixtures.message(62), ChatUIFixtures.message(95, role: "user")]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: below, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [40, 41, 61, 62, 95])
+    }
+
+    func testAPageThatArrivesAfterABranchSwitchIsDiscarded() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.page(ChatPage(messages: [ChatUIFixtures.message(40, role: "user")], hasMore: false)))
+        }
+        let load = Task { await conversation.loadEarlier() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        // Another device switched the branch above the page while the old branch's page was on its way.
+        let switched = [ChatUIFixtures.message(90, role: "user"), ChatUIFixtures.message(91)]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: switched, hasMore: true)))
+        await gate.release()
+        await load.value
+        XCTAssertEqual(conversation.messages.map(\.id), [90, 91], "the old branch's page is not stitched on")
+        XCTAssertTrue(conversation.hasEarlier, "the feed's own hasMore still decides")
+    }
+
+    func testAFirstPageThatArrivesAfterTheNewestPageSlidIsKept() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .applied(.page(ChatPage(messages: [ChatUIFixtures.message(40, role: "user")], hasMore: false)))
+        }
+        let load = Task { await conversation.loadEarlier() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        // A new reply pushed message 61, the page's anchor, out of the newest page while the page was on its way.
+        let slid = [ChatUIFixtures.message(62), ChatUIFixtures.message(63, role: "user")]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: slid, hasMore: true)))
+        await gate.release()
+        await load.value
+        XCTAssertEqual(conversation.messages.map(\.id), [40, 61, 62, 63])
+        XCTAssertFalse(conversation.hasEarlier)
+    }
+
+    func testRowsKeptByASlideFollowALaterBranchSwitchAfterAFailedFirstPage() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        let gate = Gate()
+        client.respond { _ in
+            await gate.wait()
+            return .refused(code: "internal", message: "")
+        }
+        let load = Task { await conversation.loadEarlier() }
+        guard case .page? = await client.nextOp() else { return XCTFail("chat_page") }
+        let slid = [ChatUIFixtures.message(62), ChatUIFixtures.message(63, role: "user")]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: slid, hasMore: true)))
+        await gate.release()
+        await load.value
+        XCTAssertEqual(conversation.messages.map(\.id), [61, 62, 63], "the slid-out row stays though the page failed")
+        let switched = [ChatUIFixtures.message(90, role: "user"), ChatUIFixtures.message(91)]
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: switched, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [90, 91], "the old branch's row goes")
+    }
+
+    func testASwappedStoreTakesTheOlderPagesWithIt() async {
+        let feed = ChatUIFixtures.feed(messages: [ChatUIFixtures.message(61, role: "user"), ChatUIFixtures.message(62)])
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        client.respond { _ in .applied(.page(ChatPage(messages: [ChatUIFixtures.message(40, role: "user")], hasMore: false))) }
+        await conversation.loadEarlier()
+        let old = conversation.store
+        conversation.store = ChatFeedStore()
+        XCTAssertTrue(conversation.messages.isEmpty)
+        XCTAssertNil(old.willReplace, "the old store no longer reaches the model")
+        // The new store's snapshots are still watched: none of its pages connect to the dropped ones.
+        conversation.store.apply(.snapshot(ChatFeed(conversation: feed.conversation, messages: feed.messages, hasMore: true)))
+        XCTAssertEqual(conversation.messages.map(\.id), [61, 62])
+        XCTAssertTrue(conversation.hasEarlier)
+    }
+
+    func testTheReadKeyMovesWhenAStreamingReplyCompletes() async {
+        let user = ChatUIFixtures.message(3, role: "user", text: "Why?")
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(2, text: "Hi."), user, ChatUIFixtures.message(4, status: ChatMessageStatus.pending)
+        ])))
+        XCTAssertEqual(conversation.readKey.messageID, 2, "a streaming reply is not read yet")
+        conversation.store.apply(.snapshot(ChatUIFixtures.feed(messages: [
+            ChatUIFixtures.message(2, text: "Hi."), user, ChatUIFixtures.message(4, text: "Because.")
+        ])))
+        XCTAssertEqual(conversation.readKey.messageID, 4, "the same reply, now complete, changes the key so the read runs again")
+        await conversation.markRead()
+        XCTAssertEqual(client.ops.last, .read(conversationID: 7, messageID: 4))
+    }
+
+    func testTheReadKeyMovesOnReconnectSoASkippedReadIsSent() async {
+        conversation.reachability = .unavailable
+        let offline = conversation.readKey
+        await conversation.markRead()
+        XCTAssertTrue(client.ops.isEmpty, "no read while unreachable")
+        conversation.reachability = .connected
+        XCTAssertNotEqual(conversation.readKey, offline, "reconnecting re-runs the read")
+        await conversation.markRead()
+        XCTAssertEqual(client.ops.last, .read(conversationID: 7, messageID: 2))
+    }
+
     func testFixedTextLeavesTheDraftAlone() async {
         composer.draft = "my own words"
         await composer.sendFixed("Please try again.")

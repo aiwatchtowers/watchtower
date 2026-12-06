@@ -57,6 +57,9 @@ func runActions(t *testing.T, args ...string) (string, error) {
 	actionsFlagForce = false
 	actionsFlagPatch = ""
 	actionsFlagArgsSHA256 = ""
+	actionsFlagAlways = false
+	actionsSettleFlagAutomation = 0
+	actionsSettleFlagContentHash = ""
 	return out.String(), err
 }
 
@@ -225,17 +228,21 @@ func TestActions_TrustAndTools(t *testing.T) {
 	for i, l := range listed {
 		byName[l.Name] = i
 	}
-	// Without --surface the chats execute; the automation surface keeps ask
-	// (set only when named), so the one-level summary is "mixed".
-	assert.Equal(t, map[string]string{"main": "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
+	// Without --surface the chats (every chat surface since spec 2026-12-03
+	// §1) execute; the automation surface keeps ask (set only when named), so
+	// the one-level summary is "mixed".
+	assert.Equal(t, map[string]string{"main": "execute", "target": "execute", tools.AutomationEditorSurface: "execute", tools.SurfaceInboxTuning: "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
 		listed[byName["create_target"]].TrustBySurface)
 	assert.Equal(t, "mixed", listed[byName["create_target"]].Trust)
 	assert.True(t, listed[byName["create_jira_issue"]].External)
 	assert.Equal(t, "ask", listed[byName["create_jira_issue"]].Trust)
-	assert.ElementsMatch(t, []string{"main", "target", "reaction", tools.AutomationSurface},
+	assert.ElementsMatch(t, append(tools.AllChatSurfaces(), "reaction", tools.AutomationSurface),
 		listed[byName["create_jira_issue"]].Surfaces)
 
 	out, err = runActions(t, "tools", "--surface", "target", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"create_target"`, "every chat carries main's set (spec 2026-12-03 §1)")
+	out, err = runActions(t, "tools", "--surface", "project", "--json")
 	require.NoError(t, err)
 	assert.NotContains(t, out, `"create_target"`)
 }
@@ -269,7 +276,7 @@ func TestActions_TrustPerSurface(t *testing.T) {
 	require.NoError(t, err)
 	got := listCreateTarget()
 	assert.Equal(t, "mixed", got.Trust)
-	assert.Equal(t, map[string]string{"main": "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
+	assert.Equal(t, map[string]string{"main": "execute", "target": "execute", tools.AutomationEditorSurface: "execute", tools.SurfaceInboxTuning: "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
 		got.TrustBySurface)
 	assert.Equal(t, "execute", listCreateTarget("--surface", "main").Trust)
 
@@ -277,15 +284,15 @@ func TestActions_TrustPerSurface(t *testing.T) {
 	require.NoError(t, err)
 	got = listCreateTarget()
 	assert.Equal(t, "mixed", got.Trust)
-	assert.Equal(t, map[string]string{"main": "ask", "reaction": "execute", tools.AutomationSurface: "ask"},
+	assert.Equal(t, map[string]string{"main": "ask", "target": "execute", tools.AutomationEditorSurface: "execute", tools.SurfaceInboxTuning: "execute", "reaction": "execute", tools.AutomationSurface: "ask"},
 		got.TrustBySurface)
 	assert.Equal(t, "execute", listCreateTarget("--surface", "reaction").Trust)
 	trust, err := database.GetToolTrust("create_target", "main")
 	require.NoError(t, err)
 	assert.Equal(t, "ask", trust)
 
-	_, err = runActions(t, "trust", "create_target", "execute", "--surface", "target")
-	require.ErrorIs(t, err, tools.ErrSurfaceNotOffered, "create_target is not on the target surface")
+	_, err = runActions(t, "trust", "create_target", "execute", "--surface", "project")
+	require.ErrorIs(t, err, tools.ErrSurfaceNotOffered, "create_target is not on the workbench surface")
 }
 
 // The workbench surface is no trust place (target 167, DEV-06): the listing
@@ -423,14 +430,13 @@ func TestActionsTrust_WithoutSurfaceLeavesAutomationAsk(t *testing.T) {
 
 	out, err := runActions(t, "trust", "create_track", "execute")
 	require.NoError(t, err)
-	assert.Contains(t, out, "create_track: trust = execute on reaction, main")
-	assert.NotContains(t, out, tools.AutomationSurface)
+	assert.Contains(t, out, "create_track: trust = execute on main, target, automation_editor, inbox_tuning, reaction\n")
 
 	var rows int
 	require.NoError(t, database.QueryRow(`SELECT COUNT(*) FROM tool_trust
 		WHERE tool = 'create_track' AND surface = ?`, tools.AutomationSurface).Scan(&rows))
 	assert.Zero(t, rows, "no automation trust row without --surface automation")
-	assert.Equal(t, 2, countExecute(), "both chat surfaces execute")
+	assert.Equal(t, 5, countExecute(), "every chat surface and the reaction path execute")
 	assert.Equal(t, string(tools.TrustAsk), listedAutomationTrust(t)["create_track"])
 }
 

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,9 @@ var (
 	aiSessionFlagResume       string
 	aiSessionFlagDBPath       string
 	aiSessionFlagListen       string
+	// aiSessionFlagChatWorkbench is `--chat-workbench N`, passed on to the
+	// session's MCP server and bound into runtime B (chatWorkbenchFunc).
+	aiSessionFlagChatWorkbench int64
 )
 
 var aiSessionCmd = &cobra.Command{
@@ -63,6 +67,7 @@ func init() {
 	_ = f.MarkHidden("resume")
 	f.StringVar(&aiSessionFlagDBPath, "db-path", "", "SQLite database path (overrides the workspace default)")
 	f.StringVar(&aiSessionFlagListen, "listen", "", "serve the session on this unix socket instead of stdin/stdout (the chat engine's)")
+	f.Int64Var(&aiSessionFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench the chat's tools act in when its context names none")
 }
 
 func runAISession(cmd *cobra.Command, _ []string) error {
@@ -76,6 +81,9 @@ func runAISession(cmd *cobra.Command, _ []string) error {
 	}
 	if aiSessionFlagSurface != "main" && aiSessionFlagSurface != "target" {
 		return fail(chat.CodeInternal, "--surface must be main or target")
+	}
+	if err := checkChatWorkbenchFlag(aiSessionFlagChatWorkbench); err != nil {
+		return fail(chat.CodeInternal, err.Error())
 	}
 
 	cfg, database, dbPath, conv, err := openAISessionConversation(aiSessionFlagConversation, aiSessionFlagDBPath)
@@ -172,7 +180,8 @@ func loadSessionProject(database *db.DB, projectID int64) (*db.ChatProjectContex
 
 // sessionMCPArgs are the chat-mode MCP server's arguments: the running turn
 // is read from turnFile at propose time (spec §1.2); a project chat passes
-// its chat project on so search_knowledge prefers the pinned sources.
+// its chat project on so search_knowledge prefers the pinned sources, and
+// --chat-workbench its workbench hint.
 func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, chatProjectID int64) []string {
 	args := []string{"--chat", "--surface", surface,
 		"--conversation", strconv.FormatInt(conv.ID, 10), "--turn-file", turnFile}
@@ -181,6 +190,9 @@ func sessionMCPArgs(surface string, conv *db.ChatConversation, turnFile string, 
 	}
 	if chatProjectID > 0 {
 		args = append(args, "--chat-project", strconv.FormatInt(chatProjectID, 10))
+	}
+	if aiSessionFlagChatWorkbench > 0 {
+		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiSessionFlagChatWorkbench, 10))
 	}
 	return args
 }
@@ -200,9 +212,12 @@ func sessionPromptOptions(cfg *config.Config, surface string, projectID int64, n
 
 // sessionWiring is what a provider backend needs from the command.
 type sessionWiring struct {
-	cfg           *config.Config
-	database      *db.DB
-	dbPath        string
+	cfg      *config.Config
+	database *db.DB
+	dbPath   string // as configured: the Desktop's sidecar files sit beside it
+	// mcpDBPath is the database file the handle has open, absolute, for the
+	// MCP server of a child running in the chat's folder ("" = dbPath).
+	mcpDBPath     string
 	conv          *db.ChatConversation
 	model         string
 	prompt        string
@@ -225,12 +240,14 @@ func newSessionBackend(w sessionWiring) (chat.Backend, error) {
 }
 
 // sessionToolBinding is the in-process registry's binding (runtime B): the
-// same conversation, context and chat project the MCP server gets on argv.
+// same conversation, context, chat project and chat workbench the MCP server
+// gets on argv, the workbench re-resolved per call (chatWorkbenchFunc).
 func sessionToolBinding(w sessionWiring) tools.Binding {
 	return tools.Binding{
 		Surface: aiSessionFlagSurface, ConversationID: w.conv.ID,
 		ContextType: w.conv.ContextType, ContextID: w.conv.ContextID,
 		TurnIDFunc: chat.TurnFileReader(w.turnFile), ChatProjectID: w.chatProjectID,
+		WorkbenchIDFunc: chatWorkbenchFunc(w.database, w.conv.ContextType, w.conv.ContextID, aiSessionFlagChatWorkbench),
 	}
 }
 
@@ -238,14 +255,15 @@ func sessionToolBinding(w sessionWiring) tools.Binding {
 // servers ext: the same per-tool QC-02 allowlist as the one-shot client (plus
 // web search), and every external tool QC-02 denies hidden outright.
 func claudeSessionOptions(w sessionWiring, ext []ai.ExternalMCPServer) chat.ClaudeOptions {
+	builtins := ai.SessionBuiltins(false)
 	return chat.ClaudeOptions{
 		Binary:          claude.FindBinary(w.cfg.ClaudePath),
 		Model:           w.model,
 		SystemPrompt:    ai.WithExternalDataRule(w.prompt, ext),
-		MCPConfig:       ai.ChatMCPConfig(w.dbPath, w.mcpArgs, ext),
-		Tools:           ai.SessionBuiltinTools,
-		AllowedTools:    ai.AllowedTools(ext) + "," + ai.WebSearchTool,
-		DisallowedTools: ai.WithExternalDisallowed(ai.SessionDisallowedTools, ext),
+		MCPConfig:       ai.ChatMCPConfig(cmp.Or(w.mcpDBPath, w.dbPath), w.mcpArgs, ext),
+		Tools:           builtins.Tools,
+		AllowedTools:    ai.AllowedTools(ext) + "," + builtins.PreAllowed,
+		DisallowedTools: ai.WithExternalDisallowed(builtins.Disallowed, ext),
 		// Claude only: codex/ollama would reject an image/PDF as
 		// attachment_unsupported; their prompt still lists the files.
 		ProjectAttachments: chat.ProjectAttachments(w.project, w.warn),

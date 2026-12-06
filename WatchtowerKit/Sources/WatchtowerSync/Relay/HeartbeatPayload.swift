@@ -162,6 +162,18 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
     /// The chat approval decisions beyond approve and reject (mobile Inbox spec §12.9): "retry_dismiss" while
     /// `chat_action_answer` takes retry and dismiss; absent from an older hub, whose chat offers neither.
     public let chatActions: String?
+    /// The Inbox Tune chat over the relay: "on" only from a hub that serves the Tune kinds while chat is on; absent
+    /// from an older hub, which answers the kinds as unknown.
+    public let inboxTune: String?
+    /// Allow always on a chat's built-in call card (#2595): "on" from a hub whose `chat_action_answer` and
+    /// `inbox.act` take `always`; absent from an older hub, whose phone offers only Allow and Deny.
+    public let builtinAlways: String?
+
+    /// The hub takes Allow always.
+    public var builtinAlwaysOn: Bool { builtinAlways == "on" }
+
+    /// The hub serves the Inbox Tune chat.
+    public var inboxTuneOn: Bool { inboxTune == "on" }
 
     /// The hub's `chat_action_answer` takes retry and dismiss.
     public var chatRetryAndDismiss: Bool { chatActions == "retry_dismiss" }
@@ -175,7 +187,9 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         chatReason: String? = nil,
         inbox: String? = nil,
         inboxReason: String? = nil,
-        chatActions: String? = nil
+        chatActions: String? = nil,
+        inboxTune: String? = nil,
+        builtinAlways: String? = nil
     ) {
         self.recordings = recordings
         self.chat = chat
@@ -183,6 +197,8 @@ public struct HeartbeatCapabilities: Codable, Equatable, Sendable {
         self.inbox = inbox
         self.inboxReason = inboxReason
         self.chatActions = chatActions
+        self.inboxTune = inboxTune
+        self.builtinAlways = builtinAlways
     }
 }
 

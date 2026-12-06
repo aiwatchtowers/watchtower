@@ -56,10 +56,13 @@ package final class ActionStripViewModel {
     /// older, read day): the feed requests it (`FeedRequest.day`) and Go
     /// lists it while it has a briefing or a plan. Cleared when another
     /// folder or entry is chosen.
-    package private(set) var openDay: String?
+    package internal(set) var openDay: String?
     /// Action id → "⚙ <automation> · run #<n>" for the rows an automation
     /// run proposed (`context_type='automation_run'`).
     package private(set) var actionLabels: [Int64: String] = [:]
+    /// Workbench names by id, read with the feed: a chat's workbench-tool proposal pins `workbench_id` in its args,
+    /// which its row and card name by the workbench's name (#2595).
+    package private(set) var workbenchNames: [Int64: String] = [:]
     /// `finished_at` of the latest successful `reaction-commands` daemon run
     /// — the cheat sheet's "last check". Nil until the phase has run once.
     package private(set) var lastReactionCheck: String?
@@ -113,7 +116,7 @@ package final class ActionStripViewModel {
     private let defaults: UserDefaults
     /// The moment the list is read and laid out at (Today, Earlier, due
     /// reminders); the design shots fix it.
-    private let clock: @Sendable () -> Date
+    package let clock: @Sendable () -> Date
     /// One write per card (board #670).
     private let pendingWrites = PendingWrites()
     private var refreshGate = ForegroundRefreshGate()
@@ -125,6 +128,10 @@ package final class ActionStripViewModel {
     /// The folder the owner last picked in the menu, remembered per viewer;
     /// one that no longer exists opens the root.
     package static let folderKey = "inbox.folder"
+    /// Earlier's fold (Inbox redesign: folded until the owner opens it).
+    package static let earlierFoldedKey = "inbox.earlierFolded"
+    /// The cards whose "▸ N more threads" fold is open (P3a).
+    package static let threadFoldsKey = "inbox.expandedThreadFolds"
     /// The safety-net poll while on screen (board #731): daemon and CLI
     /// writes come from other processes, which GRDB observation cannot see.
     private static let pollInterval: Duration = .seconds(30)
@@ -149,6 +156,9 @@ package final class ActionStripViewModel {
         self.actionFeed = AgentActionFeed(dbPool: dbPool, cliRunner: cliRunner, automationsWake: automationsWake)
         self.folderMenu = InboxFolderMenuModel(
             dbPool: dbPool, runner: { cliRunner ?? findCLI() }, clock: clock)
+        self.earlierFolded = defaults.object(forKey: Self.earlierFoldedKey) as? Bool ?? true
+        self.expandedThreadFolds = Set(defaults.stringArray(forKey: Self.threadFoldsKey) ?? [])
+        self.listPanelHidden = defaults.bool(forKey: Self.listPanelHiddenKey)
     }
 
     /// `count()`, or 0 when its table does not exist yet (an older schema).
@@ -239,6 +249,7 @@ package final class ActionStripViewModel {
                     buttons: buttons,
                     tasks: tasks,
                     labels: Self.labels(for: feed.proposals, runLabels: runLabels),
+                    workbenches: try WorkbenchQueries.fetchAll(db),
                     lastCheck: try PipelineRunQueries.lastSuccessfulFinish(db, pipeline: "reaction-commands"),
                     folders: try InboxFolderMenuSnapshot.read(db, nowUTC: nowUTC, disabledFeatures: disabledFeatures)
                 )
@@ -247,6 +258,7 @@ package final class ActionStripViewModel {
             let entriesBefore = folderEntries.map(\.id)
             feed = snapshot.feed
             actionLabels = snapshot.labels
+            workbenchNames = Dictionary(snapshot.workbenches.map { ($0.id, $0.name) }) { first, _ in first }
             lastReactionCheck = snapshot.lastCheck
             targetProposals = snapshot.buttons
             targetTasks = snapshot.tasks
@@ -261,6 +273,8 @@ package final class ActionStripViewModel {
             rebuildSections()
             keepSelectionListed(was: before)
             keepEntryListed(was: entriesBefore)
+            autoSelect()
+            settleHomeOpen()
         } catch {
             // The previous feed, tree and entries stay under the error line.
             lastError = error.localizedDescription
@@ -304,10 +318,17 @@ package final class ActionStripViewModel {
     /// gets is laid over the folders and re-reads the panes' records.
     package func attach(_ loader: InboxFeedLoader) {
         feedLoader = loader
-        loader.request = { [weak self] in FeedRequest(day: self?.openDay) }
+        loader.request = { [weak self] in self?.feedRequest() ?? FeedRequest(tz: TimeZone.current.identifier) }
         loader.onFeed = { [weak self] feed in self?.receiveTowerFeed(feed) }
         if let feed = loader.feed { receiveTowerFeed(feed) }
         syncFeedWatch()
+    }
+
+    /// Every feed read's params: the whole tree (the list filters on the
+    /// client, `InboxListModel`), the day a route opened, and the owner's
+    /// zone, which Go's groups and brief count read (`FeedRequest.TZ`).
+    package func feedRequest() -> FeedRequest {
+        FeedRequest(day: openDay, tz: TimeZone.current.identifier, historyBefore: historyBefore)
     }
 
     /// Takes a feed: the lists switch to it at once over the records already
@@ -316,10 +337,25 @@ package final class ActionStripViewModel {
         let before = sections
         let entriesBefore = folderEntries.map(\.id)
         towerFeed = feed
+        feedRevision += 1
+        // A read that answered with the History day open: that day's answer.
+        if historyDayOpen, let openDay, feedLoader?.failure == nil {
+            dayAnswered = openDay
+            if !retryPreviousPage { dayReadFailure = nil }
+        }
+        // A later page read that lands clears "‹ Previous Day"'s failed one.
+        if retryPreviousPage, dayReadFailure != nil, historyBefore != nil, feedLoader?.failure == nil {
+            dayReadFailure = nil
+            retryPreviousPage = false
+        }
+        feedDay = HomeFeedBuilder.dayString(clock(), calendar: .current)
         folderMenu.towerFeed = feed
         rebuildSections()
         keepSelectionListed(was: before)
         keepEntryListed(was: entriesBefore)
+        keepListFilterShown(feed)
+        dropLeftThreadFolds(feed)
+        autoSelect()
         Task { await refresh() }
     }
 
@@ -362,7 +398,7 @@ package final class ActionStripViewModel {
 
     /// Reads the feed now and lists it (a route asked for a day the last
     /// feed did not list), then reads the records it names.
-    private func rereadFeed() async {
+    func rereadFeed() async {
         guard let feedLoader else { return }
         feedLoader.reload()
         while let read = feedLoader.pendingRead { await read.value }
@@ -370,10 +406,17 @@ package final class ActionStripViewModel {
         await refresh()
     }
 
-    /// The sidebar's Inbox badge from the tower: the sum of the visible
-    /// folders' counts (`InboxRootModel.countBadge`); nil without a feed.
+    /// The sidebar's Inbox badge from the tower (`sidebarBadge`); nil without a feed.
     package var towerBadge: Int? {
-        towerFeed.map { InboxRootModel(feed: $0, platform: .mac).countBadge }
+        towerFeed.map(Self.sidebarBadge)
+    }
+
+    /// The sidebar's Inbox badge in `feed`: only what waits on the owner,
+    /// the visible folders' `waiting` summed (`InboxRootModel.badge`, Inbox
+    /// redesign spec §2 "Sidebar"), never the unread plain cards a folder's
+    /// `count` also holds.
+    nonisolated package static func sidebarBadge(_ feed: Feed) -> Int {
+        InboxRootModel(feed: feed, platform: .mac).badge
     }
 
     /// The tower's writer: every Inbox write is one `inbox.act` call; the
@@ -396,23 +439,31 @@ package final class ActionStripViewModel {
     /// Approve pinned to the arguments drawn, Edit…'s changes as `patch`.
     private func decide(_ decision: AgentActionFeed.TowerDecision, _ id: Int64) async -> String? {
         guard let towerWrites else { return nil }
+        let pressed = markPressed(.proposal(id))
         let params: ActParams
         switch decision {
         case let .approve(sha, patch):
             var json: WatchtowerInterface.RawJSON?
             if let patch {
                 // Never approve without the owner's edits: an edit that does not encode fails the press.
-                guard let encoded = try? WatchtowerInterface.RawJSON(data: Data(patch.utf8)) else { return TowerText.couldNotSend }
+                guard let encoded = try? WatchtowerInterface.RawJSON(data: Data(patch.utf8)) else {
+                    settlePress(pressed, landed: false)
+                    return TowerText.couldNotSend
+                }
                 json = encoded
             }
             params = ActParams(approvalVerb: .approve, argsSHA256: sha, patch: json)
+        case let .approveAlways(sha):
+            params = ActParams(approvalVerb: .approve, argsSHA256: sha, always: true)
         case .reject: params = ActParams(approvalVerb: .reject)
         case .retry: params = ActParams(approvalVerb: .retry)
         case .dismiss: params = ActParams(approvalVerb: .dismiss)
         }
-        if case let .failed(sentence) = await towerWrites.act(target: "a\(id)", verb: .approval, params: params) {
+        if case let .failed(sentence, _) = await towerWrites.act(target: "a\(id)", verb: .approval, params: params) {
+            settlePress(pressed, landed: false)
             return sentence
         }
+        settlePress(pressed, landed: true)
         return nil
     }
 
@@ -429,25 +480,40 @@ package final class ActionStripViewModel {
         params: ActParams
     ) async -> InboxTowerWrites.Outcome? {
         let towerWrites = towerWrites
-        return await pendingWrites.run(key) {
+        let pressed: Set<String> = if case let .card(item) = key { markPressed(item) } else { [] }
+        let result = await pendingWrites.run(key) {
             lastError = nil
             let item: InboxSelection? = if press != nil, case let .card(item) = key { item } else { nil }
-            if let item { rowErrors[item] = nil }
+            if let item {
+                rowErrors[item] = nil
+                failedRequests[item] = nil
+            }
             let outcome = await towerWrites?.act(target: target, verb: verb, params: params)
                 ?? .failed(TowerText.daemonDown)
+            // Landed: its row leaving is this Mac's doing; failed: another hand's, later.
+            if case .failed = outcome { settlePress(pressed, landed: false) } else { settlePress(pressed, landed: true) }
             await refresh()
-            if case let .failed(sentence) = outcome {
+            if case let .failed(sentence, mayHaveLanded) = outcome {
                 let gone = item.map { !isOpenRecord($0) } ?? false
                 // A row's failure stays on its row only (mockup §7); a press
                 // with no row says it in the Inbox-wide line.
                 if let item, let press {
-                    if !gone { rowErrors[item] = InboxRowFailure(message: sentence, press: press) }
+                    if !gone {
+                        rowErrors[item] = InboxRowFailure(message: sentence, press: press)
+                        // Retry sends this request again, from the list or the
+                        // card (`replayFailure`).
+                        failedRequests[item] = FailedRequest(key: key, press: press, target: target, verb: verb,
+                                                             params: params, mayHaveLanded: mayHaveLanded)
+                    }
                 } else if !gone {
                     lastError = sentence
                 }
             }
             return outcome
         }
+        // Another press on the card was under way: this one never ran.
+        if result == nil { settlePress(pressed, landed: false) }
+        return result
     }
 
     /// The selected folder's entries and rows from the tower's feed; nil
@@ -472,7 +538,7 @@ package final class ActionStripViewModel {
 
     /// The legacy list opened from the root (Track my threads, Idea finder,
     /// Messages): today's list for it, with its own reading pane.
-    package private(set) var legacyList: InboxLegacyList? {
+    package internal(set) var legacyList: InboxLegacyList? {
         didSet { if legacyList != oldValue { rebuildSections() } }
     }
 
@@ -484,13 +550,7 @@ package final class ActionStripViewModel {
     /// The menu picked a folder: its list, nothing selected yet. The pick
     /// is remembered (`inbox.folder`); a route's folder never is.
     package func selectFolder(_ id: Int64) {
-        openDay = nil
-        folderMenu.select(id)
-        defaults.set(folderMenu.selectedFolderID, forKey: Self.folderKey)
-        feedLoader?.navigate(to: folderMenu.selectedFolderID)
-        entrySelection = nil
-        legacyList = nil
-        selection = nil
+        setListFilter(listFilter(forFolder: id))
     }
 
     /// Opens an entry: an artifact or a day writes its read mark on opening
@@ -507,6 +567,12 @@ package final class ActionStripViewModel {
     private func showEntry(_ id: String?) -> InboxSelection? {
         entrySelection = id
         guard let entry = selectedEntry else { return nil }
+        return show(entry)
+    }
+
+    /// Shows `entry` in the pane (a legacy entry opens its list) and returns
+    /// the card whose opening `select` still has to write, else nil.
+    private func show(_ entry: InboxFolderEntry) -> InboxSelection? {
         if let list = entry.legacyList {
             openLegacy(list)
             return nil
@@ -537,14 +603,17 @@ package final class ActionStripViewModel {
     /// The first read: the folder the owner last picked, or the root when
     /// it no longer exists (or none was saved).
     private func restoreSavedFolder() {
-        guard let saved = defaults.object(forKey: Self.folderKey) as? NSNumber else { return }
-        folderMenu.select(saved.int64Value)
+        // Home opened the Inbox on All before its first read: All wins, and
+        // the owner's saved pick stays saved for the next launch.
+        listFilter = homeShowsAll ? .all : Self.storedFilter(defaults.object(forKey: Self.folderKey), tree: folderMenu.tree)
+        folderMenu.select(folderID(for: listFilter))
     }
 
     /// Back from a legacy list to its folder.
     package func closeLegacy() {
         legacyList = nil
         selection = nil
+        selectedEntryID = nil
     }
 
     /// The selected entry left the folder (done elsewhere, auto-resolved,
@@ -563,6 +632,552 @@ package final class ActionStripViewModel {
         // artifact or a day is selected, and no read mark is written — a
         // poll or refresh never marks anything read (STRIP-02).
         _ = showEntry(below ?? before[..<index].last(where: listed.contains))
+    }
+
+    // MARK: - The list panel (Inbox redesign Task 9)
+
+    /// What the list shows ("Inbox ⌄ <filter>"), kept per viewer under
+    /// `folderKey` (`storedValue`); All until the first read restores it.
+    package internal(set) var listFilter: InboxListFilter = .all
+    /// The list row selected (`InboxListEntry.id`); its card is in the pane.
+    package private(set) var selectedEntryID: String?
+    /// A route (`open(folder:select:)`) is under way: the reads it makes
+    /// select nothing by themselves.
+    @ObservationIgnored private var routing = false
+    /// Earlier's fold ("Earlier ▸ N"), remembered; folded by default.
+    package var earlierFolded: Bool {
+        didSet { defaults.set(earlierFolded, forKey: Self.earlierFoldedKey) }
+    }
+    /// A route opened Earlier for its row: for this showing only, never saved.
+    package private(set) var earlierOpenedByRoute = false
+    /// Earlier's rows are drawn: the owner unfolded it, or a route did.
+    package var showsEarlier: Bool { !earlierFolded || earlierOpenedByRoute }
+
+    /// Leaving the Inbox folds back an Earlier a route opened; a row
+    /// selected in it gives way to the first waiting row (no read mark), so
+    /// the pane never shows a card whose row is folded away.
+    private func refoldEarlier() {
+        guard earlierOpenedByRoute else { return }
+        earlierOpenedByRoute = false
+        guard !showsEarlier, let selected = selectedEntryID,
+              listModel?.groups.first(where: { $0.group == .earlier })?.entries.contains(where: { $0.id == selected })
+                == true else { return }
+        entrySelection = nil
+        // The routed past day goes with its row: the next read (on the
+        // watch's open) leaves it out, with no read while off screen.
+        if let openDay, listEntries.first(where: { $0.id == selected })?.cardID == "brief-\(openDay)" {
+            self.openDay = nil
+        }
+        _ = showListEntry(listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
+    }
+
+    /// Earlier's fold pressed: shown rows fold (the owner's pick, saved), folded ones open.
+    package func toggleEarlier() {
+        if showsEarlier {
+            earlierOpenedByRoute = false
+            earlierFolded = true
+        } else {
+            earlierFolded = false
+        }
+    }
+
+    /// The three filters' waiting counts (the "Inbox ⌄" menu), once per feed.
+    package var switcherCounts: (all: Int, needsApproval: Int, waitingForMe: Int) {
+        if let counts = switcherCache, counts.feed == feedRevision { return counts.value }
+        let value: (all: Int, needsApproval: Int, waitingForMe: Int) = towerFeed.map { feed in
+            (InboxRootModel(feed: feed, platform: .mac).badge,
+             feed.folders.first { $0.kind == .approvals }?.waiting ?? 0,
+             InboxListModel(feed: feed, filter: .waitingForMe, platform: .mac, hidden: InboxHiddenRows(), now: clock())
+                .groups.first { $0.group == .waiting }?.count ?? 0)
+        } ?? (0, 0, 0)
+        switcherCache = (feedRevision, value)
+        return value
+    }
+    @ObservationIgnored private var switcherCache: (feed: Int, value: (all: Int, needsApproval: Int, waitingForMe: Int))?
+    /// The cards whose "▸ N more threads" fold is open (P3a), remembered;
+    /// a card that leaves the feed drops out.
+    package private(set) var expandedThreadFolds: Set<String>
+
+    /// Counts the feeds received: the list's cache key.
+    package private(set) var feedRevision = 0
+    /// Bumped by every pick of the owner in the list (a row, a filter): the
+    /// view closes what the header opened in the pane.
+    package private(set) var ownerPicks = 0
+
+    // MARK: The card pane (Inbox redesign Task 10; `ActionStripViewModel+CardPane.swift`)
+
+    /// The card pane's segment; a card without it shows its first (`shownSegment`).
+    package var cardSegment: InboxCardSegment = .card
+    /// History's page: nil is the newest days, else the days before this date (`FeedRequest.historyBefore`).
+    package internal(set) var historyBefore: String?
+    /// A History day is being read (`openHistoryDay`): no "Nothing for this day" meanwhile.
+    package internal(set) var openingDay = false
+    /// The list panel is hidden (the header's toggle, ⌥⌘S), remembered per viewer.
+    package var listPanelHidden: Bool {
+        didSet { defaults.set(listPanelHidden, forKey: Self.listPanelHiddenKey) }
+    }
+    package static let listPanelHiddenKey = "inbox.listPanelHidden"
+    /// The selected row as last listed: the gone pane's title once its card left.
+    package internal(set) var lastSelectedEntry: InboxListEntry?
+    /// The owner picked the selected row: when its card leaves the feed the
+    /// pane says so and the selection stays (spec failure table, Review Focus 4).
+    @ObservationIgnored var selectionIsOwners = false
+    /// The rows a press made here acts on (`markPressed`): their card
+    /// leaving is this Mac's doing, so the next waiting row opens instead
+    /// of "This card is gone". A failed press takes its rows back out.
+    @ObservationIgnored package internal(set) var pressedEntryIDs: Set<String> = []
+    /// The rows this Mac's own Move Automation to Folder took out of this
+    /// filter: the next row opens, though the card is still in the feed.
+    @ObservationIgnored var movedEntryIDs: Set<String> = []
+    /// The History day whose read answered (`openHistoryDay`): only then can it be missing.
+    package internal(set) var dayAnswered: String?
+    /// Why the read of a History day, or of the page before it, failed (Retry reads it again).
+    package internal(set) var dayReadFailure: String?
+    /// The failed read was "‹ Previous Day"'s page before the day (`openPreviousDay`).
+    @ObservationIgnored var retryPreviousPage = false
+    /// `filterListing`'s answer for one row, per feed, filter and folds.
+    @ObservationIgnored var listingCache: (key: String, value: ListingAnswer?)?
+    /// History has a past day open beside the brief's row (`openHistoryDay`):
+    /// that day's own card is kept out of the list.
+    @ObservationIgnored var historyDayOpen = false
+    /// The primary buttons on screen, as drawn (`ShownPrimary`): ⌘↩ runs one of these, never a press rebuilt from a newer feed.
+    @ObservationIgnored package var shownPrimaries: [String: ShownPrimary] = [:]
+    /// The list panel took the keyboard on its first appearance: later
+    /// appearances leave it where it is (a composer a route opened keeps it).
+    @ObservationIgnored package var listTookKeyboard = false
+    private struct ListKey: Equatable {
+        let feed: Int
+        let filter: InboxListFilter
+        /// A card kept out of the list (the History day open, `historyHiddenCard`).
+        let hiddenCard: String?
+        let folds: Set<String>
+        /// The minute the rows' ages and day groups are told at.
+        let minute: Int
+    }
+    @ObservationIgnored private var listCache: (key: ListKey, model: InboxListModel?)?
+
+    /// The list over the tower's feed: Go's groups, counts and order
+    /// (`InboxListModel`), filtered here; nil without a feed. Built once per
+    /// feed, filter, open folds and minute.
+    package var listModel: InboxListModel? {
+        let now = clock()
+        let hiddenCard = historyHiddenCard
+        let key = ListKey(feed: feedRevision, filter: listFilter, hiddenCard: hiddenCard, folds: expandedThreadFolds,
+                          minute: Int(now.timeIntervalSince1970 / 60))
+        if let listCache, listCache.key == key { return listCache.model }
+        let model = towerFeed.map { feed in
+            var feed = feed
+            if let hiddenCard { feed.cards.removeAll { $0.id == hiddenCard } }
+            return InboxListModel(feed: feed, filter: listFilter, platform: .mac, hidden: InboxHiddenRows(), now: now,
+                                  expanding: expandedThreadFolds)
+        }
+        listCache = (key, model)
+        return model
+    }
+
+    /// Every listed row, in the list's order (folded Earlier rows included).
+    package var listEntries: [InboxListEntry] {
+        listModel?.groups.flatMap(\.entries) ?? []
+    }
+
+    package var selectedListEntry: InboxListEntry? {
+        guard let selectedEntryID else { return nil }
+        return listEntries.first { $0.id == selectedEntryID }
+    }
+
+    /// The selected row's card as the pane draws it (its record from the last
+    /// GRDB read); nil while nothing is selected or the record is not read yet.
+    package var selectedCardEntry: InboxFolderEntry? {
+        guard let entry = paneEntry, let towerFeed, hasRead else { return nil }
+        return InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: clock())
+    }
+
+    /// The menu picked a filter: the list shows it, the first waiting row
+    /// selected (never marked read). The pick is remembered (`folderKey`).
+    package func setListFilter(_ filter: InboxListFilter) {
+        cancelHomeOpen()
+        // A route's day leaves with `navigate`'s read below.
+        openDay = nil
+        listFilter = filter
+        defaults.set(Self.storedValue(filter), forKey: Self.folderKey)
+        folderMenu.select(folderID(for: filter))
+        feedLoader?.navigate(to: folderMenu.selectedFolderID)
+        entrySelection = nil
+        legacyList = nil
+        selection = nil
+        resetCardPane()
+        selectedEntryID = nil
+        ownerPicks += 1
+        autoSelect()
+    }
+
+    /// Selects row `id` and shows its card. Only the owner's own click or
+    /// key (`byOwner`) writes the card's read mark (STRIP-02).
+    package func selectListEntry(_ id: String?, byOwner: Bool) async {
+        await selectListEntryNow(id, byOwner: byOwner)?.value
+    }
+
+    /// `selectListEntry`, the selection moved before it returns; the owner's
+    /// read mark is written by the task returned (nil: nothing to write).
+    @discardableResult
+    package func selectListEntryNow(_ id: String?, byOwner: Bool) -> Task<Void, Never>? {
+        // A route's older day stays requested only while its brief is shown.
+        if let openDay, listEntries.first(where: { $0.id == id })?.cardID != "brief-\(openDay)" {
+            // The route's older day leaves the feed with the next read.
+            self.openDay = nil
+            feedLoader?.reload()
+        }
+        if byOwner {
+            ownerPicks += 1
+            cancelHomeOpen()
+        }
+        // A row another filter lists (a route, Home): that filter, so its card shows.
+        if byOwner, let id, !isListed(entryID: id), let listing = filterListing(id) { showFilter(listing.filter) }
+        let opening = showListEntry(id)
+        if byOwner { selectionIsOwners = id != nil }
+        guard let opening, byOwner else { return nil }
+        return Task { await self.select(opening) }
+    }
+
+    // MARK: - Opened from Home (Task 15; the functions: `ActionStripViewModel+HomeOpen.swift`)
+
+    /// Home's Reply whose composer opens after a read holds its item.
+    package internal(set) var pendingReply: Int?
+    /// The card Home opened, waiting for a read that lists it.
+    @ObservationIgnored var pendingHomeCard: String?
+    /// The loader's `requested` at Home's press: only a read asked for after it settles the open.
+    @ObservationIgnored var homeOpenRequest = 0
+    /// A cold Inbox's first read keeps Home's All (`restoreSavedFolder`).
+    @ObservationIgnored var homeShowsAll = false
+
+    /// The automatic selection (entering the Inbox, a filter picked, the
+    /// selected row gone): the first waiting row, or none. It writes nothing.
+    /// A row still listed stays selected; a card a route or a legacy list
+    /// put in the pane stays there while no row is selected.
+    package func autoSelect() {
+        guard !routing else { return }
+        if isListed(entryID: selectedEntryID) {
+            lastSelectedEntry = selectedListEntry
+            // Its card's record arrived after the row was selected: show it
+            // now (a route's own selection is left as it is).
+            if selection == nil, legacyList == nil, entrySelection == nil { _ = showListEntry(selectedEntryID) }
+            return
+        }
+        // The owner's row: shown under a filter that lists it, or, once it
+        // left the feed by another hand, "This card is gone" — the
+        // selection does not jump by itself.
+        if keepsOwnersSelection() { return }
+        if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }
+        let waiting = listModel?.groups.first { $0.group == .waiting }?.entries.first
+        _ = showListEntry(waiting?.id)
+    }
+
+    /// Opens or closes card `cardID`'s "▸ N more threads" fold (P3a).
+    /// Folding a selected thread row away selects the card's first shown
+    /// row instead, without a read mark.
+    package func toggleThreadFold(_ cardID: String) {
+        if expandedThreadFolds.contains(cardID) {
+            expandedThreadFolds.remove(cardID)
+        } else {
+            expandedThreadFolds.insert(cardID)
+        }
+        defaults.set(expandedThreadFolds.sorted(), forKey: Self.threadFoldsKey)
+        if let selected = selectedEntryID, !isListed(entryID: selected),
+           let row = listEntries.first(where: { $0.cardID == cardID }) {
+            _ = showListEntry(row.id)
+        }
+    }
+
+    /// A press on an exploded row (P3b): one `inbox.act ref` on that row's
+    /// ref (`InboxListEntry.refRequest`), never on the card.
+    /// The press is keyed by the row's record, as the card's own row
+    /// actions are: the card pane's buttons for it wait meanwhile, and a
+    /// failure stays on the row (`rowErrors`) with Retry, in the list and in the card.
+    package func pressThread(_ entryID: String, verb: RefVerb, until: String? = nil) async {
+        guard let entry = entry(entryID),
+              let request = entry.refRequest(verb, requestID: "", until: until),
+              let record = threadRecord(entryID) else { return }
+        await towerWrite(.card(record), press: Self.rowPress(verb, until: until), target: request.target,
+                         verb: request.verb, params: request.params)
+    }
+
+    /// Retry under a list row: the failed request its record holds, sent
+    /// again exactly (`replayFailure`).
+    package func retryThread(_ entryID: String) async {
+        guard let record = threadRecord(entryID) else { return }
+        _ = await replayFailure(record)
+    }
+
+    /// Row `entryID`'s failure can be sent again from the list: a request
+    /// the strip made is kept with it. A press only the card's own handler
+    /// makes (an idea verdict, Make a Task) shows its message alone there.
+    package func canRetryEntry(_ entryID: String) -> Bool {
+        guard let record = threadRecord(entryID) else { return false }
+        return rowErrors[record] != nil && failedRequests[record] != nil
+    }
+
+    /// Sends `record`'s failed request again (`replayed`); false when none
+    /// is kept (the caller repeats its own press).
+    package func replayFailure(_ record: InboxSelection) async -> Bool {
+        guard rowErrors[record] != nil, let failed = failedRequests[record] else { return false }
+        await towerWrite(failed.key, press: failed.press, target: failed.target, verb: failed.verb,
+                         params: Self.replayed(failed.params, press: failed.press,
+                                               mayHaveLanded: failed.mayHaveLanded, now: clock()))
+        return true
+    }
+
+    /// A row's failed `inbox.act` request, kept with its `rowErrors` entry.
+    private struct FailedRequest {
+        let key: CardKey
+        let press: InboxRowPress
+        let target: String
+        let verb: ActVerb
+        let params: ActParams
+        /// Sent with no final answer (`Outcome.failed`): it may have landed.
+        let mayHaveLanded: Bool
+    }
+
+    @ObservationIgnored private var failedRequests: [InboxSelection: FailedRequest] = [:]
+
+    /// A press on row `entryID`'s record is under way: its buttons wait.
+    package func isWritingEntry(_ entryID: String) -> Bool {
+        threadRecord(entryID).map(isWriting) ?? false
+    }
+
+    /// Why the last press on row `entryID`'s record failed, while it stays.
+    package func entryFailure(_ entryID: String) -> String? {
+        threadRecord(entryID).flatMap { rowErrors[$0]?.message }
+    }
+
+    /// The record an exploded row stands for, from its ref key ("idea:5").
+    private func threadRecord(_ entryID: String) -> InboxSelection? {
+        guard let ref = threadRef(entryID) else { return nil }
+        return InboxRef(kind: ref.kind, id: ref.id).selection
+    }
+
+    /// The ref an exploded row's requests name (any verb names the same ref).
+    private func threadRef(_ entryID: String) -> (kind: InboxRef.Kind, id: Int64)? {
+        guard let params = entry(entryID)?.refRequest(.resolve, requestID: "")?.params,
+              let kind = params.refKind.flatMap({ InboxRef.Kind(rawValue: $0.rawValue) }),
+              let id = params.refID else { return nil }
+        return (kind, id)
+    }
+
+    /// A list press as its record's row press (what Retry repeats).
+    nonisolated static func rowPress(_ verb: RefVerb, until: String? = nil) -> InboxRowPress {
+        switch verb {
+        case .dismiss: .hide
+        case .snooze: .snoozeHour
+        case .approve: .approve
+        case .reject: .reject
+        case .stop: .stopWatching
+        case .notNow: .notNow(until: until ?? "")
+        default: .done
+        }
+    }
+
+    /// Move Automation to Folder ▸ (the row's context menu): the
+    /// card's automation routes to `folderID` (`InboxFoldersCLI.route` at
+    /// the menu's revision, through `folderMenu`), which moves all its cards.
+    /// Never retried: a lost race says so (`InboxFolderMenuModel.routeMenuChanged`).
+    package func moveCard(_ cardID: String, to folderID: Int64) async {
+        guard let card = feedCard(cardID), Self.isMovable(card), let automation = card.automation else { return }
+        // The rows of every card of the automation leave this filter by this Mac's own move.
+        let moved = Set(listEntries.filter { feedCard($0.cardID)?.automation?.id == automation.id }.map(\.id))
+        movedEntryIDs.formUnion(moved)
+        if let reason = await folderMenu.route(automation.id, to: .folder(folderID)) {
+            movedEntryIDs.subtract(moved)
+            lastError = Self.moveFailure(reason)
+            return
+        }
+        feedLoader?.reload()
+        await refresh()
+    }
+
+    /// An artifact with an automation behind it; approvals and legacy cards never move.
+    nonisolated package static func isMovable(_ card: Card) -> Bool {
+        card.automation != nil && card.approval == nil && card.legacy == nil && !isReserved(card)
+            && (card.cardKind == .artifact || card.cardKind == .notice) && card.id.hasPrefix("o")
+    }
+
+    /// Needs approval's own recipe card (a view of an approval or a reminder,
+    /// STRIP-01): never moved, marked read or closed from the list.
+    nonisolated package static func isReserved(_ card: Card) -> Bool {
+        card.automation?.builtinID == approvalsBuiltinID
+    }
+
+    nonisolated package static let approvalsBuiltinID = "needs-approval"
+
+    /// A due reminder: native, or Needs approval's recipe card with no
+    /// proposal (Task 6's `InboxCardClass`).
+    nonisolated package static func isReminder(_ card: Card) -> Bool {
+        card.approval == nil && card.cardKind != .approvalNative
+            && (card.cardKind == .reminder || isReserved(card))
+    }
+
+    /// The reminder a reminder card acts on: its own (`r<id>`), or the
+    /// recipe card's reminder ref; nil when it carries none.
+    nonisolated package static func reminderID(_ card: Card) -> Int64? {
+        if card.cardKind == .reminder, card.id.first == "r" { return Int64(card.id.dropFirst()) }
+        return card.refFacts.first { $0.kind == .reminder }?.id
+    }
+
+    nonisolated package static func moveFailure(_ reason: String) -> String {
+        "Couldn't move it: \(reason)"
+    }
+
+    /// Mark as Read: an unread artifact's or day's read mark (the opening's
+    /// `inbox.act read`). Go has no unread verb, so nothing marks unread.
+    /// `card` is the card as its row showed it: an output is marked at that
+    /// version (`contentHash`), never at one rewritten since.
+    package func markCardRead(_ card: Card) async {
+        guard let item = Self.readSelection(card.id) else { return }
+        if case let .output(id) = item {
+            await towerWrite(.opening(item), target: card.id, verb: .read, params: ActParams(contentHash: card.contentHash))
+            return
+        }
+        guard let opening = towerOpening(item) else { return }
+        await towerWrite(.opening(item), target: opening.target, verb: .read, params: opening.params)
+    }
+
+    /// The card can be marked read from the list: it is unread, has a read
+    /// mark, and is not Needs approval's own.
+    package func canMarkRead(_ card: Card) -> Bool {
+        card.unread && !Self.isReserved(card) && Self.readSelection(card.id) != nil
+    }
+
+    nonisolated static func readSelection(_ cardID: String) -> InboxSelection? {
+        if cardID.hasPrefix("brief-") { return .day(String(cardID.dropFirst("brief-".count))) }
+        guard cardID.first == "o", let id = Int64(cardID.dropFirst()) else { return nil }
+        return .output(id)
+    }
+
+    /// The filter a folder id reads as: the root is All, Needs approval its own.
+    package func listFilter(forFolder id: Int64) -> InboxListFilter {
+        let tree = folderMenu.tree
+        if id == tree.approvals?.id { return .needsApproval }
+        if id == tree.root.id || tree.folder(id) == nil { return .all }
+        return .folder(id)
+    }
+
+    /// The folder whose entries back `filter` (the folder menu's selection).
+    func folderID(for filter: InboxListFilter) -> Int64 {
+        let tree = folderMenu.tree
+        switch filter {
+        case let .folder(id): return tree.folder(id) == nil ? tree.root.id : id
+        case .needsApproval: return (tree.approvals ?? tree.root).id
+        case .all, .waitingForMe: return tree.root.id
+        }
+    }
+
+    func isListed(entryID: String?) -> Bool {
+        guard let entryID else { return false }
+        return listEntries.contains { $0.id == entryID }
+    }
+
+    /// `selectListEntry` without its read mark.
+    func showListEntry(_ id: String?) -> InboxSelection? {
+        if id != selectedEntryID { resetCardPane() }
+        selectedEntryID = id
+        // Never blank: the gone pane's title is the row as last seen.
+        if let shown = paneEntry { lastSelectedEntry = shown } else if id == nil { lastSelectedEntry = nil }
+        entrySelection = nil
+        guard let entry = selectedCardEntry else {
+            legacyList = nil
+            selection = nil
+            return nil
+        }
+        if entry.legacyList == nil { legacyList = nil }
+        return show(entry)
+    }
+
+    /// A folder the filter names was hidden or deleted: the list shows All.
+    private func keepListFilterShown(_ feed: Feed) {
+        guard case let .folder(id) = listFilter,
+              !Self.folderIDs(InboxRootModel(feed: feed, platform: .mac).rows).contains(id) else { return }
+        // All of it at once: the list, the stored pick and the menu's folder
+        // (which "+" routes a new automation to).
+        listFilter = .all
+        folderMenu.select(folderMenu.tree.root.id)
+        // The saved pick changes only when it named that folder (a route's
+        // folder is never saved, and the owner's own pick stays).
+        if let saved = defaults.object(forKey: Self.folderKey), !(saved is String),
+           (saved as? NSNumber)?.int64Value == id {
+            defaults.set(Self.storedValue(.all), forKey: Self.folderKey)
+        }
+    }
+
+    /// The folders a card can move to: the root and every shown folder
+    /// (none under a hidden one), as the menu's rows.
+    package var moveDestinations: [InboxFolderRow] {
+        guard let towerFeed else { return [] }
+        let shown = Self.folderIDs(InboxRootModel(feed: towerFeed, platform: .mac).rows)
+        return folderMenu.content.rows.filter { $0.kind == .root || ($0.kind == .owner && shown.contains($0.id)) }
+    }
+
+    /// The menu's folders, every level.
+    nonisolated package static func folderIDs(_ rows: [WatchtowerInterface.InboxFolderRow]) -> Set<Int64> {
+        rows.reduce(into: Set<Int64>()) { ids, row in
+            ids.insert(row.folder.id)
+            ids.formUnion(folderIDs(row.children))
+        }
+    }
+
+    private func dropLeftThreadFolds(_ feed: Feed) {
+        let kept = expandedThreadFolds.filter { id in feed.cards.contains { $0.id == id } }
+        guard kept != expandedThreadFolds else { return }
+        expandedThreadFolds = kept
+        defaults.set(kept.sorted(), forKey: Self.threadFoldsKey)
+    }
+
+    /// A route (`open(folder:select:)`) ends in the list: its folder as the
+    /// filter (not remembered) and the row of the card it opened.
+    private func showRouteInList() {
+        listFilter = listFilter(forFolder: folderMenu.selectedFolderID)
+        let target = entrySelection ?? legacyList.map { InboxFolderEntry.legacy($0).id }
+        guard let target, let towerFeed else {
+            if selectedEntryID != nil { resetCardPane() }
+            selectedEntryID = nil
+            return
+        }
+        let now = clock()
+        let routed = listEntries.first { entry in
+            InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: now)?.id == target
+        }
+        if routed?.id != selectedEntryID { resetCardPane() }
+        selectedEntryID = routed?.id
+        lastSelectedEntry = routed
+        // A row in folded Earlier: the fold opens, so the row shows.
+        let earlier = listModel?.groups.first { $0.group == .earlier }?.entries ?? []
+        if let selectedEntryID, earlier.contains(where: { $0.id == selectedEntryID }) { earlierOpenedByRoute = true }
+    }
+
+    /// `filter` as `folderKey` keeps it: a folder as its id (the old build's
+    /// form, so it still opens that folder), the rest as a word.
+    nonisolated package static func storedValue(_ filter: InboxListFilter) -> Any {
+        switch filter {
+        case .all: "all"
+        case .needsApproval: "needs-approval"
+        case .waitingForMe: "waiting-for-me"
+        case let .folder(id): NSNumber(value: id)
+        }
+    }
+
+    /// What `folderKey` holds, as a filter over `tree` (N3): nothing → All;
+    /// an old build's folder id → Needs approval, the root's → All, an owner
+    /// folder's → that folder, one gone since → All; a word → its filter.
+    nonisolated package static func storedFilter(_ value: Any?, tree: InboxFolderTree) -> InboxListFilter {
+        if let number = value as? NSNumber, !(value is String) {
+            let id = number.int64Value
+            if id == tree.approvals?.id { return .needsApproval }
+            guard let folder = tree.folder(id), folder.kind == .owner else { return .all }
+            return .folder(id)
+        }
+        switch value as? String {
+        case "needs-approval"?: return .needsApproval
+        case "waiting-for-me"?: return .waitingForMe
+        default: return .all
+        }
     }
 
     // MARK: - Needs approval's note
@@ -651,6 +1266,8 @@ package final class ActionStripViewModel {
     /// card the next refresh would drop. The route's folder is not
     /// remembered (`inbox.folder` keeps the owner's own pick).
     package func open(folder: Int64?, select entry: InboxRoute.Entry?) async {
+        routing = true
+        defer { routing = false }
         await refresh()
         closeLegacy()
         entrySelection = nil
@@ -667,6 +1284,7 @@ package final class ActionStripViewModel {
         case let .card(item):
             await openCard(item, keepFolder: folder != nil)
         }
+        showRouteInList()
     }
 
     /// A legacy entry's list over the root, its entry selected.
@@ -787,6 +1405,8 @@ package final class ActionStripViewModel {
     /// screen after a skipped tick, one refresh at once. On screen starts the
     /// 30 s poll the first time.
     package func setOnScreen(_ onScreen: Bool) {
+        if !onScreen { refoldEarlier() }
+        if !onScreen, inboxShown { cancelHomeOpen() }
         if refreshGate.setOnScreen(onScreen) { onScreenRefresh = Task { await refresh() } }
         if onScreen { startPolling() }
         inboxShown = onScreen
@@ -799,6 +1419,10 @@ package final class ActionStripViewModel {
     package func setWindowOnScreen(_ onScreen: Bool) {
         windowShown = onScreen
         syncFeedWatch()
+        // Back after midnight passed off screen: the feed of the new day
+        // (once; the watch's own read, if it opened, already is one).
+        // With the Inbox hidden, opening it reads anyway (`InboxFeedLoader.open`).
+        if onScreen, inboxShown, feedLoader?.pendingRead == nil { reloadFeedOnNewDay() }
     }
 
     @ObservationIgnored private var inboxShown = false
@@ -814,7 +1438,22 @@ package final class ActionStripViewModel {
 
     /// One tick of the 30 s poll (its loop's body; tests call it directly).
     package func pollTick() async {
-        if refreshGate.tick() { await refresh() }
+        guard refreshGate.tick() else { return }
+        if windowShown { reloadFeedOnNewDay() }
+        await refresh()
+    }
+
+    /// The local day the last feed was read on: past midnight with no write
+    /// anywhere, Go's groups (Today, Earlier) are a day old until a read.
+    @ObservationIgnored private var feedDay: String?
+
+    /// A poll past local midnight reads the feed again (with the zone).
+    private func reloadFeedOnNewDay() {
+        let today = HomeFeedBuilder.dayString(clock(), calendar: .current)
+        // `feedDay` moves only when a feed lands (`receiveTowerFeed`): a
+        // failed read is tried again on the next poll.
+        guard let feedDay, feedDay != today else { return }
+        feedLoader?.reload()
     }
 
     private func startPolling() {
@@ -984,6 +1623,8 @@ package final class ActionStripViewModel {
 
     /// **Reply…**: opens the composer under the row (nothing written).
     package func startReply(_ itemID: Int) {
+        // The composer is in the card: off the Automation segment.
+        cardSegment = .card
         guard replyDrafts[itemID] == nil, !replyWaiting(itemID) else { return }
         replyDrafts[itemID] = InboxReplyDraft()
     }
@@ -1028,14 +1669,14 @@ package final class ActionStripViewModel {
         await pendingWrites.run(CardKey.card(.message(itemID))) {
             replyDrafts[itemID]?.error = nil
             guard let runner = runner ?? ProcessCLIRunner.makeDefault() else {
-                replyDrafts[itemID]?.error = HomeFeedActionError.cliUnavailable.localizedDescription
+                replyDrafts[itemID]?.error = InboxCLIError.cliUnavailable.localizedDescription
                 return
             }
             let failure: String?
             do {
                 let data = try await runner.run(
                     args: InboxReplyPolicy.arguments(itemID: itemID, tool: tool, args: args),
-                    timeout: HomeFeedActionError.cliTimeout)
+                    timeout: InboxCLIError.cliTimeout)
                 failure = Self.proposeFailure(data)
             } catch {
                 failure = Self.replyRefusal(AutomationsViewModel.message(for: error))
@@ -1061,7 +1702,7 @@ package final class ActionStripViewModel {
                 target: target, verb: .replyPropose, params: ActParams(text: text, refKind: .inboxItem, refID: Int64(itemID)))
             if case .done = outcome, replyDrafts[itemID]?.text == sent { replyDrafts[itemID] = nil }
             await refresh()
-            if case let .failed(sentence) = outcome { replyDrafts[itemID]?.error = sentence }
+            if case let .failed(sentence, _) = outcome { replyDrafts[itemID]?.error = sentence }
         }
     }
 
@@ -1094,6 +1735,12 @@ package final class ActionStripViewModel {
     package func markOutputDone(_ id: Int64) async {
         let hash = drawnHash(id)
         await closeOutput(id, .done, hash: hash)
+    }
+
+    /// Done on an output at the version a list row showed (`Card.contentHash`):
+    /// a card rewritten since is refused by Go's hash check, never closed unseen.
+    package func markOutputDone(_ id: Int64, contentHash: String) async {
+        await closeOutput(id, .done, hash: contentHash)
     }
 
     /// Dismiss on an output card: writes `dismissed_at` only, at the version drawn.
@@ -1190,6 +1837,8 @@ package final class ActionStripViewModel {
         case targetPress(String)
         /// The card's read mark on opening.
         case opening(InboxSelection)
+        /// A press on one exploded list row (P3b), by its entry id.
+        case ref(String)
     }
 
     /// A row's press whose write lives outside the strip (an idea verdict
@@ -1202,6 +1851,7 @@ package final class ActionStripViewModel {
     ) async {
         await pendingWrites.run(CardKey.card(item)) {
             rowErrors[item] = nil
+            failedRequests[item] = nil
             let failure = await body()
             await refresh()
             // A record gone meanwhile leaves quietly, as `RowNotFoundError` does.
@@ -1216,6 +1866,7 @@ package final class ActionStripViewModel {
         if !rowErrors.isEmpty {
             rowErrors = rowErrors.filter { item, _ in isOpenRecord(item) }
         }
+        failedRequests = failedRequests.filter { item, _ in rowErrors[item] != nil }
         if !replyDrafts.isEmpty {
             // A draft whose reply now waits in Needs approval goes too (a
             // propose that timed out may have landed): it never comes back
@@ -1227,7 +1878,7 @@ package final class ActionStripViewModel {
     /// The last read holds `item`'s record and Go has not closed it: a row
     /// whose ref facts say closed (a record read by id for an artifact's
     /// row) is gone for its failures too.
-    private func isOpenRecord(_ item: InboxSelection) -> Bool {
+    func isOpenRecord(_ item: InboxSelection) -> Bool {
         let held = switch item {
         case let .message(id): feed.messages.contains { $0.item.id == id }
         case let .track(id): feed.tracks.contains { $0.track.id == id }
@@ -1323,7 +1974,7 @@ package final class ActionStripViewModel {
             let seen = targetProposals[context]?.id
             let outcome = await towerWrites.act(
                 target: "o\(outputID)", verb: .press, params: ActParams(contentHash: hash, index: index, actionKind: InboxActionKind.target))
-            if case let .failed(sentence) = outcome {
+            if case let .failed(sentence, _) = outcome {
                 targetPressErrors[context] = TargetPressFailure(message: sentence, seenRowID: seen)
             } else {
                 targetPressErrors[context] = nil
@@ -1371,6 +2022,21 @@ package final class ActionStripViewModel {
 
     package func approve(_ id: Int64, shownArgs: String, patch: String? = nil) async {
         await actionFeed.approve(id, shownArgs: shownArgs, patch: patch)
+        await refresh()
+        adoptFeedError()
+    }
+
+    /// Approve at the digest of the arguments the owner saw (the feed's
+    /// `Approval.argsSHA256`): arguments changed since are refused `args_changed`.
+    package func approve(_ id: Int64, digest: String) async {
+        await actionFeed.approve(id, digest: digest)
+        await refresh()
+        adoptFeedError()
+    }
+
+    /// Allow always on a chat's built-in call, at the digest of the arguments the card drew.
+    package func approveAlways(_ id: Int64, shownArgs: String) async {
+        await actionFeed.approveAlways(id, digest: AgentActionFeed.argsSHA256(shownArgs))
         await refresh()
         adoptFeedError()
     }

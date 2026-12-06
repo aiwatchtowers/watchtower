@@ -130,6 +130,15 @@ public final class ChatComposerModel {
     /// The last send the engine never answered, and what it carried: Send again with the same content reuses its
     /// `client_key`, so the engine answers the first turn instead of starting a second (final review M1).
     @ObservationIgnored private var unanswered: (key: String, content: SentContent)?
+    /// The client key of this composer's own send (a Send or a queued message's) while its echo is awaited (a fixed
+    /// answer has none): the shell knows the composer that sent a turn is still on screen to settle its own field.
+    @ObservationIgnored public private(set) var inFlightKey: String?
+    /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
+    /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
+    /// other than the one adopted.
+    @ObservationIgnored private var creating: Task<Int64?, Never>?
+    /// Why the last creation made no chat: an attach that awaited it names its file with this reason.
+    @ObservationIgnored private var creationFailure: String?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
     /// The messages sent while a turn ran, oldest first.
@@ -265,8 +274,9 @@ public final class ChatComposerModel {
         let content = currentContent()
         let clientKey = unanswered?.content == content ? unanswered?.key ?? UUID().uuidString : UUID().uuidString
         let text = sendText ?? ""
-        // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start).
-        let createsOnTurn = conversation.conversationID == nil && client.createsConversationOnTurn
+        // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start),
+        // unless a creation is already in flight: the send then goes into that chat.
+        let createsOnTurn = conversation.conversationID == nil && creating == nil && client.createsConversationOnTurn
         let conversationID: Int64
         if createsOnTurn {
             conversationID = 0
@@ -278,9 +288,25 @@ public final class ChatComposerModel {
                                        screenContext: screenContext, clientKey: clientKey,
                                        projectID: createsOnTurn ? projectID : nil)
         unanswered = (clientKey, content)
+        inFlightKey = clientKey
+        // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
+        let created = createsOnTurn ? AsyncStream.makeStream(of: Int64?.self) : nil
+        if let created {
+            creationFailure = nil
+            creating = Task {
+                for await id in created.stream { return id }
+                return nil
+            }
+        }
         let echo = await conversation.sendTurn(request)
-        if case .applied(.turn(let started))? = echo, let created = started.conversationID, conversation.conversationID == nil {
-            conversation.adopt(created)
+        inFlightKey = nil
+        if case .applied(.turn(let started))? = echo, let newID = started.conversationID, conversation.conversationID == nil {
+            conversation.adopt(newID)
+        }
+        if let created {
+            created.continuation.yield(conversation.conversationID)
+            created.continuation.finish()
+            creating = nil
         }
         switch echo {
         case .applied?:
@@ -300,6 +326,7 @@ public final class ChatComposerModel {
             // Unreachable past the patience: the engine may still have taken it, so the key is kept for a resend.
             if code != ChatConversationModel.unreachableCode { unanswered = nil }
             notice = ChatConversationModel.refusalLine(code: code, message: message)
+            if createsOnTurn { creationFailure = notice }
             return false
         case nil:
             return false
@@ -504,9 +531,13 @@ public final class ChatComposerModel {
         if shellFileHooks != nil {
             // Only the files frozen with it go, never the ones staged since.
             request.draft = ChatTurnDraft(text: head.content.draft, quotes: head.content.quotes.map(\.quote),
+                                          quoteIDs: head.content.quotes.map(\.id),
                                           frozenFilesKey: head.shellFiles?.key ?? "")
         }
+        // The composer that queued it is the one that settles it (`inFlightKey`, as for its own Send).
+        inFlightKey = clientKey
         let echo = await conversation.sendTurn(request)
+        inFlightKey = nil
         isSending = false
         queued.removeAll { $0.id == head.id }
         var unsent = head
@@ -644,7 +675,8 @@ public final class ChatComposerModel {
             screenContext: screenContext,
             clientKey: clientKey,
             projectID: projectID,
-            draft: ChatTurnDraft(text: content.draft, quotes: content.quotes.map(\.quote))
+            draft: ChatTurnDraft(text: content.draft, quotes: content.quotes.map(\.quote),
+                                 quoteIDs: content.quotes.map(\.id))
         )
     }
 
@@ -705,7 +737,11 @@ public final class ChatComposerModel {
         }
         importing.append(name)
         defer { importDone(name) }
-        guard let conversationID = await ensureConversation() else { return }
+        guard let conversationID = await ensureConversation() else {
+            // No chat to attach to: the creation's own reason (a refused chat_new or first turn), naming the file.
+            refuseImport(name, creationFailure ?? ChatConversationModel.couldNotSend)
+            return
+        }
         let (mime, size) = Self.facts(of: source)
         do {
             switch try await client.send(.attach(conversationID: conversationID, source: source)) {
@@ -820,22 +856,36 @@ public final class ChatComposerModel {
         draft = ""
     }
 
-    /// The conversation to send into: the open one, or a new one (the first send of a new chat).
+    /// The conversation to send into: the open one, or a new one (the first send of a new chat). Callers that come
+    /// while the new chat is being made wait for the same one.
     private func ensureConversation() async -> Int64? {
         if let id = conversation.conversationID { return id }
+        if let creating { return await creating.value }
+        let task = Task { await createConversation() }
+        creating = task
+        let id = await task.value
+        creating = nil
+        return id
+    }
+
+    private func createConversation() async -> Int64? {
+        creationFailure = nil
+        let line: String
         do {
             switch try await client.send(.new(projectID: projectID, routing: routing ?? ChatRouting(mode: "auto"))) {
             case .applied(.conversation(let id)):
                 conversation.adopt(id)
                 return id
             case let .refused(code, message):
-                notice = ChatConversationModel.refusalLine(code: code, message: message)
+                line = ChatConversationModel.refusalLine(code: code, message: message)
             case .applied:
-                notice = ChatConversationModel.couldNotSend
+                line = ChatConversationModel.couldNotSend
             }
         } catch {
-            notice = ChatConversationModel.couldNotSend
+            line = ChatConversationModel.couldNotSend
         }
+        notice = line
+        creationFailure = line
         return nil
     }
 

@@ -77,7 +77,7 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Memory.** When the Memory feature's **Chat surface** switch is on, the assistant starts each chat with a short map of what it remembers and can look things up. See [Memory](memory.md).
 
-**Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the setup assistant in Settings, without attachments, @-mentions or branches. Only the main chat, the target chat and the automation editor can act, through proposals; the others are draft-only. At most three replies across all of them run at once; a fourth shows **Queued**.
+**Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the setup assistant in Settings, without attachments, @-mentions or branches. All but the setup assistant act through proposals; on Codex, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
 
 **Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can also link a screen shown in your sidebar, such as **Inbox**; the link opens that tab.
 

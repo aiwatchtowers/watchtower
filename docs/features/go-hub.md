@@ -148,6 +148,14 @@ through the handlers' guarded writes. Migrations (`internal/hub/state/migrations
 - `00018_latency_steps` (live link R7, #1992) — `latency_samples` rebuilt in one transaction: `step` gains
   `event_read` and `nudge_saved`, and a `kind` column (`TEXT NOT NULL DEFAULT ''`, the action's kind name such as
   `board_target_create`; '' for `event_read` and for older rows) — still no id and no content.
+- `00019_late_echoes` (#2573) — `late_echoes(id AUTOINCREMENT, record_name, linked_at, echo)`: a held phone line's
+  later echo, owed in the transaction that removes its `held_session_lines` row (or stores its new reason) and removed
+  once the processor decided it (or refused it for good, `ErrNotDecided`; `ErrNoMailbox` keeps it). One per record
+  and link (a newer echo replaces it); written only between `StartRunning` and `StopRunning`, a failed write retried
+  on `DeliverHeld` passes after a 1 s–5 min backoff. `echo` is a `SealLocal` blob of the action's identity and outcome.
+- `00020_running_actions` (#2572) — `running_actions(record_name, linked_at, device_id, action_id, kind, entity_id,
+  action_seq, created_at)`, primary key (record name, link): a phone action running past its handler's deadline,
+  its identity only (no params, no result), until its late echo is written.
 
 New columns hold ids, counters, timestamps and error classes only; envelopes stay sealed. The only plaintext the
 sidecar keeps is today's: `held_session_lines.line` (a phone line held behind the owner's draft) and the Swift
@@ -979,10 +987,10 @@ The hub runs phone-started chat turns: `internal/chatstore` (the Go turn store) 
 
 The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features/inbox-core.md` for the feed and its writes), through the daemon's own tower: `runSyncDaemon` builds one `*tower.Tower` (`newDaemonTower`), serves it on the socket and hands it to `startGoHub` (`hub.Options.Tower`).
 
-- **Slices.** `sources.InboxSource` (only under `MobileSync` `allowed`, and only with a tower) builds one feed per cycle — `inbox.feed` through `Tower.Call` as the hub, `limit: 300` (`PhoneInboxLimit`), `clip: true` — outside any write transaction, shared by both kinds of one cycle (a build older than 5 s is not shared): `inbox_folder-<id>` (the `api.Folder` JSON plus `more`, the cards the cap left out, and `card_ids`, its cards' ids in the feed's order — the replica keeps no publish order, and card records stay order-free so a new card changes only its own record and its folder's; hidden folders flagged, the phone's screen models hide them) and `inbox_card-<id>` (the `api.Card` JSON). A card whose payload is past the envelope budget is published as a too-large notice (`inboxfeed.TooLargeSentence`, its ids, title, time and flags; no blocks, actions or approval), so one card never fails the kind. A failed build fails both kinds for the cycle, which keep their last records (the publisher logs the class). `ChangeTables` maps every table of `inboxfeed.ChangeTables` to both kinds. Under `workbench_only` neither kind is built and the switch deletes their records (POLICY-03).
+- **Slices.** `sources.InboxSource` (only under `MobileSync` `allowed`, and only with a tower) builds one feed per cycle — `inbox.feed` through `Tower.Call` as the hub, `limit: 300` (`PhoneInboxLimit`), `clip: true` — outside any write transaction, shared by the three kinds of one cycle (a build older than 5 s is not shared): `inbox_folder-<id>` (the `api.Folder` JSON plus `more`, the cards the cap left out, `more_waiting`, how many of those wait on the owner — both summed over the folder's `Feed.More` entries, the earlier fold's included —, and `card_ids`, its cards' ids in the feed's order — the replica keeps no publish order, and card records stay order-free so a new card changes only its own record and its folder's; hidden folders flagged, the phone's screen models hide them), `inbox_card-<id>` (the `api.Card` JSON) and `inbox_brief_day-<yyyy-MM-dd>` (#2427): the full day card of each of the root brief card's first `PhoneBriefDays` (7) `legacy.history` dates — today's day is the root `inbox_card-brief-<date>`, never repeated — each an `inbox.feed` `day` request through the same tower (`folder` = the brief card's, clipped, no Mac-only card, the tower reading at its own clock and zone for the root and the days alike), published like a card (projected legacy section, budget, fallback; a trimmed brief card keeps its `history` and `history_more`, so the root still lists the days the records hold). A card whose payload is past the envelope budget is published as a too-large notice (`inboxfeed.TooLargeSentence`, its ids, title, time and flags; no blocks, actions or approval), so one card never fails the kind. A failed root build fails all three kinds for the cycle, which keep their last records (the publisher logs the class); a failed day build fails `inbox_brief_day` alone, whole, so no day leaves on a partial set. No root brief card (no day left) means no `inbox_brief_day` record; the brief's feature switches only drop today's placeholder, so the days the tower still lists stay, as on the Mac. The day window and `group` move at local midnight with no write: the publisher's 60 s full diff (`FullDiffEvery`) rebuilds them. The day items are remembered while their key holds — the date of the root build on the hub's clock, the brief card's folder and the seven History rows' dates, read flags, stamps and titles —, the build was complete (one item per date asked), they are younger than 10 minutes (`briefDaysMaxAge`, the net with no change watch: about 10 minutes plus one full-diff period) and the nudges allow. The publisher tells a `slices.NudgedSource` before it marks its kind: `PublishNow` (an applied `inbox_act`'s nudges) is a hard nudge, which voids the memo at once; `PublishSoon` (the change watch, which marks every database kind on any commit, and the republishes) is soft, which the memo outlives while it is younger than 60 s (`briefDaysSoftAge`), so the daemon's own writes do not rebuild the seven every cycle. A Mac or other-process edit to a past day therefore shows on the phone within about 60 s plus up to one full-diff period (`FullDiffEvery`, so about 2 minutes at worst); a phone action, on the next cycle. The three Inbox sources keep two counters (hard, soft); a build remembers both as it began, so a nudge during it counts against its result (a hard one voids it, a soft one after 60 s) and none is lost. Telling before marking means a cycle that takes the mark always sees the count moved. A key change, a hard nudge, a soft one past 60 s, the age or a failed build builds the seven again; an idle full diff costs one root build. `ChangeTables` maps every table of `inboxfeed.ChangeTables` to the three kinds, and `inbox_act` nudges all three. Under `workbench_only` no Inbox kind is built and the switch deletes their records (POLICY-03).
 - **Legacy cards.** A legacy card keeps its typed section (`legacy.items` with UTC `stamp`/`end`: the phone draws plan times in its own zone) and carries it as a block document too; a card past the budget keeps only the document. `inboxlegacy.Project(section)` turns a legacy section into a block document validated with `blocks.Options{BuiltIn: true, PlanItemRefs: true}` (`PlanItemRefs` admits the `plan_item` ref, hub only, never a script): Morning brief as a "Plan · done of all" heading with its items (`plan_item` refs, "✓ " on a done one, no clock time) and an "Attention" heading with its lines (danger when high); Track my threads as the active tracks (`track` refs, "N new" as an accent badge) and a "Stopped · N" list; Idea finder as "To judge · N" and "Recent"; Thread briefs as one row per brief (its `action` ref); Messages as "N waiting · Mentions, DMs and replies" and "On your Mac". A list past the caps keeps its first rows and adds "N more on your Mac"; a section that does not project carries "Open it on your Mac." (`inboxlegacy.Unprojected`).
 - **Capability.** The heartbeat's `capabilities.inbox` is `on` under `allowed`, else `policy_off` with `inbox_reason: policy`; a hub without a tower sends no key (an older hub).
-- **`inbox_act`.** Params are the generated `inbox.act` request. The handler checks the grant `inboxfeed.ActGrant` names (`permissions` → `PermissionsAllowed`, `typing` → `TypingAllowed`, refusals worded through `withServerAllowStep`), then calls `inbox.act` with `Origin{Transport: "hub", Device}` — never the socket's signed-Desktop gate. `ok` is applied with the act's result; `refused` is failed with the tower's sentence and `result.code` (`not_found`; `changed`/`args_changed`/`reply_waiting` → `conflict`; `not_permitted`/`unsupported` → `not_supported`); `unknown` is `outcome_unknown`. It nudges `inbox_card` and `inbox_folder`, and is refused `not_supported` under `workbench_only` or without a tower.
+- **`inbox_act`.** Params are the generated `inbox.act` request. The handler checks the grant `inboxfeed.ActGrant` names (`permissions` → `PermissionsAllowed`, `typing` → `TypingAllowed`, refusals worded through `withServerAllowStep`), then calls `inbox.act` with `Origin{Transport: "hub", Device}` — never the socket's signed-Desktop gate. `ok` is applied with the act's result; `refused` is failed with the tower's sentence and `result.code` (`not_found`; `changed`/`args_changed`/`reply_waiting` → `conflict`; `not_permitted`/`unsupported` → `not_supported`); `unknown` is `outcome_unknown`. It nudges `inbox_card`, `inbox_folder` and `inbox_brief_day`, and is refused `not_supported` under `workbench_only` or without a tower.
 - **Exactly once.** `actions.KindOptions.NonIdempotentFor` decides per action from its params: `inbox_act` claims approve, retry, every press and Run Now begun before the handler (`inboxfeed.ActIdempotent`), so a hub stopped mid-apply answers `outcome_unknown` and never runs them again; a guarded verb is dispatched again after a restart and the tower's ledger answers its stored result. The table is pinned in `hub_contract_cases.json` (`inbox_act_idempotency`, read by Go and the Kit).
 - **Background applies.** A phone approve answers `applying` after the decision; the tool runs on the daemon's `towerBackground` (`ActDeps.Background`), which the daemon waits for, at most 30 s, after the hub and the socket stopped and before the database closes.
 
@@ -1062,3 +1070,94 @@ report milestones of `session_timeline` — still follow the state change's `sig
   (`SessionStateChanged`) and the loop (`takeDue`/`restore`/`requestNow`) under the runner's or the cadence's mutex;
   `restore` ORs a cut run's flags back and skips a run a later pass stamped, so a request that lands during a pass is
   never lost. The wake tokens are lock-free one-slot channels.
+
+## Inbox Tune from the phone (2026-12-02, #2427, ask #1997)
+
+The phone's Tune sheet runs on the Mac panel's embedded path, not on the chat engine: each turn is one composed `watchtower ai query --events v2 --persist --compose inbox_tuning` child ([tuning-chat.md](tuning-chat.md) "Turns compose in Go"), which takes the conversation's turn lock and writes every row of its turn. The hub only spawns it, reads its start from its events and can stop it; it is no engine session, so CHAT-03 does not count it.
+
+- **Kinds** (`internal/hub/actions/handlers/tune.go`, `tuneKinds`, kept apart from `chatKinds`: `relay_ops.json` and the engine's op lists do not cover them), each behind `chatGate` (chat on, the device's chat grant), and acting only on an `inbox_tuning` conversation (any other is `not_found`):
+  - `tune_start {folder_id, new, client_key}`: with `new` false the newest Tune chat of any folder (the Mac panel's rule), else (or with none) a new one in `folder_id` through the tower's `chat.new` as the hub. A repeated `client_key` answers the first id: a reuse answer is kept in the hub's memory (`tuneStarts`) until the hub restarts, and only a creation goes through the tower, whose ledger keeps the `chat.new` answer by request id. Result `{conversation_id}`.
+  - `tune_turn {conversation_id, text, client_key}`: turn id `hub-<client_key>` (a UUID-like token of at most 64 bytes). The answer waits for the child's start, judged by its events, never its exit status: `started` is the turn; without it the turn id is looked up first (a child can die after its start commit), so a row there is the turn (`already: true` when the child said `turn_exists` or busy); only with no row does the reason decide (`conversation_busy`, `not_found`, else `write_failed`). A resend while the same turn's child still runs never starts a second one (`ErrTuneTurnRunning`: `already: true`, else `outcome_unknown` "still starting"). Result `{conversation_id, turn_id, owner_message_id, already}`.
+  - `tune_cancel {conversation_id, turn_id}`: SIGTERM to the hub's own child of that turn, only from the phone that sent it (its reply ends partial). A reply the Mac runs is "This reply runs on the Mac — stop it there", another phone's "This reply was started from another phone — stop it there" (both `not_permitted`); a turn no longer holding the conversation is `already: true`. A Stop that lands while the child is still forking is held and sent right after the fork: `already: false` when delivered, `already: true` when the child had already ended (or never forked), `outcome_unknown` when the signal failed. A child is signalled at most once, whoever stops it (the phone, the hub's stop, a stop during the fork).
+  - `tune_feed_request {conversation_id, purpose open|prefetch}`: watches the chat's `tune_feed` record as `chat_feed_request` watches a chat (its own `TuneWatches`).
+- **Runner** (`internal/hub/tune_runner.go`, `hub.Options.Tune`, set by `cmd/sync.go` with the daemon's own binary, `--config` and resolved workspace; the database is the hub's). `TuneArgv` passes the text on stdin only (CHAT-04, `TestChat04_TuneTurnArgvCarriesNoContent`), `--owner-instructions`, `--purpose inbox_tune.chat`, and mounts the Tune tools (`--tools chat --surface inbox_tuning --context-type inbox_tuning --context-id <folder>`) only on a provider the registry runs as a CLI child (`providers.RunsChild`), else the turn is draft-only (AGENT-04, `TestTuneTurn_DraftOnlyOnARuntimeBProvider`, `TestTuneRunner_ToolTurnPassesTheRealBindingCheck`). The child is an owner call (BGAI-02, `TestBGAI02_TuneChildIsOwner`) in its own process group (a hub crash leaves it running to its end). At most 2 children run (`maxTuneChildren`: "Your Mac is answering two Tune chats — try again in a moment"); children are keyed by (conversation, turn). The hub's stop sends SIGTERM to every child and waits for their readers; a stopping hub starts none ("Your Mac is stopping Inbox Tune right now — try again in a moment"). A hub with chat but no runner answers `not_supported` ("Inbox Tune can't run on your Mac right now"). LLMUSAGE-01: `hub.(*tuneRunner).command` is in `knownNonLLMExec`.
+- **`tune_feed-<conversation>` record** (`internal/hub/slices/sources/tune_feed.go`): `{feed, running, stoppable, turn_id, started_by, proposals, notice, more}` — the feed in `chat_feed`'s shape with full parts, `running` while the turn lock is held by any process, `stoppable`/`turn_id`/`started_by` while a turn of the hub's own runs (only that phone shows Stop; a phone reopening mid-reply can stop it), the conversation's proposals (at most 50), the hub child's last `save_error` line (at most 2 000 bytes) and `more`. Capped at `MaxChatFeedBytes`. It is a database kind through `agent_actions` (every commit of another process republishes it: a Mac turn's rows, a decision), nudged on the child's events at most once a second and always on its exit; it is dropped with the chat kinds; the chat timer follows Tune watches and lock states (a `kill -9`'d child frees the lock with no commit). Published only while chat is on and a phone holds the chat grant (`AnyChatPhone`); a gone or non-Tune conversation is never published. A data kind of the sealer (`secure/record.go` `dataKinds`), sealed with the one data key every phone shares.
+- **Heartbeat** `capabilities.inbox_tune`: `on` from a hub that serves the Tune kinds while chat is on; absent otherwise and from an older hub, which answers the kinds as unknown. The phone shows Tune only with it.
+- **LIVE-01.** The hub's Tune readers (`tuneChatFolder`, `newestTuneChat`, `tuneTurnOwner`, `chatengine` `tuneWindowTx`/`tuneProposalsTx`) join `displayOnlyReadersAt` beside the composed turn's (Tune chats carry no Slack connector).
+- **v1 limits.** Each device stops only its own turns; no push for a reply that ends after the sheet closed; per-device revoke as in the main chat (one data key, records publish while any phone holds `chat`, actions gated per device). See [tuning-chat.md](tuning-chat.md) "v1 limits".
+- Fixtures: `WatchtowerKit/Tests/Fixtures/chat/tune.json`, read by the hub's `TestTuneKinds_MatchTheKitFixture` / `TestTuneFeed_PayloadMatchesTheKitFixture` and the phone's `TuneWireTests`.
+## Every failed echo carries a sentence (2026-12-02, #2570)
+
+A failed or expired echo always carries a message the phone can show as it is: a handler's empty message becomes
+`actions.FallbackMessage(reason)` (`failed`), an expiry `expiredOutcome()` ("Your tower did not get this in time —
+send it again"), an unknown or refused kind its own sentence, and a refusal that names nothing more specific
+`actions.RefusedMessage`. `outcome_unknown` never says the action did not happen; an `inbox_act` result the hub cannot
+decode is answered `outcome_unknown`, not `write_failed`. The Kit's `ActionReason.failureText` mirrors these
+sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and `PendingAction.hubMessage` /
+`failureText(fallback:)` give a screen the hub's sentence, else its reason's, else the screen's own.
+
+## Honest replies for session_stop, trimmed replays and write failures (2026-12-02, #2577)
+
+- **`session_stop`** needs the typing grant, as `session_interrupt` does (whoever may type Esc into a session may stop
+  it; the start grant is not asked for): a device not linked or without typing is `device_not_allowed` with "This
+  phone is not allowed to stop sessions" (plus `watchtower hub allow <device> typing` on a server hub); grants that
+  cannot be read are `write_failed` with "Your tower could not read this phone's permissions — try again" (as are a
+  start's, which no longer read as `device_not_allowed`). The phone mirrors it: `SessionActionsModel.canStop` takes
+  the same typing terms as `canInterrupt` (the tower's Allow and the phone's typing toggle), so Stop is not offered
+  where it would be refused.
+- **The Stop is launch-bound.** The handler reads the session's live run, then sends `StopLaunch(session, run)`
+  (`handlers.SessionPort`; `handlers.ErrRunChanged` is `sessionstart.ErrRunChanged`), so a session that relaunched
+  between the read and the Stop is never stopped in its place. On `ErrRunChanged` it reads the run again: nothing
+  running is `applied`; a new launch is `conflict` "This session restarted on your tower — stop it again if you mean
+  to".
+- **An ended session stays `applied`.** On a tower with a session host, a board session that has already ended (a
+  stop racing the session's own exit, or a Retry of a stop that worked) answers `applied` with no Stop sent — what the
+  phone asked for holds. Only a tower with no session host (`noSessionHost`, marked by `handlers.Hostless`), where
+  nothing can run, answers `session_not_running` ("This session is not running on your tower").
+- **A repeat whose ledger row is gone** (pruned after 8 days, a skip's row included, or a stored echo that cannot be
+  read) is answered `outcome_unknown` with its fallback sentence, no longer `applied`: its first answer may have
+  been a refusal (`Processor.repeat`).
+- **A write or read failure never shows its error text.** The handlers answer `write_failed` through `writeFailed(step,
+  err, sentence)`: the log line names the error by its class only (`failureClass`: a SQLite error's code and extended
+  code, `context canceled` / `context deadline exceeded`, else `logreason.With`), the phone gets a sentence ("Your
+  tower could not read this session — try again", …, or `FallbackMessage`). No new reason. An `ask_answer` re-run
+  whose answer is saved but whose kept delivery cannot be read is `applied` with no delivery, never `write_failed`.
+
+## Work past a handler's deadline (2026-12-02, #2572)
+
+- **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through
+  `withLateOutcome`: when their work outlasts the handlers' 30 s `DefaultTimeout` (a start placing a worktree and
+  waiting for its launch check, a write waiting on the database lock) the phone is answered `held` with no reason
+  (the Kit leaves the row as it was: a start stays on "Mac picked it up"), the work runs on, and its own outcome —
+  `applied` with `session_id`, or failed with its message — goes through `Processor.LateEcho` into the same record,
+  replacing the ledger's stored `held`. A late `applied` nudges the kind's `NudgeTable` slices first, as a pass does.
+  Before, the deadline answered `outcome_unknown` while the start went on, and the phone's Try again started a
+  second session.
+- **Kept until echoed.** From the deadline until that late echo is written the action is kept in sidecar
+  `running_actions` (00020: identity columns under the phone's link, never params). `Request.LinkedAt` carries the
+  link: `LateEcho` refuses (`ErrNotDecided`) an action of an earlier link, so after a re-link old work never settles
+  the new link's action of the same record name.
+- **Hub restarts.** `handlers.Running` (one per supervisor, so per process) holds the actions not yet decided in
+  this process (`live`: from the deadline until the late echo was written or kept) and the outcomes that ended while
+  no hub was attached (`done`); an action moves between them under one lock, so a new hub never takes live work for a
+  dead process's. The runtime attaches the hub with `StartRunning` once its write gate is set (`applyGate`), before
+  its passes run, and settles every kept row there, in the background (each write may take up to
+  `LateEchoWriteTimeout`; a paused hub queues it and writes nothing): live work goes on and echoes through the new hub
+  when it ends, an outcome that ended while detached is echoed as it was, and anything else — work of a process that
+  stopped — is echoed `outcome_unknown` ("Your tower restarted while applying this — check it there", params `{}`:
+  the Kit decodes params as an object). The rows are read before the kept outcomes are taken, so a failed read
+  loses none. `StopRunning`, in `wiring.close` after the passes stopped and before the processor goes, detaches both
+  late-echo writers (the running actions' and the held lines' `late_echoes`) and waits at most 2 s in all
+  (`stopRunningWait`, one deadline) for the echoes being written (each up to `LateEchoWriteTimeout`; a write past the
+  bound blocks no lock — it is counted, not locked — so the next hub's `StartRunning` never waits for it;
+  `stopHub` holds no `hubMu` there, but the supervisor's loop waits for the stop); a write still under way stays
+  live, so the next hub leaves it alone, and if it fails it is tried again through the hub attached since. A row
+  whose ledger never committed `held` (the hub stopped between the deadline and the apply's commit: the next pass
+  answers the begun action `outcome_unknown` itself) gets `ErrNotDecided` and is dropped silently. A late echo that
+  fails otherwise keeps its row; while the hub stays attached it is tried again by `Running.RetryDone` on the
+  `DeliverHeld` passes after a 1 s → 5 min backoff, else at the next `StartRunning`.
+- **Who wins.** One echo replaces a `held` ledger entry (`decideLate` under `Processor.mu`, and the ledger read again
+  inside the deciding write transaction, so a writer of a stopped hub that outlived the stop bound never overwrites a
+  final the next hub decided): the work's own echo or a later process's `outcome_unknown`, whichever comes first; the other gets
+  `ErrNotDecided`. A deadline answered without a late-echo writer, or whose row cannot be stored, stays
+  `outcome_unknown` as before.

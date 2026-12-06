@@ -20,6 +20,7 @@ import (
 	"watchtower/internal/config"
 	"watchtower/internal/connectplay"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	"watchtower/internal/instructions"
 	"watchtower/internal/llmusage"
 	"watchtower/internal/logredact"
@@ -56,6 +57,7 @@ var (
 	aiFlagTurn              string
 	aiFlagContextType       string
 	aiFlagContextID         string
+	aiFlagChatWorkbench     int64 // --chat-workbench: the hint of tools.ResolveChatWorkbench
 	aiFlagEvents            string
 	aiFlagReadFolder        string
 	// aiFlagReadFolderAsk names a spec/plan review ask whose reviewer's
@@ -82,7 +84,8 @@ var (
 
 // queryPurposes are the --purpose values ai query accepts: embedded chats
 // whose turns the usage ledger shows apart from the plain chat.
-var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true, "ask.explain": true}
+var queryPurposes = map[string]bool{"spec_review.discuss": true, "review.reviewer": true, "ask.explain": true,
+	"decision.discuss": true, inboxtune.ChatPurpose: true}
 
 var aiCmd = &cobra.Command{
 	Use:   "ai",
@@ -189,6 +192,7 @@ func init() {
 	aiQueryCmd.Flags().StringVar(&aiFlagTurn, "turn", "", "turn id for --tools chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagContextType, "context-type", "", "chat context type (e.g. target)")
 	aiQueryCmd.Flags().StringVar(&aiFlagContextID, "context-id", "", "chat context id")
+	aiQueryCmd.Flags().Int64Var(&aiFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --tools chat when the chat's context names none (the New automation chat's)")
 	aiQueryCmd.Flags().StringVar(&aiFlagEvents, "events", "v1", "output protocol: v1 (text/reset/session_id/done) or v2 (chat events)")
 	aiQueryCmd.Flags().StringVar(&aiFlagReadFolder, "read-folder", "",
 		"run in this workbench folder with the provider's own read-only file tools (claude, codex); exit 2 if it is not a workbench folder")
@@ -198,8 +202,12 @@ func init() {
 		"run, like --read-folder, in the folder diff review round N was taken from; exit 2 if it is no such round")
 	aiQueryCmd.Flags().BoolVar(&aiFlagPersist, "persist", false,
 		"save the turn's rows here (an embedded chat): needs --events v2, --conversation and --turn; owner_text rides --prompt-stdin")
+	aiQueryCmd.Flags().StringVar(&aiFlagCompose, "compose", "",
+		"build the turn's prompts from the database (inbox_tuning only, with --persist): stdin's prompt is the owner's text, and no system_prompt")
+	aiQueryCmd.Flags().Int64Var(&aiFlagExpectReply, "expect-reply", 0,
+		"with --compose: the reply this Retry reruns; refused (stale_retry, nothing written) when a newer reply is in the chat")
 	aiQueryCmd.Flags().StringVar(&aiFlagPurpose, "purpose", "",
-		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain); exit 2 on any other value")
+		"record this query's LLM calls under this usage purpose (spec_review.discuss, review.reviewer, ask.explain, decision.discuss, inbox_tune.chat); exit 2 on any other value")
 }
 
 // queryContext tags ctx with the --purpose value for the LLM usage ledger.
@@ -307,6 +315,33 @@ func queryInput(args []string, stdin io.Reader) (prompt, systemPrompt string, er
 	return q.Prompt, q.SystemPrompt, nil
 }
 
+// childDBPath is dbPath as a CLI child's MCP server is handed it: the
+// child runs in another folder (codex in a neutral folder or the read
+// folder, a chat in its own), where a relative path would open another
+// database. A relative path — and a relative "file:" URI — is anchored to
+// this process's folder by plain joining, never cleaned: "link/../wt.db"
+// stays the file the OS resolves through the link, as this process opens
+// it. ":memory:", an absolute path and an absolute URI are kept; so is
+// the path when the folder cannot be read.
+func childDBPath(dbPath string) string {
+	path, uri := dbPath, strings.HasPrefix(dbPath, "file:")
+	if uri {
+		path = strings.TrimPrefix(dbPath, "file:")
+	}
+	if path == "" || path == ":memory:" || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "?") {
+		return dbPath
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return dbPath
+	}
+	anchored := strings.TrimSuffix(cwd, "/") + "/" + path
+	if uri {
+		return "file:" + anchored
+	}
+	return anchored
+}
+
 func runAIQuery(cmd *cobra.Command, args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	if aiFlagEvents != "v1" && aiFlagEvents != "v2" {
@@ -325,6 +360,16 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, fmt.Sprintf("unknown chat surface %q", aiFlagSurface))
 		return nil
 	}
+	if err := checkChatWorkbenchFlag(aiFlagChatWorkbench); err != nil {
+		emitError(enc, err.Error())
+		return nil
+	}
+	if aiFlagTools == "chat" {
+		if err := checkTuningBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType); err != nil {
+			emitError(enc, err.Error())
+			return nil
+		}
+	}
 	// Before the config/DB work below, so a writer feeding a large prompt on
 	// stdin is not kept waiting (the Desktop tolerates a CLI that exits
 	// before reading — see WatchtowerAIService.feedStdin).
@@ -332,9 +377,17 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		emitError(enc, err.Error())
 		return nil
 	}
+	if err := checkQueryCompose(cmd); err != nil {
+		emitError(enc, err.Error())
+		return nil
+	}
 	prompt, systemPrompt, err := queryInput(args, os.Stdin)
 	if err != nil {
 		emitError(enc, err.Error())
+		return nil
+	}
+	if aiFlagCompose != "" && systemPrompt != "" {
+		emitError(enc, "--compose builds the system prompt: send none")
 		return nil
 	}
 
@@ -374,9 +427,27 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		dbPath = cfg.DBPath()
 	}
 
-	readFolder, err := resolveReadFolder(cmd, dbPath)
+	readFolder, err := resolveReadFolder(cmd, dbPath, cfg.AI.Provider)
 	if err != nil {
 		return err
+	}
+
+	// A composed turn's prompts are Go's; the owner's instructions are
+	// appended to its system prompt below, once, as for every embedded
+	// chat. Its turn lock is held to the process's end, after the persisted
+	// turn's final write (defers run in reverse).
+	if aiFlagCompose != "" {
+		ignoreSIGPIPE()
+		composed, err := beginCompose(dbPath, prompt)
+		if err != nil {
+			emitComposeError(enc, err)
+			return nil
+		}
+		defer composed.release()
+		systemPrompt, prompt = composed.system, composed.prompt
+		if composeBeforeStartHook != nil {
+			composeBeforeStartHook()
+		}
 	}
 
 	if aiFlagOwnerInstructions && systemPrompt != "" {
@@ -421,6 +492,11 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		// The owner's row and the reply's placeholder are on disk before the
 		// provider runs; a failed write sends nothing.
 		if persisted, err = beginQueryPersist(ctx, cfg, dbPath, os.Stdout); err != nil {
+			if aiFlagCompose != "" {
+				// Deleted between compose and the start commit: not_found.
+				emitComposeError(enc, composeNotFound(err))
+				return nil
+			}
 			emitError(enc, err.Error())
 			return nil
 		}
@@ -741,12 +817,13 @@ func refuseQuery(enc *json.Encoder, err error) error {
 // resolveReadFolder resolves --read-folder to the folder of a workbench in
 // the database at dbPath: absolute, symlinks resolved, an existing directory
 // bound to a workbench (a subfolder is not). "" without the flag. Any
-// refusal is a usage error (exit 2), as is combining it with --tools: a
-// read-folder run mounts no write tool. --read-folder-ask N instead names the
-// folder by a spec/plan review ask (resolveReviewReadFolder), and
-// --read-folder-round N by a diff review round (resolveRoundReadFolder);
-// each excludes the other two and --tools the same way.
-func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
+// refusal is a usage error (exit 2), as is combining it with --tools other
+// than `--tools chat` on a provider with the chat gate (readFolderToolsErr).
+// --read-folder-ask N instead names the folder by a spec/plan review ask
+// (resolveReviewReadFolder), and --read-folder-round N by a diff review
+// round (resolveRoundReadFolder); each excludes the other two, and takes
+// --tools the same way.
+func resolveReadFolder(cmd *cobra.Command, dbPath, provider string) (string, error) {
 	// An explicit id flag is a request even at 0: refused, never ignored.
 	roundGiven := cmd.Flags().Changed("read-folder-round")
 	askGiven := cmd.Flags().Changed("read-folder-ask")
@@ -754,8 +831,8 @@ func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
 		if aiFlagReadFolder != "" || askGiven {
 			return "", usageError("give one of --read-folder, --read-folder-ask or --read-folder-round")
 		}
-		if aiFlagTools != "" {
-			return "", usageError("--read-folder-round runs without --tools")
+		if err := readFolderToolsErr("--read-folder-round", provider); err != nil {
+			return "", err
 		}
 		return resolveRoundReadFolder(dbPath, aiFlagReadFolderRound)
 	}
@@ -763,16 +840,16 @@ func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
 		if aiFlagReadFolder != "" {
 			return "", usageError("give --read-folder or --read-folder-ask, not both")
 		}
-		if aiFlagTools != "" {
-			return "", usageError("--read-folder-ask runs without --tools")
+		if err := readFolderToolsErr("--read-folder-ask", provider); err != nil {
+			return "", err
 		}
 		return resolveReviewReadFolder(dbPath, aiFlagReadFolderAsk)
 	}
 	if aiFlagReadFolder == "" {
 		return "", nil
 	}
-	if aiFlagTools != "" {
-		return "", usageError("--read-folder runs without --tools")
+	if err := readFolderToolsErr("--read-folder", provider); err != nil {
+		return "", err
 	}
 	abs, err := filepath.Abs(aiFlagReadFolder)
 	if err != nil {
@@ -800,6 +877,27 @@ func resolveReadFolder(cmd *cobra.Command, dbPath string) (string, error) {
 		return "", usageError("--read-folder %s: %v", aiFlagReadFolder, err)
 	}
 	return f.FolderPath, nil
+}
+
+// readFolderToolsErr refuses --tools on a read-folder run (flag names the
+// folder flag), except `--tools chat` on a provider whose capability row has
+// the chat gate (chat workbench parity spec 2026-12-03, §1): there every
+// tool call of the run can be held for the owner. A provider without it
+// (codex, whose shell reads anything under its read-only sandbox) keeps the
+// folder run tool-free, so no write tool or Quick Connection is a way out
+// for what it read. A routed run checks the provider it selects
+// (toolRouteProvider.checkLeaf).
+func readFolderToolsErr(flag, provider string) error {
+	switch {
+	case aiFlagTools == "":
+		return nil
+	case aiFlagTools == "chat" && providers.CapsOf(provider).ChatGate:
+		return nil
+	case aiFlagTools == "chat":
+		return usageError("%s with --tools chat needs a provider with the chat gate; the %s provider runs it without --tools", flag, provider)
+	default:
+		return usageError("%s runs without --tools (or with --tools chat on a provider with the chat gate)", flag)
+	}
 }
 
 // resolveReviewReadFolder is --read-folder-ask's folder: the one the reviewer
@@ -882,6 +980,9 @@ func chatMCPArgs() []string {
 	args := []string{"--chat", "--surface", aiFlagSurface, "--conversation", strconv.FormatInt(aiFlagConversation, 10), "--turn", aiFlagTurn}
 	if aiFlagContextType != "" {
 		args = append(args, "--context-type", aiFlagContextType, "--context-id", aiFlagContextID)
+	}
+	if aiFlagChatWorkbench > 0 {
+		args = append(args, "--"+chatWorkbenchFlag, strconv.FormatInt(aiFlagChatWorkbench, 10))
 	}
 	return args
 }

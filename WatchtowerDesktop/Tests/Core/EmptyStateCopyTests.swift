@@ -6,7 +6,7 @@ final class EmptyStateCopyTests: XCTestCase {
     /// EmptyStateCopyCoverageTests sweeps the real enum).
     private let covered = [
         "catchUp", "briefings", "dayPlan", "inbox", "ideas", "calendar", "targets", "tracks", "projects", "automations",
-        "digests", "people", "memory", "workload", "blockers", "projectMap", "releases", "statistics",
+        "digests", "people", "memory", "statistics",
         "inboxMessages", "inboxFolder", "inboxWatchman"
     ]
 
@@ -24,13 +24,13 @@ final class EmptyStateCopyTests: XCTestCase {
     }
 
     /// The Inbox's root, empty, speaks of automations and offers New
-    /// Artifact… (inbox builder B); the Getting ready card keeps what the
+    /// Automation…, the list header's "+" (inbox builder B, Inbox redesign); the Getting ready card keeps what the
     /// Inbox holds. The Automations filter's copy left with the filters.
     func testInboxCopySaysProposalsAndReminders() throws {
         let root = try XCTUnwrap(copy("inbox"))
         XCTAssertEqual(root.title, "Your Inbox is empty")
         XCTAssertEqual(root.landsHere, "Automations put what they make here.")
-        XCTAssertEqual(root.primaryAction, .tabAction(label: "New Artifact…"))
+        XCTAssertEqual(root.primaryAction, .tabAction(label: "New Automation…"))
         XCTAssertEqual(
             EmptyStateCopyTable.featureCard(.inbox, briefingHour: 8).whatItIs,
             "Your day, messages, tracks, ideas and automation cards that need you.")
@@ -42,7 +42,7 @@ final class EmptyStateCopyTests: XCTestCase {
         let folder = try XCTUnwrap(EmptyStateCopyTable.copy(for: "inboxFolder", briefingHour: 8, folderTitle: "Release"))
         XCTAssertEqual(folder.title, "Nothing in Release yet")
         XCTAssertEqual(folder.landsHere, "Move an automation here from its ⋯ menu, or make a new one.")
-        XCTAssertEqual(folder.primaryAction, .tabAction(label: "New Artifact…"))
+        XCTAssertEqual(folder.primaryAction, .tabAction(label: "New Automation…"))
         let approvals = try XCTUnwrap(copy("inboxApprovals"))
         XCTAssertEqual(approvals.title, "Nothing waits for your approval")
         XCTAssertNil(approvals.primaryAction)

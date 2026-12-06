@@ -158,6 +158,44 @@ func TestTerminalSessionMergedShareWire(t *testing.T) {
 	}
 }
 
+func TestCodexVisiblePermissionDialogDrivesTheCardAndCounts(t *testing.T) {
+	r := newSessionRig(t)
+	project := insertWorkbench(t, r.d, "acme", "/tmp/acme")
+	id := insertSession(t, r.d, project, sessionSeed{kind: "codex"})
+	live := Liveness{Runs: map[int64]time.Time{id: r.started}, CodexPermissionPrompts: map[int64]bool{}}
+	source := TerminalSessions(r.d, TerminalSessionOptions{Liveness: func() Liveness { return live }})
+	cases := []struct {
+		name, hook string
+		prompt     *bool
+		kind       string
+		timed      bool
+	}{
+		{"auto review while the UI keeps working", "approval", ptr(false), "working", false},
+		{"real dialog before the hook", "working", ptr(true), "needs_approval", false},
+		{"real dialog with the hook", "approval", ptr(true), "needs_approval", true},
+		{"no screen signal", "approval", nil, "needs_approval", true},
+		{"other hook states still resolve normally", "waiting", ptr(false), "stopped", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r.setState(id, stateSeed{state: ptr(tc.hook)})
+			delete(live.CodexPermissionPrompts, id)
+			if tc.prompt != nil {
+				live.CodexPermissionPrompts[id] = *tc.prompt
+			}
+			p := payloads(t, source)[id]
+			_, timed := p["state_at"]
+			if p["state_kind"] != tc.kind || timed != tc.timed {
+				t.Fatalf("card kind %v, has time %v, want %s, %v", p["state_kind"], timed, tc.kind, tc.timed)
+			}
+			counts := countsOf(t, r.d, source)[project]
+			if (counts.NeedsApproval == 1) != (tc.kind == "needs_approval") {
+				t.Fatalf("workbench counts %+v for %s", counts, tc.kind)
+			}
+		})
+	}
+}
+
 // Every kind of §4b, resolved from the stored row, carries the Mac's tone,
 // caption and glyph (SessionStatePresentation).
 func TestEveryStateKindPublishesTheMacsPresentation(t *testing.T) {

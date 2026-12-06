@@ -68,6 +68,35 @@ const (
 	// CodeWorkDirUnsafe: the chat's working folder is not private (a symlink
 	// or another user's directory) — the owner must delete it.
 	CodeWorkDirUnsafe = "workdir_unsafe"
+	// CodeWorkbenchFolderUnavailable: the chat's workbench folder is there
+	// but cannot be used (no access, a disk not mounted, gone mid-session):
+	// the owner restores access or reopens the chat — never deletes it.
+	CodeWorkbenchFolderUnavailable = "workbench_folder_unavailable"
+	// CodeToolsUnverified: a reply with no text whose recorded tool calls
+	// could not be read (the Mac's embedded engine). A pre-approved tool may
+	// already have run, so the turn is never retried.
+	CodeToolsUnverified = "tools_unverified"
+)
+
+// Reasons a composed Tune turn (`ai query --persist --compose
+// inbox_tuning`) gives on CodeInternal before it starts, writing nothing.
+// No new code: a client reads them as it reads quota_exhausted on
+// rate_limit.
+const (
+	// ReasonConversationBusy: another process's turn holds the
+	// conversation's turn lock (chat_turns/<conversation>.lock); retryable.
+	ReasonConversationBusy = "conversation_busy"
+	// ReasonTurnExists: a row with the turn's id is already in the
+	// conversation (a replacement hub's second child for one client key).
+	ReasonTurnExists = "turn_exists"
+	// ReasonNotFound: the conversation is gone, or it is not an Inbox Tune
+	// chat; nothing was written.
+	ReasonNotFound = "not_found"
+	// ReasonStaleRetry: a Retry named the reply it reruns
+	// (--expect-reply) and, under the turn lock, a newer reply is in the
+	// conversation (another device's turn landed meanwhile), or the lookup
+	// failed; nothing was written.
+	ReasonStaleRetry = "stale_retry"
 )
 
 // Commands read from stdin.

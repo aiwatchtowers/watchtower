@@ -1,5 +1,5 @@
 import WatchtowerKit
-import WatchtowerSync
+@testable import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -98,5 +98,148 @@ final class AutomationRunWiringTests: XCTestCase {
         let rows = try store.pendingActions()
         XCTAssertEqual(rows.count, 1)
         XCTAssertEqual(rows.first?.state, .pending)
+    }
+
+    /// #2576: the applied echo removes the run's row before the workbench slice shows the run; the run's overlay
+    /// keeps the row on Running (not Run again) until the slice shows it running or a newer last run.
+    func testAnAppliedRunShowsRunningUntilTheSliceShowsIt() async throws {
+        let store = try TestPhone.replica()
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        let book = OverlayBook(hubID: "hub-a")
+        let writer = BoardWriter.sending(through: outbox, store: store, overlays: book) { self.now }
+        var snapshot = try demoSnapshot(now: now)
+        let release = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        XCTAssertEqual(release.state, .runnable)
+        try await writer.runAutomation(release, workbenchID: DemoSeed.acmeID, confirmed: true)
+
+        var echo = try XCTUnwrap(store.pendingActions().first).action
+        echo.status = .applied
+        echo.result = ["run_id": .integer(5), "coalesced": .bool(false)]
+        try await outbox.applyEcho(echo)
+        book.receiveEcho(echo, now: now.addingTimeInterval(1))
+        snapshot.pending = try store.pendingActions()
+        XCTAssertTrue(snapshot.pending.isEmpty, "applied removed the row")
+
+        let applied = snapshot.applying(book.reconcile(with: snapshot, now: now.addingTimeInterval(1)))
+        XCTAssertEqual(model(applied).rows[0].action, .running)
+
+        // The slice shows the run: the overlay goes and the Mac's state decides.
+        var ran = snapshot
+        ran.workbenches = try ran.workbenches.map { workbench in
+            guard workbench.id == DemoSeed.acmeID else { return workbench }
+            return try ranRelease(at: now.addingTimeInterval(5))
+        }
+        let caughtUp = ran.applying(book.reconcile(with: ran, now: now.addingTimeInterval(6)))
+        XCTAssertTrue(caughtUp.overlays.isEmpty)
+        XCTAssertEqual(model(caughtUp).rows[0].action, .run)
+    }
+
+    /// Review #2576: before the echo the run is on its way (Sending, not Running); a slice that already shows the
+    /// run (running, or a newer last run) clears the overlay before the echo; an unchanged record keeps it, and
+    /// the echo turns it to Running.
+    func testARunsOverlayFollowsTheSliceAndOnlyTheEchoReadsRunning() throws {
+        let snapshot = try demoSnapshot(now: now)
+        let release = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        func runBook() -> OverlayBook {
+            let book = OverlayBook(hubID: "hub-a")
+            book.add(book.overlay(
+                actionID: "r1", entityID: release.id,
+                expected: .automationRun(workbenchID: DemoSeed.acmeID, lastRunAt: release.lastRunAt), createdAt: now))
+            return book
+        }
+
+        let unchanged = runBook()
+        let sent = snapshot.applying(unchanged.reconcile(with: snapshot, now: now))
+        XCTAssertEqual(model(sent).rows[0].action, .sending(BoardWriteText.waitingForMac), "the demo has no heartbeat")
+        unchanged.receiveEcho(appliedEcho("r1"), now: now.addingTimeInterval(1))
+        XCTAssertEqual(model(snapshot.applying(unchanged.reconcile(with: snapshot, now: now.addingTimeInterval(2)))).rows[0].action, .running)
+
+        for shown in [try workbench(release: ["state": "running"]), try workbench(release: ["last_run_at": DemoSeed.JSON.stamp(now)])] {
+            let book = runBook()
+            var caughtUp = snapshot
+            caughtUp.workbenches = caughtUp.workbenches.map { $0.id == DemoSeed.acmeID ? shown : $0 }
+            XCTAssertTrue(book.reconcile(with: caughtUp, now: now.addingTimeInterval(1)).isEmpty, "the slice shows the run")
+        }
+    }
+
+    /// #2583: a run the hub answered (`held` with no reason — past its deadline, #2572, or ahead of a gap — or
+    /// `received`) reads Received by your tower, not Sending…, until its own echo; Sending… stays only until that
+    /// first answer.
+    func testAnAnsweredRunReadsReceivedByYourTowerUntilItsResult() throws {
+        var snapshot = try demoSnapshot(now: now)
+        let release = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        let book = OverlayBook(hubID: "hub-a")
+        book.add(book.overlay(
+            actionID: "r1", entityID: release.id,
+            expected: .automationRun(workbenchID: DemoSeed.acmeID, lastRunAt: release.lastRunAt), createdAt: now))
+        func action(_ rows: [PendingAction], inFlight: Set<String> = []) -> WorkbenchAutomationsModel.Row.Action {
+            snapshot.pending = rows
+            return model(snapshot.applying(book.reconcile(with: snapshot, now: now.addingTimeInterval(2))), inFlight: inFlight).rows[0].action
+        }
+        let received = WorkbenchAutomationsModel.Row.Action.sending(AutomationRunText.receivedByTower)
+
+        XCTAssertEqual(action([runRow()]), .sending(BoardWriteText.waitingForMac), "no answer yet: the demo has no heartbeat")
+        XCTAssertEqual(action([runRow(answeredAt: now)]), received, "a reason-less held")
+        XCTAssertEqual(action([runRow(echoStatus: .received)]), received)
+        XCTAssertEqual(
+            action([runRow(answeredAt: now)], inFlight: [BoardWriter.key(.automationRun, BoardWriter.automationRecordName(release.id))]),
+            .sending(BoardWriteText.waitingForMac), "a new send is on its way"
+        )
+
+        // The final echo replaces it as before: applied reads Running until the slice shows the run…
+        book.receiveEcho(appliedEcho("r1"), now: now.addingTimeInterval(1))
+        XCTAssertEqual(action([]), .running)
+
+        // …and a refusal offers Run again with its message.
+        snapshot.pending = [runRow(state: .failed)]
+        let refused = model(snapshot).rows[0]
+        XCTAssertEqual(refused.action, .run)
+        XCTAssertEqual(refused.failure?.message, AutomationRunText.runFailed)
+    }
+
+    /// The run is sent with the automation as the replica holds it at the send, not as a confirmation captured it.
+    func testTheRunIsSentWithTheCurrentRecord() throws {
+        var snapshot = try demoSnapshot(now: now)
+        let opened = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        let newer = try ranRelease(at: now)
+        snapshot.workbenches = snapshot.workbenches.map { $0.id == DemoSeed.acmeID ? newer : $0 }
+        let current = WorkbenchAutomationsModel.current(opened, workbenchID: DemoSeed.acmeID, in: snapshot)
+        XCTAssertEqual(current.lastRunAt, newer.automations?.first?.lastRunAt)
+        XCTAssertNotEqual(current.lastRunAt, opened.lastRunAt)
+    }
+
+    /// The Release notes run's outbox row "r1".
+    private func runRow(state: PendingAction.State = .pending, echoStatus: ActionStatus? = nil, answeredAt: Date? = nil) -> PendingAction {
+        PendingAction(
+            id: "r1",
+            action: ActionRequestPayload(
+                id: "r1", kind: .automationRun, entityID: "71", createdAt: now, deviceID: DemoSeed.device.deviceID),
+            entityRecordName: BoardWriter.automationRecordName(71), createdAt: now, state: state, errorMessage: nil,
+            reason: nil, result: nil, echoStatus: echoStatus, actionSeq: 1, epoch: nil, delivery: .sent,
+            undeliveredReason: nil, answeredAt: answeredAt)
+    }
+
+    private func appliedEcho(_ id: String) -> ActionRequestPayload {
+        var echo = ActionRequestPayload(
+            id: id, kind: .automationRun, entityID: "71", createdAt: now, deviceID: DemoSeed.device.deviceID)
+        echo.status = .applied
+        return echo
+    }
+
+    /// The demo Acme workbench whose Release notes finished a run at `at`.
+    private func ranRelease(at: Date) throws -> Workbench {
+        try workbench(release: ["last_run_at": DemoSeed.JSON.stamp(at)])
+    }
+
+    /// The demo Acme workbench with Release notes' wire fields replaced by `fields`.
+    private func workbench(release fields: [String: Any]) throws -> Workbench {
+        let slice = try XCTUnwrap(DemoSeed.workbenchSlices(now: now).first {
+            $0.0 == .workbench && ($0.1["id"] as? Int64) == DemoSeed.acmeID
+        })
+        var json = slice.1
+        var automations = try XCTUnwrap(json["automations"] as? [[String: Any]])
+        automations[0].merge(fields) { _, new in new }
+        json["automations"] = automations
+        return try mirror(Workbench.self, json)
     }
 }

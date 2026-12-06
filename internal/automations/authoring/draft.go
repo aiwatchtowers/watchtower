@@ -146,7 +146,7 @@ func NewDraftAutomation(d Deps) *tools.Tool {
 			"status \"stopped\" (not a failure; dry-run the saved recipe from its card to see the rest).",
 		InputSchema: draftSchema(),
 		Access:      tools.AccessRead,
-		Surfaces:    []string{"main", tools.AutomationEditorSurface},
+		Surfaces:    tools.AllChatSurfaces(),
 		Execute: func(ctx context.Context, _ *db.DB, call tools.Call) (any, error) {
 			return draft(ctx, d, call)
 		},

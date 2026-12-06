@@ -122,3 +122,79 @@ func TestUndoWatchmanRelevance_RecomputesProgress(t *testing.T) {
 	assert.NotEqual(t, "2020-01-01T00:00:00Z", updated)
 	assert.Equal(t, "todo", targetStatus(t, d, leaf))
 }
+
+// Undo on a leaf whose close rolled its parent up reports the parent: the
+// Desktop reports it as the owner's write with the leaf.
+func TestUndoWatchmanRelevance_ReportsRolledUpParent(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	parent := SeedTestWorkbenchTarget(t, d, wb, sql.NullInt64{}, "parent")
+	item, leaf := closedRelevanceLeaf(t, d, wb, sql.NullInt64{Int64: parent, Valid: true}, "in_progress", "done")
+	require.Equal(t, "done", targetStatus(t, d, parent), "the close rolled the parent up")
+
+	var applied bool
+	var rolledUp []int64
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		applied, rolledUp, err = UndoWatchmanRelevanceTx(tx, item, time.Now())
+		return err
+	}))
+	assert.True(t, applied)
+	assert.Equal(t, []int64{parent}, rolledUp)
+	assert.Equal(t, "in_progress", targetStatus(t, d, leaf))
+	assert.NotEqual(t, "done", targetStatus(t, d, parent))
+}
+
+// Each guard clause of the undo read: applied=false and nothing written —
+// the leaf keeps its status, no history row, owner_kept and owner_done_at
+// as they were.
+func TestUndoWatchmanRelevance_GuardClausesWriteNothing(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(d *DB, item, leaf int64) error
+	}{
+		{"overridden", func(d *DB, item, _ int64) error {
+			_, err := d.Exec(`UPDATE watchman_items SET outcome = 'overridden' WHERE id = ?`, item)
+			return err
+		}},
+		{"owner kept", func(d *DB, _, leaf int64) error {
+			_, err := d.Exec(`UPDATE watchman_relevance SET owner_kept = 1 WHERE target_id = ?`, leaf)
+			return err
+		}},
+		{"no closed history row", func(d *DB, _, leaf int64) error {
+			_, err := d.Exec(`UPDATE watchman_relevance SET closed_history_id = 0 WHERE target_id = ?`, leaf)
+			return err
+		}},
+		{"not a relevance item", func(d *DB, item, _ int64) error {
+			_, err := d.Exec(`UPDATE watchman_items SET kind = 'merge' WHERE id = ?`, item)
+			return err
+		}},
+		{"already undone", func(d *DB, item, _ int64) error {
+			_, err := d.Exec(`UPDATE watchman_items SET owner_done_at = '2026-11-17T07:00:00Z' WHERE id = ?`, item)
+			return err
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := openTestDB(t)
+			wb := newTestWorkbench(t, d)
+			item, leaf := closedRelevanceLeaf(t, d, wb, sql.NullInt64{}, "in_progress", "done")
+			require.NoError(t, c.setup(d, item, leaf))
+			history := lastHistoryID(t, d, leaf)
+			var kept int
+			require.NoError(t, d.QueryRow(`SELECT owner_kept FROM watchman_relevance WHERE target_id = ?`, leaf).Scan(&kept))
+			var doneAt sql.NullString
+			require.NoError(t, d.QueryRow(`SELECT owner_done_at FROM watchman_items WHERE id = ?`, item).Scan(&doneAt))
+
+			assert.False(t, undoRelevance(t, d, item, time.Date(2026, 11, 17, 8, 0, 0, 0, time.UTC)))
+			assert.Equal(t, "done", targetStatus(t, d, leaf))
+			assert.Equal(t, history, lastHistoryID(t, d, leaf), "no history row")
+			var keptAfter int
+			require.NoError(t, d.QueryRow(`SELECT owner_kept FROM watchman_relevance WHERE target_id = ?`, leaf).Scan(&keptAfter))
+			assert.Equal(t, kept, keptAfter)
+			var doneAtAfter sql.NullString
+			require.NoError(t, d.QueryRow(`SELECT owner_done_at FROM watchman_items WHERE id = ?`, item).Scan(&doneAtAfter))
+			assert.Equal(t, doneAt, doneAtAfter)
+		})
+	}
+}

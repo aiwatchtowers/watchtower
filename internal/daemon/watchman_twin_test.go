@@ -13,6 +13,7 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/watchmanact"
 )
 
 // fakeTwin counts the worker's passes.
@@ -263,4 +264,25 @@ func TestWatchmanRelevancePhase_OwnLoop(t *testing.T) {
 		require.Equal(t, int32(3), twin.starts.Load(), "no pass while paused")
 		stop()
 	})
+}
+
+// The twin's wiring carries every seam the drive, the starts and the stall
+// watch call: a nil one would be a nil-function panic on a live install.
+func TestWatchmanTwinDeps_Wired(t *testing.T) {
+	d, _, _ := newBackfillDaemon(t)
+	live := func(context.Context, int64) (askanswer.LiveRun, bool, error) { return askanswer.LiveRun{}, false, nil }
+	start := func(context.Context, int64, int64, string) (int64, error) { return 0, nil }
+	stop := func(context.Context, int64, uint64) error { return nil }
+	startIn := func(context.Context, watchmanact.StartPlace) (int64, error) { return 0, nil }
+	feed := func(context.Context, int64, int) ([]string, error) { return nil, nil }
+	deps := d.watchmanTwinDeps(nil, live, start, stop, startIn, feed)
+	for name, wired := range map[string]bool{
+		"ReadRun": deps.ReadRun != nil, "BranchWorktree": deps.BranchWorktree != nil, "PRBase": deps.PRBase != nil,
+		"ReviewPlace": deps.ReviewPlace != nil, "Live": deps.Live != nil, "LiveForTarget": deps.LiveForTarget != nil,
+		"Relevance": deps.Relevance != nil, "WakeRelevance": deps.WakeRelevance != nil, "Wake": deps.Wake != nil,
+		"StartSession": deps.StartSession != nil, "StartSessionIn": deps.StartSessionIn != nil,
+		"StopSession": deps.StopSession != nil, "Feed": deps.Feed != nil, "AIAllowed": deps.AIAllowed != nil,
+	} {
+		require.True(t, wired, name)
+	}
 }

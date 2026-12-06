@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/connectplay"
 	"watchtower/internal/connectwire"
 	"watchtower/internal/db"
+	"watchtower/internal/inboxtune"
 	internalmcp "watchtower/internal/mcp"
 	"watchtower/internal/skills"
 	"watchtower/internal/tools"
@@ -122,8 +123,12 @@ var (
 	mcpFlagContextType  string
 	mcpFlagContextID    string
 	mcpFlagChatProject  int64
-	mcpFlagWorkbench    int64
-	mcpFlagAgent        string
+	// mcpFlagChatWorkbench is `--chat-workbench N`: the workbench a chat with
+	// no context names (the "New automation" chat's), the hint of
+	// tools.ResolveChatWorkbench.
+	mcpFlagChatWorkbench int64
+	mcpFlagWorkbench     int64
+	mcpFlagAgent         string
 	// mcpFlagAutomationRun / mcpFlagAutomationTools bind `--chat --surface
 	// automation` to one automation run's agent() call and the tools it asked
 	// for (mcpAutomationOptions).
@@ -148,6 +153,7 @@ func init() {
 	mcpCmd.Flags().StringVar(&mcpFlagContextType, "context-type", "", "chat context type for --chat (e.g. target)")
 	mcpCmd.Flags().StringVar(&mcpFlagContextID, "context-id", "", "chat context id for --chat")
 	mcpCmd.Flags().Int64Var(&mcpFlagChatProject, "chat-project", 0, "chat project for --chat: search_knowledge prefers its pinned sources")
+	mcpCmd.Flags().Int64Var(&mcpFlagChatWorkbench, chatWorkbenchFlag, 0, "workbench for --chat when the chat's context names none (the New automation chat's): its workbench tools act there")
 	mcpCmd.Flags().Int64Var(&mcpFlagAutomationRun, "automation-run", 0, "--surface automation: the running automation run whose agent() child this server serves")
 	mcpCmd.Flags().StringVar(&mcpFlagAutomationReadyFile, "automation-ready-file", "", "--surface automation: a file created once the server accepted the run's binding and serves")
 	mcpCmd.Flags().StringSliceVar(&mcpFlagAutomationTools, "automation-tools", nil, "--surface automation: the tools the agent() call asked for (comma-separated)")
@@ -203,9 +209,24 @@ func mcpModeOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 
 // checkMCPModeFlags refuses the flag combinations no mode accepts, before
 // anything touches the database.
+// checkChatWorkbenchFlag refuses a negative --chat-workbench: 0 is none,
+// anything else a workbench id (mcp, ai query and ai session alike).
+func checkChatWorkbenchFlag(id int64) error {
+	if id < 0 {
+		return fmt.Errorf("--%s must be a workbench id, got %d", chatWorkbenchFlag, id)
+	}
+	return nil
+}
+
 func checkMCPModeFlags() error {
 	if mcpFlagChatProject != 0 && !mcpFlagChat {
 		return errors.New("--chat-project requires --chat")
+	}
+	if mcpFlagChatWorkbench != 0 && !mcpFlagChat {
+		return errors.New("--" + chatWorkbenchFlag + " requires --chat")
+	}
+	if err := checkChatWorkbenchFlag(mcpFlagChatWorkbench); err != nil {
+		return err
 	}
 	if err := checkMCPAutomationFlags(); err != nil {
 		return err
@@ -245,7 +266,23 @@ func mcpChatOptions(cfg *config.Config, database *db.DB, turn string, turnFunc f
 	if err != nil {
 		return nil, err
 	}
+	binding.WorkbenchIDFunc = chatWorkbenchFunc(database, binding.ContextType, binding.ContextID, mcpFlagChatWorkbench)
 	return []internalmcp.ServerOption{internalmcp.WithRegistry(buildToolRegistry(cfg, database), binding)}, nil
+}
+
+// chatWorkbenchFlag is the chat workbench hint's flag on `mcp --chat`, `ai
+// query` and `ai session`.
+const chatWorkbenchFlag = "chat-workbench"
+
+// chatWorkbenchFunc is a chat binding's Binding.WorkbenchIDFunc: the
+// workbench the chat's context (or, with none, hint) names, re-read on every
+// registry call, so a workbench deleted mid-chat stops binding the next call
+// and the chat keeps its other tools. A failed read is an error, which fails
+// the call (Binding.WorkbenchIDFunc): never an unbound chat by accident.
+func chatWorkbenchFunc(database *db.DB, contextType, contextID string, hint int64) func() (int64, error) {
+	return func() (int64, error) {
+		return tools.ResolveChatWorkbench(context.Background(), database, contextType, contextID, hint)
+	}
 }
 
 // mcpChatBinding is the binding `mcp --chat` gives one of
@@ -266,7 +303,27 @@ func mcpChatBinding(turn string, turnFunc func() string) (tools.Binding, error) 
 		Surface: mcpFlagSurface, ConversationID: mcpFlagConversation, TurnID: turn, TurnIDFunc: turnFunc,
 		ContextType: mcpFlagContextType, ContextID: mcpFlagContextID, ChatProjectID: mcpFlagChatProject,
 	}
+	if err := checkTuningBinding(mcpFlagSurface, mcpFlagConversation, mcpFlagContextType); err != nil {
+		return tools.Binding{}, err
+	}
 	return b, nil
+}
+
+// checkTuningBinding is what the Inbox's Tune chat must name: its
+// conversation and its context type. `ai query` checks it too, so a turn
+// missing either fails before the provider starts instead of running without
+// its MCP child. Other surfaces pass.
+func checkTuningBinding(surface string, conversation int64, contextType string) error {
+	if surface != tools.SurfaceInboxTuning {
+		return nil
+	}
+	if conversation <= 0 {
+		return fmt.Errorf("--surface %s needs --conversation N", surface)
+	}
+	if contextType != inboxtune.ContextType {
+		return fmt.Errorf("--surface %s needs --context-type %s", surface, inboxtune.ContextType)
+	}
+	return nil
 }
 
 // mcpAutomationOptions is `watchtower mcp --chat --surface automation

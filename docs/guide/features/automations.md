@@ -100,7 +100,7 @@ replaces: [automations-results]
 changed: Cards now land in an Inbox folder instead of the Automations filter.
 -->
 
-- Inbox: cards in the automation's folder (the **Inbox** root unless you use **Move to Folder** in a card's **⋯**, [Inbox](inbox.md#folders-and-the-menu)), with their own buttons, **Done** and **Dismiss**. Those from the last 72 hours also show in the [Home](home.md) feed, with **Done** and **Hide**, until you open them; a click there opens the card.
+- Inbox: cards in the automation's folder (the **Inbox** root unless you use **Move to Folder** in a card's **⋯**, [Inbox](inbox.md#folders-and-the-menu)), with their own buttons, **Done** and **Dismiss**. One that waits on you also shows under **Waiting for you** on [Home](home.md#waiting-for-you), with its button.
 - Reports: **Latest reports** on the card.
 - Briefing: notes reach the next daily briefing, from the last 7 days at most.
 

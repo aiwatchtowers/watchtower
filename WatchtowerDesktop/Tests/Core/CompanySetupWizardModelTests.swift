@@ -941,6 +941,75 @@ final class CompanySetupWizardModelTests: XCTestCase {
         XCTAssertEqual(model.checkLine(.google), "Could not reach Google: the request timed out. Nothing was saved.")
     }
 
+    /// Google's `account_gone` is Watchtower's own refusal (the account was
+    /// removed during the sign-in): its message shows, never "Google does not
+    /// accept this client".
+    func testGoogleAccountGoneRefusalShowsItsMessage() async {
+        let (model, cli) = make()
+        await model.open()
+        model.toggle(.google)
+        await model.next()
+        await model.next() // Create new
+        let json = #"{"installed":{"client_id":"1234-abcd.apps.googleusercontent.com","client_secret":"sample-secret","#
+            + #""project_id":"acme-watchtower"}}"#
+        XCTAssertTrue(model.dropGoogleClient(Data(json.utf8), fileName: "client_secret_1234-abcd.json"))
+        model.publishName = "Acme"
+        let message = "google account 3: the account was removed during the sign-in; add it again"
+        cli.on(["company", "check", "google"], [#"{"result":"rejected","code":"account_gone","message":"\#(message)"}"#])
+        await model.next()
+        XCTAssertEqual(model.checkLine(.google), "The sign-in was not saved to your account: \(message).")
+    }
+
+    /// Go's own refusals of a grant (`refusedGrant`) are not Google's verdict
+    /// on the client: each shows its message, never "download the JSON again".
+    func testGoogleWatchtowerRefusalsShowTheirMessage() async {
+        for code in ["grant_too_narrow", "purge_running", "other_login", "account_exists"] {
+            let (model, cli) = make()
+            await model.open()
+            model.toggle(.google)
+            await model.next()
+            await model.next() // Create new
+            let json = #"{"installed":{"client_id":"1234-abcd.apps.googleusercontent.com","client_secret":"sample-secret","#
+                + #""project_id":"acme-watchtower"}}"#
+            XCTAssertTrue(model.dropGoogleClient(Data(json.utf8), fileName: "client_secret_1234-abcd.json"))
+            model.publishName = "Acme"
+            let message = "refused as \(code)"
+            cli.on(["company", "check", "google"], [#"{"result":"rejected","code":"\#(code)","message":"\#(message)"}"#])
+            await model.next()
+            XCTAssertEqual(model.checkLine(.google), "The sign-in was not saved to your account: \(message).", code)
+            XCTAssertFalse(model.isChecked(.google), code)
+        }
+    }
+
+    /// Atlassian's check refuses with the same codes (`grant_too_narrow`,
+    /// `purge_running`): its message, not "check the client id and secret".
+    func testAtlassianWatchtowerRefusalShowsItsMessage() async {
+        for code in ["grant_too_narrow", "purge_running"] {
+            let (model, cli) = await resume(atlassianDraft)
+            let message = "refused as \(code)"
+            cli.on(["company", "check", "atlassian"], [#"{"result":"rejected","code":"\#(code)","message":"\#(message)"}"#])
+            await model.next()
+            XCTAssertEqual(model.checkLine(.atlassian), "The sign-in was not saved to your account: \(message).", code)
+            XCTAssertFalse(model.isChecked(.atlassian), code)
+        }
+    }
+
+    func testGoogleCodelessRefusalIsTheClientVerdict() async {
+        let (model, cli) = make()
+        await model.open()
+        model.toggle(.google)
+        await model.next()
+        await model.next() // Create new
+        let json = #"{"installed":{"client_id":"1234-abcd.apps.googleusercontent.com","client_secret":"sample-secret","#
+            + #""project_id":"acme-watchtower"}}"#
+        XCTAssertTrue(model.dropGoogleClient(Data(json.utf8), fileName: "client_secret_1234-abcd.json"))
+        model.publishName = "Acme"
+        cli.on(["company", "check", "google"], [#"{"result":"rejected","message":"invalid_client"}"#])
+        await model.next()
+        XCTAssertEqual(model.checkLine(.google),
+                       "Google does not accept this client: invalid_client. Download the JSON again from Credentials.")
+    }
+
     func testCheckNeedsACompanyName() async {
         // Nothing to derive the name from yet (no Slack, no domain, no site).
         let draft = #"{"company":"","services":["google"],"step":"google","slack":{},"#

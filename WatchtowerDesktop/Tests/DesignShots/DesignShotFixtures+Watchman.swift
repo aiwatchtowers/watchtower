@@ -9,7 +9,7 @@ import XCTest
 
 /// Design-only scenes for Watchman (#1824, spec
 /// `docs/superpowers/specs/2026-11-16-watchman-design.md` §2, §10, §11).
-/// The `journal-*` (the Correct… sheet too), `home-row`, `inbox-entry`,
+/// The `journal-*` (the Correct… sheet too), `home-row`,
 /// `settings-*`, `strip-*`, `target-panel-*` and `arm-first-time` frames draw
 /// the real views on fixture data; `tray-menu` draws the native menu as it
 /// reads, in the real copy; the rest are design-only (the strings are
@@ -37,7 +37,6 @@ enum WatchmanShotFixtures {
         case trayMenu = "tray-menu"
         case targetPanelArmed = "target-panel-armed"
         case targetPanelUnarmed = "target-panel-unarmed"
-        case inboxEntry = "inbox-entry"
         case settingsNotLearned = "settings-not-learned"
         case settingsRelabelling = "settings-relabelling"
         case journalNotRunning = "journal-not-running"
@@ -63,7 +62,6 @@ enum WatchmanShotFixtures {
                  .settingsAddLimit, .settingsProfileEdit: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
             case .targetPanelArmed, .targetPanelUnarmed: NSSize(width: 380, height: 0)
-            case .inboxEntry: NSSize(width: 420, height: 300)
             case .settingsNotLearned: NSSize(width: 640, height: 0)
             }
         }
@@ -111,7 +109,6 @@ enum WatchmanShotFixtures {
             case .trayMenu: TrayMenuShot()
             case .targetPanelArmed: WatchmanArmingShotFixture.targetPanel(armed: true)
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
-            case .inboxEntry: InboxEntryMock()
             case .settingsNotLearned: WatchmanSettingsShot(json: WatchmanStatusFixtures.learning)
             case .settingsRelabelling: WatchmanSettingsShot(json: WatchmanStatusFixtures.relabelling, editing: WatchmanStatusFixtures.editing())
             }
@@ -128,7 +125,12 @@ enum WatchmanShotFixtures {
     static var shots: [DesignShot] {
         Frame.allCases.map { frame in
             DesignShot(name: "watchman-\(frame.rawValue)", size: frame.size) { AnyView(frame.view) }
-        }
+        } + [
+            // Undo pressed after the task moved: awaited, not spun.
+            DesignShot(name: "watchman-journal-undo-nothing", prepare: {
+                AnyView(JournalShot(model: try await JournalFixture.undoNothing()))
+            }, size: NSSize(width: 1000, height: 0))
+        ]
     }
 }
 
@@ -279,6 +281,24 @@ private enum JournalFixture {
         }
         vm.daemon = daemon
         vm.scope = scope
+        return vm
+    }
+
+    /// Undo pressed on the relevance close after the task moved: Go wrote
+    /// nothing, the action line says so, and the reread card has no Undo.
+    static func undoNothing() async throws -> WatchmanJournalViewModel {
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in false }
+        let reread = WatchmanJournalViewModel.Snapshot(
+            nights: [night("2026-11-16T12:00:00Z", decided: [relevance])], deciding: [], precedents: precedents)
+        let now = morning
+        let vm = WatchmanJournalViewModel(read: { reread }, now: { now }, calendar: calendar, actions: actions)
+        vm.apply(.success(.init(nights: [relevanceNight], deciding: [], precedents: precedents)))
+        await vm.undo(relevance.id)
+        guard vm.actionError == WatchmanJournalCopy.undoNothing, vm.page?.decided.first?.canUndo == false else {
+            throw CocoaError(.featureUnsupported, userInfo: [NSDebugDescriptionErrorKey:
+                "undo-nothing fixture: line \(vm.actionError ?? "nil"), Undo still offered"])
+        }
         return vm
     }
 }
@@ -529,28 +549,5 @@ private struct TrayMenuShot: View {
         .font(.body)
         .padding(.horizontal, Spacing.regular)
         .padding(.vertical, Spacing.tight)
-    }
-}
-
-// MARK: - Inbox source list
-
-/// The real `InboxFolderContentList` of the Inbox root with Watchman's row
-/// beside Morning brief, Track my threads and Idea finder; its literals
-/// mirror the format of the Go feed's journal card (`inboxfeed.watchmanCard`,
-/// pinned by `TestLegacy_WatchmanJournalCard`), not a feed read; its summary
-/// is what waits for the owner.
-private struct InboxEntryMock: View {
-    var body: some View {
-        let watchman = InboxFolderListRow(
-            id: InboxFolderEntry.watchman.id, kind: .legacy, title: WatchmanJournalCopy.title, summary: "2 waiting",
-            detail: "Night of 16 Nov · 14 decided · 2 unsure", unread: true)
-        let others = Copy.inboxOthers.map {
-            InboxFolderListRow(id: $0.id, kind: .legacy, title: $0.title, summary: $0.summary, detail: $0.detail)
-        }
-        return InboxFolderContentList(content: InboxFolderListContent(
-            folderKind: .root, folderTitle: Copy.inboxRoot, rows: [watchman] + others, selection: "watchman"
-        ))
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .detailBackground()
     }
 }

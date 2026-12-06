@@ -333,6 +333,13 @@ func (t *Twin) offerPing(ctx context.Context, s db.ArmedSession, st *db.Watchman
 // and marks the row parked, in one transaction that re-checks the arming
 // (WATCHMAN-04): no ping goes until progress or the owner's Mark done.
 func (t *Twin) parkStall(s db.ArmedSession, st *db.WatchmanStallRow, reason string, now time.Time) {
+	t.parkStallLogged(s, st, reason, reason, now)
+}
+
+// parkStallLogged is parkStall with logged, the reason as the daemon log may
+// print it (FILES-01: an error's words fingerprinted), apart from reason,
+// the whole text the owner's card keeps.
+func (t *Twin) parkStallLogged(s db.ArmedSession, st *db.WatchmanStallRow, reason, logged string, now time.Time) {
 	ok, err := t.d.DB.ParkWatchmanStall(*st, s.TargetID, s.WorkbenchID, reason, now)
 	if err != nil {
 		log.Printf("watchman stall: %v", err)
@@ -340,7 +347,7 @@ func (t *Twin) parkStall(s db.ArmedSession, st *db.WatchmanStallRow, reason stri
 	}
 	if ok {
 		st.ParkedAt = &now
-		log.Printf("watchman stall: session %d parked for the owner: %s", s.SessionID, reason)
+		log.Printf("watchman stall: session %d parked for the owner: %s", s.SessionID, logged)
 	}
 }
 

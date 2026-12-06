@@ -1100,9 +1100,23 @@ package final class CompanySetupWizardModel {
         case "cancelled":
             checks[v] = .failed(Self.cancelledLine(result.message))
         default:
-            checks[v] = .failed(Self.rejectedLine(v, code: result.code.isEmpty ? result.message : result.code,
-                                                  tenant: draft.microsoft?.tenantID ?? ""))
+            checks[v] = .failed(refusedLine(v, result))
         }
+    }
+
+    /// A refused check's line. Watchtower's own refusals (`isWatchtowerRefusal`:
+    /// Google's and Atlassian's grant refusals, e.g. a purge running or the
+    /// account removed meanwhile) show their message, not a verdict on the
+    /// client. A code-less refusal is the vendor's verdict, with the message
+    /// standing in for the code.
+    private func refusedLine(_ v: CompanyVendor, _ result: CompanyCheckResult) -> String {
+        // Only a sign-in check (Google, Atlassian) lands a grant Watchtower can
+        // refuse; Linear's and Microsoft's dry checks pass the vendor's code on.
+        if v == .google || v == .atlassian, result.isWatchtowerRefusal {
+            return Self.notRecordedLine(result.message.isEmpty ? result.code : result.message)
+        }
+        return Self.rejectedLine(v, code: result.code.isEmpty ? result.message : result.code,
+                                 tenant: draft.microsoft?.tenantID ?? "")
     }
 
     // MARK: Slack step (§2.5, through SlackAppSetupModel)

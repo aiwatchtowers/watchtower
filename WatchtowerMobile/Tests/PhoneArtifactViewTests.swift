@@ -174,4 +174,24 @@ final class PhoneArtifactViewTests: XCTestCase {
         case let .actions(actions): actions.map(\.label)
         }
     }
+
+    /// Two unconfirmed buttons: each Refresh sits with its own note, named by its button (on screen and for
+    /// VoiceOver), so neither is mistaken for the other's; a lone one and a plain note stay as they are.
+    func testEachRefreshStaysWithItsButtonsNote() {
+        let buttons = [PhoneArtifactButton(label: "Reply", kind: .reply, primary: true, index: 0),
+                       PhoneArtifactButton(label: "Later", kind: .reply, primary: false, index: 1),
+                       PhoneArtifactButton(label: "Open", kind: .open, primary: false, index: 2)]
+        let unknown = PhoneArtifactButtonState(note: "Didn't confirm.", recoveryTitle: "Refresh")
+        let noted = PhoneArtifactButtonState(note: "Refused.")
+        let both = PhoneArtifactButtons.lines(buttons, [unknown, unknown, noted])
+        XCTAssertEqual(both.map(\.index), [0, 1, 2])
+        XCTAssertEqual(both.map(\.note), ["Reply: Didn't confirm.", "Later: Didn't confirm.", "Refused."])
+        XCTAssertEqual(both.map(\.recovery), ["Refresh", "Refresh", nil])
+        XCTAssertEqual(both[0].recoveryLabel, "Refresh Reply")
+        XCTAssertEqual(both[1].recoveryLabel, "Refresh Later")
+
+        let one = PhoneArtifactButtons.lines(buttons, [PhoneArtifactButtonState(), unknown, noted])
+        XCTAssertEqual(one.map(\.note), ["Didn't confirm.", "Refused."], "one Refresh needs no name on screen")
+        XCTAssertEqual(one.first?.recoveryLabel, "Refresh Later")
+    }
 }

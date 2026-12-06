@@ -15,10 +15,10 @@ struct ChatsShot {
 }
 
 /// The Chats tab (iPhone chat spec §6.1, unified chat spec §6.3): the gate's centred message, or the list. The rows,
-/// search and row actions are `ChatUI`'s (`ChatListModel` over the hub's `RelayChatClient`); the gate, the hub
-/// switcher and the navigation are the phone's shell.
+/// search and row actions are `ChatUI`'s (`ChatListModel` over the hub's `RelayChatClient`); the gate, the header row
+/// (the hub switcher and New chat, three tabs spec §4) and the navigation are the phone's shell. A tab root has no
+/// navigation bar, so the search field is the list's own row.
 struct ChatsTabView: View {
-    static let navigationTitle = "Chats"
     static let searchPrompt = "Search chats"
     static let pinTitle = "Pin"
     static let unpinTitle = "Unpin"
@@ -49,7 +49,7 @@ struct ChatsTabView: View {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 screen(now: context.date)
             }
-            .navigationTitle(Self.navigationTitle)
+            .tabRoot()
             .hubSwitcher()
             .navigationDestination(for: ChatRoute.self) { route in
                 ChatConversationView(route: route, center: center, shot: shot)
@@ -58,7 +58,7 @@ struct ChatsTabView: View {
     }
 
     private func inputs(now: Date) -> ChatsGateInputs {
-        ChatsGateInputs.current(env, shot: shot, snapshot: center.snapshot, now: now)
+        ChatsGateInputs.current(env, shot: shot, center: center, now: now)
     }
 
     @ViewBuilder
@@ -72,7 +72,7 @@ struct ChatsTabView: View {
                 GeometryReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 0) {
-                            switcher(now: now).padding(.horizontal, Spacing.large)
+                            header(gate: gate, now: now).padding(.horizontal, Spacing.large)
                             if let notice = center.copyNotice {
                                 Text(notice)
                                     .font(TypeScale.meta)
@@ -92,15 +92,6 @@ struct ChatsTabView: View {
                 }
             }
         }
-        .toolbar {
-            if gate.showsNewChat {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { act(.newChat) } label: { Image(systemName: "square.and.pencil") }
-                        .disabled(!gate.canCreate)
-                        .accessibilityLabel(ChatsGateModel.newChatLabel)
-                }
-            }
-        }
         .onChange(of: gate, initial: true) { center.setGate(gate, host: inputs(now: now).host) }
     }
 
@@ -109,7 +100,9 @@ struct ChatsTabView: View {
         let query = center.listQuery
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return List {
-            switcher(now: now).macsListRow()
+            header(gate: gate, now: now).macsListRow()
+            SearchField(prompt: Self.searchPrompt, query: Binding(get: { center.listQuery }, set: { center.listQuery = $0 }))
+                .macsListRow()
             if let banner = gate.banner {
                 lineRow(banner)
             }
@@ -125,23 +118,20 @@ struct ChatsTabView: View {
                 Section {
                     ForEach(section.conversations) { chatRow($0, now: now, editable: gate.allowsRowActions) }
                 } header: {
-                    SectionHeader(section.title).listRowInsets(Self.headerInsets)
+                    SectionHeader(section.title, style: .title).listRowInsets(Self.headerInsets)
                 }
             }
             if searching {
-                messageRows(model, query: query, gate: gate, host: ChatsGateInputs.current(env, shot: shot, snapshot: center.snapshot, now: now).host)
+                messageRows(model, query: query, gate: gate, host: ChatsGateInputs.current(env, shot: shot, center: center, now: now).host)
             } else {
                 olderRows(sections, now: now, editable: gate.allowsRowActions)
             }
         }
         .macsList()
+        // The search field is a row: a scroll puts the keyboard away, as the board's does.
+        .scrollDismissesKeyboard(.immediately)
         .listSectionSpacing(0)
         .environment(\.defaultMinListRowHeight, 0)
-        .searchable(
-            text: Binding(get: { center.listQuery }, set: { center.listQuery = $0 }),
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: Self.searchPrompt
-        )
         .task(id: query) {
             // Search asks the hub only while it answers (the client refuses otherwise).
             // The hits already shown for this query stay (the hub keeps a search's record a few minutes).
@@ -203,7 +193,7 @@ struct ChatsTabView: View {
                         .macsListRow()
                     }
                 } header: {
-                    SectionHeader(ChatListSections.messagesTitle).listRowInsets(Self.headerInsets)
+                    SectionHeader(ChatListSections.messagesTitle, style: .title).listRowInsets(Self.headerInsets)
                 }
             }
         } else if !gate.online {
@@ -289,10 +279,23 @@ struct ChatsTabView: View {
     /// The share of the screen a centred message sits in, below the switcher (mockups 1b, 1e–1h).
     private static let messageHeightShare: CGFloat = 0.8
 
-    /// The hub switcher chip, as on the other tabs (#1782), on the screen's own clock: a second `TimelineView` inside a
-    /// `List` row kept the list re-laying itself out until the watchdog killed the app (0.29.0).
-    private func switcher(now: Date) -> some View {
-        HubSwitcherChip(now: now)
+    /// The header row: the hub switcher chip, as on the other tabs (#1782), and New chat while the gate offers it. On
+    /// the screen's own clock: a second `TimelineView` inside a `List` row kept the list re-laying itself out until the
+    /// watchdog killed the app (0.29.0).
+    private func header(gate: ChatsGateModel, now: Date) -> some View {
+        TabHeaderRow(now: now, showsFreshness: false) {
+            if gate.showsNewChat {
+                Button { act(.newChat) } label: {
+                    Image(systemName: "square.and.pencil")
+                        .font(.body.weight(.semibold))
+                        .frame(width: PhoneMetrics.minTouch, height: PhoneMetrics.minTouch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .disabled(!gate.canCreate)
+                .accessibilityLabel(ChatsGateModel.newChatLabel)
+            }
+        }
     }
 }
 
@@ -323,19 +326,35 @@ struct ChatUndoBar: View {
 extension ChatsGateInputs {
     /// The gate's inputs now: the hub on screen's heartbeat, grant, route and reachability, or the shot's.
     @MainActor
-    static func current(_ env: AppEnvironment, shot: ChatsShot?, snapshot: ChatsSnapshot, now: Date) -> Self {
+    static func current(_ env: AppEnvironment, shot: ChatsShot?, center: ChatsCenter, now: Date) -> Self {
+        let snapshot = center.snapshot
         if let shot {
             return Self(
-                heartbeat: shot.heartbeat, route: shot.route, grant: shot.grant, refusal: snapshot.refusal, list: snapshot.list,
+                heartbeat: shot.heartbeat, route: shot.route, grant: shot.grant, refusal: center.refusal, list: snapshot.list,
                 mac: shot.mac, relayUnreachable: shot.relayUnreachable
             )
         }
         let session = env.activeSession
-        let replica = env.workbenchReplica.snapshot
         return Self(
-            heartbeat: replica.heartbeat, route: session.route, grant: replica.grant(for: env.linkedDevice?.deviceID),
-            refusal: snapshot.refusal, list: snapshot.list, mac: env.macReachability(now: now),
+            replica: env.workbenchReplica.snapshot, deviceID: env.linkedDevice?.deviceID, route: session.route,
+            refusal: center.refusal, list: snapshot.list, mac: env.macReachability(now: now),
             relayUnreachable: session.relayUnansweredSince != nil
+        )
+    }
+
+    /// The live hub's inputs from the Workbench replica: its heartbeat, this phone's grant, or why it did not read.
+    init(
+        replica: WorkbenchReplicaSnapshot,
+        deviceID: String?,
+        route: HubRoute?,
+        refusal: String?,
+        list: ChatList?,
+        mac: MacReachability,
+        relayUnreachable: Bool
+    ) {
+        self.init(
+            heartbeat: replica.heartbeat, route: route, grant: replica.grant(for: deviceID), refusal: refusal, list: list, mac: mac,
+            relayUnreachable: relayUnreachable, grantProblem: replica.grantProblem
         )
     }
 }

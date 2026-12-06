@@ -57,10 +57,13 @@ final class SpecReviewThreadTurns {
 /// A Discuss thread on a spec review finding or thesis (spec 2026-11-08 §3),
 /// on the shared embedded chat component.
 ///
-/// - Draft-only (review-rules "The assistant & chat contracts", AGENT-04):
-///   no tool mode, no write tool; the agent explains, checks, asks the
-///   author through a block and proposes findings through a block. It never
-///   sets a mark: the card's buttons decide.
+/// - A tool-mode chat on the `main` surface (chat workbench parity, spec
+///   2026-12-03 §1, D2): the main chat's tool set with the thread as its
+///   context, every write a proposal the owner approves; a turn that reads
+///   the reviewer's folder on a provider without the chat gate (codex) sends
+///   no tool mode (`ChatSurfaceSpec.turnToolMode`). The agent explains,
+///   checks, asks the author through a block and proposes findings through a
+///   block. It never sets a mark: the card's buttons decide.
 /// - One conversation per (review chain, item key), `context_type =
 ///   'spec_review_thread'` and `context_id = '<workbench>:<root>:<key>'`
 ///   (`SpecReviewThreadKey`, Go's `ThreadContextID`): Go's `add-finding`
@@ -130,10 +133,11 @@ enum SpecReviewThreadSurface {
             return ChatRunOptions(provider: context.provider.rawValue, purpose: purpose,
                                   readFolderAskID: access == .reads ? context.askID : nil)
         }
+        let proposedProvider = { @MainActor () -> String? in context.provider.rawValue }
         return ChatSurfaceSpec(
             key: EmbeddedChatKey(contextType: contextType, contextID: context.contextID, conversationID: conversationID),
             persistence: .database(conversationID: conversationID),
-            toolAccess: .draftOnly,
+            toolAccess: .actions(surface: "main"),
             ownerInstructions: true,
             // Built after the turn's run options: the prompt says what the
             // turn was given, a folder or none.
@@ -141,6 +145,8 @@ enum SpecReviewThreadSurface {
                 buildSystemPrompt(context: context,
                                   capabilities: context.turns.folderAccess == .reads ? capabilities(context) : .none)
             },
+            // The chat draws its approval cards under each reply (#2595: a built-in call it holds).
+            feedDrawsActionCards: true,
             turnPrompt: { $0.text },
             postTurn: { input in
                 var result = ChatPostTurnResult.identity(input)
@@ -169,7 +175,8 @@ enum SpecReviewThreadSurface {
             willSend: { _ in !context.isOrphaned() },
             mayContinue: { !context.isOrphaned() },
             emptyHint: "Ask about this item. The assistant reads the document and the code and never changes them.",
-            runOptions: runOptions
+            runOptions: runOptions,
+            proposedProvider: proposedProvider
         )
     }
 
@@ -210,8 +217,8 @@ enum SpecReviewThreadSurface {
         You did not write this item: the reviewer did. Your job is to explain it, check it against the document and \
         the code, and say plainly when it does not hold. Never defend it for its own sake.
 
-        You have no write tools. You never change the document, the code or any file, and you never mark the item: \
-        the owner decides with the card's buttons (Fix, Skip, Not useful).
+        You never change the document, the code or any file yourself, and you never mark the item: the owner \
+        decides with the card's buttons (Fix, Skip, Not useful).
 
         === READING THE FOLDER ===
         \(reading)

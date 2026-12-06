@@ -163,7 +163,9 @@ var displayOnlyReadersAt = map[string]string{
 	"workbenchfolders/merge.go:chatContextsStep": "the merge step that runs reKeyChats; reads no text",
 	"tools/chat_history.go:boundConversation":    "reads the bound conversation's context_type to refuse isolated threads; no text. The chat-history tools hand a chat its own rows for its next answer, like ActiveChatPath",
 	"db/chat_lease.go:MarkChatTurnSessionLost":   "writes the error code of a dead hub turn's reply; reads no text",
-	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's context_id by id to route its queued draft's key; no text",
+	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
+	// A deleted workbench's session decision Discuss chats.
+	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",
 	"hub/chat_turn_watch.go:pendingActions": "the chat_answer push: pending action ids of main chats, no text",
@@ -197,6 +199,20 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/embedded.go:Apply":         "writes the turn's own reply text and steps",
 	"chatstore/embedded.go:saveActual":    "routing columns of the turn's own reply",
 	"chatstore/embedded.go:Finalize":      "writes the turn's own reply (text, status, tokens) and the conversation's updated_at",
+	// A composed Tune turn (`ai query --compose inbox_tuning`, Inbox
+	// redesign "Phone Tune over the hub"): the same process, its own turn.
+	"chatstore/embedded.go:NewestTuneReply":    "a Tune chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
+	"chatstore/embedded.go:setTitleIfEmptyTx":  "a composed Tune turn's end reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
+	"chatstore/embedded.go:EmbeddedTurnExists": "an existence probe of a turn id in the conversation (turn_exists); no text",
+	"inboxtune/compose.go:tuneHistory":         "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
+	"inboxtune/compose.go:Folder":              "reads a Tune chat's context_type and context_id (its folder); no text",
+	// The Inbox Tune chat from the phone (#2427, ask #1997): the hub's Tune
+	// kinds and its tune_feed record.
+	"hub/actions/handlers/tune.go:tuneChatFolder": "reads a Tune chat's context_type and context_id (its folder) before a Tune kind acts on it; no text",
+	"hub/actions/handlers/tune.go:newestTuneChat": "reads the id of the newest Tune chat (tune_start's reuse); no text",
+	"hub/actions/handlers/tune.go:tuneTurnOwner":  "an existence probe of a turn id's owner row (tune_turn's resend and start lookups); reads the id, no text",
+	"chatengine/tune_feed.go:tuneWindowTx":        "reads the ids of a Tune chat's newest messages for the phone's Tune sheet (display only); no text",
+	"chatengine/tune_feed.go:tuneProposalsTx":     "maps a Tune chat's proposals to the reply ids of their turns for the phone's Tune sheet (display only); reads ids, no text. A Tune chat mounts no Slack connector",
 	// The phone's chat actions (iPhone chat §4.5): conversation rows the
 	// Mac's Chats panel writes too, and the attachment intake's row.
 	"chatstore/conversations.go:NewConversation":    "inserts an empty conversation row",
@@ -227,6 +243,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:chatDeleteEmptyCodeQuestions":  "deletes empty code questions",
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
+	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

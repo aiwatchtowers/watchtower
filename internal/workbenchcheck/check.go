@@ -2,7 +2,8 @@
 // status disagrees with the git work they are linked to (branch, pull
 // request), and in-progress work that has not moved for days. Mechanical —
 // no AI call, no database write, nothing written to the folder's
-// repository (PROJ-07, docs/inventory/workbench.md).
+// repository; its only write is its own verdict cache under
+// Options.CacheDir (PROJ-07, docs/inventory/workbench.md).
 package workbenchcheck
 
 import (
@@ -142,14 +143,24 @@ type Options struct {
 	// brief uses it too, so a session start never waits on the closed walk.
 	OpenOnly bool
 	Run      Runner // nil = ExecRunner
+	// CacheDir holds the verdict cache across runs, one file per bench
+	// folder (cache.go); "" = no cache. The check's only file write.
+	CacheDir string
+	// refusals counts filter-guard refusals across the run's folders
+	// (contentReadable); Check shares one, nil = the state's own.
+	refusals *int
 	// clock reads the time for the gh budget; nil = time.Now (tests set it).
 	clock func() time.Time
 }
 
 // addRunNotes adds what the git and pull-request passes learned while
 // walking the board: a filter guard that skipped the squash checks, and a
-// pull-request lookup that did not complete (then PRChecked is false).
+// pull-request lookup that did not complete (then PRChecked is false), and a
+// verdict cache that could not be saved (which it saves here).
 func addRunNotes(rep *Report, f *folderState) {
+	if note := f.g.saveCache(); note != "" {
+		rep.Notes = append(rep.Notes, f.note(note))
+	}
 	if f.g.guardNote != "" {
 		rep.Notes = append(rep.Notes, f.note(f.g.guardNote))
 	}
@@ -231,6 +242,7 @@ func Check(ctx context.Context, workbenchID int64, board []db.BoardNode, o Optio
 		o.Run = ExecRunner
 	}
 	rep := Report{WorkbenchID: workbenchID, Findings: []Finding{}, Skipped: []FolderSkip{}}
+	o.refusals = new(int)
 	home := openFolder(ctx, o, o.Folder, true)
 	rep.Git = home.g.workTree
 	rep.Base = home.g.baseName()
@@ -239,6 +251,8 @@ func Check(ctx context.Context, workbenchID int64, board []db.BoardNode, o Optio
 		rep.Skipped = append(rep.Skipped, sk)
 	}
 	c := &checker{o: o, folders: map[string]*folderState{o.Folder: home}}
+	c.wanted = c.wantedOf(board)
+	home.g.wanted = c.wantedIn(o.Folder)
 	switch {
 	case o.Network && home.g.noGit:
 		// gh reads the repository by running git from its own PATH, which
@@ -282,11 +296,15 @@ func Check(ctx context.Context, workbenchID int64, board []db.BoardNode, o Optio
 			rep.Findings = append(rep.Findings, found...)
 		})
 	}
+	// Whether the walk finished in time is decided before persistence starts:
+	// a cache write that crosses the deadline must never void finished
+	// verdicts (a block turned into an allow).
+	timedOut := ctx.Err() != nil
 	addRunNotes(&rep, home)
 	for _, f := range c.opened {
 		addRunNotes(&rep, f)
 	}
-	if ctx.Err() != nil && !rep.Incomplete {
+	if timedOut && !rep.Incomplete {
 		// The deadline hit during the repository probe: its conclusions
 		// (no work tree, no default branch) are not trustworthy either.
 		rep.Incomplete = true
@@ -337,6 +355,37 @@ type checker struct {
 	opened   []*folderState          // the other folders, in the order probed
 	openRefs map[string]bool
 	gh       *ghSession // nil without Network or without git
+	// wanted is, per folder, the branches the walk will read: those of the
+	// targets it checks (open ones only under OpenOnly) that are still on
+	// the bench. Each folder's ref read asks for these alone.
+	wanted map[string][]string
+}
+
+// wantedOf collects wanted: every branch a target the walk checks carries,
+// per folder, each once.
+func (c *checker) wantedOf(board []db.BoardNode) map[string][]string {
+	wanted := map[string][]string{}
+	seen := map[string]bool{}
+	walkBoard(board, func(n db.BoardNode) {
+		b := trimBranch(n.Target.Branch)
+		if b == "" || skipped(n, c.o.Now) || (c.o.OpenOnly && isClosed(n.Target.Status)) {
+			return
+		}
+		if path, removed := c.folderOf(n); !removed && !seen[path+"\x00"+b] {
+			seen[path+"\x00"+b] = true
+			wanted[path] = append(wanted[path], b)
+		}
+	})
+	return wanted
+}
+
+// wantedIn is path's wanted branches, never nil: a folder no checked target
+// names reads no refs at all.
+func (c *checker) wantedIn(path string) []string {
+	if w := c.wanted[path]; w != nil {
+		return w
+	}
+	return []string{}
 }
 
 // folderOf is the path of the folder n's work is in and whether that
@@ -359,6 +408,7 @@ func (c *checker) folder(ctx context.Context, path string, rep *Report) *folderS
 		return f
 	}
 	f := openFolder(ctx, c.o, path, false)
+	f.g.wanted = c.wantedIn(path)
 	c.folders[path] = f
 	c.opened = append(c.opened, f)
 	rep.Notes = append(rep.Notes, f.notes...)

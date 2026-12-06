@@ -370,10 +370,10 @@ func TestInboxAct_UnreadableParamsAreInvalid(t *testing.T) {
 	}
 }
 
-// TestInboxAct_NudgesInboxKinds: an applied inbox_act refreshes the cards
-// and the folders' counts.
+// TestInboxAct_NudgesInboxKinds: an applied inbox_act refreshes the cards,
+// the folders' counts and the past brief days (a day read on the phone).
 func TestInboxAct_NudgesInboxKinds(t *testing.T) {
-	if got := inboxActOptions().Nudges; !slices.Equal(got, []string{"inbox_card", "inbox_folder"}) {
+	if got := inboxActOptions().Nudges; !slices.Equal(got, []string{"inbox_card", "inbox_folder", "inbox_brief_day"}) {
 		t.Fatalf("nudges %v", got)
 	}
 }
@@ -431,4 +431,42 @@ func TestInboxActIdempotencyMatchesTheContract(t *testing.T) {
 			t.Errorf("approval verb %s is not in the contract", v)
 		}
 	}
+}
+
+// #2570: a failed answer the handlers write without a sentence of their own
+// still carries one.
+func TestHandlerFailuresWithoutASentenceCarryOne(t *testing.T) {
+	for _, reason := range []string{reasonWriteFailed, reasonNotSupported, "unsupported_in_poc", reasonOutcomeUnknown, reasonNotFound} {
+		if o := failed(reason, ""); o.Message == "" {
+			t.Errorf("failed(%q, \"\") carries no message", reason)
+		}
+	}
+}
+
+// inboxEnvAnswering is an env whose tower answers every inbox.act with h.
+func inboxEnvAnswering[Resp any](t *testing.T, h func() (Resp, error)) *env {
+	t.Helper()
+	e := newInboxEnv(t, func(_ *db.DB, r *tower.Registry) {
+		tower.Register(r, "inbox.act", func(context.Context, *tower.Ctx, api.ActRequest) (Resp, error) { return h() },
+			tower.Spec{IdempotentFor: inboxfeed.ActIdempotent, GrantFor: inboxfeed.ActGrant})
+	})
+	e.linkGrants(true, true)
+	return e
+}
+
+// #2570: the tower did the act but its result does not read: unknown, never a
+// refusal the phone would offer to send again.
+func TestInboxAct_AnUnreadableResultIsUnknown(t *testing.T) {
+	e := inboxEnvAnswering(t, func() ([]int, error) { return []int{1}, nil })
+	out := e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRead, api.ActParams{}))
+	wantOutcome(t, out, wire.StatusFailed, reasonOutcomeUnknown)
+	wantMessage(t, out, inboxUnknownMsg)
+}
+
+// #2570: a tower refusal without a sentence is a plain refusal, not "update it".
+func TestInboxAct_ARefusalWithoutASentenceSaysRefused(t *testing.T) {
+	e := inboxEnvAnswering(t, func() (api.ActResult, error) { return api.ActResult{}, tower.Refuse(api.CodeNotPermitted, "") })
+	out := e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRead, api.ActParams{}))
+	wantOutcome(t, out, wire.StatusFailed, reasonNotSupported)
+	wantMessage(t, out, actions.RefusedMessage)
 }

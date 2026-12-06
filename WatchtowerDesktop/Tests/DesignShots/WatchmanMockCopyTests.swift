@@ -73,12 +73,11 @@ final class WatchmanMockCopyTests: XCTestCase {
         XCTAssertEqual([Copy.start, Copy.notNow], ["Start", "Not now"])
     }
 
-    func testTrayPanelAndInboxEntryCopy() {
+    func testTrayAndPanelCopy() {
         XCTAssertEqual(Copy.trayHandAll, "Hand all running sessions to Watchman")
         XCTAssertEqual(Copy.trayGoingToSleep, "Going to sleep")
         XCTAssertEqual(Copy.trayWatchmanStatus, "Watchman · since 01:40 · 3 sessions")
         XCTAssertEqual(Copy.targetArmed, "Watchman has this target · since 01:40")
-        XCTAssertEqual(Copy.inboxWatchmanSummary, "2 waiting")
     }
 
     func testNotLearnedCopy() {
@@ -112,7 +111,9 @@ final class WatchmanMockCopyTests: XCTestCase {
 
     func testEveryFrameHasAShot() {
         let names = Set(WatchmanShotFixtures.shots.map(\.name))
-        XCTAssertEqual(names.count, WatchmanShotFixtures.Frame.allCases.count)
+        // Every frame, plus the awaited undo-nothing shot (no frame: its fixture is async).
+        XCTAssertEqual(names.count, WatchmanShotFixtures.Frame.allCases.count + 1)
+        XCTAssertTrue(names.contains("watchman-journal-undo-nothing"))
         for frame in WatchmanShotFixtures.Frame.allCases {
             XCTAssertTrue(names.contains("watchman-\(frame.rawValue)"), frame.rawValue)
         }
@@ -121,7 +122,7 @@ final class WatchmanMockCopyTests: XCTestCase {
                      "journal-narrow", "journal-correct-sheet", "home-row", "strip-armed", "strip-unarmed",
                      "arm-first-time", "settings-results", "settings-never-run", "settings-running",
                      "settings-failed", "tray-menu", "target-panel-armed", "target-panel-unarmed",
-                     "inbox-entry", "settings-not-learned", "journal-not-running", "journal-night-unsure"] {
+                     "settings-not-learned", "journal-not-running", "journal-night-unsure"] {
             XCTAssertTrue(names.contains("watchman-\(name)"), name)
         }
     }

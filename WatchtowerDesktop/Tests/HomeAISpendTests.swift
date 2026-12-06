@@ -28,7 +28,6 @@ final class HomeAISpendTests: XCTestCase {
             readiness: ReadinessCenter(environment: FakeReadinessEnvironment()),
             environment: FakeHomeEnvironment(),
             store: GettingReadyStore(defaults: AppState.isolatedDefaults),
-            performer: FakeHomeFeedPerformer(),
             spendUsage: usage)
         return (center, usage)
     }

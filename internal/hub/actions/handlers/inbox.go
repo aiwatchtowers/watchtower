@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"log"
 
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/inboxfeed"
@@ -25,7 +24,6 @@ const (
 	inboxNoTowerMsg               = "Update Watchtower on your tower to use the Inbox from the phone"
 	inboxParamsMsg                = "This Inbox action could not be read"
 	inboxUnknownMsg               = "Your tower did not confirm this — check on the Mac"
-	inboxGrantsUnreadableMsg      = "Your tower could not read this phone's permissions — try again"
 )
 
 // inboxActOptions are inbox_act's kind options: an approve, a retry, a press
@@ -79,15 +77,20 @@ func (h *Handlers) applyInboxAct(ctx context.Context, r actions.Request) actions
 		var result map[string]any
 		if len(resp.Result) > 0 {
 			if err := json.Unmarshal(resp.Result, &result); err != nil {
-				return failed(reasonWriteFailed, "")
+				// The tower did it: unknown to the phone, never a refusal to retry.
+				return failed(reasonOutcomeUnknown, inboxUnknownMsg)
 			}
 		}
 		return applied(result)
 	case api.StatusRefused:
 		if resp.Refusal == nil {
-			return failed(reasonNotSupported, "")
+			return failed(reasonNotSupported, actions.RefusedMessage)
 		}
-		o := failed(refusalReason(resp.Refusal.Code), resp.Refusal.Sentence)
+		sentence := resp.Refusal.Sentence
+		if sentence == "" {
+			sentence = actions.RefusedMessage
+		}
+		o := failed(refusalReason(resp.Refusal.Code), sentence)
 		o.Result = map[string]any{"code": string(resp.Refusal.Code)}
 		return o
 	default:
@@ -103,8 +106,7 @@ func (h *Handlers) inboxGrant(r actions.Request, grant string) (actions.Outcome,
 	}
 	d, linked, err := h.d.Store.Device(r.Device.String())
 	if err != nil {
-		log.Printf("hub handlers: inbox_act: the device grants are unreadable")
-		return failed(reasonWriteFailed, inboxGrantsUnreadableMsg), false
+		return writeFailed("inbox_act: reading the device", err, grantsUnreadableMessage), false
 	}
 	switch {
 	case grant == "permissions" && (!linked || !d.PermissionsAllowed):

@@ -28,6 +28,11 @@ type field struct {
 	// empty is the Swift empty literal ("[]" or "[:]") of a non-optional
 	// slice or map: Go writes a nil one as null, which decodes as empty.
 	empty string
+	// zero is the Swift zero value of an omitempty scalar or enum tagged
+	// swift:"zero": the property stays non-optional, a missing key (a
+	// writer that predates the field, or Go's omitted zero) decodes as
+	// zero, and a zero value is left out on encode, as Go's omitempty does.
+	zero string
 }
 
 // named is one generated Swift type: a struct (fields) or an enum (values).
@@ -135,7 +140,9 @@ func (c *collector) fields(t reflect.Type, owner string) ([]field, error) {
 		if typ.Kind() == reflect.Pointer {
 			typ, optional = typ.Elem(), true
 		}
-		if o := "," + opts + ","; strings.Contains(o, ",omitempty,") || strings.Contains(o, ",omitzero,") {
+		o := "," + opts + ","
+		omitempty := strings.Contains(o, ",omitempty,")
+		if omitempty || strings.Contains(o, ",omitzero,") {
 			optional = true
 		}
 		swift, err := c.swiftType(typ, path)
@@ -143,6 +150,12 @@ func (c *collector) fields(t reflect.Type, owner string) ([]field, error) {
 			return nil, err
 		}
 		f := field{name: swiftIdent(lowerCamel(sf.Name)), key: name, swift: swift, optional: optional}
+		if sf.Tag.Get("swift") == "zero" {
+			if f.zero, err = zeroLiteral(typ, swift, omitempty, sf.Type.Kind() == reflect.Pointer); err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+			f.optional = false
+		}
 		if !optional && typ != rawMessageType && typ.Kind() == reflect.Slice {
 			f.empty = "[]"
 		}
@@ -152,6 +165,28 @@ func (c *collector) fields(t reflect.Type, owner string) ([]field, error) {
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+// zeroLiteral is the Swift zero of a swift:"zero" field of Go type t (Swift
+// type swift): only an omitempty, non-pointer scalar or string enum has one.
+// omitzero alone is refused: Go's IsZero may disagree with the literal.
+func zeroLiteral(t reflect.Type, swift string, omitempty, pointer bool) (string, error) {
+	if !omitempty || pointer {
+		return "", fmt.Errorf(`swift:"zero" needs an omitempty non-pointer field`)
+	}
+	switch t.Kind() {
+	case reflect.String:
+		if t.Implements(enumValuesType) {
+			return swift + `(rawValue: "")`, nil
+		}
+		return `""`, nil
+	case reflect.Bool:
+		return "false", nil
+	case reflect.Int, reflect.Int64, reflect.Float64:
+		return "0", nil
+	default:
+		return "", fmt.Errorf(`swift:"zero" on %s, which is not a scalar`, t)
+	}
 }
 
 // swiftType maps one Go type; path names the field in errors.
@@ -290,16 +325,18 @@ func renderStruct(b *strings.Builder, n *named) {
 	}
 	b.WriteString("    }\n")
 	renderDecoder(b, n.fields)
+	renderEncoder(b, n.fields)
 	b.WriteString("}\n")
 }
 
 // renderDecoder writes init(from:) for a struct with a non-optional slice or
-// map: a missing or null one (Go's nil) decodes as empty. Other structs keep
-// the synthesized decoder.
+// map, or a swift:"zero" field: a missing or null one (Go's nil, or Go's
+// omitted zero) decodes as empty or zero. Other structs keep the
+// synthesized decoder.
 func renderDecoder(b *strings.Builder, fields []field) {
 	needed := false
 	for _, f := range fields {
-		needed = needed || f.empty != ""
+		needed = needed || f.empty != "" || f.zero != ""
 	}
 	if !needed {
 		return
@@ -311,10 +348,39 @@ func renderDecoder(b *strings.Builder, fields []field) {
 		switch {
 		case f.empty != "":
 			fmt.Fprintf(b, "        %s = try container.decodeIfPresent(%s.self, forKey: .%s) ?? %s\n", self, f.swift, f.name, f.empty)
+		case f.zero != "":
+			fmt.Fprintf(b, "        %s = try container.decodeIfPresent(%s.self, forKey: .%s) ?? %s\n", self, f.swift, f.name, f.zero)
 		case f.optional:
 			fmt.Fprintf(b, "        %s = try container.decodeIfPresent(%s.self, forKey: .%s)\n", self, f.swift, f.name)
 		default:
 			fmt.Fprintf(b, "        %s = try container.decode(%s.self, forKey: .%s)\n", self, f.swift, f.name)
+		}
+	}
+	b.WriteString("    }\n")
+}
+
+// renderEncoder writes encode(to:) for a struct with a swift:"zero" field:
+// a zero one is left out, as Go's omitempty leaves it out. Other structs
+// keep the synthesized encoder.
+func renderEncoder(b *strings.Builder, fields []field) {
+	needed := false
+	for _, f := range fields {
+		needed = needed || f.zero != ""
+	}
+	if !needed {
+		return
+	}
+	b.WriteString("\n    public func encode(to encoder: Encoder) throws {\n")
+	b.WriteString("        var container = encoder.container(keyedBy: CodingKeys.self)\n")
+	for _, f := range fields {
+		self := "self." + strings.Trim(f.name, "`")
+		switch {
+		case f.zero != "":
+			fmt.Fprintf(b, "        if %s != %s {\n            try container.encode(%s, forKey: .%s)\n        }\n", self, f.zero, self, f.name)
+		case f.optional:
+			fmt.Fprintf(b, "        try container.encodeIfPresent(%s, forKey: .%s)\n", self, f.name)
+		default:
+			fmt.Fprintf(b, "        try container.encode(%s, forKey: .%s)\n", self, f.name)
 		}
 	}
 	b.WriteString("    }\n")

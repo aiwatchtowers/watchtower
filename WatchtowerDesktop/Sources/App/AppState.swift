@@ -71,9 +71,9 @@ final class AppState {
     @ObservationIgnored private(set) lazy var homeCenter = HomeCenter(
         readiness: readinessCenter,
         environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
-        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard),
-        performer: AppHomeFeedPerformer(appState: self)
+        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard)
     )
+    @ObservationIgnored private(set) lazy var homeInbox = makeHomeInbox() // Waiting for you (`AppState+HomeInbox`)
 
     /// Home's Learn Watchtower zone (#718): the guide's cards and the seen
     /// state. Started with the main app's DB wiring, after `homeCenter`.
@@ -525,10 +525,10 @@ final class AppState {
     /// The tower's queued daemon start; a second Retry waits for it.
     @ObservationIgnored var towerDaemonStart: Task<Void, Never>?
     @ObservationIgnored var wireAppDatabaseOverride: ((DatabaseManager) -> Void)?
+    @ObservationIgnored var automationsRunnerOverride: (any CLIRunnerProtocol)? // tests: Automations' CLI
     /// `shutdownChat()`'s CLI fallback; tests record it instead.
     @ObservationIgnored var chatShutdownCLI: @MainActor () async -> Void = { await DaemonManager.chatShutdownBounded() }
-    /// Test seam: the readiness inputs without the live config, workspace
-    /// directory and stamps.
+    /// Test seam: the readiness inputs without the live config, workspace directory and stamps.
     @ObservationIgnored var readinessEnvironmentOverride: (any ReadinessEnvironment)?
     /// Test seams: Home's inputs, and the suite its Getting ready memory lives in.
     @ObservationIgnored var homeEnvironmentOverride: (any HomeEnvironment)?
@@ -1344,7 +1344,7 @@ final class AppState {
 
     func initAutomations(dbPool: DatabasePool) {
         guard automationsViewModel == nil else { return }
-        let runner: any CLIRunnerProtocol = ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
+        let runner: any CLIRunnerProtocol = automationsRunnerOverride ?? ProcessCLIRunner.makeDefault() ?? UnresolvedCLIRunner()
         let cli = AutomationsCLI(runner: runner)
         let notifier = AutomationRunNotifier()
         let watch = AutomationFailureWatch(defaults: .standard, workspace: dbPool.path, notifier: notifier)
@@ -1826,7 +1826,7 @@ final class AppState {
         vm.attachmentStore = WorkchatAttachmentStore(root: URL(fileURLWithPath: dbPool.path).deletingLastPathComponent()
             .appendingPathComponent("workchat-attachments", isDirectory: true))
         vm.tower = screenTower
-        wireAskExplain(vm.asks, hasCLI: cliRunner != nil)
+        wireWorkbenchChats(vm, hasCLI: cliRunner != nil)
         vm.readDefaultAgent = { ConfigService.readWorkbenchDefaultAgent() } // Settings → Workbench → Default agent (#399, D1)
         vm.goSessionStart = cliRunner == nil ? nil : GoSessionStartWait() // Go starts new sessions (Go hub 3 Task 8)
         vm.managedPolicy = { [managedPolicy] in managedPolicy.policy }
@@ -1851,7 +1851,7 @@ final class AppState {
         let reports = SessionReportCenter(runner: cliRunner ?? UnresolvedCLIRunner())
         reports.isTabOnScreen = { [weak vm] in vm?.isTabOnScreen() ?? false }
         reports.watchedWorkbenchID = { [weak vm] in vm?.selectedWorkbenchID }
-        reports.agentState = { [weak agentStates] id in agentStates?.statuses[id]?.state }
+        reports.agentState = { [weak agentStates] id in agentStates?.displayStatuses[id]?.state }
         vm.sessionReports = reports
         vm.watchman = watchmanCenter
         vm.sessionCleanup = SessionCleanupCenter.forWorkbenches(runner: cliRunner, terminals: terminalCenter)

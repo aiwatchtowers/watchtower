@@ -1,5 +1,8 @@
+import ChatWire
 import SwiftUI
 import WatchtowerInterface
+import WatchtowerKit
+import WatchtowerSync
 import XCTest
 @testable import WatchtowerMobile
 
@@ -30,7 +33,12 @@ enum InboxTourFrames {
         ("6 Old Mac", "inbox-too-old"),
         ("6 Organization policy", "inbox-policy"),
         ("6 Didn't confirm", "inbox-didnt-confirm"),
-        ("6 Older cards on the Mac", "inbox-older-cards")
+        ("6 Older cards on the Mac", "inbox-older-cards"),
+        ("R5 List swipes — Reply, Later", "inbox-list-swiped"),
+        ("R5 List presses — going, refused", "inbox-list-pressed"),
+        ("R5 Brief History", "inbox-brief-history"),
+        ("R5 Past brief day", "inbox-brief-day"),
+        ("C1 Tune sheet", "inbox-tune-sheet")
     ]
 }
 
@@ -40,6 +48,8 @@ extension ScreenshotTourTests {
         var shot: InboxShot
         var path: [InboxRoute] = []
         var alone: AnyView?
+        /// The Inbox's state message sits under Now's parts on the root: the frame is drawn scrolled to it.
+        var showsStateMessage = false
     }
 
     /// Every Inbox frame in the full app (the tab bar with its badge), light and dark; the Reply… sheet on its own.
@@ -60,14 +70,16 @@ extension ScreenshotTourTests {
                 try await host.capture(slug, alone)
             } else {
                 env.navigation.tab = .inbox
-                env.navigation.inboxPath = made.path
-                try await host.capture(slug, RootTabView(inboxShot: made.shot), settle: .milliseconds(1_500))
+                env.navigation.inboxPath = NavigationPath(made.path)
+                try await host.capture(
+                    slug, RootTabView(inboxShot: made.shot), settle: .milliseconds(1_500), startsAtEnd: made.showsStateMessage
+                )
             }
             rows[slug] = ScreenshotHost.IndexRow(
                 number: slug, view: "InboxTabView", source: "Features/Inbox/", reached: "mockup §\(frame), light/dark"
             )
         }
-        env.navigation.inboxPath = []
+        env.navigation.inboxPath = NavigationPath()
         return InboxTourFrames.all.compactMap { rows[$0.slug] }
     }
 
@@ -75,7 +87,7 @@ extension ScreenshotTourTests {
     static func inboxFrame(_ slug: String, now: Date) -> InboxFrame {
         typealias Seed = DemoSeed.Inbox
         let center = InboxCenter.detached()
-        center.showForTour(feed: Seed.feed(now: now))
+        center.showForTour(feed: Seed.feed(now: now), briefDays: Seed.briefDays(now: now))
         var frame = InboxFrame(shot: InboxShot(
             center: center, inputs: InboxInputs(capability: "on", hubName: DemoSeed.macName, grants: .all, now: now)
         ))
@@ -105,14 +117,15 @@ extension ScreenshotTourTests {
             let model = card.map { InboxCardModel(card: $0, platform: .phone, grants: .all, blocksReadable: true, now: now) }
             if let row = model?.refRows.first {
                 frame.alone = AnyView(InboxReplySheet(
-                    center: center, cardID: waiting, row: row, place: "#acme-release",
+                    center: center, cardID: waiting, row: row,
                     text: "Signing off now — docs link is the only open item, fine to tag after colleague C's fix."
                 ))
             }
         case "inbox-approvals":
             frame.path = [.folder(Seed.approvalsID)]
         case "inbox-approve-changed":
-            frame.path = [.folder(Seed.approvalsID)]
+            // Needs approval's list, then the proposal opened: its decision card says it changed on the Mac.
+            frame.path = [.folder(Seed.approvalsID), .card(Seed.replyProposal)]
             let feed = Seed.feed(now: now)
             if let slack = feed.cards.first(where: { $0.id == Seed.slackProposal }),
                let reply = feed.cards.first(where: { $0.id == Seed.replyProposal }) {
@@ -140,9 +153,11 @@ extension ScreenshotTourTests {
             frame.path = [.card(Seed.ideas)]
         case "inbox-loading":
             center.showForTour(feed: nil)
+            frame.showsStateMessage = true
         case "inbox-empty":
             let root = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 0)
             center.showForTour(feed: Feed(v: 1, builtAt: "", folders: [root], cards: []))
+            frame.showsStateMessage = true
         case "inbox-empty-folder":
             frame.path = [.folder(Seed.teamID)]
         case "inbox-mac-away":
@@ -157,8 +172,10 @@ extension ScreenshotTourTests {
             )
         case "inbox-too-old":
             frame.shot.inputs.capability = nil
+            frame.showsStateMessage = true
         case "inbox-policy":
             frame.shot.inputs.capability = InboxTabState.policyOffCapability
+            frame.showsStateMessage = true
         case "inbox-didnt-confirm":
             let feed = Seed.reportsFeed(now: now, more: 0)
             frame.path = [.folder(Seed.reportsID)]
@@ -168,9 +185,77 @@ extension ScreenshotTourTests {
         case "inbox-older-cards":
             frame.path = [.folder(Seed.reportsID)]
             center.showForTour(feed: Seed.reportsFeed(now: now, more: 42))
+        case "inbox-list-swiped":
+            // Inbox redesign mockup final.html §5 "Swipe": a thread row's Reply (right) and another's Later (left).
+            frame.shot.revealed = ["\(waiting)#\(ping)": .leading, "\(waiting)#\(quick)": .trailing]
+        case "inbox-list-pressed":
+            let snooze = ActRequest(
+                requestID: "r5", target: waiting, verb: .ref, params: ActParams(refKind: .inboxItem, refID: 301, refVerb: .snooze))
+            let done = ActRequest(requestID: "r6", target: "r104", verb: .ref, params: ActParams(refKind: .reminder, refID: 104, refVerb: .done))
+            center.showForTour(feed: Seed.feed(now: now), rows: [
+                ping: .busy(snooze),
+                "reminder:104": .refused("Couldn't mark it done: the reminder was already closed on the Mac.", .resend(done, dismiss: nil))
+            ])
+        case "inbox-brief-history":
+            frame.path = [.card(Seed.brief)]
+            frame.shot.scrollsToHistory = true
+        case "inbox-tune-sheet":
+            frame.alone = AnyView(tuneSheet(inbox: center, inputs: frame.shot.inputs))
+        case "inbox-brief-day":
+            let day = Seed.briefHistory(now: now)[0].date
+            frame.path = [.card(Seed.brief), .briefDay(day)]
         default:
             break
         }
         return frame
+    }
+}
+
+extension ScreenshotTourTests {
+    /// The Tune sheet over a tour center: a remembered rule, a reply that proposed a route, its Needs approval card
+    /// and a proposal the Mac already decided.
+    @MainActor
+    static func tuneSheet(inbox: InboxCenter, inputs: InboxInputs) -> InboxTuneSheet {
+        let chats = ChatsCenter(sender: ChatSender { _, _ in "tour" })
+        let at = inputs.now
+        let remember = ChatPart(
+            kind: ChatPartKind.rememberMark, payload: .object(["rule": .string("keep replies short"), "outcome": .string("added")]),
+            fallback: ChatPartFallback(text: "Remembered for all chats: keep replies short")
+        )
+        let owner = "remember: keep replies short. Why is the release thread in Needs reply?"
+        let messages = [
+            ChatFeed.Message(id: 1, role: "user", text: owner, createdAt: at.addingTimeInterval(-120), parts: [
+                ChatPart(kind: ChatPartKind.text, payload: .object(["text": .string(owner)]), fallback: ChatPartFallback(text: owner)),
+                remember
+            ]),
+            ChatFeed.Message(id: 2, role: "assistant", text: "It mentions you twice. I proposed a rule that files bot posts there under Release.",
+                             createdAt: at.addingTimeInterval(-90))
+        ]
+        let tune = TuneFeed(
+            feed: ChatFeed(conversation: .init(id: 3, title: "Tune"), messages: messages), running: false, stoppable: false,
+            turnID: nil, startedBy: nil,
+            proposals: [
+                TuneFeed.Proposal(actionID: 90, tool: "propose_inbox_route", status: "applied", messageID: 2),
+                TuneFeed.Proposal(actionID: 101, tool: "propose_inbox_route", status: "pending", messageID: 2)
+            ],
+            notice: nil, more: false
+        )
+        var snapshot = ChatsSnapshot()
+        snapshot.tuneFeeds[3] = tune
+        chats.apply(snapshot)
+        let gate = ChatsGateInputs(
+            heartbeat: HeartbeatPayload(
+                updatedAt: at, appVersion: "1.0", hubID: "hub", macName: DemoSeed.macName, flavor: .default, lastPublishAt: nil,
+                lastRelayAt: nil, relayBacklog: 0, accounts: [], enabledAt: at, ownerUser: "", sharing: .none, hubKind: nil,
+                capabilities: HeartbeatCapabilities(chat: "on", inboxTune: "on")
+            ),
+            route: .hostedRelay(macDeviceID: "mac"),
+            grant: DeviceGrant(deviceID: "phone", hubID: "hub", name: "iPhone", scope: .private, linked: true, typingAllowed: false,
+                               startSessionsAllowed: false, chatAllowed: true),
+            refusal: nil, list: nil, mac: .online
+        )
+        let session = chats.tuneSession(folderID: DemoSeed.Inbox.rootID, deviceID: "phone")
+        session.conversation.adopt(3)
+        return InboxTuneSheet(session: session, chats: chats, inbox: inbox, shot: InboxTuneShot(gate: gate, inbox: inputs))
     }
 }

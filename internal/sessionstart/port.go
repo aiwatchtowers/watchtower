@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/sessionhost"
 )
@@ -112,27 +113,46 @@ var ErrHostNotRunning = errors.New("no session host answers")
 // a host that runs, on its own connection — a poll never starts one (the
 // host's idle exit stays in force); none answering is ErrHostNotRunning.
 func (p *Port) Runs(ctx context.Context) (map[int64]time.Time, error) {
+	runs, _, err := p.RunsWithPrompts(ctx)
+	return runs, err
+}
+
+// RunsWithPrompts reads the run starts and the visible Codex permission dialogs
+// in the same host snapshot. A row absent from prompts has no display signal.
+func (p *Port) RunsWithPrompts(ctx context.Context) (runs map[int64]time.Time, prompts map[int64]bool, err error) {
 	c, err := p.list.get(ctx)
 	if err != nil {
 		if errors.Is(err, errPortClosed) {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, fmt.Errorf("%w: %w", ErrHostNotRunning, err)
+		return nil, nil, fmt.Errorf("%w: %w", ErrHostNotRunning, err)
 	}
 	list, err := c.List(ctx)
 	p.list.done(c, err)
 	if err != nil {
-		return nil, fmt.Errorf("listing the session host: %w", err)
+		return nil, nil, fmt.Errorf("listing the session host: %w", err)
 	}
-	scope := p.d.scope()
-	runs := map[int64]time.Time{}
+	runs, prompts = liveRunSnapshot(list, p.d.scope())
+	return runs, prompts, nil
+}
+
+func liveRunSnapshot(list []sessionhost.SessionInfo, scope string) (runs map[int64]time.Time, prompts map[int64]bool) {
+	runs = map[int64]time.Time{}
+	prompts = map[int64]bool{}
 	launches := map[int64]uint64{}
 	for _, info := range list {
 		if info.Scope != scope || info.Exited {
 			continue
 		}
-		if l, seen := launches[info.Row]; seen && l >= info.Launch {
-			continue
+		if launch, seen := launches[info.Row]; seen {
+			// More than one live PTY names this row. Keep its newest run's
+			// start for liveness, but neither screen owns the displayed dialog.
+			delete(prompts, info.Row)
+			if launch >= info.Launch {
+				continue
+			}
+		} else if info.CodexPermissionPrompt != nil && info.StartedAtMs > 0 {
+			prompts[info.Row] = *info.CodexPermissionPrompt
 		}
 		launches[info.Row] = info.Launch
 		var at time.Time
@@ -141,7 +161,7 @@ func (p *Port) Runs(ctx context.Context) (map[int64]time.Time, error) {
 		}
 		runs[info.Row] = at
 	}
-	return runs, nil
+	return runs, prompts
 }
 
 // Deliver types one line through the host's typed-never-submitted delivery
@@ -149,10 +169,12 @@ func (p *Port) Runs(ctx context.Context) (map[int64]time.Time, error) {
 // the request's SubmitIf: no Return unless the hooks reported and no dialog
 // shows) and again after the pause. A launch other than r.Run, or none, is
 // no_session; a text that cleans to nothing comes back as the host's error.
+// An error from before the request went to the host (the session not read,
+// no connection) wraps askanswer.ErrDeliverNotSent: nothing was pasted.
 func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers.DeliverResult, error) {
 	info, ok, err := p.find(ctx, r.SessionID)
 	if err != nil {
-		return handlers.DeliverResult{}, err
+		return handlers.DeliverResult{}, fmt.Errorf("%w: %w", askanswer.ErrDeliverNotSent, err)
 	}
 	if !ok || info.Exited || info.Launch != r.Run {
 		return handlers.DeliverResult{Outcome: handlers.DeliverNoSession}, nil
@@ -169,7 +191,7 @@ func (p *Port) Deliver(ctx context.Context, r handlers.DeliverRequest) (handlers
 	cancel()
 	c, err := p.deliver.get(ctx)
 	if err != nil {
-		return handlers.DeliverResult{}, err
+		return handlers.DeliverResult{}, fmt.Errorf("%w: %w", askanswer.ErrDeliverNotSent, err)
 	}
 	out, err := c.Deliver(ctx, sessionhost.DeliverReq{
 		Row: info.Row, Run: info.Run, Launch: info.Launch, Text: r.Text,

@@ -1,5 +1,6 @@
 import ChatUI
 import ChatWire
+import WatchtowerInterface
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -59,6 +60,13 @@ final class OrangeToneTests: XCTestCase {
             items: [undelivered], snapshot: snapshot, macName: "Acme Mac", now: now, calendar: .current,
             retrying: ["a"], errors: ["a": NotDeliveredModel.lockedRetryError]
         ).toneUses
+        // The Inbox list under every filter its menu offers (#2427).
+        let inbox = DemoSeed.Inbox.feed(now: now)
+        for item in InboxFilterMenu(feed: inbox, hidden: InboxHiddenRows(), now: now).items {
+            uses += InboxPhoneList(
+                feed: inbox, filter: item.filter, hidden: InboxHiddenRows(), now: now, expanding: [], earlierFolded: false
+            ).toneUses
+        }
 
         let orange = uses.filter { $0.tone == .orange }
         XCTAssertFalse(orange.isEmpty, "the demo must draw orange somewhere, or this test proves nothing")

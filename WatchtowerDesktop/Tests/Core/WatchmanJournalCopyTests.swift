@@ -89,6 +89,7 @@ final class WatchmanJournalCopyTests: XCTestCase {
         XCTAssertEqual(Copy.meta(WatchmanItem(id: 5, kind: "merge", confidence: "high", category: "", createdAt: created)),
                        "confidence high · Merge")
         XCTAssertEqual([Copy.undo, Copy.undone], ["Undo", "You reopened this task — Watchman will not close it again"])
+        XCTAssertEqual(Copy.undoNothing, "This task changed after Watchman closed it, so there is nothing to undo.")
     }
 
     func testEveryCardLabel() {

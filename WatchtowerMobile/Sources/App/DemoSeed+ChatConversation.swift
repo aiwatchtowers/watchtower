@@ -105,6 +105,24 @@ extension DemoSeed.Chat {
             )
         }
 
+        /// Chats-with-workbench-parity mockup §3 (#2595): the chat holds a built-in call for the owner's answer — the
+        /// shared card with Allow, Allow always “git log” and Deny stacked.
+        static func builtinCall(now: Date) -> ChatFeed {
+            ChatFeed(
+                conversation: conversation(release, "Release checklist", lease: .init(owner: "hub", turnID: "turn-6")),
+                messages: [
+                    message(101, "user", "What landed since the last tag?", now: now),
+                    message(102, "assistant", "", now: now, status: "partial", steps: [.init(name: "Bash")])
+                ],
+                actions: [
+                    .init(id: 33, tool: BuiltinCallProposal.tool, title: "Run a command",
+                          argsDisplay: #"{"tool": "Bash", "input": {"command": "git log --oneline -5"}, "cwd": "/work/acme", "#
+                              + #""always_label": "Allow always “git log”", "reason": "runs a command"}"#,
+                          argsSHA256: "c3", status: "pending", external: true, turnID: "t-release", argsComplete: true)
+                ]
+            )
+        }
+
         static let vendorReply = """
             Here is a draft you can send from your mail app:
 

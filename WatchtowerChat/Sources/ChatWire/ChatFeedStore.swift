@@ -18,6 +18,9 @@ public final class ChatFeedStore {
     @ObservationIgnored public var onApply: (@MainActor () -> Void)?
     /// The last update was a snapshot: the whole feed from one read, so its lease and its messages agree.
     @ObservationIgnored public private(set) var lastWasSnapshot = false
+    /// Called with the feed a snapshot is about to replace and the snapshot (the conversation model keeps or drops
+    /// its older pages by it).
+    @ObservationIgnored package var willReplace: ((_ current: ChatFeed?, _ snapshot: ChatFeed) -> Void)?
 
     public init(feed: ChatFeed? = nil) {
         self.feed = feed
@@ -28,6 +31,7 @@ public final class ChatFeedStore {
         if case .snapshot = update { lastWasSnapshot = true } else { lastWasSnapshot = false }
         switch update {
         case .snapshot(let snapshot):
+            willReplace?(feed, snapshot)
             feed = snapshot
             isStale = false
             isGone = false

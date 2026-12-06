@@ -46,6 +46,14 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		}
 	default:
 	}
+	if a.req.Params.Always && a.req.Params.ApprovalVerb != api.ApprovalApprove {
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
+	}
+	if a.req.Params.Always && a.req.Params.ArgsSHA256 == "" {
+		// A rule outlives the call: Allow always binds the args the owner
+		// saw (AGENT-07), so it never goes without their digest.
+		return api.ActResult{}, a.refuse(api.CodeChanged, reasonChanged)
+	}
 	switch v := a.req.Params.ApprovalVerb; v {
 	case api.ApprovalApprove, api.ApprovalRetry:
 		if hub && len(a.req.Params.Patch) > 0 {
@@ -87,9 +95,25 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 	if row.Status != "pending" {
 		return a.decided(row)
 	}
-	ok, err := reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+	var ok bool
+	var ruleNote string
+	if a.req.Params.Always {
+		// Allow always (#2595): the rule lands with the approval; one that
+		// cannot be saved still allows the call once, its error on the row
+		// (Approval.RuleError).
+		var ruleErr error
+		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		if ruleErr != nil {
+			log.Printf("inbox: action %d allowed once, its rule not saved: %v", id, ruleErr)
+			ruleNote = ruleNotSavedNote(ruleErr)
+		}
+	} else {
+		ok, err = reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+	}
 	var v *tools.ValidationError
 	switch {
+	case errors.Is(err, tools.ErrNoAlwaysRule):
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
 	case errors.Is(err, tools.ErrArgsChanged):
 		return api.ActResult{}, a.refuse(api.CodeArgsChanged, "")
 	case errors.Is(err, tools.ErrNotFound):
@@ -107,9 +131,20 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 	}
 	if t, known := reg.Get(row.Tool); known && t.AppliedBySession {
 		// Its chat session claims it (mayApplyHere): approved, run there.
-		return api.ActResult{Status: statusApplying}, nil
+		return api.ActResult{Status: statusApplying, Note: ruleNote}, nil
 	}
-	return a.runTool(ctx, reg, row, hub), nil
+	res := a.runTool(ctx, reg, row, hub)
+	if res.Note == "" {
+		res.Note = ruleNote
+	}
+	return res, nil
+}
+
+// ruleNotSavedNote is the partial success an Allow always answers when its
+// rule could not be saved: the call was allowed once (#2595). The phone
+// shows it as a notice, since its card leaves the list on the approve.
+func ruleNotSavedNote(ruleErr error) string {
+	return "Allowed once — the rule was not saved: " + ruleErr.Error()
 }
 
 // decided answers a decision on a row that is no longer pending: approved
@@ -160,6 +195,10 @@ func (r *ActionRefusal) Error() string { return string(r.Code) + ": " + r.Reason
 // reasonSessionOnly refuses a Retry of a session-applied call.
 const reasonSessionOnly = "it runs only in its chat on the Mac."
 
+// reasonNoRetry refuses a Retry of a failed row of a tools.Tool.NoRetry
+// tool (propose_inbox_route): only a fresh proposal moves it.
+const reasonNoRetry = "ask Tune to propose it again."
+
 // RetryAction is the one retry rule of an approval row for the owner,
 // shared by inbox.act's approval retry and the hub's chat_action_answer
 // retry (mobile Inbox spec §12.9): a failed or approved row is ready to run
@@ -167,7 +206,8 @@ const reasonSessionOnly = "it runs only in its chat on the Mac."
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row and a session-applied call are refused (*ActionRefusal). A missing
+// row, a session-applied call, a failed row of a NoRetry tool and a settled
+// (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
 	row, err := d.GetAgentAction(id)
@@ -184,8 +224,18 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	if newer != 0 {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeChanged}
 	}
-	if t, known := reg.Get(row.Tool); known && t.AppliedBySession {
+	t, known := reg.Get(row.Tool)
+	if known && t.AppliedBySession {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonSessionOnly}
+	}
+	if known && t.NoRetry && row.Status == "failed" {
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonNoRetry}
+	}
+	// A dismissed failed row is settled (db.TransitionAgentAction never moves
+	// it — a chat proposal a workbench merge closed): the state changed under
+	// the press. Registry.Apply refuses it too, for a press that raced it.
+	if row.Status == "failed" && row.DismissedAt != "" {
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeChanged}
 	}
 	switch row.Status {
 	case "approved", "failed":
@@ -338,8 +388,9 @@ func (a actor) reject(reg *tools.Registry, id int64) (api.ActResult, error) {
 	return api.ActResult{}, a.refuse(api.CodeChanged, "")
 }
 
-// dismissCall is Dismiss on a session call whose outcome is unknown
-// (DismissSessionCall); a row already dismissed is already.
+// dismissCall is Dismiss on a session call whose outcome is unknown or a
+// failed row of a NoRetry tool (Registry.Dismiss); a row already dismissed
+// is already.
 func (a actor) dismissCall(reg *tools.Registry, id int64) (api.ActResult, error) {
 	res, err := DismissAction(a.c.DB, reg, id)
 	if err != nil {
@@ -351,7 +402,8 @@ func (a actor) dismissCall(reg *tools.Registry, id int64) (api.ActResult, error)
 // DismissAction is the one dismiss rule of an approval row for the owner,
 // shared by inbox.act's approval dismiss and the hub's chat_action_answer
 // dismiss (mobile Inbox spec §12.9): only a session call whose outcome is
-// unknown (Registry.DismissSessionCall); a row already dismissed answers
+// unknown or a failed row of a NoRetry tool (Registry.Dismiss); a row
+// already dismissed answers
 // already and writes nothing; any other row is refused changed, a missing
 // one not_found (*ActionRefusal).
 func DismissAction(d *db.DB, reg *tools.Registry, id int64) (api.ActResult, error) {
@@ -365,12 +417,27 @@ func DismissAction(d *db.DB, reg *tools.Registry, id int64) (api.ActResult, erro
 	if row.DismissedAt != "" {
 		return already, nil
 	}
-	err = reg.DismissSessionCall(id)
+	stamped, err := reg.Dismiss(id)
 	switch {
 	case errors.Is(err, tools.ErrNotFound):
 		return api.ActResult{}, &ActionRefusal{Code: api.CodeNotFound}
 	case errors.Is(err, tools.ErrBadTransition):
 		return api.ActResult{}, &ActionRefusal{Code: api.CodeChanged}
+	case err != nil:
+		return api.ActResult{}, err
+	case stamped:
+		return api.ActResult{}, nil
 	}
-	return api.ActResult{}, err
+	// Not stamped by this call: a concurrent Dismiss landed first (already),
+	// the row is gone (not_found), or it moved on meanwhile (changed).
+	if row, err = d.GetAgentAction(id); err != nil {
+		return api.ActResult{}, err
+	}
+	switch {
+	case row == nil:
+		return api.ActResult{}, &ActionRefusal{Code: api.CodeNotFound}
+	case row.DismissedAt != "":
+		return already, nil
+	}
+	return api.ActResult{}, &ActionRefusal{Code: api.CodeChanged}
 }

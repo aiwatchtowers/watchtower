@@ -40,6 +40,8 @@ final class ProviderCapabilitiesTests: XCTestCase {
         XCTAssertTrue(ollama.hasTools)
         XCTAssertEqual(ollama.reservePeer, "")
         XCTAssertEqual([claude.connect, codex.connect, ollama.connect], ["browser", "words", "none"])
+        XCTAssertEqual([claude.chatGate, codex.chatGate, ollama.chatGate], [true, false, false],
+                       "only claude runs a read-folder turn with the chat tools (spec 2026-12-03 §1)")
     }
 
     /// The catalog reads the same rows from `ai models --json`; the reserve

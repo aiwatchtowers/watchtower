@@ -131,14 +131,18 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertTrue(book.reconcile(with: try replica(targets: set(415, status: .inReview)), now: t0.addingTimeInterval(0.9)).isEmpty)
     }
 
-    func testAppliedWithoutVisibleEffectDropsAfter30s() throws {
+    /// #2576: the tower applied the change, so the card keeps it while the slice is late (a phone that went offline
+    /// right after the echo); only `appliedWait` after the echo with no record at all does it go.
+    func testAppliedWithoutVisibleEffectWaitsForTheSlice() throws {
         let book = book()
         status(book)
         let before = try replica()
         _ = book.reconcile(with: before, now: t0)
         book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(1))
-        XCTAssertEqual(book.reconcile(with: before, now: t0.addingTimeInterval(30.9)).count, 1)
-        XCTAssertTrue(book.reconcile(with: before, now: t0.addingTimeInterval(31)).isEmpty)
+        XCTAssertEqual(book.reconcile(with: before, now: t0.addingTimeInterval(31)).count, 1, "a late slice keeps the change")
+        XCTAssertEqual(book.nextDeadline, t0.addingTimeInterval(1 + PendingOverlay.appliedWait))
+        XCTAssertEqual(book.reconcile(with: before, now: t0.addingTimeInterval(0.9 + PendingOverlay.appliedWait)).count, 1)
+        XCTAssertTrue(book.reconcile(with: before, now: t0.addingTimeInterval(1 + PendingOverlay.appliedWait)).isEmpty)
     }
 
     func testOvertakenEffectDropsAtNextRecord() throws {
@@ -149,6 +153,73 @@ final class PendingOverlayTests: XCTestCase {
         // Someone moved it again right after: the next record of that entity wins, not the 30 s wait.
         let overtaken = try replica(targets: set(415, status: .blocked))
         XCTAssertTrue(book.reconcile(with: overtaken, now: t0.addingTimeInterval(2)).isEmpty)
+    }
+
+    /// Review #2576: the overtaking record arrives before the echo (the hub publishes the slice first). It is not
+    /// the echo's baseline: the record the write was first judged against is, so the echo clears the overlay.
+    func testOvertakenBeforeTheEchoDropsAtTheEcho() throws {
+        let book = book()
+        status(book)
+        _ = book.reconcile(with: try replica(), now: t0)
+        let overtaken = try replica(targets: set(415, status: .blocked))
+        XCTAssertEqual(book.reconcile(with: overtaken, now: t0.addingTimeInterval(1)).count, 1, "not applied yet: still ours")
+        book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertTrue(book.reconcile(with: overtaken, now: t0.addingTimeInterval(2)).isEmpty)
+    }
+
+    /// Verify round 2 (#2576): only the written field counts. A comment-count change of the card before the echo
+    /// is not an overtake: the overlay stays through the echo until the slice shows the status.
+    func testAnUnrelatedChangeBeforeTheEchoKeepsTheOverlay() throws {
+        let book = book()
+        status(book)
+        _ = book.reconcile(with: try replica(), now: t0)
+        let commented = try replica { targets in
+            let json = DemoSeed.JSON.target(415, workbench: DemoSeed.acmeID, [
+                "parent_id": 400, "text": "Archive Closed Targets Now", "status": "in_progress", "priority": "high",
+                "open_comments": 7
+            ])
+            let changed = try mirror(WorkbenchTarget.self, json)
+            targets = targets.map { $0.id == 415 ? changed : $0 }
+        }
+        XCTAssertEqual(book.reconcile(with: commented, now: t0.addingTimeInterval(1)).count, 1)
+        book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertEqual(book.reconcile(with: commented, now: t0.addingTimeInterval(3)).count, 1, "not overtaken: same status")
+        XCTAssertTrue(book.reconcile(with: try replica(targets: set(415, status: .inReview)), now: t0.addingTimeInterval(4)).isEmpty)
+    }
+
+    /// A tower-side move away and back (A→B→A) after the phone's write: the status is the one at the tap, but its
+    /// newer `last_status_at` reads as overtaken at the echo.
+    func testAStatusMovedAwayAndBackIsOvertaken() throws {
+        let book = book()
+        status(book)
+        _ = book.reconcile(with: try replica(), now: t0)
+        let movedBack = try replica { targets in
+            let json = DemoSeed.JSON.target(415, workbench: DemoSeed.acmeID, [
+                "parent_id": 400, "text": "Archive Closed Targets Now", "status": "in_progress", "priority": "high",
+                "last_status_at": DemoSeed.JSON.stamp(self.t0.addingTimeInterval(1)), "last_status_actor": "agent"
+            ])
+            let changed = try mirror(WorkbenchTarget.self, json)
+            targets = targets.map { $0.id == 415 ? changed : $0 }
+        }
+        XCTAssertEqual(book.reconcile(with: movedBack, now: t0.addingTimeInterval(1)).count, 1, "not applied yet")
+        book.receiveEcho(echo("a1", .boardTargetStatus, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertTrue(book.reconcile(with: movedBack, now: t0.addingTimeInterval(3)).isEmpty)
+    }
+
+    /// Status, then priority on one card: the status record is not an overtake of the priority write.
+    func testAPriorityWriteSurvivesTheStatusRecordBeforeItsEcho() throws {
+        let book = book()
+        status(book)
+        book.add(book.overlay(actionID: "p1", entityID: 415, expected: .priority(.low), createdAt: t0))
+        _ = book.reconcile(with: try replica(), now: t0)
+        let statusShown = try replica(targets: set(415, status: .inReview))
+        XCTAssertEqual(book.reconcile(with: statusShown, now: t0.addingTimeInterval(1)).map(\.actionID), ["p1"])
+        book.receiveEcho(echo("p1", .boardTargetPriority, entity: 415), now: t0.addingTimeInterval(2))
+        XCTAssertEqual(book.reconcile(with: statusShown, now: t0.addingTimeInterval(3)).map(\.actionID), ["p1"])
+        let both = try replica { targets in
+            targets = targets.map { $0.id == 415 ? $0.overlaid(status: .inReview, priority: .low) : $0 }
+        }
+        XCTAssertTrue(book.reconcile(with: both, now: t0.addingTimeInterval(4)).isEmpty)
     }
 
     // MARK: - Create and comment
@@ -386,8 +457,8 @@ final class PendingOverlayTests: XCTestCase {
     }
 
     /// The newer save throws while the older write is on its way: In progress shows again. Another writer then
-    /// moves the card to Done; once In progress is settled (its echo, then the entity's next record) nothing of it
-    /// is left over the replica.
+    /// moves the card to Done; once In progress is applied, that Done record (not the one In progress was judged
+    /// against, review #2576) overtakes it, and nothing of it is left over the replica.
     func testARolledBackReversalNeverLeavesAStaleValue() throws {
         let book = reversal()
         XCTAssertEqual(shownStatus(book, try replica(), after: 0.1), .todo)
@@ -397,11 +468,7 @@ final class PendingOverlayTests: XCTestCase {
         let done = try replica(targets: set(416, status: .done))
         XCTAssertEqual(shownStatus(book, done, after: 0.3), .inProgress, "not applied yet: still on its way")
         book.receiveEcho(echo("a", .boardTargetStatus, entity: 416), now: t0.addingTimeInterval(0.4))
-        XCTAssertEqual(shownStatus(book, done, after: 0.5), .inProgress)
-        let later = try replica { targets in
-            targets = targets.map { $0.id == 416 ? $0.overlaid(status: .done, priority: $0.priority == .high ? .low : .high) : $0 }
-        }
-        XCTAssertEqual(shownStatus(book, later, after: 0.6), .done)
+        XCTAssertEqual(shownStatus(book, done, after: 0.5), .done)
         XCTAssertTrue(book.overlays.isEmpty)
     }
 
@@ -445,8 +512,8 @@ final class PendingOverlayTests: XCTestCase {
         let book = reversal()
         status(book, "c", on: 416, .done)
         book.receiveEcho(echo("c", .boardTargetStatus, entity: 416), now: t0.addingTimeInterval(0.2))
-        XCTAssertEqual(shownStatus(book, try replica(), after: 29), .done)
-        XCTAssertEqual(shownStatus(book, try replica(), after: 31), .todo)
+        XCTAssertEqual(shownStatus(book, try replica(), after: PendingOverlay.appliedWait - 1), .done)
+        XCTAssertEqual(shownStatus(book, try replica(), after: PendingOverlay.appliedWait + 1), .todo)
         XCTAssertTrue(book.overlays.isEmpty)
     }
 
@@ -648,27 +715,83 @@ final class PendingOverlayTests: XCTestCase {
         XCTAssertEqual(book.reconcile(with: stale, now: t0.addingTimeInterval(1)).first?.caption(macOnline: false), .sending("Sending…"))
     }
 
-    func testOverlayDroppedAfter10Minutes() async throws {
+    /// #2576: a write still queued in the outbox (the tower asleep) keeps its overlay past `expiry`: the card keeps
+    /// the requested value and "Waiting for your tower", a new card stays in its lane, and no timer is due for them.
+    func testAQueuedWriteKeepsItsOverlayPastExpiry() async throws {
         let book = book()
-        let store = try TestPhone.replica()
-        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
-        let writer = BoardWriter.sending(through: outbox, store: store, overlays: book) { self.t0 }
+        let (writer, store) = try writer(book)
         var draft = NewBoardTargetDraft(workbenchID: DemoSeed.acmeID)
         draft.title = "Fix login timeout"
         try await writer.create(draft)
+        try await writer.setStatus(.inReview, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
 
-        let later = t0.addingTimeInterval(599)
+        let later = t0.addingTimeInterval(PendingOverlay.expiry + 1)
         let snapshot = try replica(pending: try store.pendingActions(), heartbeatAge: 3_600, at: later)
         let live = book.reconcile(with: snapshot, now: later)
-        XCTAssertEqual(live.count, 1)
+        XCTAssertEqual(live.map(\.kind), [.create, .status])
+        XCTAssertNil(book.nextDeadline, "a queued write waits for its echo, not a timer")
         let board = BoardModel(workbenchID: DemoSeed.acmeID, snapshot: snapshot.applying(live), filter: .all, now: later)
+        let card = try XCTUnwrap(node(415, in: board))
+        XCTAssertEqual(card.status, .inReview)
+        XCTAssertEqual(card.caption?.state, .sending("Waiting for your tower"))
+        XCTAssertNotNil(lane(of: "Fix login timeout", in: board))
         XCTAssertTrue(board.pendingCreates.isEmpty, "the card is in its lane, no separate pending row")
+    }
 
-        let expired = t0.addingTimeInterval(600)
-        XCTAssertTrue(book.reconcile(with: snapshot, now: expired).isEmpty)
-        let after = BoardModel(workbenchID: DemoSeed.acmeID, snapshot: snapshot.applying([]), filter: .all, now: expired)
-        XCTAssertEqual(after.pendingCreates.map(\.state), [.sending("Waiting for your tower")], "today's pending row takes over")
-        XCTAssertNil(lane(of: "Fix login timeout", in: after))
+    /// Review #2576: the outbox drops the applied row before the echo reaches the book (a separate main-actor
+    /// task). A pass in between, past `expiry`, keeps the overlay for `echoGrace`; the echo then keeps it until the
+    /// slice shows the change.
+    func testAQueuedWriteWhoseRowGoesBeforeItsEchoWaitsForTheEcho() async throws {
+        let book = book()
+        let (writer, store) = try writer(book)
+        try await writer.setStatus(.inReview, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
+        let queued = try replica(pending: try store.pendingActions(), heartbeatAge: 3_600, at: t0.addingTimeInterval(3_000))
+        XCTAssertEqual(book.reconcile(with: queued, now: t0.addingTimeInterval(PendingOverlay.expiry + 1)).count, 1)
+
+        // The tower wakes at t0 + 3600: the row goes first, the echo comes a moment later.
+        let woke = t0.addingTimeInterval(3_600)
+        let rowGone = try replica(at: woke)
+        XCTAssertEqual(book.reconcile(with: rowGone, now: woke).count, 1, "the row's end without an echo is not expiry")
+        XCTAssertEqual(book.nextDeadline, woke.addingTimeInterval(PendingOverlay.echoGrace))
+        book.receiveEcho(echo(try XCTUnwrap(book.overlays.first).actionID, .boardTargetStatus, entity: 415), now: woke.addingTimeInterval(1))
+        XCTAssertEqual(book.reconcile(with: rowGone, now: woke.addingTimeInterval(PendingOverlay.echoGrace + 1)).count, 1,
+                       "applied: kept until the slice shows it")
+        XCTAssertTrue(book.reconcile(with: try replica(targets: set(415, status: .inReview), at: woke), now: woke.addingTimeInterval(40)).isEmpty)
+    }
+
+    /// With no echo after its row went, the overlay goes `echoGrace` later.
+    func testARowGoneWithoutAnEchoDropsAfterTheGrace() async throws {
+        let book = book()
+        let (writer, store) = try writer(book)
+        try await writer.setStatus(.inReview, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
+        _ = book.reconcile(with: try replica(pending: try store.pendingActions()), now: t0.addingTimeInterval(700))
+        let gone = t0.addingTimeInterval(800)
+        XCTAssertEqual(book.reconcile(with: try replica(), now: gone).count, 1)
+        XCTAssertTrue(book.reconcile(with: try replica(), now: gone.addingTimeInterval(PendingOverlay.echoGrace)).isEmpty)
+    }
+
+    /// An overlay with neither its outbox row (withdrawn, or never saved) nor an echo goes at `expiry`.
+    func testAnOverlayWithoutItsRowDropsAfter10Minutes() throws {
+        let book = book()
+        status(book)
+        let stale = try replica(heartbeatAge: 3_600, at: t0.addingTimeInterval(PendingOverlay.expiry))
+        XCTAssertEqual(book.reconcile(with: stale, now: t0.addingTimeInterval(PendingOverlay.expiry - 1)).count, 1)
+        XCTAssertEqual(book.nextDeadline, t0.addingTimeInterval(PendingOverlay.expiry))
+        XCTAssertTrue(book.reconcile(with: stale, now: t0.addingTimeInterval(PendingOverlay.expiry)).isEmpty)
+    }
+
+    /// #2576: with no overlay (a relaunch emptied the book) a queued status write still marks its card, naming the
+    /// change, also 10 min after the tap.
+    func testAQueuedStatusRowWithoutAnOverlayMarksItsCard() async throws {
+        let (writer, store) = try writer(book())
+        try await writer.setStatus(.done, on: try XCTUnwrap(try replica().targets.first { $0.id == 415 }))
+        let later = t0.addingTimeInterval(PendingOverlay.expiry + 1)
+        let snapshot = try replica(pending: try store.pendingActions(), heartbeatAge: 3_600, at: later)
+        let shown = snapshot.applying(book().reconcile(with: snapshot, now: later))
+        let card = try XCTUnwrap(node(415, in: BoardModel(workbenchID: DemoSeed.acmeID, snapshot: shown, filter: .all, now: later)))
+        XCTAssertEqual(card.status, .inProgress, "the replica's value: the book has nothing to show")
+        XCTAssertEqual(card.caption?.state, .sending("Waiting for your tower · Status → Done"))
+        XCTAssertNil(card.caption?.row, "nothing to dismiss while it is queued")
     }
 
     // MARK: - Towers and relaunch
@@ -707,7 +830,7 @@ final class PendingOverlayTests: XCTestCase {
         let board = BoardModel(workbenchID: DemoSeed.acmeID, snapshot: shown, filter: .all, now: t0)
         XCTAssertEqual(board.pendingCreates.map(\.title), ["Fix login timeout"])
         XCTAssertEqual(node(415, in: board)?.status, .inProgress)
-        XCTAssertNil(node(415, in: board)?.caption)
+        XCTAssertEqual(node(415, in: board)?.caption?.state, .sending("Sending… · Status → In review"))
         XCTAssertEqual(try XCTUnwrap(BoardTargetDetailModel(targetID: 415, snapshot: shown, now: t0)).status.selection, .inReview)
     }
 

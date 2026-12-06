@@ -131,8 +131,7 @@ still decides only the `briefing` feature.
 
 **Sidebar visibility.** A tab shows when its feature rule AND its source
 rule hold (`SidebarDestination.isVisible`, `ConnectedSources`): Calendar
-needs a calendar; Workload, Project Map and Releases need
-Jira, Blockers Jira or Linear; Statistics needs Slack or mail; Catch-Up needs any source
+needs a calendar; Statistics needs Slack or mail; Catch-Up needs any source
 (Slack, mail, Jira, Linear or a calendar). Inbox has neither rule since C1 (it
 also holds the briefings, plans, tracks and ideas, whose tabs had none); Catch-Up needs
 `secretary-inbox`, `slack-digests` or `stream-digests` on (owner decision
@@ -144,7 +143,7 @@ for good with its × (`sidebar_connect_row_dismissed`).
 
 **C1, the one Inbox (2026-10-22, board #861):** the Briefings, Day Plan,
 Tracks and Ideas destinations are gone; the root items are Home, Targets,
-Workbench, Automations and Calendar, and FOCUS is Catch-Up and Inbox. Their
+Workbench, Automations and Calendar, and FOCUS is Catch-Up and Inbox (since the Inbox redesign, #2427, the Inbox sits at the root under Home and FOCUS is Catch-Up alone). Their
 output is the Inbox's Day, Tracks and Ideas filters (since Inbox builder B the
 Morning brief, Track my threads and Idea finder root entries, see
 [inbox-folders.md](inbox-folders.md)), and the Inbox has no

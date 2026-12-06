@@ -40,11 +40,12 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 ## Focus
 
-- [Home](features/home.md) — what needs you right now, setup progress, and how the menu works
+- [Home](features/home.md) — what waits on you and today's brief, your agents, setup progress, and how the menu works
 - [Catch Up](features/catch-up.md) — a recap of a stretch of time you were away: what happened and what needs you
 - [Briefings](features/briefings.md) — one morning read of your attention items, day, channels and people, on the Inbox's Your day card
 - [Day Plan](features/day-plan.md) — today as time blocks plus a backlog on the Inbox's Your day card, with calendar conflicts flagged
-- [Inbox](features/inbox.md) — folders you arrange, Needs approval, Waiting for me with Reply, your day, tracks and ideas, plus Slack reaction commands
+- [Inbox](features/inbox.md) — what waits on you first, a card for each row, folders you arrange, Needs approval, Waiting for me with Reply, your day, tracks and ideas, plus Slack reaction commands
+- [Tune the Inbox](features/inbox-tune.md) — a chat beside the Inbox, on the Mac and the iPhone, that proposes folder moves and recipe edits so fewer cards you never open land there
 - [Ideas & Decisions](features/ideas-and-decisions.md) — proposals mined from chats, mail, Jira and meetings, for you to triage in the Inbox
 - [Mail](features/mail.md) — what Gmail, Outlook and IMAP mail feeds into Catch Up, briefings, meeting prep and Ideas
 
@@ -52,7 +53,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 - [Targets](features/targets.md) — your own to-do list, with a next step per target and an assistant that breaks work down on your instruction
 - [Tracks](features/tracks.md) — the requests and decisions waiting on you, pulled out of Slack digests, plus custom watches on topics you describe, as Inbox cards
-- [Jira and Linear](features/jira-and-linear.md) — see stuck, late and overloaded work across your Jira boards and Linear teams
+- [Jira and Linear](features/jira-and-linear.md) — your Jira boards and Linear teams in the briefing, the weekly digest, tracks and the assistant's answers
 - [Linear](features/linear.md) — connect Linear workspaces, pick teams, and let the assistant read and change Linear issues
 
 ## Insights
@@ -98,6 +99,7 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 - [Chat projects](features/ai-chat-projects.md) — shared instructions, files and pinned sources for a set of chats
 - [Artifacts in Chats](features/ai-chat-artifacts.md) — documents, drafts, tables and HTML pages the assistant writes: edit, comment, export, present
 - [Writing and changing things from Chats](features/ai-chat-actions.md) — proposals you approve: tasks, Jira, Slack messages, Confluence edits, automation drafts
+- [Commands and files in Chats](features/ai-chat-permissions.md) — the card that asks before the assistant runs a command, edits a file or fetches a page, and the rules you save
 - [Quick Connections](features/quick-connections.md) — plug other tools' MCP servers into the chat as read-only sources
 - [Memory](features/memory.md) — the assistant's long-term notebook of people, projects and beliefs, in plain files you can edit
 - [Automations](features/automations.md) — recipes the daemon runs on a schedule, on sync events or on demand, with confirmation, budgets and auto grants

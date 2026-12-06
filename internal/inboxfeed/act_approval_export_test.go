@@ -1,9 +1,14 @@
 package inboxfeed
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"watchtower/internal/db"
 	"watchtower/internal/tools"
 	"watchtower/internal/tower/api"
 )
@@ -65,6 +70,36 @@ func TestRetryAction_SessionCallIsUnsupported(t *testing.T) {
 	}
 }
 
+// A failed row of a NoRetry tool (propose_inbox_route) is refused, its
+// error kept; an approved one (an apply that never started) still runs.
+func TestRetryAction_NoRetryToolFailedIsUnsupported(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	tl := &tools.Tool{Name: "no_retry_tool", Access: tools.AccessWrite, NoRetry: true,
+		InputSchema: &jsonschema.Schema{Type: "object"},
+		Validate:    func(context.Context, *db.DB, json.RawMessage) error { return nil },
+		Execute:     func(context.Context, *db.DB, tools.Call) (any, error) { return nil, nil }}
+	if err := reg.Register(tl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`UPDATE agent_actions SET tool = 'no_retry_tool', status = 'failed', error = 'stale' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, run, err := RetryAction(d, reg, 1, actNow)
+	var r *ActionRefusal
+	if !errors.As(err, &r) || r.Code != api.CodeUnsupported || r.Reason != reasonNoRetry || run {
+		t.Fatalf("a failed NoRetry row was retried: run %v err %v", run, err)
+	}
+	if actionStatusOf(t, d, 1) != "failed" {
+		t.Fatal("the refusal changed the row")
+	}
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'approved' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, run, err := RetryAction(d, reg, 1, actNow); err != nil || !run {
+		t.Fatalf("an approved NoRetry row did not run: run %v err %v", run, err)
+	}
+}
+
 func TestDismissAction_OnlyAnUnknownOutcomeAndTwiceIsAlready(t *testing.T) {
 	d, _, reg := approvalRig(t, nil)
 	if err := reg.Register(tools.NewClaudeAIConnectorCall()); err != nil {
@@ -94,5 +129,23 @@ func TestDismissAction_OnlyAnUnknownOutcomeAndTwiceIsAlready(t *testing.T) {
 	}
 	if _, err := DismissAction(d, reg, 42); refusalCode(t, err) != api.CodeNotFound {
 		t.Fatal("a missing row was not not_found")
+	}
+}
+
+// A settled failed row (dismissed — a chat proposal a workbench merge closed,
+// db.SettleAgentActionsTx) is refused changed in the preflight: no caller
+// answers "approved" or "applying" for a row Apply would refuse.
+func TestRetryAction_SettledRowIsChanged(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', error = 'workbench 2 (tools) was merged into workbench 1 (acme); ask the chat again',
+		dismissed_at = '2026-12-04T09:00:00Z' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	_, _, run, err := RetryAction(d, reg, 1, actNow)
+	if refusalCode(t, err) != api.CodeChanged || run {
+		t.Fatalf("a settled row was retried: run %v err %v", run, err)
+	}
+	if actionStatusOf(t, d, 1) != "failed" {
+		t.Fatal("the refusal changed the row")
 	}
 }

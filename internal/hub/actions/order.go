@@ -190,8 +190,10 @@ func (p *Processor) ownReceived(ctx context.Context, b mailbox, rec transport.St
 // repeat answers an action already decided (ordered: at or below the last
 // applied seq; legacy: done in the ledger under key) with its stored final
 // echo, never dispatching it again. A begun record a skip_to passed is
-// answered outcome_unknown (nobody knows whether it ran); a seq the ledger has
-// no row for (pruned, a skip's row included, after 8 days) is answered applied.
+// answered outcome_unknown (nobody knows whether it ran); so is a seq the
+// ledger has no readable row for (pruned after 8 days, a skip's row included):
+// its first answer may have been a refusal, so the repeat never claims applied
+// (#2577).
 func (p *Processor) repeat(ctx context.Context, b mailbox, r record, o secure.Opened, a wire.ActionRequest, key, plain string, ps *pass) error {
 	phase, _, stored, err := p.cfg.Store.Phase(key)
 	if err != nil {
@@ -202,7 +204,7 @@ func (p *Processor) repeat(ctx context.Context, b mailbox, r record, o secure.Op
 	case phase == state.PhaseBegun:
 		out = failed(reasonOutcomeUnknown, restartedMessage)
 	case !ok:
-		out = Outcome{Status: wire.StatusApplied}
+		out = failed(reasonOutcomeUnknown, "")
 	}
 	q, err := p.sealEcho(b, r.name, plain, a, out, r.expect)
 	if err != nil {
@@ -327,7 +329,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 			return err
 		}
 		if skipped {
-			out, run = Outcome{Status: wire.StatusExpired, Reason: reasonExpired}, false
+			out, run = expiredOutcome(), false
 		}
 	}
 	if run {
@@ -348,7 +350,7 @@ func (p *Processor) apply(ctx context.Context, b mailbox, r record, o secure.Ope
 		// record in flight finish and commit, the next one waits, and the
 		// hub's stop stays bounded (the Go behaviour; ask #969 Q4 kept it).
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), HandlerTimeout)
-		out = normalize(reg.handler(hctx, Request{Device: b.id, Hub: p.cfg.Keys.HubID(), RecordName: plain, Action: a, ReceivedAt: now}))
+		out = normalize(reg.handler(hctx, Request{Device: b.id, Hub: p.cfg.Keys.HubID(), RecordName: plain, Action: a, ReceivedAt: now, LinkedAt: b.linkedAt}))
 		cancel()
 	}
 	if _, err := out.result(); err != nil {
@@ -484,10 +486,13 @@ func (p *Processor) gate(b mailbox, a wire.ActionRequest, reg registration, regi
 		return Outcome{Status: wire.StatusExpired, Reason: reasonExpired, Message: clockAheadMessage}, false
 	}
 	if age > maxAge {
-		return Outcome{Status: wire.StatusExpired, Reason: reasonExpired}, false
+		return expiredOutcome(), false
 	}
-	if slices.Contains(RefusedKinds, a.Kind) || !registered {
-		return failed(reasonUnsupported, ""), false
+	if slices.Contains(RefusedKinds, a.Kind) {
+		return failed(reasonUnsupported, refusedKindMessage), false
+	}
+	if !registered {
+		return failed(reasonUnsupported, unsupportedMessage), false
 	}
 	return Outcome{}, true
 }

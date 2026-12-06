@@ -287,10 +287,14 @@ final class HubCenterTests: XCTestCase {
         await waitUntil("the first read") { center.status?.phones == 1 }
         var reads = cli.invocations.count
         client.emit(.pair(kind: "linked", deviceID: "AABB"))
-        await waitUntil("re-read after a link") { cli.invocations.count > reads }
+        // Wait on the link count too: a heartbeat read also bumps the CLI
+        // invocations, so they alone could pass before the event is handled.
+        await waitUntil("re-read after a link") { center.linksChanged == 1 && cli.invocations.count > reads }
         reads = cli.invocations.count
         client.emit(.devicesChanged)
-        await waitUntil("re-read after a devices change") { cli.invocations.count > reads }
+        await waitUntil("re-read after a devices change") {
+            center.linksChanged == 2 && cli.invocations.count > reads
+        }
         XCTAssertEqual(center.linksChanged, 2)
     }
 

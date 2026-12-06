@@ -150,13 +150,33 @@ test_cli_zip_only_on_the_signed_branch() {
         note_fail "cli zip: checksums.txt does not include the CLI zip"
         return
     fi
-    # Made after the app zip's notarization, before the checksums.
+    # Made after the notarization (the DMG, which carries the app and its CLI),
+    # before the checksums.
     local zip_line notary_line sum_line
     zip_line=$(grep -n '# BEGIN cli-zip' "$BUILD_APP" | cut -d: -f1)
-    notary_line=$(grep -n 'xcrun notarytool submit "\$ZIP_NAME"' "$BUILD_APP" | cut -d: -f1)
+    notary_line=$(grep -n 'xcrun notarytool submit "\$DMG_PATH"' "$BUILD_APP" | cut -d: -f1)
     sum_line=$(grep -n '^shasum -a 256' "$BUILD_APP" | cut -d: -f1)
     if [ "$zip_line" -le "$notary_line" ] || [ "$zip_line" -ge "$sum_line" ]; then
         note_fail "cli zip: block at line $zip_line is not between the notarization ($notary_line) and the checksums ($sum_line)"
+        return
+    fi
+    # The DMG is signed on the signed branch (the one indented codesign right
+    # under `if [ "$SIGN_IDENTITY" != "-" ]`), before it is notarized.
+    local dmgsign_line
+    dmgsign_line=$(grep -n -A2 '^if \[ "\$SIGN_IDENTITY" != "-" \]; then$' "$BUILD_APP" \
+        | grep -F -- '-    codesign --force ${TIMESTAMP_FLAG:+"$TIMESTAMP_FLAG"} --sign "$SIGN_IDENTITY" "$DMG_PATH"' \
+        | cut -d- -f1)
+    if [ -z "$dmgsign_line" ] || [ "$(printf '%s\n' "$dmgsign_line" | wc -l)" -ne 1 ] \
+        || [ -z "$notary_line" ] || [ "$dmgsign_line" -ge "$notary_line" ]; then
+        note_fail "dmg: signed at line '$dmgsign_line', not before its notarization (line '$notary_line')"
+        return
+    fi
+    # The app ZIP (auto-update) is made from the stapled app.
+    local staple_line appzip_line
+    staple_line=$(grep -n 'xcrun stapler staple "\$APP_BUNDLE"' "$BUILD_APP" | cut -d: -f1)
+    appzip_line=$(grep -n 'ditto -c -k --keepParent "\$APP_NAME.app" "\$ZIP_NAME"' "$BUILD_APP" | cut -d: -f1)
+    if [ -z "$staple_line" ] || [ -z "$appzip_line" ] || [ "$appzip_line" -le "$staple_line" ]; then
+        note_fail "app zip: made at line '$appzip_line', not after the app is stapled (line '$staple_line')"
         return
     fi
     echo "ok: test_cli_zip_only_on_the_signed_branch"
@@ -172,8 +192,46 @@ test_cli_carries_the_keychain_build_flag() {
     echo "ok: test_cli_carries_the_keychain_build_flag"
 }
 
+# A create-dmg stub: exits $DMG_STUB_RC, writes its image argument (the one
+# before the last) when DMG_STUB_WRITE=1.
+cat > "$STUB_DIR/create-dmg" <<'EOF'
+#!/bin/bash
+if [ "$DMG_STUB_WRITE" = 1 ]; then : > "${@: -2:1}"; fi
+exit "$DMG_STUB_RC"
+EOF
+chmod +x "$STUB_DIR/create-dmg"
+
+# run_dmg <create-dmg exit> <writes image 0|1>: runs the make-dmg block under
+# `set -euo pipefail` in a fresh stage dir; sets DMG_RC.
+run_dmg() {
+    local dir="$WORK_DIR/dmg-$RANDOM"
+    mkdir -p "$dir/staging"
+    DMG_RC=0
+    (cd "$dir" && PATH="$STUB_DIR:$PATH" DMG_STUB_RC="$1" DMG_STUB_WRITE="$2" \
+        APP_BUNDLE="$dir/Watchtower.app" APP_NAME=Watchtower \
+        DMG_PATH="$dir/Watchtower-arm64.dmg" DMG_STAGING="$dir/staging" \
+        bash -c 'set -euo pipefail; . "$0"' "$WORK_DIR/make-dmg.sh" >/dev/null 2>&1) || DMG_RC=$?
+}
+
+# create-dmg's exit 2 (image written with warnings) must get through `set -e`;
+# any other failure, or no image at all, stops the build.
+test_create_dmg_exit_codes() {
+    extract make-dmg
+    local c rc write want
+    for c in "0 1 ok" "2 1 ok" "0 0 fail" "2 0 fail" "3 1 fail"; do
+        read -r rc write want <<<"$c"
+        run_dmg "$rc" "$write"
+        if { [ "$want" = ok ] && [ "$DMG_RC" -ne 0 ]; } || { [ "$want" = fail ] && [ "$DMG_RC" -eq 0 ]; }; then
+            note_fail "dmg: create-dmg exit $rc, image written=$write: want $want, block exited $DMG_RC"
+            return
+        fi
+    done
+    echo "ok: test_create_dmg_exit_codes"
+}
+
 test_cli_carries_the_relay_origin_ldflag
 test_cli_carries_the_keychain_build_flag
+test_create_dmg_exit_codes
 test_release_build_refuses_an_empty_relay_origin
 test_cli_zip_only_on_the_signed_branch
 

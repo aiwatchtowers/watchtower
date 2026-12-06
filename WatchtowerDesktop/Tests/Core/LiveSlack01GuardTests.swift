@@ -105,7 +105,11 @@ final class LiveSlack01GuardTests: XCTestCase {
         "SpecReviewThreadQueries.swift": "spec review thread list, never leaves its card",
         "SpecReviewThreadSurface.swift": "spec review thread surface, never leaves its card",
         "TargetChatViewModel.swift": "target chat screen state",
-        "TrackChatSurface.swift": "track chat surface wiring"
+        "TrackChatSurface.swift": "track chat surface wiring",
+        // Reads its own `inbox_tuning` conversations' titles for the picker (the
+        // composed `ai query` child writes the title); never Live Slack
+        // (claude.ai connectors and Codex apps are main-surface only).
+        "InboxTuningChatSurface.swift": "Inbox Tune chat, its own conversations' titles for the picker"
     ]
 
     /// A new Swift file that touches the chat tables must either apply the mark

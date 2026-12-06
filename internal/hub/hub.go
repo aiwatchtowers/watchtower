@@ -193,6 +193,11 @@ type Options struct {
 	// (unified chat T17): the providers, their pair and capability rows and
 	// the routing status, read on every build. nil leaves `routing` out.
 	ChatRouting func(context.Context) *chatengine.RoutingCatalog
+	// Tune (nil = no Inbox Tune on the phone) runs the Tune chat's turns:
+	// the daemon's binary and config (cmd/sync.go); the hub serves the
+	// tune_* kinds and the tune_feed record only with it, under MobileSync
+	// allowed, beside the chat.
+	Tune *TuneOptions
 	// Tower is the daemon's tower (the socket's): the phone Inbox's feed
 	// (inbox.feed) and writes (inbox.act, as the hub) go through it. nil =
 	// no Inbox on the phone and no inbox capability in the heartbeat.
@@ -221,9 +226,11 @@ type Options struct {
 	reportFetch  sources.ReportFetch // nil = the in-process report
 	gitFetch     sources.GitFetch    // nil = the in-process git status
 	laneBackstop time.Duration       // 0 = laneBackstop
-	runnerGap    time.Duration       // 0 = the runners' standard 5 s
-	liveEvery    time.Duration       // 0 = livenessEvery
-	away         platform.Away       // nil = platform.NewAway(), the console's state
+	// running is the process's running actions (nil = a new set).
+	running   *handlers.Running
+	runnerGap time.Duration // 0 = the runners' standard 5 s
+	liveEvery time.Duration // 0 = livenessEvery
+	away      platform.Away // nil = platform.NewAway(), the console's state
 	// payTimer is the PayingWatch's poll timer (nil = a real one).
 	payTimer func(time.Duration) (<-chan time.Time, func())
 	// soonTimer is the link check's short retry after a link change (nil =
@@ -373,7 +380,10 @@ func Run(ctx context.Context, o Options) error {
 	if err := checkDir(o.Dir); err != nil {
 		return err
 	}
-	s := &supervisor{o: o, run: newRunID(), wake: make(chan struct{}, 1), pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{}}
+	s := &supervisor{o: o, run: newRunID(), wake: make(chan struct{}, 1), running: o.running, unfinished: handlers.NewUnfinished(), pairs: map[*pairListener]bool{}, watches: map[*pairListener]bool{}}
+	if s.running == nil {
+		s.running = handlers.NewRunning()
+	}
 	for {
 		if o.Desktop != nil && !s.awaitDesktop(ctx) {
 			// Never two hubs: no lock was taken and no sidecar opened.
@@ -457,6 +467,12 @@ type supervisor struct {
 	st     *state.Store
 	locked bool
 	wake   chan struct{}
+	// running is the phone actions still running past their deadline,
+	// handed from a stopped hub to the next one in this process (#2572).
+	running *handlers.Running
+	// unfinished is the typed phone lines whose end was not stored, kept
+	// across the hubs this Run starts (#2573).
+	unfinished *handlers.Unfinished
 
 	// hubMu: the control handlers hold it for reading while they use the
 	// running hub; starting and stopping take it for writing.
@@ -733,10 +749,11 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
 	st.Impl, st.HubID, st.Phones = impl, hubID, len(devices)
-	var err error
-	if st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy, err = statusFacts(s.st, s.o.Desktop != nil); err != nil {
+	adoption, ident, sw, err := statusFacts(s.st, s.o.Desktop != nil)
+	if err != nil {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
+	st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy = adoption, ident, sw.switchedAt, sw.switchedBy
 	switch h := s.hub; {
 	case mode == policy.MobileOff:
 		st.Reason = ReasonPolicyOff
@@ -754,7 +771,12 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		if h.isPaused() || h.iCloudPaused() {
 			st.State = StatePaused
 		}
-		st.RelayDeviceID, st.Transport = h.relayID, string(h.tr.Kind())
+		st.RelayDeviceID = h.relayID
+		if h.sw != nil && sw.kind != "" {
+			st.Transport = sw.kind
+		} else {
+			st.Transport = string(h.tr.Kind())
+		}
 		st.Bridge = h.bridgeState()
 		st.CloudKit = h.cloudKitStatus()
 		st.Relay, st.PayingPhones, st.MailboxFullPhones = h.relayFacts(devices, devErr == nil)

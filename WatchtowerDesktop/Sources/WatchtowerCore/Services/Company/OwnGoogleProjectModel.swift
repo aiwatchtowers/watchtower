@@ -279,14 +279,6 @@ package final class OwnGoogleProjectModel {
         return answer
     }
 
-    /// Refusals that are not Google's verdict on the client: Go's own
-    /// (the sign-in lacks a service the same address's row syncs, its purge
-    /// runs, it is another login than the moved row's, another row holds its
-    /// address); their message says what to do, not "download the JSON again".
-    private static let refusalsNotAboutTheClient: Set<String> = [
-        "grant_too_narrow", "purge_running", "other_login", "account_exists"
-    ]
-
     private func apply(_ result: CompanyCheckResult) {
         switch result.result {
         case "ok":
@@ -299,7 +291,8 @@ package final class OwnGoogleProjectModel {
             phase = .failed(CompanySetupWizardModel.cancelledLine(result.message))
         default:
             // Only a code Google sent back (invalid_client, …) is a refused client.
-            if result.code.isEmpty || Self.refusalsNotAboutTheClient.contains(result.code) {
+            // Watchtower's own refusals say what to do, not "download the JSON again".
+            if result.code.isEmpty || result.isWatchtowerRefusal {
                 phase = .failed(Self.failedLine(result.message))
             } else {
                 phase = .failed(CompanySetupWizardModel.rejectedLine(.google, code: result.code, tenant: ""))

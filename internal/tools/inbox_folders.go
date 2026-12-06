@@ -10,13 +10,16 @@ import (
 
 // inboxFolderRow is one folder of list_inbox_folders: its title, the slug a
 // recipe's output.inbox({folder}) and a folder suggestion name it by, its
-// parent's slug ("" for the root) and whether the owner hid it (itself or a
-// folder above it): its artifacts still arrive, out of the menu.
+// parent's slug ("" for the root), whether the owner hid it (itself or a
+// folder above it): its artifacts still arrive, out of the menu — and the
+// automations routed to it (inbox_folder_routes), whose future cards land
+// there unless a recipe names another folder.
 type inboxFolderRow struct {
-	Title      string `json:"title"`
-	Slug       string `json:"slug"`
-	ParentSlug string `json:"parent_slug"`
-	Hidden     bool   `json:"hidden"`
+	Title         string  `json:"title"`
+	Slug          string  `json:"slug"`
+	ParentSlug    string  `json:"parent_slug"`
+	Hidden        bool    `json:"hidden"`
+	AutomationIDs []int64 `json:"automation_ids,omitempty"`
 }
 
 // NewListInboxFolders lists the Inbox menu's folders for the automation
@@ -28,12 +31,15 @@ func NewListInboxFolders() *Tool {
 	return &Tool{
 		Name: "list_inbox_folders",
 		Description: "List the owner's Inbox folders in menu order: title, slug, parent_slug (\"\" for the root, " +
-			"slug \"inbox\") and hidden (the owner hid it or a folder above it). Read it before suggesting a " +
+			"slug \"inbox\"), hidden (the owner hid it or a folder above it) and automation_ids (the automations " +
+			"routed to it: their cards land there unless the recipe names a folder; an automation with no route " +
+			"lands in the root). Needs approval is not listed, so the built-in routed there shows no route. " +
+			"Read it before suggesting a " +
 			"folder in draft_automation's folder argument: reuse an existing folder's title and parent_slug " +
 			"rather than proposing a near-duplicate. An unknown parent_slug puts a new folder at the root.",
 		InputSchema: mustSchema[struct{}]("list_inbox_folders"),
 		Access:      AccessRead,
-		Surfaces:    []string{AutomationEditorSurface},
+		Surfaces:    []string{AutomationEditorSurface, SurfaceInboxTuning},
 		Execute: func(ctx context.Context, d *db.DB, _ Call) (any, error) {
 			tree, err := inboxfolders.NewStore(d).List(ctx)
 			if err != nil {
@@ -62,7 +68,8 @@ func inboxFolderRows(tree inboxfolders.Tree) []inboxFolderRow {
 		if f.Kind == inboxfolders.KindApprovals {
 			continue
 		}
-		rows = append(rows, inboxFolderRow{Title: f.Title, Slug: f.Slug, ParentSlug: parentSlug, Hidden: hide})
+		rows = append(rows, inboxFolderRow{Title: f.Title, Slug: f.Slug, ParentSlug: parentSlug, Hidden: hide,
+			AutomationIDs: f.AutomationIDs})
 	}
 	return rows
 }

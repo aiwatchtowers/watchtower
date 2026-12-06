@@ -40,6 +40,9 @@ var afterTests []func()
 
 // TestMain seeds new database files from the migrated template.
 func TestMain(m *testing.M) {
+	if dir := os.Getenv(tuneStubDirEnv); dir != "" && len(os.Args) > 2 && os.Args[1] == "ai" && os.Args[2] == "query" {
+		os.Exit(runTuneStub(dir, os.Args[3:]))
+	}
 	if err := db.InitTestFileTemplate(); err != nil {
 		fmt.Fprintf(os.Stderr, "testmain: %v\n", err)
 		os.Exit(1)
@@ -293,7 +296,7 @@ func wiringRig(t *testing.T, o Options) (*hubRuntime, *wiring) {
 	if o.Dir == "" {
 		o.Dir = t.TempDir()
 	}
-	h := &hubRuntime{sup: &supervisor{o: o}, st: st, kr: kr}
+	h := &hubRuntime{sup: &supervisor{o: o, running: o.running}, st: st, kr: kr}
 	late := func(context.Context, actions.Request, actions.Outcome) error { return nil }
 	w, err := h.buildWiring(o, st, policy.MobileWorkbenchOnly, actions.NewDispatcher(), late)
 	if err != nil {
@@ -589,8 +592,8 @@ func (p livePort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, err
 	return handlers.LiveRun{SessionID: id, Run: 1, Agent: "claude", StartedAt: p.at}, true, nil
 }
 
-func (p livePort) Runs(context.Context) (map[int64]time.Time, error) {
-	return map[int64]time.Time{p.session: p.at}, nil
+func (p livePort) RunsWithPrompts(context.Context) (map[int64]time.Time, map[int64]bool, error) {
+	return map[int64]time.Time{p.session: p.at}, nil, nil
 }
 
 // TestSourcesSeeTheSessionHostsLiveness: the sources' liveness is the

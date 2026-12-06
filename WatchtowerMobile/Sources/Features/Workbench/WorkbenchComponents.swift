@@ -21,6 +21,39 @@ struct SessionRowView: View {
     }
 }
 
+/// One row of the sessions list's plates (mockup 2), shared with the Inbox list (#2427): the state mark or dot,
+/// the title on one line, one meta line, an optional description line, and the time trailing. Rows sit on one
+/// `.card(padding: plateInsets)`, split by `CardRowDivider`s.
+struct PhoneStateRow: View {
+    static let insets = EdgeInsets(top: Spacing.regular, leading: 0, bottom: Spacing.regular, trailing: 0)
+    static let plateInsets = EdgeInsets(top: Spacing.tight, leading: Spacing.medium, bottom: Spacing.tight, trailing: Spacing.medium)
+
+    let icon: FlatRowIcon
+    let title: String
+    let metaItems: [MetaItem]
+    var time: String?
+    /// The Inbox row's description; nil on a session row.
+    var detail: String?
+
+    var body: some View {
+        FlatRow(icon: icon, title: title, titleLineLimit: 1, insets: Self.insets) {
+            if let detail, !detail.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    MetaLine(items: metaItems)
+                    Text(detail)
+                }
+            } else {
+                MetaLine(items: metaItems)
+            }
+        } trailing: {
+            if let time {
+                Text(time).font(TypeScale.time).foregroundStyle(.tertiary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// One ask as a flat row (design pass spec §2.7), the Mac's "Waiting for
 /// you" row: the kind icon in the waiting tone, the title, and a meta line
 /// that starts with the kind word ("Question", semibold, waiting tone)

@@ -89,10 +89,6 @@ package enum EmptyStateCopyTable {
     /// shows a card per service).
     package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections"]
 
-    private static func jira(_ icon: String, _ title: String, _ landsHere: String) -> EmptyStateCopy {
-        EmptyStateCopy(icon: icon, title: title, landsHere: landsHere, feature: .jira, primaryAction: .connect(.jira))
-    }
-
     private static let rows: [String: EmptyStateCopy] = [
         "catchUp": EmptyStateCopy(
             icon: "tray.and.arrow.down", title: "No recap yet",
@@ -106,16 +102,17 @@ package enum EmptyStateCopyTable {
             icon: "calendar.day.timeline.left", title: "No day plan yet",
             landsHere: "Your day in time blocks, from the calendar, targets and the briefing. Once a day at or after {hour}.",
             feature: .dayPlan, primaryAction: .openBuiltin(id: "morning-brief", label: "Change the hour")),
-        // The Inbox's root folder (inbox builder B).
+        // The Inbox's root folder (inbox builder B); the button is the list
+        // header's "+" (New Automation, Inbox redesign).
         "inbox": EmptyStateCopy(
             icon: "tray", title: "Your Inbox is empty",
             landsHere: "Automations put what they make here.",
-            feature: .inbox, primaryAction: .tabAction(label: "New Artifact…")),
+            feature: .inbox, primaryAction: .tabAction(label: "New Automation…")),
         // An owner folder of the Inbox menu; `{folder}` is its title.
         "inboxFolder": EmptyStateCopy(
             icon: "folder", title: "Nothing in {folder} yet",
             landsHere: "Move an automation here from its ⋯ menu, or make a new one.",
-            feature: nil, primaryAction: .tabAction(label: "New Artifact…")),
+            feature: nil, primaryAction: .tabAction(label: "New Automation…")),
         // Needs approval: the title says it all.
         "inboxApprovals": EmptyStateCopy(
             icon: "checkmark.circle", title: "Nothing waits for your approval", landsHere: "",
@@ -167,12 +164,6 @@ package enum EmptyStateCopyTable {
             icon: "archivebox", title: "Nothing remembered yet",
             landsHere: "What the assistant remembers about your work.",
             feature: .memory, primaryAction: .turnOn(featureID: "memory")),
-        "workload": jira("gauge.with.dots.needle.33percent", "No workload yet", "Jira views: who carries how much work."),
-        // Blockers read Jira and Linear (`tracker_issues`); its view folds the
-        // two readiness lines into one (`FeatureReadiness.trackerReadiness`).
-        "blockers": jira("exclamationmark.triangle", "No blockers yet", "Jira and Linear views: what is blocked and by what."),
-        "projectMap": jira("map", "No project map yet", "Jira views: how the projects and their epics fit together."),
-        "releases": jira("shippingbox", "No releases yet", "Jira views: upcoming releases and what is in them."),
         // The workbench's Clean Up screen with nothing that can go (board #1107).
         "workbenchCleanup": EmptyStateCopy(
             icon: "checkmark", title: "Nothing to clean up",

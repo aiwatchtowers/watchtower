@@ -15,6 +15,7 @@ public struct ActParams: Codable, Hashable, Sendable {
     public var approvalVerb: ApprovalVerb?
     public var argsSHA256: String?
     public var patch: RawJSON?
+    public var always: Bool?
 
     public init(
         contentHash: String? = nil,
@@ -28,7 +29,8 @@ public struct ActParams: Codable, Hashable, Sendable {
         until: String? = nil,
         approvalVerb: ApprovalVerb? = nil,
         argsSHA256: String? = nil,
-        patch: RawJSON? = nil
+        patch: RawJSON? = nil,
+        always: Bool? = nil
     ) {
         self.contentHash = contentHash
         self.index = index
@@ -42,6 +44,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         self.approvalVerb = approvalVerb
         self.argsSHA256 = argsSHA256
         self.patch = patch
+        self.always = always
     }
 
     enum CodingKeys: String, CodingKey {
@@ -57,6 +60,7 @@ public struct ActParams: Codable, Hashable, Sendable {
         case approvalVerb = "approval_verb"
         case argsSHA256 = "args_sha256"
         case patch
+        case always
     }
 }
 
@@ -242,6 +246,9 @@ public struct Approval: Codable, Hashable, Sendable {
     public var argsComplete: Bool?
     public var external: Bool?
     public var needsWorkspace: Bool?
+    public var actionID: Int64?
+    public var ruleSaved: Bool?
+    public var ruleError: String?
 
     public init(
         tool: String,
@@ -264,7 +271,10 @@ public struct Approval: Codable, Hashable, Sendable {
         argsDisplay: String? = nil,
         argsComplete: Bool? = nil,
         external: Bool? = nil,
-        needsWorkspace: Bool? = nil
+        needsWorkspace: Bool? = nil,
+        actionID: Int64? = nil,
+        ruleSaved: Bool? = nil,
+        ruleError: String? = nil
     ) {
         self.tool = tool
         self.title = title
@@ -287,6 +297,9 @@ public struct Approval: Codable, Hashable, Sendable {
         self.argsComplete = argsComplete
         self.external = external
         self.needsWorkspace = needsWorkspace
+        self.actionID = actionID
+        self.ruleSaved = ruleSaved
+        self.ruleError = ruleError
     }
 
     enum CodingKeys: String, CodingKey {
@@ -311,6 +324,9 @@ public struct Approval: Codable, Hashable, Sendable {
         case argsComplete = "args_complete"
         case external
         case needsWorkspace = "needs_workspace"
+        case actionID = "action_id"
+        case ruleSaved = "rule_saved"
+        case ruleError = "rule_error"
     }
 
     public init(from decoder: Decoder) throws {
@@ -336,6 +352,9 @@ public struct Approval: Codable, Hashable, Sendable {
         self.argsComplete = try container.decodeIfPresent(Bool.self, forKey: .argsComplete)
         self.external = try container.decodeIfPresent(Bool.self, forKey: .external)
         self.needsWorkspace = try container.decodeIfPresent(Bool.self, forKey: .needsWorkspace)
+        self.actionID = try container.decodeIfPresent(Int64.self, forKey: .actionID)
+        self.ruleSaved = try container.decodeIfPresent(Bool.self, forKey: .ruleSaved)
+        self.ruleError = try container.decodeIfPresent(String.self, forKey: .ruleError)
     }
 }
 
@@ -385,6 +404,32 @@ public enum ApprovalVerb: Codable, Hashable, Sendable {
     }
 }
 
+public struct BriefDay: Codable, Hashable, Sendable {
+    public var date: String
+    public var stamp: String
+    public var unread: Bool
+    public var title: String
+
+    public init(
+        date: String,
+        stamp: String,
+        unread: Bool,
+        title: String
+    ) {
+        self.date = date
+        self.stamp = stamp
+        self.unread = unread
+        self.title = title
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case date
+        case stamp
+        case unread
+        case title
+    }
+}
+
 public struct Card: Codable, Hashable, Sendable {
     public var id: String
     public var folderID: Int64
@@ -397,6 +442,8 @@ public struct Card: Codable, Hashable, Sendable {
     public var unread: Bool
     public var priority: String
     public var pinned: Bool
+    public var waiting: Int
+    public var group: CardGroup
     public var automation: CardAutomation?
     public var blocks: String
     public var body: String
@@ -420,6 +467,8 @@ public struct Card: Codable, Hashable, Sendable {
         unread: Bool,
         priority: String,
         pinned: Bool,
+        waiting: Int,
+        group: CardGroup,
         automation: CardAutomation? = nil,
         blocks: String,
         body: String,
@@ -442,6 +491,8 @@ public struct Card: Codable, Hashable, Sendable {
         self.unread = unread
         self.priority = priority
         self.pinned = pinned
+        self.waiting = waiting
+        self.group = group
         self.automation = automation
         self.blocks = blocks
         self.body = body
@@ -466,6 +517,8 @@ public struct Card: Codable, Hashable, Sendable {
         case unread
         case priority
         case pinned
+        case waiting
+        case group
         case automation
         case blocks
         case body
@@ -491,6 +544,8 @@ public struct Card: Codable, Hashable, Sendable {
         self.unread = try container.decode(Bool.self, forKey: .unread)
         self.priority = try container.decode(String.self, forKey: .priority)
         self.pinned = try container.decode(Bool.self, forKey: .pinned)
+        self.waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+        self.group = try container.decodeIfPresent(CardGroup.self, forKey: .group) ?? CardGroup(rawValue: "")
         self.automation = try container.decodeIfPresent(CardAutomation.self, forKey: .automation)
         self.blocks = try container.decode(String.self, forKey: .blocks)
         self.body = try container.decode(String.self, forKey: .body)
@@ -501,6 +556,37 @@ public struct Card: Codable, Hashable, Sendable {
         self.refFacts = try container.decodeIfPresent([RefFacts].self, forKey: .refFacts) ?? []
         self.approval = try container.decodeIfPresent(Approval.self, forKey: .approval)
         self.legacy = try container.decodeIfPresent(LegacySection.self, forKey: .legacy)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.folderID, forKey: .folderID)
+        try container.encode(self.cardKind, forKey: .cardKind)
+        try container.encode(self.title, forKey: .title)
+        try container.encode(self.sourceLine, forKey: .sourceLine)
+        try container.encode(self.preview, forKey: .preview)
+        try container.encode(self.stamp, forKey: .stamp)
+        try container.encode(self.living, forKey: .living)
+        try container.encode(self.unread, forKey: .unread)
+        try container.encode(self.priority, forKey: .priority)
+        try container.encode(self.pinned, forKey: .pinned)
+        if self.waiting != 0 {
+            try container.encode(self.waiting, forKey: .waiting)
+        }
+        if self.group != CardGroup(rawValue: "") {
+            try container.encode(self.group, forKey: .group)
+        }
+        try container.encodeIfPresent(self.automation, forKey: .automation)
+        try container.encode(self.blocks, forKey: .blocks)
+        try container.encode(self.body, forKey: .body)
+        try container.encode(self.bodyClipped, forKey: .bodyClipped)
+        try container.encode(self.link, forKey: .link)
+        try container.encode(self.contentHash, forKey: .contentHash)
+        try container.encode(self.actions, forKey: .actions)
+        try container.encode(self.refFacts, forKey: .refFacts)
+        try container.encodeIfPresent(self.approval, forKey: .approval)
+        try container.encodeIfPresent(self.legacy, forKey: .legacy)
     }
 }
 
@@ -565,6 +651,49 @@ public struct CardAutomation: Codable, Hashable, Sendable {
         case name
         case builtinID = "builtin_id"
         case runID = "run_id"
+    }
+}
+
+public enum CardGroup: Codable, Hashable, Sendable {
+    case waiting
+    case today
+    case earlier
+    /// A value this build does not know (sent by a newer Watchtower).
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "waiting": self = .waiting
+        case "today": self = .today
+        case "earlier": self = .earlier
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .waiting: "waiting"
+        case .today: "today"
+        case .earlier: "earlier"
+        case .unknown(let value): value
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rawValue == rhs.rawValue
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(rawValue)
     }
 }
 
@@ -1190,30 +1319,42 @@ public struct Feed: Codable, Hashable, Sendable {
 public struct FeedRequest: Codable, Hashable, Sendable {
     public var folder: Int64?
     public var limit: Int?
+    public var earlierLimit: Int?
     public var clip: Bool?
     public var omitMacOnly: Bool?
     public var day: String?
+    public var tz: String?
+    public var historyBefore: String?
 
     public init(
         folder: Int64? = nil,
         limit: Int? = nil,
+        earlierLimit: Int? = nil,
         clip: Bool? = nil,
         omitMacOnly: Bool? = nil,
-        day: String? = nil
+        day: String? = nil,
+        tz: String? = nil,
+        historyBefore: String? = nil
     ) {
         self.folder = folder
         self.limit = limit
+        self.earlierLimit = earlierLimit
         self.clip = clip
         self.omitMacOnly = omitMacOnly
         self.day = day
+        self.tz = tz
+        self.historyBefore = historyBefore
     }
 
     enum CodingKeys: String, CodingKey {
         case folder
         case limit
+        case earlierLimit = "earlier_limit"
         case clip
         case omitMacOnly = "omit_mac_only"
         case day
+        case tz
+        case historyBefore = "history_before"
     }
 }
 
@@ -1317,18 +1458,46 @@ public enum FolderKind: Codable, Hashable, Sendable {
 public struct FolderMore: Codable, Hashable, Sendable {
     public var folderID: Int64
     public var count: Int
+    public var group: String
+    public var waiting: Int
 
     public init(
         folderID: Int64,
-        count: Int
+        count: Int,
+        group: String,
+        waiting: Int
     ) {
         self.folderID = folderID
         self.count = count
+        self.group = group
+        self.waiting = waiting
     }
 
     enum CodingKeys: String, CodingKey {
         case folderID = "folder_id"
         case count
+        case group
+        case waiting
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.folderID = try container.decode(Int64.self, forKey: .folderID)
+        self.count = try container.decode(Int.self, forKey: .count)
+        self.group = try container.decodeIfPresent(String.self, forKey: .group) ?? ""
+        self.waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.folderID, forKey: .folderID)
+        try container.encode(self.count, forKey: .count)
+        if self.group != "" {
+            try container.encode(self.group, forKey: .group)
+        }
+        if self.waiting != 0 {
+            try container.encode(self.waiting, forKey: .waiting)
+        }
     }
 }
 
@@ -1738,21 +1907,33 @@ public struct LegacySection: Codable, Hashable, Sendable {
     public var kind: LegacyKind
     public var items: [LegacyItem]
     public var attention: [LegacyAttention]
+    public var history: [BriefDay]
+    public var historyMore: Bool
+    public var dayTitle: String
 
     public init(
         kind: LegacyKind,
         items: [LegacyItem],
-        attention: [LegacyAttention]
+        attention: [LegacyAttention],
+        history: [BriefDay],
+        historyMore: Bool,
+        dayTitle: String
     ) {
         self.kind = kind
         self.items = items
         self.attention = attention
+        self.history = history
+        self.historyMore = historyMore
+        self.dayTitle = dayTitle
     }
 
     enum CodingKeys: String, CodingKey {
         case kind
         case items
         case attention
+        case history
+        case historyMore = "history_more"
+        case dayTitle = "day_title"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1760,6 +1941,23 @@ public struct LegacySection: Codable, Hashable, Sendable {
         self.kind = try container.decode(LegacyKind.self, forKey: .kind)
         self.items = try container.decodeIfPresent([LegacyItem].self, forKey: .items) ?? []
         self.attention = try container.decodeIfPresent([LegacyAttention].self, forKey: .attention) ?? []
+        self.history = try container.decodeIfPresent([BriefDay].self, forKey: .history) ?? []
+        self.historyMore = try container.decodeIfPresent(Bool.self, forKey: .historyMore) ?? false
+        self.dayTitle = try container.decodeIfPresent(String.self, forKey: .dayTitle) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.items, forKey: .items)
+        try container.encode(self.attention, forKey: .attention)
+        try container.encode(self.history, forKey: .history)
+        if self.historyMore != false {
+            try container.encode(self.historyMore, forKey: .historyMore)
+        }
+        if self.dayTitle != "" {
+            try container.encode(self.dayTitle, forKey: .dayTitle)
+        }
     }
 }
 
@@ -1971,6 +2169,8 @@ public struct RefFacts: Codable, Hashable, Sendable {
     public var linkedTargetID: Int64
     public var ideaKind: String
     public var ideaStatus: String
+    public var title: String
+    public var subtitle: String
 
     public init(
         kind: RefKind,
@@ -1984,7 +2184,9 @@ public struct RefFacts: Codable, Hashable, Sendable {
         custom: Bool,
         linkedTargetID: Int64,
         ideaKind: String,
-        ideaStatus: String
+        ideaStatus: String,
+        title: String,
+        subtitle: String
     ) {
         self.kind = kind
         self.id = id
@@ -1998,6 +2200,8 @@ public struct RefFacts: Codable, Hashable, Sendable {
         self.linkedTargetID = linkedTargetID
         self.ideaKind = ideaKind
         self.ideaStatus = ideaStatus
+        self.title = title
+        self.subtitle = subtitle
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2013,6 +2217,48 @@ public struct RefFacts: Codable, Hashable, Sendable {
         case linkedTargetID = "linked_target_id"
         case ideaKind = "idea_kind"
         case ideaStatus = "idea_status"
+        case title
+        case subtitle
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try container.decode(RefKind.self, forKey: .kind)
+        self.id = try container.decode(Int64.self, forKey: .id)
+        self.open = try container.decode(Bool.self, forKey: .open)
+        self.waits = try container.decode(Bool.self, forKey: .waits)
+        self.reply = try container.decode(Bool.self, forKey: .reply)
+        self.replyWaiting = try container.decode(Bool.self, forKey: .replyWaiting)
+        self.link = try container.decode(String.self, forKey: .link)
+        self.triggerType = try container.decode(String.self, forKey: .triggerType)
+        self.custom = try container.decode(Bool.self, forKey: .custom)
+        self.linkedTargetID = try container.decode(Int64.self, forKey: .linkedTargetID)
+        self.ideaKind = try container.decode(String.self, forKey: .ideaKind)
+        self.ideaStatus = try container.decode(String.self, forKey: .ideaStatus)
+        self.title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        self.subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.kind, forKey: .kind)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.open, forKey: .open)
+        try container.encode(self.waits, forKey: .waits)
+        try container.encode(self.reply, forKey: .reply)
+        try container.encode(self.replyWaiting, forKey: .replyWaiting)
+        try container.encode(self.link, forKey: .link)
+        try container.encode(self.triggerType, forKey: .triggerType)
+        try container.encode(self.custom, forKey: .custom)
+        try container.encode(self.linkedTargetID, forKey: .linkedTargetID)
+        try container.encode(self.ideaKind, forKey: .ideaKind)
+        try container.encode(self.ideaStatus, forKey: .ideaStatus)
+        if self.title != "" {
+            try container.encode(self.title, forKey: .title)
+        }
+        if self.subtitle != "" {
+            try container.encode(self.subtitle, forKey: .subtitle)
+        }
     }
 }
 

@@ -3,6 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -296,4 +299,36 @@ func TestChatHistory_RefusesSpecReviewThreads(t *testing.T) {
 
 func TestChatHistory_RefusesTuningChats(t *testing.T) {
 	assertIsolatedChatRefused(t, "analytics_tuning")
+	assertIsolatedChatRefused(t, "inbox_tuning")
+}
+
+func TestChatHistory_RefusesSessionDecisionDiscussChats(t *testing.T) {
+	assertIsolatedChatRefused(t, "session_decision_discuss")
+}
+
+// TestHistoryUnreadable_GoMatchesTheSharedList (#2595 final review M-3):
+// boundConversation's isolated list is the shared fixture's, which the
+// Swift copy (EmbeddedChatReplay.historyUnreadableContextTypes) is checked
+// against too, and every listed type is refused.
+func TestHistoryUnreadable_GoMatchesTheSharedList(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "history_unreadable_context_types.json"))
+	require.NoError(t, err)
+	var fixture struct {
+		ContextTypes []string `json:"context_types"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixture))
+	src, err := os.ReadFile("chat_history.go")
+	require.NoError(t, err)
+	_, body, ok := strings.Cut(string(src), "func boundConversation(")
+	require.True(t, ok)
+	m := regexp.MustCompile(`IN\s*\(([^)]*)\)`).FindStringSubmatch(body)
+	require.NotNil(t, m, "boundConversation's IN list")
+	var goList []string
+	for _, item := range strings.Split(m[1], ",") {
+		goList = append(goList, strings.Trim(strings.TrimSpace(item), "'"))
+	}
+	assert.ElementsMatch(t, fixture.ContextTypes, goList)
+	for _, ct := range fixture.ContextTypes {
+		assertIsolatedChatRefused(t, ct)
+	}
 }

@@ -27,7 +27,7 @@ struct SettingsView: View {
             .padding(.horizontal, Spacing.large)
             .padding(.bottom, Spacing.wide)
         }
-        .navigationTitle("Settings")
+        .pushedTitle("Settings")
         // A new device id or a new environment (the link flow swaps it)
         // restarts the observation.
         .task(id: ObservationKey(store: ObjectIdentifier(env.store), deviceID: env.linkedDevice?.deviceID)) {
@@ -87,7 +87,7 @@ struct SettingsView: View {
                 } label: {
                     SettingsRow(title: "Towers") {
                         HStack(spacing: Spacing.regular) {
-                            Text("\(linking.links.count + linking.unreadableHubIDs.count)")
+                            Text("\(AppsModel.towersCount(links: linking.links, unreadable: linking.unreadableHubIDs))")
                             Image(systemName: "chevron.right").font(TypeScale.badge)
                         }
                     }
@@ -192,14 +192,28 @@ struct SettingsView: View {
         return Self.workbenchFooter(
             typing: settings.typingRequested, start: settings.startSessions,
             permissions: settings.permissionsRequested, grant: model.snapshot.grant,
-            host: TowerHost(model.snapshot.heartbeat, device: model.snapshot.grant?.deviceID)
+            host: TowerHost(model.snapshot.heartbeat, device: model.snapshot.grant?.deviceID),
+            grantProblem: model.snapshot.grantProblem, hubName: model.snapshot.heartbeat?.macName ?? ""
         )
     }
 
     /// The Workbench card's footer: the Mac's answer to each switch that is
     /// on and, while permission answers are off, what that means (#1790 —
     /// the default stays off; the owner learns the cost before an agent waits).
-    static func workbenchFooter(typing: Bool, start: Bool, permissions: Bool, grant: DeviceGrant?, host: TowerHost) -> String? {
+    /// With the grant record unreadable (#2574) a switch that is on says why instead of "waiting".
+    static func workbenchFooter(
+        typing: Bool,
+        start: Bool,
+        permissions: Bool,
+        grant: DeviceGrant?,
+        host: TowerHost,
+        grantProblem: GrantProblem? = nil,
+        hubName: String = ""
+    ) -> String? {
+        if grant == nil, let grantProblem, typing || start || permissions {
+            // A newer format already has Settings' own update row (`formatNotice`): said once.
+            return grantProblem == .newerFormat ? nil : grantProblem.text(hubName)
+        }
         let lines = [
             typing ? "Typing: \(typingCaption(grant: grant))" : nil,
             start ? "Starting sessions: \(startSessionsCaption(grant: grant, host: host))" : nil,

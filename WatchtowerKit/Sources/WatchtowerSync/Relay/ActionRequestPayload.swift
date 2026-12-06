@@ -88,6 +88,18 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// contract fixture); approve, retry and dismiss of an approval, `make_task` and a target press need the
     /// permissions grant, a Reply press and `reply_propose` need typing.
     case inboxAct = "inbox_act"
+    // The Inbox Tune chat over the relay (inbox redesign spec, "Phone Tune over the hub"): each turn runs on the Mac
+    // as the Mac's own Tune panel runs it. Every kind needs the `chat` grant; the typed params live in the phone app.
+    /// No entity; params `folder_id`, `new`, `client_key`. The newest Tune chat, or a new one in that folder; a
+    /// repeated `client_key` answers the first id.
+    case tuneStart = "tune_start"
+    /// No entity; params `conversation_id`, `text`, `client_key`. Not idempotent: starts a turn; a resend with the same
+    /// `client_key` is answered with the first turn (`already`).
+    case tuneTurn = "tune_turn"
+    /// No entity; params `conversation_id`, `turn_id`. Stops a reply this phone started (a Mac reply is stopped there).
+    case tuneCancel = "tune_cancel"
+    /// No entity; params `conversation_id`, `purpose` (`open` | `prefetch`). Idempotent: publishes the `tune_feed`.
+    case tuneFeedRequest = "tune_feed_request"
 }
 
 /// Wire status of one action record (spec §5.2). Only the Mac moves a record

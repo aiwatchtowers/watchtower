@@ -61,7 +61,7 @@ const ContinueText = "Continue"
 // notRetryable are the error codes a retry cannot help (Swift
 // ChatErrorText.isRetryable).
 var notRetryable = map[string]bool{codeQuotaExhausted: true, chat.CodeAuth: true,
-	chat.CodeAttachmentUnsupported: true, chat.CodeWorkDirUnsafe: true}
+	chat.CodeAttachmentUnsupported: true, chat.CodeWorkDirUnsafe: true, chat.CodeToolsUnverified: true}
 
 // Store writes the hub's chat turns.
 type Store struct {
@@ -669,7 +669,7 @@ func duplicateKey(err error, key string) error {
 // characters, only while the conversation has no title of any source.
 func setPrefixTitleTx(tx *sql.Tx, conv int64, text string) error {
 	_, err := tx.Exec(`UPDATE chat_conversations SET title = ? WHERE id = ? AND title_source = 'prefix' AND title = ''`,
-		prefixGraphemes(text, 80), conv)
+		chat.PrefixGraphemes(text, 80), conv)
 	if err != nil {
 		return fmt.Errorf("setting the prefix title: %w", err)
 	}

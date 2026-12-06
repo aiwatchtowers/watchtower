@@ -1,3 +1,4 @@
+import ChatWire
 import Foundation
 
 /// A starter prompt on a chat's empty state.
@@ -190,6 +191,10 @@ package struct ChatRunOptions: Equatable, Sendable {
         self.readFolderAskID = readFolderAskID
         self.readFolderRoundID = readFolderRoundID
     }
+
+    /// The turn reads a folder: `--read-folder`, `--read-folder-ask` or
+    /// `--read-folder-round`.
+    package var readsFolder: Bool { readFolder != nil || readFolderAskID != nil || readFolderRoundID != nil }
 }
 
 /// One embedded chat, as a value: how its prompts are built, what it may do
@@ -204,14 +209,23 @@ package struct ChatSurfaceSpec {
 
     /// The per-surface capability contract (review-rules "The assistant &
     /// chat contracts"): a draft-only surface never sends a tool mode
-    /// (AGENT-04). Chosen explicitly by every surface — there is no default.
+    /// (AGENT-04; since the chat workbench parity spec, 2026-12-03, only the
+    /// Setup assistant is one). Chosen explicitly by every surface — there is
+    /// no default.
     package enum ToolAccess: Equatable, Sendable {
         case draftOnly
         case actions(surface: String)
+        /// `.actions(surface:)` only for a turn whose provider's capability
+        /// row has the chat gate, decided per turn (the code question picks
+        /// its provider per turn): a codex, ollama or unknown provider's turn
+        /// sends no tool mode and runs as a plain read-folder run (spec
+        /// 2026-12-03 §1, P2).
+        case actionsIfChatGate(surface: String)
         /// An action surface whose conversation names no context to the CLI
         /// (no `--context-type`/`--context-id`): the "New automation" chat,
-        /// which has no automation yet.
-        case actionsWithoutContext(surface: String)
+        /// which has no automation yet. `workbenchID` is the workbench it is
+        /// made for (`--chat-workbench`), nil for a personal one.
+        case actionsWithoutContext(surface: String, workbenchID: Int64? = nil)
         /// The connect assistant (agent connect spec §5.2): `ai query --tools
         /// connect` with the run's service and mode. Not a chat surface: no
         /// conversation and no `--tool-mode` (AGENT-04's `chat_surfaces.txt`
@@ -225,7 +239,7 @@ package struct ChatSurfaceSpec {
             switch self {
             case .draftOnly, .connect:
                 return false
-            case .actions(let surface), .actionsWithoutContext(let surface):
+            case .actions(let surface), .actionsWithoutContext(let surface, _), .actionsIfChatGate(let surface):
                 return ["main", "target", "automation_editor"].contains(surface)
             }
         }
@@ -237,16 +251,28 @@ package struct ChatSurfaceSpec {
             return ["--tools", "connect", "--connect-service", service, "--connect-mode", mode.rawValue]
         }
 
-        package func toolMode(key: EmbeddedChatKey, turnID: String) -> ChatToolMode? {
+        /// The tool mode of one turn run by `provider` (the turn's
+        /// `--provider`, else the configured one); only
+        /// `.actionsIfChatGate` reads it, from `catalog`'s row (the surface's
+        /// own catalog, the app's one by default).
+        @MainActor
+        package func toolMode(
+            key: EmbeddedChatKey, turnID: String, provider: String, catalog: AIModelCatalog = .shared
+        ) -> ChatToolMode? {
             guard let conversationID = key.conversationID else { return nil }
             switch self {
             case .draftOnly, .connect:
                 return nil
+            case .actionsIfChatGate(let surface):
+                guard catalog.capabilities(for: provider).chatGate else { return nil }
+                return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
+                                    contextType: key.contextType, contextID: key.contextID)
             case .actions(let surface):
                 return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
                                     contextType: key.contextType, contextID: key.contextID)
-            case .actionsWithoutContext(let surface):
-                return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID)
+            case let .actionsWithoutContext(surface, workbenchID):
+                return ChatToolMode(surface: surface, conversationID: conversationID, turnID: turnID,
+                                    workbenchID: workbenchID)
             }
         }
     }
@@ -254,6 +280,48 @@ package struct ChatSurfaceSpec {
     package let key: EmbeddedChatKey
     package let persistence: Persistence
     package let toolAccess: ToolAccess
+
+    /// One turn's tool mode: the access's for `provider` (the turn's
+    /// `--provider`, else the configured one), except that a turn reading a
+    /// folder on a provider without the chat gate sends none and runs as a
+    /// plain read-folder run. `ai query` refuses that pair (spec 2026-12-03
+    /// §1, P2): codex's shell reads under its sandbox with no press, so it
+    /// never gets the chat tools beside a folder. An unknown provider, or a
+    /// catalog not read yet, has no gate: such a turn reads without tools.
+    /// The chat gate is read from the surface's catalog (`catalog`, the
+    /// app's one when nil) — the one its folder access was read from.
+    @MainActor
+    package func turnToolMode(turnID: String, options: ChatRunOptions, provider: String) -> ChatToolMode? {
+        let catalog = catalog ?? .shared
+        if options.readsFolder, !catalog.capabilities(for: provider).chatGate { return nil }
+        return toolAccess.toolMode(key: key, turnID: turnID, provider: provider, catalog: catalog)
+    }
+    /// The line under the composer when this surface has a tool mode but the
+    /// turn's provider cannot hold its tool calls (no chat gate): the Setup
+    /// assistant (draft-only) and the connect assistant show nothing, and so
+    /// does a catalog not read yet. `provider` is the turn's, else the configured one.
+    @MainActor
+    package func builtinsNeedClaudeLine(provider: String) -> String? {
+        switch toolAccess {
+        case .draftOnly, .connect: return nil
+        case .actions, .actionsIfChatGate, .actionsWithoutContext: break
+        }
+        let catalog = catalog ?? .shared
+        guard let row = catalog.provider(provider)?.capabilities, row.chatGateKnown, !row.chatGate else { return nil }
+        return ChatRoutingPresentation.builtinsNeedClaude
+    }
+    /// The catalog the surface reads provider rows from; nil = the app's
+    /// one (`AIModelCatalog.shared`).
+    package let catalog: AIModelCatalog?
+    /// The chat shows its own approval cards under the reply (the target
+    /// chat): a reply that only proposed points at them, not at the Inbox.
+    package let actionCardsInChat: Bool
+    /// The embedded feed draws the conversation's approval cards under each reply itself, from an action feed its
+    /// engine holds (`EmbeddedChatEngine.actionFeed`): the former draft-only chats (idea, track, meeting, "Not
+    /// clear?", spec review, reviewer, code question; #2595), so a turn paused on a card — a built-in call held for
+    /// the owner — is answerable where it was asked, not only in Needs approval. Off for a surface that draws its
+    /// cards itself (the target chat, the automation editor, the Inbox Tune chat).
+    package let feedDrawsActionCards: Bool
     /// The turn runs with `ai query --owner-instructions`: the owner's chat
     /// instructions join the system prompt and a "remember:" message is
     /// stored. Explicit on every surface; false for setup assistants.
@@ -267,7 +335,32 @@ package struct ChatSurfaceSpec {
     }
     /// Sent only while the conversation has no provider session yet.
     package let systemPrompt: @MainActor () -> String
+    /// The system prompt of a turn that has a tool mode, when its wording of
+    /// what the assistant may do differs (writes are proposals, Quick
+    /// Connections may be used); nil = `systemPrompt` for every turn.
+    package let systemPromptWithTools: (@MainActor () -> String)?
+
+    /// The system prompt the turn sends: `systemPromptWithTools` for a turn
+    /// with a tool mode, else `systemPrompt`.
+    @MainActor
+    package func systemPrompt(hasToolMode: Bool) -> String {
+        if hasToolMode, let systemPromptWithTools { return systemPromptWithTools() }
+        return systemPrompt()
+    }
     package let turnPrompt: @MainActor (ChatTurnInput) -> String
+    /// Whether the engine writes the Swift replay of the earlier turns
+    /// (`EmbeddedChatReplay`) ahead of `turnPrompt`. False for a surface
+    /// whose `ai query --compose` child builds the replay itself (the Inbox
+    /// Tune chat).
+    package let historyInPrompt: Bool
+    /// `--compose <surface>` (only `inbox_tuning`), static surface metadata:
+    /// the persisted turn's `ai query` builds the system prompt, the
+    /// per-turn blocks and the replay from the database itself, remembers a
+    /// `remember:` line in its own process and titles the chat (spec
+    /// 2026-11-28, "Where the prompt lives"). Such a conversation can also
+    /// get turns from another process (the phone's, through the hub), so the
+    /// engine re-derives its Retry from the newest stored reply.
+    package let compose: String?
     /// Runs once, only for a turn that streamed to its end (never a stopped
     /// or failed one). A result with no text to show still fails the turn.
     /// Async, so a surface that writes (the target chat's execute-mode
@@ -287,6 +380,9 @@ package struct ChatSurfaceSpec {
     /// Read when each turn starts, so a choice stored between turns (the
     /// code question's model picker) applies to the next one.
     package let runOptions: @MainActor () -> ChatRunOptions
+    /// The provider the next turn is proposed to run on, read with no side effects (the footer reads it on every
+    /// render, never `runOptions`, which a surface runs only at a turn's start); nil = the configured one.
+    package let proposedProvider: @MainActor () -> String?
     /// Entries merged over the `ai query` child's environment, for that
     /// child only: the connect run's socket and token, which never go in
     /// argv. Read when each turn starts; empty on every other surface.
@@ -298,13 +394,20 @@ package struct ChatSurfaceSpec {
         toolAccess: ToolAccess,
         ownerInstructions: Bool,
         systemPrompt: @escaping @MainActor () -> String,
+        systemPromptWithTools: (@MainActor () -> String)? = nil,
+        catalog: AIModelCatalog? = nil,
+        actionCardsInChat: Bool = false,
+        feedDrawsActionCards: Bool = false,
         turnPrompt: @escaping @MainActor (ChatTurnInput) -> String = { $0.text },
+        historyInPrompt: Bool = true,
+        compose: String? = nil,
         postTurn: @escaping @MainActor (ChatPostTurnInput) async -> ChatPostTurnResult = ChatPostTurnResult.identity,
         willSend: @escaping @MainActor (String) -> Bool = { _ in true },
         mayContinue: @escaping @MainActor () -> Bool = { true },
         emptyHint: String,
         starterPrompts: [ChatStarterPrompt] = [],
         runOptions: @escaping @MainActor () -> ChatRunOptions = { ChatRunOptions() },
+        proposedProvider: @escaping @MainActor () -> String? = { nil },
         extraEnvironment: @escaping @MainActor () -> [String: String] = { [:] }
     ) {
         self.key = key
@@ -312,13 +415,20 @@ package struct ChatSurfaceSpec {
         self.toolAccess = toolAccess
         self.ownerInstructions = ownerInstructions
         self.systemPrompt = systemPrompt
+        self.systemPromptWithTools = systemPromptWithTools
+        self.catalog = catalog
+        self.actionCardsInChat = actionCardsInChat || feedDrawsActionCards
+        self.feedDrawsActionCards = feedDrawsActionCards
         self.turnPrompt = turnPrompt
+        self.historyInPrompt = historyInPrompt
+        self.compose = compose
         self.postTurn = postTurn
         self.willSend = willSend
         self.mayContinue = mayContinue
         self.emptyHint = emptyHint
         self.starterPrompts = starterPrompts
         self.runOptions = runOptions
+        self.proposedProvider = proposedProvider
         self.extraEnvironment = extraEnvironment
     }
 }

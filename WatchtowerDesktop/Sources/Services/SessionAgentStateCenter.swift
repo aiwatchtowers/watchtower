@@ -40,6 +40,12 @@ final class SessionAgentStateCenter {
     /// live or not, and the live standalone agent terminals.
     private(set) var statuses: [Int64: SessionAgentStatus] = [:]
 
+    /// Card and banner state, including what the hosted Codex terminal displays.
+    /// Input continues to hold on either a hook approval or a visible dialog.
+    private(set) var displayStatuses: [Int64: SessionAgentStatus] = [:]
+    @ObservationIgnored private var codexScreens: [SessionHostSessionInfo] = []
+    @ObservationIgnored private var screensRead = 0
+
     /// The DB read, given the live `claude` ids; seamed so a test can count
     /// or fail it.
     typealias Reader = @Sendable ([Int64]) async throws -> [SessionAgentStateRow]
@@ -194,12 +200,16 @@ final class SessionAgentStateCenter {
         readsStarted += 1
         let token = readsStarted
         do {
+            let screens = await terminalCenter.codexScreenReports()
             let next = try await read(terminalCenter.liveAgentIDs.sorted())
             failing = false
             guard token > readApplied else { return true }
             readApplied = token
             rows = next
+            applyScreens(screens, token: token)
         } catch {
+            guard token > readApplied else { return false }
+            applyScreens([], token: token)
             if !failing {
                 print("[SessionAgentState] read error: \(error.localizedDescription)")
                 failing = true
@@ -213,6 +223,14 @@ final class SessionAgentStateCenter {
         return true
     }
 
+    /// A failed read expires its screen snapshot. A slower success can still
+    /// supply rows but cannot revive a display signal the failure invalidated.
+    private func applyScreens(_ screens: [SessionHostSessionInfo], token: Int) {
+        guard token > screensRead else { return }
+        screensRead = token
+        codexScreens = screens
+    }
+
     /// The last good read under the current liveness and run starts: a
     /// session that stopped or started again loses its previous run's hook
     /// state at once, not a read later. Then the counts silent long enough
@@ -224,19 +242,27 @@ final class SessionAgentStateCenter {
         let over = prober?.displayOver(rows, liveIDs: live, startedAt: startedAt) ?? []
         displayOver = ShownOverCount.of(over, rows: rows, startedAt: startedAt)
         let next = SessionAgentStatus.resolve(rows, liveIDs: live, startedAt: startedAt, now: now, displayOver: over)
-        publish(next)
+        publish(next, prompts: terminalCenter.codexPermissionPrompts(in: codexScreens))
         prober?.probeDue(rows, statuses: next, startedAt: startedAt, now: now, hostWatched: terminalCenter.hostWatchedIDs)
         onResolved?()
     }
 
     /// Assigned only on a change, so an unchanged read re-renders nothing;
     /// the change is what the notice policy decides on.
-    private func publish(_ next: [Int64: SessionAgentStatus]) {
-        guard next != statuses else { return }
-        statuses = next
+    private func publish(_ next: [Int64: SessionAgentStatus], prompts: [Int64: Bool]) {
+        var shown = next
+        var controls = next
+        for (id, open) in prompts {
+            guard let status = next[id] else { continue }
+            shown[id] = status.showingCodexPrompt(open)
+            if open { controls[id] = shown[id] }
+        }
+        guard shown != displayStatuses || controls != statuses else { return }
+        displayStatuses = shown
+        statuses = controls
         onChange?()
         let canPost = !isAppActive() && WorkbenchNotificationCenter.sending(defaults)
-        for action in notices.update(next, canPost: canPost) {
+        for action in notices.update(shown, canPost: canPost) {
             switch action {
             case let .post(notice): notifier.sendSessionAgentNotice(notice)
             case let .withdraw(identifier): notifier.withdrawSessionAgentNotice(identifier: identifier)

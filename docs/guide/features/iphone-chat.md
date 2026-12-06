@@ -49,6 +49,8 @@ The model pill above the field works as on the Mac, and you can change it betwee
 
 When the assistant proposes a write (a Slack message, a Jira comment), the answer shows an orange card with what it will do, **Approve** and **Reject**. Approving needs the permission to **Answer permission prompts from this phone** on the Mac; without it the card says **Approve on the Mac**. If the action changed since the phone showed it, you see **The action changed — look again** and decide again. The card is the one the Mac shows: who a Slack message goes to, a Jira issue's fields, the changes to a Confluence page, a connector's input, and the result once it ran. A Slack message with no workspace chosen yet says **Choose a workspace on** your Mac and offers only Reject. A Confluence edit too long for the phone says so; approving it runs exactly what your Mac stored. Editing first, choosing a workspace and **Approve all** stay on the Mac. A failed action shows **Retry**, and a connector call whose outcome is unknown shows **Dismiss**. Both need the same permission, and without it the card says **Retry on the Mac** or **Dismiss on the Mac**. While your Mac is away these buttons are off, and nothing waits to send.
 
+When the assistant wants to run a command, edit a file, read outside its folder or fetch a page, the card says so (**Run a command**, **Edit a file**) with **Allow**, **Deny** and, where it fits, **Allow always “…”**, which also adds a rule to **Allowed without asking** on the Mac. A call too long for the phone offers no **Allow**; answer it on the Mac.
+
 ### Artifacts and sources
 <!-- learn: none -->
 
@@ -66,3 +68,4 @@ An artifact card opens a sheet: documents, tables and code as text, **Open in Ma
 
 - [iPhone](iphone.md) and [iPhone: Relay](iphone-relay.md)
 - [AI chat](ai-chat.md)
+- [Tune the Inbox](inbox-tune.md): the Inbox's Tune chat, not listed under **Chats**

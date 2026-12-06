@@ -73,6 +73,37 @@ final class ChatsGateModelTests: XCTestCase {
         XCTAssertEqual(fromGrant.title, "Chat is off for this phone")
     }
 
+    /// #2574: a refusal with the grant record stored but unreadable says the permissions could not be read, not that
+    /// chat is off (the owner may have allowed it since).
+    func testAnUnreadableGrantSaysSoInsteadOfNotAllowed() {
+        var inputs = Fixture.inputs(grant: nil, refusal: "This phone may not use chat")
+        inputs.grantProblem = .unreadable
+        let model = gate(inputs)
+        XCTAssertEqual(model.title, "Couldn't read this phone's permissions")
+        XCTAssertEqual(model.line, "Couldn't read this phone's permissions from \(try XCTUnwrap(inputs.heartbeat).macName).")
+        inputs.refusal = nil
+        XCTAssertEqual(gate(inputs).state, .ready, "no refusal: chat is not held back")
+    }
+
+    /// #2574 review: the live inputs carry the replica's grant problem (and its grant), so the gate above sees it.
+    func testTheLiveInputsCarryTheReplicasGrantProblem() {
+        var replica = WorkbenchReplicaSnapshot()
+        replica.heartbeat = Fixture.heartbeat()
+        replica.grantProblem = .unreadable
+        let inputs = ChatsGateInputs(
+            replica: replica, deviceID: "phone-1", route: .hostedRelay(macDeviceID: "mac"), refusal: "refused",
+            list: Fixture.list, mac: .online, relayUnreachable: false
+        )
+        XCTAssertEqual(inputs.grantProblem, .unreadable)
+        XCTAssertEqual(gate(inputs).title, "Couldn't read this phone's permissions")
+        replica.grants = [Fixture.grant(chat: true)]
+        let granted = ChatsGateInputs(
+            replica: replica, deviceID: "phone-1", route: .hostedRelay(macDeviceID: "mac"), refusal: nil,
+            list: Fixture.list, mac: .online, relayUnreachable: false
+        )
+        XCTAssertEqual(granted.grant, Fixture.grant(chat: true))
+    }
+
     /// Review fix 1: the grant record decides once it exists; a refusal left in the outbox never outlives an allow.
     func testAnAllowingGrantOverridesAHeldRefusal() {
         let model = gate(Fixture.inputs(grant: Fixture.grant(chat: true), refusal: "This phone may not use chat"))
@@ -217,14 +248,18 @@ final class ChatsGateModelTests: XCTestCase {
 /// the source is held to its one clock.
 final class ChatsTabOneClockTests: XCTestCase {
     func testTheChatsTabHasOneTimelineView() throws {
-        let file = URL(fileURLWithPath: #filePath)
+        let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // WatchtowerMobile
-            .appendingPathComponent("Sources/Features/Chats/ChatListView.swift")
-        let source = try String(contentsOf: file, encoding: .utf8)
+            .appendingPathComponent("Sources")
+        let source = try String(contentsOf: sources.appendingPathComponent("Features/Chats/ChatListView.swift"), encoding: .utf8)
         XCTAssertEqual(
             source.components(separatedBy: "TimelineView(").count - 1, 1, "ChatListView keeps exactly one TimelineView (the screen's clock)"
         )
-        XCTAssertTrue(source.contains("HubSwitcherChip(now: now)"), "the hub switcher takes the screen's now")
+        // The hub switcher is the header row's (three tabs spec §4), which takes the screen's now and has no clock.
+        XCTAssertTrue(source.contains("TabHeaderRow(now: now"), "the header row with the hub switcher takes the screen's now")
+        let header = try String(contentsOf: sources.appendingPathComponent("DesignSystem/TabRoot.swift"), encoding: .utf8)
+        XCTAssertFalse(header.contains("TimelineView("), "the header row runs on the clock it is given")
+        XCTAssertTrue(header.contains("HubSwitcherChip(now: now)"), "the header row hands its now to the hub switcher")
     }
 }

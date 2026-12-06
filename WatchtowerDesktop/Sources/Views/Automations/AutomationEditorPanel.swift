@@ -284,6 +284,9 @@ struct AutomationEditorPanel: View {
             onReject: { Task { await chat.actionFeed.reject(action.id) } },
             onRetry: { Task { await chat.actionFeed.retry(action.id) } },
             gestureError: chat.actionFeed.rowErrors[action.id],
+            onApproveAlways: {
+                Task { await chat.actionFeed.approveAlways(action.id, digest: AgentActionFeed.argsSHA256(action.argsJSON)) }
+            },
             latestDraftText: chat.draft.shownRecipeText,
             draftSessions: chat.draft.dryRunSessions
         )
@@ -454,7 +457,8 @@ struct AutomationEditorPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                 HStack(spacing: Spacing.regular) {
-                    if message == AutomationEditorCenter.changedOnDisk, !isNew {
+                    if message == AutomationEditorCenter.changedOnDisk
+                        || message == AutomationEditorCenter.proposalChanged, !isNew {
                         Button("Reload") { Task { await editor.reloadFromDisk(key) } }
                             .buttonStyle(.kitQuiet)
                     }
@@ -503,7 +507,7 @@ struct AutomationEditorPanel: View {
     }
 
     /// The Inbox folder the save puts the cards in: the chat's newest
-    /// suggestion, else a new draft's **+ New Artifact…** folder.
+    /// suggestion, else a new draft's **+ New Automation** folder.
     private var placement: InboxNewArtifactRoute? {
         let entry = chat?.draft.entry
         return vm.editorPlacement(suggestion: entry?.folder, draftContextID: newDraftContextID,
@@ -535,7 +539,7 @@ struct AutomationEditorPanel: View {
             // A built-in: the save never touches on/off (its feature keys).
             whenLanded(key) {
                 if action == .confirm {
-                    await editor.confirmShown(key, plan: checked, turnOn: false)
+                    await editor.confirmShown(key, plan: checked, switching: .keep)
                     return
                 }
                 let landed = await editor.commit(key, plan: checked, turnOn: false, setsEnabled: false)
@@ -555,9 +559,11 @@ struct AutomationEditorPanel: View {
             case .saveTurnedOff:
                 landed = await editor.commit(key, plan: checked, turnOn: false)
             case .confirmAndTurnOn:
-                await editor.confirmShown(key, plan: checked, turnOn: true)
-            case .confirmTurnedOff, .confirm:
-                await editor.confirmShown(key, plan: checked, turnOn: false)
+                await editor.confirmShown(key, plan: checked, switching: .enable)
+            case .confirmTurnedOff:
+                await editor.confirmShown(key, plan: checked, switching: .disable)
+            case .confirm:
+                await editor.confirmShown(key, plan: checked, switching: .keep)
             case .save:
                 landed = await editor.commit(key, plan: checked, turnOn: false, setsEnabled: false)
             }
@@ -622,7 +628,7 @@ struct AutomationEditorPanel: View {
             newKey = key
             if finishIfSaved() { return }
             editor.beginNew(key: key, scope: scope, recipeDir: scope.recipeDir(workspaceDir: workspaceDir),
-                            startText: startText ?? made.draft.shownRecipeText)
+                            startText: startText ?? made.draft.shownRecipeText, contextID: contextID)
         }
         if let made, let key {
             let editor = editor

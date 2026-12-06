@@ -61,6 +61,15 @@ func FindBinary(override string) string {
 	return cachedBinary
 }
 
+// KeepStartFolderEnv is the environment entry that makes Claude Code put
+// its shell back in the start folder after every Bash call
+// (CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "every call starts in the start
+// folder: a `cd` does not carry over", checked in the CLI 2.1.x). Every chat
+// child gets it (#2595 final review): the permission gate places a
+// command's relative paths in the chat's folder, so a `cd` an earlier call
+// made must not move where the next one runs.
+const KeepStartFolderEnv = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1"
+
 // RichPATH returns a PATH that includes the directory of the resolved claude
 // binary plus common Node.js locations, so that `#!/usr/bin/env node` in the
 // Claude CLI shebang can resolve `node` even from a macOS .app bundle.

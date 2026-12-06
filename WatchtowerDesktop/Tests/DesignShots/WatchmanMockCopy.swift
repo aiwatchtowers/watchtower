@@ -172,18 +172,6 @@ enum WatchmanMockCopy {
         ("#1829 Guide page update", "To do")
     ]
 
-    // MARK: Inbox source list
-
-    static let inboxRoot = "Inbox"
-    static let inboxWatchmanSummary = "2 waiting"
-    static let inboxWatchmanDetail = "Night of 16 Nov · 14 decided · 2 unsure"
-    /// The Inbox root's other built-in entries, as the app names them today.
-    static let inboxOthers: [(id: String, title: String, summary: String, detail: String)] = [
-        ("day", "Morning brief", "today", "Your day · Mon 16 Nov"),
-        ("tracks", "Track my threads", "2 unread", "updated 1 h ago"),
-        ("ideas", "Idea finder", "1 to judge", "updated 3 h ago")
-    ]
-
     // MARK: Settings → Watchman
 
     static let notLearnedTitle = "Workbenches"

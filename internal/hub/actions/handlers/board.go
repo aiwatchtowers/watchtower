@@ -39,14 +39,14 @@ var (
 // conflict with result.current, one already equal to the request is applied
 // with no write. The checks and the write share one transaction.
 func (h *Handlers) board(ctx context.Context, r actions.Request) actions.Outcome {
-	return h.withTimeout(ctx, "board", boardTimeoutMessage, func(context.Context) actions.Outcome {
+	return h.withLateOutcome(ctx, r, "board", boardTimeoutMessage, func(context.Context) actions.Outcome {
 		o, err := h.applyBoard(r)
 		var ref *refusal
 		switch {
 		case errors.As(err, &ref):
 			return failed(ref.reason, ref.message)
 		case err != nil:
-			return failed(reasonWriteFailed, err.Error())
+			return writeFailed("board", err, "")
 		}
 		return o
 	})

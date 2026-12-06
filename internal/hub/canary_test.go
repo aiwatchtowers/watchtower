@@ -53,8 +53,8 @@ func (*canaryPort) Deliver(context.Context, handlers.DeliverRequest) (handlers.D
 	return handlers.DeliverResult{Outcome: handlers.DeliverHeld, Reason: "prompt_has_text"}, nil
 }
 
-func (p *canaryPort) Runs(context.Context) (map[int64]time.Time, error) {
-	return map[int64]time.Time{p.running: p.runAt}, nil
+func (p *canaryPort) RunsWithPrompts(context.Context) (map[int64]time.Time, map[int64]bool, error) {
+	return map[int64]time.Time{p.running: p.runAt}, nil, nil
 }
 
 func (*canaryPort) Interrupt(context.Context, int64, uint64) error { return nil }
@@ -66,7 +66,8 @@ func (p *canaryPort) Start(_ context.Context, r handlers.StartRequest) (handlers
 	return handlers.StartResult{SessionID: p.start, State: "starting"}, nil
 }
 
-func (*canaryPort) Stop(context.Context, int64) error { return nil }
+func (*canaryPort) Stop(context.Context, int64) error               { return nil }
+func (*canaryPort) StopLaunch(context.Context, int64, uint64) error { return nil }
 
 // The markers. Source markers never reach the sidecar; the session line is
 // the one action text the sidecar keeps in the clear (held_session_lines.line).

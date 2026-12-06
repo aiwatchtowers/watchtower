@@ -10,14 +10,18 @@ import WatchtowerChatText
 /// active path and has no branch switcher.
 package enum EmbeddedChatFeedAdapter {
     /// `rows` in order; the row `live` streams into shows the live turn's text and steps, `pending` while it runs.
+    /// `runningElsewhere` is a stored reply another process is still writing (the Tune chat's turn lock held by
+    /// the phone's turn): `pending` too, so its unfinished question card is neither drawn raw nor answerable.
     @MainActor
-    package static func messages(rows: [ChatThreadItem], live: LiveTurn?) -> [ChatFeed.Message] {
+    package static func messages(rows: [ChatThreadItem], live: LiveTurn?, runningElsewhere: Int64? = nil)
+        -> [ChatFeed.Message] {
         rows.map { item in
             if let live, live.messageID == item.id {
                 return message(item, text: live.text, steps: live.steps,
                                status: live.isRunning ? pendingStatus : item.message.status)
             }
-            return message(item, text: item.message.text, steps: item.stepDisplays, status: item.message.status)
+            let status = item.id == runningElsewhere ? pendingStatus : item.message.status
+            return message(item, text: item.message.text, steps: item.stepDisplays, status: status)
         }
     }
 

@@ -71,6 +71,8 @@ public struct Sample: Codable, Hashable, Sendable {
     public var inner: Inner
     public var mood: Mood
     public var extra: RawJSON?
+    public var level: Int
+    public var feel: Mood
 
     public init(
         requestID: String,
@@ -85,7 +87,9 @@ public struct Sample: Codable, Hashable, Sendable {
         scores: [String: Int],
         inner: Inner,
         mood: Mood,
-        extra: RawJSON? = nil
+        extra: RawJSON? = nil,
+        level: Int,
+        feel: Mood
     ) {
         self.requestID = requestID
         self.id = id
@@ -100,6 +104,8 @@ public struct Sample: Codable, Hashable, Sendable {
         self.inner = inner
         self.mood = mood
         self.extra = extra
+        self.level = level
+        self.feel = feel
     }
 
     enum CodingKeys: String, CodingKey {
@@ -116,6 +122,8 @@ public struct Sample: Codable, Hashable, Sendable {
         case inner
         case mood
         case extra
+        case level
+        case feel
     }
 
     public init(from decoder: Decoder) throws {
@@ -133,5 +141,30 @@ public struct Sample: Codable, Hashable, Sendable {
         self.inner = try container.decode(Inner.self, forKey: .inner)
         self.mood = try container.decode(Mood.self, forKey: .mood)
         self.extra = try container.decodeIfPresent(RawJSON.self, forKey: .extra)
+        self.level = try container.decodeIfPresent(Int.self, forKey: .level) ?? 0
+        self.feel = try container.decodeIfPresent(Mood.self, forKey: .feel) ?? Mood(rawValue: "")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.requestID, forKey: .requestID)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.count, forKey: .count)
+        try container.encode(self.big, forKey: .big)
+        try container.encode(self.ratio, forKey: .ratio)
+        try container.encode(self.done, forKey: .done)
+        try container.encodeIfPresent(self.parent, forKey: .parent)
+        try container.encodeIfPresent(self.note, forKey: .note)
+        try container.encode(self.tags, forKey: .tags)
+        try container.encode(self.scores, forKey: .scores)
+        try container.encode(self.inner, forKey: .inner)
+        try container.encode(self.mood, forKey: .mood)
+        try container.encodeIfPresent(self.extra, forKey: .extra)
+        if self.level != 0 {
+            try container.encode(self.level, forKey: .level)
+        }
+        if self.feel != Mood(rawValue: "") {
+            try container.encode(self.feel, forKey: .feel)
+        }
     }
 }

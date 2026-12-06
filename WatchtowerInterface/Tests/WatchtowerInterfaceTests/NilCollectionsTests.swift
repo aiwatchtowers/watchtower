@@ -35,6 +35,24 @@ final class NilCollectionsTests: XCTestCase {
         XCTAssertTrue(encoded.contains(#""tags":[]"#), encoded)
     }
 
+    func testZeroTaggedScalarsDecodeAsZeroAndEncodeOnlyWhenSet() throws {
+        let json = #"{"request_id":"r","id":"i","count":1,"big":2,"ratio":0.5,"done":true,"inner":{"name":"n"},"mood":"calm"}"#
+        var sample = try JSONDecoder().decode(Sample.self, from: Data(json.utf8))
+        XCTAssertEqual(sample.level, 0)
+        XCTAssertEqual(sample.feel, .unknown(""))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var encoded = try XCTUnwrap(String(bytes: encoder.encode(sample), encoding: .utf8))
+        XCTAssertFalse(encoded.contains(#""level""#), encoded)
+        XCTAssertFalse(encoded.contains(#""feel""#), encoded)
+
+        sample.level = 3
+        sample.feel = .calm
+        encoded = try XCTUnwrap(String(bytes: encoder.encode(sample), encoding: .utf8))
+        XCTAssertTrue(encoded.contains(#""level":3"#), encoded)
+        XCTAssertTrue(encoded.contains(#""feel":"calm""#), encoded)
+    }
+
     func testRequiredFieldsStillRequired() {
         XCTAssertThrowsError(try JSONDecoder().decode(Sample.self, from: Data(#"{"tags":null}"#.utf8)))
     }

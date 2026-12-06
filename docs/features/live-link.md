@@ -77,8 +77,9 @@ Full lock order and limits: [go-hub.md](go-hub.md), "Mailbox events on their own
 `OverlayBook` (one per `HubSession`, in memory) holds a `PendingOverlay` per tap, keyed by the action id. Written by
 `BoardWriter` and `AskAnswerer` at tap time and by the outbox's echoes; every replica snapshot passes through
 `reconcile`, which drops what the replica already shows. Kinds in v1: board create (top-level targets as a card in
-their lane; a sub-target's create stays a pending row), status, priority, comment and reply, ask answer. Other
-kinds keep today's chip.
+their lane; a sub-target's create stays a pending row), status, priority, comment and reply, ask answer, automation
+run (the Automations row reads Running from the applied echo until the workbench slice shows the run: the recipe
+reads running, or its last run is not the one it showed at the tap). Other kinds keep today's chip.
 
 **Writers and the winner of what a screen shows.** Two writers: the overlay (the phone, at tap time) and the replica
 (the hub's records). The replica wins as soon as it shows the expected effect, whichever of the echo (mailbox zone)
@@ -87,16 +88,18 @@ and the slice record (data zone) came first; the echo alone never clears an over
 | Case | Overlay goes when |
 |---|---|
 | Change of an existing entity | the replica's value equals the requested one |
-| Applied, but the value differs (overtaken) | the entity's next record after the echo, or 30 s after the echo (`appliedWait`) |
+| Applied, but the value differs (overtaken) | after the echo, a value of the written field (status with its `last_status_at`, priority, ask status, automation state and last run) other than the one the write was first judged against at the tap — also when that record came before the echo; other fields of the record never count. A status moved away and back on the tower reads as overtaken by its newer stamp; priority has no stamp of its own, so a priority moved away and back (A→B→A) is not seen: the card keeps the phone's value until `appliedWait`. Else 10 min after the echo (`appliedWait`: the tower made the change, so a late slice keeps it showing, #2576) |
 | Create / comment, slice first | a record with the same title and parent (body and target) newer than the tap hides it; the echo's `target_id` / `comment_id` confirms the match |
 | Create / comment, echo first | the replica has a record with the echo's id |
 | Refused echo, or the save threw | at once; today's refusal line with Dismiss shows |
-| No echo | caption "Waiting for your tower" while the heartbeat is stale; after 10 min (`expiry`) the overlay goes and today's pending row takes over |
+| No echo, row still queued | caption "Waiting for your tower" while the heartbeat is stale; the overlay stays as long as its outbox row is pending (no timer): the row's echo, refusal or 24 h silent-pending sweep settles it (#2576) |
+| No echo, no queued row | 10 min after the tap (`expiry`), and at least 30 s (`echoGrace`) after a pass found its queued row gone (the outbox drops an applied row before its echo reaches the book): a withdrawn row, or a save that never landed |
 
 Writes to one field (a target's status or priority, an ask's answer) are kept in tap order: the newest is shown, only
 the oldest is judged against the replica, and a newer write is never cleared while an older one is unsettled (so a
 reversal tap cannot flicker back). The captions are today's `BoardWriteText` strings ("Sending…", "Waiting for your
-tower", "Your tower could not make this change"); no new strings. Mockups:
+tower", "Your tower could not make this change"); no new strings. A queued status or priority row with no overlay
+(after a relaunch) still marks its card: the row's caption and its change, "Waiting for your tower · Status → Done". Mockups:
 [2026-11-18-live-link-mockups.html](../superpowers/specs/2026-11-18-live-link-mockups.html).
 
 ### R6 — wake
@@ -134,7 +137,7 @@ read first, then the rest, concurrently. Details: [relay-client.md](relay-client
 | Old phone, new relay | reads the old `record` field |
 | Socket silent at wake | retired at once; reads over HTTPS; background redial hands over |
 | App backgrounded mid-wake | the fetch and its pull are cancelled; the next wake reads from the stored cursor |
-| Tower offline | the overlay waits ("Waiting for your tower"), goes after 10 min; the action applies when the tower is back |
+| Tower offline | the overlay waits ("Waiting for your tower") while its row is queued; the action applies when the tower is back |
 
 ## Stand numbers (local relay stand, `wrangler dev`)
 
@@ -165,7 +168,8 @@ These are loopback numbers: they show the hub's own share, not the Cloudflare ho
 
 ## v1 limits
 
-- The overlay book is in memory: a relaunch starts empty and today's pending rows show until the replica catches up.
+- The overlay book is in memory: a relaunch starts empty and today's pending rows show until the replica catches up
+  (a card keeps the replica's value, captioned with its queued change).
 - A sub-target's create shows as a pending row under its parent, not as a card (the parent's tree is the Mac's).
 - The daily `Hygiene` holds every hub pass, the event lane's included, while it runs.
 - `Hygiene` and the CloudKit `RelayZone` read stay serialised; a claim's `received` echo is written under

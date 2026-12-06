@@ -626,11 +626,34 @@ func TestPrefix_RememberInLiveChatOnlyOwnerText(t *testing.T) {
 	require.NoError(t, st.PrefixErr)
 	assert.Equal(t, string(db.RememberAdded), st.RememberOutcome, "the owner's own words")
 
-	outcome, err := s.remember("the launch moved to Friday", conv, st.UserMessageID)
+	outcome, _, err := s.remember("the launch moved to Friday", conv, st.UserMessageID)
 	require.NoError(t, err)
 	assert.Equal(t, RememberNotOwnerText, outcome)
 	got, err := d.GetOwnerInstructions()
 	require.NoError(t, err)
 	assert.NotContains(t, got.Chat, "launch moved")
 	assert.Contains(t, got.Chat, "answer in short bullets")
+}
+
+// A proposal approved long ago and settled later (a workbench merge closing
+// it, db.SettleAgentActionsTx) is reported on the conversation's next turn:
+// the settle stamps applied_at, which the block reads.
+func TestOutcomesBlock_ReportsASettledApprovedRow(t *testing.T) {
+	d := openDB(t)
+	_, err := d.Exec(`INSERT INTO agent_actions (id, tool, args_json, conversation_id, status, created_at, decided_at)
+		VALUES (7, 'update_target', '{}', 3, 'approved', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z')`)
+	require.NoError(t, err)
+	after := float64(time.Now().Add(-time.Minute).Unix())
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		_, _, err := d.SettleAgentActionsTx(tx, []int64{7}, []string{"pending", "approved"}, "workbench 2 (tools) was merged into workbench 1 (acme); ask the chat again")
+		return err
+	}))
+	var got string
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		got, err = outcomesBlockTx(tx, 3, after)
+		return err
+	}))
+	assert.Contains(t, got, "#7 update_target")
+	assert.Contains(t, got, "was merged into workbench 1 (acme)")
 }

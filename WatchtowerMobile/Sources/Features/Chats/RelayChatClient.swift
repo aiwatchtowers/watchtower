@@ -90,7 +90,7 @@ final class RelayChatClient: ChatClient {
     @ObservationIgnored private var ended: Set<UUID> = []
     /// The newest `chat_feed_request` per conversation (its outbox id): refused `not_found`, the chat is gone.
     @ObservationIgnored private var feedRequests: [Int64: String] = [:]
-    @ObservationIgnored private var repeats: [Int64: Task<Void, Never>] = [:]
+    @ObservationIgnored private let repeats = FeedRepeats()
     @ObservationIgnored private var recordWaiters: [UUID: RecordWaiter] = [:]
     @ObservationIgnored private var feedPatience: [Int64: Task<Void, Never>] = [:]
     /// New-chat screens, which follow the chat their first turn creates as soon as `chat_new` is applied.
@@ -232,13 +232,7 @@ final class RelayChatClient: ChatClient {
             Self.logger.warning("chat copy open not marked: \(String(describing: type(of: error)), privacy: .public)")
         }
         requestFeed(conversation)
-        guard repeats[conversation] == nil else { return }
-        repeats[conversation] = Task { [weak self, sleep] in
-            while !Task.isCancelled {
-                do { try await sleep(Self.repeatInterval) } catch { return }
-                self?.requestFeed(conversation)
-            }
-        }
+        repeats.start(conversation, every: Self.repeatInterval, sleep: sleep) { [weak self] in self?.requestFeed(conversation) }
     }
 
     private func endFeed(_ id: UUID) {
@@ -247,7 +241,7 @@ final class RelayChatClient: ChatClient {
             return
         }
         guard !feedWatches.values.contains(where: { $0.conversation == watch.conversation }) else { return }
-        repeats.removeValue(forKey: watch.conversation)?.cancel()
+        repeats.stop(watch.conversation)
     }
 
     private func startList(_ id: UUID, _ continuation: AsyncStream<ChatListUpdate>.Continuation) {
@@ -432,14 +426,12 @@ final class RelayChatClient: ChatClient {
         } else {
             []
         }
-        let draft = request.draft.map { draft in
-            ChatDraft(text: draft.text, quotes: draft.quotes.map { ChatQuoteDraft(quote: $0, comment: "") })
-        }
+        let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
             attachments: files, projectID: request.projectID, routing: request.routing, draft: draft,
             attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false,
-            clearsStagedFiles: frozenKey == nil
+            queued: frozenKey != nil
         )
         let outcome = await sender.sendTurn(send, clientKey: request.clientKey) { [weak self] id in self?.newChatCreated(id) }
         switch outcome {
@@ -530,7 +522,8 @@ final class RelayChatClient: ChatClient {
         approvalFailures[action.id] = nil
         defer { answering.remove(action.id) }
         let fingerprint = Self.fingerprint(status: action.status, error: action.error, dismissedAt: action.dismissedAt)
-        let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest)
+        let params = ChatActionAnswerParams(actionID: action.id, decision: Self.wire(decision), argsSHA256: digest,
+                                            always: decision == .approveAlways ? true : nil)
         switch await sender.request(params) {
         case .applied:
             break
@@ -547,6 +540,9 @@ final class RelayChatClient: ChatClient {
     static func mayAnswer(_ action: ChatAgentAction, _ decision: ChatApprovalDecision, retryDismiss: Bool) -> Bool {
         switch decision {
         case .approve: action.isPending && action.approveDigest != nil
+        // Only where the card offers a rule: a built-in call whose args reached this phone readable.
+        case .approveAlways:
+            action.isPending && action.approveDigest != nil && BuiltinCallProposal(action: action)?.alwaysLabel != nil
         case .reject: action.isPending
         case .retry: retryDismiss && AgentActionCard.settledOffer(for: action) == .retry
         case .dismiss: retryDismiss && AgentActionCard.settledOffer(for: action) == .dismiss
@@ -555,7 +551,7 @@ final class RelayChatClient: ChatClient {
 
     static func wire(_ decision: ChatApprovalDecision) -> ChatActionDecision {
         switch decision {
-        case .approve: .approve
+        case .approve, .approveAlways: .approve
         case .reject: .reject
         case .retry: .retry
         case .dismiss: .dismiss
@@ -602,6 +598,53 @@ final class RelayChatClient: ChatClient {
         default: "internal"
         }
         return .refused(code: code, message: message.isEmpty ? ChatSendCoordinator.couldNotSend : message)
+    }
+}
+
+extension ChatTurnDraft {
+    /// The sent quotes with the composer's ids (fresh ones from a producer that sent none), so a kept draft settles
+    /// and a refusal restores exactly those.
+    var quoteDrafts: [ChatQuoteDraft] {
+        let ids = quoteIDs.count == quotes.count ? quoteIDs : quotes.map { _ in UUID() }
+        return zip(quotes, ids).map { ChatQuoteDraft(quote: $0, comment: "", id: $1) }
+    }
+}
+
+/// The open feeds' repeated requests, one loop per conversation. A loop ends when its feed's last watch ends, when the
+/// client that owns it is gone (`request` answers nil), and with the owner (`deinit`), so a closed screen
+/// never leaves a timer asking the hub for its feed.
+final class FeedRepeats: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [Int64: Task<Void, Never>] = [:]
+
+    /// Asks `request` every `interval` until stopped; `request` answers nil once its client is gone.
+    @MainActor
+    func start(
+        _ conversation: Int64,
+        every interval: Duration,
+        sleep: @escaping @Sendable (Duration) async throws -> Void,
+        request: @escaping @MainActor () -> Void?
+    ) {
+        lock.withLock {
+            guard tasks[conversation] == nil else { return }
+            tasks[conversation] = Task { @MainActor in
+                while !Task.isCancelled {
+                    do { try await sleep(interval) } catch { return }
+                    guard !Task.isCancelled, request() != nil else { return }
+                }
+            }
+        }
+    }
+
+    func stop(_ conversation: Int64) {
+        lock.withLock { tasks.removeValue(forKey: conversation) }?.cancel()
+    }
+
+    /// The conversations whose loop runs (tests).
+    var running: Set<Int64> { lock.withLock { Set(tasks.keys) } }
+
+    deinit {
+        tasks.values.forEach { $0.cancel() }
     }
 }
 

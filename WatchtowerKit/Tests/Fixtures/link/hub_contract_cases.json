@@ -1457,6 +1457,53 @@
       }
     },
     {
+      "name": "builtin_always_on",
+      "json": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "builtin_always": "on",
+          "chat": "on",
+          "chat_actions": "retry_dismiss",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "expect": {
+        "accounts": [],
+        "app_version": "1.0.0",
+        "capabilities": {
+          "builtin_always": "on",
+          "chat": "on",
+          "chat_actions": "retry_dismiss",
+          "recordings": "on"
+        },
+        "enabled_at": 1730000000,
+        "flavor": "default",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mac_name": "Test Hub",
+        "owner_user": "",
+        "relay_backlog": 0,
+        "sharing": "none",
+        "updated_at": 1730000100
+      },
+      "kit": {
+        "recordings_offered": true,
+        "is_mac": true,
+        "chat": "on",
+        "chat_reason": null,
+        "chat_actions": "retry_dismiss",
+        "builtin_always": "on"
+      }
+    },
+    {
       "name": "chat_off_runner_down",
       "json": {
         "accounts": [],
@@ -2170,7 +2217,32 @@
       "action_kind": "inbox_act",
       "slice_kinds": [
         "inbox_card",
-        "inbox_folder"
+        "inbox_folder",
+        "inbox_brief_day"
+      ]
+    },
+    {
+      "action_kind": "tune_start",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "tune_turn",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "tune_cancel",
+      "slice_kinds": [
+        "tune_feed"
+      ]
+    },
+    {
+      "action_kind": "tune_feed_request",
+      "slice_kinds": [
+        "tune_feed"
       ]
     }
   ],

@@ -478,12 +478,20 @@ func (db *DB) ClearTerminalAgentState(id, workbenchID int64, sessionID string) (
 	return n > 0, nil
 }
 
+const approvalTurnExpr = `CASE WHEN json_valid(agent_turns) THEN json_extract(agent_turns, '$.approval_turn') END`
+
 // AgentOrder ties a state write to the turn it belongs to, for the two
 // events whose hook start times can disagree with the turn order (board
 // #368): a main-thread PostToolUse (async, so its process may start after
 // the turn's sync Stop hook) and that Stop. The zero value is every other
 // write.
 type AgentOrder struct {
+	// ApprovalTurnID binds a PermissionRequest to its actual Codex turn. It
+	// lives with the run mark and is reset at every approval transition.
+	ApprovalTurnID string
+	// FailedApproval pins the watcher's failure write to the exact approval
+	// snapshot whose turn it found completed in the session's own rollout.
+	FailedApproval *CodexWatchRow
 	// ToolRun marks a main-thread PostToolUse. Its write sets
 	// agent_tool_run and lands only while agent_turn_end still is
 	// SeenTurnEnd, the value the hook checked its tool call against: a Stop
@@ -619,7 +627,17 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		}
 		backgroundAt = sql.NullString{String: stamp, Valid: true}
 	}
+	var expectedTurn, expectedStateAt, expectedPath string
+	if seen := order.FailedApproval; seen != nil {
+		expectedTurn, expectedStateAt, expectedPath = seen.ApprovalTurnID, AgentStateStamp(seen.StateAt), seen.TranscriptPath
+		if expectedTurn == "" {
+			return false, nil
+		}
+	}
 	res, err := db.Exec(`UPDATE terminal_sessions SET agent_state = ?,
+		agent_turns = CASE WHEN ? != '' AND json_valid(agent_turns) THEN json_set(agent_turns, '$.approval_turn', ?)
+		                   WHEN agent_state = 'approval' AND `+approvalTurnExpr+` IS NOT NULL THEN json_remove(agent_turns, '$.approval_turn')
+		                   ELSE agent_turns END,
 		agent_state_at = CASE WHEN agent_state_at GLOB '`+agentStateAtGlob+`' AND agent_state_at > ?
 		                      THEN agent_state_at ELSE ? END,
 		agent_failed_at = CASE WHEN ? = 0 AND ? = 'waiting' AND agent_state = 'waiting' AND agent_failed_at IS NOT NULL
@@ -645,20 +663,23 @@ func (db *DB) SetTerminalAgentState(id, workbenchID int64, sessionID, state stri
 		       OR (? = 'working' AND ? = 1 AND finished_at IS NOT NULL)
 		       OR (? = 'waiting' AND CASE WHEN ? = 1 AND agent_background_shells > 0 THEN agent_background IS NOT 0
 		                                  ELSE (agent_background IS NOT ? OR agent_background_shells IS NOT ?) END)
-		       OR (? = 1 AND agent_turn_end IS NOT ?))
+		       OR (? = 1 AND agent_turn_end IS NOT ?)
+		       OR (? = 'approval' AND COALESCE(`+approvalTurnExpr+`, '') != ?))
 		  AND (agent_state_at IS NULL OR agent_state_at < ? OR agent_state_at NOT GLOB '`+agentStateAtGlob+`'
 		       OR (? = 1 AND agent_state = 'working' AND agent_tool_run = 1))
 		  AND (? = '' OR agent_state = ?)
 		  AND (? = 0 OR agent_state IS NOT 'approval')
-		  AND (? = 0 OR agent_turn_end IS ?)`,
-		state, stamp, stamp,
+		  AND (? = 0 OR agent_turn_end IS ?)
+		  AND (? = '' OR (agent_state = 'approval' AND finished_at IS NULL AND agent_failed_at IS NULL
+		                  AND agent_state_at = ? AND agent_transcript_path = ? AND `+approvalTurnExpr+` = ?))`,
+		state, order.ApprovalTurnID, order.ApprovalTurnID, stamp, stamp,
 		failed, state, stamp, stamp, failedAt, failed, state, agentError,
 		toolRun, turnEnd, order.TurnEnd, keepBackground, keepShells, background, keepBackground, keepShells, backgroundAt,
 		keepBackground, keepShells, shells,
 		state, fromPrompt,
 		order.Cwd, stamp, stamp, order.Cwd, order.Cwd, stamp, stamp, stamp,
 		id, workbenchID, sessionID, state, failed, agentError,
-		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, stamp, stop, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd)
+		state, fromPrompt, state, keepShells, background, shells, turnEnd, order.TurnEnd, state, order.ApprovalTurnID, stamp, stop, onlyFrom, onlyFrom, notOverApproval, seenTurn, order.SeenTurnEnd, expectedTurn, expectedStateAt, expectedPath, expectedTurn)
 	if err != nil {
 		return false, fmt.Errorf("setting terminal session %d agent state: %w", id, err)
 	}

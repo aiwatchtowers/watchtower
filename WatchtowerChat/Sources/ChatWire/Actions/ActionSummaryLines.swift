@@ -4,6 +4,19 @@ import Foundation
 /// words on the Mac and the iPhone. A tool with no rendering here falls back
 /// to the raw arguments.
 public enum ActionSummaryLines {
+    /// `workbenchName` names a workbench by id (the Mac's list): a chat's workbench-tool proposal shown as its raw
+    /// args, which pin `workbench_id` (#2595), leads with "Workbench: <name>" — "#<id>" when the name is not known.
+    public static func summaryLines(for action: ChatAgentAction, workbenchName: ((Int64) -> String?)?) -> [String] {
+        let lines = summaryLines(for: action)
+        guard lines == [action.argsJSON], !action.argsClipped, let id = workbenchID(of: action) else { return lines }
+        return ["Workbench: \(workbenchName?(id) ?? "#\(id)")"] + lines
+    }
+
+    /// The `workbench_id` a proposal's args pin; nil when none.
+    public static func workbenchID(of action: ChatAgentAction) -> Int64? {
+        (action.args["workbench_id"] as? NSNumber)?.int64Value
+    }
+
     public static func summaryLines(for action: ChatAgentAction) -> [String] {
         // Clipped args cannot be read: the tool's "too long" line, or the clipped text itself.
         if action.argsClipped { return [clippedLine(for: action.tool) ?? action.argsJSON] }
@@ -28,7 +41,8 @@ public enum ActionSummaryLines {
         default:
             // The Confluence edit first: its args carry the whole new page
             // storage, and every other branch would decode them per render.
-            return confluenceEditSummaryLines(for: action) ?? waveTwoSummaryLines(for: action)
+            return BuiltinCallProposal.lines(for: action) ?? confluenceEditSummaryLines(for: action)
+                ?? waveTwoSummaryLines(for: action)
                 ?? jiraIssueWriteSummaryLines(for: action) ?? linearSummaryLines(for: action)
                 ?? slackSummaryLines(for: action) ?? [action.argsJSON]
         }
@@ -162,9 +176,41 @@ public enum ActionSummaryLines {
             // The applied result is what the tool echoed back for the card
             // (`internal/tools/brief.go`); the args are the proposal.
             return [action.resultString("summary") ?? action.argString("summary") ?? action.argsJSON]
+        case "propose_inbox_route":
+            return inboxRouteSummaryLines(for: action)
         default:
             return nil
         }
+    }
+
+    /// propose_inbox_route: the folder (new or existing) by its path, each title quoted (“Work” / “Release”: two
+    /// folders of one title read apart, and a title holding " / " or curly quotes stays one; its title on a row
+    /// without a path), the automation and how many of its open cards move, pinned by Go when it was proposed
+    /// (`internal/inboxtune/tools_route.go`), and the reason. One args decode.
+    private static func inboxRouteSummaryLines(for action: ChatAgentAction) -> [String] {
+        let args = action.args
+        func value(_ key: String) -> String? { ChatAgentAction.stringValue(args[key]) }
+        var path = (args["folder_path"] as? [Any])?.compactMap { $0 as? String } ?? []
+        if path.isEmpty { path = [value("folder_title") ?? "?"] }
+        let title = path.map(quoteTitle).joined(separator: " / ")
+        let isNew = !(value("new_folder_title") ?? "").isEmpty
+        var move = "Move “\(value("automation_name") ?? "?")” here"
+        switch value("past_cards") ?? "0" {
+        case "0": break
+        case "1": move += ", with its 1 past card"
+        case let n: move += ", with its \(n) past cards"
+        }
+        var lines = [(isNew ? "New folder · " : "Folder · ") + title, move]
+        if let reason = value("reason"), !reason.isEmpty { lines.append("Why: \(reason)") }
+        return lines
+    }
+
+    /// A folder title as a path words it: in curly quotes, its own backslashes and straight quotes escaped (`\\`,
+    /// `\"`), then its curly quotes made straight (`A” / “B` is one folder, and `Team “A”` and `Team "A"` stay apart).
+    /// Go's `inboxfeed.QuoteTitle` is its twin.
+    private static func quoteTitle(_ title: String) -> String {
+        let escaped = title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "“" + escaped.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") + "”"
     }
 
     /// dismiss_tracks: the summary line and sample titles Go pinned at

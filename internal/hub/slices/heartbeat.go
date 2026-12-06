@@ -59,6 +59,9 @@ type HeartbeatFacts struct {
 	// organization's policy keeps it on the Mac (false: policy_off); nil
 	// carries no inbox capability.
 	Inbox func() bool
+	// InboxTune says whether this hub serves the Inbox Tune kinds; the
+	// capability is "on" only while Chat is on too. nil carries none.
+	InboxTune func() bool
 	// BackgroundAI is a wire.BackgroundAI* value ("" or nil: absent); a
 	// change restamps the heartbeat at once, as caps does (#1886).
 	BackgroundAI func() string
@@ -120,13 +123,17 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	if h.f.Chat != nil {
 		if on, reason := h.f.Chat(); on {
 			caps.Chat, caps.ChatActions = "on", wire.ChatActionsRetryDismiss
+			caps.BuiltinAlways = wire.BuiltinAlwaysOn
+			if h.f.InboxTune != nil && h.f.InboxTune() {
+				caps.InboxTune = wire.InboxTuneOn
+			}
 		} else {
 			caps.Chat, caps.ChatReason = "off", reason
 		}
 	}
 	if h.f.Inbox != nil {
 		if h.f.Inbox() {
-			caps.Inbox = wire.InboxOn
+			caps.Inbox, caps.BuiltinAlways = wire.InboxOn, wire.BuiltinAlwaysOn
 		} else {
 			caps.Inbox, caps.InboxReason = wire.InboxPolicyOff, wire.InboxOffPolicy
 		}
