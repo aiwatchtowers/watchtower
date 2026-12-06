@@ -238,14 +238,13 @@ enum DesignShotCatalog {
             DesignShot(name: "home-waiting-older", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(waitingView: .older)
             },
-            // Older's Dismiss (Home switches, Task 8): the button, its
-            // confirmation, the run's progress, a partial failure and a failed fresh read.
+            // Older's Dismiss (Home switches, Task 8): the button, the run's
+            // progress, a partial failure and a failed fresh read.
             DesignShot(name: "home-dismiss-button", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(waitingView: .older)
             },
-            DesignShot(name: "home-dismiss-confirm", size: NSSize(width: 1280, height: 960)) {
-                HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(confirm: [20, 21]))
-            },
+            // No confirm shot: the system draws the confirmation dialog, which
+            // ImageRenderer never renders; HomeViewTests.testDismissConfirmationText pins its title and button.
             DesignShot(name: "home-dismiss-progress", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(progressDone: 40, progressOf: 85))
             },
