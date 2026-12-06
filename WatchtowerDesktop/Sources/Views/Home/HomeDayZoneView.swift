@@ -153,6 +153,8 @@ struct HomeDayContent: View {
     let calendar: Calendar
     let expandedDay: Date?
     let onToggleDay: (Date) -> Void
+    /// Every scroll event Day raises, before its target is resolved (a test seam).
+    var onScrollEvent: (HomeDayScrollEvent) -> Void = { _ in }
 
     /// Day's floor holds six hour rows.
     static let floorHours = 6
@@ -194,11 +196,15 @@ struct HomeDayContent: View {
                     ScrollView(.vertical) {
                         dayBody(calendarFailed: calendarFailed, stretch: false)
                     }
-                    .onAppear { scroll(.opened, proxy) }
-                    .onChange(of: view) { scroll(.switched, proxy) }
-                    .onChange(of: day.today.day) { scroll(.dateRolled, proxy) }
-                    .onChange(of: expandedDay) { _, new in scroll(new.map { .expanded($0) } ?? .collapsed, proxy) }
+                    // The scroll view is born when the body stops fitting — on
+                    // open, after a switch, or after an expand made Week taller
+                    // — so it scrolls for the state it is born into.
+                    .onAppear { scroll(appearEvent, proxy) }
                 }
+                // Outside `ViewThatFits`, so a change that swaps its branch still scrolls.
+                .onChange(of: view) { scroll(.switched, proxy) }
+                .onChange(of: day.today.day) { scroll(.dateRolled, proxy) }
+                .onChange(of: expandedDay) { _, new in scroll(new.map { .expanded($0) } ?? .collapsed, proxy) }
             }
             // The floor (six hour rows), and as tall as the block allows.
             .frame(minHeight: Self.bodyFloor, maxHeight: .infinity, alignment: .top)
@@ -210,10 +216,19 @@ struct HomeDayContent: View {
         .card()
     }
 
+    /// What the scroll view's appearance means: an expanded Week day
+    /// scrolls to its row, anything else is an open.
+    var appearEvent: HomeDayScrollEvent {
+        if view == .week, let expandedDay { return .expanded(expandedDay) }
+        return .opened
+    }
+
     private func scroll(_ event: HomeDayScrollEvent, _ proxy: ScrollViewProxy) {
+        onScrollEvent(event)
         guard let target = HomeDayScroll.target(event, view: view, today: day.today, tomorrow: day.tomorrow) else { return }
         let anchor: UnitPoint = target == .now ? .center : .top
-        proxy.scrollTo(target, anchor: anchor)
+        // One run-loop turn later: a branch just swapped in has no layout yet.
+        DispatchQueue.main.async { proxy.scrollTo(target, anchor: anchor) }
     }
 
     // MARK: - Header

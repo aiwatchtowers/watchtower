@@ -74,13 +74,15 @@ extension HomeViewTests {
         calendar: Calendar? = nil,
         onView: @escaping (HomeDayView) -> Void = { _ in },
         onRetry: @escaping (Set<HomeBriefPart>) -> Void = { _ in },
-        onToggleDay: @escaping (Date) -> Void = { _ in }
+        onToggleDay: @escaping (Date) -> Void = { _ in },
+        onScrollEvent: @escaping (HomeDayScrollEvent) -> Void = { _ in }
     ) -> HomeDayContent {
         let calendar = calendar ?? Self.utc
         return HomeDayContent(
             day: day ?? HomeDayBuilder.day(HomeFeedData(), now: Self.dayNow, calendar: calendar), feed: feed ?? Self.feed(),
             state: state, view: view, onView: onView, onLink: { _ in }, onOpenBrief: { _ in }, onRetry: onRetry,
-            calendar: calendar, expandedDay: expandedDay, onToggleDay: onToggleDay)
+            calendar: calendar, expandedDay: expandedDay, onToggleDay: onToggleDay,
+            onScrollEvent: onScrollEvent)
     }
 
     private func tapWeekRow(_ title: String, in view: some View) throws {
@@ -187,6 +189,31 @@ extension HomeViewTests {
     }
 
     // MARK: - Scrolling and height
+
+    /// Collapsed → expanded raises `.expanded` (its row) whichever branch of
+    /// the body is live: the change handler sits outside `ViewThatFits`, and
+    /// the scroll view born by the expand scrolls to the row, not the top.
+    func testWeekExpandRaisesTheRowScroll() throws {
+        let day = Self.sampleDay()
+        let row = day.week.days[Self.freeWeekdays().planning].date
+        var events: [HomeDayScrollEvent] = []
+        let record: (HomeDayScrollEvent) -> Void = { events.append($0) }
+        let collapsed = dayContent(day: day, view: .week, onScrollEvent: record)
+        try collapsed.inspect().find(ViewType.ViewThatFits.self).callOnChange(oldValue: Date?.none, newValue: Date?.some(row))
+        XCTAssertEqual(events, [.expanded(row)])
+
+        let expanded = dayContent(day: day, view: .week, expandedDay: row, onScrollEvent: record)
+        try expanded.inspect().find(ViewType.ScrollView.self).callOnAppear()
+        XCTAssertEqual(events.last, .expanded(row), "born by the expand: the row, not the top")
+        XCTAssertEqual(
+            HomeDayScroll.target(try XCTUnwrap(events.last), view: .week, today: day.today, tomorrow: day.tomorrow),
+            .weekRow(row))
+
+        try collapsed.inspect().find(ViewType.ScrollView.self).callOnAppear()
+        XCTAssertEqual(events.last, .opened, "collapsed Week opens at the top")
+        try collapsed.inspect().find(ViewType.ViewThatFits.self).callOnChange(oldValue: Date?.some(row), newValue: Date?.none)
+        XCTAssertEqual(events.last, .collapsed)
+    }
 
     /// Day keeps the left column's height however tall its content; its body
     /// is a scroll view, the header outside it.
