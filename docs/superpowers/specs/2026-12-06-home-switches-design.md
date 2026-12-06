@@ -24,7 +24,7 @@ Builds on: Home H2 in the Inbox redesign ([2026-11-28-inbox-redesign-design.md](
 | D14 | When every Learn card is seen and the block hides, row 3 holds Numbers on the left and Watchman on the right. | ask #1079 |
 | D15 | When the Workbench block is hidden and Day is taller than Waiting for you, Waiting shows more rows instead of an empty band. | ask #1079 |
 | D16 | A ready-to-check session row on Home shows no PR label: Home does not read the session target's PR. | ask #1097 |
-| D17 | A workbench line counts sessions that need approval or failed ("1 needs approval · 1 failed"); a line with nothing to say is not drawn. Default pending the owner's answer; the other choice drops such lines. | ask #1104 |
+| D17 | A workbench line counts sessions that need approval or failed ("1 needs approval · 1 failed"); a line with nothing to say is not drawn. | ask #1104 |
 
 ## Why
 
