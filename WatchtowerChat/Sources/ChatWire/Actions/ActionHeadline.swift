@@ -51,9 +51,13 @@ public enum ActionHeadline {
     }
 
     /// A settled action whose failure matters (spec goal 6): it failed, or a built-in call was interrupted while it ran
-    /// — not a built-in call that expired or was stopped before it ran.
+    /// — not a call (built-in or connector) that ended or was stopped before it ran, and not a failure the owner has
+    /// already dismissed.
     public static func isFailure(_ action: ChatAgentAction, proposal: BuiltinCallProposal?) -> Bool {
-        guard action.status == "failed" else { return false }
+        guard action.status == "failed", action.dismissedAt.isEmpty else { return false }
+        if action.tool == ConnectorCallProposal.tool {
+            return ![ConnectorCallProposal.sessionEndedBeforeApproval, ConnectorCallProposal.stopped].contains(action.error)
+        }
         guard action.tool == BuiltinCallProposal.tool else { return true }
         switch BuiltinCallProposal.state(of: action, proposal: proposal) {
         case .expired, .stopped: return false

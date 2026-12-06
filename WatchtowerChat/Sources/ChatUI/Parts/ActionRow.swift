@@ -65,15 +65,21 @@ struct ActionRow: View {
             return AgentActionCard.statusLabel(for: action, sessionHolds: sessionHolds)
         }
         let state = BuiltinCallProposal.state(of: action, proposal: proposal)
-        if action.status == "failed", state != .interrupted, ActionHeadline.isFailure(action, proposal: proposal) {
-            return AgentActionCard.statusLabel(for: action, sessionHolds: sessionHolds)
+        // Allowed, then it ran and failed: "Failed", whether or not the owner dismissed it since.
+        let ranAndFailed = switch state {
+        case .allowed, .allowedAlways, .allowedOnce: action.status == "failed"
+        default: false
         }
-        return BuiltinCallProposal.statusLabel(state)
+        return ranAndFailed ? AgentActionCard.statusLabel(for: action, sessionHolds: sessionHolds)
+            : BuiltinCallProposal.statusLabel(state)
     }
 
     /// The row's tone: done, failed, or neither (denied, rejected, expired, stopped).
     static func kind(for action: ChatAgentAction, proposal: BuiltinCallProposal?) -> ChatApprovalHeader.Kind {
-        if ActionHeadline.isFailure(action, proposal: proposal) { return .failed }
+        if action.status == "failed" {
+            // A failure that matters is red; one that never ran, or that the owner dismissed, is neither.
+            return ActionHeadline.isFailure(action, proposal: proposal) ? .failed : .neutral
+        }
         if action.status == "applied" { return .done }
         guard action.tool == BuiltinCallProposal.tool else { return .neutral }
         return AgentActionCard.builtinHeaderKind(BuiltinCallProposal.state(of: action, proposal: proposal))

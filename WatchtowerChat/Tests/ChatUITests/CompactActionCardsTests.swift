@@ -118,7 +118,22 @@ final class CompactActionCardsTests: XCTestCase {
              "Interrupted", .failed, true),
             (ChatAgentAction(id: 8, tool: "create_target", status: "applied"), "Done", .done, false),
             (ChatAgentAction(id: 9, tool: "create_target", status: "rejected"), "Rejected", .neutral, false),
-            (ChatAgentAction(id: 10, tool: "create_target", status: "failed", error: "db busy"), "Failed", .failed, true)
+            (ChatAgentAction(id: 10, tool: "create_target", status: "failed", error: "db busy"), "Failed", .failed, true),
+            (ChatAgentAction(id: 11, tool: "create_target", status: "failed", error: "db busy", dismissedAt: "2026-12-06"),
+             "Failed", .neutral, false),
+            (builtin(#"{"command":"ls"}"#, status: "failed", error: "exit status 1").dismissed, "Failed", .neutral, false),
+            (ChatAgentAction(id: 12, tool: ConnectorCallProposal.tool, status: "failed",
+                             error: ConnectorCallProposal.sessionEndedBeforeApproval),
+             AgentActionCard.statusLabel(for: ChatAgentAction(id: 12, tool: ConnectorCallProposal.tool, status: "failed",
+                                                              error: ConnectorCallProposal.sessionEndedBeforeApproval),
+                                         sessionHolds: false), .neutral, false),
+            (ChatAgentAction(id: 13, tool: ConnectorCallProposal.tool, status: "failed", error: ConnectorCallProposal.stopped),
+             AgentActionCard.statusLabel(for: ChatAgentAction(id: 13, tool: ConnectorCallProposal.tool, status: "failed",
+                                                              error: ConnectorCallProposal.stopped),
+                                         sessionHolds: false), .neutral, false),
+            (ChatAgentAction(id: 14, tool: ConnectorCallProposal.tool, status: "failed", error: "HTTP 500"),
+             AgentActionCard.statusLabel(for: ChatAgentAction(id: 14, tool: ConnectorCallProposal.tool, status: "failed",
+                                                              error: "HTTP 500"), sessionHolds: false), .failed, true)
         ]
         for (action, status, kind, open) in cases {
             let proposal = BuiltinCallProposal(action: action)
@@ -212,5 +227,13 @@ final class CompactActionCardsTests: XCTestCase {
         let card = AgentActionCard(action: long, services: ChatApprovalServices(), fallbackTitle: nil, drafts: nil,
                                    presentation: .feed)
         XCTAssertNotNil(ImageRenderer(content: card.frame(width: 480)).cgImage)
+    }
+}
+
+private extension ChatAgentAction {
+    /// The same row, dismissed by the owner.
+    var dismissed: Self {
+        ChatAgentAction(id: id, tool: tool, external: external, argsJSON: argsJSON, status: status, resultJSON: resultJSON,
+                        error: error, dismissedAt: "2026-12-06T10:00:00Z")
     }
 }

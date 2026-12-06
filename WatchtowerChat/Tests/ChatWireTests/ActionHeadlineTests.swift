@@ -79,6 +79,13 @@ final class ActionHeadlineTests: XCTestCase {
                                        error: ConnectorCallProposal.sessionEndedBeforeApproval)), "expired")
         XCTAssertFalse(failure(builtin("Bash", #"{"command":"ls"}"#, status: "failed", error: ConnectorCallProposal.stopped)),
                        "stopped")
+        XCTAssertFalse(failure(ChatAgentAction(id: 1, tool: "create_target", status: "failed", error: "db busy",
+                                               dismissedAt: "2026-12-06T10:00:00Z")), "dismissed")
+        for error in [ConnectorCallProposal.sessionEndedBeforeApproval, ConnectorCallProposal.stopped] {
+            XCTAssertFalse(failure(ChatAgentAction(id: 2, tool: ConnectorCallProposal.tool, status: "failed", error: error)),
+                           "a connector call that never ran: \(error)")
+        }
+        XCTAssertTrue(failure(ChatAgentAction(id: 2, tool: ConnectorCallProposal.tool, status: "failed", error: "HTTP 500")))
     }
 
     func testMiddleTruncation() {
