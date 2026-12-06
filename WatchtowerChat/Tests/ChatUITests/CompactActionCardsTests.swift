@@ -70,6 +70,16 @@ final class CompactActionCardsTests: XCTestCase {
                        "Frobnicate the widget")
     }
 
+    /// A steps part that does not decode draws its fallback, which would hide the rows: the cards stay.
+    func testUndecodableStepsKeepTheCards() {
+        let broken = ChatPart(kind: ChatPartKind.steps, payload: .object(["steps": .array([.object(["ok": .bool(true)])])]),
+                              fallback: ChatPartFallback(text: "1 step"))
+        let parts = [text, broken, approval(1, status: "applied")]
+        let folded = fold(parts)
+        XCTAssertEqual(folded.parts, parts)
+        XCTAssertEqual(folded.settled, [])
+    }
+
     func testAMarkedCardStaysACard() {
         let folded = fold([steps, approval(1, status: "applied"), approval(2, status: "applied")]) { $0.id == 2 }
         XCTAssertEqual(folded.settled.map(\.id), [1])

@@ -60,14 +60,15 @@ public enum ChatFeedLayout {
     /// row, else the payload) is settled (`ActionHeadline.isSettled`) leaves the parts and joins `settled`; a reply
     /// with settled actions and no steps part gets an empty one where its first folded card was, so the "Worked"
     /// disclosure draws them. A reply still being written folds nothing (CHAT-02: a waiting card stays in view), nor
-    /// does a card `keepsCard` holds out (the Mac's actions under review). Pure; recomputed per render.
+    /// does a card `keepsCard` holds out (the Mac's actions under review), nor a reply whose steps part does not decode
+    /// (it draws its fallback, which would hide the rows: the cards stay). Pure; recomputed per render.
     public static func fold(
         _ parts: [ChatPart],
         final: Bool,
         resolve: (ChatApprovalPayload) -> ChatAgentAction,
         keepsCard: (ChatAgentAction) -> Bool = { _ in false }
     ) -> Folded {
-        guard final else { return Folded(parts: parts, settled: []) }
+        guard final, stepsDecode(parts) else { return Folded(parts: parts, settled: []) }
         var out: [ChatPart] = []
         var settled: [SettledAction] = []
         var firstFolded: Int?
@@ -86,6 +87,13 @@ public enum ChatFeedLayout {
             out.insert(emptyStepsPart, at: firstFolded)
         }
         return Folded(parts: out, settled: settled)
+    }
+
+    /// The reply's steps part, if it has one, reads as steps (`StepsPartView` draws it, not its fallback).
+    static func stepsDecode(_ parts: [ChatPart]) -> Bool {
+        parts.allSatisfy { part in
+            part.kind != ChatPartKind.steps || (try? part.decodePayload(ChatStepsPayload.self)) != nil
+        }
     }
 
     /// The steps part a reply with folded actions and no steps of its own draws them under.
