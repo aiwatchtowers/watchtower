@@ -3,8 +3,8 @@ import WatchtowerCore
 
 /// The Home tab: where the app opens. Binds `AppState.homeCenter`'s snapshot
 /// to `HomeContent`; it never reads on its own, so coming back to Home shows
-/// the snapshot the center already holds. Only today's AI spend (a CLI read,
-/// not the DB) is read while Home is on screen.
+/// the snapshot the center already holds. Only the shown period's AI spend (a
+/// CLI read, not the DB) is read while Home is on screen.
 struct HomeView: View {
     @Environment(AppState.self) private var appState
 
@@ -22,12 +22,17 @@ struct HomeView: View {
                 onOpenCoach: { appState.openCoachInAnalytics(workbench: $0) },
                 onRetryWorkbench: { Task { await appState.homeCenter.rereadNow() } },
                 onHideGettingReady: { appState.homeCenter.hideGettingReady() },
+                onRetryWatchman: { Task { await appState.homeCenter.rereadNow() } },
                 switches: appState.homeCenter.switches,
                 onSwitches: { appState.homeCenter.setSwitches($0) },
                 inbox: appState.homeInbox.state(now: context.date),
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
                 onOpenInbox: { appState.openInboxFromHome($0) },
                 onRetryInbox: { Task { await appState.homeInbox.retry() } },
+                dismiss: appState.homeInbox.dismiss,
+                onDismiss: { Task { await appState.homeInbox.planDismiss() } },
+                onConfirmDismiss: { appState.homeInbox.startDismiss($0) },
+                onCancelDismiss: { appState.homeInbox.cancelDismiss() },
                 brief: HomeBriefState(
                     brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
                     briefFailed: appState.homeInbox.readFailed,
@@ -39,14 +44,15 @@ struct HomeView: View {
                 learn: appState.learnCenter.zone,
                 learnActions: appState.learnZoneActions,
                 coachNote: appState.homeCenter.coachNote,
-                aiSpend: appState.homeCenter.aiSpend,
+                aiSpend: appState.homeCenter.aiSpend(appState.homeCenter.switches.numbers),
                 onAllowBackgroundAI: { appState.presentBackgroundAIConsent() },
                 backgroundAI: HomeBackgroundAICard.make(appState.backgroundAI)
             )
             // Waiting for you reads on arrival and each minute Home shows.
             .task(id: context.date) { await appState.homeInbox.refresh() }
         }
-        .task { await appState.homeCenter.refreshAISpend() }
+        // The shown period's AI spend only; the switch restarts the loop.
+        .task(id: appState.homeCenter.switches.numbers) { await appState.homeCenter.refreshAISpend() }
     }
 }
 
@@ -66,6 +72,8 @@ struct HomeContent: View {
     let onOpenCoach: (Int64) -> Void
     /// The Workbench block's Retry: re-reads its asks and coach proposal.
     let onRetryWorkbench: () -> Void
+    /// Watchman's Retry after a failed read (C11): the same re-read.
+    let onRetryWatchman: () -> Void
     let onHideGettingReady: () -> Void
     /// Home's switches (`HomeCenter.switches`) and the owner's press on one.
     let switches: HomeSwitches
@@ -77,6 +85,12 @@ struct HomeContent: View {
     /// Where a Waiting for you press opens the Inbox.
     let onOpenInbox: (HomeInboxDestination) -> Void
     let onRetryInbox: () -> Void
+    /// Older's Dismiss (`HomeInboxCenter.dismiss`) and its presses: plan
+    /// (the button and its Retry), the dialog's Dismiss K and Cancel.
+    let dismiss: HomeDismissState
+    let onDismiss: () -> Void
+    let onConfirmDismiss: ([Int64]) -> Void
+    let onCancelDismiss: () -> Void
     /// Day: today's brief from the Inbox feed, its read state and the
     /// readiness line before it.
     let brief: HomeBriefState
@@ -93,7 +107,7 @@ struct HomeContent: View {
     /// either hiding (Got it on the last card, Show again from the link).
     @State private var showsLearnAll: Bool
     let coachNote: String?
-    /// The numbers' AI spend (`HomeCenter.aiSpend`).
+    /// The numbers' AI spend for the shown period (`HomeCenter.aiSpend(_:)`).
     let aiSpend: HomeAISpend
     /// Background AI paused or turned off by the organization (#1886): one
     /// card above the Getting ready zone, never hidden with it.
@@ -110,12 +124,17 @@ struct HomeContent: View {
         onOpenCoach: @escaping (Int64) -> Void = { _ in },
         onRetryWorkbench: @escaping () -> Void = {},
         onHideGettingReady: @escaping () -> Void,
+        onRetryWatchman: @escaping () -> Void = {},
         switches: HomeSwitches = HomeSwitches(),
         onSwitches: @escaping (HomeSwitches) -> Void = { _ in },
         inbox: HomeWaitingState = HomeWaitingState(),
         onInboxAct: @escaping (HomeWaitingRow) -> Void = { _ in },
         onOpenInbox: @escaping (HomeInboxDestination) -> Void = { _ in },
         onRetryInbox: @escaping () -> Void = {},
+        dismiss: HomeDismissState = HomeDismissState(),
+        onDismiss: @escaping () -> Void = {},
+        onConfirmDismiss: @escaping ([Int64]) -> Void = { _ in },
+        onCancelDismiss: @escaping () -> Void = {},
         brief: HomeBriefState = HomeBriefState(),
         onRetryBrief: @escaping (Set<HomeBriefPart>) -> Void = { _ in },
         onReconnect: @escaping (String) -> Void = { _ in },
@@ -142,11 +161,16 @@ struct HomeContent: View {
         self.onInboxAct = onInboxAct
         self.onOpenInbox = onOpenInbox
         self.onRetryInbox = onRetryInbox
+        self.dismiss = dismiss
+        self.onDismiss = onDismiss
+        self.onConfirmDismiss = onConfirmDismiss
+        self.onCancelDismiss = onCancelDismiss
         self.brief = brief
         self.onRetryBrief = onRetryBrief
         self.onDecideCoach = onDecideCoach
         self.onOpenCoach = onOpenCoach
         self.onRetryWorkbench = onRetryWorkbench
+        self.onRetryWatchman = onRetryWatchman
         self.snapshot = snapshot
         self.today = today
         self.digestsTurnOn = digestsTurnOn
@@ -200,7 +224,15 @@ struct HomeContent: View {
     private func grid(_ snapshot: HomeSnapshot) -> some View {
         VStack(alignment: .leading, spacing: Spacing.page) {
             HomeGridLayout(spacing: Spacing.page) {
-                HomeWaitingZoneView(state: inbox, onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
+                HomeWaitingZoneView(
+                    state: inbox, view: switches.waiting,
+                    onView: { view in
+                        var next = switches
+                        next.waiting = view
+                        onSwitches(next)
+                    },
+                    onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox, dismiss: dismiss,
+                    onDismiss: onDismiss, onConfirmDismiss: onConfirmDismiss, onCancelDismiss: onCancelDismiss)
                     .homeGridSlot(.waiting)
                 HomeDayZoneView(
                     day: snapshot.day, feed: snapshot.feed, state: brief, view: switches.day,
@@ -223,11 +255,22 @@ struct HomeContent: View {
                         .homeGridSlot(.learn)
                 }
                 WatchmanHomeRow(
-                    counts: snapshot.watchman, off: snapshot.watchmanOff,
-                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) })
+                    counts: snapshot.watchman, off: snapshot.watchmanOff, failed: snapshot.watchmanFailed,
+                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) },
+                    onRetry: onRetryWatchman)
                     .homeGridSlot(.watchman)
-                if let numbers = snapshot.numbers {
-                    NumbersZoneView(numbers: numbers, aiSpend: aiSpend, onLink: onLink)
+                // From the first numbers read on; the shown range's numbers,
+                // none while its read is in flight.
+                if snapshot.numbers != nil || snapshot.numbersWeek != nil {
+                    NumbersZoneView(
+                        numbers: switches.numbers == .week ? snapshot.numbersWeek : snapshot.numbers,
+                        aiSpend: aiSpend, view: switches.numbers,
+                        onView: { view in
+                            var next = switches
+                            next.numbers = view
+                            onSwitches(next)
+                        },
+                        onLink: onLink)
                         .homeGridSlot(.numbers)
                 }
             }
@@ -380,14 +423,15 @@ struct HomeColumnsLayout: Layout {
 }
 
 /// A Home zone, as the mockup draws it: a small uppercase title with a
-/// dimmer detail (a count, a progress) and an optional trailing control over
-/// the content, on a kit card. Rows inside use `.kitRow`, whose plate insets
-/// the text by `Spacing.regular`; other content takes `homeZoneInset()` to
-/// line up.
-struct HomeZone<Trailing: View, Content: View>: View {
+/// dimmer detail (a count, a progress), an optional accessory beside it (a
+/// block's switch) and an optional trailing control over the content, on a
+/// kit card. Rows inside use `.kitRow`, whose plate insets the text by
+/// `Spacing.regular`; other content takes `homeZoneInset()` to line up.
+struct HomeZone<Accessory: View, Trailing: View, Content: View>: View {
     let title: String
     /// After the title: "49", "6 of 11 ready"; nil shows the title alone.
     var detail: String?
+    @ViewBuilder var accessory: Accessory
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
 
@@ -395,6 +439,7 @@ struct HomeZone<Trailing: View, Content: View>: View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             HStack(alignment: .center, spacing: Spacing.regular) {
                 HomeZoneTitle(title: title, detail: detail)
+                accessory
                 Spacer(minLength: Spacing.regular)
                 trailing
                     .buttonStyle(.kitQuiet)
@@ -415,7 +460,13 @@ struct HomeZone<Trailing: View, Content: View>: View {
     }
 }
 
-extension HomeZone where Trailing == EmptyView {
+extension HomeZone where Accessory == EmptyView {
+    init(title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
+        self.init(title: title, detail: detail, accessory: { EmptyView() }, trailing: trailing, content: content)
+    }
+}
+
+extension HomeZone where Accessory == EmptyView, Trailing == EmptyView {
     init(title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
         self.init(title: title, detail: detail, trailing: { EmptyView() }, content: content)
     }
@@ -437,7 +488,9 @@ private struct HomeZoneFill: Layout {
     }
 }
 
-private extension View {
+extension View {
+    /// As tall as the grid proposes when that is taller than the content
+    /// (`HomeZoneFill`), for blocks that draw their own card (Watchman, Numbers).
     func homeZoneFill() -> some View {
         HomeZoneFill { self }
     }

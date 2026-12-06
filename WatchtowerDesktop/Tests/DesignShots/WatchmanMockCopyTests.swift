@@ -64,7 +64,7 @@ final class WatchmanMockCopyTests: XCTestCase {
     }
 
     func testHomeAndArmingCopy() {
-        XCTAssertEqual(Copy.homeRow, "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you")
+        XCTAssertEqual(Copy.homeRow, "Night: 14 decisions · 2 unsure")
         XCTAssertEqual(Copy.armedChip, "Watchman · since 01:40")
         XCTAssertEqual([Copy.takeBack, Copy.handTo], ["Take back", "Hand to Watchman"])
         XCTAssertEqual(Copy.armAnalytics, "Agent analytics turned on — Watchman learns from your sessions")

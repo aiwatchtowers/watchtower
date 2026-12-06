@@ -421,41 +421,7 @@ final class HomeViewTests: XCTestCase {
         XCTAssertTrue(all.contains("Briefing"))
     }
 
-    // MARK: - Numbers zone
-
-    func testNumbersShowValuesLeaveOutNilAndDashFailed() throws {
-        var numbers = HomeNumbers()
-        numbers.messagesToMe = 38
-        numbers.messagesSent = 12
-        numbers.meetings = 4
-        numbers.meetingHours = 3.5
-        numbers.plan5h = 41
-        numbers.planWeek = 63
-        numbers.workbenchCreated = 5
-        numbers.workbenchDone = 3
-        numbers.meetingsRecorded = 1
-        let spend = HomeAISpend(value: "≈ $1.84", tooltip: LLMUsagePresentation.homeAISpendTooltip)
-        let all = try texts(NumbersZoneView(numbers: numbers, aiSpend: spend))
-        for text in ["Today in numbers", "38 / 12", "messages to me / sent", "4 · 3.5 h", "meetings", "≈ $1.84",
-                     "AI spend today", "41% · 63%", "Claude 5 h · week", "5 / 3", "workbench targets new / done", "1",
-                     "meeting recorded"] {
-            XCTAssertTrue(all.contains(text), text)
-        }
-
-        // Sources off: left out; a failed read: "—".
-        var sparse = HomeNumbers()
-        sparse.meetings = 0
-        sparse.meetingHours = 0
-        sparse.failed = ["plan5h"]
-        let few = try texts(NumbersZoneView(numbers: sparse))
-        XCTAssertTrue(few.contains("0"))
-        XCTAssertTrue(few.contains("—"))
-        XCTAssertTrue(few.contains("Claude 5 h · week"))
-        XCTAssertTrue(few.contains("AI spend today"), "AI spend always shows, \"—\" until its read lands")
-        XCTAssertFalse(few.contains("messages to me / sent"))
-        // Nothing at all: the header still shows.
-        XCTAssertTrue(try texts(NumbersZoneView(numbers: HomeNumbers())).contains("Today in numbers"))
-    }
+    // Numbers: HomeViewTests+WatchmanNumbers.
 
     /// No counters on the rows; the header's "N of M ready" is the one
     /// (owner, ask #432).
@@ -498,7 +464,7 @@ final class HomeViewTests: XCTestCase {
 
     /// The mockup's Inbox (six rows waiting) as Home's Waiting for you reads it.
     private static func mockupWaiting() throws -> HomeWaitingModel {
-        HomeWaitingModel(feed: try InboxListFeeds.mockup(), records: [:], now: InboxListFeeds.now)
+        HomeWaitingModel(feed: InboxListFeeds.counted(try InboxListFeeds.mockup()), records: [:], now: InboxListFeeds.now)
     }
 
     private static let emptyWaiting = HomeWaitingModel(
@@ -511,27 +477,27 @@ final class HomeViewTests: XCTestCase {
         onRetry: @escaping () -> Void = {}
     ) -> HomeWaitingZoneView {
         HomeWaitingZoneView(
-            state: HomeWaitingState(waiting: waiting, readFailed: readFailed), onAct: { _ in }, onOpen: onOpen,
-            onRetry: onRetry)
+            state: HomeWaitingState(waiting: waiting, readFailed: readFailed), view: .new, onView: { _ in },
+            onAct: { _ in }, onOpen: onOpen, onRetry: onRetry)
     }
 
-    /// Up to five rows, each with its primary button, then "N more ›" for
-    /// every row past them; the header counts every row that waits.
+    /// Up to five New rows, each with its own button, then "N more new ›"
+    /// for every New row past them; the switch counts every New row.
     func testWaitingShowsFiveThenMore() throws {
         var opened: [HomeInboxDestination] = []
         let waiting = try Self.mockupWaiting()
-        XCTAssertEqual(waiting.rows.count, 5)
-        XCTAssertEqual(waiting.count, 6)
-        XCTAssertEqual(waiting.more, 1)
+        XCTAssertEqual(waiting.rows(.new, cap: HomeWaitingModel.rowsShown).count, 5)
+        XCTAssertEqual(waiting.newCount, 6)
+        XCTAssertEqual(waiting.more(.new, cap: HomeWaitingModel.rowsShown), 1)
         let zone = waitingZone(waiting) { opened.append($0) }
         let all = try texts(zone)
-        XCTAssertTrue(all.contains("· 6"), "\(all)")
-        // Ranked as the Inbox's All ranks them (P4): approvals, the reminder, then threads.
-        let order = ["Create target “Upgrade SDK to 4.2”", "Save “Weekly mail roundup”", "Page edit “Runbook acme”",
-                     "Call the contractor", "Colleague 1 · #release-acme"]
+        XCTAssertTrue(all.contains("New · 6"), "\(all)")
+        // Newest first by stamp (the reminder is due at 16:00); the thread rows carry no stamp, so last.
+        let order = ["Call the contractor", "Create target “Upgrade SDK to 4.2”", "Save “Weekly mail roundup”",
+                     "Page edit “Runbook acme”", "Colleague 1 · #release-acme"]
         XCTAssertEqual(all.filter(order.contains), order)
         XCTAssertFalse(all.contains("Colleague 2 · #release-acme"), "the sixth row is behind N more")
-        try zone.inspect().find(button: "1 more ›").tap()
+        try zone.inspect().find(button: "1 more new ›").tap()
         try zone.inspect().find(button: "Inbox ›").tap()
         XCTAssertEqual(opened, [.all, .inbox], "N more opens All; Inbox › the Inbox as the owner left it")
         XCTAssertEqual(try zone.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Reply" }.count, 1)
@@ -574,7 +540,7 @@ final class HomeViewTests: XCTestCase {
         var opened: [HomeInboxDestination] = []
         let edit = try InboxListFeeds.approval("a10", tool: "edit_confluence_page", title: "Page edit “Runbook acme”")
         let waiting = HomeWaitingModel(feed: InboxListFeeds.feed(cards: [edit]), records: [:], now: InboxListFeeds.now)
-        XCTAssertEqual(waiting.rows.map(\.press), [.review])
+        XCTAssertEqual(waiting.newRows.map(\.press), [.review])
         let zone = waitingZone(waiting) { opened.append($0) }
         XCTAssertThrowsError(try zone.inspect().find(button: "Approve"))
         try zone.inspect().find(button: "Review").tap()

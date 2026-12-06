@@ -164,7 +164,7 @@ extension HomeNumbers {
     /// read at all fails them all.
     package static let fieldNames: Set<String> = [
         "messagesToMe", "messagesSent", "meetings", "meetingHours",
-        "plan5h", "planWeek", "workbenchCreated", "workbenchDone", "meetingsRecorded"
+        "workbenchCreated", "workbenchDone", "meetingsRecorded"
     ]
 }
 
@@ -199,12 +199,19 @@ package struct HomeSnapshot: Equatable, Sendable {
     package let links: [HomeLinkRow]
     /// A links read failed: the rows still show, their status may be stale.
     package let linksFailed: Bool
-    /// Today in numbers; nil until its own first read lands.
+    /// Numbers for today; nil until a today read lands (and after a switch
+    /// to Today, until the new read lands).
     package let numbers: HomeNumbers?
+    /// Numbers for the week; nil until a week read lands. Read only while
+    /// Numbers shows Week.
+    package let numbersWeek: HomeNumbers?
     /// Last night's (or tonight's) Watchman counts; nil when it did nothing.
     package let watchman: WatchmanNightCounts?
     /// Watchman is on for no workbench: the tile offers Turn On.
     package let watchmanOff: Bool
+    /// Watchman's read threw: "Couldn't read last night." with Retry, never
+    /// the quiet line and never off (C11).
+    package let watchmanFailed: Bool
 
     package init(
         gettingReady: GettingReadyZone,
@@ -219,8 +226,10 @@ package struct HomeSnapshot: Equatable, Sendable {
         links: [HomeLinkRow] = [],
         linksFailed: Bool = false,
         numbers: HomeNumbers? = nil,
+        numbersWeek: HomeNumbers? = nil,
         watchman: WatchmanNightCounts? = nil,
-        watchmanOff: Bool = false
+        watchmanOff: Bool = false,
+        watchmanFailed: Bool = false
     ) {
         self.gettingReady = gettingReady
         self.firstSync = firstSync
@@ -232,8 +241,10 @@ package struct HomeSnapshot: Equatable, Sendable {
         self.links = links
         self.linksFailed = linksFailed
         self.numbers = numbers
+        self.numbersWeek = numbersWeek
         self.watchman = watchman
         self.watchmanOff = watchmanOff
+        self.watchmanFailed = watchmanFailed
     }
 
     /// The Workbench block shows: a session or an ask to summarise, the

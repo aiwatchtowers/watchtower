@@ -223,9 +223,40 @@ enum DesignShotCatalog {
             DesignShot(name: "home-narrow", size: NSSize(width: 780, height: 1440)) {
                 HomeShotFixtures.home()
             },
-            // Nothing waits: row 1 shrinks to Brief of the day.
+            // Nothing New waits: the all-clear, then the older hint.
             DesignShot(name: "home-waiting-all-clear", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(inbox: .allClear)
+            },
+            // Older: the lead line, oldest first, amber ages, Review only.
+            DesignShot(name: "home-waiting-older", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older)
+            },
+            // Older's Dismiss (Home switches, Task 8): the button, its
+            // confirmation, the run's progress, a partial failure and a failed fresh read.
+            DesignShot(name: "home-dismiss-button", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older)
+            },
+            DesignShot(name: "home-dismiss-confirm", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(confirm: [20, 21]))
+            },
+            DesignShot(name: "home-dismiss-progress", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(progressDone: 40, progressOf: 85))
+            },
+            DesignShot(name: "home-dismiss-partial", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(
+                    waitingView: .older,
+                    dismiss: HomeDismissState(resultLine: "Dismissed 80 of 85. 5 couldn't be dismissed."))
+            },
+            DesignShot(name: "home-dismiss-read-failed", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(readFailed: true))
+            },
+            // Older with nothing older than 7 days.
+            DesignShot(name: "home-waiting-older-empty", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .manyNew, waitingView: .older)
+            },
+            // D15: Workbench hidden, Waiting fills Day's floor with rows.
+            DesignShot(name: "home-waiting-fills-day", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .manyNew, workbenchHidden: true)
             },
             // The Inbox read failed: said with Retry, never the all-clear;
             // Brief of the day says the same for its part.
@@ -250,7 +281,18 @@ enum DesignShotCatalog {
             },
             // Watchman off: its tile is the Turn On empty state.
             DesignShot(name: "home-watchman-off", size: NSSize(width: 1280, height: 960)) {
-                HomeShotFixtures.home(watchmanOff: true)
+                HomeShotFixtures.home(watchman: .off)
+            },
+            // Watchman on a quiet night, and a failed read (C11): never the quiet line.
+            DesignShot(name: "home-watchman-quiet", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(watchman: .quiet)
+            },
+            DesignShot(name: "home-watchman-failed", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(watchman: .failed)
+            },
+            // Numbers on Week (Home switches, Task 12); home-wide shows Today.
+            DesignShot(name: "home-numbers-week", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(numbersView: .week)
             },
             // A wide window: the columns fill it; Getting ready on top.
             DesignShot(name: "home-getting-ready", size: NSSize(width: 1800, height: 1100)) {
