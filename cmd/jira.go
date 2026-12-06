@@ -201,30 +201,6 @@ var jiraBoardsOverrideCmd = &cobra.Command{
 	RunE:  runJiraBoardsOverride,
 }
 
-var jiraWorkloadCmd = &cobra.Command{
-	Use:   "workload",
-	Short: "Show team workload dashboard",
-	RunE:  runJiraWorkload,
-}
-
-var jiraBlockersCmd = &cobra.Command{
-	Use:   "blockers",
-	Short: "Show blocker map",
-	RunE:  runJiraBlockers,
-}
-
-var jiraProjectMapCmd = &cobra.Command{
-	Use:   "project-map",
-	Short: "Show project map of epics",
-	RunE:  runJiraProjectMap,
-}
-
-var jiraReleasesCmd = &cobra.Command{
-	Use:   "releases",
-	Short: "Show release dashboard",
-	RunE:  runJiraReleases,
-}
-
 var jiraFieldsCmd = &cobra.Command{
 	Use:   "fields",
 	Short: "List discovered custom fields",
@@ -268,10 +244,6 @@ func init() {
 	jiraFeaturesCmd.AddCommand(jiraFeaturesEnableCmd)
 	jiraFeaturesCmd.AddCommand(jiraFeaturesDisableCmd)
 	jiraFeaturesCmd.AddCommand(jiraFeaturesResetCmd)
-	jiraCmd.AddCommand(jiraWorkloadCmd)
-	jiraCmd.AddCommand(jiraBlockersCmd)
-	jiraCmd.AddCommand(jiraProjectMapCmd)
-	jiraCmd.AddCommand(jiraReleasesCmd)
 	jiraCmd.AddCommand(jiraFieldsCmd)
 	jiraFieldsCmd.AddCommand(jiraFieldsDiscoverCmd)
 	jiraFieldsCmd.AddCommand(jiraFieldsMapCmd)
@@ -280,12 +252,6 @@ func init() {
 	jiraFieldsCmd.Flags().Bool("json", false, "Output as JSON")
 	jiraFieldsMapCmd.Flags().Bool("force", false, "Regenerate mapping even if one exists")
 
-	jiraWorkloadCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraBlockersCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraProjectMapCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraProjectMapCmd.Flags().String("epic", "", "Show details for a specific epic (e.g. PROJ-100)")
-	jiraReleasesCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraReleasesCmd.Flags().String("release", "", "Show details for a specific release (e.g. v1.0)")
 	jiraCmd.PersistentFlags().Int64Var(&jiraFlagAccount, "account", 0,
 		"Jira account id to operate on (default: the single enabled account)")
 	jiraLoginCmd.Flags().Bool("no-open", false, "don't open the browser automatically")
