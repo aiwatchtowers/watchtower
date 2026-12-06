@@ -23,6 +23,7 @@ Builds on: Home H2 in the Inbox redesign ([2026-11-28-inbox-redesign-design.md](
 | D13 | In the Inbox screen itself, the Waiting for you group splits too: rows older than 7 days fold under "Older ▸". | ask #1079 |
 | D14 | When every Learn card is seen and the block hides, row 3 holds Numbers on the left and Watchman on the right. | ask #1079 |
 | D15 | When the Workbench block is hidden and Day is taller than Waiting for you, Waiting shows more rows instead of an empty band. | ask #1079 |
+| D16 | A ready-to-check session row on Home shows no PR label: Home does not read the session target's PR. | ask #1097 |
 
 ## Why
 
@@ -291,7 +292,6 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 - **Sessions.** The live session states (`HomeEnvironment.workbenchSessions`, from `SessionAgentStateCenter`).
 - **Asks.** The open asks with their workbench (`HomeQueries.workbench` → `WorkbenchAskRows`; `OwnerAsk.kind` is review, check, question or folder; `OwnerAsk.createdAt`).
 - **Coach.** The coach proposal (`HomeWorkbenchData.coach`, as today).
-- **PR.** One extra column from the same read: each ready session's PR, which is `targets.pr` of its `terminal_sessions.target_id`. It is "" when unbound.
 - **Builder.** A pure Core builder (`HomeWorkbenchSummary`) replaces `HomeWorkbenchBuilder`'s blocks for Home.
 
 **Header.**
@@ -302,7 +302,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 **Ready to check** (top):
 
 - Up to 3 sessions in `readyToCheck`, oldest state first.
-- Each row has the session title (its task), then "workbench · ready to check", with " · PR #412" when the PR is known, and **Check**.
+- Each row has the session title (its task), then "workbench · ready to check", and **Check**. No PR label (D16): Home reads no target column for it.
 - **Check** is `.kitSecondary` (bordered), never `.kitPrimary` (C7). It opens Branch review: `HomeLink.workbench(WorkbenchRoute(projectID:, pane: .review, subjectID: sessionID))`, the route Home uses today.
 
 **Per workbench** (below):
