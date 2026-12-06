@@ -262,7 +262,18 @@ enum DesignShotCatalog {
             },
             // Watchman off: its tile is the Turn On empty state.
             DesignShot(name: "home-watchman-off", size: NSSize(width: 1280, height: 960)) {
-                HomeShotFixtures.home(watchmanOff: true)
+                HomeShotFixtures.home(watchman: .off)
+            },
+            // Watchman on a quiet night, and a failed read (C11): never the quiet line.
+            DesignShot(name: "home-watchman-quiet", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(watchman: .quiet)
+            },
+            DesignShot(name: "home-watchman-failed", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(watchman: .failed)
+            },
+            // Numbers on Week (Home switches, Task 12); home-wide shows Today.
+            DesignShot(name: "home-numbers-week", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(numbersView: .week)
             },
             // A wide window: the columns fill it; Getting ready on top.
             DesignShot(name: "home-getting-ready", size: NSSize(width: 1800, height: 1100)) {
