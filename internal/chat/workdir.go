@@ -418,9 +418,11 @@ func removeIfFree(dbPath string, conv int64) (removed bool, err error) {
 		return true, nil
 	}
 	if err != nil {
-		// A swap only when the entry is no longer the folder looked at;
-		// any other failure (a permission, an I/O error) keeps its cause.
-		if now, lerr := root.Lstat(name); lerr == nil && !os.SameFile(now, info) {
+		now, lerr := root.Lstat(name)
+		if lerr != nil {
+			now = nil
+		}
+		if openSwapped(err, info, now) {
 			return false, &WorkDirError{Dir: dir, Reason: "it changed while it was opened"}
 		}
 		return false, fmt.Errorf("opening the chat's work folder: %w", err)
@@ -451,6 +453,21 @@ func removeIfFree(dbPath string, conv int64) (removed bool, err error) {
 		return false, fmt.Errorf("removing the chat's work folder: %w", err)
 	}
 	return true, nil
+}
+
+// openSwapped reports whether the open of a folder looked at as looked
+// failed because the entry was swapped: the open refused a non-folder or a
+// link (ENOTDIR, ELOOP — the entry looked at was a folder), or the entry now
+// at the name (now, nil when it could not be looked at) is not a folder or
+// not that folder. The kind is checked as well as the inode: Linux can give
+// a FIFO made right after the folder's removal the folder's inode number.
+// Any other failure (a permission, an I/O error) is no swap and keeps its
+// cause.
+func openSwapped(openErr error, looked, now fs.FileInfo) bool {
+	if errors.Is(openErr, syscall.ENOTDIR) || errors.Is(openErr, syscall.ELOOP) {
+		return true
+	}
+	return now != nil && (!now.IsDir() || !os.SameFile(now, looked))
 }
 
 // openChatWorkRoot opens dbPath's chat-work/<db file> level by level: each
@@ -552,7 +569,7 @@ func rootOfDescriptor(fd int, path string) (*os.Root, error) {
 		_ = root.Close()
 		return nil, fmt.Errorf("reading the chats' work folder: %w", err)
 	}
-	if st, ok := got.Sys().(*syscall.Stat_t); !ok || uint64(st.Dev) != uint64(want.Dev) || st.Ino != want.Ino {
+	if st, ok := got.Sys().(*syscall.Stat_t); !ok || st.Dev != want.Dev || st.Ino != want.Ino {
 		_ = root.Close()
 		return nil, &WorkDirError{Dir: path, Reason: "it changed while it was opened"}
 	}

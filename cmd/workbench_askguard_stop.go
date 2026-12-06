@@ -434,23 +434,10 @@ func (v askGuardVerdict) fullAsk() bool {
 	return v.Request == askRequestFull && !v.covered() && !v.ClosingSummary
 }
 
-// askGuardFullQuestionRunes bounds a recorded full request so the raised
-// ask's summary (the text, a newline and the reason line) stays within
-// asks' 2000 runes.
-const askGuardFullQuestionRunes = 1800
-
-// askGuardFullText is a full request's text as the soft guard records it,
-// at most askGuardFullQuestionRunes runes: the message trimmed, or "…" and
-// its last askGuardFullQuestionRunes-1 runes (a closing request sits at the
-// end).
-func askGuardFullText(message string) string {
-	s := strings.TrimSpace(message)
-	r := []rune(s)
-	if len(r) <= askGuardFullQuestionRunes {
-		return s
-	}
-	return "…" + strings.TrimSpace(string(r[len(r)-askGuardFullQuestionRunes+1:]))
-}
+// askGuardFullText is a full request's text as the soft guard records it:
+// the whole message, trimmed. The raised ask carries it as its question
+// (q1), which asks leave unbounded, so nothing is cut (#1202, ask #1094).
+func askGuardFullText(message string) string { return strings.TrimSpace(message) }
 
 // recordedQuestion is what d records: the classifier's chat question, or
 // for a soft full request (the classifier gives no question for one) the

@@ -289,6 +289,21 @@ its turn opens with "Commands and file access are off: the file sandbox is unava
 
 **Amendment (2026-11-17, #1822 unified chat T11, final text):** every chat surface — the main chat on both devices, the embedded chats, Workchat and the owner-ask drawer — draws artifacts, rows, published-link cards and question cards with `ChatUI`, so one source scan covers them: `ChatUISourceScanTests.testChat05FallbackAndArtifactActionsOnlyOpenOrCopy` scans `Parts/FallbackPartView.swift`, `Parts/ArtifactPartView.swift`, `Parts/PublishedLinkPartView.swift`, `Feed/ChatMessageRow.swift`, `Parts/QuestionPartView.swift`, `Artifacts/ArtifactViewer.swift`, `Parts/SourcesPartView.swift`, `Platform/iOS/ArtifactViewerParts.swift` (since the final review, M2) and the macOS and iOS web-view and print files for `Process(`, `CLIRunner`, `URLSession`, send entry points and the like, and checks the fallback action shapes. `ArtifactChat05ScanTests` scans what is left on the Mac's artifact path (the artifact panel and comment files, `EmbeddedArtifactSheet.swift`, `DesignKitChatStyle.swift`). A fallback's actions are only `chat_turn` with a fixed text, `open_url` under these rules, or `none`.
 
+**Amendment (2026-12-06, board #1203, owner decisions ask #1093; the limits and the phone's private WebKit selectors, ask #1100):** an `http`/`https` link inside an html
+artifact (or a previewed html file) that the owner clicks opens in the default browser (`NSWorkspace`); the
+page itself never leaves the view. WebKit's link preconnect is off in both sandboxed views (`WebKitLinkPreconnect`;
+before #1203 a cancelled link navigation still connected to the link's host around the content rules, so a
+page's own `a.click()` could carry text out in a host name). A cancelled link navigation opens the browser only
+when its URL equals the link of the owner's own trusted single click in that frame, recorded in an isolated
+content world (`HTMLPreviewPolicy.recordOwnerClicks`, taken once, at most 1 s old); a script's click, Enter, a
+double-click's second click and a link whose `href` changed after the click open nothing. If the switch is missing, the view runs the page without JavaScript. Accepted limit: a page
+may put a link of its choosing under the pointer, so a click may open text the page chose.
+Guards: `testChat05_NoScriptLinkClickReachesTheNetwork` and `testChat05_TheOwnersClickOpensAWebLinkOnce`
+(`WatchtowerDesktop/Tests/SandboxedHTMLViewTests.swift`), `testChat05_OnlyAWebLinkOpensInTheBrowser`
+and `testChat05_LinkPreconnectSwitch`
+(`WatchtowerDesktop/Tests/Core/HTMLPreviewPolicyTests.swift`), `testLinkPreconnectIsOff`
+(`WatchtowerMobile/Tests/ChatArtifactWebRTCTests.swift`).
+
 **Guard:** `testChat05ArtifactActionsOnlyOpenOrCopy`
 (`WatchtowerDesktop/Tests/Core/ArtifactActionsTests.swift`);
 `testChat05ArtifactSurfacesNeverWrite`
@@ -407,6 +422,7 @@ reason, and `testReaderList` over the Swift sources, which is file-level: a Swif
 
 ## Changelog
 
+- 2026-12-06 (board #1203, **owner decisions asks #1093, #1100**): **CHAT-05 amended**: an http(s) link in an html artifact the owner clicks opens in the default browser; script navigation, forms and a script's link clicks open nothing, and WebKit's link preconnect is off in the Mac's and the phone's sandboxed views, so a script's link click no longer connects to the link's host (see the amendment). No guard relaxed or renamed; `testChat05ArtifactSurfacesNeverWrite` still scans `SandboxedHTMLView.swift` and `HTMLPreviewPolicy.swift` unchanged. New guards named in the amendment.
 - 2026-12-04 (chats with workbench parity, board #2595, Task 8 fix round 4; **owner approval asks #2068, #2069, #2078**): **CHAT-05 strengthened, no guard relaxed or renamed**. Each chat-work level is opened relative to its parent's descriptor as a folder, never through a link and never blocking, and checked on the opened descriptor; an open that fails for another reason keeps its cause. The codex chat session and `ai query` hand the MCP server an absolute database file (the session's open handle; the query's path made absolute), and the warm Claude session mounts the Quick Connections of its open handle. The guard `TestChatChild_RelativeDBPathReachesMCPAbsolute` gains a codex-session half, and its warm half now runs on the path `openAISessionConversation` returns.
 - 2026-12-04 (chats with workbench parity, board #2595, Task 8 fix round 3; **owner approval asks #2068, #2069, #2078**): **CHAT-05 strengthened, no guard relaxed or renamed**. A chat folder's removal opens each chat-work level relative to its checked parent and checks it on the opened descriptor; a FIFO or a swapped entry at a conversation's name stops the removal at once, never hangs it. The warm session's MCP child gets the handle's file while the claude.ai sidecar stays beside the configured path; a workbench's delete also removes its reviewer threads' chat folders. The guard `TestChatChild_RelativeDBPathReachesMCPAbsolute` now also pins the sidecar's place.
 - 2026-12-04 (chats with workbench parity, board #2595, Task 8 fix round 2; **owner approval asks #2068, #2069, #2078**): **CHAT-05 strengthened, no guard relaxed or renamed**. `ChildSandbox.WithCwd` allows only the folder a chat's cwd resolves to: a link inside a protected folder back to it (`~/Documents/x` → `~/Documents`) reopens nothing (`TestChildSandbox_LinkBackToAProtectedFolderReopensNothing`, `internal/chat/sandbox_test.go`). A chat child's MCP server gets the database file the handle has open, absolute, since the child runs in the chat's folder (`TestChatChild_RelativeDBPathReachesMCPAbsolute`, `cmd/chat_child_sandbox_test.go`). `chat.DatabaseFile` returns its read error, never "no file"; every clean-up works beside the handle's file; deletes remove only the chats they deleted (the start-up sweep alone scans); each removal try checks the chat-work levels again and removes from the checked folder's descriptor.
