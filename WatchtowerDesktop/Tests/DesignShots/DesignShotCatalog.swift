@@ -231,6 +231,25 @@ enum DesignShotCatalog {
             DesignShot(name: "home-waiting-older", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(waitingView: .older)
             },
+            // Older's Dismiss (Home switches, Task 8): the button, its
+            // confirmation, the run's progress, a partial failure and a failed fresh read.
+            DesignShot(name: "home-dismiss-button", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older)
+            },
+            DesignShot(name: "home-dismiss-confirm", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(confirm: [20, 21]))
+            },
+            DesignShot(name: "home-dismiss-progress", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(progressDone: 40, progressOf: 85))
+            },
+            DesignShot(name: "home-dismiss-partial", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(
+                    waitingView: .older,
+                    dismiss: HomeDismissState(resultLine: "Dismissed 80 of 85. 5 couldn't be dismissed."))
+            },
+            DesignShot(name: "home-dismiss-read-failed", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older, dismiss: HomeDismissState(readFailed: true))
+            },
             // Older with nothing older than 7 days.
             DesignShot(name: "home-waiting-older-empty", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(inbox: .manyNew, waitingView: .older)

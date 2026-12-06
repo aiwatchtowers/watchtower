@@ -29,6 +29,10 @@ struct HomeView: View {
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
                 onOpenInbox: { appState.openInboxFromHome($0) },
                 onRetryInbox: { Task { await appState.homeInbox.retry() } },
+                dismiss: appState.homeInbox.dismiss,
+                onDismiss: { Task { await appState.homeInbox.planDismiss() } },
+                onConfirmDismiss: { appState.homeInbox.startDismiss($0) },
+                onCancelDismiss: { appState.homeInbox.cancelDismiss() },
                 brief: HomeBriefState(
                     brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
                     briefFailed: appState.homeInbox.readFailed,
@@ -81,6 +85,12 @@ struct HomeContent: View {
     /// Where a Waiting for you press opens the Inbox.
     let onOpenInbox: (HomeInboxDestination) -> Void
     let onRetryInbox: () -> Void
+    /// Older's Dismiss (`HomeInboxCenter.dismiss`) and its presses: plan
+    /// (the button and its Retry), the dialog's Dismiss K and Cancel.
+    let dismiss: HomeDismissState
+    let onDismiss: () -> Void
+    let onConfirmDismiss: ([Int64]) -> Void
+    let onCancelDismiss: () -> Void
     /// Day: today's brief from the Inbox feed, its read state and the
     /// readiness line before it.
     let brief: HomeBriefState
@@ -117,6 +127,10 @@ struct HomeContent: View {
         onInboxAct: @escaping (HomeWaitingRow) -> Void = { _ in },
         onOpenInbox: @escaping (HomeInboxDestination) -> Void = { _ in },
         onRetryInbox: @escaping () -> Void = {},
+        dismiss: HomeDismissState = HomeDismissState(),
+        onDismiss: @escaping () -> Void = {},
+        onConfirmDismiss: @escaping ([Int64]) -> Void = { _ in },
+        onCancelDismiss: @escaping () -> Void = {},
         brief: HomeBriefState = HomeBriefState(),
         onRetryBrief: @escaping (Set<HomeBriefPart>) -> Void = { _ in },
         onReconnect: @escaping (String) -> Void = { _ in },
@@ -141,6 +155,10 @@ struct HomeContent: View {
         self.onInboxAct = onInboxAct
         self.onOpenInbox = onOpenInbox
         self.onRetryInbox = onRetryInbox
+        self.dismiss = dismiss
+        self.onDismiss = onDismiss
+        self.onConfirmDismiss = onConfirmDismiss
+        self.onCancelDismiss = onCancelDismiss
         self.brief = brief
         self.onRetryBrief = onRetryBrief
         self.onDecideCoach = onDecideCoach
@@ -197,7 +215,8 @@ struct HomeContent: View {
                         next.waiting = view
                         onSwitches(next)
                     },
-                    onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
+                    onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox, dismiss: dismiss,
+                    onDismiss: onDismiss, onConfirmDismiss: onConfirmDismiss, onCancelDismiss: onCancelDismiss)
                     .homeGridSlot(.waiting)
                 HomeDayZoneView(
                     day: snapshot.day, feed: snapshot.feed, state: brief, view: switches.day,
