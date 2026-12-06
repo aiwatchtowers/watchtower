@@ -77,6 +77,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(JiraBoardSearchShotFixtures.shots)
     }
 
+    /// Chat action cards as compact rows alone (spec 2026-12-06-chat-compact-action-cards).
+    func testCompactActionCardsShotsRender() throws {
+        try renderShots(CompactActionCardsShotFixtures.shots)
+    }
+
     func testReviewerShotsRender() throws {
         try renderShots(DesignShotCatalog.all.filter { $0.name.hasPrefix("branch-review-reviewer") })
     }
