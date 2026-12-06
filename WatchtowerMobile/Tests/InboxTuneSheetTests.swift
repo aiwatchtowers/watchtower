@@ -1009,6 +1009,65 @@ final class InboxTuneSheetTests: XCTestCase {
         try await pollBounded({ made.composer.queued.isEmpty && !made.composer.isSending }, "applied")
         XCTAssertEqual(center.drafts.draft(3).text, "Hi and more", "a queued turn takes nothing out of the kept draft")
     }
+
+    /// Closing the sheet during a reply leaves the chat: the queued message goes back into the field and the kept
+    /// draft, the reopened sheet shows it, and the closed sheet's composer sends nothing when the reply ends.
+    func testClosingTheSheetDuringAReplyKeepsTheQueuedMessage() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        try await queueDuringReply(center, first, "Also this")
+        first.setVisible(false)
+        XCTAssertTrue(first.composer.queued.isEmpty, "the queue went back to the field")
+        XCTAssertEqual(center.drafts.draft(3).text, "Also this", "kept with the chat")
+
+        let second = try await openedSession(center)
+        XCTAssertEqual(second.composer.draft, "Also this", "back in the reopened sheet's field")
+        publish(center, 3, Self.tune(messages: Self.answered))
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(tuneTurns().isEmpty, "the closed sheet sends nothing on its own")
+
+        let send = Task { await second.composer.send() }
+        try await pollBounded({ self.tuneTurns().count == 1 }, "sent from the reopened sheet")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        XCTAssertEqual(tuneTurns().map(\.text), ["Also this"], "sent once")
+    }
+
+    /// A queued message on its way when the sheet closed, refused, comes back into the kept draft ahead of what was
+    /// typed; the reopened sheet shows it.
+    func testAQueuedMessageRefusedAfterTheSheetClosedComesBackToTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        try await queueDuringReply(center, first, "Also this")
+        publish(center, 3, Self.tune(messages: Self.answered))
+        try await pollBounded({ self.tuneTurns().count == 1 }, "the queued message went")
+        type(first, "And that")
+        first.setVisible(false)
+        refuse(center, try turnIndex(), .conversationBusy, "This chat is already answering. Wait for it or stop it.")
+        try await pollBounded({ center.drafts.draft(3).text == "Also this\n\nAnd that" }, "back ahead of the typed text")
+
+        let second = try await openedSession(center)
+        XCTAssertEqual(second.composer.draft, "Also this\n\nAnd that")
+        XCTAssertEqual(tuneTurns().count, 1, "nothing sent again")
+    }
+
+    /// A Send applied after its sheet closed, with a reopened sheet showing the kept draft that starts with the sent
+    /// text again: the text leaves once (the coordinator's settle, which the open sheet follows).
+    func testASendAppliedAfterTheSheetClosedLeavesTheReopenedFieldOnce() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        type(first, "Hi")
+        let send = Task { await first.composer.send() }
+        try await pollBounded({ self.tuneTurns().count == 1 }, "sent")
+        type(first, "Hi Hi again")
+        first.setVisible(false)
+        let second = try await openedSession(center)
+        XCTAssertEqual(second.composer.draft, "Hi Hi again")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi again")
+        XCTAssertEqual(second.composer.draft, "Hi again", "the sent text leaves the field once")
+    }
 }
 
 /// A task's result, set on the main actor (`finished`).

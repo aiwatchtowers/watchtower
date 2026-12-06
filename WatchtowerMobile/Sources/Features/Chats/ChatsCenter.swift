@@ -354,8 +354,9 @@ final class ChatsCenter {
         return (conversation, composer)
     }
 
-    /// The screen shows `composer` (its `onAppear`): a late return of the chat goes into it. Not at build time: a
-    /// SwiftUI rebuild of the screen builds models it throws away (only the first `@State` value is kept).
+    /// The screen shows `composer` (its `onAppear`; a Tune sheet once its chat is open): a late return of the chat goes
+    /// into it. Not at build time: a SwiftUI rebuild of the screen builds models it throws away (only the first
+    /// `@State` value is kept).
     func register(_ composer: ChatComposerModel, for conversation: Int64) {
         composers[conversation] = WeakComposer(composer: composer)
     }
@@ -382,13 +383,19 @@ final class ChatsCenter {
     }
 
     /// A Send of `conversation` the hub applied after its screen was left (`ChatComposerModel.onLateApplied`): out of the
-    /// chat's open composer when a newer one shows it (it does not follow the kept draft), else only its key out of the
-    /// kept draft. The kept text and quotes are the coordinator's: it settled them on the same applied echo (its
-    /// composer was off screen, `ChatSendCoordinator.ownsDraft`), so taking the text out here too would cut what was
-    /// typed after it.
-    func dropLateApplied(_ sent: ChatComposerDraft, conversation: Int64, from left: ChatComposerModel?) {
+    /// chat's open composer when a newer one shows it, else only its key out of the kept draft. The kept text and
+    /// quotes are the coordinator's: it settled them on the same applied echo (its composer was off screen,
+    /// `ChatSendCoordinator.ownsDraft`), so taking the text out here too would cut what was typed after it. A Tune
+    /// sheet's open composer follows the kept draft (`InboxTuneSession.draftChanged`), so the settle already reached
+    /// it (`openFollowsKeptDraft`): only the key leaves it; a main-chat screen's does not, so the sent message does.
+    func dropLateApplied(
+        _ sent: ChatComposerDraft,
+        conversation: Int64,
+        from left: ChatComposerModel?,
+        openFollowsKeptDraft: Bool = false
+    ) {
         if let open = composers[conversation]?.composer, open !== left, !open.hasLeft {
-            open.dropApplied(sent)
+            open.dropApplied(openFollowsKeptDraft ? ChatComposerDraft(clientKey: sent.clientKey) : sent)
             return
         }
         drafts.update(conversation) { draft in

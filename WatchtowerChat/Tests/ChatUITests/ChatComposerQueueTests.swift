@@ -882,6 +882,16 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertNil(open.skill)
     }
 
+    /// A key-only `sent` (a shell whose open composer already follows the settled kept draft) drops the key and leaves
+    /// the field's text exactly as typed, trailing space included.
+    func testDroppingAKeyOnlyLeavesTheTextAsTyped() {
+        composer.absorb(ChatComposerDraft(text: "Hi ", clientKey: "k1"))
+        XCTAssertEqual(composer.keptDraft.clientKey, "k1")
+        composer.dropApplied(ChatComposerDraft(clientKey: "k1"))
+        XCTAssertEqual(composer.draft, "Hi ", "no text sent: nothing cut or trimmed")
+        XCTAssertNil(composer.keptDraft.clientKey, "the key leaves")
+    }
+
     /// A file being removed is out of the kept draft at once: a chat left (and opened again) before the engine's
     /// discard answers never sends it.
     func testAFileBeingRemovedIsNotInTheKeptDraft() async {

@@ -67,10 +67,11 @@ public struct ChatComposerDraft: Equatable {
 
     /// This draft without `sent`, a message of it the engine applied after its chat was left: the sent text while the
     /// draft still starts with it (what was typed after stays), its quotes while they lead, its files, its mentions,
-    /// its skill while it is still the one picked (a newer pick stays), and its key.
+    /// its skill while it is still the one picked (a newer pick stays), and its key. A `sent` with no text leaves the
+    /// text as it is (not even trimmed).
     public func removing(_ sent: Self) -> Self {
         var rest = self
-        rest.text = ChatComposerModel.remainder(of: text, after: sent.text)
+        if !sent.text.isEmpty { rest.text = ChatComposerModel.remainder(of: text, after: sent.text) }
         if quotes.starts(with: sent.quotes) { rest.quotes = Array(quotes.dropFirst(sent.quotes.count)) }
         let files = Set(sent.attachments.map(\.id))
         rest.attachments = attachments.filter { !files.contains($0.id) }
