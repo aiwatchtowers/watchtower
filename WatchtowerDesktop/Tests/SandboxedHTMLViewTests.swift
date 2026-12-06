@@ -139,11 +139,15 @@ final class SandboxedHTMLViewTests: XCTestCase {
         let attempts = [
             "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); a.click()",
             "const a = document.createElement('a'); a.href = L; a.click()",
-            "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); a.remove(); a.click()",
-            "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); a.dispatchEvent(new MouseEvent('click', {cancelable: false}))",
-            "const h = document.createElement('div'); document.body.appendChild(h); const r = h.attachShadow({mode: 'closed'}); r.innerHTML = '<a>x</a>'; r.firstChild.href = L; r.firstChild.click()",
+            "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); a.remove(); "
+                + "a.click()",
+            "const a = document.createElement('a'); a.href = L; document.body.appendChild(a); "
+                + "a.dispatchEvent(new MouseEvent('click', {cancelable: false}))",
+            "const h = document.createElement('div'); document.body.appendChild(h); "
+                + "const r = h.attachShadow({mode: 'closed'}); r.innerHTML = '<a>x</a>'; r.firstChild.href = L; r.firstChild.click()",
             "const a = document.createElement('a'); a.href = L; a.target = '_blank'; document.body.appendChild(a); a.click()",
-            "const f = document.createElement('iframe'); document.body.appendChild(f); const d = f.contentDocument; const a = d.createElement('a'); a.href = L; d.body.appendChild(a); a.click()"
+            "const f = document.createElement('iframe'); document.body.appendChild(f); const d = f.contentDocument; "
+                + "const a = d.createElement('a'); a.href = L; d.body.appendChild(a); a.click()"
         ]
         for attempt in attempts {
             _ = try await webView.evaluateJavaScript("(() => { const L = '\(link)'; \(attempt); })(); 0")
