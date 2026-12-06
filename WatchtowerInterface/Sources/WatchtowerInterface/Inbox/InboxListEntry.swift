@@ -60,6 +60,14 @@ public struct InboxListEntry: Identifiable, Equatable, Sendable {
     /// approval that is not pending (failed, settled) and for every
     /// non-approval.
     public let canDecideInline: Bool
+    /// The row is older than 7 days, as Go flagged it at the read (Home
+    /// switches §8): a thread row from its ref (`RefFacts.older`), every other
+    /// row from its card (`Card.waitingOlder > 0`). Swift never recomputes
+    /// the cutoff; an older tower's rows read false.
+    public let older: Bool
+    /// The row's own time: a thread row's ref stamp, every other row's card
+    /// stamp; nil when empty or unparseable.
+    public let stamp: Date?
     /// An exploded row's ref.
     private let ref: RefFacts?
 
@@ -96,7 +104,8 @@ extension InboxListEntry {
             id: key.map { "\(card.id)#\($0)" } ?? card.id, cardID: card.id, cardClass: InboxCardClass(card), refKey: key, style: .ask,
             dot: .waiting,
             symbol: symbol, tint: tint, title: title, meta: meta, nextStep: nextStep, status: nil, statusTone: tint,
-            detail: detail, historyLink: nil, canDecideInline: canDecideInline, ref: ref
+            detail: detail, historyLink: nil, canDecideInline: canDecideInline,
+            older: ref?.older ?? (card.waitingOlder > 0), stamp: InboxTime.parse(ref?.stamp ?? card.stamp), ref: ref
         )
     }
 
@@ -212,7 +221,8 @@ extension InboxListEntry {
             symbol: symbol(card), tint: tint(card), title: card.title,
             meta: InboxTime.parse(card.stamp).map { InboxTime.stamped($0, now: now, timeZone: timeZone) } ?? "",
             nextStep: nil, status: words.status, statusTone: words.tone, detail: words.detail,
-            historyLink: historyLink(card), canDecideInline: false, ref: nil
+            historyLink: historyLink(card), canDecideInline: false,
+            older: card.waitingOlder > 0, stamp: InboxTime.parse(card.stamp), ref: nil
         )
     }
 

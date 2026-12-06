@@ -26,7 +26,8 @@ public struct InboxListModel: Equatable, Sendable {
     /// had waiting cards cut. nil on the Mac, which reads with no limit.
     public let waitingMoreLine: String?
 
-    /// `expanding` holds the cards whose "▸ N more threads" fold is open (P3a).
+    /// `expanding` holds the cards whose "▸ N more threads" fold is open (P3a);
+    /// `olderOpen` opens the Older fold (All only; view state, never saved).
     public init(
         feed: Feed,
         filter: InboxListFilter,
@@ -34,7 +35,8 @@ public struct InboxListModel: Equatable, Sendable {
         hidden: InboxHiddenRows,
         now: Date,
         timeZone: TimeZone = .current,
-        expanding: Set<String> = []
+        expanding: Set<String> = [],
+        olderOpen: Bool = false
     ) {
         self.filter = filter
         let scope = InboxListScope(feed.folders, filter: filter)
@@ -44,9 +46,15 @@ public struct InboxListModel: Equatable, Sendable {
             let card = InboxGrouping.normalized(card, now: now, timeZone: timeZone)
             if scope.lists(card) { byGroup[card.group, default: []].append(card) }
         }
+        // The Older fold lives only under All (Home switches §8): Needs
+        // approval draws every open approval on screen (APPROVAL-01), and
+        // Waiting for me and a folder stay as they are.
+        let older = filter == .all
+            ? OlderSplit(isOpen: olderOpen, cut: platform == .phone ? scope.cutOlder(feed.more ?? []) : 0)
+            : nil
         groups = [
             Self.waitingGroup(
-                byGroup[.waiting] ?? [], ranked: filter == .all, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding
+                byGroup[.waiting] ?? [], older: older, hidden: hidden, now: now, timeZone: timeZone, expanding: expanding
             ),
             Self.sessionGroup(.today, byGroup[.today] ?? [], now: now, timeZone: timeZone),
             Self.sessionGroup(.earlier, byGroup[.earlier] ?? [], now: now, timeZone: timeZone)
@@ -54,7 +62,15 @@ public struct InboxListModel: Equatable, Sendable {
         waitingMoreLine = platform == .phone ? scope.cutLine(feed.more ?? []) : nil
     }
 
-    /// The waiting cards. Under All (`ranked`) they are approvals, then
+    /// How All splits off the rows older than 7 days: whether the fold is
+    /// open, and the older part of the waiting rows the hub's limit cut (0 on
+    /// the Mac).
+    private struct OlderSplit {
+        let isOpen: Bool
+        let cut: Int
+    }
+
+    /// The waiting cards. Under All (`older` set) they are approvals, then
     /// reminders, then the rest (P4): a stable partition by `InboxCardClass`
     /// (Go's `waitingKindRank`), each rank in the feed's order. Go ranks
     /// waiting cards only within one folder (`sortRoot`) and lays the folders
@@ -71,58 +87,90 @@ public struct InboxListModel: Equatable, Sendable {
     /// stood for, so the card counts its shown rows: a lower bound the next
     /// feed corrects (a brief under-count after the owner's own press beats
     /// claiming something still waits).
+    ///
+    /// Under All the rows Go flagged older (`InboxListEntry.older`) leave
+    /// their place for the Older fold, in the same ranking and with no
+    /// thread cap; a card with new and older thread rows splits by row, and
+    /// its thread fold counts only the rows left in place. The header count
+    /// is unchanged. The fold's count M has the header's shape over the older
+    /// rows (a card's `waitingOlder`, or its shown older rows once one of its
+    /// refs is hidden) plus the cut's older part. With no New row the group
+    /// stays for the fold, its header then M.
     private static func waitingGroup(
         _ cards: [Card],
-        ranked: Bool,
+        older split: OlderSplit?,
         hidden: InboxHiddenRows,
         now: Date,
         timeZone: TimeZone,
         expanding: Set<String>
     ) -> InboxListGroup? {
         var entries: [InboxListEntry] = []
+        var olderEntries: [InboxListEntry] = []
         var folds: [InboxThreadFold] = []
         var count = 0
-        let ordered = ranked
+        var olderCount = 0
+        let ordered = split != nil
             ? [InboxCardClass.approval, .reminder, .other].flatMap { rank in cards.filter { InboxCardClass($0) == rank } }
             : cards
+        /// A whole-card row: to the fold when the card is older under All.
+        func place(_ entry: InboxListEntry, _ card: Card) {
+            count += card.waiting
+            if split != nil, entry.older {
+                olderEntries.append(entry)
+                olderCount += card.waitingOlder
+            } else {
+                entries.append(entry)
+            }
+        }
         for card in ordered {
             switch InboxCardClass(card) {
             case .approval:
-                entries.append(.approval(card, now: now))
-                count += card.waiting
+                place(.approval(card, now: now), card)
                 continue
             case .reminder:
                 // Done and Snooze hide the reminder's ref row on `ok`.
                 if card.refFacts.contains(where: { $0.kind == .reminder && hidden.isHidden(InboxRefRowModel.key($0)) }) { continue }
-                entries.append(.reminder(card, now: now, timeZone: timeZone))
-                count += card.waiting
+                place(.reminder(card, now: now, timeZone: timeZone), card)
                 continue
             case .other:
                 break
             }
             let waitingRefs = card.refFacts.filter { $0.open && $0.waits }
             guard !waitingRefs.isEmpty else {
-                if card.waiting > 0 {
-                    entries.append(.waitingCard(card, now: now))
-                    count += card.waiting
-                }
+                if card.waiting > 0 { place(.waitingCard(card, now: now), card) }
                 continue
             }
             let rows = waitingRefs.filter { !hidden.isHidden(InboxRefRowModel.key($0)) }
-            let shown = expanding.contains(card.id) ? rows : Array(rows.prefix(threadRowsShown))
+            let partlyHidden = rows.count < waitingRefs.count
+            count += partlyHidden ? rows.count : card.waiting
+            let olderRows = split != nil ? rows.filter(\.older) : []
+            let inPlace = split != nil ? rows.filter { !$0.older } : rows
+            let shown = expanding.contains(card.id) ? inPlace : Array(inPlace.prefix(threadRowsShown))
             entries += shown.map { InboxListEntry.thread(card, ref: $0) }
-            if shown.count < rows.count { folds.append(InboxThreadFold(cardID: card.id, hidden: rows.count - shown.count)) }
-            count += rows.count < waitingRefs.count ? rows.count : card.waiting
+            if shown.count < inPlace.count { folds.append(InboxThreadFold(cardID: card.id, hidden: inPlace.count - shown.count)) }
+            if !olderRows.isEmpty {
+                olderEntries += olderRows.map { InboxListEntry.thread(card, ref: $0) }
+                olderCount += partlyHidden ? olderRows.count : max(card.waitingOlder, olderRows.count)
+            }
         }
-        guard !entries.isEmpty else { return nil }
-        return InboxListGroup(group: .waiting, title: TowerText.waitingForYou, count: count, entries: entries, folds: folds)
+        let fold = split.flatMap { split -> InboxOlderFold? in
+            let total = olderCount + split.cut
+            guard !olderEntries.isEmpty || split.cut > 0, total > 0 else { return nil }
+            return InboxOlderFold(count: total, isOpen: split.isOpen, entries: olderEntries)
+        }
+        guard !entries.isEmpty || fold != nil else { return nil }
+        // Only the fold left: its header is M, never a 0 beside a fold.
+        let header = entries.isEmpty ? fold?.count ?? count : count
+        return InboxListGroup(
+            group: .waiting, title: TowerText.waitingForYou, count: header, entries: entries, folds: folds, olderFold: fold
+        )
     }
 
     private static func sessionGroup(_ group: CardGroup, _ cards: [Card], now: Date, timeZone: TimeZone) -> InboxListGroup? {
         guard !cards.isEmpty else { return nil }
         let entries = cards.map { InboxListEntry.session($0, now: now, timeZone: timeZone) }
         let title = group == .today ? TowerText.today : TowerText.earlier
-        return InboxListGroup(group: group, title: title, count: entries.count, entries: entries, folds: [])
+        return InboxListGroup(group: group, title: title, count: entries.count, entries: entries, folds: [], olderFold: nil)
     }
 
 }
@@ -138,6 +186,22 @@ public struct InboxListGroup: Equatable, Sendable {
     public let entries: [InboxListEntry]
     /// The "▸ N more threads" folds, each drawn after its card's last shown row.
     public let folds: [InboxThreadFold]
+    /// "Older than 7 days · M", at the end of the group: only on Waiting for
+    /// you under All, and only while it holds an older row or the cut held
+    /// some (Home switches §8).
+    public let olderFold: InboxOlderFold?
+}
+
+/// The Waiting for you rows older than 7 days under All (Home switches §8,
+/// D13), folded under one line at the end of the group, collapsed by default.
+public struct InboxOlderFold: Equatable, Sendable {
+    /// M: the older rows listed (rows hidden on this device left out), plus
+    /// on the phone the older part of the cards the hub's limit cut.
+    public let count: Int
+    public let isOpen: Bool
+    /// Every listed older row in All's order, open or not; a client draws
+    /// them only while `isOpen`. No thread cap.
+    public let entries: [InboxListEntry]
 }
 
 /// A card's folded thread rows (P3a): drawn after the card's 5th thread row.
@@ -246,6 +310,14 @@ private struct InboxListScope {
         case .waitingForMe: return card.automation?.builtinID == "waiting-for-me" || card.legacy?.kind == .messages
         case .folder(let id): return drawn == id
         }
+    }
+
+    /// The older part of the waiting rows the limit cut from the shown
+    /// folders (`FolderMore.waitingOlder` of Limit's cut, group ""), for the
+    /// Older fold's count under All. Go's `Folder.waitingOlder` is never used
+    /// here: it already counts the listed rows.
+    func cutOlder(_ more: [FolderMore]) -> Int {
+        more.filter { $0.group.isEmpty && tree.drawnID(of: $0.folderID) != nil }.reduce(0) { $0 + $1.waitingOlder }
     }
 
     /// The line for waiting cards the limit cut (`FolderMore` of Limit's

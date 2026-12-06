@@ -17,7 +17,8 @@ enum InboxFixtures {
         try JSONDecoder().decode(Feed.self, from: Data(contentsOf: testdata))
     }
 
-    /// The golden's Waiting for me artifact (`o1`).
+    /// The golden's Waiting for me artifact (`o1`); none of its waiting is
+    /// older unless `waitingOlder` says so.
     static func artifact(
         _ id: String,
         folder: Int64 = 1,
@@ -26,6 +27,7 @@ enum InboxFixtures {
         unread: Bool = false,
         living: Bool = false,
         waiting: Int = 0,
+        waitingOlder: Int = 0,
         group: CardGroup = .today,
         actions: [CardAction] = [],
         refs: [RefFacts] = []
@@ -39,6 +41,7 @@ enum InboxFixtures {
         card.unread = unread
         card.living = living
         card.waiting = waiting
+        card.waitingOlder = waitingOlder
         card.group = group
         card.actions = actions
         card.refFacts = refs
@@ -93,11 +96,12 @@ enum InboxFixtures {
         position: Int = 0,
         count: Int = 0,
         waiting: Int = 0,
+        waitingOlder: Int = 0,
         hidden: Bool = false
     ) -> Folder {
         Folder(
             id: id, kind: kind, slug: "f\(id)", title: "Folder \(id)", icon: "", parentID: parent,
-            position: position, hidden: hidden, ownHidden: hidden, count: count, waiting: waiting, waitingOlder: 0
+            position: position, hidden: hidden, ownHidden: hidden, count: count, waiting: waiting, waitingOlder: waitingOlder
         )
     }
 
