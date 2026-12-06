@@ -35,7 +35,7 @@ final class HomeLinkRoutingTests: XCTestCase {
         appState.openHomeLink(.workbenchWaiting(projectID: projectID))
         XCTAssertEqual(appState.selectedDestination, .workbench)
         XCTAssertEqual(vm.selectedWorkbenchID, projectID)
-        for _ in 0..<2000 where !vm.panelVisible { await Task.yield() }
+        await untilObserved { vm.panelVisible }
         XCTAssertTrue(vm.panelVisible, "Waiting for You shows the sessions panel")
     }
 }
