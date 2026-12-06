@@ -104,8 +104,13 @@ enum HomeShotFixtures {
     enum DayShot { case week, beforeBrief, noMeetings }
 
     private static func snapshot(
-        gettingReady: GettingReadyZone, brief: HomeBrief, watchman: WatchmanShot, workbenchHidden: Bool = false,
-        workbenchFailed: Bool = false, dayShot: DayShot = .week, numbers numbersShot: NumbersShot = .sample
+        gettingReady: GettingReadyZone,
+        brief: HomeBrief,
+        watchman: WatchmanShot,
+        workbenchHidden: Bool = false,
+        workbenchFailed: Bool = false,
+        dayShot: DayShot = .week,
+        numbers numbersShot: NumbersShot = .sample
     ) throws -> HomeSnapshot {
         let asks = try TestDatabase.create().write { db in
             let acme = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
