@@ -1,4 +1,5 @@
 import XCTest
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerInterface
@@ -78,6 +79,34 @@ final class HomeInboxCenterTests: XCTestCase {
         return center
     }
 
+    /// The plan the dialog presents.
+    private func plan(_ center: HomeInboxCenter) -> [Int64] {
+        center.dismiss.confirm ?? []
+    }
+
+    /// #1163's order: the dialog's dismissal writes `isPresented = false`
+    /// (Cancel's path, `confirm` cleared) BEFORE "Dismiss K"'s action runs.
+    /// The button carries the presented plan, so every reject still goes out.
+    func testDismissButtonSendsAfterTheDialogClosed() async throws {
+        let calls = Calls()
+        let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40)])
+        let center = center(shown: fresh, fresh: fresh, calls: calls)
+        await center.planDismiss()
+        let zone = HomeWaitingZoneView(
+            state: center.state(now: Date()), view: .older, onView: { _ in }, onAct: { _ in }, onOpen: { _ in },
+            onRetry: {}, dismiss: center.dismiss, onConfirmDismiss: center.startDismiss,
+            onCancelDismiss: center.cancelDismiss)
+        let dialog = try zone.inspect().find(ViewType.ConfirmationDialog.self)
+        let button = try dialog.actions().find(button: "Dismiss 2")
+        try dialog.dismiss()
+        XCTAssertNil(center.dismiss.confirm, "the dismissal cleared the plan first")
+        try button.tap()
+        for _ in 0..<1000 where center.dismiss.progressDone != nil || calls.rejects.count < 2 { await Task.yield() }
+        XCTAssertEqual(calls.rejects, [2, 1])
+        XCTAssertEqual(calls.refreshesAfterDismiss, 1)
+        XCTAssertNil(center.dismiss.progressDone)
+    }
+
     /// The Inbox open on a folder narrows Home's shown feed; the plan still
     /// covers every qualifying proposal of All, from the fresh read alone.
     func testDismissIgnoresTheInboxFolder() async throws {
@@ -109,9 +138,6 @@ final class HomeInboxCenterTests: XCTestCase {
         XCTAssertTrue(calls.rejects.isEmpty)
         XCTAssertEqual(center.feed, shown, "Home's rows stay as last shown")
         XCTAssertFalse(center.readFailed, "Home's own read did not fail")
-
-        await center.confirmDismiss()
-        XCTAssertTrue(calls.rejects.isEmpty, "no plan, nothing to confirm")
     }
 
     func testDismissPartlyFails() async throws {
@@ -119,7 +145,7 @@ final class HomeInboxCenterTests: XCTestCase {
         let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40), (id: 3, days: 60)])
         let center = center(shown: fresh, fresh: fresh, steps: [.done, .failed, .done], calls: calls)
         await center.planDismiss()
-        await center.confirmDismiss()
+        await center.confirmDismiss(plan(center))
         XCTAssertEqual(calls.rejects, [3, 2, 1], "oldest first, exactly the plan")
         XCTAssertEqual(center.dismiss.resultLine, "Dismissed 2 of 3. 1 couldn't be dismissed.")
         XCTAssertNil(center.dismiss.progressDone)
@@ -139,7 +165,7 @@ final class HomeInboxCenterTests: XCTestCase {
         let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40)])
         let center = center(shown: fresh, fresh: fresh, steps: [.done, .skipped], calls: calls)
         await center.planDismiss()
-        await center.confirmDismiss()
+        await center.confirmDismiss(plan(center))
         XCTAssertEqual(calls.rejects.count, 2)
         XCTAssertNil(center.dismiss.resultLine)
     }
@@ -149,8 +175,9 @@ final class HomeInboxCenterTests: XCTestCase {
         let fresh = try Self.feed([(id: 1, days: 31), (id: 2, days: 40)])
         let center = center(shown: fresh, fresh: fresh, calls: calls) { _ in await Task.yield() }
         await center.planDismiss()
-        let first = Task { await center.confirmDismiss() }
-        let second = Task { await center.confirmDismiss() }
+        let planned = plan(center)
+        let first = Task { await center.confirmDismiss(planned) }
+        let second = Task { await center.confirmDismiss(planned) }
         await first.value
         await second.value
         XCTAssertEqual(calls.rejects, [2, 1], "each id rejected once")
@@ -158,7 +185,8 @@ final class HomeInboxCenterTests: XCTestCase {
 
         // A press on the button while a run goes reads and sends nothing.
         await center.planDismiss()
-        let run = Task { await center.confirmDismiss() }
+        let again = plan(center)
+        let run = Task { await center.confirmDismiss(again) }
         while calls.rejects.count < 3 { await Task.yield() }
         XCTAssertNotNil(center.dismiss.progressDone)
         await center.planDismiss()
@@ -210,7 +238,7 @@ final class HomeInboxCenterTests: XCTestCase {
         let center = center(shown: fresh, fresh: fresh, calls: calls)
         await center.planDismiss()
         XCTAssertEqual(center.dismiss.confirm?.count, 250)
-        await center.confirmDismiss()
+        await center.confirmDismiss(plan(center))
         XCTAssertEqual(calls.progress.map(\.done), (0..<250).map { $0 }, "before each reject: the ones done")
         XCTAssertEqual(Set(calls.progress.map(\.of)), [250])
         XCTAssertEqual(calls.progressAtRefresh, [250, 250], "still going through the refresh and the read after it")
@@ -236,7 +264,7 @@ final class HomeInboxCenterTests: XCTestCase {
         await center.planDismiss()
         center.cancelDismiss()
         XCTAssertNil(center.dismiss.confirm)
-        await center.confirmDismiss()
+        XCTAssertNil(center.dismiss.progressDone)
         XCTAssertTrue(calls.rejects.isEmpty)
     }
 }

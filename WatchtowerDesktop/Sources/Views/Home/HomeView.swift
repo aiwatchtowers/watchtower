@@ -30,7 +30,7 @@ struct HomeView: View {
                 onRetryInbox: { Task { await appState.homeInbox.retry() } },
                 dismiss: appState.homeInbox.dismiss,
                 onDismiss: { Task { await appState.homeInbox.planDismiss() } },
-                onConfirmDismiss: { appState.homeInbox.startDismiss() },
+                onConfirmDismiss: { appState.homeInbox.startDismiss($0) },
                 onCancelDismiss: { appState.homeInbox.cancelDismiss() },
                 brief: HomeBriefState(
                     brief: appState.homeInbox.brief(now: context.date, calendar: calendar),
@@ -85,7 +85,7 @@ struct HomeContent: View {
     /// (the button and its Retry), the dialog's Dismiss K and Cancel.
     let dismiss: HomeDismissState
     let onDismiss: () -> Void
-    let onConfirmDismiss: () -> Void
+    let onConfirmDismiss: ([Int64]) -> Void
     let onCancelDismiss: () -> Void
     /// Day: today's brief from the Inbox feed, its read state and the
     /// readiness line before it.
@@ -124,7 +124,7 @@ struct HomeContent: View {
         onRetryInbox: @escaping () -> Void = {},
         dismiss: HomeDismissState = HomeDismissState(),
         onDismiss: @escaping () -> Void = {},
-        onConfirmDismiss: @escaping () -> Void = {},
+        onConfirmDismiss: @escaping ([Int64]) -> Void = { _ in },
         onCancelDismiss: @escaping () -> Void = {},
         brief: HomeBriefState = HomeBriefState(),
         onRetryBrief: @escaping (Set<HomeBriefPart>) -> Void = { _ in },

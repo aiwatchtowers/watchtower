@@ -28,7 +28,7 @@ extension HomeViewTests {
         _ days: [Double],
         view: HomeWaitingView = .older,
         dismiss: HomeDismissState = HomeDismissState(),
-        onConfirm: @escaping () -> Void = {},
+        onConfirm: @escaping ([Int64]) -> Void = { _ in },
         onCancel: @escaping () -> Void = {},
         onDismiss: @escaping () -> Void = {}
     ) throws -> HomeWaitingZoneView {
@@ -52,11 +52,11 @@ extension HomeViewTests {
     }
 
     func testDismissConfirmationText() throws {
-        var confirmed = 0
+        var confirmed: [[Int64]] = []
         var cancelled = 0
         let zone = try Self.dismissZone(
             [40, 50, 60], dismiss: HomeDismissState(confirm: [3, 2, 1]),
-            onConfirm: { confirmed += 1 }, onCancel: { cancelled += 1 })
+            onConfirm: { confirmed.append($0) }, onCancel: { cancelled += 1 })
         let dialog = try zone.inspect().find(ViewType.ConfirmationDialog.self)
         XCTAssertEqual(try dialog.title().string(), "Dismiss 3 proposals older than 30 days?")
         XCTAssertEqual(try dialog.titleVisibility(), .visible)
@@ -66,7 +66,7 @@ extension HomeViewTests {
         XCTAssertEqual(try dismissButton.role(), .destructive)
         XCTAssertEqual(try dialog.actions().find(button: "Cancel").role(), .cancel)
         try dismissButton.tap()
-        XCTAssertEqual(confirmed, 1)
+        XCTAssertEqual(confirmed, [[3, 2, 1]], "the button hands over the presented plan")
         try dialog.actions().find(button: "Cancel").tap()
         XCTAssertEqual(cancelled, 1)
 

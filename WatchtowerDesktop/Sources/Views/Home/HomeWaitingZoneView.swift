@@ -257,8 +257,8 @@ struct HomeWaitingZoneView: View {
     let dismiss: HomeDismissState
     /// "Dismiss all older than 30 days" and the Retry under it: plan from a fresh read.
     let onDismiss: () -> Void
-    /// The dialog's "Dismiss K" and "Cancel".
-    let onConfirmDismiss: () -> Void
+    /// The dialog's "Dismiss K", handed the plan the dialog presented, and "Cancel".
+    let onConfirmDismiss: ([Int64]) -> Void
     let onCancelDismiss: () -> Void
     /// Measured on screen; a test hands its own in.
     @State private var space: HomeWaitingSpace
@@ -274,7 +274,7 @@ struct HomeWaitingZoneView: View {
         onRetry: @escaping () -> Void,
         dismiss: HomeDismissState = HomeDismissState(),
         onDismiss: @escaping () -> Void = {},
-        onConfirmDismiss: @escaping () -> Void = {},
+        onConfirmDismiss: @escaping ([Int64]) -> Void = { _ in },
         onCancelDismiss: @escaping () -> Void = {},
         space: HomeWaitingSpace = HomeWaitingSpace()
     ) {
@@ -316,11 +316,13 @@ struct HomeWaitingZoneView: View {
         .confirmationDialog(
             "Dismiss \(dismiss.confirm?.count ?? 0) proposals older than 30 days?",
             isPresented: Binding(get: { dismiss.confirm != nil }, set: { if !$0 { onCancelDismiss() } }),
-            titleVisibility: .visible
-        ) {
-            Button("Dismiss \(dismiss.confirm?.count ?? 0)", role: .destructive, action: onConfirmDismiss)
+            titleVisibility: .visible,
+            presenting: dismiss.confirm
+        ) { ids in
+            // The presented plan, never `dismiss.confirm`: closing the dialog clears that (#1163).
+            Button("Dismiss \(ids.count)", role: .destructive) { onConfirmDismiss(ids) }
             Button("Cancel", role: .cancel, action: onCancelDismiss)
-        } message: {
+        } message: { _ in
             Text("They are rejected and nothing is sent. They leave the Inbox and Home.")
         }
     }

@@ -71,7 +71,7 @@ final class HomeCenterSurvivesNavigationTests: XCTestCase {
             state: center.state(now: now), view: .older, onView: { _ in }, onAct: { _ in }, onOpen: { _ in },
             onRetry: {}, dismiss: center.dismiss, onConfirmDismiss: center.startDismiss)
         XCTAssertNotNil(home)
-        home?.onConfirmDismiss()
+        home?.onConfirmDismiss(center.dismiss.confirm ?? [])
         while gates.isEmpty { await Task.yield() }
 
         // Away: the view is gone; the run goes on.

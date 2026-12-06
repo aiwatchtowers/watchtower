@@ -159,32 +159,34 @@ final class HomeInboxCenter {
         dismiss.confirm = ids
     }
 
-    /// The dialog's Dismiss: takes the plan at once (the dialog closing
-    /// cannot cancel it any more), then runs it (`confirmDismiss`).
-    func startDismiss() {
-        guard let ids = takePlan() else { return }
+    /// The dialog's "Dismiss K" with the plan it presented (`presenting:`):
+    /// claims the run at once, then runs it in a task. Never reads
+    /// `dismiss.confirm`, which the dialog's dismissal clears, possibly
+    /// before this runs (#1163).
+    func startDismiss(_ ids: [Int64]) {
+        guard claim(ids) else { return }
         Task { await run(ids) }
     }
 
-    /// Rejects exactly the confirmed ids, oldest first, one at a time; a
-    /// second call while one runs returns at once.
-    func confirmDismiss() async {
-        guard let ids = takePlan() else { return }
+    /// Rejects exactly `ids` (the plan the dialog presented), oldest first,
+    /// one at a time; a second call while one runs returns at once.
+    func confirmDismiss(_ ids: [Int64]) async {
+        guard claim(ids) else { return }
         await run(ids)
     }
 
-    /// The dialog's Cancel: nothing is sent.
+    /// The dialog's Cancel, or its dismissal: nothing is sent.
     func cancelDismiss() {
         dismiss.confirm = nil
     }
 
-    /// The confirmed plan, marked running; nil without one or while a run goes.
-    private func takePlan() -> [Int64]? {
-        guard let ids = dismiss.confirm, dismiss.progressDone == nil else { return nil }
+    /// Marks a run of `ids` going; false while one goes or with nothing to run.
+    private func claim(_ ids: [Int64]) -> Bool {
+        guard !ids.isEmpty, dismiss.progressDone == nil else { return false }
         dismiss.confirm = nil
         dismiss.progressDone = 0
         dismiss.progressOf = ids.count
-        return ids
+        return true
     }
 
     /// One reject per id; `changed` (decided elsewhere) is skipped, never
