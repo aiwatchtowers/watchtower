@@ -223,9 +223,21 @@ enum DesignShotCatalog {
             DesignShot(name: "home-narrow", size: NSSize(width: 780, height: 1440)) {
                 HomeShotFixtures.home()
             },
-            // Nothing waits: row 1 shrinks to Brief of the day.
+            // Nothing New waits: the all-clear, then the older hint.
             DesignShot(name: "home-waiting-all-clear", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(inbox: .allClear)
+            },
+            // Older: the lead line, oldest first, amber ages, Review only.
+            DesignShot(name: "home-waiting-older", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(waitingView: .older)
+            },
+            // Older with nothing older than 7 days.
+            DesignShot(name: "home-waiting-older-empty", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .manyNew, waitingView: .older)
+            },
+            // D15: Workbench hidden, Waiting fills Day's floor with rows.
+            DesignShot(name: "home-waiting-fills-day", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(inbox: .manyNew, workbenchHidden: true)
             },
             // The Inbox read failed: said with Retry, never the all-clear;
             // Brief of the day says the same for its part.

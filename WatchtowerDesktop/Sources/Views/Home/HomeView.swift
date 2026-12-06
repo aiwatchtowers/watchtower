@@ -190,7 +190,14 @@ struct HomeContent: View {
     private func grid(_ snapshot: HomeSnapshot) -> some View {
         VStack(alignment: .leading, spacing: Spacing.page) {
             HomeGridLayout(spacing: Spacing.page) {
-                HomeWaitingZoneView(state: inbox, onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
+                HomeWaitingZoneView(
+                    state: inbox, view: switches.waiting,
+                    onView: { view in
+                        var next = switches
+                        next.waiting = view
+                        onSwitches(next)
+                    },
+                    onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
                     .homeGridSlot(.waiting)
                 HomeDayZoneView(
                     day: snapshot.day, feed: snapshot.feed, state: brief, view: switches.day,
@@ -369,14 +376,15 @@ struct HomeColumnsLayout: Layout {
 }
 
 /// A Home zone, as the mockup draws it: a small uppercase title with a
-/// dimmer detail (a count, a progress) and an optional trailing control over
-/// the content, on a kit card. Rows inside use `.kitRow`, whose plate insets
-/// the text by `Spacing.regular`; other content takes `homeZoneInset()` to
-/// line up.
-struct HomeZone<Trailing: View, Content: View>: View {
+/// dimmer detail (a count, a progress), an optional accessory beside it (a
+/// block's switch) and an optional trailing control over the content, on a
+/// kit card. Rows inside use `.kitRow`, whose plate insets the text by
+/// `Spacing.regular`; other content takes `homeZoneInset()` to line up.
+struct HomeZone<Accessory: View, Trailing: View, Content: View>: View {
     let title: String
     /// After the title: "49", "6 of 11 ready"; nil shows the title alone.
     var detail: String?
+    @ViewBuilder var accessory: Accessory
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
 
@@ -384,6 +392,7 @@ struct HomeZone<Trailing: View, Content: View>: View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             HStack(alignment: .center, spacing: Spacing.regular) {
                 HomeZoneTitle(title: title, detail: detail)
+                accessory
                 Spacer(minLength: Spacing.regular)
                 trailing
                     .buttonStyle(.kitQuiet)
@@ -404,7 +413,13 @@ struct HomeZone<Trailing: View, Content: View>: View {
     }
 }
 
-extension HomeZone where Trailing == EmptyView {
+extension HomeZone where Accessory == EmptyView {
+    init(title: String, detail: String? = nil, @ViewBuilder trailing: () -> Trailing, @ViewBuilder content: () -> Content) {
+        self.init(title: title, detail: detail, accessory: { EmptyView() }, trailing: trailing, content: content)
+    }
+}
+
+extension HomeZone where Accessory == EmptyView, Trailing == EmptyView {
     init(title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
         self.init(title: title, detail: detail, trailing: { EmptyView() }, content: content)
     }

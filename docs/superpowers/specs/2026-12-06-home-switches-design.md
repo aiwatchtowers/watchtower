@@ -24,7 +24,8 @@ Builds on: Home H2 in the Inbox redesign ([2026-11-28-inbox-redesign-design.md](
 | D14 | When every Learn card is seen and the block hides, row 3 holds Numbers on the left and Watchman on the right. | ask #1079 |
 | D15 | When the Workbench block is hidden and Day is taller than Waiting for you, Waiting shows more rows instead of an empty band. | ask #1079 |
 | D16 | A ready-to-check session row on Home shows no PR label: Home does not read the session target's PR. | ask #1097 |
-| D17 | A workbench line counts sessions that need approval or failed ("1 needs approval · 1 failed"); a line with nothing to say is not drawn. Default pending the owner's answer; the other choice drops such lines. | ask #1104 |
+| D17 | A workbench line counts sessions that need approval or failed ("1 needs approval · 1 failed"); a line with nothing to say is not drawn. | ask #1104 |
+| D18 | The Mac badge comes only from the tower (New); before its first answer it shows nothing, after a failed read it keeps the last count. Swift does not count the Inbox. Default pending the owner; the other choice restores a local count without the New/Older split. | ask #1106 |
 
 ## Why
 
@@ -214,7 +215,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 - **Mac sidebar.** `ActionStripViewModel.sidebarBadge(_:)` reads a new `InboxRootModel.newBadge`: the shown folders' `waiting − waitingOlder` summed, Go's New count from the latest read. Its readers are `towerBadge` and `AppState.towerInboxBadge`, whose `limit: 1` read (no folder) carries every folder's counts, so no card list is needed and no folder filter applies.
 - **No Swift cutoff, and never blank on a failure.** Swift never recomputes the 7-day cutoff for the badge.
   - **Once a tower read succeeds,** the badge shows Go's New count from the latest successful read.
-  - **Before the tower first answers, and whenever the latest tower read failed or the tower is unreachable,** the badge falls back to today's local count of everything waiting (`inboxStripCount` from `awaitingOwnerCount`, as `SidebarCountsViewModel` shows today until `towerBadgeKnown`), with no age split. A failure therefore shows a larger number (New and Older together), never an empty badge that reads as "nothing waits" (failed ≠ all-clear, PROJ-01; §Anti-goals).
+  - **Before the tower first answers, and after a failed tower read** (D18). No Swift code counts the Inbox (#1170): before the first answer the badge shows nothing, as today; after a failed read it keeps the last New count the tower gave, never dropping to an empty badge because of the failure.
   - The fallback is today's local path, kept; only the age split needs the tower. The next successful read replaces the fallback with Go's New count.
   - Tests: `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountBeforeTower`, `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers`.
 - **Re-reads.** The badge is re-read on its existing triggers and also on a new 5-minute tick (one `limit: 1` read), so a row that ages past 7 days with no write leaves the badge within 5 minutes. Test: `SidebarCountsViewModelTests.testBadgeTickRereadsTheTower`.
@@ -495,7 +496,7 @@ All changes are additive. `FeedVersion` does not bump.
 | Older rows offer Review only, never Approve (C10) | `HomeWaitingModel`, `HomeWaitingZoneView` | #1077 (the approved mockup draws Older rows with Review only) |
 | Dismiss all older than 30 days on Home (sends nothing, confirms with the count from a fresh unfiltered read) | `HomeInboxCenter`, `HomeDismissPlan` | #1073 |
 | Dismiss touches only proposals (pending approvals), never reminders, thread rows or artifacts | `HomeDismissPlan` | #1073 (the approved block text: "Dismiss only rejects proposals, sends nothing") |
-| The Mac sidebar badge counts only New, from Go's count; today's local count of everything waiting stays as the fallback before the tower answers and after a failed read (only the age split needs the tower) | `ActionStripViewModel.sidebarBadge`, `InboxRootModel.newBadge`, `SidebarCountsViewModel` | #1073 |
+| The Mac sidebar badge counts only New, from Go's count; before the tower answers it shows nothing and after a failed read it keeps the last count (D18; no Swift count since #1170) | `ActionStripViewModel.sidebarBadge`, `InboxRootModel.newBadge`, `SidebarCountsViewModel` | #1073 |
 | The badge's 5-minute tower tick (C6) | `SidebarCountsViewModel` | #1073 (a technical consequence of the New-only badge: aging alone must move it) |
 | No `.kitPrimary` on Home rows: Waiting's first-row button, Workbench's Check and Coach's Accept become `.kitSecondary`; Watchman's Turn On stays the one prominent button (C7) | `HomeWaitingZoneView`, `WorkbenchZoneView` | — (house rule: the style guide's one prominent action per screen; no new decision) |
 | A click on a day row in Week expands that day's timeline in place (one day at a time, not remembered); the switch stays on Week | `HomeDayZoneView`, `HomeDayBuilder` | #1077 (the approved round-3 block text: "a click on a day in Week opens its timeline") |
@@ -571,7 +572,7 @@ All changes are additive. `FeedVersion` does not bump.
 | Week rollover while a day is expanded | Sunday becomes Monday while Home shows Week | the week rebuilds; an expanded day outside the new week collapses; the switch stays on Week | `HomeViewTests.weekRolloverCollapsesExpandedDay` |
 | Midnight while Home is open | Today becomes tomorrow | `TimelineView(.everyMinute)` rebuilds; Today shows the new day; a remembered Tomorrow shows the new tomorrow (no automatic switch) | `HomeViewTests.midnightKeepsTheSwitch` |
 | Older tower, newer Mac | the feed has no `waiting_older` / `older` | decodes as 0 / false: everything is New, as in v0.30.0; nothing is hidden | `InboxRootModelTests.newBadgeWithoutWaitingOlder` |
-| Badge without a tower answer | the tower has not answered yet, the latest tower read failed, or the tower is unreachable | today's local count of everything waiting (`awaitingOwnerCount`, no age split, no Swift cutoff); never an empty badge; Go's New count again after the next successful read | `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountBeforeTower`, `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers` |
+| Badge without a tower answer | the tower has not answered yet, the latest tower read failed, or the tower is unreachable | before the first answer no badge, as today; after a failed read the last New count the tower gave stays (D18, ask #1106); Go's New count again after the next successful read | `SidebarCountsViewModelTests.testBadgeKeepsTheLastValueWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers` |
 
 **Writers of the same data, and who wins:**
 

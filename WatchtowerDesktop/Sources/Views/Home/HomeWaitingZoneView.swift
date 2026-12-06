@@ -2,41 +2,76 @@ import SwiftUI
 import WatchtowerCore
 import WatchtowerInterface
 
-/// Home's "Waiting for you" (Inbox redesign spec §5, mockup `final.html`
-/// §6): the Inbox feed's waiting rows, as Task 6's list model words and
-/// orders them under All (`InboxListModel`), the first five each with its
-/// primary button. Its count is the waiting group's, which is the sidebar
-/// badge's (`Folder.waiting`), never re-derived here.
+/// Home's "Waiting for you" (Home switches spec §1): the Inbox feed's
+/// waiting rows as Task 6's list model words them under All
+/// (`InboxListModel`), split by Go's 7-day flag into New (newest first,
+/// each row with its own press) and Older (oldest first, Review only). The
+/// counts are Go's: N is the sidebar badge's New count
+/// (`InboxRootModel.newBadge`), M the shown folders' `waitingOlder`; Swift
+/// never recomputes the cutoff and never counts the rows it lists.
 struct HomeWaitingModel: Equatable {
+    /// The rows each view shows unless the zone is given more height (D15).
     static let rowsShown = 5
 
-    let rows: [HomeWaitingRow]
-    /// The header's number: every row that waits (folded threads too).
-    let count: Int
-    /// The waiting rows past the five shown ("N more ›").
-    let more: Int
+    /// Every New row, newest first by stamp; rows without one last, ties in list order.
+    let newRows: [HomeWaitingRow]
+    /// Every listed older row, oldest first; rows without a stamp last. Each press is Review.
+    let olderRows: [HomeWaitingRow]
+    /// N: Go's New count over the shown folders, the badge's.
+    let newCount: Int
+    /// M: Go's older count over the shown folders.
+    let olderCount: Int
+    /// "Dismiss all older than 30 days" shows (Task 8 plans it; until then never).
+    let showsDismiss: Bool
 
-    /// `records` are the proposals of the shown approval rows
-    /// (`shownApprovalIDs`), read from the database: the Inbox's approve
-    /// gate reads them.
-    init(feed: Feed, records: [Int64: AgentAction], now: Date, timeZone: TimeZone = .current) {
-        let group = Self.waitingGroup(feed, now: now, timeZone: timeZone)
-        // Every waiting row, the Older fold's included, until Home splits New and Older.
-        let entries = group?.listedEntries ?? []
-        rows = entries.prefix(Self.rowsShown).map { entry in
+    /// `records` are the proposals of the New approval rows
+    /// (`newApprovalIDs`), read from the database: the Inbox's approve
+    /// gate reads them. `calendar`'s zone formats a due reminder's time.
+    @MainActor
+    init(feed: Feed, records: [Int64: AgentAction], now: Date, calendar: Calendar = .current) {
+        let group = Self.waitingGroup(feed, now: now, timeZone: calendar.timeZone)
+        func row(_ entry: InboxListEntry, older: Bool) -> HomeWaitingRow {
             let card = feed.cards.first { $0.id == entry.cardID }
             let record = card.flatMap(InboxRowActions.actionID).flatMap { records[$0] }
-            return HomeWaitingRow(entry: entry, press: Self.press(entry, card: card, record: record))
+            return HomeWaitingRow(
+                entry: entry, press: older ? .review : Self.press(entry, card: card, record: record),
+                who: Self.who(entry, card: card), age: Self.age(entry, card: card, now: now, calendar: calendar))
         }
-        count = group?.count ?? 0
-        let folded = group?.folds.reduce(0) { $0 + $1.hidden } ?? 0
-        more = entries.count + folded - rows.count
+        // Under All the group's own entries are the New rows; the fold lists the older ones.
+        newRows = Self.sorted(group?.entries ?? [], newestFirst: true).map { row($0, older: false) }
+        olderRows = Self.sorted(group?.olderFold?.entries ?? [], newestFirst: false).map { row($0, older: true) }
+        let root = InboxRootModel(feed: feed, platform: .mac)
+        newCount = root.newBadge
+        olderCount = root.badge - root.newBadge
+        showsDismiss = false
     }
 
-    /// The proposals the approve gate needs: those of the approval rows
-    /// among the five shown.
-    static func shownApprovalIDs(_ feed: Feed, now: Date, timeZone: TimeZone = .current) -> [Int64] {
-        let entries = waitingGroup(feed, now: now, timeZone: timeZone)?.listedEntries.prefix(rowsShown) ?? []
+    /// The rows a view shows under `cap`.
+    func rows(_ view: HomeWaitingView, cap: Int) -> [HomeWaitingRow] {
+        Array(all(view).prefix(cap))
+    }
+
+    /// What "N more new ›" or "N more in Inbox ›" counts: Go's count past the rows shown.
+    func more(_ view: HomeWaitingView, cap: Int) -> Int {
+        let count = view == .new ? newCount : olderCount
+        return max(0, count - rows(view, cap: cap).count)
+    }
+
+    private func all(_ view: HomeWaitingView) -> [HomeWaitingRow] {
+        view == .new ? newRows : olderRows
+    }
+
+    /// How many rows fit in `available` once `chrome` is taken: never fewer
+    /// than `rowsShown` (D15), and `rowsShown` before a row has been measured.
+    static func rowCap(available: CGFloat, chrome: CGFloat, rowHeight: CGFloat) -> Int {
+        guard rowHeight > 0 else { return rowsShown }
+        let fit = ((available - chrome) / rowHeight).rounded(.down)
+        return max(rowsShown, fit.isFinite ? Int(fit) : rowsShown)
+    }
+
+    /// The proposals the approve gate needs: every New approval row's.
+    static func newApprovalIDs(_ feed: Feed, now: Date, timeZone: TimeZone = .current) -> [Int64] {
+        let entries = waitingGroup(feed, now: now, timeZone: timeZone)?.entries ?? []
         return entries.compactMap { entry in
             feed.cards.first { $0.id == entry.cardID && InboxCardClass($0) == .approval }.flatMap(InboxRowActions.actionID)
         }
@@ -48,7 +83,37 @@ struct HomeWaitingModel: Equatable {
             .groups.first { $0.group == .waiting }
     }
 
-    /// A row's one button, as the Inbox's own row offers it:
+    /// By stamp, stable: rows without a stamp after every stamped row.
+    private static func sorted(_ entries: [InboxListEntry], newestFirst: Bool) -> [InboxListEntry] {
+        let ordered = entries.enumerated().sorted { lhs, rhs in
+            switch (lhs.element.stamp, rhs.element.stamp) {
+            case let (left?, right?) where left != right: newestFirst ? left > right : left < right
+            case (.some, .none): true
+            case (.none, .some): false
+            default: lhs.offset < rhs.offset
+            }
+        }
+        return ordered.map(\.element)
+    }
+
+    /// Who or where: a Slack draft's addressee ("→ #release-acme"), else the row's title.
+    private static func who(_ entry: InboxListEntry, card: Card?) -> String? {
+        guard let approval = card?.approval, approval.tool == "send_slack_message", !approval.recipient.isEmpty else {
+            return nil
+        }
+        return "→ " + approval.recipient
+    }
+
+    /// A due reminder's time ("16:00"); else the row's age ("25 min", "3 h",
+    /// "2 d"); "" without a stamp.
+    @MainActor
+    private static func age(_ entry: InboxListEntry, card: Card?, now: Date, calendar: Calendar) -> String {
+        guard let stamp = entry.stamp else { return "" }
+        if card?.cardKind == .reminder, entry.refKey == nil { return FeedTime.string(stamp, "HH:mm", calendar) }
+        return HomeAge.short(from: stamp, now: now)
+    }
+
+    /// A New row's one button, as the Inbox's own row offers it:
     /// - an approval: Approve only through the list's gate
     ///   (`InboxRowActions.approveDigest`: `canDecideInline` and the native
     ///   card's offer, STRIP-03), at the digest the feed showed; else Review;
@@ -85,6 +150,17 @@ struct HomeWaitingModel: Equatable {
 struct HomeWaitingRow: Equatable, Identifiable {
     let entry: InboxListEntry
     let press: HomeWaitingPress
+    /// Who or where: a Slack draft's "→ #release-acme", else the row's title.
+    let who: String
+    /// "25 min", "3 h", "2 d"; a due reminder's "16:00"; "" without a stamp.
+    let age: String
+
+    init(entry: InboxListEntry, press: HomeWaitingPress, who: String? = nil, age: String = "") {
+        self.entry = entry
+        self.press = press
+        self.who = who ?? entry.title
+        self.age = age
+    }
 
     var id: String { entry.id }
 }
@@ -129,7 +205,7 @@ enum HomeWaitingPress: Equatable {
 }
 
 /// Where Home opens the Inbox: as the owner left it ("Inbox ›"), on All
-/// ("N more ›"), on All with the Older fold open (Older's "N more in
+/// ("N more new ›"), on All with the Older fold open (Older's "N more in
 /// Inbox ›"), on a card's row (Review), or on a thread row with its Reply
 /// composer. All but the first show All, and none of them overwrites the
 /// owner's saved filter.
@@ -151,48 +227,183 @@ struct HomeWaitingState: Equatable {
     var busy: Set<String> = []
 }
 
+/// The height the grid gives the zone, the part of it that is not rows,
+/// and one row's height with the spacing under it: the zone's row cap
+/// (`HomeWaitingModel.rowCap`). Zero until measured, which caps at five.
+struct HomeWaitingSpace: Equatable {
+    var height: CGFloat = 0
+    var chrome: CGFloat = 0
+    var rowHeight: CGFloat = 0
+
+    var cap: Int {
+        HomeWaitingModel.rowCap(available: height, chrome: chrome, rowHeight: rowHeight)
+    }
+}
+
 struct HomeWaitingZoneView: View {
+    static let olderLead = "Older than 7 days, oldest first. Nothing here is sent until you approve it."
+
     let state: HomeWaitingState
+    /// The switch's view (`HomeSwitches.waiting`) and the owner's press on it.
+    let view: HomeWaitingView
+    let onView: (HomeWaitingView) -> Void
     /// A row's own press (Home's center sends it).
     let onAct: (HomeWaitingRow) -> Void
     /// Where a press opens the Inbox (`HomeInboxDestination`).
     let onOpen: (HomeInboxDestination) -> Void
     let onRetry: () -> Void
+    /// "Dismiss all older than 30 days" (Task 8 runs it).
+    let onDismiss: () -> Void
+    /// Measured on screen; a test hands its own in.
+    @State private var space: HomeWaitingSpace
+    @State private var zoneHeight: CGFloat = 0
+    @State private var rowsHeight: CGFloat = 0
+
+    init(
+        state: HomeWaitingState,
+        view: HomeWaitingView,
+        onView: @escaping (HomeWaitingView) -> Void,
+        onAct: @escaping (HomeWaitingRow) -> Void,
+        onOpen: @escaping (HomeInboxDestination) -> Void,
+        onRetry: @escaping () -> Void,
+        onDismiss: @escaping () -> Void = {},
+        space: HomeWaitingSpace = HomeWaitingSpace()
+    ) {
+        self.state = state
+        self.view = view
+        self.onView = onView
+        self.onAct = onAct
+        self.onOpen = onOpen
+        self.onRetry = onRetry
+        self.onDismiss = onDismiss
+        _space = State(initialValue: space)
+    }
 
     var body: some View {
-        HomeZone(title: "Waiting for you", detail: countDetail) {
+        HomeZone(title: "Waiting for you") {
+            picker
+        } trailing: {
             Button("Inbox ›") { onOpen(.inbox) }
         } content: {
             if state.readFailed {
                 failedLine
             } else if let waiting = state.waiting {
-                if waiting.rows.isEmpty {
-                    allClearLine
-                } else {
-                    ForEach(waiting.rows) { row in
-                        rowView(row, prominent: row.id == waiting.rows.first?.id)
-                    }
-                    if waiting.more > 0 {
-                        Button("\(waiting.more) more ›") { onOpen(.all) }
-                            .buttonStyle(.kitQuiet)
-                            .controlSize(.small)
-                            .homeZoneInset()
-                    }
+                switch view {
+                case .new: newView(waiting)
+                case .older: olderView(waiting)
                 }
             } else {
                 // Before the first read: one quiet line (the page's spinner is the snapshot's).
-                Text("Reading the Inbox…")
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, Spacing.small)
-                    .homeZoneInset()
+                quietLine("Reading the Inbox…")
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            zoneHeight = height
+            measure()
         }
     }
 
-    /// The count, while the rows shown are current and some wait.
-    private var countDetail: String? {
-        guard !state.readFailed, let count = state.waiting?.count, count > 0 else { return nil }
-        return "\(count)"
+    /// "New · N" / "Older · M"; while the last read failed the counts hide
+    /// and both segments grey out.
+    private var picker: some View {
+        let counts = state.readFailed ? nil : state.waiting
+        return KitSegmentedPicker(
+            title: "Waiting view",
+            selection: Binding(get: { view }, set: { if $0 != view { onView($0) } }),
+            segments: [
+                KitSegment(value: HomeWaitingView.new, title: counts.map { "New · \($0.newCount)" } ?? "New",
+                           isEnabled: !state.readFailed),
+                KitSegment(value: HomeWaitingView.older, title: counts.map { "Older · \($0.olderCount)" } ?? "Older",
+                           isEnabled: !state.readFailed)
+            ])
+            .controlSize(.small)
+            .fixedSize()
+    }
+
+    // MARK: - Views
+
+    @ViewBuilder
+    private func newView(_ waiting: HomeWaitingModel) -> some View {
+        let rows = waiting.rows(.new, cap: space.cap)
+        if rows.isEmpty {
+            allClearLine
+        } else {
+            rowList(rows, older: false)
+            let more = waiting.more(.new, cap: space.cap)
+            if more > 0 { moreButton("\(more) more new ›", .all) }
+        }
+        if waiting.olderCount > 0 {
+            (Text("\(waiting.olderCount) older than 7 days are under ") + Text("Older").bold() + Text("."))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.top, Spacing.small)
+                .homeZoneInset()
+        }
+    }
+
+    @ViewBuilder
+    private func olderView(_ waiting: HomeWaitingModel) -> some View {
+        let rows = waiting.rows(.older, cap: space.cap)
+        if rows.isEmpty {
+            quietLine("Nothing older than 7 days.")
+        } else {
+            HStack(spacing: Spacing.regular) {
+                Text(Self.olderLead)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.regular)
+                if waiting.showsDismiss {
+                    Button("Dismiss all older than 30 days", action: onDismiss)
+                        .buttonStyle(.kitSecondary)
+                        .controlSize(.small)
+                }
+            }
+            .padding(.vertical, Spacing.tight)
+            .homeZoneInset()
+            rowList(rows, older: true)
+            let more = waiting.more(.older, cap: space.cap)
+            if more > 0 { moreButton("\(more) more in Inbox ›", .allOlder) }
+        }
+    }
+
+    /// The rows, measured: the grid's natural height counts five of them
+    /// (`HomeWaitingRowsLayout`); the height it then gives, less the
+    /// zone's other lines, over one row's pitch sets the cap.
+    private func rowList(_ rows: [HomeWaitingRow], older: Bool) -> some View {
+        HomeWaitingRowsLayout(floor: HomeWaitingModel.rowsShown, spacing: Spacing.tight) {
+            ForEach(rows) { row in
+                rowView(row, older: older)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if row.id == rows.first?.id { space.rowHeight = height + Spacing.tight }
+                    }
+            }
+        }
+        .clipped()
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            rowsHeight = height
+            measure()
+        }
+    }
+
+    /// The zone's height and what of it is not rows; the last row needs no
+    /// spacing under it.
+    private func measure() {
+        space.height = zoneHeight
+        space.chrome = max(0, zoneHeight - rowsHeight - Spacing.tight)
+    }
+
+    private func moreButton(_ title: String, _ destination: HomeInboxDestination) -> some View {
+        Button(title) { onOpen(destination) }
+            .buttonStyle(.kitQuiet)
+            .controlSize(.small)
+            .homeZoneInset()
+    }
+
+    private func quietLine(_ text: String) -> some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .padding(.vertical, Spacing.small)
+            .homeZoneInset()
     }
 
     private var allClearLine: some View {
@@ -222,24 +433,30 @@ struct HomeWaitingZoneView: View {
         .homeZoneInset()
     }
 
-    private func rowView(_ row: HomeWaitingRow, prominent: Bool) -> some View {
+    /// Who, the gist, the age (amber under Older), one bordered button.
+    private func rowView(_ row: HomeWaitingRow, older: Bool) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             HStack(spacing: Spacing.regular) {
                 Image(systemName: row.entry.symbol)
                     .foregroundStyle(row.entry.tint.color)
                     .accessibilityHidden(true)
-                Text(row.entry.title)
+                Text(row.who)
+                    .fontWeight(.medium)
                     .lineLimit(1)
                     .layoutPriority(1)
                 Text(row.entry.detail)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer(minLength: Spacing.regular)
-                Text(row.entry.meta)
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                Text(row.age)
+                    .font(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(older ? AnyShapeStyle(Tone.warning) : AnyShapeStyle(HierarchicalShapeStyle.secondary))
                     .lineLimit(1)
-                button(row, prominent: prominent)
+                Button(row.press.label) { press(row) }
+                    .buttonStyle(.kitSecondary)
+                    .controlSize(.small)
+                    .disabled(state.busy.contains(row.id))
             }
             if let failure = state.failures[row.id] {
                 Text(failure)
@@ -251,23 +468,39 @@ struct HomeWaitingZoneView: View {
         .kitRow(isSelected: false)
     }
 
-    @ViewBuilder
-    private func button(_ row: HomeWaitingRow, prominent: Bool) -> some View {
-        let action = {
-            switch row.press {
-            case .approve, .reminderDone, .ref: onAct(row)
-            case .review: onOpen(.card(row.entry.cardID))
-            case let .reply(itemID): onOpen(.reply(cardID: row.entry.cardID, itemID: itemID))
-            }
+    private func press(_ row: HomeWaitingRow) {
+        switch row.press {
+        case .approve, .reminderDone, .ref: onAct(row)
+        case .review: onOpen(.card(row.entry.cardID))
+        case let .reply(itemID): onOpen(.reply(cardID: row.entry.cardID, itemID: itemID))
         }
-        Group {
-            if prominent {
-                Button(row.press.label, action: action).buttonStyle(.kitPrimary)
-            } else {
-                Button(row.press.label, action: action).buttonStyle(.kitSecondary)
-            }
+    }
+}
+
+/// Waiting's rows from the top. Measured with no height (the grid's
+/// natural height) it is as tall as its first `floor` rows, so the rows D15
+/// adds never raise the grid's row; offered a height, it takes it, and the
+/// zone's cap fills it.
+struct HomeWaitingRowsLayout: Layout {
+    var floor: Int
+    var spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
+        let counted = sizes.prefix(floor).map(\.height)
+        let natural = counted.reduce(0, +) + spacing * CGFloat(max(0, counted.count - 1))
+        let width = proposal.width ?? sizes.map(\.width).max() ?? 0
+        return CGSize(width: width, height: max(natural, proposal.height ?? 0))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        var y = bounds.minY
+        for subview in subviews {
+            let height = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+            subview.place(
+                at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
+                proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height + spacing
         }
-        .controlSize(.small)
-        .disabled(state.busy.contains(row.id))
     }
 }

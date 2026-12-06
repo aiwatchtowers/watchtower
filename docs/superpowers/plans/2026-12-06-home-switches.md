@@ -191,6 +191,8 @@ Suggested lanes (max 3): {1, 6} → {2, 9, 10} → {3, 5, 11} → {4, 7, 12} →
   - `ActionStripViewModel.sidebarBadge(_ feed: Feed) -> Int` returns `InboxRootModel(feed:, platform: .mac).newBadge` (signature unchanged; `towerBadge` and `AppState.towerInboxBadge` follow).
   - `SidebarCountsViewModel`: a tower read that returns nil sets `towerBadgeKnown = false` and puts back the last local count (keep it in a new `private var localInboxCount: Int`, written by `apply`); a non-nil read sets `towerBadgeKnown = true` and Go's New count. `static let towerBadgeTick: Duration = .seconds(300)`; `var towerBadgeTickSleep: @Sendable (Duration) async -> Void` (injectable, like `HomeCenter.tickSleep`); `startObserving()` also starts a loop calling `requestTowerBadge()` every tick; `stopObserving()` cancels it.
 
+> **Superseded by spec D18 (ask #1106):** no local count — the badge is the tower's New count, empty before the first answer, last count kept after a failed read. The local-count items below are void.
+
 - [ ] **Step 1: Write the failing tests**
   - `testBadgeFallsBackToLocalCountBeforeTower`: local count 4 (two pending actions, two reminders), `towerInboxBadge` suspended → `inboxStripCount == 4`.
   - `testBadgeShowsNewCountAfterTowerAnswers`: tower answers 3 → `inboxStripCount == 3`.

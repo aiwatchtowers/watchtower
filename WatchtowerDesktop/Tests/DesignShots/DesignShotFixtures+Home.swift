@@ -3,6 +3,7 @@ import GRDB
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// Home on fixed sample data (#717, H2): Waiting for you from the mockup's
@@ -33,6 +34,8 @@ enum HomeShotFixtures {
         learn: LearnSelection? = nil,
         backgroundAI: HomeBackgroundAICard? = nil,
         inbox: HomeInbox = .mockup,
+        waitingView: HomeWaitingView = .new,
+        workbenchHidden: Bool = false,
         brief: HomeBrief = .today,
         dayView: HomeDayView = .today,
         numbersView: HomeNumbersView = .today,
@@ -44,9 +47,11 @@ enum HomeShotFixtures {
         }
         do {
             return AnyView(HomeContent(
-                snapshot: try snapshot(gettingReady: zone, brief: brief, watchman: watchman),
+                snapshot: try snapshot(
+                    gettingReady: zone, brief: brief, watchman: watchman, workbenchHidden: workbenchHidden),
                 today: now, calendar: calendar,
-                onLink: { _ in }, onHideGettingReady: {}, switches: HomeSwitches(day: dayView, numbers: numbersView),
+                onLink: { _ in }, onHideGettingReady: {},
+                switches: HomeSwitches(waiting: waitingView, day: dayView, numbers: numbersView),
                 inbox: try inbox.state(), brief: try brief.state(),
                 purges: purges, learn: learn,
                 aiSpend: HomeAISpend(value: numbersView == .week ? "≥ $31.20" : "≥ $6.40",
@@ -85,7 +90,7 @@ enum HomeShotFixtures {
     enum WatchmanShot { case night, quiet, off, failed }
 
     private static func snapshot(
-        gettingReady: GettingReadyZone, brief: HomeBrief, watchman: WatchmanShot
+        gettingReady: GettingReadyZone, brief: HomeBrief, watchman: WatchmanShot, workbenchHidden: Bool = false
     ) throws -> HomeSnapshot {
         let asks = try TestDatabase.create().write { db in
             let acme = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
@@ -99,7 +104,12 @@ enum HomeShotFixtures {
                 createdAt: AutomationDates.format(now.addingTimeInterval(-9 * 24 * 3600)))
             return try OwnerAskQueries.openAsksAllWorkbenches(db)
         }
-        let sessions = [
+        var shownAsks = asks
+        if workbenchHidden {
+            shownAsks.rows = []
+            shownAsks.unreadableIDs = []
+        }
+        let sessions = workbenchHidden ? [] : [
             session(1, "Fix the login redirect", .working),
             session(2, "Export invoices to CSV", .needsApproval),
             session(3, "Rate limiter for the API", .readyToCheck)
@@ -123,8 +133,8 @@ enum HomeShotFixtures {
         return HomeSnapshot(
             gettingReady: gettingReady, firstSync: nil, feed: feed(failed: brief == .readFailed ? [.calendar] : []),
             day: day,
-            workbenchSummary: HomeWorkbenchSummary.build(sessions: sessions, asks: asks, now: now),
-            coach: HomeCoachProposal(
+            workbenchSummary: HomeWorkbenchSummary.build(sessions: sessions, asks: shownAsks, now: now),
+            coach: workbenchHidden ? nil : HomeCoachProposal(
                 proposal: CoachProposalFixture.make(
                     id: 5, title: "Specs have no Non-goals section",
                     after: "Every spec has a Non-goals section: what the feature deliberately does not do."),
@@ -331,17 +341,58 @@ extension HomeShotFixtures {
     }
 }
 
-/// Home's Waiting for you states (mockup `final.html` §6).
+/// Home's Waiting for you states (Home switches mockup `weekday.png`,
+/// `switched.png`, `state-all-clear-with-older.png`).
 extension HomeShotFixtures {
     enum HomeInbox {
-        /// Six waiting rows: five shown, "1 more ›"; the first approval
-        /// with its record, so it offers Approve.
+        /// Six New rows: five shown, "1 more new ›"; the first approval with
+        /// its record, so it offers Approve; 120 older under Older.
         case mockup
+        /// Nothing New; 120 older.
         case allClear
         case readFailed
+        /// Twenty New rows: as many as Day's floor holds when Workbench hides (D15).
+        case manyNew
 
+        /// The mockup's six New rows, five older approvals listed (8 to 40
+        /// days old) and 120 older in all.
+        static func mockupFeed(new: Bool = true) throws -> Feed {
+            var cards = new ? try InboxListFeeds.mockup().cards : []
+            cards += try [8, 12, 21, 33, 40].enumerated().map { index, days in
+                var card = try InboxListFeeds.olderApproval("a\(20 + index)", title: "Create target “Old plan \(index + 1)”")
+                card.stamp = ISO8601DateFormatter().string(from: InboxListFeeds.now.addingTimeInterval(-Double(days) * 86400))
+                return card
+            }
+            return withOlder(InboxListFeeds.counted(InboxListFeeds.feed(cards: cards)), total: 120)
+        }
+
+        /// `feed` with its Needs approval folder counting `total` older rows.
+        private static func withOlder(_ feed: Feed, total: Int) -> Feed {
+            var feed = feed
+            feed.folders = feed.folders.map { folder in
+                var folder = folder
+                guard folder.kind == .approvals else { return folder }
+                let extra = total - folder.waitingOlder
+                folder.waiting += extra
+                folder.count += extra
+                folder.waitingOlder = total
+                return folder
+            }
+            return feed
+        }
+
+        @MainActor
         func state() throws -> HomeWaitingState {
             switch self {
+            case .manyNew:
+                let cards = try (1...20).map { index in
+                    var card = try InboxListFeeds.approval("a\(index)", title: "Create target “Follow-up \(index)”")
+                    card.stamp = ISO8601DateFormatter().string(from: InboxListFeeds.now.addingTimeInterval(-Double(index) * 900))
+                    return card
+                }
+                return HomeWaitingState(waiting: HomeWaitingModel(
+                    feed: InboxListFeeds.counted(InboxListFeeds.feed(cards: cards)), records: [:], now: InboxListFeeds.now,
+                    calendar: HomeShotFixtures.calendar))
             case .mockup:
                 // a1's record: a plain proposal the row may approve (§6).
                 // "Save “Weekly mail roundup”" is a `save_automation`, which
@@ -352,11 +403,11 @@ extension HomeShotFixtures {
                     return try AgentActionQueries.fetch(db, ids: [1])
                 }
                 return HomeWaitingState(waiting: HomeWaitingModel(
-                    feed: try InboxListFeeds.mockup(), records: Dictionary(records.map { ($0.id, $0) }) { first, _ in first },
-                    now: InboxListFeeds.now))
+                    feed: try Self.mockupFeed(), records: Dictionary(records.map { ($0.id, $0) }) { first, _ in first },
+                    now: InboxListFeeds.now, calendar: HomeShotFixtures.calendar))
             case .allClear:
-                return HomeWaitingState(
-                    waiting: HomeWaitingModel(feed: InboxListFeeds.feed(cards: []), records: [:], now: InboxListFeeds.now))
+                return HomeWaitingState(waiting: HomeWaitingModel(
+                    feed: try Self.mockupFeed(new: false), records: [:], now: InboxListFeeds.now, calendar: HomeShotFixtures.calendar))
             case .readFailed:
                 return HomeWaitingState(readFailed: true)
             }

@@ -74,9 +74,8 @@ extension HomeViewTests {
     }
 
     /// Off: the line and Turn On, `.kitPrimary` — the only prominent button
-    /// on Home, with a ready session and a coach proposal on the page (C7).
-    /// Waiting's rows are left out here: `HomeViewTests+Waiting`'s
-    /// `testNoPrimaryOnRows` (Task 7) holds them to the same rule.
+    /// anywhere on Home, with Waiting rows, a ready session and a coach
+    /// proposal on the page (C7).
     func testWatchmanOffTurnOnIsTheOnlyPrimary() throws {
         let summary = HomeWorkbenchSummary.build(
             sessions: [SessionAgentStatus(
@@ -86,15 +85,18 @@ extension HomeViewTests {
         let coach = HomeCoachProposal(
             proposal: CoachProposalFixture.make(id: 5, title: "Specs have no Non-goals", after: "Line 1."),
             targetWorkbench: 2)
+        let waiting = HomeWaitingModel(
+            feed: InboxListFeeds.counted(try InboxListFeeds.mockup()), records: [:], now: InboxListFeeds.now)
+        XCTAssertFalse(waiting.newRows.isEmpty, "Waiting has rows with buttons")
         let page = HomeContent(
             snapshot: Self.snapshot(off: true, summary: summary, coach: coach), today: Date(),
-            onLink: { _ in }, onHideGettingReady: {})
+            onLink: { _ in }, onHideGettingReady: {}, inbox: HomeWaitingState(waiting: waiting))
         XCTAssertTrue(try Self.watchmanTexts(page).contains(WatchmanHomeRow.offLine))
         XCTAssertThrowsError(try page.inspect().find(button: "Journal ›"), "Journal › hides while off")
         XCTAssertTrue(try page.inspect().find(button: "Turn On").buttonStyle() is KitPrimaryButtonStyle)
 
         let buttons = try page.inspect().findAll(ViewType.Button.self)
-        XCTAssertGreaterThan(buttons.count, 4, "the page has rows to check: \(buttons.count)")
+        XCTAssertGreaterThan(buttons.count, 8, "the page has rows to check: \(buttons.count)")
         let primary = buttons.filter { (try? $0.buttonStyle()) is KitPrimaryButtonStyle }
         XCTAssertEqual(primary.count, 1, "Turn On is Home's only prominent button")
     }
