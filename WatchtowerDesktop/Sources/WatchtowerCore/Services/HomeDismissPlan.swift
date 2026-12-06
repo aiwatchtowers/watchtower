@@ -36,11 +36,12 @@ package enum HomeDismissPlan {
             .filter { seen.insert($0).inserted }
     }
 
-    /// The proposal an approval card decides, as the Inbox's row reads it
-    /// (`InboxRowActions.actionID`): its own `a<id>`, else the recipe's
-    /// card's one action ref.
+    /// The proposal an approval card decides, as Go names it
+    /// (`InboxApprovalModel.target(of:)`): a native card's own `a<id>`, a
+    /// recipe card's `Approval.actionID`; an older tower's recipe card
+    /// without that id falls back to its one action ref.
     private static func actionID(_ card: Card) -> Int64? {
-        if card.id.first == "a" { return Int64(card.id.dropFirst()) }
+        if let target = InboxApprovalModel.target(of: card), target.first == "a" { return Int64(target.dropFirst()) }
         return card.refFacts.first { $0.kind == .action }?.id
     }
 

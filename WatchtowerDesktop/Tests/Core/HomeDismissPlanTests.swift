@@ -94,6 +94,20 @@ final class HomeDismissPlanTests: XCTestCase {
         XCTAssertEqual(HomeDismissPlan.ids(feed([recipe("o6", action: 43, artifactDays: 40, actionDays: 1)])), [])
     }
 
+    /// M-e: a recipe card's proposal is the one Go names in
+    /// `Approval.actionID`, not the document's first action ref; without
+    /// that id (an older tower) the action ref stands in.
+    func testRecipeCardPlansTheProposalGoNames() {
+        var named = card("o5", kind: .artifact, days: 40, refs: [Self.ref(.action, 7, stamp: stamp(days: 40)),
+                                                                 Self.ref(.action, 42, stamp: stamp(days: 40))],
+                         approval: Self.approval("pending"))
+        named.approval?.actionID = 42
+        XCTAssertEqual(HomeDismissPlan.ids(feed([named])), [42])
+        var unnamed = named
+        unnamed.approval?.actionID = nil
+        XCTAssertEqual(HomeDismissPlan.ids(feed([unnamed])), [7])
+    }
+
     func testOldestFirst() {
         let plan = HomeDismissPlan.ids(feed([pending(1, days: 33), pending(2, days: 60), pending(3, days: 45)]))
         XCTAssertEqual(plan, [2, 3, 1])
