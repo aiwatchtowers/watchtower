@@ -21,7 +21,7 @@ import (
 // jira_issues.status_category_changed_at stayed empty because the search
 // never asked Jira for statuscategorychangedate and convertIssue hard-coded
 // "". The value must be requested and stored in UTC (db.FormatJiraTime), the shape every
-// reader (julianday() in the Desktop stale query, the Go day counters) can
+// reader (the Go day counters, the Jira tools) can
 // parse.
 func TestSync_StoresStatusCategoryChangedAt(t *testing.T) {
 	database := openTestDB(t)
