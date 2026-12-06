@@ -216,8 +216,8 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 - **No Swift cutoff, and never blank on a failure.** Swift never recomputes the 7-day cutoff for the badge.
   - **Once a tower read succeeds,** the badge shows Go's New count from the latest successful read.
   - **Before the tower first answers, and after a failed tower read** (D18). No Swift code counts the Inbox (#1170): before the first answer the badge shows nothing, as today; after a failed read it keeps the last New count the tower gave, never dropping to an empty badge because of the failure.
-  - The fallback is today's local path, kept; only the age split needs the tower. The next successful read replaces the fallback with Go's New count.
-  - Tests: `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountBeforeTower`, `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers`.
+  - There is no local fallback count: the badge is the tower's alone. The next successful read replaces the kept count with Go's New count.
+  - Tests: `SidebarCountsViewModelTests.testBadgeShowsNothingBeforeTower`, `SidebarCountsViewModelTests.testBadgeKeepsTheLastValueWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers`.
 - **Re-reads.** The badge is re-read on its existing triggers and also on a new 5-minute tick (one `limit: 1` read), so a row that ages past 7 days with no write leaves the badge within 5 minutes. Test: `SidebarCountsViewModelTests.testBadgeTickRereadsTheTower`.
 - **Phone** (D12). The iPhone's Inbox tab badge (`InboxCenter.badge`) and the All row's number in its filter list (`InboxPhoneList`) read `InboxRootModel.newBadge` too. The phone has no local count: before the hub's first feed it shows no badge, as today. Its feed is read with the hub's limit, and `newBadge` sums the folders' `Waiting − WaitingOlder`, which Go computes before the cut, so cut cards count as they do today.
 
@@ -638,7 +638,7 @@ None of the guards above has to change. The phone badge and the Inbox list's fol
   - `HomeWaitingInboxTests`: New count = badge; counts ignore the Inbox's folder; newest first; Slack addressee; the row moves to Older.
   - `HomeInboxCenterTests` (dismiss cases above, `dismissIgnoresTheInboxFolder` and `dismissReadFailedSendsNothing` included).
   - `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation`.
-  - `SidebarCountsViewModelTests` (`testBadgeFallsBackToLocalCountBeforeTower`, `testBadgeFallsBackToLocalCountWhenTowerFails`, `testBadgeShowsNewCountAfterTowerAnswers`, 5-minute tick).
+  - `SidebarCountsViewModelTests` (`testBadgeShowsNothingBeforeTower`, `testBadgeKeepsTheLastValueWhenTowerFails`, `testBadgeShowsNewCountAfterTowerAnswers`, 5-minute tick).
   - `LearnZoneViewTests` rewritten for the block.
   - `InboxListPanelTests` (`olderFoldOpensInPlace`, `homeMoreOpensOlder`, `reviewFromHomeOpensFoldOnTheRow`, `selectedRowAgingIntoOlderOpensFold`); `InboxListKeysTests.arrowsSkipClosedOlderFold`.
   - DesignShots `home-*` re-shot from these mockups, with `DesignShotFixtures+Home` gaining the states.
