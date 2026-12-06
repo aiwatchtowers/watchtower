@@ -74,7 +74,8 @@ package enum SessionDecisionQueries {
     package static func sessions(_ db: Database, workbenchID: Int64) throws -> [SessionDecisionSessionOption] {
         try SessionDecisionSessionOption.fetchAll(db, sql: """
             SELECT ts.id, ts.title FROM terminal_sessions ts
-            WHERE ts.delete_requested_at IS NULL AND ts.id IN (SELECT session_id FROM session_decisions WHERE workbench_id = ? AND session_id IS NOT NULL)
+            WHERE ts.delete_requested_at IS NULL
+              AND ts.id IN (SELECT session_id FROM session_decisions WHERE workbench_id = ? AND session_id IS NOT NULL)
             ORDER BY ts.id DESC
             """, arguments: [workbenchID])
     }

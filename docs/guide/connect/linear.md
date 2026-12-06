@@ -4,7 +4,7 @@ Press **Connect with Claude** (or Codex) in **Connections → Linear** and the a
 
 ## What you get
 
-- The issues of the teams you pick in **Blockers** and the weekly digest, and an assistant that reads and changes them after your Approve ([Linear](../features/linear.md)).
+- The issues of the teams you pick in the briefing and the weekly digest, and an assistant that reads and changes them after your Approve ([Linear](../features/linear.md)).
 - Several workspaces: run it once per workspace.
 
 ## Before you start

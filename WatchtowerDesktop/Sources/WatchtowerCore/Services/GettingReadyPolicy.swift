@@ -127,7 +127,7 @@ package enum GettingReadyPolicy {
         return (cards, rows)
     }
 
-    /// "Connect Jira to get Workload and Blockers"; the Live-only row:
+    /// "Connect a calendar to get Calendar"; the Live-only row:
     /// "Connect your workspace's app to get Digests and Tracks — Live
     /// answers in Chats only." `tabTitles` are the tabs the row's features
     /// fill, each once (the view names them).

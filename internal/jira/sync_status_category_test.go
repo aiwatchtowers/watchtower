@@ -20,9 +20,8 @@ import (
 // TestSync_StoresStatusCategoryChangedAt reproduces board #184: every
 // jira_issues.status_category_changed_at stayed empty because the search
 // never asked Jira for statuscategorychangedate and convertIssue hard-coded
-// "". The value must be requested and stored in UTC (db.FormatJiraTime), the shape every
-// reader (julianday() in the Desktop stale query, the RFC3339 string cutoff
-// in GetStaleJiraIssues, the Go day counters) can parse.
+// "". The value must be requested and stored in UTC (db.FormatJiraTime), the
+// shape every reader (the Go day counters, the Jira tools) can parse.
 func TestSync_StoresStatusCategoryChangedAt(t *testing.T) {
 	database := openTestDB(t)
 	require.NoError(t, database.UpsertJiraBoard(db.JiraBoard{
@@ -72,13 +71,6 @@ func TestSync_StoresStatusCategoryChangedAt(t *testing.T) {
 	require.NoError(t, database.QueryRow(
 		`SELECT status_category_changed_at FROM jira_issues WHERE key = 'TEST-1'`).Scan(&stored))
 	assert.Equal(t, db.FormatJiraTime(changed), stored)
-
-	// The issue has sat in progress for 10 days, so the 7-day stale query
-	// (RFC3339 string cutoff) must find it.
-	stale, err := database.GetStaleJiraIssues(time.Now().AddDate(0, 0, -7).UTC().Format(time.RFC3339))
-	require.NoError(t, err)
-	require.Len(t, stale, 1)
-	assert.Equal(t, "TEST-1", stale[0].Key)
 }
 
 // requestsField reports whether a search fields parameter asks for field:
@@ -114,22 +106,4 @@ func TestNormalizeTimestamp(t *testing.T) {
 			assert.Equal(t, tc.ok, ok)
 		})
 	}
-}
-
-// TestFindStaleIssues_CutoffIsUTC: the stale query compares the column's
-// RFC3339 UTC strings against the cutoff, so a cutoff rendered in a local
-// zone east of UTC would call an issue stale hours before its 7 days are up.
-func TestFindStaleIssues_CutoffIsUTC(t *testing.T) {
-	database := openTestDB(t)
-	now := time.Now().In(time.FixedZone("", 14*3600))
-	changed := now.AddDate(0, 0, -7).Add(2 * time.Hour).UTC().Format(time.RFC3339)
-	require.NoError(t, database.UpsertJiraIssue(db.JiraIssue{
-		AccountID: 1, Key: "TEST-1", ProjectKey: "TEST", Summary: "s", Status: "In Progress",
-		StatusCategory: "in_progress", StatusCategoryChangedAt: changed,
-		Labels: "[]", Components: "[]", FixVersions: "[]", CreatedAt: changed, UpdatedAt: changed, SyncedAt: changed,
-	}))
-
-	stale, err := findStaleIssues(database, now, nil)
-	require.NoError(t, err)
-	assert.Empty(t, stale, "2 hours inside the 7-day window is not stale in any local zone")
 }

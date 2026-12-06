@@ -9,10 +9,9 @@ You want the three tabs you use every day in reach and the rest out of the way. 
 ## How it works
 <!-- learn: none -->
 
-The menu lists Home, Inbox, Targets, Workbench, Automations and Calendar, then three collapsible sections:
+The menu lists Home, Inbox, Targets, Workbench, Automations and Calendar, then two collapsible sections:
 
 - **FOCUS**: Catch Up (briefings, plans, tracks and ideas live in the Inbox's root).
-- **EXECUTION**: Project Map, Releases, Blockers, Workload.
 - **INSIGHTS**: Digests, People, Memory, Statistics.
 
 Chats and the TOOLS (Connections, with a badge for services that need you, Usage, MCP Server) sit at the bottom. FOCUS starts open, the others folded; your folds are remembered.

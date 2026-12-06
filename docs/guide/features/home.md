@@ -133,7 +133,7 @@ On a new install a **Getting ready** zone sits above the blocks, its header coun
 
 While no account tells Watchtower who you are, the Inbox, Briefing and Day Plan lines say "Connect Slack, Google, Jira, Linear or an email account to get this", with **Open Connections**. A Jira site or Linear workspace that hasn't said who you are shows "Waiting for your Jira identity…" (or Linear).
 
-A source you haven't connected becomes a dashed row ("Connect Jira to get Workload, Blockers, Project Map and Releases") with **Connect**, unless your company forbids every source behind it. A connected Jira with no board picked keeps **Choose Jira boards**, which opens **Connections** → **Jira** → **Boards**.
+A source you haven't connected becomes a dashed row ("Connect Slack to get …", naming what it fills) with **Connect**, unless your company forbids every source behind it. A connected Jira with no board picked keeps **Choose Jira boards**, which opens **Connections** → **Jira** → **Boards**.
 
 When every feature is ready or retrying on its own, the zone shrinks to "Everything's ready" for the rest of that launch. It folds three days after it first showed, whatever still waits. An install that was already ready never sees it.
 

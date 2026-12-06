@@ -6,7 +6,7 @@ import WatchtowerChatText
 /// Print… for an html or document artifact: the standard print panel, whose
 /// PDF menu is the PDF export. The page is laid out in an offscreen web view
 /// made exactly like `SandboxedHTMLView` (same content rules — no network —,
-/// no bridge, links open nothing); printing turns nothing on (CHAT-05).
+/// no bridge, no link preconnect); printing turns nothing on (CHAT-05).
 /// Each job keeps itself alive until the panel is dismissed.
 @MainActor
 final class ArtifactPrinter: NSObject {

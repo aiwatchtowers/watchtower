@@ -121,9 +121,9 @@ until the next morning's hour.
   pipeline run (`phaseLinearSync` writes no `pipeline_runs` row), content
   `linear_issues`, source `ReadinessSource.linear`; `.anySource` counts a
   Linear workspace. Home never shows a Connect Linear row (the Jira row is the
-  tracker prompt), only a card once Linear is connected. Blockers reads both
-  trackers, so its `.jira` empty-state row is evaluated through
-  `FeatureReadiness.trackerReadiness(jira:linear:)`.
+  tracker prompt), only a card once Linear is connected. The card's link
+  opens Connections on Linear (`homeDestination` → `.connections`; the
+  Blockers tab it used to open is gone with the EXECUTION section).
 - **`lastSyncTime` means "the first Slack sync finished".** It is the mtime of
   `last_sync.json` (`DaemonManager.readLastSyncTime`,
   `WatchtowerDesktop/Sources/WatchtowerCore/Services/DaemonManager.swift:95`), which only the Slack sync paths
@@ -342,8 +342,8 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   `NoOwnerEmptyState` and Generate on Briefings/Day Plan, Ideas' Find
   Ideas/Create, Calendar's connect options, Targets' "React with an emoji in
   Slack" line (R11). `ContentAwareEmptyState` (`TabEmptyState.swift:86`) keeps a
-  tab's own "nothing here" (no blockers, nothing upcoming) while its feature is
-  `ready` — Blockers, Project Map, Releases, Calendar's empty list. A tab's read error shows
+  tab's own "nothing here" (nothing upcoming) while its feature is
+  `ready` — Calendar's empty list. A tab's read error shows
   before its empty state. "No matches" filter states are untouched.
 - **The one button** (`FeatureEmptyState.visibleAction`, `:103`): Turn on while
   `off` — for **any** off feature with a registry id, hiding the tab's own
@@ -522,8 +522,9 @@ the zone and the memory to persist out. Rules, first match wins:
 5. Cards = the features whose readiness (through
    `FeatureReadiness.honoringOwner`, OWNER-02) is neither `off` nor
    `needsSource`, in `ReadinessFeature.allCases` order. Each `needsSource`
-   feature goes into one row per missing source ("Connect Jira to get
-   Workload, Blockers, Project Map and Releases", with **Connect Jira**). The
+   feature goes into one row per missing source ("Connect Slack to get
+   …", naming the tabs its features fill, with **Connect Slack**; Jira has no
+   tab, so its row names where its issues show up). The
    zone opens on a card with a source (`source != .none`) or on a Connect row
    that a switched-on feature (`featureID != nil`) waits for — goals picked,
    Connect skipped, so every feature waits on a source and there is no card.
@@ -557,7 +558,8 @@ every card is terminal (owner, ask #304); no new ETA phrase, no countdown.
 `EmptyStateCopyTable.featureCard` (`EmptyStateCopy.swift:147`). A ready
 feature's link goes to its tab
 (`AppState.homeDestination`, `AppState+Home.swift:61`; Slack sync →
-Statistics, knowledge index → AI Chat, Jira → Connections on Jira, #899);
+Statistics, knowledge index → AI Chat, Jira → Connections on Jira, #899;
+Linear → Connections on Linear);
 **Connect** runs the empty states' `performEmptyStateAction(.connect)`, which
 opens the Connections tab on the source (`ConnectionService(readinessSource:)`;
 a source naming several opens the overview). While the first sync runs,

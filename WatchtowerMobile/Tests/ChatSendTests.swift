@@ -60,6 +60,28 @@ final class ChatSendTests: XCTestCase {
         XCTAssertNil(center.sending.pending[7], "the feed has the message: the pending send goes")
     }
 
+    /// The screen is popped while its Send waits for the echo; once applied, the kept draft loses exactly that
+    /// message and its key, and keeps what was typed after it.
+    func testASendAppliedAfterThePopLeavesOnlyWhatFollowedIt() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let (_, composer) = screen(center, ChatRoute(id: 7))
+        center.register(composer, for: 7)
+        composer.draft = "Summarise the Q3 roadmap"
+        let send = Task { await composer.send() }
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        composer.draft = "Summarise the Q3 roadmap\n\nand Q4"
+        composer.leave()
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+        center.receiveApplied(applied(1, kind: .chatTurn, result: [
+            "user_message_id": .integer(40), "assistant_message_id": .integer(41), "turn_id": .string("t")
+        ]))
+        await send.value
+        XCTAssertEqual(center.drafts.draft(7).text, "and Q4")
+        XCTAssertNil(center.drafts.draft(7).clientKey)
+        let (_, reopened) = screen(center, ChatRoute(id: 7))
+        XCTAssertEqual(reopened.draft, "and Q4")
+    }
+
     func testABusyRefusalPutsTheTextBackWithTheReason() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let (_, composer) = screen(center, ChatRoute(id: 7))
@@ -173,6 +195,65 @@ final class ChatSendTests: XCTestCase {
         center.receiveApplied(applied(1, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
         await send.value
         XCTAssertTrue(center.drafts.draft(7).attachments.isEmpty, "sent: the pills go")
+    }
+
+    /// Sent while an answer runs, a message takes the staged files with it into the queue (the pills clear); when it
+    /// goes it uploads only those, and files staged after it stay staged for the next message.
+    func testAQueuedMessageCarriesOnlyTheFilesStagedWhenItWasQueued() async throws {
+        var uploaded: [ChatAttachmentUploadPayload] = []
+        let center = ChatFixture.center(recorder, sleeper: sleeper, uploads: ChatUploads { payload, _ in uploaded.append(payload) })
+        let (conversation, composer) = screen(center, ChatRoute(id: 7))
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "partial", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
+            messages: [pending]
+        )))
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        composer.hasShellAttachments = !center.drafts.draft(7).attachments.isEmpty
+        composer.draft = "With notes"
+        await composer.send()
+        XCTAssertEqual(composer.queued.count, 1)
+        XCTAssertTrue(center.drafts.draft(7).attachments.isEmpty, "the pills went with the queued message")
+        XCTAssertNil(center.attach(data: Data("later".utf8), fileName: "later.md", conversation: 7))
+        XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["later.md"])
+
+        let done = ChatFeed.Message(id: 4, role: "assistant", text: "Done.", status: "complete", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(conversation: ChatFeed.Conversation(id: 7, title: "Plan"), messages: [done])))
+        try await poll({ uploaded.count == 1 }, "the queued message's file uploads")
+        var echo = try XCTUnwrap(uploaded.first)
+        XCTAssertEqual(echo.name, "notes.md")
+        echo.status = .applied
+        echo.attachmentID = 77
+        center.sending.receiveUpload(echo)
+        try await poll({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        let turn = try XCTUnwrap(try recorder.params(ChatTurnParams.self).first)
+        XCTAssertEqual(turn.text, "With notes")
+        XCTAssertEqual(turn.attachmentIDs, [77])
+        center.receiveApplied(applied(1, kind: .chatTurn, result: ["user_message_id": .integer(5)]))
+        try await poll({ composer.queued.isEmpty }, "applied")
+        XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["later.md"], "the later file stays staged")
+        XCTAssertEqual(uploaded.count, 1)
+    }
+
+    /// A files-only message queued while an answer runs, then removed: its files are discarded, and the pills stay
+    /// empty (no empty row is left behind).
+    func testAFilesOnlyQueuedMessageCarriesItsFilesAndRemovingItDropsThem() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let (conversation, composer) = screen(center, ChatRoute(id: 7))
+        let pending = ChatFeed.Message(id: 4, role: "assistant", text: "", status: "partial", createdAt: ChatFixture.now)
+        conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 7, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t4")),
+            messages: [pending]
+        )))
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        composer.hasShellAttachments = !center.drafts.draft(7).attachments.isEmpty
+        await composer.send()
+        composer.hasShellAttachments = !center.drafts.draft(7).attachments.isEmpty
+        XCTAssertEqual(composer.queued.map(\.preview), ["notes.md"])
+        XCTAssertFalse(composer.canSend, "nothing left to queue twice")
+        composer.removeQueued(composer.queued[0].id)
+        XCTAssertTrue(center.drafts.draft(7).attachments.isEmpty)
+        XCTAssertTrue(center.drafts.frozen.isEmpty)
     }
 
     /// A question card's answer (`sendFixed`) is its own message: it neither uploads the staged files nor clears them;
@@ -402,6 +483,44 @@ final class ChatKeptDraftTests: XCTestCase {
         XCTAssertEqual(center.drafts.draft(7).text, "and more")
     }
 
+    /// The screen is left (`composerDisappeared`, then `leave()`) while its Send waits for the echo, and the kept draft
+    /// starts with the sent text again: the applied send leaves it once (the coordinator settles it; the composer's
+    /// `onLateApplied` only drops the key), so "Hi Hi again" keeps "Hi again".
+    func testASendAppliedAfterLeavingIsTakenOutOfTheKeptDraftOnce() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        center.register(composer, for: 7)
+        type(center, composer, "Hi")
+        let send = try await send(composer)
+        type(center, composer, "Hi Hi again")
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "Hi again", "the sent text leaves the kept draft exactly once")
+        let (_, reopened) = center.conversation(ChatRoute(id: 7))
+        XCTAssertEqual(reopened.draft, "Hi again")
+    }
+
+    /// Left with the field still exactly the message on its way: the kept draft holds its key; once applied the text
+    /// and the key both go, so a later Send of the same words is a new turn.
+    func testASendAppliedAfterLeavingDropsItsKeyFromTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        center.register(composer, for: 7)
+        type(center, composer, "Hi")
+        let send = try await send(composer)
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+        XCTAssertNotNil(center.drafts.draft(7).clientKey, "the kept draft is the send on its way")
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "")
+        XCTAssertNil(center.drafts.draft(7).clientKey)
+    }
+
     func testARefusedSendLeavesTheKeptDraft() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let composer = screen(center)
@@ -469,6 +588,20 @@ final class ChatKeptDraftTests: XCTestCase {
         center.receiveApplied(applied(1))
         try await finish(send)
         XCTAssertEqual(center.drafts.draft(7).quotes.map(\.quote), ["the SSO deadline"], "a second quote of the passage, not sent, stays")
+    }
+
+    /// A queued message's turn never settles the kept draft, even with no composer on screen: its text left the field
+    /// when it was queued, so the kept draft holds only what was typed or returned since.
+    func testAQueuedTurnLeavesTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        center.keepDraft(7, text: "Hi and more", quotes: [])
+        let request = ChatSendCoordinator.Request(conversationID: 7, text: "Hi", draft: ChatDraft(text: "Hi"),
+                                                  restoresDraft: false, queued: true)
+        let send = Task { _ = await center.sending.sendTurn(request); return true }
+        try await pollBounded({ (try? self.recorder.params(ChatTurnParams.self).count) == 1 }, "turn sent")
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "Hi and more")
     }
 
     /// The conversation screen registers its composer while on screen (the kept draft's owner).

@@ -92,7 +92,7 @@ func (d *KeyDetector) SetLogger(l *log.Logger) {
 // stored teams or projects never turn a token into a link.
 // Deliberately NOT one of the jira.features.* toggles: this step collects the
 // data every tracker surface reads (--jira/--no-jira, the Desktop "Linked Jira
-// Issues" badges, get_task_context, find_experts, who-to-ping), and putting it
+// Issues" badges, get_task_context, find_experts), and putting it
 // behind a per-feature toggle would hide a data-collection step from the owner.
 //
 // Callers must nil-check rather than pass the result straight to a

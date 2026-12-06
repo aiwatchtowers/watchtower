@@ -8,8 +8,7 @@ package enum SidebarSource: Sendable {
     /// A Google account with Calendar, or a CalDAV/ICS calendar.
     case calendar
     case jira
-    /// A Linear workspace: the tracker-neutral tabs (Blockers) read it next
-    /// to Jira through the `tracker_*` views.
+    /// A Linear workspace: one of the sources Catch-Up accepts.
     case linear
     /// Slack Live is on (screens spec §2.2): Catch-Up and Statistics stay
     /// visible with Live alone and show `Readiness.needsFullSlack`.

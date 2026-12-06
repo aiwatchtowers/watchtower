@@ -371,14 +371,6 @@ struct MainNavigationView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        case .workload:
-            WorkloadView()
-        case .blockers:
-            BlockerMapView()
-        case .projectMap:
-            ProjectMapView()
-        case .releases:
-            ReleaseDashboardView()
         case .statistics:
             StatisticsView()
         case .connections:
