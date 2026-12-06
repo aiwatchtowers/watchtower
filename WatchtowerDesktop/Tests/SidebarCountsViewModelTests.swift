@@ -134,7 +134,10 @@ final class SidebarCountsViewModelTests: XCTestCase {
     /// the Messages stand-in) is unread but waits on nothing, so it counts
     /// nothing now. The frozen situations backlog has no screen, so it is
     /// inserted here to prove it contributes zero; an applied proposal and a
-    /// reminder not yet due count zero too.
+    /// reminder not yet due count zero too. Since the badge counts only New
+    /// (Home switches spec D7), the case's three waiting rows — all stamped
+    /// more than 7 days before its `now`, Go's `waiting_older` 3 — count
+    /// nothing either: Go's New count is 0, not the local count of 3.
     func testInboxBadgeCountsTheInboxCards() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -148,7 +151,8 @@ final class SidebarCountsViewModelTests: XCTestCase {
         await vm.loadInitial()
         await Self.settleBadge(vm)
 
-        XCTAssertEqual(vm.inboxStripCount, 3, "2 proposals awaiting the owner + 1 due reminder; the unread message waits on nothing")
+        XCTAssertEqual(vm.inboxStripCount, 0,
+                       "2 proposals awaiting the owner + 1 due reminder wait, all Older; the unread message waits on nothing")
     }
 
     /// Inbox redesign spec §2 "Sidebar": the Mac badge counts only what
@@ -257,7 +261,7 @@ final class SidebarCountsViewModelTests: XCTestCase {
         let failed = SidebarCountsViewModel(dbPool: manager.dbPool)
         failed.towerInboxBadge = { nil }
         await failed.loadInitial()
-        XCTAssertEqual(failed.inboxStripCount, 0, "a failed link ends the wait; the badge keeps its value")
+        XCTAssertEqual(failed.inboxStripCount, 0, "a failed link ends the wait; the badge shows the local count (none here)")
     }
 
     func testATowerThatNeverAnswersHoldsBackNoOtherBadge() async throws {
@@ -541,5 +545,110 @@ private actor BadgeGate {
         isOpen = true
         waiters.forEach { $0.resume() }
         waiters = []
+    }
+}
+
+// MARK: - New-only badge and its local fallback (Home switches spec, "Inbox badge counts only New")
+
+extension SidebarCountsViewModelTests {
+    /// Two proposals waiting on the owner and two due reminders: the local
+    /// count of everything waiting, with no age split, is 4.
+    private static func seedLocalFour(_ pool: DatabasePool) async throws {
+        let dueAt = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3600))
+        try await pool.write { db in
+            try TestDatabase.insertAgentAction(db, turnID: "turn-1")
+            try TestDatabase.insertAgentAction(db, turnID: "turn-2")
+            for ref in ["C1@1", "C2@2"] {
+                try db.execute(sql: """
+                    INSERT INTO reminders (message_ref, note, remind_at, status) VALUES (?, 'note', ?, 'pending')
+                    """, arguments: [ref, dueAt])
+            }
+        }
+    }
+
+    func testBadgeFallsBackToLocalCountBeforeTower() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        try await Self.seedLocalFour(manager.dbPool)
+        let gate = BadgeGate()
+        addTeardownBlock { await gate.open() }
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = {
+            await gate.wait()
+            return 3
+        }
+        await vm.refresh() // returns while the tower's read waits
+
+        XCTAssertEqual(vm.inboxStripCount, 4, "before the tower answers: everything waiting, New and Older together")
+    }
+
+    func testBadgeShowsNewCountAfterTowerAnswers() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        try await Self.seedLocalFour(manager.dbPool)
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = { 3 }
+        await vm.loadInitial()
+
+        XCTAssertEqual(vm.inboxStripCount, 3, "Go's New count replaces the local count")
+    }
+
+    func testBadgeFallsBackToLocalCountWhenTowerFails() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        try await Self.seedLocalFour(manager.dbPool)
+        let answers = ScriptedBadges([3, nil, 2])
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool)
+        vm.towerInboxBadge = { answers.next() }
+        await vm.loadInitial()
+        XCTAssertEqual(vm.inboxStripCount, 3)
+
+        await vm.refresh()
+        await Self.settleBadge(vm)
+        XCTAssertEqual(vm.inboxStripCount, 4, "a failed read shows the local count: never 0, never the stale 3")
+
+        await vm.refresh()
+        await Self.settleBadge(vm)
+        XCTAssertEqual(vm.inboxStripCount, 2, "the next successful read shows Go's New count again")
+    }
+
+    func testBadgeTickRereadsTheTower() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let answers = ScriptedBadges([3, 5])
+        let ticks = HandOpenedSleeps()
+        // No table change ever arrives: only the tick re-reads the tower.
+        let noChanges: SidebarCountsViewModel.Changes = { _ in AsyncThrowingStream { _ in } }
+        let vm = SidebarCountsViewModel(dbPool: manager.dbPool, changes: noChanges)
+        vm.towerBadgeTickSleep = { _ in await ticks.sleep() }
+        vm.towerInboxBadge = { answers.next() }
+        await vm.loadInitial()
+        XCTAssertEqual(vm.inboxStripCount, 3)
+
+        vm.startObserving()
+        defer { vm.stopObserving() }
+        await ticks.untilCalled(1)
+        XCTAssertEqual(answers.calls, 1, "the tick waits before its first read")
+        ticks.open()
+        await ticks.untilCalled(2) // the next sleep begins after the tick's read was asked for
+        await Self.settleBadge(vm)
+
+        XCTAssertEqual(answers.calls, 2, "load + one tick")
+        XCTAssertEqual(vm.inboxStripCount, 5, "the tick's answer is shown")
+        XCTAssertEqual(SidebarCountsViewModel.towerBadgeTick, .seconds(300))
+    }
+}
+
+/// Tower badge answers in order (nil = a failed read); past the end, nil.
+@MainActor
+private final class ScriptedBadges {
+    private var answers: [Int?]
+    private(set) var calls = 0
+
+    init(_ answers: [Int?]) { self.answers = answers }
+
+    func next() -> Int? {
+        calls += 1
+        return answers.isEmpty ? nil : answers.removeFirst()
     }
 }

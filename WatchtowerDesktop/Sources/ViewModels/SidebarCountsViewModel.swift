@@ -19,8 +19,12 @@ final class SidebarCountsViewModel {
     var recommendationCount: Int = 0
     var activeTaskCount: Int = 0
     var overdueTaskCount: Int = 0
-    /// The Inbox badge (`ActionStripViewModel.sidebarBadge`): what waits on
-    /// the owner, the `waiting` of every folder the Inbox menu shows.
+    /// The Inbox badge: Go's New count (`ActionStripViewModel.sidebarBadge`,
+    /// the shown folders' `waiting − waitingOlder`) from the latest tower
+    /// read that succeeded; before the tower first answers and whenever its
+    /// latest read failed, the local count of everything waiting
+    /// (`localInboxCount`, no age split) — never 0 for a failure (Home
+    /// switches spec, "Inbox badge counts only New").
     var inboxStripCount: Int = 0
     /// The feature ids the owner turned off (AppState's feature
     /// visibility): the Inbox badge counts no Waiting for me while
@@ -60,6 +64,13 @@ final class SidebarCountsViewModel {
     /// The wait before a restart; seamed so a test reads the pauses.
     private let pause: @Sendable (Duration) async -> Void
     private var observationTask: Task<Void, Never>?
+    private var towerBadgeTickTask: Task<Void, Never>?
+
+    /// How often the tower's badge is read with no other trigger, so a row
+    /// that ages past 7 days with no write leaves the New count in time.
+    static let towerBadgeTick: Duration = .seconds(300)
+    /// The wait between two tick reads; seamed so a test drives the ticks.
+    @ObservationIgnored var towerBadgeTickSleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     init(
         dbPool: DatabasePool,
@@ -95,9 +106,9 @@ final class SidebarCountsViewModel {
     /// Awaiting this guarantees the sidebar badges reflect real DB state before the splash screen hides.
     /// The Inbox badge's first tower read is awaited too, so it is right
     /// before the splash hides when the daemon answers; a link that fails
-    /// ends that wait with the failure (the badge keeps its last value).
-    /// Only this first load waits: `refresh()` and the observation loop
-    /// never await the tower.
+    /// ends that wait with the failure (the badge shows the local count).
+    /// Only this first load waits: `refresh()`, the observation loop and
+    /// the tick never await the tower.
     func loadInitial() async {
         apply(await fetch())
         await requestTowerBadge()?.value
@@ -105,7 +116,9 @@ final class SidebarCountsViewModel {
 
     /// Reads the tower's Inbox badge in its own task; the latest request
     /// wins, so an older read that answers late never overwrites a newer
-    /// one. Nil without a tower.
+    /// one. A read without an answer (the link failed, the tower is down)
+    /// puts the local count back: failed ≠ all-clear, and a stale New count
+    /// would hide what aged or arrived meanwhile. Nil without a tower.
     @discardableResult
     func requestTowerBadge() -> Task<Void, Never>? {
         guard let towerInboxBadge else { return nil }
@@ -113,9 +126,9 @@ final class SidebarCountsViewModel {
         let generation = towerBadgeGeneration
         let read = Task { [weak self] in
             let badge = await towerInboxBadge()
-            guard let self, generation == self.towerBadgeGeneration, let badge else { return }
-            self.towerBadgeKnown = true
-            self.inboxStripCount = badge
+            guard let self, generation == self.towerBadgeGeneration else { return }
+            self.towerBadgeKnown = badge != nil
+            self.inboxStripCount = badge ?? self.localInboxCount
         }
         towerBadgeRead = read
         return read
@@ -125,12 +138,16 @@ final class SidebarCountsViewModel {
     private(set) var towerBadgeRead: Task<Void, Never>?
     private var towerBadgeGeneration = 0
 
-    /// The Inbox badge from the tower (Inbox redesign spec §2 "Sidebar": the
-    /// visible folders' waiting summed, `ActionStripViewModel.sidebarBadge`);
-    /// nil keeps the last count (no tower wired, or it did not answer).
+    /// The Inbox badge from the tower (Go's New count,
+    /// `ActionStripViewModel.sidebarBadge`); nil when it did not answer,
+    /// which shows the local count until a read succeeds.
     var towerInboxBadge: (@MainActor () async -> Int?)?
-    /// Once the tower has answered, the local count never replaces its badge.
+    /// While the latest tower read succeeded, the local count never
+    /// replaces its badge.
     private var towerBadgeKnown = false
+    /// The last local count of everything waiting (`apply`): the badge's
+    /// fallback before the tower answers and after a failed read.
+    private var localInboxCount = 0
 
     /// Reloads the counts on demand. The observation below only sees writes made
     /// by THIS process, so a feature that shells out to the CLI (Catch-Up's
@@ -156,8 +173,17 @@ final class SidebarCountsViewModel {
     /// until a relaunch. The pause is back to its first length only after a
     /// change was delivered (a second value of one run): every start
     /// delivers one, so an error right after each start keeps doubling.
+    /// The tower's badge is also read every `towerBadgeTick`.
     func startObserving() {
         guard observationTask == nil else { return }
+        let tickSleep = towerBadgeTickSleep
+        towerBadgeTickTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await tickSleep(Self.towerBadgeTick)
+                guard !Task.isCancelled, let self else { return }
+                self.requestTowerBadge()
+            }
+        }
         let pool = dbPool
         let changes = changes
         let pause = pause
@@ -194,6 +220,8 @@ final class SidebarCountsViewModel {
     func stopObserving() {
         observationTask?.cancel()
         observationTask = nil
+        towerBadgeTickTask?.cancel()
+        towerBadgeTickTask = nil
     }
 
     /// Observe row counts of every source table so any write (including
@@ -275,8 +303,14 @@ final class SidebarCountsViewModel {
                 let hasWaitingRecap = (try? CatchUpQueries.hasUnacknowledgedReady(db)) ?? false
                 let waitingRecap = hasWaitingRecap ? 1 : 0
                 // The Inbox badge is the tower's (`towerInboxBadge`, after
-                // this read): no Swift code counts the Inbox (spec §4.1).
-                let stripCount = 0
+                // this read). This local count of everything waiting —
+                // proposals awaiting the owner and due reminders, no age
+                // split — is only its fallback until a tower read succeeds
+                // (Home switches spec, "Inbox badge counts only New"),
+                // tolerant of a schema predating either table.
+                let nowUTC = ISO8601DateFormatter().string(from: Date())
+                let stripCount = ((try? AgentActionQueries.awaitingOwnerCount(db)) ?? 0)
+                    + ((try? ReminderQueries.dueCount(db, nowUTC: nowUTC)) ?? 0)
                 // Memory disputes, tolerant of a pre-memory schema.
                 let disputed = (try? MemoryQueries.fetchDisputedCount(db)) ?? 0
                 // Digests-tab feed counts, tolerant of a pre-stream/ideas schema.
@@ -344,6 +378,7 @@ final class SidebarCountsViewModel {
         recommendationCount = c.recommendationCount
         activeTaskCount = c.activeTaskCount
         overdueTaskCount = c.overdueTaskCount
+        localInboxCount = c.inboxStripCount
         if !towerBadgeKnown { inboxStripCount = c.inboxStripCount }
         memoryDisputedCount = c.memoryDisputedCount
         unacknowledgedRecapCount = c.unacknowledgedRecapCount
