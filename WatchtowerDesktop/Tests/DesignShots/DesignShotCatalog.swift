@@ -237,6 +237,17 @@ enum DesignShotCatalog {
             DesignShot(name: "home-brief-before", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(inbox: .allClear, brief: .before)
             },
+            // Day on Tomorrow and on Week (Home switches, Task 9).
+            DesignShot(name: "home-day-tomorrow", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(dayView: .tomorrow)
+            },
+            DesignShot(name: "home-day-week", size: NSSize(width: 1280, height: 960)) {
+                HomeShotFixtures.home(dayView: .week)
+            },
+            // Week with Thursday expanded, the block alone at its content's height.
+            DesignShot(name: "home-day-week-expanded", size: NSSize(width: 440, height: 0)) {
+                AnyView(HomeShotFixtures.dayWeekExpanded().shotFrame().detailBackground())
+            },
             // Watchman off: its tile is the Turn On empty state.
             DesignShot(name: "home-watchman-off", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(watchmanOff: true)
