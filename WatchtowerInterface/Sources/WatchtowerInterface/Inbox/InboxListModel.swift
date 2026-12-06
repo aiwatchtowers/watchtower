@@ -180,8 +180,9 @@ public struct InboxListGroup: Equatable, Sendable {
     public let group: CardGroup
     /// "Waiting for you", "Today", "Earlier".
     public let title: String
-    /// The header's number: the rows that wait (folded ones included) for
-    /// Waiting for you, the cards for Today and Earlier.
+    /// The header's number: for Waiting for you the rows that wait (thread
+    /// folds and the Older fold included), but M (the Older fold's count)
+    /// when only the fold is left; the cards for Today and Earlier.
     public let count: Int
     public let entries: [InboxListEntry]
     /// The "▸ N more threads" folds, each drawn after its card's last shown row.
