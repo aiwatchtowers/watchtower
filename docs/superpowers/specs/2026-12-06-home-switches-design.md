@@ -428,14 +428,28 @@ The Claude plan cell (5 h · week) is removed: the limits are in the status bar.
 The Inbox screen's Waiting for you group (Mac and phone; both draw `InboxListModel`) splits at 7 days the same way Home does, from the same Go flags.
 
 - **Where.** Only under the **All** filter. Under Needs approval, Waiting for me and every folder the list is unchanged: Needs approval must draw every open approval on screen (APPROVAL-01), so no fold may hide one there (C17).
-- **New rows.** Rows whose card or ref is not `Older` are listed as today, in today's order. The group header's number is the New count (`InboxListGroup.count` under All), the number the badge shows.
+- **New rows.** Rows whose card or ref is not `Older` are listed as today, in today's order.
+- **The header's number changes under All** (a behaviour change, approved with D13 in ask #1079; table below). Today "Waiting for you (241)" counts every waiting row; under All it becomes the New count only ("Waiting for you (7)"), the number the badge shows (D7, D12), and the fold line carries the rest ("Older than 7 days · 234"). The two together are today's number, so nothing that waits drops out of sight: the header opens the group and the fold line closes it, both always drawn while M > 0. Under Needs approval, Waiting for me and every folder the header counts every waiting row, as today. Tests: `InboxListModelTests.testHeaderUnderAllCountsNew`, `InboxListModelTests.testHeaderAndFoldSumToToday`, `InboxListModelTests.testOtherFiltersCountEverything`.
 - **The fold.** Rows marked `Older` leave their place and fold under one line at the end of the group: "▸ Older than 7 days · M", collapsed by default. M is Go's sum (Σ shown folders' `WaitingOlder`, cut cards included), so the phone's limit never makes it smaller than the badge's complement.
   - A click (Mac) or tap (phone) opens it in place: "▾ Older than 7 days · M", then the older rows in today's order, drawn exactly like the other rows of the list, with the same buttons (the Inbox, unlike Home, keeps Approve; C10 is Home-only). A second click closes it.
   - The open state is not remembered (C18): it lives in the list's view state (`ActionStripViewModel.olderOpen` on the Mac, `InboxPhoneList` state on the phone), as a card's "▸ N more threads" fold does, and closes on relaunch. Home's "N more in Inbox ›" sets it open.
+  - **A selected row is never inside a closed fold** (Mac). Whenever the list's selected entry is an `Older` row under All, the fold opens and the row is scrolled into view. This covers every way in:
+    - Home's **Review** on an Older row (`HomeInboxDestination.card` → `ActionStripViewModel.open(folder:select:)`): a proposal or reminder opens Needs approval as today (no fold there, C17); a thread row or another card opens under All, where the fold opens on it;
+    - a notification or another route that selects an older card;
+    - the selected row aging past 7 days: the next feed read moves it to the fold, and the fold opens instead of the selection vanishing into it. The fold stays open until the owner closes it; it is still not remembered.
+    - Tests: `InboxListPanelTests.reviewFromHomeOpensFoldOnTheRow`, `InboxListPanelTests.selectedRowAgingIntoOlderOpensFold`.
+  - The phone has no list selection: a tapped row pushes its card, and a route opens the card itself, so a closed fold never hides what the phone shows.
   - A card with both new and older thread rows splits by row (`RefFacts.Older`); its older rows go to the fold, and its thread fold counts only the rows left in place.
   - On the phone, older rows the hub's limit cut are not listed in the open fold; the existing "N more waiting — open on the Mac" line follows the group as today.
 - **Nothing new.** When every waiting row is older, the group stays with its header at 0 and the fold line, so the older rows are still reachable. With nothing waiting at all the group is left out, as today.
 - **An older tower** sends no `WaitingOlder` and no `Older` flags: every row reads as New and there is no fold.
+- **Edge cases and failures** (each also in §"Failure modes and races"):
+  - **Read failure or before the first read.** The list shows its existing error or loading state; no fold and no counts are drawn, never a "0" that reads as all clear (PROJ-01).
+  - **Keys.** ↑/↓ skip the rows of a closed fold, as they skip a folded Earlier's rows (`ActionStripViewModel+ListKeys`); the fold line is not a row. ⌘↩ presses only what is drawn (STRIP-03), so a row inside a closed fold is never pressed. Test: `InboxListKeysTests.arrowsSkipClosedOlderFold`.
+  - **Rows hidden on this device** (`InboxHiddenRows`). M counts the older rows the fold would list, hidden ones left out, the same way the header counts today; on the phone Go's `FolderMore.WaitingOlder` adds the cut part. Test: `InboxListModelTests.testFoldCountLeavesOutHiddenRows`.
+  - **A row in the open fold is decided** (Approve, Reject, Done, from here, the phone or Home's Dismiss). It leaves the fold at the next read and M drops; the selection moves on as today. When M reaches 0 the fold line goes and its open state resets. Test: `InboxListModelTests.testEmptyFoldDisappears`.
+  - **A feed reload while the fold is open** keeps it open; a reload never closes it, only the owner or a relaunch does.
+  - **A row ages past 7 days** between reads: it moves into the fold at the next read (the feed's tick), never between.
 - **Tests.** `InboxListModelTests.testOlderFoldsUnderAllOnly`, `InboxListModelTests.testNeedsApprovalNeverFolds`, `InboxListModelTests.testOlderFoldCountIncludesCut`, `InboxListModelTests.testMixedCardSplitsByRow`, `InboxListModelTests.testOnlyOlderKeepsTheGroup`; Desktop `InboxListPanelTests.olderFoldOpensInPlace`, `InboxListPanelTests.homeMoreOpensOlder`; phone `InboxListScreenTests.testOlderFoldOpensInPlace`.
 - **Mockups.** `state-inbox-older-folded.png`, `state-inbox-older-open.png`, `state-phone-inbox-older.png`.
 
@@ -491,7 +505,7 @@ All changes are additive. `FeedVersion` does not bump.
 | Watchman's read failure line (C11) | `WatchmanHomeRow`, `HomeWatchmanRead.failed` | — (house rule PROJ-01, failed ≠ all-clear; no new decision) |
 | The new Learn card "Clear stale drafts" | `docs/guide/features/home.md` | #1077 |
 | The iPhone's tab badge and its All row count only New | `InboxCenter.badge`, `InboxPhoneList`, `InboxRootModel.newBadge` | #1079 |
-| The Inbox list (Mac and phone, All only) folds rows older than 7 days under "Older ▸"; the group's number becomes the New count | `InboxListModel`, `InboxListPanel`, `InboxPhoneList` | #1079 |
+| The Inbox list (Mac and phone, All only) folds rows older than 7 days under "Older ▸"; under All the group header's number becomes the New count (other filters unchanged); a selected older row opens the fold | `InboxListModel`, `InboxListPanel`, `InboxPhoneList` | #1079 |
 | Home's "N more in Inbox ›" (Older) opens the Inbox with the fold open | `HomeInboxDestination.allOlder` | #1079 (the fold exists only because of it; without it the link would land on a closed fold) |
 | Learn hidden: row 3 is Numbers left, Watchman right | `HomeGridLayout` | #1079 |
 | Workbench hidden: Waiting shows as many rows as fit Day's floor | `HomeWaitingZoneView`, `HomeGridLayout` | #1079 |
@@ -532,6 +546,10 @@ All changes are additive. `FeedVersion` does not bump.
 | Inbox Older fold | the phone's feed was cut by the hub's limit and older rows are among the cut cards | M stays Go's full count; the open fold lists the received older rows and the existing "N more waiting — open on the Mac" line follows | `InboxListModelTests.testOlderFoldCountIncludesCut` |
 | Inbox Older fold | an older tower sends no `WaitingOlder` or `Older` | every row reads as New; no fold; the badge counts all waiting, as today | `InboxListModelTests.testOlderFoldsUnderAllOnly` (zero-field case) |
 | Inbox Older fold | a row ages past 7 days while the fold is closed | the next feed read moves it into the fold and M grows; nothing is lost, the row is one click away | `InboxListModelTests.testOlderFoldsUnderAllOnly` |
+| Inbox Older fold | the selected row (or the card Home's Review opens) is older than 7 days | the fold opens on it and scrolls it into view; a selection is never hidden in a closed fold | `InboxListPanelTests.reviewFromHomeOpensFoldOnTheRow`, `InboxListPanelTests.selectedRowAgingIntoOlderOpensFold` |
+| Inbox Older fold | the Inbox read fails or has not answered | the existing error or loading state; no fold, no counts, never a 0 | `InboxListModelTests.testNoFoldWithoutAFeed` |
+| Inbox Older fold | the last row of an open fold is decided | the fold line goes; its open state resets | `InboxListModelTests.testEmptyFoldDisappears` |
+| Inbox Older fold | ↑/↓ or ⌘↩ while the fold is closed | the keys skip its rows; ⌘↩ presses only a drawn button | `InboxListKeysTests.arrowsSkipClosedOlderFold` |
 | Dismiss | a row is already rejected (a double press, a second Mac window) | Go's `already`; counted done; a second press during a run sends nothing | `HomeInboxCenterTests.dismissTwiceSendsOnce` |
 | Dismiss | the owner leaves Home mid-run | the run continues in `HomeInboxCenter`; the result shows on return | `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation` |
 | Dismiss | no tower | fails at once with `TowerText.couldNotSend`; nothing is written; no CLI fallback | `HomeInboxCenterTests.dismissWithoutTowerSendsNothing` |
@@ -616,7 +634,7 @@ None of the guards above has to change. The phone badge and the Inbox list's fol
   - `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation`.
   - `SidebarCountsViewModelTests` (`testBadgeFallsBackToLocalCountBeforeTower`, `testBadgeFallsBackToLocalCountWhenTowerFails`, `testBadgeShowsNewCountAfterTowerAnswers`, 5-minute tick).
   - `LearnZoneViewTests` rewritten for the block.
-  - `InboxListPanelTests` (`olderFoldOpensInPlace`, `homeMoreOpensOlder`).
+  - `InboxListPanelTests` (`olderFoldOpensInPlace`, `homeMoreOpensOlder`, `reviewFromHomeOpensFoldOnTheRow`, `selectedRowAgingIntoOlderOpensFold`); `InboxListKeysTests.arrowsSkipClosedOlderFold`.
   - DesignShots `home-*` re-shot from these mockups, with `DesignShotFixtures+Home` gaining the states.
 
 ## Docs to update
