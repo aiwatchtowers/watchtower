@@ -40,7 +40,8 @@ Every page of the guide is listed below, once, grouped by what it helps with.
 
 ## Focus
 
-- [Home](features/home.md) — what waits on you and today's brief, your agents, setup progress, and how the menu works
+- [Home](features/home.md) — what waits on you, new and older, beside your day and week, your agents, cards to learn from, and setup progress
+- [The menu on the left](features/menu.md) — every tab, what its badges count, and how to fold or hide what you don't use
 - [Catch Up](features/catch-up.md) — a recap of a stretch of time you were away: what happened and what needs you
 - [Briefings](features/briefings.md) — one morning read of your attention items, day, channels and people, on the Inbox's Your day card
 - [Day Plan](features/day-plan.md) — today as time blocks plus a backlog on the Inbox's Your day card, with calendar conflicts flagged

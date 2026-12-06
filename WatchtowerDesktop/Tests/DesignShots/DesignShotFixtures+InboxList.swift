@@ -125,6 +125,16 @@ enum InboxListShotFixtures {
                     createdAt: "2025-11-16T11:48:00Z")
             }
         }
+        // The selected older row's record (card a21), so its card body and
+        // the row's buttons draw as on any other row of the list.
+        if frame == .olderOpen {
+            try await pool.write { db in
+                try TestDatabase.insertAgentAction(
+                    db, argsJSON: #"{"text":"Archive acme 1.x","reason":"Nobody has opened 1.x since the 2.0 release."}"#,
+                    reason: "Nobody has opened 1.x since the 2.0 release.", createdAt: "2025-11-01T11:48:00Z")
+                try db.execute(sql: "UPDATE agent_actions SET id = 21 WHERE id = (SELECT MAX(id) FROM agent_actions)")
+            }
+        }
         let tower = try FeedCaseTransport.serving(feed, pool: pool)
         // The menu reads the folders' icons off the tree, as the feed has them.
         try await pool.write { db in
