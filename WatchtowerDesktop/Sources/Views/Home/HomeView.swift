@@ -99,9 +99,13 @@ struct HomeContent: View {
     /// Open account purges (board #601): the red banner above Getting ready.
     let purges: [AccountPurge]
     let onReconnect: (String) -> Void
-    /// The links line's Learn Watchtower; nil leaves it out (catalog failed or empty).
+    /// Learn Watchtower: the block while it has cards, else the links line's
+    /// link; nil shows neither (the catalog failed).
     let learn: LearnSelection?
     let learnActions: LearnZoneActions
+    /// See all's one sheet: opened from the block or the link, it outlives
+    /// either hiding (Got it on the last card, Show again from the link).
+    @State private var showsLearnAll: Bool
     let coachNote: String?
     /// The numbers' AI spend for the shown period (`HomeCenter.aiSpend(_:)`).
     let aiSpend: HomeAISpend
@@ -140,8 +144,10 @@ struct HomeContent: View {
         coachNote: String? = nil,
         aiSpend: HomeAISpend = .unavailable,
         onAllowBackgroundAI: @escaping () -> Void = {},
-        backgroundAI: HomeBackgroundAICard? = nil
+        backgroundAI: HomeBackgroundAICard? = nil,
+        showsLearnAll: Bool = false
     ) {
+        _showsLearnAll = State(initialValue: showsLearnAll)
         self.aiSpend = aiSpend
         self.backgroundAI = backgroundAI
         self.onAllowBackgroundAI = onAllowBackgroundAI
@@ -201,6 +207,16 @@ struct HomeContent: View {
         }
         .detailBackground()
         .navigationTitle("Home")
+        .sheet(isPresented: $showsLearnAll) {
+            if let learn {
+                LearnAllSheet(selection: learn, actions: learnActions) { showsLearnAll = false }
+            }
+        }
+        // A failed catalog read leaves nothing to list: close rather than
+        // keep an empty sheet up.
+        .onChange(of: learn == nil) { _, gone in
+            if gone { showsLearnAll = false }
+        }
     }
 
     /// The blocks on `HomeGridLayout`, each tagged with its slot, then the
@@ -234,6 +250,10 @@ struct HomeContent: View {
                         coachNote: coachNote)
                         .homeGridSlot(.workbench)
                 }
+                if let learn, !learn.home.isEmpty {
+                    LearnZoneView(selection: learn, actions: learnActions) { showsLearnAll = true }
+                        .homeGridSlot(.learn)
+                }
                 WatchmanHomeRow(
                     counts: snapshot.watchman, off: snapshot.watchmanOff, failed: snapshot.watchmanFailed,
                     onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) },
@@ -254,12 +274,20 @@ struct HomeContent: View {
                         .homeGridSlot(.numbers)
                 }
             }
-            if !snapshot.links.isEmpty || learn != nil {
+            let showsLearnLink = Self.showsLearnLink(learn)
+            if !snapshot.links.isEmpty || showsLearnLink {
                 LinksZoneView(
-                    links: snapshot.links, failed: snapshot.linksFailed, learn: learn, learnActions: learnActions,
-                    onLink: onLink)
+                    links: snapshot.links, failed: snapshot.linksFailed,
+                    onLearn: showsLearnLink ? { showsLearnAll = true } : nil, onLink: onLink)
             }
         }
+    }
+
+    /// The links line carries Learn Watchtower only while the block is
+    /// hidden: every card seen, the catalog not empty (spec §4).
+    static func showsLearnLink(_ learn: LearnSelection?) -> Bool {
+        guard let learn else { return false }
+        return learn.home.isEmpty && learn.total > 0
     }
 
     private static func showsWorkbench(_ snapshot: HomeSnapshot, coachNote: String?) -> Bool {

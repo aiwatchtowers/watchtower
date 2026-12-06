@@ -5,7 +5,7 @@ import ViewInspector
 import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
-/// Home's Learn Watchtower: the link on the links line and the list it opens.
+/// Home's Learn Watchtower: the block with its cards and the list See all opens.
 @MainActor
 final class LearnZoneViewTests: XCTestCase {
     private static func card(
@@ -56,7 +56,7 @@ final class LearnZoneViewTests: XCTestCase {
         try view.inspect().findAll(ViewType.Text.self).map { try $0.string() }
     }
 
-    /// Home's page with `learn`: its link ends the links line under the tiles (H2, C4).
+    /// Home's page with `learn`: the Learn block in row 3 while it has cards (D4).
     private func homePage(learn: LearnSelection?, actions: LearnZoneActions = .none) -> HomeContent {
         let snapshot = HomeSnapshot(
             gettingReady: .hidden, firstSync: nil,
@@ -66,16 +66,111 @@ final class LearnZoneViewTests: XCTestCase {
             snapshot: snapshot, today: Date(), onLink: { _ in }, onHideGettingReady: {}, learn: learn, learnActions: actions)
     }
 
-    // MARK: - Zone
+    /// Five areas, one `nav:` card each: the block's three picks all say Show me.
+    private static let navCards = [
+        card("inbox", .communication, action: "nav:inbox"),
+        card("tracks", .tasks, action: "nav:tracks"),
+        card("workbench", .development, action: "nav:projects"),
+        card("briefing", .planning, action: "nav:briefings"),
+        card("setup", .setup, action: "nav:settings")
+    ]
 
-    func testHiddenWithoutASelection() throws {
-        XCTAssertFalse(try texts(homePage(learn: nil)).contains("Learn Watchtower"))
+    private func navSelection(seen: [String: LearnSeenHow] = [:]) -> LearnSelection {
+        LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: Self.navCards), seen: seen))
     }
 
-    func testLinkOpensTheList() throws {
-        let view = homePage(learn: selection())
-        XCTAssertNoThrow(try view.inspect().find(button: "Learn Watchtower"))
-        XCTAssertThrowsError(try view.inspect().find(text: "Title inbox"), "no cards on Home")
+    // MARK: - Block
+
+    func testHiddenWithoutASelection() throws {
+        let page = homePage(learn: nil)
+        XCTAssertFalse(try texts(page).contains("Learn Watchtower"))
+        XCTAssertThrowsError(try page.inspect().find(LearnZoneView.self))
+    }
+
+    func testBlockShowsThreeCards() throws {
+        let selection = navSelection()
+        XCTAssertEqual(selection.home.count, 3)
+        let block = try homePage(learn: selection).inspect().find(LearnZoneView.self)
+        let strings = try block.findAll(ViewType.Text.self).map { try $0.string() }
+        for pick in selection.home {
+            XCTAssertTrue(strings.contains(pick.card.title), "\(strings)")
+            XCTAssertTrue(strings.contains(pick.card.text), "\(strings)")
+        }
+        XCTAssertTrue(strings.contains("Learn Watchtower"))
+        XCTAssertEqual(try block.findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Show me" }.count, 3)
+    }
+
+    /// "3 of N new to you", N = total − seen.
+    func testHeaderCounts() throws {
+        let cards = (1...12).map { Self.card("c\($0)", LearnArea.allCases[$0 % LearnArea.allCases.count], action: "nav:inbox") }
+        let seen = Dictionary(uniqueKeysWithValues: cards.prefix(4).map { ($0.id, LearnSeenHow.gotIt) })
+        let selection = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: cards), seen: seen))
+        XCTAssertEqual(selection.home.count, 3)
+        XCTAssertEqual(LearnZoneView.detail(selection), "3 of 8 new to you")
+        let strings = try texts(LearnZoneView(selection: selection, actions: .none) {})
+        XCTAssertTrue(strings.contains { $0.contains("3 of 8 new to you") }, "\(strings)")
+    }
+
+    /// One unseen card left: the block still shows it, counts it and its
+    /// button works.
+    func testOnePickBlock() throws {
+        let seen = Dictionary(uniqueKeysWithValues: Self.navCards.dropFirst().map { ($0.id, LearnSeenHow.gotIt) })
+        let selection = navSelection(seen: seen)
+        XCTAssertEqual(selection.home.map(\.id), ["inbox"])
+        let box = Box()
+        let page = homePage(learn: selection, actions: box.actions)
+        let block = try page.inspect().find(LearnZoneView.self)
+        XCTAssertEqual(LearnZoneView.detail(selection), "1 of 1 new to you")
+        XCTAssertTrue(try block.findAll(ViewType.Text.self).map { try $0.string() }.contains { $0.contains("1 of 1 new to you") })
+        XCTAssertEqual(try block.findAll(LearnBlockCard.self).count, 1)
+        try block.find(button: "Show me").tap()
+        XCTAssertEqual(box.value.primary, ["inbox"])
+    }
+
+    func testShowMeCallsPrimary() throws {
+        let box = Box()
+        let selection = navSelection()
+        let block = LearnZoneView(selection: selection, actions: box.actions) {}
+        try block.inspect().findAll(ViewType.Button.self) { try $0.labelView().text().string() == "Show me" }[1].tap()
+        XCTAssertEqual(box.value.primary, [selection.home[1].id])
+        XCTAssertEqual(box.value.gotIt, [])
+    }
+
+    /// The block's button is the Learn screen's own primary: Show me only for
+    /// a `nav:` card, the connect / turn-on label otherwise.
+    func testButtonLabelFollowsLearnPrimary() throws {
+        let cards = [
+            Self.card("connect", .communication, action: "connect:jira"),
+            Self.card("turn-on", .planning, action: "nav:ideas", requires: "feature:ideas"),
+            Self.card("nav", .setup, action: "nav:inbox")
+        ]
+        let selection = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: cards)))
+        XCTAssertEqual(Set(selection.home.map(\.id)), ["connect", "turn-on", "nav"])
+        let block = LearnZoneView(selection: selection, actions: .none) {}
+        func card(_ id: String) throws -> InspectableView<ViewType.View<LearnBlockCard>> {
+            try block.inspect().find(LearnBlockCard.self) { try $0.actualView().pick.id == id }
+        }
+        XCTAssertNoThrow(try card("connect").find(button: "Connect Jira"))
+        XCTAssertNoThrow(try card("turn-on").find(button: "Turn on"))
+        XCTAssertNoThrow(try card("nav").find(button: "Show me"))
+        XCTAssertThrowsError(try card("connect").find(button: "Show me"))
+        XCTAssertThrowsError(try card("turn-on").find(button: "Show me"))
+        let connect = try XCTUnwrap(selection.home.first { $0.id == "connect" })
+        XCTAssertEqual(LearnZoneView.buttonTitle(connect), LearnText.primaryTitle(.connect(source: "jira")))
+    }
+
+    /// See all asks Home for its one sheet (`HomeContent` hosts it).
+    func testSeeAllCallsTheClosure() throws {
+        var opened = 0
+        let block = LearnZoneView(selection: navSelection(), actions: .none) { opened += 1 }
+        try block.inspect().find(button: "See all ›").tap()
+        XCTAssertEqual(opened, 1)
+        XCTAssertThrowsError(try block.inspect().find(LearnAllSheet.self), "the block hosts no sheet")
+    }
+
+    func testNoGotItOnTheBlock() throws {
+        let block = LearnZoneView(selection: navSelection(), actions: .none) {}
+        XCTAssertThrowsError(try block.inspect().find(button: "Got it"))
     }
 
     func testListNewBadgeComesFirst() throws {
