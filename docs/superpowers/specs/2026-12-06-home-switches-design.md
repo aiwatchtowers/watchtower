@@ -1,0 +1,563 @@
+# Home with switches — two aligned columns, a day calendar, summaries instead of lists (design)
+
+**Target:** #1198. **Mockups:** [`docs/design/mockups/home-switches/index.html`](../../design/mockups/home-switches/index.html) with one PNG per screen and state next to it. The design was approved over three rounds (asks #1072, #1073, #1074; round 3 approved in ask #1077). Sample data only.
+
+Builds on: Home H2 in the Inbox redesign ([2026-11-28-inbox-redesign-design.md](2026-11-28-inbox-redesign-design.md) §5, D9), Home zones ([2026-10-19-home-zones-design.md](2026-10-19-home-zones-design.md)), [first-run.md](../../features/first-run.md) ("Home H2"), [learn.md](../../features/learn.md), [inbox-folders.md](../../features/inbox-folders.md) and [mobile-companion.md](../../features/mobile-companion.md).
+
+## Decisions
+
+| # | Decision | Source |
+|---|---|---|
+| D1 | A mockup at real-install volumes comes before any code. | ask #1072 |
+| D2 | Two columns with aligned edges. The left column (3 fr) holds Waiting for you, then Workbench. The right column (2 fr) holds Day, which spans both rows. Row 3 holds Learn Watchtower on the left and Watchman plus Numbers on the right. | ask #1073 |
+| D3 | Home gets a day calendar. The **Day** block replaces Daily brief. | ask #1073 |
+| D4 | Learn Watchtower comes back as a block, not a link. | ask #1073 |
+| D5 | "Older" means older than 7 days. | ask #1073 |
+| D6 | "Dismiss all older than 30 days" lives on Home. | ask #1073 |
+| D7 | The Inbox sidebar badge counts only New, not Older. | ask #1073 |
+| D8 | Home never adapts by itself to the weekday or the time of day. There is no time-of-day greeting, no "weekend, so here is Monday" and no automatic switch to weekly numbers. | ask #1074 |
+| D9 | The main blocks get explicit switches instead: Waiting for you **New / Older**, Day **Today / Tomorrow / Week**, Numbers **Today / Week**. The defaults are New, Today and Today. Each switch's choice is remembered across launches. | ask #1074 |
+| D10 | The header is "Home" and the date. | ask #1074 |
+| D11 | The round-3 mockup is approved: "do it". | ask #1077 |
+
+## Why
+
+Home H2 (v0.30.0) broke on a real install, for four reasons:
+
+- **The Workbench tile is uncapped.** It reuses `WorkbenchZoneView` unchanged, so it lists every ask of every workbench.
+- **Row 2 has huge empty boxes.** `HomeRowsLayout` gives all row-2 tiles one height with `maxHeight: .infinity`, so Watchman and Numbers grow to the Workbench tile's height.
+- **Waiting for you is flooded.** It fills with weeks-old assistant Slack drafts, each shown as a `Send to Slack` row.
+- **Brief and Numbers mislead.** The brief tile renders oddly on a day without meetings, and Numbers shows zeros.
+
+The approved design keeps the data and changes how it is presented. Each block shows a summary instead of a full list, old items fold away, and an empty block hides.
+
+## Goals
+
+1. **G1 — Layout** (D2). Two aligned columns, and no block taller than its content needs.
+2. **G2 — Waiting for you, New / Older** (D5, D6, D7, D9). Fresh items stay on top. Stale drafts move under Older and can be dismissed in one confirmed step. The badge counts only New.
+3. **G3 — Day** (D3, D9). An hour timeline for Today and Tomorrow, a seven-row Week, and the brief's urgent and due lines under the timeline.
+4. **G4 — Workbench summary.** Sessions ready to check first, then one line per workbench.
+5. **G5 — Learn block** (D4), with a new card, "Clear stale drafts".
+6. **G6 — Watchman and Numbers sized to content**, and Numbers with Today / Week (D9).
+7. **G7 — No automatic adaptation** (D8). The switches are the only way the view changes, and each choice is remembered (D9).
+
+## Non-goals
+
+- New data or AI. Every row and number comes from what Home or the Inbox already reads, with one exception: G2 needs the feed to say how old each waiting row is (Go, §"Go and interface changes").
+- Changing what waits. The set of things that wait on the owner (`waitingCounts`, `Card.Waiting`) stays exactly as it is. Only its split by age is new.
+- The Inbox screen's own list. It is unchanged, apart from what the badge counts (see Q2).
+- The iPhone. It has no Home tab. Its Inbox tab badge is unchanged unless the owner decides otherwise (Q1).
+
+## Anti-goals (a failure even if it works)
+
+- A waiting item that becomes unreachable. An Older row is always one click away, under Older and in the Inbox.
+- Dismiss that sends anything, or that dismisses without a confirmation naming the count.
+- A read failure drawn as an empty or all-clear state (failed ≠ all-clear, PROJ-01 spirit).
+- A block that grows into an empty sheet, or a view that changes by itself with the clock or the weekday.
+
+## Layout
+
+```
+Home
+Tuesday, December 8
+[banners and Getting ready: unchanged, above the grid]
+
+┌ WAITING FOR YOU [New · N|Older · M]   Inbox › ┐ ┌ DAY [Today|Tomorrow|Week]  Calendar › ┐
+│ up to 5 rows · N more new ›                   │ │ hour timeline (or 7 week rows)        │
+│ "M older than 7 days are under Older."        │ │                                       │
+└───────────────────────────────────────────────┘ │                                       │
+┌ WORKBENCH  1 ready · 2 running · 10 asks Open ›┐ │                                       │
+│ ready-to-check sessions (≤ 3) · Check         │ │ Urgent / Due today / overlaps         │
+│ one line per workbench (≤ 5) · N more ›       │ │ Whole brief ›                         │
+└───────────────────────────────────────────────┘ └───────────────────────────────────────┘
+┌ LEARN WATCHTOWER  3 of N new to you   See all ›┐ ┌ WATCHMAN  one line          Journal › ┐
+│ three cards · Show me                         │ ├ NUMBERS [Today|Week]                  ┤
+└───────────────────────────────────────────────┘ └───────────────────────────────────────┘
+Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the Learn block is hidden)
+```
+
+- **Grid** (replaces `HomeRowsLayout` on Home, which is deleted; `HomeColumnsLayout` stays for `ProjectDetailView`). The new layout is `HomeGridLayout`.
+  - Two columns, left 3 fr and right 2 fr, with `Spacing.page` between them.
+  - Rows 1–2: the left column stacks Waiting for you, then Workbench. The right column holds Day.
+  - Row 3: Learn on the left, and Watchman over Numbers on the right.
+- **Aligned edges** (D2).
+  - **Rows 1–2.** The left column's height is the sum of its blocks' natural heights. Day takes that height, and its timeline stretches to fill it (§Day).
+    - Day has a floor: its header, the switch, six hour rows of 44 pt (a 30-minute meeting keeps one readable line), and the lines under the timeline.
+    - When the floor is taller than the left column, the left column's last block (Workbench, or Waiting when Workbench is hidden) takes the difference, with its content top-aligned.
+  - **Row 3.** It is as tall as the taller side: Learn, or Watchman + `Spacing.page` + Numbers.
+    - When Learn is shorter, its cards stretch.
+    - When the right side is shorter, Numbers takes the difference. Watchman never stretches.
+  - No block has `maxHeight: .infinity`. `HomeTile.minHeight` goes away.
+- **Narrow** (< `HomeContent.twoColumnWidth`, 900 pt). One column in this order: Waiting for you, Day, Workbench, Learn, Watchman, Numbers, links. Each block takes its natural height. Day's timeline uses its floor of six 44 pt rows, or more when the day needs more.
+- **Above the grid, unchanged.** The account purge banners, the background AI card and Getting ready.
+- **Header** (D10). "Home" and the date line (`HomeContent.dateLine`, "Tuesday, December 8"). There is no greeting, and nothing in the header depends on the time.
+- **Refresh.** As today: `HomeCenter` re-reads on its GRDB observations and its 30 s tick, and `HomeInboxCenter` reads the feed each minute while Home shows (`TimelineView(.everyMinute)` → `.task(id:)`).
+
+## Switches (D8, D9)
+
+- **Control.** Each switch is a `KitSegmentedPicker` in its block's header:
+  - Waiting for you: "New · N" / "Older · M", each with its count;
+  - Day: Today / Tomorrow / Week;
+  - Numbers: Today / Week.
+- **State.** The state lives in one app-wide `HomeSwitches` value on `HomeCenter`, so it survives tab switches (review rules, "Lifecycle & state"). It is persisted per install in `UserDefaults` by a `HomeSwitchStore`, built like `GettingReadyStore` (same file, injectable `UserDefaults`):
+  - `home.waiting.view`: `new` | `older`, default `new`;
+  - `home.day.view`: `today` | `tomorrow` | `week`, default `today`;
+  - `home.numbers.view`: `today` | `week`, default `today`.
+- **Writes.** A press writes its key at once. No code path writes a key other than the owner's press. There is no time or weekday rule (D8).
+- **Unknown values.** A missing key, a value of another type or an unknown string reads as the default. Each switch decides this separately, and the store logs it once per launch (`home` logger, key name only). The value stays until the next press overwrites it. Test: `HomeSwitchStoreTests`.
+- **Day opened from Week.** Clicking a day in Week opens that day's timeline. What the switch then shows, and whether that is remembered, is open (Q3).
+
+## 1 · Waiting for you
+
+**Source.** As today: the Inbox feed's waiting group, read by `HomeInboxCenter` (the open Inbox's feed, else `HomeInboxCenter.readAside`: one whole feed with no folder and no limit, in the owner's zone), modelled by `HomeWaitingModel` on `InboxListModel`'s `.waiting` group under All. The approve gate's records come from `readHomeInboxRecords` as today.
+
+**The split** (D5). A waiting row is **Older** when its stamp is more than 7 × 24 h before the tower's read time. Go decides this (`Card.WaitingOlder`, `RefFacts.Older`, see "Go and interface changes"); Swift never recomputes it. A row's stamp is:
+
+- an approval's `created_at` (`Card.Stamp` of `a<id>`; for a row drawn by the Needs approval recipe's card, `RefFacts.Stamp` of its action);
+- a reminder's `remind_at`;
+- a waiting thread row's record time (`RefFacts.Stamp`, new);
+- any other waiting card's `Stamp`.
+
+**Header.** "WAITING FOR YOU", the switch "New · N" / "Older · M", and "Inbox ›" (opens the Inbox as the owner left it, `HomeInboxDestination.inbox`, unchanged). The counts work like this:
+
+- N + M equals the waiting group's count (`InboxListGroup.count`, folded thread rows included).
+- N is what the sidebar badge shows for the same feed (D7). Test: `HomeWaitingInboxTests.newCountIsTheBadge`.
+
+**New** (the default):
+
+- **Rows.** Up to 5, newest first by row stamp. This is a change: today Home keeps the Inbox's approval → reminder → other order.
+- **Row content.** Who or where, the gist, the age, and one button.
+  - **Who or where.** A person (`RefFacts.title`), a tool title ("Save automation") or a reminder's note.
+  - **Slack drafts.** A `send_slack_message` approval shows its addressee, "→ #channel" or "→ Colleague A", from the new `Approval.Recipient`. It never shows "Send to Slack". With no recipient (an unparseable draft) it keeps the tool title.
+  - **Gist.** The entry's detail: the approval's reason or summary, the card preview, the thread row's subtitle.
+  - **Age.** "25 min", "3 h", "2 d", from the row stamp. A due reminder shows its time ("16:00").
+- **Button.** One per row, with the rules unchanged (`HomeWaitingModel.press`): Approve only through the list's gate, Done on a due reminder, Reply or the row's own press on a thread row, Review otherwise.
+  - The first row's button is the block's one prominent button (`.kitPrimary`). The others are `.kitSecondary`.
+  - Rows are kit rows with no dividers (style guide). The mockup draws them that way.
+- **More.** Then "N more new ›" when more than 5 are New. It opens the Inbox on All (`HomeInboxDestination.all`).
+- **Older hint.** When M > 0, one grey line under the rows: "M older than 7 days are under **Older**."
+- **Empty.** "All clear — nothing waits for you." When M > 0, the older hint still follows it.
+
+**Older**:
+
+- **Lead line.** One line on top: "Older than 7 days, oldest first. Nothing here is sent until you approve it."
+- **Dismiss button.** "Dismiss all older than 30 days" (`.kitSecondary`) sits beside the lead line. It shows only while at least one **proposal** in the waiting group is older than 30 days (§Dismiss).
+- **Rows.** Up to 5, oldest first, with the age in amber (`Tone.warning`) and the button **Review** (opens its card, `HomeInboxDestination.card`). Older rows never offer Approve from Home: a draft weeks old is reviewed in its card first.
+- **More.** Then "N more in Inbox ›", which opens the Inbox on All.
+- **Empty.** "Nothing older than 7 days."
+
+**Read failure.** "Couldn't read the Inbox." with **Retry** (unchanged, `HomeInboxCenter.retry`), in both views and never All clear. The switch keeps its last counts, greyed out, and its numbers hide (`countDetail` today).
+
+**Before the first read.** "Reading the Inbox…" (unchanged).
+
+**Changes from v0.30.0:**
+
+- the switch and the two views;
+- New sorted newest first;
+- the older hint;
+- Older's own rows with Review only;
+- Dismiss;
+- Slack drafts named by their addressee;
+- the header's count moves into the switch.
+
+### Dismiss all older than 30 days (D6)
+
+- **Selection.** Every waiting **approval** row (`InboxCardClass.approval`, status `pending`) whose stamp is more than 30 × 24 h before now. This covers native cards and rows drawn by the Needs approval recipe. The selection is computed in Swift from the feed Home last read (`HomeDismissPlan`, Core, pure).
+  - Older reminders, thread rows and waiting artifacts are not touched, because the block text says "only rejects proposals".
+  - A failed approval (status `failed`) is not touched either: it already ran or failed, so there is nothing left to reject.
+- **Confirmation.** A `confirmationDialog` (a short blocking flow, style guide):
+  - title "Dismiss K proposals older than 30 days?";
+  - message "They are rejected and nothing is sent. They leave the Inbox and Home.";
+  - buttons "Dismiss K" (destructive) and "Cancel".
+  - K is the selection's size at the press.
+- **The write.** For each selected id, oldest first, one at a time, the existing reject path runs:
+  - Each reject is one `inbox.act` with `verb: approval`, `approval_verb: reject`, target `a<id>` on the app's tower (`InboxTowerWrites.act`, the writer `HomeInboxSender` already uses). `ActionStripViewModel.reject` is not called per row, because it refreshes the whole Inbox after each one.
+  - After the run, one refresh: the Inbox's view model when it is attached (its refresh also refreshes the badge), else the sidebar badge, as `HomeInboxSender` does.
+  - Without a tower it fails at once. Home never falls back to the CLI.
+  - In Go this is `actor.reject` → `tools.Registry.Reject` → `db.TransitionAgentAction(id, ["pending"], "rejected")`. It **never runs the tool**: only approve and retry reach `runTool`. The act target resolves from the id (`KindAction`), whichever card drew the row.
+  - Reject needs no AGENT-07 owner confirmation (only approve, retry and dismiss do), and no hub grant.
+  - No new verb and no `make gen-interface` change for this part.
+- **Progress.** While it runs, the button reads "Dismissing… i of K" and is disabled. The rows already rejected leave on the next read.
+  - The run lives in `HomeInboxCenter` (app-wide), so leaving Home does not stop it or lose its result. Test: `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation`.
+  - A second press while a run is going sends nothing.
+- **Results.**
+  - Go answers `already` for a row that is already rejected. That counts as done.
+  - Go refuses with `changed` for a row decided elsewhere meanwhile (approved from the phone or the Inbox). That is skipped. It is neither a failure nor reported, because the row is no longer waiting.
+  - Any other failure (a refusal or a transport error) is a failure.
+- **After the run.** One read. When anything failed, a line under the button: "Dismissed D of K. F couldn't be dismissed." with **Retry**, which re-plans from the current feed. Otherwise there is no line: the rows are simply gone.
+- **What stays.** The rejected rows keep status `rejected`, the value a one-by-one Reject writes today. Their chat sessions show it as "denied" (`chatstore` outcome words). Whether a bulk dismiss should be told apart is Q7.
+
+### Inbox badge counts only New (D7)
+
+- **Mac sidebar.** `ActionStripViewModel.sidebarBadge(_:)` reads a new `InboxRootModel.newBadge`: the shown folders' `waiting − waitingOlder` summed. Its readers are `towerBadge` and `AppState.towerInboxBadge`, whose `limit: 1` read carries every folder's counts, so no card list is needed.
+- **Local fallback.** The badge shown before the tower first answers (`SidebarCountsViewModel` `inboxStripCount` from the local `awaitingOwnerCount`) applies the same cutoff: an approval older than 7 days by `created_at` and a reminder older than 7 days by `remind_at` leave it. The badge then does not jump when the tower answers. Test: `SidebarCountsViewModelTests.testLocalBadgeLeavesOutOlder`.
+- **Re-reads.** The badge is re-read on its existing triggers and also on a new 5-minute tick (one `limit: 1` read), so a row that ages past 7 days with no write leaves the badge within 5 minutes. Test: `SidebarCountsViewModelTests.testBadgeTickRereadsTheTower`.
+- **Phone.** `InboxRootModel.badge` (all waiting) stays as it is for the phone (Q1).
+
+## 2 · Day — the day calendar and the brief (D3)
+
+**Source.**
+
+- **Events.** The calendar read Home already does (`HomeFeedQueries.read` → `HomeFeedData.events`, `CalendarQueries.fetchEvents`), with a wider window: from the Monday of the current week (or today, if earlier) to the later of the next Monday and today + 2 days. Then one look-ahead query for the next meeting, up to 14 days from now.
+- **Filter.** Unchanged: `isShownEvent` drops all-day, cancelled and declined events.
+  - All-day events that are not cancelled or declined are now read too (new `isShownAllDay`), for the all-day line.
+  - Numbers keeps excluding all-day events.
+- **Brief.** Urgent items come from today's brief as today (`HomeBriefOfTheDay.urgent`, from `HomeInboxCenter`'s feed).
+- **Targets.** Due lines come from the targets read (`dueTargets`, `project_id IS NULL`, the PROJ-01 marker kept). It is widened to the end of tomorrow for "Due tomorrow:".
+- **Builder.** A pure Core builder (`HomeDayBuilder`) turns these into `HomeDayTimeline`, `HomeWeekSummary` and `nextMeeting`.
+
+**Header.** "DAY", the switch, and "Calendar ›" (opens the Calendar tab). The title line by view:
+
+- Today: "Today  Tue, Dec 8 · 4 meetings · 3 h · now 11:20";
+- Tomorrow: "Tomorrow  Wed, Dec 9 · 2 meetings · 1.5 h";
+- Week: "This week  Dec 7 – Dec 13 · 15 meetings · 12 h".
+
+**Today and Tomorrow — the hour timeline:**
+
+- **Range.** From the whole hour before the first timed meeting to the whole hour after the last one ends. On Today, the range also reaches the current time when that is later. The range is clamped to the day (00:00–24:00 local, computed with `Calendar`, so a DST day has 23 or 25 hours).
+- **Height.** The range stretches over the block's height (§Layout), with a floor of 44 pt per hour.
+- **Meetings.** Each meeting is a block at its time with its start time, title and length.
+  - Overlapping meetings sit side by side in columns and are amber (`Tone.warning` tint). The others use the event tint.
+  - A click opens the meeting in Calendar (`HomeLink.calendarEvent`, as today).
+- **Now line.** A red line (`Tone.error`) at the current time. It shows on Today only.
+- **All-day events.** One line above the timeline: "All day: Company offsite, Colleague B out".
+- **Past midnight.**
+  - A meeting that runs past midnight is drawn to the bottom edge, and its label carries the real end ("23:00 → 01:30 Release window").
+  - On the next day's timeline it starts at the top edge with "→ 01:30".
+- **Under Today's timeline,** in this order:
+  - "Urgent:" with the brief's high-priority items;
+  - "Due today:" with the targets due today (one opens itself, several open Targets, as today);
+  - the overlaps on one line ("16:00 Contractor call overlaps Budget review");
+  - "Whole brief ›", which opens the brief in the Inbox and marks it read, as today.
+- **Before today's brief exists.** The readiness line (`HomeBriefZoneView.readinessLine`, "Brief at 8:00 AM") takes Urgent's place, and the due lines come from the targets directly, as today. "Whole brief ›" hides until the brief exists.
+- **Under Tomorrow's timeline.** "Due tomorrow:" and the overlaps line.
+- **Overdue.** Whether "Overdue:" stays is Q6.
+- **No meetings.** "No meetings", then "Next meeting: Mon 14, 09:30 Release sync". This is the first shown meeting after now in the next 14 days, and the line is left out when there is none. The view never switches by itself (D8).
+- **Only all-day events.** The all-day line, then "No meetings" and the next meeting line.
+
+**Week:**
+
+- **Rows.** Seven rows, Monday to Sunday of the current week, in the owner's zone (C2). Each row has the day ("Mon 7"), "N meetings" (with " · K overlaps" when there are any), and the span "09:30 – 17:00". A day with no meetings reads "No meetings". Today's row is highlighted (the kit row's selected plate).
+- **Lines under the rows.** "Next meeting: …" (the same rule as above), then the grey hint "Click a day to see it on the timeline."
+- **Click.** Clicking a day opens its timeline (Q3).
+
+**Read failure.** "Couldn't read today's plan." with **Retry**, for the parts that failed. It is never an empty day (`HomeBriefZoneView.failedParts`, extended to the calendar in every view and to the brief only on Today).
+
+**Changes from v0.30.0:**
+
+- Daily brief becomes Day: the timeline, the switch and Week;
+- the next meeting looks up to 14 days ahead instead of the next day with meetings within 3 days;
+- the all-day line;
+- the overlaps line, which Home derives from the events, where today it derives no conflict;
+- "Due tomorrow:".
+
+## 3 · Workbench
+
+**Source.**
+
+- **Sessions.** The live session states (`HomeEnvironment.workbenchSessions`, from `SessionAgentStateCenter`).
+- **Asks.** The open asks with their workbench (`HomeQueries.workbench` → `WorkbenchAskRows`; `OwnerAsk.kind` is review, check, question or folder; `OwnerAsk.createdAt`).
+- **Coach.** The coach proposal (`HomeWorkbenchData.coach`, as today).
+- **PR.** One extra column from the same read: each ready session's PR, which is `targets.pr` of its `terminal_sessions.target_id`. It is "" when unbound.
+- **Builder.** A pure Core builder (`HomeWorkbenchSummary`) replaces `HomeWorkbenchBuilder`'s blocks for Home.
+
+**Header.**
+
+- The title is "WORKBENCH" with a summary: "1 ready · 2 running · 10 asks". A zero part is left out.
+- "Open ›" opens the Workbench tab, as today's "Open →". The arrow changes to "›" like the other blocks.
+
+**Ready to check** (top):
+
+- Up to 3 sessions in `readyToCheck`, oldest state first.
+- Each row has the session title (its task), then "workbench · ready to check", with " · PR #412" when the PR is known, and **Check**.
+- **Check** opens Branch review: `HomeLink.workbench(WorkbenchRoute(projectID:, pane: .review, subjectID: sessionID))`, the route Home uses today.
+
+**Per workbench** (below):
+
+- One line per workbench with live sessions or open asks.
+  - **Name.**
+  - **Activity.** "2 running · 4 asks · 3 questions, 1 review": the working sessions, the open asks, and the asks by kind.
+  - **Oldest.** The age of its oldest open ask ("oldest 3 h"), amber when older than 7 days.
+- **Order.** The workbench with the oldest ask comes first. Workbenches with no ask follow, by name.
+- **Cap.** Up to 5 lines, then "N more ›", which opens the Workbench tab.
+- **Click.** A line opens that workbench with its "Waiting for you" stack: the sessions panel shown and the oldest ask opened, as the Analytics hint's **Open Waiting for You** does (`WorkbenchesViewModel+Asks`).
+
+**Coach.** "Coach suggests" stays one line at the bottom with Accept / Decline (and Open in Analytics), unchanged.
+
+**Empty.** With no sessions and no asks there is no block, as today (`HomeSnapshot.showsWorkbench`). The left column is then Waiting for you alone.
+
+**Read failure.** One line, "Couldn't read the workbench." with **Retry** (`homeCenter.rereadNow`). It is never empty. The live sessions still show.
+
+**Changes from v0.30.0:**
+
+- a summary instead of every session and every ask of every workbench;
+- the ready-to-check rows with Check;
+- the header summary;
+- Retry on the error line.
+
+## 4 · Learn Watchtower (D4)
+
+**Source.** `LearnCenter.zone` (`LearnSelection`) as today:
+
+- `home` holds up to three unseen cards;
+- `total` and `seenCount` give the header;
+- `sections` feeds See all.
+
+**Header.** "LEARN WATCHTOWER", then "3 of N new to you", where N = `total − seenCount`. "See all ›" opens `LearnAllSheet`, unchanged.
+
+**Cards.**
+
+- Three cards side by side. Each has its title, one line of text and **Show me**, the card's primary action (`LearnZoneActions.primary`, recording `action`, LEARN-01).
+- There is no Got it on the block: it stays in See all.
+- The cards are `Card` surfaces.
+
+**New card.** "Clear stale drafts", added in `docs/guide/features/home.md` under Waiting for you:
+
+```
+<!-- learn
+id: home-clear-stale-drafts
+title: Clear stale drafts
+text: Dismiss old assistant drafts from Home in one step: **Older**, then **Dismiss all older than 30 days**.
+area: communication
+level: basics
+kind: feature
+since: next
+action: nav:home
+-->
+```
+
+**All seen.** When `home` is empty and `total > 0`, there is no block, and "Learn Watchtower" appears at the end of the links line. It opens See all, as today's link does. What fills row 3's left side then is Q4.
+
+**Failed or empty catalog.** No block and no link, as today.
+
+**Changes from v0.30.0.** Learn is a block again (it was a link since H2). The link shows only while the block is hidden.
+
+## 5 · Watchman
+
+**Source.** As today: `HomeSnapshot.watchman` (`WatchmanNightCounts`) and `watchmanOff`.
+
+**Content.**
+
+- One line: "Night: 4 decisions · 1 unsure" (`WatchmanJournalCopy.homeRow`), with the unsure part amber, or "Quiet night, nothing to decide.".
+- "Journal ›" on the right opens the journal in the Inbox, unchanged.
+- The block never stretches (§Layout).
+
+**Off.** "Watchman decides for the sessions you hand to it." with **Turn On** (Settings → Profile → Watchman, unchanged). Journal › is hidden.
+
+**Read failure.** Today a failed read (`HomeCenter.watchmanNight` catches it) leaves the night nil, so the tile shows the quiet line: a failure drawn as all-clear. This spec adds `HomeWatchmanRead.failed`. The line then reads "Couldn't read last night." with **Retry** (`homeCenter.rereadNow`), and it is never quiet and never off (C11).
+
+**Changes from v0.30.0.**
+
+- Sized to content instead of a 150 pt tile.
+- Copy: `quietLine` becomes "Quiet night, nothing to decide.", and `offLine` drops ", and writes a journal each night".
+
+## 6 · Numbers
+
+**Source.** `HomeNumbersQueries.read`, which gains a range: today (start of day → +1 day) or the current week (Monday 00:00 → next Monday 00:00, local). AI spend comes from `HomeCenter.aiSpend`:
+
+- for Today, `usage llm --since today`, as now;
+- for Week, `usage llm --since week`, a new period value (Monday 00:00 local to now) in `cmd/usage_llm.go` and in `LLMUsagePeriod`.
+
+**Header.** "NUMBERS" and the switch Today / Week (D9). It was "Today in numbers".
+
+**Cells** (a four-column row, wrapping on narrow):
+
+- messages to me / sent;
+- meetings and hours ("4 · 3 h", caption "meetings · 3 h");
+- AI spend, where the value itself is the link to Usage → Watchtower;
+- targets new / done (the same source as today's "workbench targets new / done"; see Q8);
+- meetings recorded, only when it is above 0.
+
+The Claude plan cell (5 h · week) is removed: the limits are in the status bar.
+
+**Zeros.** A zero shows as **0**. Nothing switches to Week by itself (D8).
+
+**Read failure.** "—", per field, as today.
+
+**Changes from v0.30.0:**
+
+- the switch;
+- the week range;
+- the plan cell removed;
+- meetings recorded hidden at 0;
+- the captions shortened;
+- sized to content.
+
+## 7 · Links
+
+- **Content.** "Briefing · Day plan · Catch-Up · Digests" on one line under the blocks, each shown while its tab is visible, unchanged (`LinksZoneView`, `HomeLinksQueries`).
+- **Learn Watchtower.** It joins the line only while the Learn block is hidden.
+- **Failure.** A failed links read says so, as today.
+- **Help line.** The "Stuck? Press ⌘/" help line under the page is not drawn in the approved mockup (Q5).
+
+## Go and interface changes
+
+All changes are additive. `FeedVersion` does not bump.
+
+- **`internal/tower/api`** (`inbox.go`):
+  - `Card.WaitingOlder int` (`json:"waiting_older,omitempty" swift:"zero"`): the part of `Card.Waiting` whose rows are older than 7 × 24 h at the read.
+  - `Folder.WaitingOlder int`: the folder's cards summed, the same shape as `Folder.Waiting`.
+  - `FolderMore.WaitingOlder int`: the part of `FolderMore.Waiting` that the cut cards held.
+  - `RefFacts.Stamp string` (RFC 3339 UTC): the record's own time, an inbox item's message time or an action's `created_at`.
+  - `RefFacts.Older bool`.
+  - `Approval.Recipient string`: a `send_slack_message` draft's addressee label ("#channel", a person's name, from the same `slackProposal` that writes the "To:" summary line), "" for other tools and for a draft whose recipient does not resolve.
+- **`internal/inboxfeed`.**
+  - One cutoff, `olderThan = now − 7 × 24 h`, taken once per feed build from the act/feed clock. It is used by `waitingCounts`'s new twin `waitingOlderCounts` and by each card's builder.
+  - An approval's or reminder's whole `Waiting` is older or not. An artifact counts its waiting refs whose `Stamp` is older.
+  - The limit cut carries `WaitingOlder` into `FolderMore`.
+- **`internal/hub/slices/sources/inbox*`.** The new fields ride the `inbox_card-<id>` records as the other fields do. A record is at most a few bytes larger.
+- **`cmd/usage_llm.go`.** `--since week`. This is a CLI value only, not the interface.
+- **`make gen-interface`: yes.** The `api` types change, so the generated Swift (`WatchtowerInterface/…/Generated/`) and `internal/tower/interface_version.go` are regenerated, along with `api/testdata/Feed.json` (golden `-update`). `make gen-interface-check` must pass.
+- **WatchtowerInterface** (Swift, shared with the phone):
+  - `InboxRootModel.newBadge` (Mac sidebar) beside the unchanged `badge` (phone).
+  - `InboxListEntry` gains `older: Bool` and `stamp: Date?` from the card or ref, which `HomeWaitingModel` uses to split and sort.
+  - The Inbox list's own rendering does not change (Q2).
+- **The phone.** It reads the same feed through the hub, and has no Home. With this spec its Inbox tab badge and list are unchanged: it keeps `InboxRootModel.badge`. The new fields decode and are ignored. An older phone decodes a newer tower thanks to `swift:"zero"`/`omitempty`, and a newer phone decodes an older tower with zeros, which reads as "nothing older". No `make mobile-test` expectation changes unless Q1 changes the badge.
+- **No migration.** No table or column changes.
+
+## Behaviour changes to existing screens and APIs, each mapped to one ask
+
+| Change | Where | Ask |
+|---|---|---|
+| The grid (two aligned columns, Day spanning rows 1–2, row 3 Learn + Watchman/Numbers); `HomeRowsLayout` and `HomeTile.minHeight` go | `HomeView`, new `HomeGridLayout` | #1073 |
+| Daily brief becomes Day, with a timeline and Week | `HomeBriefZoneView` → `HomeDayZoneView` | #1073 |
+| Learn is a block again; the link shows only while the block is hidden | `LearnZoneView`, `LinksZoneView` | #1073 |
+| Waiting for you is split at 7 days (New / Older) | `HomeWaitingModel`, Go `WaitingOlder` | #1073 |
+| Dismiss all older than 30 days on Home (rejects proposals, sends nothing, confirms with the count) | `HomeInboxCenter`, `HomeDismissPlan` | #1073 |
+| The Mac sidebar badge counts only New | `ActionStripViewModel.sidebarBadge`, `InboxRootModel.newBadge`, the local fallback, the 5-minute tick | #1073 |
+| The three switches with their defaults, remembered in `UserDefaults` | `HomeSwitches`, `HomeSwitchStore` | #1074 |
+| No time-of-day greeting or weekday adaptation; the header is "Home" + date | `HomeContent.header` (already so; pinned by a test) | #1074 |
+| Numbers Today / Week with `usage llm --since week`; zeros shown, never an automatic switch | `NumbersZoneView`, `HomeNumbersQueries`, `cmd/usage_llm.go` | #1074 |
+| Numbers cells as drawn: plan cell removed, meetings recorded only above 0, shorter captions | `NumbersZoneView.cells` | #1077 |
+| Workbench summary (ready ≤ 3, per-workbench ≤ 5, header summary) | `WorkbenchZoneView`, `HomeWorkbenchSummary` | #1077 |
+| Slack drafts named by addressee | `Approval.Recipient`, `HomeWaitingModel` | #1077 |
+| Watchman sized to content, copy as drawn | `WatchmanHomeRow` | #1077 |
+| Watchman's read failure line (C11, the owner can overturn it) | `WatchmanHomeRow`, `HomeWatchmanRead.failed` | — (call C11, failed ≠ all-clear) |
+| The new Learn card "Clear stale drafts" | `docs/guide/features/home.md` | #1077 |
+
+## Calls I made (the owner can overturn any)
+
+- **C1. Go decides Older.** The badge reads a `limit: 1` feed with no cards, so the count must come from Go anyway. Having Go also mark each card and ref keeps one rule for the badge, Home and a future phone.
+- **C2. Week is Monday to Sunday, local.** This is what the mockup draws ("Mon–Sun"), whatever the locale's first weekday.
+- **C3. The 7- and 30-day boundaries are rolling** (7 × 24 h, 30 × 24 h), not calendar days.
+- **C4. The next meeting looks up to 14 days ahead.** With none, the line is left out.
+- **C5. Dismiss is a loop of the existing reject, one at a time, oldest first,** not a new bulk verb. No interface change, the first decision wins on each row, and a partial failure is per row.
+- **C6. The badge gets a 5-minute tower tick,** so aging alone moves it.
+- **C7. The first row's button is the block's one prominent button.** Rows are kit rows without dividers, so the repo mockup does not copy the canvas's row lines.
+- **C8. The switches are per install** (`UserDefaults.standard`), not per workspace: they are view preferences.
+- **C9. Day follows the left column's height,** within a floor. The left column's last block absorbs a taller Day.
+- **C10. Older rows offer Review only, never Approve.**
+- **C11. A failed Watchman read gets its own line** ("Couldn't read last night." + Retry) instead of today's quiet line, under the failed ≠ all-clear rule.
+
+## Failure modes and races
+
+| Path | Failure | Exit | Test |
+|---|---|---|---|
+| Feed read (Waiting for you) | the tower does not answer, or the read fails | "Couldn't read the Inbox." + Retry in New and Older; the switch counts hide; never All clear | `HomeViewTests.waitingReadFailed` (kept), `HomeViewTests.olderReadFailedNeverEmpty` |
+| Calendar or targets read (Day) | a source throws, or a table is missing mid-migration | "Couldn't read today's plan." + Retry for the parts that failed, in every view; never "No meetings" | `HomeViewTests.dayReadFailedNeverEmpty` (replaces `briefOfTheDayBeforeBriefAndOnReadFailure`) |
+| Brief read (Day, Today) | the Inbox read fails while the calendar reads | the timeline shows; the failure line names the brief with Retry; Urgent is not drawn as "none" | `HomeViewTests.dayBriefFailedKeepsTimeline` |
+| Workbench read | `HomeWorkbenchData.failed` | "Couldn't read the workbench." + Retry; live sessions still show; never "no block" | `HomeViewTests.workbenchReadFailed` |
+| Dismiss | one reject fails (refused, transport) | the run goes on; then "Dismissed D of K. F couldn't be dismissed." + Retry (re-plans from a fresh read) | `HomeInboxCenterTests.dismissPartlyFails` |
+| Dismiss | a row is approved meanwhile from the phone or the Inbox | Go's `changed` refusal; the row is skipped, not counted as a failure; the approval stands (first decision wins, `TransitionAgentAction` from `pending` only) | Go `TestAct_RejectAfterApproveIsChanged`; Swift `HomeInboxCenterTests.dismissSkipsADecidedRow` |
+| Dismiss | a row is already rejected (a double press, a second Mac window) | Go's `already`; counted done; a second press during a run sends nothing | `HomeInboxCenterTests.dismissTwiceSendsOnce` |
+| Dismiss | the owner leaves Home mid-run | the run continues in `HomeInboxCenter`; the result shows on return | `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation` |
+| Dismiss | no tower | fails at once with `TowerText.couldNotSend`; nothing is written; no CLI fallback | `HomeInboxCenterTests.dismissWithoutTowerSendsNothing` |
+| Dismiss | the tool would run | impossible by path: reject never reaches `runTool` | Go `TestAct_RejectNeverRunsTheTool` |
+| Watchman read | `watchmanNight` throws | "Couldn't read last night." + Retry; never the quiet line, never Turn On | `HomeViewTests.watchmanReadFailed` |
+| Switch store | a key is missing, of another type, or an unknown string | the default for that switch only; logged once; the next press overwrites it | `HomeSwitchStoreTests.unknownValueReadsDefault` |
+| Day timeline | no events | "No meetings" + the next meeting line (or none); no empty grid | `HomeDayBuilderTests.noEvents` |
+| Day timeline | only all-day events | the all-day line + "No meetings" | `HomeDayBuilderTests.allDayOnly` |
+| Day timeline | a meeting runs past midnight | clipped at 24:00 with its real end in the label; shown from 00:00 on the next day | `HomeDayBuilderTests.pastMidnight` |
+| Day timeline | a DST day | hours from `Calendar`, 23 or 25 rows; no duplicated or missing hour | `HomeDayBuilderTests.dstDay` |
+| 7-day boundary | a row crosses 7 days while Home is open | the next feed read (each minute while Home shows) moves it from New to Older; the badge follows within 5 minutes (C6) | Go `TestFeed_WaitingOlderSplitsAtSevenDays`; `HomeWaitingInboxTests.rowMovesToOlderOnTheNextRead` |
+| 30-day boundary | a row crosses 30 days between the confirmation and the run | the plan is fixed at the press (K ids); the run rejects exactly those, never more | `HomeDismissPlanTests.planIsFixedAtThePress` |
+| Midnight while Home is open | Today becomes tomorrow | `TimelineView(.everyMinute)` rebuilds; Today shows the new day; a remembered Tomorrow shows the new tomorrow (no automatic switch) | `HomeViewTests.midnightKeepsTheSwitch` |
+| Older tower, newer Mac | the feed has no `waiting_older` / `older` | decodes as 0 / false: everything is New, as in v0.30.0; nothing is hidden | `InboxRootModelTests.newBadgeWithoutWaitingOlder` |
+
+**Writers of the same data, and who wins:**
+
+- **`agent_actions` status.** Written by Home's Dismiss (reject), the Inbox's Approve/Reject, the phone's `inbox.act` through the hub, and the chat surfaces. `TransitionAgentAction` moves only from `pending`, so the first decision wins and the others get `changed` or `already`.
+- **The switch keys.** Written only by the owner's press on this Mac. The last press wins.
+
+## Inventory guards this touches (grep done)
+
+- **APPROVAL-01** (`docs/inventory/inbox-folders.md`): **intact.**
+  - Needs approval still draws every open approval.
+  - Home's Older shows them too, and nothing hides one.
+  - Dismiss closes them by an owner decision, the same transition a manual Reject makes.
+  - `TestApproval01_*` pass unchanged.
+- **STRIP-03** (`docs/inventory/reaction-commands.md`): **intact.** Reject goes through `inbox.act approval reject` → `Registry.Reject`, the path the Inbox's own Reject takes since the tower (`AgentActionFeed.towerDecide`). Home adds no new write path for agent-action rows.
+- **STRIP-01 / STRIP-02:** **intact.** The feed read stays one pure read, and the new fields are computed in it.
+- **AGENT-05 / AGENT-07** (`docs/inventory/agent-actions.md`): **intact.** Nothing is applied. Reject is not one of AGENT-07's gestures, and the Desktop carries no agent marker.
+- **PROJ-01** (`docs/inventory/workbench.md`): **intact.**
+  - Day's due lines keep `project_id IS NULL`, and Tomorrow's widened read keeps the `// BEHAVIOR PROJ-01` marker.
+  - The Workbench block reads asks and sessions as today.
+  - Numbers' targets new/done is the same count as today.
+- **LEARN-01** (`docs/inventory/learn.md`): **intact.** The new card follows the card contract (`TestGuideCardsValid`). Show me records `action` only from the owner's press.
+- **The badge.** Counting only what waits is not an inventory guard (it is a changelog line of 2026-11-30 under `reaction-commands.md`). Counting only New gets its own changelog line there with ask #1073. Expectation changes, none of them a guard:
+  - `SidebarCountsViewModelTests` (badge values in feeds with older rows);
+  - `ActionStripFeedTests.testBadgeIsTheRootModelBadge` (now `newBadge`).
+
+## Owner approval needed
+
+None of the guards above has to change. The phone badge (Q1) would change a phone contract. It is left unchanged here until the owner answers.
+
+## Tests to write
+
+- **Go**
+  - `internal/inboxfeed`:
+    - `TestFeed_WaitingOlderSplitsAtSevenDays` (rows at 7 d − 1 s and 7 d + 1 s);
+    - `TestFeed_FolderWaitingOlderSumsCards` (Σ `Card.WaitingOlder` = `Folder.WaitingOlder` ≤ `Folder.Waiting` on every feed case);
+    - `TestFeed_RefFactsStampIsTheRecordsTime`;
+    - `TestLimit_MoreCarriesWaitingOlder`;
+    - `TestApprovalText_SlackRecipient`;
+    - `TestAct_RejectNeverRunsTheTool`;
+    - `TestAct_RejectAfterApproveIsChanged`;
+    - new feed cases `waiting-older-*` in `testdata/inbox_feed_cases.json`.
+  - `internal/hub/slices/sources`: `TestInboxSource_RecordsMatchTheGoGolden` regenerated.
+  - `internal/tower/api`: golden regenerated.
+  - `cmd`: `TestUsageLLM_SinceWeekStartsMonday`.
+- **WatchtowerInterface**:
+  - `InboxRootModelTests.testNewBadgeLeavesOutOlder`;
+  - `InboxRootModelTests.newBadgeWithoutWaitingOlder`;
+  - `InboxRootModelTests.testPhoneBadgeUnchanged`;
+  - `InboxListModelTests.testEntriesCarryOlderAndStamp`.
+- **Core (`Tests/Core`)**:
+  - `HomeSwitchStoreTests` (defaults, remembered, unknown value);
+  - `HomeDayBuilderTests` (range, overlaps in columns, now line only on Today, no events, all-day only, past midnight, DST, next meeting within 14 days);
+  - `HomeWeekSummaryTests` (Mon–Sun, counts, overlaps, today flagged);
+  - `HomeWorkbenchSummaryTests` (ready ≤ 3, per-workbench order and cap 5, ask kinds, amber after 7 d, zero parts left out);
+  - `HomeDismissPlanTests` (pending approvals > 30 d only, recipe-drawn rows included, reminders, thread rows and failed rows excluded, fixed at the press);
+  - `HomeNumbersQueriesTests.testWeekRange`.
+- **Desktop tests**:
+  - `HomeViewTests`, rewritten: the grid order; narrow order; the switch views; All clear; Older empty; the older hint; Dismiss confirmation text with K; partial-failure line; Day failure; Day with no meetings; Workbench failure; Learn hidden → link; Watchman off; Numbers zero shows 0; the header has no greeting.
+  - `HomeWaitingInboxTests`: New count = badge; newest first; Slack addressee; the row moves to Older.
+  - `HomeInboxCenterTests` (dismiss cases above).
+  - `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation`.
+  - `SidebarCountsViewModelTests` (local fallback, 5-minute tick).
+  - `LearnZoneViewTests` rewritten for the block.
+  - DesignShots `home-*` re-shot from these mockups, with `DesignShotFixtures+Home` gaining the states.
+
+## Docs to update
+
+- **`docs/guide/features/home.md`.** Rewrite "How it works" for the grid. Add a switches paragraph, a section for each block (Day replaces Daily brief; Numbers replaces Today in numbers) and Dismiss. Add the new learn card.
+  - The `home-daily-brief` card is replaced by `home-day` (`replaces: [home-daily-brief]`, with `changed`).
+  - `home-waiting` gets `changed` for New / Older.
+- **`docs/guide/features/inbox.md`.** The sidebar badge counts what waited less than 7 days; older items are under Home's Older and still in the Inbox.
+- **`docs/features/first-run.md`.** A "Home with switches" section after "Home H2", which amends H2's layout (ask #1073) and points here.
+- **`docs/features/README.md`.** Update the first-run and learn summaries (Learn is a Home block again).
+- **`docs/features/learn.md`.** The Summary and Desktop bullets: the block, and the link only while it is hidden.
+- **`docs/design/desktop-style-guide.md`.** The Home exception becomes: two aligned columns at 3 : 2, Day spanning rows 1–2, row 3 Learn and Watchman/Numbers, no stretched tiles, one column below 900 pt (asks #1073, #1074).
+- **`docs/inventory/reaction-commands.md`.** A changelog line: the badge counts New only (ask #1073), no guard relaxed.
+
+## Open questions
+
+- **Q1.** Should the iPhone's Inbox tab badge also count only New, as the Mac sidebar now does? This spec leaves it counting all waiting.
+- **Q2.** Should the Inbox screen's own "Waiting for you" group split or fold rows older than 7 days? This spec leaves the Inbox list unchanged, and "N more in Inbox ›" opens All.
+- **Q3.** After clicking a day in Week, what does the Day switch show for a day that is neither today nor tomorrow, and is that day remembered across launches?
+- **Q4.** When every Learn card is seen and the block hides, what fills row 3's left side? The states mockup draws one possibility, marked as a proposal: Numbers on the left (3 fr) and Watchman on the right (2 fr), with Watchman taking Numbers' height and its line at the top.
+- **Q5.** The "Stuck? Press ⌘/ to ask, or open the User Guide." line under the page is not in the approved mockup. Keep it or drop it?
+- **Q6.** Today's Daily brief shows an "Overdue:" targets line. The approved Day block names only "Due today:". Keep "Overdue:" under Today's timeline?
+- **Q7.** Should proposals rejected by Dismiss all older than 30 days be told apart from a one-by-one Reject (today both are `rejected`, shown as "denied" in their chat)?
+- **Q8.** Numbers' "targets new / done" drops the word "workbench". Is it still workbench targets only (today's source), or all targets?
+- **Q9.** With the Workbench block hidden, Day's floor is usually taller than Waiting for you alone. The states mockup (`state-workbench-empty.png`) draws the rule in §Layout: Waiting takes the difference, which leaves an empty band under its rows. Is that acceptable, or should Day's timeline shrink below 44 pt per hour (with clipped labels on short meetings) so that both end at Waiting's height?
