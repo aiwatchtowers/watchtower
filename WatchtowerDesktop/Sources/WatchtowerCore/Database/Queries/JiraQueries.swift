@@ -535,55 +535,6 @@ package enum JiraQueries {
         )
     }
 
-    // MARK: - Activity
-
-    /// Count Slack messages by a user in a time range.
-    package static func fetchSlackMessageCount(_ db: Database, userID: String, from: Date, to: Date) throws -> Int {
-        let fromUnix = from.timeIntervalSince1970
-        let toUnix = to.timeIntervalSince1970
-        return try Int.fetchOne(
-            db,
-            sql: """
-                SELECT COUNT(*)
-                FROM messages
-                WHERE user_id = ? AND ts_unix >= ? AND ts_unix < ?
-                """,
-            arguments: [userID, fromUnix, toUnix]
-        ) ?? 0
-    }
-
-    /// Sum meeting hours from calendar_events for a user in a time range.
-    /// Returns 0 if the table does not exist or is empty.
-    package static func fetchMeetingHours(_ db: Database, userID: String, from: Date, to: Date) throws -> Double {
-        // Check if calendar_events table exists
-        let tableExists = try Bool.fetchOne(
-            db,
-            sql: """
-                SELECT COUNT(*) > 0
-                FROM sqlite_master
-                WHERE type = 'table' AND name = 'calendar_events'
-                """
-        ) ?? false
-        guard tableExists else { return 0 }
-
-        let fromStr = isoFormatter.string(from: from)
-        let toStr = isoFormatter.string(from: to)
-
-        // Sum duration in hours. Attendees is JSON array — check if userID appears.
-        return try Double.fetchOne(
-            db,
-            sql: """
-                SELECT COALESCE(SUM(
-                    (julianday(end_time) - julianday(start_time)) * 24.0
-                ), 0)
-                FROM calendar_events
-                WHERE start_time >= ? AND end_time <= ?
-                  AND (attendees LIKE ? OR attendees LIKE '%' || ? || '%')
-                """,
-            arguments: [fromStr, toStr, "%\(userID)%", userID]
-        ) ?? 0
-    }
-
     // MARK: - Without Jira Detection
 
     /// Channels that have digests in the period but no linked Jira issues.
@@ -651,67 +602,6 @@ package enum JiraQueries {
         }
 
         return (blocks: blocks, blockedBy: blockedBy, relatesTo: relatesTo)
-    }
-
-    // MARK: - Epics
-
-    /// Fetch all epic-type issues (non-deleted).
-    package static func fetchAllEpics(_ db: Database) throws -> [JiraIssue] {
-        try JiraIssue.fetchAll(
-            db,
-            sql: """
-                SELECT *
-                FROM jira_issues
-                WHERE issue_type_category = 'epic'
-                  AND is_deleted = 0
-                ORDER BY updated_at DESC
-                """
-        )
-    }
-
-    /// Fetch non-deleted issues belonging to an epic.
-    package static func fetchIssuesByEpicKey(
-        _ db: Database,
-        epicKey: String
-    ) throws -> [JiraIssue] {
-        try JiraIssue.fetchAll(
-            db,
-            sql: """
-                SELECT *
-                FROM jira_issues
-                WHERE epic_key = ?
-                  AND is_deleted = 0
-                ORDER BY
-                  CASE status_category WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END,
-                  priority,
-                  updated_at DESC
-                """,
-            arguments: [epicKey]
-        )
-    }
-
-    /// Fetch unique assignees (Slack ID + display name) for issues in an epic.
-    package static func fetchParticipantsForEpic(
-        _ db: Database,
-        epicKey: String
-    ) throws -> [(slackID: String, name: String)] {
-        let rows = try Row.fetchAll(
-            db,
-            sql: """
-                SELECT DISTINCT assignee_slack_id, assignee_display_name
-                FROM jira_issues
-                WHERE epic_key = ?
-                  AND assignee_slack_id != ''
-                  AND is_deleted = 0
-                ORDER BY assignee_display_name
-                """,
-            arguments: [epicKey]
-        )
-        return rows.compactMap { row in
-            guard let slackID: String = row["assignee_slack_id"],
-                  let name: String = row["assignee_display_name"] else { return nil }
-            return (slackID: slackID, name: name)
-        }
     }
 
     // MARK: - Helpers

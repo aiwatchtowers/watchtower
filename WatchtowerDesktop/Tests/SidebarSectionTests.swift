@@ -130,9 +130,9 @@ final class SidebarSectionTests: XCTestCase {
     /// the owner set it — nothing closes.
     func testExpandingSectionKeepsOtherSectionsFolds() {
         let updated = SidebarView.expandingSection(
-            for: .digests, in: ["today": true, "analytics": true]
+            for: .digests, in: ["today": false, "analytics": true]
         )
-        XCTAssertEqual(updated, ["today": true, "analytics": false])
+        XCTAssertEqual(updated, ["today": false, "analytics": false])
     }
 
     /// A cold launch has no last-seen selection: the persisted folds stand.

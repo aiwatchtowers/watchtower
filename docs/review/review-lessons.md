@@ -3603,3 +3603,14 @@ Entry format:
 - weak-dimension: docs/inventory hygiene — the #2625 lane edited PROJ-18's contract text inline without a Changelog line or guard-list additions, and its own review passed it.
 - rule-gap: a heuristic that reads git's logs should name, in the inventory text, the residual it accepts (C1's same-second-same-sha + explicit rebase onto it) so later reviewers do not reopen it; also "a first-line parser for ref logs must match `reflogCreation`'s birth definition (zero old sha OR `branch: Created from`)" (F2).
 - outcome: TBD
+
+## 2026-12-06 — feature/drop-execution-tabs (pure deletion: Desktop EXECUTION section — Project Map, Releases, Blockers, Workload — with its Go CLI twins, exclusive readers, three Jira feature flags and docs; 104 files +248/−10665; panel: prosecutor (6) + codex (2) + code-reviewer (3) + silent-failure (3) + pr-test-analyzer (8); judge verified by reading, no runs) — verdict: approve
+
+- contested: whether `GettingReadyZoneView.connectLine` would now render "Connect Linear to get Connections" (Linear's home destination moved from Blockers to Connections). Settled: no. `GettingReadyPolicy.entries` skips `.needsSource(.linear)`, so no Linear Connect row is ever built. [6]
+- contested: silent-failure's `watchtower jira workload` exiting 0 with the status output. Upheld as minor. cobra's `legacyArgs` checks unknown subcommands only on the root, so a non-root parent with `RunE` and no `Args` accepts any positional argument. No caller of the removed verbs remains; the fix is `Args: cobra.NoArgs`. [8/9]
+- false-positive: none dismissed outright. JiraQueries' dead fetchers (F4) were already dead on main, so they were kept as a nit rather than charged to the PR. [5]
+- miss: only code-reviewer and pr-test-analyzer caught that rewriting a test to fit the deletion weakened it. Removing the "delivery" key left `testExpandingSectionKeepsOtherSectionsFolds` with its only other section already collapsed, so an accordion regression would pass. The prosecutor and codex read the test edits as mechanical. [7]
+- weak-dimension: 7. In a deletion PR, tests rewritten off a deleted fixture need the same scrutiny as new tests.
+- rule-gap (candidate, dim 7): *when a deletion rewrites a surviving test to drop a removed case, check that the remaining fixture still exercises the property in the test's name (here: another section left OPEN that must stay open). An input that already matches the expected output proves nothing.*
+- rule-gap (candidate, dim 8): *a deletion PR greps for symbols it orphaned (models, test helpers, swiftlint baseline entries, feature-note reader lists) and removes them in the same change.* This PR left JiraSlackLink, insertLinearBlocks, 10 baseline entries and linear.md's reader list behind.
+- outcome: TBD

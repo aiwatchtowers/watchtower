@@ -33,7 +33,11 @@ var (
 var jiraCmd = &cobra.Command{
 	Use:   "jira",
 	Short: "Jira Cloud integration (multiple Atlassian sites supported)",
-	RunE:  runJiraStatus,
+	// A subcommand is matched before Args runs; anything left over is an
+	// unknown verb (e.g. the retired workload/blockers/project-map/releases)
+	// and must fail instead of falling through to the status screen.
+	Args: cobra.NoArgs,
+	RunE: runJiraStatus,
 }
 
 var jiraAddCmd = &cobra.Command{

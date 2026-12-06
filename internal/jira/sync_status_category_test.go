@@ -20,9 +20,8 @@ import (
 // TestSync_StoresStatusCategoryChangedAt reproduces board #184: every
 // jira_issues.status_category_changed_at stayed empty because the search
 // never asked Jira for statuscategorychangedate and convertIssue hard-coded
-// "". The value must be requested and stored in UTC (db.FormatJiraTime), the shape every
-// reader (the Go day counters, the Jira tools) can
-// parse.
+// "". The value must be requested and stored in UTC (db.FormatJiraTime), the
+// shape every reader (the Go day counters, the Jira tools) can parse.
 func TestSync_StoresStatusCategoryChangedAt(t *testing.T) {
 	database := openTestDB(t)
 	require.NoError(t, database.UpsertJiraBoard(db.JiraBoard{
