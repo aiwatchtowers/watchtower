@@ -84,9 +84,13 @@ final class InboxTuneSession: Identifiable {
 
     /// A conversation's kept draft changed (`ChatDraftStore.onChange`): the composer follows it while it still shows
     /// the text it last took, so a restore merges in and an applied send leaves, and what the owner typed since stays.
+    /// Not while this composer's own send is on its way: it settles its own field when the send is applied, and the
+    /// coordinator's settle of the kept draft (no composer on screen: the sheet blocked) is the same removal, so
+    /// following it too would cut the field twice. One remover per copy: the composer for the field, the coordinator
+    /// for the kept draft.
     func draftChanged(_ id: Int64) {
         guard id == conversation.conversationID, let kept = center?.drafts.draft(id).text else { return }
-        if composer.draft == followed, composer.draft != kept { composer.draft = kept }
+        if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept { composer.draft = kept }
         followed = kept
         updateHold()
     }

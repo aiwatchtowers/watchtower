@@ -1068,6 +1068,25 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(center.drafts.draft(3).text, "Hi again")
         XCTAssertEqual(second.composer.draft, "Hi again", "the sent text leaves the field once")
     }
+
+    /// The sheet goes blocked (chat access revoked) while its Send is on its way, with text typed after it: the
+    /// coordinator settles the kept draft (no composer on screen) and the hidden composer settles its own field, so
+    /// the field must not also follow the settle; closing the sheet then keeps "Hi again", never "again".
+    func testABlockedSheetsSendLeavesTheFieldAndTheKeptDraftOnce() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        type(made, "Hi")
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ self.tuneTurns().count == 1 }, "sent")
+        type(made, "Hi Hi again")
+        made.follow(Self.inputs(grant: ChatFixture.grant(chat: false, device: Self.phone)))
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi again", "the coordinator settles the kept draft once")
+        XCTAssertEqual(made.composer.draft, "Hi again", "the composer settles its own field once")
+        made.setVisible(false)
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi again", "closing keeps what was typed after the send")
+    }
 }
 
 /// A task's result, set on the main actor (`finished`).
