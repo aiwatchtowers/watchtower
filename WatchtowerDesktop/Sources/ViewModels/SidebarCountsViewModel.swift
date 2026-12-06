@@ -125,7 +125,6 @@ final class SidebarCountsViewModel {
         let read = Task { [weak self] in
             let badge = await towerInboxBadge()
             guard let self, generation == self.towerBadgeGeneration, let badge else { return }
-            self.towerBadgeKnown = true
             self.inboxStripCount = badge
         }
         towerBadgeRead = read
@@ -140,8 +139,6 @@ final class SidebarCountsViewModel {
     /// `ActionStripViewModel.sidebarBadge`); nil keeps the last count (no
     /// tower wired, or it did not answer).
     var towerInboxBadge: (@MainActor () async -> Int?)?
-    /// Once the tower has answered, the local count never replaces its badge.
-    private var towerBadgeKnown = false
 
     /// Reloads the counts on demand. The observation below only sees writes made
     /// by THIS process, so a feature that shells out to the CLI (Catch-Up's
@@ -261,13 +258,12 @@ final class SidebarCountsViewModel {
         let totalTrackCount: Int
         let unreadDigestCount: Int
         // var (not let): user-independent, so the zero path (no workspace user
-        // yet) still surfaces them, like inboxStripCount below.
+        // yet) still surfaces them.
         var unreadStreamCount: Int
         var unreadDecisionCount: Int
         let recommendationCount: Int
         let activeTaskCount: Int
         let overdueTaskCount: Int
-        var inboxStripCount: Int
         var memoryDisputedCount: Int
         var unacknowledgedRecapCount: Int
 
@@ -280,7 +276,6 @@ final class SidebarCountsViewModel {
             recommendationCount: 0,
             activeTaskCount: 0,
             overdueTaskCount: 0,
-            inboxStripCount: 0,
             memoryDisputedCount: 0,
             unacknowledgedRecapCount: 0
         )
@@ -296,9 +291,6 @@ final class SidebarCountsViewModel {
                 // pre-catchup_recaps schema like the reads below it.
                 let hasWaitingRecap = (try? CatchUpQueries.hasUnacknowledgedReady(db)) ?? false
                 let waitingRecap = hasWaitingRecap ? 1 : 0
-                // The Inbox badge is the tower's (`towerInboxBadge`, after
-                // this read): no Swift code counts the Inbox (spec §4.1).
-                let stripCount = 0
                 // Memory disputes, tolerant of a pre-memory schema.
                 let disputed = (try? MemoryQueries.fetchDisputedCount(db)) ?? 0
                 // Digests-tab feed counts, tolerant of a pre-stream/ideas schema.
@@ -310,7 +302,6 @@ final class SidebarCountsViewModel {
                 guard owner.isKnown else {
                     var zero = Counts.zero
                     zero.unacknowledgedRecapCount = waitingRecap
-                    zero.inboxStripCount = stripCount
                     zero.memoryDisputedCount = disputed
                     zero.unreadStreamCount = unreadStream
                     zero.unreadDecisionCount = unreadDecision
@@ -346,7 +337,6 @@ final class SidebarCountsViewModel {
                     recommendationCount: recCount,
                     activeTaskCount: taskCounts.active,
                     overdueTaskCount: taskCounts.overdue,
-                    inboxStripCount: stripCount,
                     memoryDisputedCount: disputed,
                     unacknowledgedRecapCount: waitingRecap
                 )
@@ -366,7 +356,8 @@ final class SidebarCountsViewModel {
         recommendationCount = c.recommendationCount
         activeTaskCount = c.activeTaskCount
         overdueTaskCount = c.overdueTaskCount
-        if !towerBadgeKnown { inboxStripCount = c.inboxStripCount }
+        // The Inbox badge is not here: only the tower's read sets it
+        // (`requestTowerBadge`); no Swift code counts the Inbox (spec §4.1).
         memoryDisputedCount = c.memoryDisputedCount
         unacknowledgedRecapCount = c.unacknowledgedRecapCount
     }
