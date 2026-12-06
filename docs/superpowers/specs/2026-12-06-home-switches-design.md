@@ -435,7 +435,7 @@ The Inbox screen's Waiting for you group (Mac and phone; both draw `InboxListMod
   - A click (Mac) or tap (phone) opens it in place: "▾ Older than 7 days · M", then the older rows in today's order, drawn exactly like the other rows of the list, with the same buttons (the Inbox, unlike Home, keeps Approve; C10 is Home-only). A second click closes it.
   - The open state is not remembered (C18): it lives in the list's view state (`ActionStripViewModel.olderOpen` on the Mac, `InboxPhoneList` state on the phone), as a card's "▸ N more threads" fold does, and closes on relaunch. Home's "N more in Inbox ›" sets it open.
   - **A selected row is never inside a closed fold** (Mac). Whenever the list's selected entry is an `Older` row under All, the fold opens and the row is scrolled into view. This covers every way in:
-    - Home's **Review** on an Older row (`HomeInboxDestination.card` → `ActionStripViewModel.open(folder:select:)`): a proposal or reminder opens Needs approval as today (no fold there, C17); a thread row or another card opens under All, where the fold opens on it;
+    - Home's **Review** on an Older row (`HomeInboxDestination.card` → `ActionStripViewModel.openFromHome(cardID:replyTo:)`, which always shows All without saving the filter): the card is selected under All, where the fold opens on its row;
     - a notification or another route that selects an older card;
     - the selected row aging past 7 days: the next feed read moves it to the fold, and the fold opens instead of the selection vanishing into it. The fold stays open until the owner closes it; it is still not remembered.
     - Tests: `InboxListPanelTests.reviewFromHomeOpensFoldOnTheRow`, `InboxListPanelTests.selectedRowAgingIntoOlderOpensFold`.
