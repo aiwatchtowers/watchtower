@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -125,52 +124,13 @@ func TestProj13_SoftPassesWhenTheRecordFails(t *testing.T) {
 	}
 }
 
-func TestAskGuardFullTextKeepsAShortMessageWhole(t *testing.T) {
+// TestAskGuardFullTextKeepsTheWholeMessage (#1202, ask #1094): a full
+// request is recorded whole, however long; only the outer whitespace goes.
+func TestAskGuardFullTextKeepsTheWholeMessage(t *testing.T) {
 	assert.Equal(t, "short", askGuardFullText("  short \n"))
-	exact := strings.Repeat("a", askGuardFullQuestionRunes)
-	assert.Equal(t, exact, askGuardFullText(exact))
-}
-
-// TestAskGuardFullTextKeepsTheStartAndTheEnd: a message past the cap keeps
-// its opening paragraph (the context) and its closing questions, cut at
-// paragraph boundaries around the cut mark, within the cap (#1202: the old
-// tail-only clip lost the start mid-sentence).
-func TestAskGuardFullTextKeepsTheStartAndTheEnd(t *testing.T) {
-	para := func(tag string) string { return tag + " " + strings.Repeat("слово ", 60) + "конец." }
-	var paras []string
-	for i := range 60 {
-		paras = append(paras, para(fmt.Sprintf("P%02d", i)))
-	}
-	paras[0] = "Ты прав, это не регрессия."
-	paras[len(paras)-1] = "Два вопроса: 1. A или B? 2. Ждать или отправлять?"
-	message := strings.Join(paras, "\n\n")
-	require.Greater(t, utf8.RuneCountInString(message), askGuardFullQuestionRunes)
-
-	got := askGuardFullText(message)
-
-	assert.LessOrEqual(t, utf8.RuneCountInString(got), askGuardFullQuestionRunes)
-	assert.True(t, strings.HasPrefix(got, "Ты прав, это не регрессия.\n\n"), "the start survives")
-	assert.True(t, strings.HasSuffix(got, "Два вопроса: 1. A или B? 2. Ждать или отправлять?"), "the end survives")
-	head, tail, ok := strings.Cut(got, askGuardCutMark)
-	require.True(t, ok, "one cut mark between the kept parts")
-	assert.NotContains(t, tail, askGuardCutMark)
-	for _, part := range append(strings.Split(head, "\n\n"), strings.Split(tail, "\n\n")...) {
-		assert.Contains(t, paras, part, "every kept paragraph is whole")
-	}
-}
-
-// TestAskGuardFullTextWithoutBreaksStaysWithinTheCap: one endless line has
-// no paragraph or word to cut at; the cut falls between runes, start and end
-// kept.
-func TestAskGuardFullTextWithoutBreaksStaysWithinTheCap(t *testing.T) {
-	message := "S" + strings.Repeat("я", 2*askGuardFullQuestionRunes) + "E"
-
-	got := askGuardFullText(message)
-
-	assert.Equal(t, askGuardFullQuestionRunes, utf8.RuneCountInString(got))
-	assert.True(t, strings.HasPrefix(got, "Sя"))
-	assert.True(t, strings.HasSuffix(got, "яE"))
-	assert.Contains(t, got, askGuardCutMark)
+	long := "Ты прав, это не регрессия.\n\n" + strings.Repeat("Контекст. ", 2000) + "\n\nДва вопроса: A или B?"
+	require.Greater(t, utf8.RuneCountInString(long), 2000)
+	assert.Equal(t, long, askGuardFullText("\n"+long+"\n"))
 }
 
 // TestProj13_OffWithFinishOffCallsNoModel: with both checks off — set in
