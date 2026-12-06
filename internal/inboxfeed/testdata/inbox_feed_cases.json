@@ -5650,7 +5650,8 @@
           }
         }
       ]
-    }
+    },
+    "desktop": true
   },
   {
     "name": "waiting-older-reminder",
@@ -5771,7 +5772,8 @@
           ]
         }
       ]
-    }
+    },
+    "desktop": true
   },
   {
     "name": "waiting-older-thread-rows",
@@ -6031,7 +6033,8 @@
           }
         }
       ]
-    }
+    },
+    "desktop": true
   },
   {
     "name": "waiting-older-limit",

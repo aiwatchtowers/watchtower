@@ -130,10 +130,13 @@ final class HomeWaitingInboxTests: XCTestCase {
     // MARK: - The badge's count (C13)
 
     /// Home's New and Older together count every waiting row: `Folder.waiting`
-    /// of the shown folders, on every Go case tried.
+    /// of the shown folders, on every Go case tried. The `waiting-older-*`
+    /// cases put rows on both sides; `waiting-older-limit` is left out of the
+    /// row parity because its limit cuts rows Go still counts.
     func testWaitingCountEqualsTheBadge() async throws {
         for name in ["desktop_rows_action_kinds", "desktop_folder_pane_reply_row", "desktop_rows_idea_refs",
-                     "desktop_folders_menu_tree"] {
+                     "desktop_folders_menu_tree", "waiting-older-approval", "waiting-older-reminder",
+                     "waiting-older-thread-rows"] {
             let (vm, _) = try await following(name)
             let feed = try XCTUnwrap(vm.towerFeed, name)
             let waiting = HomeWaitingModel(feed: feed, records: records(vm), now: Date())
@@ -141,9 +144,15 @@ final class HomeWaitingInboxTests: XCTestCase {
             let total = waiting.newCount + waiting.olderCount
             if name != "desktop_folders_menu_tree" { XCTAssertGreaterThan(total, 0, name) }
             XCTAssertEqual(total, InboxRootModel(feed: feed, platform: .mac).badge, name)
-            let cap = HomeWaitingModel.rowsShown
-            XCTAssertEqual(waiting.rows(.new, cap: cap).count + waiting.more(.new, cap: cap), waiting.newCount, name)
-            XCTAssertEqual(waiting.rows(.older, cap: cap).count + waiting.more(.older, cap: cap), waiting.olderCount, name)
+            // Swift's listed rows against Go's counts: nothing is hidden or
+            // cut on these cases, so every waiting row Go counts is listed,
+            // New beside N and Older beside M.
+            XCTAssertEqual(waiting.newRows.count, waiting.newCount, name)
+            XCTAssertEqual(waiting.olderRows.count, waiting.olderCount, name)
+            if name.hasPrefix("waiting-older") {
+                XCTAssertGreaterThan(waiting.newCount, 0, name)
+                XCTAssertGreaterThan(waiting.olderCount, 0, name)
+            }
         }
     }
 
