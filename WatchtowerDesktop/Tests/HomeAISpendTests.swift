@@ -41,7 +41,7 @@ final class HomeAISpendTests: XCTestCase {
         await usage.load()
         XCTAssertEqual(runner.argsSeen, [["usage", "llm", "--since", "today", "--json"]])
         XCTAssertEqual(runner.timeoutsSeen, [10])
-        XCTAssertEqual(center.aiSpend, HomeAISpend(
+        XCTAssertEqual(center.aiSpend(.today), HomeAISpend(
             value: "$119.90",
             tooltip: "Watchtower, your automations and chats — workbenches are on Usage → Watchtower"))
     }
@@ -53,20 +53,20 @@ final class HomeAISpendTests: XCTestCase {
         ])
         let (center, usage) = center { runner }
         await usage.load()
-        XCTAssertEqual(center.aiSpend.value, "≥ $119.90", "a lower bound wins over an estimate, as on the tab")
+        XCTAssertEqual(center.aiSpend(.today).value, "≥ $119.90", "a lower bound wins over an estimate, as on the tab")
         await usage.load()
-        XCTAssertEqual(center.aiSpend.value, "≈ $119.90")
+        XCTAssertEqual(center.aiSpend(.today).value, "≈ $119.90")
     }
 
     func testCLIErrorShowsDash() async throws {
         let good = try fixture()
         // Before the first read lands.
-        XCTAssertEqual(center { nil }.0.aiSpend, Self.unavailable)
+        XCTAssertEqual(center { nil }.0.aiSpend(.today), Self.unavailable)
 
         // No CLI at all.
         let (missing, missingUsage) = center { nil }
         await missingUsage.load()
-        XCTAssertEqual(missing.aiSpend, Self.unavailable)
+        XCTAssertEqual(missing.aiSpend(.today), Self.unavailable)
 
         // A failed command, the 10 s timeout and a binary gone missing; each
         // later success replaces the dash, and a failure after a success
@@ -79,27 +79,49 @@ final class HomeAISpendTests: XCTestCase {
             let runner = QueuedUsageRunner([.failure(failure), .success(good), .failure(failure)])
             let (center, usage) = center { runner }
             await usage.load()
-            XCTAssertEqual(center.aiSpend, Self.unavailable, "\(failure)")
-            XCTAssertNotEqual(center.aiSpend.value, "$0.00")
+            XCTAssertEqual(center.aiSpend(.today), Self.unavailable, "\(failure)")
+            XCTAssertNotEqual(center.aiSpend(.today).value, "$0.00")
             await usage.load()
-            XCTAssertEqual(center.aiSpend.value, "$119.90", "\(failure)")
+            XCTAssertEqual(center.aiSpend(.today).value, "$119.90", "\(failure)")
             await usage.load()
-            XCTAssertEqual(center.aiSpend, Self.unavailable, "\(failure)")
+            XCTAssertEqual(center.aiSpend(.today), Self.unavailable, "\(failure)")
         }
     }
 
+    /// The value itself is the link to Usage → Watchtower; the caption is
+    /// "AI spend" in both views.
     func testCellOpensUsageWatchtower() throws {
         var opened: [HomeLink] = []
-        let view = NumbersZoneView(numbers: HomeNumbers(), aiSpend: Self.unavailable) { opened.append($0) }
+        let open: (HomeLink) -> Void = { opened.append($0) }
+        let view = NumbersZoneView(numbers: HomeNumbers(), aiSpend: Self.unavailable, view: .today, onLink: open)
         let cell = NumbersZoneView.cells(HomeNumbers(), aiSpend: Self.unavailable)
         XCTAssertEqual(cell, [NumbersZoneView.Cell(
-            value: "—", caption: "AI spend today", tooltip: "AI spend unavailable", link: .usageWatchtower)])
-        let button = try view.inspect().find(ViewType.Button.self)
-        XCTAssertNoThrow(try button.find(text: NumbersZoneView.linkTitle),
-                         "the accent line is inside the whole-cell button")
-        XCTAssertNoThrow(try button.find(text: "AI spend today"))
+            value: "—", caption: "AI spend", tooltip: "AI spend unavailable", link: .usageWatchtower)])
+        let button = try view.inspect().find(ViewType.Button.self) { try $0.labelView().find(text: "—") != nil }
+        XCTAssertThrowsError(try button.find(text: "AI spend"), "the caption is not part of the link")
         try button.tap()
         XCTAssertEqual(opened, [.usageWatchtower])
+    }
+
+    /// Week's AI spend is its own read, `usage llm --since week`, and shows
+    /// only while Numbers shows Week.
+    func testWeekSpendReadsSinceWeek() async throws {
+        let todayRunner = QueuedUsageRunner([.success(try fixture())])
+        let weekRunner = QueuedUsageRunner([.success(try fixture(estimate: true))])
+        let today = LLMUsageViewModel(period: .today) { todayRunner }
+        let week = LLMUsageViewModel(period: .week) { weekRunner }
+        let center = HomeCenter(
+            readiness: ReadinessCenter(environment: FakeReadinessEnvironment()),
+            environment: FakeHomeEnvironment(),
+            store: GettingReadyStore(defaults: AppState.isolatedDefaults),
+            switchStore: HomeSwitchStore(defaults: AppState.isolatedDefaults),
+            spendUsage: today, spendUsageWeek: week)
+        await week.load()
+        XCTAssertEqual(weekRunner.argsSeen, [["usage", "llm", "--since", "week", "--json"]])
+        XCTAssertEqual(LLMUsageViewModel.args(for: .week), ["usage", "llm", "--since", "week", "--json"])
+        XCTAssertEqual(center.aiSpend(.week).value, "≈ $119.90")
+        XCTAssertEqual(center.aiSpend(.today), Self.unavailable, "Today's read is its own")
+        XCTAssertTrue(todayRunner.argsSeen.isEmpty)
     }
 
     func testOpenUsageWatchtowerSelectsTheTab() {

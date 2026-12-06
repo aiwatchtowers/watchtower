@@ -1,91 +1,103 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Home's today in numbers: muted — secondary values over tertiary captions
-/// in a two-column grid, no colour, no charts. A number whose source is off
-/// or absent (nil) is left out; a failed read shows "—". The header always
-/// shows. AI spend comes from `usage llm`, not the DB (`HomeCenter.aiSpend`),
-/// and opens Usage → Watchtower.
+/// Home's Numbers (Home switches spec, "6 · Numbers"): the title and the
+/// Today / Week switch, then one row of cells (four columns, wrapping when
+/// narrow) — muted values over tertiary captions, no colour, no charts. A
+/// zero shows as 0; a number whose source is off or absent (nil) is left
+/// out; a failed read shows "—". AI spend comes from `usage llm` for the
+/// shown period, not the DB (`HomeCenter.aiSpend`), and its value is the
+/// link to Usage → Watchtower. `numbers` nil: the shown range's read has not
+/// landed yet, so no cells — never the other range's numbers.
 struct NumbersZoneView: View {
-    let numbers: HomeNumbers
+    let numbers: HomeNumbers?
     var aiSpend: HomeAISpend = .unavailable
+    let view: HomeNumbersView
+    var onView: (HomeNumbersView) -> Void = { _ in }
     var onLink: (HomeLink) -> Void = { _ in }
 
-    /// One grid cell.
+    /// One cell.
     struct Cell: Equatable {
         let value: String
         let caption: String
-        /// The Claude plan's 5 h percentage, drawn as a thin bar.
-        var bar: Int?
         var tooltip: String?
-        /// Where a click on the cell goes; nil: not clickable.
+        /// Where a click on the value goes; nil: not clickable.
         var link: HomeLink?
     }
 
     var body: some View {
-        HomeZone(title: "Today in numbers") {
-            LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Spacing.cozy) {
-                ForEach(Self.cells(numbers, aiSpend: aiSpend), id: \.caption) { cell in
-                    cellView(cell)
+        VStack(alignment: .leading, spacing: Spacing.compact) {
+            header
+            if let numbers {
+                LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Spacing.cozy) {
+                    ForEach(Self.cells(numbers, aiSpend: aiSpend), id: \.caption) { cell in
+                        cellView(cell)
+                    }
                 }
+                .homeZoneInset()
+                .padding(.top, Spacing.small)
             }
-            .homeZoneInset()
-            .padding(.top, Spacing.small)
         }
+        .padding(.vertical, Spacing.medium)
+        .padding(.horizontal, Spacing.small)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        // As tall as the grid proposes: Numbers takes row 3's difference.
+        .homeZoneFill()
+        .card()
     }
 
-    /// The accent line under a linked cell's caption (the mockup's).
-    static let linkTitle = "Open Usage → Watchtower"
+    private var header: some View {
+        HStack(alignment: .center, spacing: Spacing.regular) {
+            HomeZoneTitle(title: "Numbers")
+            KitSegmentedPicker(
+                title: "Numbers view",
+                selection: Binding(get: { view }, set: { if $0 != view { onView($0) } }),
+                segments: [
+                    KitSegment(value: HomeNumbersView.today, title: "Today"),
+                    KitSegment(value: HomeNumbersView.week, title: "Week")
+                ])
+                .controlSize(.small)
+                .fixedSize()
+            Spacer(minLength: 0)
+        }
+        .homeZoneInset()
+    }
 
-    /// A cell with a link is one button over the whole cell, its accent
-    /// "Open Usage → Watchtower" line saying so; every cell carries its
-    /// tooltip. `.plain`, not `.kitQuiet`: the quiet style pads, tints and
-    /// fixes the size of its label, which would pull this cell out of line
-    /// with its grid neighbours and recolour its value.
-    @ViewBuilder
+    /// A linked cell's value is the button, underlined as a link; the
+    /// caption stays plain text. `.plain`, not `.kitQuiet`: the quiet style
+    /// pads and tints its label, which would pull the value out of line with
+    /// its neighbours.
     private func cellView(_ cell: Cell) -> some View {
-        if let link = cell.link {
-            Button { onLink(link) } label: { cellContent(cell) }
-                .buttonStyle(.plain)
-                .help(cell.tooltip ?? "")
-                .accessibilityHint("Opens Usage → Watchtower")
-        } else {
-            cellContent(cell)
-                .help(cell.tooltip ?? "")
-        }
-    }
-
-    private func cellContent(_ cell: Cell) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
-            Text(cell.value)
-                .font(.callout.weight(.medium).monospacedDigit())
-                .foregroundStyle(.secondary)
+            if let link = cell.link {
+                Button { onLink(link) } label: {
+                    value(cell.value).underline()
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens Usage → Watchtower")
+            } else {
+                value(cell.value)
+            }
             Text(cell.caption)
                 .font(.caption)
                 .foregroundStyle(.tertiary)
-            if cell.link != nil {
-                Text(Self.linkTitle)
-                    .font(.caption)
-                    .foregroundStyle(Color.accentColor)
-            }
-            if let bar = cell.bar {
-                ProgressView(value: Double(min(max(bar, 0), 100)), total: 100)
-                    .progressViewStyle(.linear)
-                    .controlSize(.mini)
-                    .tint(.secondary)
-            }
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
+        .help(cell.tooltip ?? "")
     }
 
-    private static let columns = [
-        GridItem(.flexible(), spacing: Spacing.medium, alignment: .topLeading),
-        GridItem(.flexible(), spacing: Spacing.medium, alignment: .topLeading)
-    ]
+    private func value(_ text: String) -> some View {
+        Text(text)
+            .font(.title3.weight(.semibold).monospacedDigit())
+            .foregroundStyle(.secondary)
+    }
+
+    /// Four columns at least 96 pt wide: one row as drawn, wrapping when narrow.
+    private static let columns = [GridItem(.adaptive(minimum: 96), spacing: Spacing.medium, alignment: .topLeading)]
 
     /// The cells in the mockup's order; a pair shows while either half has a
-    /// value or failed.
+    /// value or failed; meetings recorded only above 0.
     static func cells(_ numbers: HomeNumbers, aiSpend: HomeAISpend) -> [Cell] {
         let failed = numbers.failed
         func part(_ value: Int?, _ field: String) -> String? {
@@ -96,43 +108,33 @@ struct NumbersZoneView: View {
             cells.append(Cell(value: pair, caption: "messages to me / sent"))
         }
         if let meetings = part(numbers.meetings, "meetings") {
-            let hours = failed.contains("meetingHours") ? "—" : numbers.meetingHours.map(Self.hours)
-            let value = numbers.meetings == 0 || hours == nil ? meetings : "\(meetings) · \(hours ?? "")"
-            cells.append(Cell(value: value, caption: "meetings"))
+            cells.append(Cell(value: meetings, caption: meetingsCaption(numbers)))
         }
-        cells.append(Cell(value: aiSpend.value, caption: "AI spend today", tooltip: aiSpend.tooltip,
-                          link: .usageWatchtower))
-        if let plan = planCell(numbers) {
-            cells.append(plan)
-        }
+        cells.append(Cell(value: aiSpend.value, caption: "AI spend", tooltip: aiSpend.tooltip, link: .usageWatchtower))
         if let pair = pair(part(numbers.workbenchCreated, "workbenchCreated"),
                            part(numbers.workbenchDone, "workbenchDone")) {
-            cells.append(Cell(value: pair, caption: "workbench targets new / done"))
+            cells.append(Cell(value: pair, caption: "targets new / done"))
         }
-        if let recorded = part(numbers.meetingsRecorded, "meetingsRecorded") {
-            cells.append(Cell(value: recorded,
-                              caption: numbers.meetingsRecorded == 1 ? "meeting recorded" : "meetings recorded"))
+        if failed.contains("meetingsRecorded") {
+            cells.append(Cell(value: "—", caption: "meetings recorded"))
+        } else if let recorded = numbers.meetingsRecorded, recorded > 0 {
+            cells.append(Cell(value: String(recorded), caption: "meetings recorded"))
         }
         return cells
+    }
+
+    /// "meetings · 3 h"; "meetings" alone at 0 meetings or with no hours;
+    /// "meetings · —" when the hours failed.
+    private static func meetingsCaption(_ numbers: HomeNumbers) -> String {
+        if numbers.failed.contains("meetingHours") { return "meetings · —" }
+        guard let hours = numbers.meetingHours, numbers.meetings ?? 0 > 0 else { return "meetings" }
+        return "meetings · \(Self.hours(hours))"
     }
 
     /// "38 / 12"; one missing half reads "—"; both missing: no cell.
     private static func pair(_ lhs: String?, _ rhs: String?) -> String? {
         guard lhs != nil || rhs != nil else { return nil }
         return "\(lhs ?? "—") / \(rhs ?? "—")"
-    }
-
-    /// "41% · 63%" with "Claude 5 h · week", or one of them alone.
-    private static func planCell(_ numbers: HomeNumbers) -> Cell? {
-        if numbers.failed.contains("plan5h") || numbers.failed.contains("planWeek") {
-            return Cell(value: "—", caption: "Claude 5 h · week")
-        }
-        switch (numbers.plan5h, numbers.planWeek) {
-        case let (session?, week?): return Cell(value: "\(session)% · \(week)%", caption: "Claude 5 h · week", bar: session)
-        case let (session?, nil): return Cell(value: "\(session)%", caption: "Claude 5 h", bar: session)
-        case let (nil, week?): return Cell(value: "\(week)%", caption: "Claude week")
-        case (nil, nil): return nil
-        }
     }
 
     /// "3.5 h", "3 h".

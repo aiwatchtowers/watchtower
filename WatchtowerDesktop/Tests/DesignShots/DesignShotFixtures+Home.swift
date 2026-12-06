@@ -10,7 +10,7 @@ import WatchtowerTestSupport
 /// Inbox; Brief of the day from today's brief card (meetings, a conflict,
 /// what is urgent), or before it, the meeting in progress, later today, the
 /// targets due and tomorrow; two workbenches with sessions, an ask and the
-/// coach proposal; Watchman's night; today in numbers; the links line. The
+/// coach proposal; Watchman's night; Numbers for today or the week; the links line. The
 /// clock and the zone are fixed (Monday 2026-10-19 10:40 UTC), so the times
 /// never move.
 @MainActor
@@ -39,7 +39,8 @@ enum HomeShotFixtures {
         workbenchHidden: Bool = false,
         brief: HomeBrief = .today,
         dayView: HomeDayView = .today,
-        watchmanOff: Bool = false
+        numbersView: HomeNumbersView = .today,
+        watchman: WatchmanShot = .night
     ) -> AnyView {
         var zone = gettingReady ? Self.gettingReady : .hidden
         if backgroundAI != nil, case let .shown(cards, rows) = zone {
@@ -48,12 +49,14 @@ enum HomeShotFixtures {
         do {
             return AnyView(HomeContent(
                 snapshot: try snapshot(
-                    gettingReady: zone, brief: brief, watchmanOff: watchmanOff, workbenchHidden: workbenchHidden),
+                    gettingReady: zone, brief: brief, watchman: watchman, workbenchHidden: workbenchHidden),
                 today: now, calendar: calendar,
-                onLink: { _ in }, onHideGettingReady: {}, switches: HomeSwitches(waiting: waitingView, day: dayView),
+                onLink: { _ in }, onHideGettingReady: {},
+                switches: HomeSwitches(waiting: waitingView, day: dayView, numbers: numbersView),
                 inbox: try inbox.state(), dismiss: dismiss, brief: try brief.state(),
                 purges: purges, learn: learn,
-                aiSpend: HomeAISpend(value: "≥ $6.40", tooltip: LLMUsagePresentation.homeAISpendTooltip),
+                aiSpend: HomeAISpend(value: numbersView == .week ? "≥ $31.20" : "≥ $6.40",
+                                     tooltip: LLMUsagePresentation.homeAISpendTooltip),
                 backgroundAI: backgroundAI))
         } catch {
             XCTFail("home shot fixture failed: \(error)")
@@ -84,8 +87,11 @@ enum HomeShotFixtures {
         return .shown(cards: cards, sourceRows: [GettingReadySourceRow(source: .jira, features: [.jira])])
     }()
 
+    /// Watchman's block: last night's counts, a quiet night, off, or a failed read.
+    enum WatchmanShot { case night, quiet, off, failed }
+
     private static func snapshot(
-        gettingReady: GettingReadyZone, brief: HomeBrief, watchmanOff: Bool, workbenchHidden: Bool = false
+        gettingReady: GettingReadyZone, brief: HomeBrief, watchman: WatchmanShot, workbenchHidden: Bool = false
     ) throws -> HomeSnapshot {
         let asks = try TestDatabase.create().write { db in
             let acme = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
@@ -114,11 +120,17 @@ enum HomeShotFixtures {
         numbers.messagesSent = 12
         numbers.meetings = 4
         numbers.meetingHours = 3.5
-        numbers.plan5h = 41
-        numbers.planWeek = 63
         numbers.workbenchCreated = 5
         numbers.workbenchDone = 3
         numbers.meetingsRecorded = 1
+        var week = HomeNumbers()
+        week.messagesToMe = 164
+        week.messagesSent = 71
+        week.meetings = 15
+        week.meetingHours = 12
+        week.workbenchCreated = 18
+        week.workbenchDone = 11
+        week.meetingsRecorded = 0
         return HomeSnapshot(
             gettingReady: gettingReady, firstSync: nil, feed: feed(failed: brief == .readFailed ? [.calendar] : []),
             day: day,
@@ -137,9 +149,12 @@ enum HomeShotFixtures {
                 HomeLinkRow(kind: .digests, title: "Digests", status: nil, highlighted: false, link: .feature(.digests))
             ],
             numbers: numbers,
-            watchman: watchmanOff ? nil : WatchmanNightCounts(start: now.addingTimeInterval(-12 * 3600), decided: 4,
-                                                              unsure: 1, waiting: 0),
-            watchmanOff: watchmanOff)
+            numbersWeek: week,
+            watchman: watchman == .night
+                ? WatchmanNightCounts(start: now.addingTimeInterval(-12 * 3600), decided: 4, unsure: 1, waiting: 0)
+                : nil,
+            watchmanOff: watchman == .off,
+            watchmanFailed: watchman == .failed)
     }
 
     /// Day's sample week (the mockup's): today two overlapping meetings in
