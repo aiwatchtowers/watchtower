@@ -661,6 +661,8 @@ package final class ActionStripViewModel {
     /// The "Older than 7 days · M" fold is open (All only, Home switches §8):
     /// view state, never saved; a selected older row opens it, a feed without one closes it.
     package internal(set) var olderOpen = false
+    /// Bumped when the fold opened for the selected row: the panel scrolls to it (never on the owner's own open).
+    package internal(set) var olderScrollRequests = 0
 
     /// Leaving the Inbox folds back an Earlier a route opened; a row
     /// selected in it gives way to the first waiting row (no read mark), so

@@ -290,6 +290,26 @@ final class InboxListPanelTests: XCTestCase {
         XCTAssertFalse(fx.vm.olderOpen, "never a standing condition")
     }
 
+    /// The owner's own open of the fold with a New row selected asks for no
+    /// scroll (the list stays on the rows just opened); an open for the
+    /// selected row does.
+    func testManualOpenRequestsNoScroll() async throws {
+        let fx = try await fixture(try InboxListFeeds.olderFold())
+        await fx.vm.selectListEntry("a1", byOwner: true)
+        let before = fx.vm.olderScrollRequests
+        fx.vm.toggleOlderFold()
+        XCTAssertTrue(fx.vm.olderOpen)
+        XCTAssertEqual(fx.vm.olderScrollRequests, before, "a manual open never scrolls back to the New row")
+        fx.vm.toggleOlderFold()
+
+        var aged = try InboxListFeeds.olderFold()
+        let index = try XCTUnwrap(aged.cards.firstIndex { $0.id == "a1" })
+        aged.cards[index].waitingOlder = 1
+        fx.vm.receiveTowerFeed(aged)
+        XCTAssertTrue(fx.vm.olderOpen)
+        XCTAssertEqual(fx.vm.olderScrollRequests, before + 1, "the fold opened for the selected row scrolls to it")
+    }
+
     func testFoldStaysOpenOnReload() async throws {
         let fx = try await fixture(try InboxListFeeds.olderFold())
         fx.vm.toggleOlderFold()

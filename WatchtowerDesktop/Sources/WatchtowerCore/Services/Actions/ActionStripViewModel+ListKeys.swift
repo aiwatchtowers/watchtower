@@ -62,13 +62,14 @@ extension ActionStripViewModel {
     /// Runs `change` (a selection, a feed, a filter); when it moved the
     /// selection into the Older fold (another row selected there, or the
     /// selected row moved in by a read or a filter), the fold opens and the
-    /// panel scrolls the row into view. A selection that was already inside
+    /// panel scrolls the row into view (`olderScrollRequests`). A selection that was already inside
     /// opens nothing, so this is never a standing condition.
     func openOlderFoldOnSelection(_ change: () -> Void) {
         let before = (id: selectedEntryID, inFold: selectionInOlderFold)
         change()
         guard selectionInOlderFold, before.id != selectedEntryID || !before.inFold else { return }
         olderOpen = true
+        olderScrollRequests += 1
     }
 
     /// Earlier's fold pressed: shown rows fold (the owner's pick, saved), folded ones open.

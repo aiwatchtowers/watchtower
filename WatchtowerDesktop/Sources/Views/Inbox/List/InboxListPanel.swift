@@ -65,9 +65,10 @@ struct InboxListPanel: View {
                     withAnimation(Motion.panel) { proxy.scrollTo(id) }
                 }
                 // The Older fold opened for the selected row (a read aged it
-                // past 7 days): the row comes into view.
-                .onChange(of: vm.olderOpen) { _, open in
-                    guard open, let id = vm.selectedEntryID else { return }
+                // past 7 days): the row comes into view. The owner's own open
+                // of the fold leaves the list where it is.
+                .onChange(of: vm.olderScrollRequests) { _, _ in
+                    guard let id = vm.selectedEntryID else { return }
                     withAnimation(Motion.panel) { proxy.scrollTo(id) }
                 }
                 .onAppear {
