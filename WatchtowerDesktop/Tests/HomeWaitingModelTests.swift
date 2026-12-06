@@ -101,6 +101,17 @@ final class HomeWaitingModelTests: XCTestCase {
         XCTAssertEqual(fresh.age, "2 h")
     }
 
+    /// M-a: an Older reminder shows its age, never a clock time that reads
+    /// as today's; a New one keeps its due time.
+    func testOlderReminderShowsItsAge() throws {
+        var reminder = try InboxListFeeds.reminder("r1")
+        reminder.stamp = stamp(9 * 86400)
+        reminder.waitingOlder = 1
+        let waiting = model([reminder])
+        XCTAssertEqual(waiting.olderRows.map(\.age), ["9 d"])
+        XCTAssertTrue(waiting.newRows.isEmpty)
+    }
+
     /// Review Focus 1: a row with no stamp reads as New, sorts last and shows no age.
     func testRowWithoutStampSortsLast() throws {
         var unstamped = try InboxListFeeds.approval("a1", title: "Create target “No stamp”")

@@ -36,7 +36,7 @@ struct HomeWaitingModel: Equatable {
             let record = card.flatMap(InboxRowActions.actionID).flatMap { records[$0] }
             return HomeWaitingRow(
                 entry: entry, press: older ? .review : Self.press(entry, card: card, record: record),
-                who: Self.who(entry, card: card), age: Self.age(entry, card: card, now: now, calendar: calendar))
+                who: Self.who(entry, card: card), age: Self.age(entry, card: card, older: older, now: now, calendar: calendar))
         }
         // Under All the group's own entries are the New rows; the fold lists the older ones.
         newRows = Self.sorted(group?.entries ?? [], newestFirst: true).map { row($0, older: false) }
@@ -105,12 +105,13 @@ struct HomeWaitingModel: Equatable {
         return "→ " + approval.recipient
     }
 
-    /// A due reminder's time ("16:00"); else the row's age ("25 min", "3 h",
-    /// "2 d"); "" without a stamp.
+    /// A New due reminder's time ("16:00"); else the row's age ("25 min",
+    /// "3 h", "2 d"), an Older reminder's too (spec §1: "with the age in
+    /// amber"); "" without a stamp.
     @MainActor
-    private static func age(_ entry: InboxListEntry, card: Card?, now: Date, calendar: Calendar) -> String {
+    private static func age(_ entry: InboxListEntry, card: Card?, older: Bool, now: Date, calendar: Calendar) -> String {
         guard let stamp = entry.stamp else { return "" }
-        if card?.cardKind == .reminder, entry.refKey == nil { return FeedTime.string(stamp, "HH:mm", calendar) }
+        if !older, card?.cardKind == .reminder, entry.refKey == nil { return FeedTime.string(stamp, "HH:mm", calendar) }
         return HomeAge.short(from: stamp, now: now)
     }
 
