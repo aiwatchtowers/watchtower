@@ -640,7 +640,9 @@ final class HomeWaitingInboxTests: XCTestCase {
     /// never another card, and later reads keep it so.
     func testGoneHomeCardSelectsNoOtherCard() async throws {
         let (vm, _) = try await following("desktop_rows_action_kinds")
-        XCTAssertEqual(vm.selectedEntryID, "a1", "entering selected the first waiting row")
+        // Every row of this case is older than 7 days: entering selects none
+        // inside the closed Older fold (Home switches §8).
+        XCTAssertNil(vm.selectedEntryID, "entering selected no row inside the closed fold")
         await vm.openFromHome(cardID: "a99", replyTo: nil)
         XCTAssertEqual(vm.selectedEntryID, "a99")
         XCTAssertNil(vm.selectedCardEntry, "no unrelated card in the pane")

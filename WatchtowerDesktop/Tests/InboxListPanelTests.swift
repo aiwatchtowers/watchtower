@@ -157,6 +157,155 @@ final class InboxListPanelTests: XCTestCase {
         XCTAssertEqual(entries(fx.vm, .waiting).map(\.id), ["o7#inbox_item:1", "o7#inbox_item:2"])
     }
 
+    // MARK: - The Older fold (Home switches §8, D13)
+
+    private static let olderTitles = ["Create target “Old one A”", "Create target “Old one B”", "Create target “Old one C”"]
+
+    func testOlderFoldOpensInPlace() async throws {
+        let fx = try await fixture(try InboxListFeeds.olderFold())
+        XCTAssertFalse(fx.vm.olderOpen, "closed at launch")
+        let sut = panel(fx.vm)
+        XCTAssertNoThrow(try sut.inspect().find(text: "Waiting for you (5)"), "the header counts every waiting row")
+        let lines = try sut.inspect().findAll(ViewType.Text.self) { (try? $0.string()) == "Older than 7 days · 3" }
+        XCTAssertEqual(lines.count, 1, "one fold line")
+        XCTAssertNoThrow(try sut.inspect().find(button: "Older than 7 days · 3").find(text: "▸"))
+        for title in Self.olderTitles {
+            XCTAssertThrowsError(try sut.inspect().find(text: title), "folded: \(title) is not drawn")
+        }
+
+        try sut.inspect().find(button: "Older than 7 days · 3").tap()
+        XCTAssertTrue(fx.vm.olderOpen)
+        let open = panel(fx.vm)
+        XCTAssertNoThrow(try open.inspect().find(button: "Older than 7 days · 3").find(text: "▾"))
+        for title in Self.olderTitles {
+            XCTAssertNoThrow(try open.inspect().find(text: title), title)
+        }
+        // An older row is drawn like any other: selected, it shows its own buttons.
+        await fx.vm.selectListEntry("a4", byOwner: true)
+        for label in ["Reject", "Discuss…"] {
+            XCTAssertNoThrow(try panel(fx.vm).inspect().find(button: label), label)
+        }
+        await fx.vm.selectListEntry("a1", byOwner: true)
+
+        try panel(fx.vm).inspect().find(button: "Older than 7 days · 3").tap()
+        XCTAssertFalse(fx.vm.olderOpen)
+        XCTAssertThrowsError(try panel(fx.vm).inspect().find(text: Self.olderTitles[0]))
+        XCTAssertEqual(fx.vm.selectedEntryID, "a1", "a New row stays selected")
+
+        fx.vm.setListFilter(.needsApproval)
+        let approvals = panel(fx.vm)
+        XCTAssertThrowsError(try approvals.inspect().find(button: "Older than 7 days · 3"), "never under Needs approval")
+        for title in Self.olderTitles {
+            XCTAssertNoThrow(try approvals.inspect().find(text: title), "every approval drawn: \(title)")
+        }
+    }
+
+    /// The Inbox keeps Approve on an older row (C10 is Home-only).
+    func testOlderRowKeepsInlineApprove() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        paths.append(path)
+        let tower = try FeedCaseTransport.seeded("desktop_rows_action_kinds", pool: pool)
+        let vm = ActionStripViewModel(dbPool: pool, cliRunner: FakeCLIRunner(), defaults: try defaults())
+        await vm.followWriting(tower)
+        let fold = try XCTUnwrap(vm.listModel?.groups.first { $0.group == .waiting }?.olderFold)
+        XCTAssertTrue(fold.entries.contains { $0.id == "a1" }, "the case's rows are older")
+        await vm.selectListEntry("a1", byOwner: false)
+        XCTAssertTrue(vm.olderOpen, "a selected older row opens the fold")
+        XCTAssertNoThrow(try panel(vm).inspect().find(button: "Approve"))
+    }
+
+    func testClosingFoldWithSelectionInsideMovesSelection() async throws {
+        let fx = try await fixture(try InboxListFeeds.olderFold())
+        await fx.vm.selectListEntry("a4", byOwner: true)
+        XCTAssertTrue(fx.vm.olderOpen)
+        fx.vm.toggleOlderFold()
+        XCTAssertFalse(fx.vm.olderOpen)
+        XCTAssertEqual(fx.vm.selectedEntryID, "a2", "the last New row")
+        XCTAssertFalse(fx.vm.olderOpen, "the fold does not reopen")
+
+        // With no New row the selection clears.
+        let onlyOlder = InboxListFeeds.feed(cards: [
+            try InboxListFeeds.olderApproval("a3", title: "Create target “Old one A”"),
+            try InboxListFeeds.olderApproval("a4", title: "Create target “Old one B”")
+        ])
+        let lone = try await fixture(onlyOlder)
+        XCTAssertNil(lone.vm.selectedEntryID, "entering selects no row inside the closed fold")
+        XCTAssertNoThrow(try panel(lone.vm).inspect().find(text: "Waiting for you (2)"), "the header is M")
+        await lone.vm.selectListEntry("a4", byOwner: true)
+        XCTAssertTrue(lone.vm.olderOpen)
+        lone.vm.toggleOlderFold()
+        XCTAssertFalse(lone.vm.olderOpen)
+        XCTAssertNil(lone.vm.selectedEntryID)
+    }
+
+    func testHomeMoreOpensOlder() async throws {
+        let saved = UserDefaults.standard.object(forKey: ActionStripViewModel.folderKey)
+        defer { UserDefaults.standard.set(saved, forKey: ActionStripViewModel.folderKey) }
+        UserDefaults.standard.set(ActionStripViewModel.storedValue(.needsApproval), forKey: ActionStripViewModel.folderKey)
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        paths.append(path)
+        let tower = try FeedCaseTransport.serving(try InboxListFeeds.olderFold(), pool: manager.dbPool)
+        let appState = AppState.isolated()
+        appState.databaseManager = manager
+        appState.initActionStrip(dbPool: manager.dbPool)
+        let vm = try XCTUnwrap(appState.actionStripViewModel)
+        await vm.follow(tower)
+        XCTAssertEqual(vm.listFilter, .needsApproval)
+
+        appState.openInboxFromHome(.allOlder)
+        await untilObserved { vm.olderOpen }
+        XCTAssertEqual(appState.selectedDestination, .inbox)
+        XCTAssertEqual(vm.listFilter, .all, "All on screen")
+        XCTAssertTrue(vm.olderOpen)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: ActionStripViewModel.folderKey), "needs-approval",
+                       "the owner's saved filter is not overwritten")
+        XCTAssertNoThrow(try panel(vm).inspect().find(text: Self.olderTitles[0]))
+    }
+
+    func testReviewFromHomeOpensFoldOnTheRow() async throws {
+        let fx = try await fixture(try InboxListFeeds.olderFold())
+        fx.vm.setListFilter(.waitingForMe)
+        await fx.vm.openFromHome(cardID: "a5", replyTo: nil)
+        XCTAssertEqual(fx.vm.listFilter, .all)
+        XCTAssertEqual(fx.vm.selectedEntryID, "a5")
+        XCTAssertTrue(fx.vm.olderOpen, "the fold opens on the row")
+        XCTAssertTrue(fx.vm.shownListEntries.contains { $0.id == "a5" }, "the row is drawn")
+    }
+
+    func testSelectedRowAgingIntoOlderOpensFold() async throws {
+        let fx = try await fixture(try InboxListFeeds.olderFold())
+        await fx.vm.selectListEntry("a2", byOwner: true)
+        XCTAssertFalse(fx.vm.olderOpen)
+        var aged = try InboxListFeeds.olderFold()
+        let index = try XCTUnwrap(aged.cards.firstIndex { $0.id == "a2" })
+        aged.cards[index].waitingOlder = 1
+        fx.vm.receiveTowerFeed(aged)
+        XCTAssertTrue(fx.vm.olderOpen, "the fold opens instead of hiding the selection")
+        XCTAssertEqual(fx.vm.selectedEntryID, "a2", "the selection is unchanged")
+
+        // The owner closes it: the selection moves out, and the next read keeps it closed.
+        fx.vm.toggleOlderFold()
+        XCTAssertEqual(fx.vm.selectedEntryID, "a1")
+        fx.vm.receiveTowerFeed(aged)
+        XCTAssertFalse(fx.vm.olderOpen, "never a standing condition")
+    }
+
+    func testFoldStaysOpenOnReload() async throws {
+        let fx = try await fixture(try InboxListFeeds.olderFold())
+        fx.vm.toggleOlderFold()
+        XCTAssertTrue(fx.vm.olderOpen)
+        var fewer = try InboxListFeeds.olderFold()
+        fewer.cards.removeAll { $0.id == "a3" }
+        fx.vm.receiveTowerFeed(fewer)
+        XCTAssertTrue(fx.vm.olderOpen, "a reload never closes it")
+        XCTAssertEqual(fx.vm.listModel?.groups.first?.olderFold?.count, 2)
+
+        fx.vm.receiveTowerFeed(InboxListFeeds.feed(cards: [try InboxListFeeds.approval("a1", title: "New only")]))
+        XCTAssertFalse(fx.vm.olderOpen, "no older row: the fold and its open state go")
+        XCTAssertNil(fx.vm.listModel?.groups.first?.olderFold)
+        XCTAssertThrowsError(try panel(fx.vm).inspect().find(text: "Older than 7 days · 0"))
+    }
+
     // MARK: - The row's context menu
 
     private func titles(_ items: [InboxRowMenuItem]) -> [String] { items.map(\.title) }

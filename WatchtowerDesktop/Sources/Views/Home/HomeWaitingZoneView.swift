@@ -128,12 +128,14 @@ enum HomeWaitingPress: Equatable {
 }
 
 /// Where Home opens the Inbox: as the owner left it ("Inbox ›"), on All
-/// ("N more ›"), on a card's row (Review), or on a thread row with its
-/// Reply composer. Only the last three show All, and none of them
-/// overwrites the owner's saved filter.
+/// ("N more ›"), on All with the Older fold open (Older's "N more in
+/// Inbox ›"), on a card's row (Review), or on a thread row with its Reply
+/// composer. All but the first show All, and none of them overwrites the
+/// owner's saved filter.
 enum HomeInboxDestination: Equatable {
     case inbox
     case all
+    case allOlder
     case card(String)
     case reply(cardID: String, itemID: Int)
 }

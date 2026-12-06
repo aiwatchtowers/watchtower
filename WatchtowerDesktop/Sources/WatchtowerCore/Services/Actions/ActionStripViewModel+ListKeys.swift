@@ -2,13 +2,17 @@ import Foundation
 import WatchtowerInterface
 
 /// The list panel's ↑/↓ (Inbox redesign spec §2 "Keys", Task 11): the row
-/// above or below among the rows the list draws. A folded Earlier's rows and
-/// the threads behind a "▸ N more threads" fold are not drawn, so the keys
-/// skip them; the folds themselves are not rows.
+/// above or below among the rows the list draws. A folded Earlier's rows,
+/// the threads behind a "▸ N more threads" fold and the rows of a closed
+/// Older fold (Home switches §8) are not drawn, so the keys skip them; the
+/// folds themselves are not rows.
 extension ActionStripViewModel {
-    /// The rows the list draws, in its order.
+    /// The rows the list draws, in its order: an open Older fold's rows
+    /// after Waiting for you's New rows.
     package var shownListEntries: [InboxListEntry] {
-        (listModel?.groups ?? []).filter { $0.group != .earlier || showsEarlier }.flatMap(\.entries)
+        (listModel?.groups ?? []).filter { $0.group != .earlier || showsEarlier }.flatMap { group in
+            group.entries + (group.olderFold.flatMap { $0.isOpen ? $0.entries : nil } ?? [])
+        }
     }
 
     /// Selects the row `offset` rows from the selected one as the owner's
@@ -30,6 +34,73 @@ extension ActionStripViewModel {
         }
         let next = current + offset
         return rows.indices.contains(next) ? rows[next].id : nil
+    }
+}
+
+/// The list's folds: Earlier's, and Waiting for you's Older fold on the Mac
+/// (Home switches §8, D13), opened and closed by the owner and opened for a
+/// selected older row, so a selection is never inside a closed fold.
+extension ActionStripViewModel {
+    /// The list's Waiting for you group; nil when nothing waits or before a feed.
+    package var waitingGroup: InboxListGroup? {
+        listModel?.groups.first { $0.group == .waiting }
+    }
+
+    /// The first waiting row the list draws: the first New row, else, while
+    /// the Older fold is open, its first row; nil when none is drawn.
+    var firstShownWaitingID: String? {
+        guard let group = waitingGroup else { return nil }
+        return group.entries.first?.id ?? group.olderFold.flatMap { $0.isOpen ? $0.entries.first?.id : nil }
+    }
+
+    /// The selected row is one of the Older fold's rows (open or not).
+    var selectionInOlderFold: Bool {
+        guard let selectedEntryID, let fold = waitingGroup?.olderFold else { return false }
+        return fold.entries.contains { $0.id == selectedEntryID }
+    }
+
+    /// Runs `change` (a selection, a feed, a filter); when it moved the
+    /// selection into the Older fold (another row selected there, or the
+    /// selected row moved in by a read or a filter), the fold opens and the
+    /// panel scrolls the row into view. A selection that was already inside
+    /// opens nothing, so this is never a standing condition.
+    func openOlderFoldOnSelection(_ change: () -> Void) {
+        let before = (id: selectedEntryID, inFold: selectionInOlderFold)
+        change()
+        guard selectionInOlderFold, before.id != selectedEntryID || !before.inFold else { return }
+        olderOpen = true
+    }
+
+    /// Earlier's fold pressed: shown rows fold (the owner's pick, saved), folded ones open.
+    package func toggleEarlier() {
+        if showsEarlier {
+            earlierOpenedByRoute = false
+            earlierFolded = true
+        } else {
+            earlierFolded = false
+        }
+    }
+
+    /// The Older fold line pressed. Closing it with the selection inside moves
+    /// the selection to the last New row (none when there is none), with
+    /// no read mark, so a selection is never hidden and the fold does not
+    /// reopen for it.
+    package func toggleOlderFold() {
+        guard olderOpen else {
+            olderOpen = true
+            return
+        }
+        let selectionInside = selectionInOlderFold
+        olderOpen = false
+        if selectionInside { _ = showListEntry(waitingGroup?.entries.last?.id) }
+    }
+}
+
+extension InboxListGroup {
+    /// Every row the group lists, in its order: its own, then the Older
+    /// fold's, open or not.
+    package var listedEntries: [InboxListEntry] {
+        entries + (olderFold?.entries ?? [])
     }
 }
 

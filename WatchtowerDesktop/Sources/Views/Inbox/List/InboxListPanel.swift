@@ -5,7 +5,9 @@ import WatchtowerInterface
 /// The Inbox's list panel (Inbox redesign spec §2, mockup §1), in the
 /// Workbench sessions panel's style: "Inbox ⌄ <filter>" and "+", then
 /// "Waiting for you (N)" as the ask stack (the selected row with its
-/// buttons), Today as session rows, and Earlier folded ("Earlier ▸ N").
+/// buttons) with, under All, its rows older than 7 days folded at its end
+/// ("▸ Older than 7 days · M", Home switches §8), Today as session rows,
+/// and Earlier folded ("Earlier ▸ N").
 /// Groups, counts and rows are `InboxListModel`'s (Go's); nothing here
 /// re-derives them. A click selects a row and marks its card read; the
 /// automatic selection (`ActionStripViewModel.autoSelect`) never does.
@@ -62,6 +64,12 @@ struct InboxListPanel: View {
                     guard let id else { return }
                     withAnimation(Motion.panel) { proxy.scrollTo(id) }
                 }
+                // The Older fold opened for the selected row (a read aged it
+                // past 7 days): the row comes into view.
+                .onChange(of: vm.olderOpen) { _, open in
+                    guard open, let id = vm.selectedEntryID else { return }
+                    withAnimation(Motion.panel) { proxy.scrollTo(id) }
+                }
                 .onAppear {
                     if let id = vm.selectedEntryID { proxy.scrollTo(id) }
                 }
@@ -77,6 +85,9 @@ struct InboxListPanel: View {
         case .waiting:
             groupTitle("\(group.title) (\(group.count))")
             waitingRows(group)
+            if let fold = group.olderFold {
+                olderFold(fold)
+            }
         case .earlier:
             PanelFoldButton(title: group.title, count: group.count, isFolded: !vm.showsEarlier,
                             help: vm.showsEarlier ? "Hide the earlier cards" : "Show the earlier cards") {
@@ -116,11 +127,38 @@ struct InboxListPanel: View {
     private func waitingRows(_ group: InboxListGroup) -> some View {
         let entries = group.entries
         ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-            InboxWaitingRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id,
-                            onCardAction: onCardAction) { select(entry) }
-                .id(entry.id)
+            waitingRow(entry)
             if index == entries.count - 1 || entries[index + 1].cardID != entry.cardID {
                 threadFold(entry.cardID, group: group)
+            }
+        }
+    }
+
+    private func waitingRow(_ entry: InboxListEntry) -> some View {
+        InboxWaitingRow(vm: vm, entry: entry, isSelected: vm.selectedEntryID == entry.id,
+                        onCardAction: onCardAction) { select(entry) }
+            .id(entry.id)
+    }
+
+    /// "▸ Older than 7 days · M" at the end of Waiting for you, in the
+    /// thread fold's place and style; open ("▾"), the older rows follow,
+    /// drawn and pressed like the others (no thread cap).
+    @ViewBuilder
+    private func olderFold(_ fold: InboxOlderFold) -> some View {
+        Button { vm.toggleOlderFold() } label: {
+            HStack(spacing: Spacing.small) {
+                Text(fold.isOpen ? "▾" : "▸").font(.caption2)
+                Text("Older than 7 days · \(fold.count)").font(.caption)
+            }
+        }
+        .buttonStyle(.kitQuiet)
+        .help(fold.isOpen ? "Hide the rows older than 7 days" : "Show the rows older than 7 days")
+        .padding(.leading, PanelAskRow<EmptyView, EmptyView, EmptyModifier>.actionsIndent + Spacing.small)
+        .padding(.top, Spacing.small)
+        .accessibilityIdentifier("inbox.olderFold")
+        if fold.isOpen {
+            ForEach(fold.entries) { entry in
+                waitingRow(entry)
             }
         }
     }

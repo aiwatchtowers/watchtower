@@ -66,6 +66,8 @@ enum InboxListFeeds {
         card.stamp = "2025-11-16T11:00:00Z"
         card.unread = unread
         card.waiting = waiting
+        // The golden's artifact is older than 7 days; these samples are New.
+        card.waitingOlder = 0
         card.group = group
         card.actions = []
         card.refFacts = refs
@@ -101,6 +103,26 @@ enum InboxListFeeds {
         card.approval?.title = title
         card.approval?.proposer = "agent"
         return card
+    }
+
+    /// A pending approval Go flagged older than 7 days (`Card.waitingOlder`).
+    static func olderApproval(_ id: String, title: String) throws -> Card {
+        var card = try approval(id, title: title)
+        card.stamp = "2025-11-01T11:48:00Z"
+        card.waitingOlder = 1
+        return card
+    }
+
+    /// Waiting for you under All with two New approvals (a1, a2) and three
+    /// older ones (a3, a4, a5) folded under "Older than 7 days · 3".
+    static func olderFold() throws -> Feed {
+        feed(cards: [
+            try approval("a1", title: "Create target “Upgrade SDK to 4.2”"),
+            try approval("a2", title: "Create target “Rotate acme keys”"),
+            try olderApproval("a3", title: "Create target “Old one A”"),
+            try olderApproval("a4", title: "Create target “Old one B”"),
+            try olderApproval("a5", title: "Create target “Old one C”")
+        ])
     }
 
     static func reminder(_ id: String) throws -> Card {

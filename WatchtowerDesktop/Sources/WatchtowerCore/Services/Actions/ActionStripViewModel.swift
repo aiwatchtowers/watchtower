@@ -334,6 +334,13 @@ package final class ActionStripViewModel {
     /// Takes a feed: the lists switch to it at once over the records already
     /// read, and a records read follows so a new card's record arrives.
     package func receiveTowerFeed(_ feed: Feed) {
+        openOlderFoldOnSelection { takeTowerFeed(feed) }
+        // A feed with no older row: the fold and its open state go.
+        if olderOpen, listFilter == .all, waitingGroup?.olderFold == nil { olderOpen = false }
+        Task { await refresh() }
+    }
+
+    private func takeTowerFeed(_ feed: Feed) {
         let before = sections
         let entriesBefore = folderEntries.map(\.id)
         towerFeed = feed
@@ -356,7 +363,6 @@ package final class ActionStripViewModel {
         keepListFilterShown(feed)
         dropLeftThreadFolds(feed)
         autoSelect()
-        Task { await refresh() }
     }
 
     /// The Inbox's line about its feed (mockup §7): first load, a failed
@@ -649,9 +655,12 @@ package final class ActionStripViewModel {
         didSet { defaults.set(earlierFolded, forKey: Self.earlierFoldedKey) }
     }
     /// A route opened Earlier for its row: for this showing only, never saved.
-    package private(set) var earlierOpenedByRoute = false
+    package internal(set) var earlierOpenedByRoute = false
     /// Earlier's rows are drawn: the owner unfolded it, or a route did.
     package var showsEarlier: Bool { !earlierFolded || earlierOpenedByRoute }
+    /// The "Older than 7 days · M" fold is open (All only, Home switches §8):
+    /// view state, never saved; a selected older row opens it, a feed without one closes it.
+    package internal(set) var olderOpen = false
 
     /// Leaving the Inbox folds back an Earlier a route opened; a row
     /// selected in it gives way to the first waiting row (no read mark), so
@@ -668,17 +677,7 @@ package final class ActionStripViewModel {
         if let openDay, listEntries.first(where: { $0.id == selected })?.cardID == "brief-\(openDay)" {
             self.openDay = nil
         }
-        _ = showListEntry(listModel?.groups.first { $0.group == .waiting }?.entries.first?.id)
-    }
-
-    /// Earlier's fold pressed: shown rows fold (the owner's pick, saved), folded ones open.
-    package func toggleEarlier() {
-        if showsEarlier {
-            earlierOpenedByRoute = false
-            earlierFolded = true
-        } else {
-            earlierFolded = false
-        }
+        _ = showListEntry(firstShownWaitingID)
     }
 
     /// The three filters' waiting counts (the "Inbox ⌄" menu), once per feed.
@@ -751,6 +750,7 @@ package final class ActionStripViewModel {
         /// A card kept out of the list (the History day open, `historyHiddenCard`).
         let hiddenCard: String?
         let folds: Set<String>
+        let olderOpen: Bool
         /// The minute the rows' ages and day groups are told at.
         let minute: Int
     }
@@ -763,21 +763,22 @@ package final class ActionStripViewModel {
         let now = clock()
         let hiddenCard = historyHiddenCard
         let key = ListKey(feed: feedRevision, filter: listFilter, hiddenCard: hiddenCard, folds: expandedThreadFolds,
-                          minute: Int(now.timeIntervalSince1970 / 60))
+                          olderOpen: olderOpen, minute: Int(now.timeIntervalSince1970 / 60))
         if let listCache, listCache.key == key { return listCache.model }
         let model = towerFeed.map { feed in
             var feed = feed
             if let hiddenCard { feed.cards.removeAll { $0.id == hiddenCard } }
             return InboxListModel(feed: feed, filter: listFilter, platform: .mac, hidden: InboxHiddenRows(), now: now,
-                                  expanding: expandedThreadFolds)
+                                  expanding: expandedThreadFolds, olderOpen: olderOpen)
         }
         listCache = (key, model)
         return model
     }
 
-    /// Every listed row, in the list's order (folded Earlier rows included).
+    /// Every listed row, in the list's order (folded Earlier rows and the
+    /// Older fold's rows included, open or not).
     package var listEntries: [InboxListEntry] {
-        listModel?.groups.flatMap(\.entries) ?? []
+        listModel?.groups.flatMap(\.listedEntries) ?? []
     }
 
     package var selectedListEntry: InboxListEntry? {
@@ -851,7 +852,8 @@ package final class ActionStripViewModel {
     @ObservationIgnored var homeShowsAll = false
 
     /// The automatic selection (entering the Inbox, a filter picked, the
-    /// selected row gone): the first waiting row, or none. It writes nothing.
+    /// selected row gone): the first waiting row drawn, or none (never a row
+    /// inside a closed Older fold). It writes nothing.
     /// A row still listed stays selected; a card a route or a legacy list
     /// put in the pane stays there while no row is selected.
     package func autoSelect() {
@@ -868,8 +870,7 @@ package final class ActionStripViewModel {
         // selection does not jump by itself.
         if keepsOwnersSelection() { return }
         if selectedEntryID == nil, selection != nil || legacyList != nil || entrySelection != nil { return }
-        let waiting = listModel?.groups.first { $0.group == .waiting }?.entries.first
-        _ = showListEntry(waiting?.id)
+        _ = showListEntry(firstShownWaitingID)
     }
 
     /// Opens or closes card `cardID`'s "▸ N more threads" fold (P3a).
@@ -1078,7 +1079,7 @@ package final class ActionStripViewModel {
     /// `selectListEntry` without its read mark.
     func showListEntry(_ id: String?) -> InboxSelection? {
         if id != selectedEntryID { resetCardPane() }
-        selectedEntryID = id
+        openOlderFoldOnSelection { selectedEntryID = id }
         // Never blank: the gone pane's title is the row as last seen.
         if let shown = paneEntry { lastSelectedEntry = shown } else if id == nil { lastSelectedEntry = nil }
         entrySelection = nil
@@ -1145,7 +1146,7 @@ package final class ActionStripViewModel {
             InboxTowerEntries.entry(cardID: entry.cardID, feed: towerFeed, records: feed, now: now)?.id == target
         }
         if routed?.id != selectedEntryID { resetCardPane() }
-        selectedEntryID = routed?.id
+        openOlderFoldOnSelection { selectedEntryID = routed?.id }
         lastSelectedEntry = routed
         // A row in folded Earlier: the fold opens, so the row shows.
         let earlier = listModel?.groups.first { $0.group == .earlier }?.entries ?? []
