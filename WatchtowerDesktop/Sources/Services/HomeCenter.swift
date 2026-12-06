@@ -472,7 +472,7 @@ final class HomeCenter {
             gettingReady: step.zone,
             firstSync: inputs.firstSync,
             feed: makeFeed(feedData, sources: inputs.feedSources, now: now, calendar: calendar),
-            workbench: HomeWorkbenchBuilder.blocks(sessions: inputs.sessions, asks: data.asks),
+            workbenchSummary: HomeWorkbenchSummary.build(sessions: inputs.sessions, asks: data.asks, now: now),
             coach: data.coach,
             workbenchFailed: data.failed,
             links: links,

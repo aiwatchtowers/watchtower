@@ -186,9 +186,9 @@ package struct HomeSnapshot: Equatable, Sendable {
     /// Brief of the day's local half: today's meetings, the targets due, the
     /// next day (before today's brief exists, which comes from the Inbox).
     package let feed: HomeFeed
-    /// The right column's Workbench zone: one block per workbench with a live
-    /// session to look at or an open ask.
-    package let workbench: [HomeWorkbenchBlock]
+    /// The Workbench block's summary: the sessions ready to check, then one
+    /// line per workbench with a live session to look at or an open ask.
+    package let workbenchSummary: HomeWorkbenchSummary
     /// The zone's last row: the coach's proposal, Accept / Decline.
     package let coach: HomeCoachProposal?
     /// The asks or coach read failed, or an ask could not be read.
@@ -208,7 +208,7 @@ package struct HomeSnapshot: Equatable, Sendable {
         gettingReady: GettingReadyZone,
         firstSync: FirstSyncLine?,
         feed: HomeFeed,
-        workbench: [HomeWorkbenchBlock] = [],
+        workbenchSummary: HomeWorkbenchSummary = HomeWorkbenchSummary(),
         coach: HomeCoachProposal? = nil,
         workbenchFailed: Bool = false,
         links: [HomeLinkRow] = [],
@@ -220,7 +220,7 @@ package struct HomeSnapshot: Equatable, Sendable {
         self.gettingReady = gettingReady
         self.firstSync = firstSync
         self.feed = feed
-        self.workbench = workbench
+        self.workbenchSummary = workbenchSummary
         self.coach = coach
         self.workbenchFailed = workbenchFailed
         self.links = links
@@ -230,8 +230,9 @@ package struct HomeSnapshot: Equatable, Sendable {
         self.watchmanOff = watchmanOff
     }
 
-    /// The Workbench zone shows: a block, the coach row or its read error.
+    /// The Workbench block shows: a session or an ask to summarise, the
+    /// coach row or its read error.
     package var showsWorkbench: Bool {
-        !workbench.isEmpty || coach != nil || workbenchFailed
+        !workbenchSummary.isEmpty || coach != nil || workbenchFailed
     }
 }

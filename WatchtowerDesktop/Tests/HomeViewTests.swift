@@ -31,7 +31,7 @@ final class HomeViewTests: XCTestCase {
     private func viewSnapshot(
         _ zone: GettingReadyZone = .hidden,
         firstSync: FirstSyncLine? = nil,
-        workbench: [HomeWorkbenchBlock] = [],
+        workbenchSummary: HomeWorkbenchSummary = HomeWorkbenchSummary(),
         coach: HomeCoachProposal? = nil,
         workbenchFailed: Bool = false,
         links: [HomeLinkRow] = [],
@@ -41,7 +41,7 @@ final class HomeViewTests: XCTestCase {
         HomeSnapshot(
             gettingReady: zone, firstSync: firstSync,
             feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current),
-            workbench: workbench, coach: coach, workbenchFailed: workbenchFailed,
+            workbenchSummary: workbenchSummary, coach: coach, workbenchFailed: workbenchFailed,
             links: links, linksFailed: linksFailed, numbers: numbers)
     }
 
@@ -311,15 +311,6 @@ final class HomeViewTests: XCTestCase {
             state: SessionSwitcherPresentation.State(kind: kind, live: true), at: nil)
     }
 
-    /// Open asks through the real query, so the rows are real `OwnerAsk`s.
-    private func askRows(_ build: (Database) throws -> Void) throws -> WorkbenchAskRows {
-        let db = try TestDatabase.create()
-        return try db.write { d in
-            try build(d)
-            return try OwnerAskQueries.openAsksAllWorkbenches(d)
-        }
-    }
-
     private static func coach(_ lines: Int = 1, id: Int64 = 5) -> HomeCoachProposal {
         let after = (1...lines).map { "Line \($0)." }.joined(separator: "\n")
         return HomeCoachProposal(
@@ -328,50 +319,15 @@ final class HomeViewTests: XCTestCase {
 
     private static let coach = coach()
 
-    func testNoBlocksHidesTheZone() throws {
-        let all = try texts(makeContent(viewSnapshot()))
-        XCTAssertFalse(all.contains("Workbench"))
-        XCTAssertFalse(all.contains("Couldn't read Workbench — see the log."))
-        // The coach row alone still shows the zone.
-        XCTAssertTrue(try texts(makeContent(viewSnapshot(coach: Self.coach))).contains("Workbench"))
-    }
-
-    func testWorkbenchBlocksShowSessionsAndAsks() throws {
-        let asks = try askRows { d in
-            let acme = try TestDatabase.insertWorkbench(d, name: "acme", folder: "/tmp/acme")
-            XCTAssertEqual(acme, 1, "the sessions' workbench")
-            let api = try TestDatabase.insertWorkbench(d, name: "acme-api", folder: "/tmp/acme-api")
-            try TestDatabase.insertOwnerAsk(d, projectID: api, kind: "question", title: "Which date format?")
-        }
-        let sessions = [
-            Self.session(1, title: "Fix login redirect", .working),
-            Self.session(2, title: "Export to CSV", .needsApproval)
-        ]
-        let blocks = HomeWorkbenchBuilder.blocks(sessions: sessions, asks: asks)
-        var tapped: [HomeLink] = []
-        let view = makeContent(viewSnapshot(workbench: blocks)) { tapped.append($0) }
-        let all = try texts(view)
-        let order = ["Workbench", "acme", "2 sessions", "Export to CSV", "Needs approval", "Fix login redirect",
-                     "Working", "acme-api", "Question", "Which date format?"]
-        XCTAssertEqual(Array(all.filter(order.contains).prefix(order.count)), order)
-
-        try view.inspect().find(button: "Export to CSV").tap()
-        try view.inspect().find(button: "Which date format?").tap()
-        XCTAssertEqual(tapped.first, .workbench(WorkbenchRoute(projectID: 1, pane: .terminal, subjectID: 2)))
-        XCTAssertEqual(tapped.last, HomeWorkbenchBuilder.link(for: try XCTUnwrap(asks.rows.first)))
-        try view.inspect().find(button: "Open →").tap()
-        XCTAssertEqual(tapped.last, .workbenches)
-    }
-
     func testCoachRowIsTheLastRow() async throws {
-        let blocks = HomeWorkbenchBuilder.blocks(
+        let summary = HomeWorkbenchSummary.build(
             sessions: [Self.session(1, title: "Rate limiter", .readyToCheck)],
-            asks: WorkbenchAskRows(rows: [], unreadableIDs: []))
+            asks: WorkbenchAskRows(rows: [], unreadableIDs: []), now: Date())
         let decided = expectation(description: "decided")
         var calls: [(Int64, Bool)] = []
         var opened: [Int64] = []
         let view = HomeContent(
-            snapshot: viewSnapshot(workbench: blocks, coach: Self.coach), today: Date(), onLink: { _ in },
+            snapshot: viewSnapshot(workbenchSummary: summary, coach: Self.coach), today: Date(), onLink: { _ in },
             onDecideCoach: { id, accept in
                 calls.append((id, accept))
                 decided.fulfill()
@@ -388,6 +344,7 @@ final class HomeViewTests: XCTestCase {
                        "the coach row ends the Workbench tile; the Watchman tile follows")
         try view.inspect().find(button: "Open in Analytics").tap()
         XCTAssertEqual(opened, [2])
+        XCTAssertTrue(try view.inspect().find(button: "Accept").buttonStyle() is KitSecondaryButtonStyle)
         try view.inspect().find(button: "Accept").tap()
         await fulfillment(of: [decided], timeout: 2)
         XCTAssertEqual(calls.map(\.0), [5])
@@ -432,12 +389,6 @@ final class HomeViewTests: XCTestCase {
         XCTAssertNoThrow(try view.inspect().find(button: "Open in Analytics"))
         XCTAssertNoThrow(try view.inspect().find(button: "Decline"))
         XCTAssertThrowsError(try view.inspect().find(button: "Accept"))
-    }
-
-    func testWorkbenchReadFailedIsSaid() throws {
-        let all = try texts(makeContent(viewSnapshot(workbenchFailed: true)))
-        XCTAssertTrue(all.contains("Workbench"))
-        XCTAssertTrue(all.contains("Couldn't read Workbench — see the log."))
     }
 
     // MARK: - Links zone

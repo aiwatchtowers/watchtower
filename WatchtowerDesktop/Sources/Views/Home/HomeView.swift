@@ -20,6 +20,7 @@ struct HomeView: View {
                 onLink: { appState.openHomeLink($0) },
                 onDecideCoach: { await appState.decideCoachProposal(id: $0, accept: $1) },
                 onOpenCoach: { appState.openCoachInAnalytics(workbench: $0) },
+                onRetryWorkbench: { Task { await appState.homeCenter.rereadNow() } },
                 onHideGettingReady: { appState.homeCenter.hideGettingReady() },
                 switches: appState.homeCenter.switches,
                 onSwitches: { appState.homeCenter.setSwitches($0) },
@@ -63,6 +64,8 @@ struct HomeContent: View {
     let onLink: (HomeLink) -> Void
     let onDecideCoach: (Int64, Bool) async -> String?
     let onOpenCoach: (Int64) -> Void
+    /// The Workbench block's Retry: re-reads its asks and coach proposal.
+    let onRetryWorkbench: () -> Void
     let onHideGettingReady: () -> Void
     /// Home's switches (`HomeCenter.switches`) and the owner's press on one.
     let switches: HomeSwitches
@@ -101,6 +104,7 @@ struct HomeContent: View {
         onLink: @escaping (HomeLink) -> Void,
         onDecideCoach: @escaping (Int64, Bool) async -> String? = { _, _ in nil },
         onOpenCoach: @escaping (Int64) -> Void = { _ in },
+        onRetryWorkbench: @escaping () -> Void = {},
         onHideGettingReady: @escaping () -> Void,
         switches: HomeSwitches = HomeSwitches(),
         onSwitches: @escaping (HomeSwitches) -> Void = { _ in },
@@ -136,6 +140,7 @@ struct HomeContent: View {
         self.onRetryBrief = onRetryBrief
         self.onDecideCoach = onDecideCoach
         self.onOpenCoach = onOpenCoach
+        self.onRetryWorkbench = onRetryWorkbench
         self.snapshot = snapshot
         self.today = today
         self.digestsTurnOn = digestsTurnOn
@@ -187,8 +192,8 @@ struct HomeContent: View {
                     .homeGridSlot(.day)
                 if Self.showsWorkbench(snapshot, coachNote: coachNote) {
                     WorkbenchZoneView(
-                        blocks: snapshot.workbench, coach: snapshot.coach, failed: snapshot.workbenchFailed,
-                        onLink: onLink, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach,
+                        summary: snapshot.workbenchSummary, coach: snapshot.coach, failed: snapshot.workbenchFailed,
+                        onLink: onLink, onRetry: onRetryWorkbench, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach,
                         coachNote: coachNote)
                         .homeGridSlot(.workbench)
                 }
