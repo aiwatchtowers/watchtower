@@ -100,8 +100,9 @@ enum HomeShotFixtures {
 
     /// Day's sample week; the morning before today's brief (an all-day
     /// offsite, two meetings, one target due: `state-day-before-brief.png`);
-    /// a day without meetings (`state-day-no-meetings.png`).
-    enum DayShot { case week, beforeBrief, noMeetings }
+    /// a day without meetings (`state-day-no-meetings.png`); a failed
+    /// calendar read, which reads no events at all (`state-day-failed.png`).
+    enum DayShot { case week, beforeBrief, noMeetings, failed }
 
     private static func snapshot(
         gettingReady: GettingReadyZone,
@@ -199,7 +200,9 @@ enum HomeShotFixtures {
     /// Day's sample week (the mockup's): today two overlapping meetings in
     /// the afternoon, tomorrow two, three on Thursday, an all-day offsite on
     /// Friday. `.beforeBrief` moves the offsite to today with two morning
-    /// meetings; `.noMeetings` clears today, the next meeting on Wednesday.
+    /// meetings; `.noMeetings` clears today, the next meeting on Wednesday;
+    /// `.failed` has no event at all, as `HomeFeedQueries` reads none when
+    /// the calendar part fails.
     static func day(_ shot: DayShot = .week) -> HomeDay {
         func event(
             _ id: String,
@@ -246,6 +249,10 @@ enum HomeShotFixtures {
         case .noMeetings:
             data.events = data.events.filter { $0.startDate >= calendar.startOfDay(for: now).addingTimeInterval(2 * 86400) }
             data.nextMeetingEvent = data.events.first
+        case .failed:
+            data.events = []
+            data.allDayEvents = []
+            data.nextMeetingEvent = nil
         }
         return HomeDayBuilder.day(data, now: now, calendar: calendar)
     }
@@ -287,9 +294,12 @@ enum HomeShotFixtures {
                              chip: chip, prepReady: prep, isNext: isNext, isOngoing: ongoing,
                              link: .calendarEvent(id: id))
         }
+        // A failed calendar read lists no event anywhere.
+        let noEvents = dayShot == .failed
         return HomeFeed(
-            ongoing: event("standup", "acme daily standup", minutes: -10, length: 25, chip: "until 10:55", ongoing: true),
-            laterToday: [
+            ongoing: noEvents ? nil
+                : event("standup", "acme daily standup", minutes: -10, length: 25, chip: "until 10:55", ongoing: true),
+            laterToday: noEvents ? [] : [
                 event("review", "Billing export review", minutes: 35, chip: "in 35 min", prep: true, isNext: true),
                 event("design", "Design critique", minutes: 200, length: 60)
             ],
@@ -298,7 +308,7 @@ enum HomeShotFixtures {
                 FeedDue(id: 5, title: "Send the Q4 plan to Bob", overdue: true)
             ],
             dueTomorrow: [FeedDue(id: 6, title: "Release notes", overdue: false)],
-            nextDay: FeedDay(title: "Tomorrow", events: [
+            nextDay: noEvents ? nil : FeedDay(title: "Tomorrow", events: [
                 event("sync", "acme weekly sync", minutes: 1340, length: 60),
                 event("one", "1:1 with Bob", minutes: 1460)
             ]),

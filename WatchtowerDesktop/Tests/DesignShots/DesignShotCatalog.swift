@@ -278,9 +278,10 @@ enum DesignShotCatalog {
             DesignShot(name: "home-day-no-meetings", size: NSSize(width: 1280, height: 960)) {
                 HomeShotFixtures.home(dayShot: .noMeetings)
             },
-            // The calendar and brief reads failed: the line and Retry, never an empty day (state-day-failed.png).
+            // The calendar and brief reads failed: the line and Retry, never an empty day; the
+            // failed calendar read lists no event (state-day-failed.png).
             DesignShot(name: "home-day-failed", size: NSSize(width: 1280, height: 960)) {
-                HomeShotFixtures.home(brief: .readFailed)
+                HomeShotFixtures.home(brief: .readFailed, dayShot: .failed)
             },
             // The asks read failed: the line and Retry over the live session (state-workbench-failed.png).
             DesignShot(name: "home-workbench-failed", size: NSSize(width: 1280, height: 960)) {
