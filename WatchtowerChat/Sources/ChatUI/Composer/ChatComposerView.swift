@@ -27,7 +27,9 @@ public struct ChatComposerShellFiles {
 /// The main chat's composer on the Mac and the phone (unified chat spec §6.1, ask #1409): the state line when the
 /// chat cannot be reached, the `@`/`/` picker over the field, the quote batch, the mention and skill chips, the
 /// routing accessory slot, and the shared field (Enter sends, Esc stops, ↑ in an empty field edits the last message,
-/// attachments, Send or Stop). The text stays until the engine applies the send (CHAT-01).
+/// attachments, Send or Stop). The text stays until the engine applies the send (CHAT-01). While the assistant answers
+/// the round button is Send whenever the field holds something (the message queues, shown right above the field) and
+/// Stop only with an empty field.
 public struct ChatComposerView: View {
     @Bindable var model: ChatComposerModel
     let field: ChatComposerFieldConfig
@@ -106,6 +108,10 @@ public struct ChatComposerView: View {
                 onRemoveMention: { picker.removeMention($0) },
                 onRemoveSkill: { picker.clearSkill() }
             )
+            if !model.queued.isEmpty {
+                QueuedMessagesView(messages: model.queued, caption: model.queueCaption, onEdit: { model.editQueued($0) },
+                                   onRemove: { model.removeQueued($0) })
+            }
             ChatComposerBar(status: status, input: input) {
                 if !ComposerMetrics.accessoryAboveField { accessorySlot }
             }
@@ -121,14 +127,15 @@ public struct ChatComposerView: View {
     /// the field; the phone shows its line under.
     private var status: ChatComposerStatus? {
         guard ComposerMetrics.noticeAsStatus else { return nil }
-        if !model.fits { return .error(ChatComposerModel.overLimitLine) }
-        return (model.notice ?? conversation.notice).map(ChatComposerStatus.error)
+        return model.statusNotice.map(ChatComposerStatus.error)
     }
 
     private var input: ChatComposerField {
         var config = field
         config.hasPendingContent = config.hasPendingContent || !model.quotes.isEmpty
         config.sendBlocked = config.sendBlocked || !model.canSend
+        // The AI chat queues a message sent while the assistant answers (`ChatComposerModel.queued`).
+        config.sendWhileStreaming = true
         let canStop = conversation.canStop
         return ChatComposerField(
             text: $model.draft,

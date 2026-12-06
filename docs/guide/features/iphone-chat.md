@@ -19,7 +19,7 @@ Until then the **Chats** tab explains what is missing, for example **Chat works 
 
 Your phone never talks to an AI provider. It sends your message to your tower, the tower runs it with your provider (up to three chats at once, shared with the Mac) and writes the answer into the same chats the Mac shows. The phone shows the answer as it grows and keeps a copy of the chats you opened, so you can read them when the Mac is asleep.
 
-One answer runs per chat at a time, and it streams live on both devices whichever one started it; **Stop** works from either. Pressing Send while the other device's answer is running keeps your text in the field. An answer keeps running when the Mac's background service restarts, and ends when you quit Watchtower on the Mac.
+One answer runs per chat at a time, and it streams live on both devices whichever one started it; **Stop** works from either. Pressing Send while an answer is running, on either device, queues your message above the field; it goes when the answer finishes. An answer keeps running when the Mac's background service restarts, and ends when you quit Watchtower on the Mac.
 
 When an answer is ready, a chat you are not looking at sends a notification (**Answer ready**, **The answer stopped**, or **Waiting for your approval**), only while you are away from the Mac. It never shows the answer text. Tap it to open the chat.
 
@@ -35,7 +35,7 @@ Opening a chat loads its newest 60 messages; **Load earlier messages** brings ol
 ### Ask something
 <!-- learn: none -->
 
-**✎** starts a chat. Above the field, the project chip can be changed until the first message. **@** mentions a person, channel or issue and **/** picks a skill; both show as chips above the field. **+** attaches a photo, a picture from your library or a file (images up to 5 MB, PDF up to 32 MB, text up to 256 KB, 30 MB per message; a large photo is made smaller first). Send becomes **Stop** while an answer runs, whoever runs it.
+**✎** starts a chat. Above the field, the project chip can be changed until the first message. **@** mentions a person, channel or issue and **/** picks a skill; both show as chips above the field. **+** attaches a photo, a picture from your library or a file (images up to 5 MB, PDF up to 32 MB, text up to 256 KB, 30 MB per message; a large photo is made smaller first). While an answer runs, whoever runs it, the button is **Stop** with an empty field and Send with text in it: the message waits above the field (**Queued · sends when the answer ends**) with **Edit** and **✕**, and takes the files attached to it. Stopping the answer, a failed answer or leaving the chat puts queued messages back in the field; while the Mac can't be reached they wait (**Queued · sends when Watchtower is back**).
 
 Touch and hold your own message for **Edit**. On the last answer, **Regenerate** and the **‹ 1/2 ›** arrows move between versions. Touch and hold a finished answer for **Ask about this**, choose a passage in the sheet, and it waits above the field with a **Comment (optional)** line, then rides along with your next message. Nothing is sent or queued while the Mac is offline: the field and buttons turn off, and your text stays in the field.
 

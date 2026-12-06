@@ -2,8 +2,8 @@ import XCTest
 @testable import ChatUI
 
 /// The composer's round button (#2065 §5): with `sendWhileStreaming` it is Send whenever the field holds something
-/// to send, Stop only with an empty field while the agent works; without it (the AI chat, the phone) Stop while
-/// streaming, as before.
+/// to send, Stop only with an empty field while the agent works (the Workchat, and the AI chat, which queues the
+/// message); without it (the embedded chats) Stop while streaming, as before.
 final class ComposerButtonModeTests: XCTestCase {
     func testSendWithTextInEveryStateWhenEnabled() {
         XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: true, sendWhileStreaming: true, canSend: true, canStop: true),
@@ -18,7 +18,7 @@ final class ComposerButtonModeTests: XCTestCase {
                        .stopButton(active: false))
     }
 
-    func testAIChatKeepsStopWhileStreaming() {
+    func testWithoutSendWhileStreamingStopWhileStreaming() {
         XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: true, sendWhileStreaming: false, canSend: true, canStop: true),
                        .stopButton(active: true))
         XCTAssertEqual(ComposerButtonMode.resolve(isStreaming: true, sendWhileStreaming: false, canSend: true, canStop: false),

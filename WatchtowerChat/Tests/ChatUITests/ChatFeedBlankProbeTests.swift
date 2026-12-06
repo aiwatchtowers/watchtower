@@ -78,6 +78,47 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         XCTAssertFalse(repairs(viewport: CGRect(x: 0, y: 0, width: 400, height: 30), items: []), "a collapsed pane")
     }
 
+    /// A row flashing on screen during a spell (a lazy stack's passing frames, a jump's own layout) does not refill the
+    /// budget: only rows that stay for `settle` end the spell. Either order of the flash and the jumps keeps the cap.
+    func testTheJumpBudgetStartsOverOnlyAfterRowsStayOnScreen() {
+        let start = ContinuousClock.now
+        func at(_ milliseconds: Int) -> ContinuousClock.Instant { start + .milliseconds(milliseconds) }
+        var budget = ChatFollowingScroll.BlankRepairBudget(cap: 3, settle: .milliseconds(250))
+        func jumps(from milliseconds: Int, flashingAfterFirst flash: Bool) -> Int {
+            var made = 0
+            var now = milliseconds
+            budget.observe(blank: true, at: at(now))
+            while budget.canRepair, made < 10 {
+                budget.repaired()
+                made += 1
+                if flash, made == 1 {
+                    now += 5
+                    budget.observe(blank: false, at: at(now))
+                    now += 5
+                    budget.observe(blank: true, at: at(now))
+                }
+                now += 1
+                budget.observe(blank: true, at: at(now))
+            }
+            return made
+        }
+        XCTAssertEqual(jumps(from: 0, flashingAfterFirst: true), 3, "a flash after a jump is not a new spell")
+
+        // A flash before the first jump, then the spell's jumps.
+        budget.observe(blank: false, at: at(100))
+        XCTAssertEqual(jumps(from: 110, flashingAfterFirst: false), 0, "the spell's budget is spent")
+
+        // Rows that stay on screen past `settle` end the spell: the next blank gets the whole budget.
+        budget.observe(blank: false, at: at(200))
+        budget.observe(blank: false, at: at(300))
+        XCTAssertEqual(jumps(from: 450, flashingAfterFirst: true), 3, "rows stayed: a new spell")
+
+        // A restart (another conversation, the app back) is a new spell at once.
+        budget.restart()
+        XCTAssertTrue(budget.canRepair)
+        XCTAssertEqual(budget.repairs, 0)
+    }
+
     func testTheLineNamesWhereTheItemsSit() {
         let report = ChatFeedBlankProbe.Report(
             event: .switched, messageCount: 80, follows: true, anchorsBottom: true, compact: false, viewport: viewport,
@@ -162,6 +203,16 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         for _ in 0..<passes where !done() {
             view.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date())
+        }
+    }
+
+    /// Lays the view out and runs main-actor work for up to `seconds` of wall clock, until `done` holds: for chains of
+    /// tasks whose pass count depends on the machine's load.
+    private func drain(_ view: NSView, for seconds: TimeInterval, until done: () -> Bool = { false }) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !done(), Date() < deadline {
+            view.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.005))
         }
     }
 
@@ -284,28 +335,33 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         feed.messages = blankMessages(1)
         let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
         let repairs = { reports.filter { $0.event == .repaired }.count }
-        // Each spell's jumps chain through tasks: wait for the cap, then a while longer to catch a fourth jump.
-        let settle = { (spells: Int) in
-            self.drain(view) { repairs() >= spells * ChatFollowingScroll.maxBlankRepairs }
-            self.drain(view, passes: 100)
+        let cap = ChatFollowingScroll.maxBlankRepairs
+        // The jumps one spell makes: they chain through tasks, so wait by the clock (a loaded runner needs more passes)
+        // for the cap, then a while longer to catch a fourth jump.
+        let spell = { (start: () -> Void) -> Int in
+            let before = repairs()
+            start()
+            self.drain(view, for: 10) { repairs() - before >= cap }
+            self.drain(view, for: 0.3)
+            return repairs() - before
         }
-        settle(1)
-        XCTAssertEqual(repairs(), ChatFollowingScroll.maxBlankRepairs)
+        XCTAssertEqual(spell {}, cap)
 
+        // The rows show and stay past `blankSpellSettle`. A blank moment while they lay out is a blank like any other;
+        // it is not part of the next spell, which must still get the whole budget.
         feed.invisibleRows = false
-        drain(view, passes: 40)
-        feed.invisibleRows = true
-        settle(2)
-        XCTAssertEqual(repairs(), 2 * ChatFollowingScroll.maxBlankRepairs, "rows showed: a new spell")
+        let settle = ChatFollowingScroll.blankSpellSettle.components
+        drain(view, for: 0.3 + Double(settle.seconds) + Double(settle.attoseconds) / 1e18)
+        XCTAssertEqual(spell { feed.invisibleRows = true }, cap, "rows showed: a new spell")
 
-        feed.conversationID = 8
-        feed.messages = blankMessages(500)
-        settle(3)
-        XCTAssertEqual(repairs(), 3 * ChatFollowingScroll.maxBlankRepairs, "another conversation: a new spell")
+        XCTAssertEqual(spell {
+            feed.conversationID = 8
+            feed.messages = blankMessages(500)
+        }, cap, "another conversation: a new spell")
 
-        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        settle(4)
-        XCTAssertEqual(repairs(), 4 * ChatFollowingScroll.maxBlankRepairs, "the app came back: a new spell")
+        XCTAssertEqual(spell {
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        }, cap, "the app came back: a new spell")
     }
 
     func testAFooterOnScreenIsContent() {
