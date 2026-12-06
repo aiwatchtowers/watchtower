@@ -24,6 +24,7 @@ Builds on: Home H2 in the Inbox redesign ([2026-11-28-inbox-redesign-design.md](
 | D14 | When every Learn card is seen and the block hides, row 3 holds Numbers on the left and Watchman on the right. | ask #1079 |
 | D15 | When the Workbench block is hidden and Day is taller than Waiting for you, Waiting shows more rows instead of an empty band. | ask #1079 |
 | D16 | A ready-to-check session row on Home shows no PR label: Home does not read the session target's PR. | ask #1097 |
+| D17 | A workbench line counts sessions that need approval or failed ("1 needs approval · 1 failed"); a line with nothing to say is not drawn. Default pending the owner's answer; the other choice drops such lines. | ask #1104 |
 
 ## Why
 
@@ -310,6 +311,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 - One line per workbench with live sessions or open asks.
   - **Name.**
   - **Activity.** "2 running · 4 asks · 3 questions, 1 review": the working sessions, the open asks, and the asks by kind.
+  - **Sessions that need you** (D17). "1 needs approval", "1 failed" after the running part, for sessions in those states. A line with no part and no oldest age (only ready, background or spec-review sessions) is not drawn: a ready session already has its row above.
   - **Oldest.** The age of its oldest open ask ("oldest 3 h"), amber when older than 7 days.
 - **Order.** The workbench with the oldest ask comes first. Workbenches with no ask follow, by name.
 - **Cap.** Up to 5 lines, then "N more ›", which opens the Workbench tab.
