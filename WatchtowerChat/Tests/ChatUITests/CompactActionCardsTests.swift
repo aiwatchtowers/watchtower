@@ -69,6 +69,19 @@ final class CompactActionCardsTests: XCTestCase {
         XCTAssertEqual(folded.settled.map(\.status), ["applied"], "the Mac's loaded row is newer than the payload")
     }
 
+    /// A pending card keeps its view identity (and its unsent edits) when an earlier card folds.
+    func testALaterCardKeepsItsIDWhenAnEarlierOneFolds() {
+        let before = [text, steps, approval(1, status: "pending"), approval(2, status: "pending")]
+        let after = fold([text, steps, approval(1, status: "applied"), approval(2, status: "pending")]).parts
+        let idsBefore = ChatMessageRow.partIDs(before)
+        let idsAfter = ChatMessageRow.partIDs(after)
+        XCTAssertEqual(idsBefore, ["text#0", "steps#0", "a1", "a2"])
+        XCTAssertEqual(idsAfter, ["text#0", "steps#0", "a2"])
+        XCTAssertEqual(idsBefore.last, idsAfter.last, "B's id is unchanged after A folds")
+        let noSteps = fold([text, approval(1, status: "applied"), approval(2, status: "pending")]).parts
+        XCTAssertEqual(ChatMessageRow.partIDs(noSteps), ["text#0", "steps#0", "a2"])
+    }
+
     // MARK: - The Worked header
 
     func testHeaderCountsStepsAndActions() {
