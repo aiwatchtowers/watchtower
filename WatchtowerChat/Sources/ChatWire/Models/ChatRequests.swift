@@ -80,12 +80,22 @@ public struct ChatTurnDraft: Sendable, Hashable {
     /// The files a client staged itself (the phone's pills) that go with this turn: the ones staged now (nil), or a
     /// queued message's own, frozen when it was queued under this key (`ChatShellFiles.key`; "" for none).
     public let frozenFilesKey: String?
+    /// A message queued behind a running answer (`ChatComposerModel`'s queue), not a Send of the field: its text left
+    /// the field when it was queued, so a client never settles a kept draft with it.
+    public let queued: Bool
 
-    public init(text: String, quotes: [String] = [], quoteIDs: [UUID] = [], frozenFilesKey: String? = nil) {
+    public init(
+        text: String,
+        quotes: [String] = [],
+        quoteIDs: [UUID] = [],
+        frozenFilesKey: String? = nil,
+        queued: Bool = false
+    ) {
         self.text = text
         self.quotes = quotes
         self.quoteIDs = quoteIDs
         self.frozenFilesKey = frozenFilesKey
+        self.queued = queued
     }
 }
 

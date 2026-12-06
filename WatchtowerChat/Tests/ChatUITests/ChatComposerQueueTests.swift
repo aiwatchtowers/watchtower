@@ -790,6 +790,24 @@ final class ChatComposerQueueTests: XCTestCase {
         XCTAssertNil(composer.inFlightKey, "the echo came: nothing is in flight")
     }
 
+    /// A queued turn says so on its draft (`ChatTurnDraft.queued`), with or without a shell's file hooks (the Tune
+    /// composer has none): its text left the field when it was queued, so a shell never settles a kept draft with it.
+    /// A Send of the field is not queued.
+    func testOnlyAQueuedTurnsDraftIsMarkedQueued() async {
+        client.respond { _ in Self.started(4) }
+        composer.draft = "Now"
+        _ = await composer.send()
+        XCTAssertEqual(turnRequests().first?.draft?.queued, false, "a Send of the field")
+        startTurn(6)
+        await queue("Later")
+        client.respond { _ in Self.started(8) }
+        endTurn(6)
+        await until(turnRequests().count == 2, "the queued message went")
+        XCTAssertNil(composer.shellFileHooks)
+        XCTAssertEqual(turnRequests().last?.draft?.queued, true, "the queued head, with no shell file hooks")
+        XCTAssertNil(turnRequests().last?.draft?.frozenFilesKey, "no shell files to name")
+    }
+
     /// A Send applied after the chat was left hands back what it sent, so the shell takes exactly that out of the
     /// left chat's kept draft (what the owner typed after it stays); a Send applied on screen hands back nothing.
     func testASendAppliedAfterLeavingHandsBackWhatItSent() async {

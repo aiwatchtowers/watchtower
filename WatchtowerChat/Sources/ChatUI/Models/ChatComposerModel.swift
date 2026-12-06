@@ -528,12 +528,12 @@ public final class ChatComposerModel {
         var request = Self.turnRequest(conversationID: conversationID, content: head.content, text: head.text,
                                        routing: head.routing, screenContext: head.screenContext, clientKey: clientKey,
                                        projectID: nil)
-        if shellFileHooks != nil {
-            // Only the files frozen with it go, never the ones staged since.
-            request.draft = ChatTurnDraft(text: head.content.draft, quotes: head.content.quotes.map(\.quote),
-                                          quoteIDs: head.content.quotes.map(\.id),
-                                          frozenFilesKey: head.shellFiles?.key ?? "")
-        }
+        // Marked queued, so a shell never settles a kept draft with it; with a shell's file hooks only the files
+        // frozen with it go, never the ones staged since.
+        request.draft = ChatTurnDraft(text: head.content.draft, quotes: head.content.quotes.map(\.quote),
+                                      quoteIDs: head.content.quotes.map(\.id),
+                                      frozenFilesKey: shellFileHooks == nil ? nil : head.shellFiles?.key ?? "",
+                                      queued: true)
         // The composer that queued it is the one that settles it (`inFlightKey`, as for its own Send).
         inFlightKey = clientKey
         let echo = await conversation.sendTurn(request)

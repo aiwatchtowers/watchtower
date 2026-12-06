@@ -431,7 +431,7 @@ final class RelayChatClient: ChatClient {
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
             attachments: files, projectID: request.projectID, routing: request.routing, draft: draft,
             attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false,
-            queued: frozenKey != nil
+            queued: request.draft?.queued ?? false
         )
         let outcome = await sender.sendTurn(send, clientKey: request.clientKey) { [weak self] id in self?.newChatCreated(id) }
         switch outcome {

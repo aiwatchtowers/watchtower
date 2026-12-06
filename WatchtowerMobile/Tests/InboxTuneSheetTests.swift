@@ -974,6 +974,41 @@ final class InboxTuneSheetTests: XCTestCase {
         center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
         _ = try await finished(firstSend)
     }
+
+    // MARK: - Send while the answer runs
+
+    private func tuneTurns() -> [TuneTurnParams] {
+        (try? recorder.params(TuneTurnParams.self)) ?? []
+    }
+
+    private static let running = [ChatFixture.message(1, "user", "Go"), ChatFixture.message(2, "assistant", "Wor", status: "pending")]
+    private static let answered = [ChatFixture.message(1, "user", "Go"), ChatFixture.message(2, "assistant", "Done.")]
+
+    /// A reply runs on Tune chat 3 and `text` is queued behind it (nothing sent).
+    private func queueDuringReply(_ center: ChatsCenter, _ made: InboxTuneSession, _ text: String) async throws {
+        publish(center, 3, Self.tune(messages: Self.running, running: true))
+        try await pollBounded({ made.conversation.isTurnRunning }, "answering")
+        type(made, text)
+        let sent = await made.composer.send()
+        XCTAssertFalse(sent, "queued, not sent")
+        XCTAssertEqual(made.composer.queued.map(\.preview), [text])
+        XCTAssertTrue(tuneTurns().isEmpty, "nothing goes while the reply runs")
+    }
+
+    /// A queued Tune turn applied after the sheet hid never settles the Tune kept draft: its text left the field when
+    /// it was queued, so newer text that happens to start with it stays whole.
+    func testAQueuedTuneTurnAppliedAfterTheSheetHidLeavesTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        try await queueDuringReply(center, made, "Hi")
+        publish(center, 3, Self.tune(messages: Self.answered))
+        try await pollBounded({ self.tuneTurns().count == 1 }, "the queued message went")
+        made.setVisible(false)
+        center.keepDraft(3, text: "Hi and more", quotes: [])
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        try await pollBounded({ made.composer.queued.isEmpty && !made.composer.isSending }, "applied")
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi and more", "a queued turn takes nothing out of the kept draft")
+    }
 }
 
 /// A task's result, set on the main actor (`finished`).
