@@ -434,22 +434,56 @@ func (v askGuardVerdict) fullAsk() bool {
 	return v.Request == askRequestFull && !v.covered() && !v.ClosingSummary
 }
 
-// askGuardFullQuestionRunes bounds a recorded full request so the raised
-// ask's summary (the text, a newline and the reason line) stays within
-// asks' 2000 runes.
-const askGuardFullQuestionRunes = 1800
+// askGuardFullQuestionRunes bounds a recorded full request. The raised ask
+// carries the text only as its question (q1), which asks leave unbounded, so
+// the cap only keeps a runaway message out of the database.
+const askGuardFullQuestionRunes = 8000
+
+// askGuardCutMark stands where askGuardFullText cut a long message.
+const askGuardCutMark = "\n\n…\n\n"
 
 // askGuardFullText is a full request's text as the soft guard records it,
-// at most askGuardFullQuestionRunes runes: the message trimmed, or "…" and
-// its last askGuardFullQuestionRunes-1 runes (a closing request sits at the
-// end).
+// at most askGuardFullQuestionRunes runes: the message trimmed, or its start
+// (about a third: the context the request rests on) and its end (the rest:
+// a closing request sits there) around askGuardCutMark, both cut at a
+// paragraph, else a line, else a word boundary.
 func askGuardFullText(message string) string {
 	s := strings.TrimSpace(message)
 	r := []rune(s)
 	if len(r) <= askGuardFullQuestionRunes {
 		return s
 	}
-	return "…" + strings.TrimSpace(string(r[len(r)-askGuardFullQuestionRunes+1:]))
+	budget := askGuardFullQuestionRunes - utf8.RuneCountInString(askGuardCutMark)
+	head := strings.TrimSpace(cutBeforeLastBreak(string(r[:budget/3])))
+	tailRunes := budget - utf8.RuneCountInString(head)
+	tail := strings.TrimSpace(cutAfterFirstBreak(string(r[len(r)-tailRunes:])))
+	return head + askGuardCutMark + tail
+}
+
+// textBreaks are the boundaries a cut prefers, best first.
+var textBreaks = []string{"\n\n", "\n", " "}
+
+// cutBeforeLastBreak is s up to its last paragraph, line or word break (the
+// best one in its second half), or s itself when that half has none.
+func cutBeforeLastBreak(s string) string {
+	for _, b := range textBreaks {
+		if i := strings.LastIndex(s, b); i > 0 && i >= len(s)/2 {
+			return s[:i]
+		}
+	}
+	return s
+}
+
+// cutAfterFirstBreak is s from just past its first paragraph, line or word
+// break (the best one in its first half), or s itself when that half has
+// none.
+func cutAfterFirstBreak(s string) string {
+	for _, b := range textBreaks {
+		if i := strings.Index(s, b); i >= 0 && i <= len(s)/2 && i+len(b) < len(s) {
+			return s[i+len(b):]
+		}
+	}
+	return s
 }
 
 // recordedQuestion is what d records: the classifier's chat question, or
