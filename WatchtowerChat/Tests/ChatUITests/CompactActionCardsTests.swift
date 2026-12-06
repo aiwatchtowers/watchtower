@@ -246,6 +246,19 @@ final class CompactActionCardsTests: XCTestCase {
         XCTAssertTrue(AgentActionCard.needsShowAll(String(repeating: "x", count: 241)))
     }
 
+    func testShowAllToggleOpensAndClosesTheLine() {
+        let long = AgentActionCard.BuiltinLine(.code, "a\nb\nc\nd")
+        let short = AgentActionCard.BuiltinLine(.code, "ls")
+        XCTAssertNil(BuiltinCallDetails.clip(short, shownWhole: []), "a short line is never clipped")
+        XCTAssertEqual(BuiltinCallDetails.clip(long, shownWhole: []), .init(lineLimit: 3, toggleLabel: "Show all ▸"))
+        let opened = BuiltinCallDetails.toggling(long, in: [])
+        XCTAssertEqual(BuiltinCallDetails.clip(long, shownWhole: opened), .init(lineLimit: nil, toggleLabel: "Show less"))
+        XCTAssertEqual(BuiltinCallDetails.toggling(long, in: opened), [], "Show less clips it again")
+        let closed = AgentActionCard.BuiltinLine(.plain, "a\nb\nc\nd")
+        XCTAssertNotNil(BuiltinCallDetails.clip(closed, shownWhole: opened)?.lineLimit,
+                        "a line is opened by its kind and text, not by its place")
+    }
+
     func testCardBodyShowsTheReminderAsALocalTime() {
         let remind = ChatAgentAction(id: 4, tool: "remind_me", argsJSON: #"{"remind_at":"2026-12-07T10:00:00+01:00"}"#)
         let line = AgentActionCard.bodyLines(for: remind).first ?? ""

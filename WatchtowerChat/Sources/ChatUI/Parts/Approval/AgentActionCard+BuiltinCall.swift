@@ -31,8 +31,8 @@ extension AgentActionCard {
     }
 
     /// One line of a built-in card's body, in order.
-    public struct BuiltinLine: Equatable {
-        public enum Kind: Equatable {
+    public struct BuiltinLine: Hashable {
+        public enum Kind: Hashable {
             /// The command, monospaced.
             case code
             /// A path, a url, a skill's name, a closed card's line.
@@ -265,31 +265,32 @@ struct BuiltinCallDetails: View {
     let outcome: BuiltinCallProposal.RuleOutcome?
     var presentation: AgentActionCard.Presentation = .standard
     @State private var diffShown = false
-    /// The clipped lines the owner opened with **Show all ▸**, by their place in the body.
-    @State private var shownWhole: Set<Int> = []
+    /// The clipped lines the owner opened with **Show all ▸**, by the line itself (its kind and text), so a line
+    /// keeps its state whatever comes before it.
+    @State private var shownWhole: Set<AgentActionCard.BuiltinLine> = []
 
     var body: some View {
         let lines = AgentActionCard.builtinLines(for: action, proposal: proposal, diffShown: diffShown, cutNote: cutNote,
                                                  outcome: outcome, presentation: presentation)
         VStack(alignment: .leading, spacing: Spacing.small) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                row(line, index: index)
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                row(line)
             }
         }
     }
 
     @ViewBuilder
-    private func row(_ line: AgentActionCard.BuiltinLine, index: Int) -> some View {
+    private func row(_ line: AgentActionCard.BuiltinLine) -> some View {
         switch line.kind {
         case .code:
-            clippable(line.text, index: index) {
+            clippable(line) {
                 Text(line.text)
                     .font(.system(.callout, design: .monospaced))
                     .textSelection(.enabled)
             }
             .accessibilityIdentifier("agentAction.builtinSummary")
         case .plain:
-            clippable(line.text, index: index) {
+            clippable(line) {
                 Text(line.text).font(.callout).textSelection(.enabled)
             }
         case .diffStat:
@@ -328,16 +329,14 @@ struct BuiltinCallDetails: View {
 
     /// A call line: whole when short; else clipped to three lines with **Show all ▸** / **Show less** under it.
     @ViewBuilder
-    private func clippable<Content: View>(_ text: String, index: Int, @ViewBuilder _ content: () -> Content) -> some View {
-        if AgentActionCard.needsShowAll(text) {
-            let whole = shownWhole.contains(index)
+    private func clippable<Content: View>(_ line: AgentActionCard.BuiltinLine, @ViewBuilder _ content: () -> Content) -> some View {
+        let clip = Self.clip(line, shownWhole: shownWhole)
+        if let clip {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 content()
-                    .lineLimit(whole ? nil : AgentActionCard.showAllLineLimit)
+                    .lineLimit(clip.lineLimit)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(whole ? BuiltinCallProposal.showLessLabel : BuiltinCallProposal.showAllLabel) {
-                    if whole { shownWhole.remove(index) } else { shownWhole.insert(index) }
-                }
+                Button(clip.toggleLabel) { shownWhole = Self.toggling(line, in: shownWhole) }
                 .approvalLinkStyle()
                 .font(.caption)
                 .accessibilityIdentifier("agentAction.builtinShowAll")
@@ -345,6 +344,25 @@ struct BuiltinCallDetails: View {
         } else {
             content().fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// How a clipped line draws: its line limit and its toggle's label.
+    struct Clip: Equatable {
+        let lineLimit: Int?
+        let toggleLabel: String
+    }
+
+    /// A long line's clip (nil: the line is short and always whole): three lines with **Show all ▸**, or whole with
+    /// **Show less** once opened.
+    static func clip(_ line: AgentActionCard.BuiltinLine, shownWhole: Set<AgentActionCard.BuiltinLine>) -> Clip? {
+        guard AgentActionCard.needsShowAll(line.text) else { return nil }
+        return shownWhole.contains(line) ? Clip(lineLimit: nil, toggleLabel: BuiltinCallProposal.showLessLabel)
+            : Clip(lineLimit: AgentActionCard.showAllLineLimit, toggleLabel: BuiltinCallProposal.showAllLabel)
+    }
+
+    /// The opened lines after a press on `line`'s toggle.
+    static func toggling(_ line: AgentActionCard.BuiltinLine, in shown: Set<AgentActionCard.BuiltinLine>) -> Set<AgentActionCard.BuiltinLine> {
+        shown.contains(line) ? shown.subtracting([line]) : shown.union([line])
     }
 
     private static let diffMaxHeight: CGFloat = 260
