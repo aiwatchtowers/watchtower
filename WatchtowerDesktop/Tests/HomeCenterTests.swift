@@ -55,7 +55,8 @@ final class HomeCenterTests: XCTestCase {
     ) -> HomeCenter {
         let center = HomeCenter(readiness: readiness ?? ReadinessCenter(environment: FakeReadinessEnvironment()),
                                 environment: environment ?? FakeHomeEnvironment(),
-                                store: GettingReadyStore(defaults: defaults))
+                                store: GettingReadyStore(defaults: defaults),
+                                switchStore: HomeSwitchStore(defaults: defaults))
         center.tickSleep = { _ in await ticks.sleep() }
         return center
     }
@@ -607,5 +608,17 @@ final class HomeCenterTests: XCTestCase {
             appState.featureVisibility.disabledFeatureIDs = disabled
             XCTAssertEqual(appState.homeFeedSourcesAllowed, expected, "\(connected) disabled \(disabled)")
         }
+    }
+
+    /// The switches are read from the store at init and survive the center;
+    /// a press shows at once and is remembered (D9).
+    func testSwitchesReadAtInitAndRemembered() throws {
+        let defaults = try makeDefaults()
+        defaults.set("week", forKey: HomeSwitchStore.dayKey)
+        let center = makeCenter(defaults: defaults)
+        XCTAssertEqual(center.switches, HomeSwitches(day: .week))
+        center.setSwitches(HomeSwitches(waiting: .older, day: .week))
+        XCTAssertEqual(center.switches.waiting, .older)
+        XCTAssertEqual(makeCenter(defaults: defaults).switches, HomeSwitches(waiting: .older, day: .week))
     }
 }

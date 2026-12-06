@@ -1,7 +1,7 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Home's Watchman tile (spec §5, §10), one height with the other tiles:
+/// Home's Watchman block (spec §5, §10), as tall as its content:
 /// last night in one line, which opens the journal in the Inbox; a quiet
 /// night says so. With Watchman off (on for no workbench) the tile is the
 /// Connections-style empty state: what it does and **Turn On**, which opens
@@ -17,7 +17,7 @@ struct WatchmanHomeRow: View {
     static let quietLine = "Nothing to decide last night."
 
     var body: some View {
-        HomeZone(title: "Watchman", minHeight: HomeTile.minHeight) {
+        HomeZone(title: "Watchman") {
             if !off {
                 Button("Journal ›", action: onOpen)
             }

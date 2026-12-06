@@ -21,7 +21,8 @@ struct HomeView: View {
                 onDecideCoach: { await appState.decideCoachProposal(id: $0, accept: $1) },
                 onOpenCoach: { appState.openCoachInAnalytics(workbench: $0) },
                 onHideGettingReady: { appState.homeCenter.hideGettingReady() },
-                onAsk: { appState.toggleHelpChat() },
+                switches: appState.homeCenter.switches,
+                onSwitches: { appState.homeCenter.setSwitches($0) },
                 inbox: appState.homeInbox.state(now: context.date),
                 onInboxAct: { row in Task { await appState.homeInbox.press(row) } },
                 onOpenInbox: { appState.openInboxFromHome($0) },
@@ -48,12 +49,10 @@ struct HomeView: View {
     }
 }
 
-/// Home's page (H2, Inbox redesign spec §5): header, banners, Getting
-/// ready, then row 1 — Waiting for you and Brief of the day at 3 : 2 — the
-/// tiles (Workbench, Watchman, Numbers) of one height, then one quiet line
-/// of links (C4); every row stacks in that order below `twoColumnWidth`. No
-/// `@Environment(AppState.self)`: values and closures only, so
-/// ViewInspector can drive it.
+/// Home's page (Home switches spec, "Layout"): the header ("Home" and the
+/// date, D10), banners, Getting ready, then the blocks on `HomeGridLayout`
+/// and one quiet line of links under them. No `@Environment(AppState.self)`:
+/// values and closures only, so ViewInspector can drive it.
 struct HomeContent: View {
     /// nil until the first read.
     let snapshot: HomeSnapshot?
@@ -65,7 +64,9 @@ struct HomeContent: View {
     let onDecideCoach: (Int64, Bool) async -> String?
     let onOpenCoach: (Int64) -> Void
     let onHideGettingReady: () -> Void
-    let onAsk: () -> Void
+    /// Home's switches (`HomeCenter.switches`) and the owner's press on one.
+    let switches: HomeSwitches
+    let onSwitches: (HomeSwitches) -> Void
     /// Waiting for you: the Inbox feed's waiting rows (`HomeInboxCenter`).
     let inbox: HomeWaitingState
     /// A row's own press (`HomeInboxCenter.press`).
@@ -101,7 +102,8 @@ struct HomeContent: View {
         onDecideCoach: @escaping (Int64, Bool) async -> String? = { _, _ in nil },
         onOpenCoach: @escaping (Int64) -> Void = { _ in },
         onHideGettingReady: @escaping () -> Void,
-        onAsk: @escaping () -> Void = {},
+        switches: HomeSwitches = HomeSwitches(),
+        onSwitches: @escaping (HomeSwitches) -> Void = { _ in },
         inbox: HomeWaitingState = HomeWaitingState(),
         onInboxAct: @escaping (HomeWaitingRow) -> Void = { _ in },
         onOpenInbox: @escaping (HomeInboxDestination) -> Void = { _ in },
@@ -139,7 +141,8 @@ struct HomeContent: View {
         self.digestsTurnOn = digestsTurnOn
         self.onLink = onLink
         self.onHideGettingReady = onHideGettingReady
-        self.onAsk = onAsk
+        self.switches = switches
+        self.onSwitches = onSwitches
     }
 
     var body: some View {
@@ -156,12 +159,11 @@ struct HomeContent: View {
                     GettingReadyZoneView(
                         zone: snapshot.gettingReady, firstSync: snapshot.firstSync,
                         digestsTurnOn: digestsTurnOn, onLink: onLink, onHide: onHideGettingReady)
-                    rows(snapshot)
+                    grid(snapshot)
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                 }
-                helpLine
             }
             .padding(.horizontal, Spacing.hero)
             .padding(.top, Spacing.wide)
@@ -172,31 +174,31 @@ struct HomeContent: View {
         .navigationTitle("Home")
     }
 
-    /// Row 1 (Waiting for you, Brief of the day at 3 : 2, one height), the
-    /// three tiles in equal shares and one height (Watchman's always: its
-    /// night, a quiet night or Turn On), then the links line across the
-    /// width. Each row picks by width (`HomeRowsLayout`), so every zone is
-    /// built once.
-    private func rows(_ snapshot: HomeSnapshot) -> some View {
+    /// The blocks on `HomeGridLayout`, each tagged with its slot, then the
+    /// links line across the width.
+    private func grid(_ snapshot: HomeSnapshot) -> some View {
         VStack(alignment: .leading, spacing: Spacing.page) {
-            HomeRowsLayout(shares: [3, 2], spacing: Spacing.page) {
+            HomeGridLayout(spacing: Spacing.page) {
                 HomeWaitingZoneView(state: inbox, onAct: onInboxAct, onOpen: onOpenInbox, onRetry: onRetryInbox)
+                    .homeGridSlot(.waiting)
                 HomeBriefZoneView(
                     feed: snapshot.feed, state: brief, onLink: onLink, onOpenBrief: { onOpenInbox(.card($0)) },
                     onRetry: onRetryBrief, calendar: calendar)
-            }
-            HomeRowsLayout(spacing: Spacing.page) {
+                    .homeGridSlot(.day)
                 if Self.showsWorkbench(snapshot, coachNote: coachNote) {
                     WorkbenchZoneView(
                         blocks: snapshot.workbench, coach: snapshot.coach, failed: snapshot.workbenchFailed,
                         onLink: onLink, onDecideCoach: onDecideCoach, onOpenCoach: onOpenCoach,
                         coachNote: coachNote)
+                        .homeGridSlot(.workbench)
                 }
                 WatchmanHomeRow(
                     counts: snapshot.watchman, off: snapshot.watchmanOff,
                     onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) })
+                    .homeGridSlot(.watchman)
                 if let numbers = snapshot.numbers {
                     NumbersZoneView(numbers: numbers, aiSpend: aiSpend, onLink: onLink)
+                        .homeGridSlot(.numbers)
                 }
             }
             if !snapshot.links.isEmpty || learn != nil {
@@ -213,18 +215,6 @@ struct HomeContent: View {
 
     /// The content width two columns start at (spec §3).
     static let twoColumnWidth: CGFloat = 900
-
-    private var helpLine: some View {
-        HStack(spacing: 0) {
-            Text("Stuck? Press ")
-            Button("⌘/", action: onAsk).buttonStyle(.link)
-            Text(" to ask, or open the ")
-            Link("User Guide", destination: GuideLinks.readme)
-            Text(".")
-        }
-        .font(.callout)
-        .foregroundStyle(.secondary)
-    }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
@@ -284,7 +274,7 @@ struct HomeBackgroundAICardView: View {
 /// width when it is at least `HomeContent.twoColumnWidth`; each column is as
 /// tall as its own content. Narrower, the two stack in one column, the
 /// first first, `spacing` apart. `ProjectDetailView` lays out with it; Home
-/// uses `HomeRowsLayout` (H2).
+/// uses `HomeGridLayout`.
 struct HomeColumnsLayout: Layout {
     static let feedShare: CGFloat = 1.55 / 2.55
     var spacing: CGFloat
@@ -360,8 +350,6 @@ struct HomeZone<Trailing: View, Content: View>: View {
     let title: String
     /// After the title: "49", "6 of 11 ready"; nil shows the title alone.
     var detail: String?
-    /// A tile's floor (`HomeTile.minHeight`); nil: as tall as its content.
-    var minHeight: CGFloat?
     @ViewBuilder var trailing: Trailing
     @ViewBuilder var content: Content
 
@@ -381,22 +369,40 @@ struct HomeZone<Trailing: View, Content: View>: View {
         }
         .padding(.vertical, Spacing.medium)
         .padding(.horizontal, Spacing.small)
-        // As tall as its row when the row is taller (`HomeRowsLayout`).
-        .frame(maxWidth: .infinity, minHeight: minHeight, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        // As tall as the grid proposes when that is taller than its content
+        // (only the blocks `HomeGridLayout` stretches); never taller on its own.
+        .homeZoneFill()
         .card()
     }
 }
 
 extension HomeZone where Trailing == EmptyView {
-    init(title: String, detail: String? = nil, minHeight: CGFloat? = nil, @ViewBuilder content: () -> Content) {
-        self.init(title: title, detail: detail, minHeight: minHeight, trailing: { EmptyView() }, content: content)
+    init(title: String, detail: String? = nil, @ViewBuilder content: () -> Content) {
+        self.init(title: title, detail: detail, trailing: { EmptyView() }, content: content)
     }
 }
 
-/// Home's tiles (Workbench, Watchman, Numbers; spec §5): one row height,
-/// never shorter than this.
-enum HomeTile {
-    static let minHeight: CGFloat = 150
+/// A zone's content at the proposed size, then as tall as a finite proposed
+/// height when that is taller: the grid's stretch reaches the card, and a
+/// nil proposal (the grid measuring) stays the content's own height.
+private struct HomeZoneFill: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        let content = subviews.first?.sizeThatFits(proposal) ?? .zero
+        let proposed = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 0
+        return CGSize(width: content.width, height: max(content.height, proposed))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+private extension View {
+    func homeZoneFill() -> some View {
+        HomeZoneFill { self }
+    }
 }
 
 /// "WAITING ON YOU · 49": the zone's title in small caps, then its detail.
