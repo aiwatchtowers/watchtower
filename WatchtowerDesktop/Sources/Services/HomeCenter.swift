@@ -78,9 +78,9 @@ private let homeSwitchLog = Logger(subsystem: Constants.bundleID, category: "hom
 /// Home's switches, per install (C8): `home.waiting.view` (`new` | `older`),
 /// `home.day.view` (`today` | `tomorrow` | `week`) and `home.numbers.view`
 /// (`today` | `week`). A missing key, a value of another type or an unknown
-/// string reads as that switch's default; a stored value it cannot read is
-/// logged once per launch (key name only) and left in place until the
-/// owner's next press overwrites it. Only the owner's press writes (D8).
+/// string reads as that switch's default, is logged once per launch (key
+/// name only) and is left in place until the owner's next press overwrites
+/// it. Only the owner's press writes (D8).
 @MainActor
 final class HomeSwitchStore {
     static let waitingKey = "home.waiting.view"
@@ -91,7 +91,7 @@ final class HomeSwitchStore {
     private let log: (String) -> Void
     /// What the last read or write saw; `write` sets only the keys that differ.
     private var last: HomeSwitches?
-    /// Keys whose unreadable value was already logged this launch.
+    /// Keys whose missing or unreadable value was already logged this launch.
     private var loggedKeys: Set<String> = []
 
     init(defaults: UserDefaults = .standard, log: @escaping (String) -> Void = HomeSwitchStore.logUnreadable) {
@@ -117,14 +117,13 @@ final class HomeSwitchStore {
     }
 
     private func value<V: RawRepresentable>(_ key: String, default fallback: V) -> V where V.RawValue == String {
-        guard let stored = defaults.object(forKey: key) else { return fallback }
-        if let raw = stored as? String, let view = V(rawValue: raw) { return view }
+        if let raw = defaults.object(forKey: key) as? String, let view = V(rawValue: raw) { return view }
         if loggedKeys.insert(key).inserted { log(key) }
         return fallback
     }
 
     nonisolated static func logUnreadable(_ key: String) {
-        homeSwitchLog.warning("unreadable Home switch value under \(key, privacy: .public); using its default")
+        homeSwitchLog.info("no readable Home switch value under \(key, privacy: .public); using its default")
     }
 }
 

@@ -25,10 +25,12 @@ final class HomeSwitchStoreTests: XCTestCase {
 
     func testDefaults() throws {
         let defaults = try suite()
-        let store = HomeSwitchStore(defaults: defaults)
+        var logged: [String] = []
+        let store = HomeSwitchStore(defaults: defaults) { logged.append($0) }
         XCTAssertEqual(store.switches, HomeSwitches())
         XCTAssertEqual(store.switches, HomeSwitches(waiting: .new, day: .today, numbers: .today))
         for key in Self.keys { XCTAssertNil(defaults.object(forKey: key), key) }
+        XCTAssertEqual(logged, Self.keys, "a fresh install logs each missing key once across two reads")
         XCTAssertEqual(HomeSwitchStore.waitingKey, "home.waiting.view")
         XCTAssertEqual(HomeSwitchStore.dayKey, "home.day.view")
         XCTAssertEqual(HomeSwitchStore.numbersKey, "home.numbers.view")
@@ -67,6 +69,6 @@ final class HomeSwitchStoreTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: HomeSwitchStore.waitingKey), "later", "left in place")
         XCTAssertEqual(defaults.object(forKey: HomeSwitchStore.dayKey) as? Int, 3, "left in place")
         XCTAssertNil(defaults.object(forKey: HomeSwitchStore.numbersKey))
-        XCTAssertEqual(logged, [HomeSwitchStore.waitingKey, HomeSwitchStore.dayKey], "once per bad key across two reads")
+        XCTAssertEqual(logged, Self.keys, "once per bad or missing key across two reads")
     }
 }
