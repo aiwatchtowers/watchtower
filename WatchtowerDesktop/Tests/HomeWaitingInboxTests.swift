@@ -178,6 +178,7 @@ final class HomeWaitingInboxTests: XCTestCase {
             let waiting = HomeWaitingModel(feed: feed, records: records(vm), now: Date())
             let root = InboxRootModel(feed: feed, platform: .mac)
             XCTAssertEqual(waiting.newCount, root.newBadge, name)
+            XCTAssertEqual(waiting.newCount, ActionStripViewModel.sidebarBadge(feed), name)
             XCTAssertEqual(waiting.newCount + waiting.olderCount, root.badge, name)
         }
     }
