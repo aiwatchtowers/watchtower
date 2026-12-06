@@ -449,6 +449,12 @@ All changes are additive. `FeedVersion` does not bump.
 - **C10. Older rows offer Review only, never Approve.**
 - **C11. A failed Watchman read gets its own line** ("Couldn't read last night." + Retry) instead of today's quiet line, under the failed ≠ all-clear rule.
 
+- **C12. A day picked in Week opens its timeline in Day with no segment selected** and a "‹ Back to Today" link next to the switch; the picked date is not remembered across launches (the switch keeps its own stored value). (Was open question Q3.)
+- **C13. The "Stuck? Press ⌘/ to ask, or open the User Guide." line stays** under the links row, as today. (Was Q5.)
+- **C14. "Overdue:" stays under Today's timeline,** after "Due today:", as in today's brief zone. (Was Q6.)
+- **C15. Dismiss all older than 30 days rejects exactly like a one-by-one Reject** (`rejected`); no separate status. (Was Q7.)
+- **C16. Numbers' "targets new / done" stays workbench targets only** (today's source); the label drops "workbench" for width. (Was Q8.)
+
 ## Failure modes and races
 
 | Path | Failure | Exit | Test |
@@ -554,10 +560,5 @@ None of the guards above has to change. The phone badge (Q1) would change a phon
 
 - **Q1.** Should the iPhone's Inbox tab badge also count only New, as the Mac sidebar now does? This spec leaves it counting all waiting.
 - **Q2.** Should the Inbox screen's own "Waiting for you" group split or fold rows older than 7 days? This spec leaves the Inbox list unchanged, and "N more in Inbox ›" opens All.
-- **Q3.** After clicking a day in Week, what does the Day switch show for a day that is neither today nor tomorrow, and is that day remembered across launches?
 - **Q4.** When every Learn card is seen and the block hides, what fills row 3's left side? The states mockup draws one possibility, marked as a proposal: Numbers on the left (3 fr) and Watchman on the right (2 fr), with Watchman taking Numbers' height and its line at the top.
-- **Q5.** The "Stuck? Press ⌘/ to ask, or open the User Guide." line under the page is not in the approved mockup. Keep it or drop it?
-- **Q6.** Today's Daily brief shows an "Overdue:" targets line. The approved Day block names only "Due today:". Keep "Overdue:" under Today's timeline?
-- **Q7.** Should proposals rejected by Dismiss all older than 30 days be told apart from a one-by-one Reject (today both are `rejected`, shown as "denied" in their chat)?
-- **Q8.** Numbers' "targets new / done" drops the word "workbench". Is it still workbench targets only (today's source), or all targets?
 - **Q9.** With the Workbench block hidden, Day's floor is usually taller than Waiting for you alone. The states mockup (`state-workbench-empty.png`) draws the rule in §Layout: Waiting takes the difference, which leaves an empty band under its rows. Is that acceptable, or should Day's timeline shrink below 44 pt per hour (with clipped labels on short meetings) so that both end at Waiting's height?
