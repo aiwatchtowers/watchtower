@@ -30,6 +30,13 @@ struct ActionRow: View {
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if action.external {
+                        // The card header's mark: this action writes outside Watchtower.
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel(Self.externalLabel)
+                    }
                     Spacer(minLength: Spacing.regular)
                     Text(Self.status(for: action, proposal: proposal, sessionHolds: services.sessionHoldsCall?(action) ?? false))
                         .font(.caption)
@@ -55,6 +62,8 @@ struct ActionRow: View {
         let title = services.title?(action) ?? AgentActionCard.cardTitle(for: action, fallback: fallbackTitle)
         return ActionHeadline.headline(for: action, proposal: proposal, title: title)
     }
+
+    static let externalLabel = "Writes outside Watchtower"
 
     /// A failed or interrupted action starts open: its error matters (goal 6).
     static func startsExpanded(_ action: ChatAgentAction, proposal: BuiltinCallProposal?) -> Bool {
