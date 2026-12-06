@@ -3525,6 +3525,7 @@ Entry format:
 - weak-dimension: 7. The tests drive the turn end only through whole `.snapshot` updates, so the ordering and coalescing cases that break an edge-triggered queue are never exercised. No test covers the import wait, the switch while a row is in flight, or the phone shell's staged files.
 - rule-gap (candidate, Swift/Desktop): *a feature that makes a previously disabled action possible during a state (Send while a turn runs) re-checks every guard that relied on that action being impossible, such as the unanswered-key reuse and `sendBlocked`, and lists each one as kept or reordered.*
 - rule-gap (candidate, docs/inventory): *an inventory note that says "none is lost" names the carrier for each part of the message (text, quotes, files, mentions). If the receiving store (`drafts[id]` is text only) cannot hold a part, the claim is narrowed or the store is widened.*
+- outcome: TBD
 
 ## 2026-12-02 — fix/2551-command-state (umbrella final, ade889ce8 vs origin/main: #2570 failure messages, #2571 Now refusals, #2572 deadline → held → late echo + running_actions 00020, #2573 late_echoes 00019, #2574 phone grant problems, #2576 overlay timing / StartStage.unconfirmed; panel: prosecutor (8) only — codex timed out at 590 s, pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: approve
 
