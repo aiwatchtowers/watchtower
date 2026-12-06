@@ -572,7 +572,7 @@ All changes are additive. `FeedVersion` does not bump.
 | Week rollover while a day is expanded | Sunday becomes Monday while Home shows Week | the week rebuilds; an expanded day outside the new week collapses; the switch stays on Week | `HomeViewTests.weekRolloverCollapsesExpandedDay` |
 | Midnight while Home is open | Today becomes tomorrow | `TimelineView(.everyMinute)` rebuilds; Today shows the new day; a remembered Tomorrow shows the new tomorrow (no automatic switch) | `HomeViewTests.midnightKeepsTheSwitch` |
 | Older tower, newer Mac | the feed has no `waiting_older` / `older` | decodes as 0 / false: everything is New, as in v0.30.0; nothing is hidden | `InboxRootModelTests.newBadgeWithoutWaitingOlder` |
-| Badge without a tower answer | the tower has not answered yet, the latest tower read failed, or the tower is unreachable | before the first answer no badge, as today; after a failed read the last New count the tower gave stays (D18, ask #1106); Go's New count again after the next successful read | `SidebarCountsViewModelTests.testBadgeKeepsLastCountWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers` |
+| Badge without a tower answer | the tower has not answered yet, the latest tower read failed, or the tower is unreachable | before the first answer no badge, as today; after a failed read the last New count the tower gave stays (D18, ask #1106); Go's New count again after the next successful read | `SidebarCountsViewModelTests.testBadgeKeepsTheLastValueWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers` |
 
 **Writers of the same data, and who wins:**
 
