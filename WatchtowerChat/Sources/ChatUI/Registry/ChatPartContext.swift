@@ -97,7 +97,12 @@ public struct ChatPartContext {
     }
 
     /// The reply is written to the end (not `pending`): a half-written artifact or question is held back until then.
-    public var isFinal: Bool { message.status != ChatMessageStatus.pending }
+    public var isFinal: Bool { message.isFinal }
+}
+
+extension ChatFeed.Message {
+    /// The reply is written to the end (not `pending`): the one rule the parts, their context and the fold share.
+    var isFinal: Bool { status != ChatMessageStatus.pending }
 }
 
 /// The reply statuses the engine writes (Go `chatstore`).

@@ -106,6 +106,24 @@ final class CompactActionCardsTests: XCTestCase {
         XCTAssertEqual(ChatMessageRow.partIDs(noSteps), ["text#0", "steps#0", "a2"])
     }
 
+    /// The feed's wiring: finality from the message, the screen's row over the payload, a marked card kept.
+    func testFeedFoldWiring() {
+        let parts = [text, steps, approval(1, status: "applied"), approval(2, status: "applied")]
+        let running = ChatUIFixtures.message(3, status: "pending", parts: parts)
+        XCTAssertEqual(ChatFeedLayout.fold(parts, of: running, services: ChatApprovalServices()).settled, [],
+                       "a reply still being written keeps its applied cards")
+        let done = ChatUIFixtures.message(3, status: "complete", parts: parts)
+        XCTAssertEqual(ChatFeedLayout.fold(parts, of: done, services: ChatApprovalServices()).settled.map(\.id), [1, 2])
+        let marked = ChatApprovalServices(highlighted: { $0.id == 2 })
+        XCTAssertEqual(ChatFeedLayout.fold(parts, of: done, services: marked).settled.map(\.id), [1],
+                       "a card under review stays a card")
+        let rows = ChatApprovalServices(resolve: { payload in
+            ChatAgentAction(id: payload.id, tool: payload.tool, status: payload.id == 1 ? "pending" : "applied")
+        })
+        XCTAssertEqual(ChatFeedLayout.fold(parts, of: done, services: rows).settled.map(\.id), [2],
+                       "the screen's row wins over the payload's status")
+    }
+
     // MARK: - The Worked header
 
     func testHeaderCountsStepsAndActions() {

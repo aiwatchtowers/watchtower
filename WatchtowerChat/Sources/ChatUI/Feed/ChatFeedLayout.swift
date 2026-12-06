@@ -89,6 +89,15 @@ public enum ChatFeedLayout {
         return Folded(parts: out, settled: settled)
     }
 
+    /// The feed's fold of one reply: final by the one rule (`ChatFeed.Message.isFinal`), each card's action as the
+    /// screen resolves it (its loaded row, else the payload), a card the screen marks (the Mac's actions under review)
+    /// kept a card.
+    public static func fold(_ parts: [ChatPart], of message: ChatFeed.Message, services: ChatApprovalServices) -> Folded {
+        fold(parts, final: message.isFinal,
+             resolve: { services.resolve?($0) ?? ChatAgentAction(payload: $0) },
+             keepsCard: { services.highlighted?($0) == true })
+    }
+
     /// The reply's steps part, if it has one, reads as steps (`StepsPartView` draws it, not its fallback).
     static func stepsDecode(_ parts: [ChatPart]) -> Bool {
         parts.allSatisfy { part in

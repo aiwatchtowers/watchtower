@@ -292,7 +292,7 @@ public struct ChatFeedRows: View {
                 SystemRow(kind: .line(message.text))
             }
         case let .message(message, parts):
-            let folded = folded(message, parts)
+            let folded = ChatFeedLayout.fold(parts, of: message, services: context.partActions.approvals)
             ChatMessageRow(message: message, parts: folded.parts, context: partContext(message, settled: folded.settled),
                            rowActions: context.rowActions,
                            isTurnRunning: context.isTurnRunning, caption: context.caption?(message),
@@ -321,17 +321,6 @@ public struct ChatFeedRows: View {
         )
         partContext.settledActions = settled
         return partContext
-    }
-
-    /// The reply's parts with its answered actions folded into its steps (`ChatFeedLayout.fold`); a card the screen
-    /// marks (the Mac's actions under review) stays a card.
-    private func folded(_ message: ChatFeed.Message, _ parts: [ChatPart]) -> ChatFeedLayout.Folded {
-        let services = context.partActions.approvals
-        return ChatFeedLayout.fold(
-            parts, final: message.status != ChatMessageStatus.pending,
-            resolve: { services.resolve?($0) ?? ChatAgentAction(payload: $0) },
-            keepsCard: { services.highlighted?($0) == true }
-        )
     }
 
     /// A reply's approval parts as the cards draw them (the screen's row, else the payload).
