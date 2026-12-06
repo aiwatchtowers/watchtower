@@ -417,12 +417,12 @@ package final class ActionStripViewModel {
         towerFeed.map(Self.sidebarBadge)
     }
 
-    /// The sidebar's Inbox badge in `feed`: only what waits on the owner,
-    /// the visible folders' `waiting` summed (`InboxRootModel.badge`, Inbox
-    /// redesign spec §2 "Sidebar"), never the unread plain cards a folder's
-    /// `count` also holds.
+    /// The sidebar's Inbox badge in `feed`: only what waits on the owner
+    /// and is New, the visible folders' `waiting − waitingOlder` summed
+    /// (`InboxRootModel.newBadge`, Home switches spec D7: Go decides what
+    /// is Older), never the unread plain cards a folder's `count` also holds.
     nonisolated package static func sidebarBadge(_ feed: Feed) -> Int {
-        InboxRootModel(feed: feed, platform: .mac).badge
+        InboxRootModel(feed: feed, platform: .mac).newBadge
     }
 
     /// The tower's writer: every Inbox write is one `inbox.act` call; the
