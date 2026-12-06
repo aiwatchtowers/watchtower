@@ -200,7 +200,7 @@ func usageLLMSince(period string, now time.Time) (time.Time, error) {
 	case "30d":
 		return now.Add(-30 * 24 * time.Hour), nil
 	}
-	return time.Time{}, fmt.Errorf("--since must be today, 7d or 30d (or week), not %q", period)
+	return time.Time{}, fmt.Errorf("--since must be today, week, 7d or 30d, not %q", period)
 }
 
 func runUsageLLM(cmd *cobra.Command, _ []string) error {

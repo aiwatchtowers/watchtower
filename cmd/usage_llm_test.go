@@ -485,7 +485,7 @@ func TestUsageLLM_RejectsUnknownPeriod(t *testing.T) {
 	rootCmd.SetArgs([]string{"usage", "llm", "--since", "1y"})
 	err := rootCmd.Execute()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "today, 7d or 30d")
+	assert.Contains(t, err.Error(), "today, week, 7d or 30d")
 }
 
 // An automation row carries the same token split as its section's total, so
