@@ -1,15 +1,18 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Home's Workbench block, as tall as its content: per workbench,
-/// the live sessions to look at (state dot and caption from
-/// `SessionStatePresentation`) and the open asks, then the coach's newest
-/// open proposal as the last row. A failed read says so.
+/// Home's Workbench block, as tall as its content (Home switches spec §3):
+/// the header's counts, the sessions ready to check (at most 3) with Check,
+/// one line per workbench (at most 5) that opens its Waiting for You stack,
+/// then the coach's newest open proposal as the last row. A failed read
+/// says so with Retry; the live sessions still show under it.
 struct WorkbenchZoneView: View {
-    let blocks: [HomeWorkbenchBlock]
+    let summary: HomeWorkbenchSummary
     let coach: HomeCoachProposal?
     let failed: Bool
     let onLink: (HomeLink) -> Void
+    /// Re-reads the asks and the coach proposal (`HomeCenter.rereadNow`).
+    let onRetry: () -> Void
     /// Accept (true) / Decline (false) the proposal; the line to show, nil on success.
     let onDecideCoach: (Int64, Bool) async -> String?
     /// Open the proposal in this workbench's Analytics pane.
@@ -17,97 +20,98 @@ struct WorkbenchZoneView: View {
     /// `HomeCenter.coachNote`: shown where the row sits, with or without one.
     var coachNote: String?
 
+    static let failedLine = "Couldn't read the workbench."
+    /// Ready to check's dot, from the session state table.
+    private static let readyTone = SessionStatePresentation.color(
+        for: SessionSwitcherPresentation.State(kind: .readyToCheck, live: true)).color
+
     var body: some View {
-        HomeZone(title: "Workbench") {
-            Button("Open →") { onLink(.workbenches) }
+        HomeZone(title: "Workbench", detail: summary.header.isEmpty ? nil : summary.header) {
+            Button("Open ›") { onLink(.workbenches) }
         } content: {
             if failed {
-                HomeZoneErrorLine(zone: "Workbench")
+                failedRow
             }
-            // Space, not dividers, separates the blocks and the coach row.
-            VStack(alignment: .leading, spacing: Spacing.medium) {
-                ForEach(blocks, id: \.workbenchID) { block in
-                    WorkbenchBlockView(block: block, onLink: onLink)
-                }
-                if let coach {
-                    HomeCoachRow(coach: coach, onDecide: onDecideCoach, onOpen: onOpenCoach)
-                        .id(coach.proposal.id)
-                }
-                if let coachNote {
-                    Text(coachNote).font(.caption).foregroundStyle(Tone.warning).homeZoneInset()
-                }
+            ForEach(summary.ready, id: \.sessionID) { session in
+                readyRow(session)
+            }
+            ForEach(summary.lines, id: \.workbenchID) { line in
+                lineRow(line)
+            }
+            if summary.moreLines > 0 {
+                Button("\(summary.moreLines) more ›") { onLink(.workbenches) }
+                    .buttonStyle(.kitQuiet)
+                    .controlSize(.small)
+                    .homeZoneInset()
+            }
+            if let coach {
+                HomeCoachRow(coach: coach, onDecide: onDecideCoach, onOpen: onOpenCoach)
+                    .id(coach.proposal.id)
+                    .padding(.top, Spacing.small)
+            }
+            if let coachNote {
+                Text(coachNote).font(.caption).foregroundStyle(Tone.warning).homeZoneInset()
             }
         }
     }
-}
 
-/// One workbench: its name with the session count, its session rows, then
-/// its ask rows.
-private struct WorkbenchBlockView: View {
-    let block: HomeWorkbenchBlock
-    let onLink: (HomeLink) -> Void
+    private var failedRow: some View {
+        HStack(spacing: Spacing.regular) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(Tone.warning)
+                .accessibilityHidden(true)
+            Text(Self.failedLine)
+                .foregroundStyle(.secondary)
+            Button("Retry", action: onRetry)
+                .buttonStyle(.kitSecondary)
+                .controlSize(.small)
+        }
+        .padding(.vertical, Spacing.small)
+        .homeZoneInset()
+    }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(block.name)
+    /// The session's title over "acme · ready to check", then Check.
+    private func readyRow(_ session: HomeReadySession) -> some View {
+        HStack(spacing: Spacing.regular) {
+            HomeStatusDot(color: Self.readyTone)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                Text(session.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(session.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: Spacing.regular)
+            Button("Check") { onLink(session.link) }
+                .buttonStyle(.kitSecondary)
+                .controlSize(.small)
+        }
+        .kitRow(isSelected: false)
+    }
+
+    /// The workbench's name, its activity, the age of its oldest ask.
+    private func lineRow(_ line: HomeWorkbenchLine) -> some View {
+        Button { onLink(line.link) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                Text(line.name)
                     .fontWeight(.semibold)
                     .lineLimit(1)
+                Text(line.activity)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: Spacing.regular)
-                if !block.sessions.isEmpty {
-                    Text(Self.sessionCount(block.sessions.count))
+                if let oldest = line.oldest {
+                    Text(oldest)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                        .foregroundStyle(line.oldestStale ? AnyShapeStyle(Tone.warning) : AnyShapeStyle(.tertiary))
+                        .lineLimit(1)
                 }
             }
-            .homeZoneInset()
-            .padding(.bottom, Spacing.tight)
-            ForEach(block.sessions, id: \.sessionID) { status in
-                sessionRow(status)
-            }
-            ForEach(block.asks, id: \.ask.id) { row in
-                askRow(row)
-            }
-        }
-    }
-
-    /// "1 session", "2 sessions".
-    static func sessionCount(_ count: Int) -> String {
-        count == 1 ? "1 session" : "\(count) sessions"
-    }
-
-    @ViewBuilder private func sessionRow(_ status: SessionAgentStatus) -> some View {
-        let tone = SessionStatePresentation.color(for: status.state).color
-        Button {
-            if let link = HomeWorkbenchBuilder.link(for: status) { onLink(link) }
-        } label: {
-            HStack(spacing: Spacing.regular) {
-                HomeStatusDot(color: tone)
-                Text(status.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: Spacing.regular)
-                Text(SessionStatePresentation.caption(for: status.state))
-                    .font(.caption)
-                    .foregroundStyle(tone)
-                    .lineLimit(1)
-            }
-            .kitRow(isSelected: false)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func askRow(_ row: WorkbenchAskRow) -> some View {
-        Button { onLink(HomeWorkbenchBuilder.link(for: row)) } label: {
-            HStack(spacing: Spacing.regular) {
-                Chip(text: row.ask.kind.rawValue.capitalized, color: .secondary)
-                Text(row.ask.title)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 0)
-            }
-            // Under its workbench's sessions, past their status dots.
-            .padding(.leading, Spacing.large)
             .kitRow(isSelected: false)
         }
         .buttonStyle(.plain)
@@ -156,7 +160,7 @@ private struct HomeCoachRow: View {
                     .disabled(busy)
                 if !preview.truncated {
                     Button("Accept") { decide(accept: true) }
-                        .buttonStyle(.kitPrimary)
+                        .buttonStyle(.kitSecondary)
                         .disabled(busy)
                 }
             }

@@ -188,9 +188,9 @@ package struct HomeSnapshot: Equatable, Sendable {
     package let feed: HomeFeed
     /// Day: today's and tomorrow's timelines, the week, the next meeting.
     package let day: HomeDay
-    /// The right column's Workbench zone: one block per workbench with a live
-    /// session to look at or an open ask.
-    package let workbench: [HomeWorkbenchBlock]
+    /// The Workbench block's summary: the sessions ready to check, then one
+    /// line per workbench with a live session to look at or an open ask.
+    package let workbenchSummary: HomeWorkbenchSummary
     /// The zone's last row: the coach's proposal, Accept / Decline.
     package let coach: HomeCoachProposal?
     /// The asks or coach read failed, or an ask could not be read.
@@ -213,7 +213,7 @@ package struct HomeSnapshot: Equatable, Sendable {
         // An empty day at the call's clock, for snapshots built without a
         // calendar read (tests, design shots); HomeCenter always passes one.
         day: HomeDay = HomeDayBuilder.day(HomeFeedData(), now: Date(), calendar: .current),
-        workbench: [HomeWorkbenchBlock] = [],
+        workbenchSummary: HomeWorkbenchSummary = HomeWorkbenchSummary(),
         coach: HomeCoachProposal? = nil,
         workbenchFailed: Bool = false,
         links: [HomeLinkRow] = [],
@@ -226,7 +226,7 @@ package struct HomeSnapshot: Equatable, Sendable {
         self.firstSync = firstSync
         self.feed = feed
         self.day = day
-        self.workbench = workbench
+        self.workbenchSummary = workbenchSummary
         self.coach = coach
         self.workbenchFailed = workbenchFailed
         self.links = links
@@ -236,8 +236,9 @@ package struct HomeSnapshot: Equatable, Sendable {
         self.watchmanOff = watchmanOff
     }
 
-    /// The Workbench zone shows: a block, the coach row or its read error.
+    /// The Workbench block shows: a session or an ask to summarise, the
+    /// coach row or its read error.
     package var showsWorkbench: Bool {
-        !workbench.isEmpty || coach != nil || workbenchFailed
+        !workbenchSummary.isEmpty || coach != nil || workbenchFailed
     }
 }

@@ -474,7 +474,7 @@ final class HomeCenter {
             firstSync: inputs.firstSync,
             feed: HomeFeedBuilder.feed(shown, now: now, calendar: calendar),
             day: HomeDayBuilder.day(shown, now: now, calendar: calendar),
-            workbench: HomeWorkbenchBuilder.blocks(sessions: inputs.sessions, asks: data.asks),
+            workbenchSummary: HomeWorkbenchSummary.build(sessions: inputs.sessions, asks: data.asks, now: now),
             coach: data.coach,
             workbenchFailed: data.failed,
             links: links,

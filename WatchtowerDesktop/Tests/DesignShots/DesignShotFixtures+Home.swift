@@ -86,7 +86,12 @@ enum HomeShotFixtures {
             let acme = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
             XCTAssertEqual(acme, 1, "the sessions' workbench")
             let api = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
-            try TestDatabase.insertOwnerAsk(db, projectID: api, kind: "question", title: "Which date format for the export?")
+            try TestDatabase.insertOwnerAsk(
+                db, projectID: api, kind: "question", title: "Which date format for the export?",
+                createdAt: AutomationDates.format(now.addingTimeInterval(-3 * 3600)))
+            try TestDatabase.insertOwnerAsk(
+                db, projectID: acme, kind: "review", title: "Review the export spec", docPath: "docs/export.md",
+                createdAt: AutomationDates.format(now.addingTimeInterval(-9 * 24 * 3600)))
             return try OwnerAskQueries.openAsksAllWorkbenches(db)
         }
         let sessions = [
@@ -107,7 +112,7 @@ enum HomeShotFixtures {
         return HomeSnapshot(
             gettingReady: gettingReady, firstSync: nil, feed: feed(failed: brief == .readFailed ? [.calendar] : []),
             day: day,
-            workbench: HomeWorkbenchBuilder.blocks(sessions: sessions, asks: asks),
+            workbenchSummary: HomeWorkbenchSummary.build(sessions: sessions, asks: asks, now: now),
             coach: HomeCoachProposal(
                 proposal: CoachProposalFixture.make(
                     id: 5, title: "Specs have no Non-goals section",

@@ -126,7 +126,7 @@ final class HomeCenterTests: XCTestCase {
         center.beginReading(pool: try makePool())
         defer { center.endReading() }
         await waitUntil(center) { $0 != nil }
-        XCTAssertEqual(center.snapshot?.workbench, [])
+        XCTAssertEqual(center.snapshot?.workbenchSummary.isEmpty, true)
         XCTAssertNil(center.snapshot?.coach)
         XCTAssertEqual(center.snapshot?.workbenchFailed, false)
         XCTAssertEqual(center.snapshot?.links.map(\.kind), HomeLinkKind.allCases)
@@ -281,7 +281,7 @@ final class HomeCenterTests: XCTestCase {
         }
         try daemonPool.close()
         ticks.open()
-        await waitUntil(center) { $0?.workbench.first?.asks.count == 1 }
+        await waitUntil(center) { $0?.workbenchSummary.header == "1 ask" }
     }
 
     func testReadinessChangeRebuildsWithoutDBRead() async throws {
@@ -312,7 +312,7 @@ final class HomeCenterTests: XCTestCase {
         let center = makeCenter(environment: environment, defaults: try makeDefaults())
         center.beginReading(pool: pool)
         defer { center.endReading() }
-        await waitUntil(center) { $0?.workbench.count == 1 }
+        await waitUntil(center) { $0?.workbenchSummary.lines.count == 1 }
         let reads = center.todayReads
 
         let line = FirstSyncLine(title: "Syncing Slack", detail: "12 of 40 channels")
@@ -325,7 +325,7 @@ final class HomeCenterTests: XCTestCase {
         XCTAssertEqual(center.todayReads, reads)
     }
 
-    /// A live session in a shown state joins its workbench's block, a
+    /// A live session in a shown state gives its workbench a line, a
     /// finished one does not; no DB read either way.
     func testLiveSessionsFillTheWorkbenchZoneWithoutRead() async throws {
         let environment = FakeHomeEnvironment()
@@ -336,10 +336,10 @@ final class HomeCenterTests: XCTestCase {
         let reads = center.todayReads
 
         environment.workbenchSessions = [session(1, .working), session(2, .finished), session(3, .needsApproval)]
-        await waitUntil(center) { $0?.workbench.count == 1 }
-        XCTAssertEqual(center.snapshot?.workbench.first?.sessions.map(\.sessionID), [3, 1])
+        await waitUntil(center) { $0?.workbenchSummary.lines.count == 1 }
+        XCTAssertEqual(center.snapshot?.workbenchSummary.header, "1 running", "the finished session is left out")
         environment.workbenchSessions = []
-        await waitUntil(center) { $0?.workbench.isEmpty == true }
+        await waitUntil(center) { $0?.workbenchSummary.isEmpty == true }
         XCTAssertEqual(center.todayReads, reads)
     }
 
@@ -480,7 +480,7 @@ final class HomeCenterTests: XCTestCase {
         center.beginReading(pool: pool)
         defer { center.endReading() }
         await waitUntil(center) { $0 != nil }
-        XCTAssertEqual(center.snapshot?.workbench, [])
+        XCTAssertEqual(center.snapshot?.workbenchSummary.isEmpty, true)
         XCTAssertEqual(center.snapshot?.workbenchFailed, true)
     }
 

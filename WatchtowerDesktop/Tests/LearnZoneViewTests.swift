@@ -61,7 +61,7 @@ final class LearnZoneViewTests: XCTestCase {
         let snapshot = HomeSnapshot(
             gettingReady: .hidden, firstSync: nil,
             feed: HomeFeedBuilder.feed(HomeFeedData(), now: Date(), calendar: .current),
-            workbench: [], links: [], numbers: nil)
+            links: [], numbers: nil)
         return HomeContent(
             snapshot: snapshot, today: Date(), onLink: { _ in }, onHideGettingReady: {}, learn: learn, learnActions: actions)
     }
