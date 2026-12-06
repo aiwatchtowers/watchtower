@@ -39,12 +39,15 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = false
         // A cancelled link navigation still preconnected to the link's host (#1203).
         if let failure = WebKitLinkPreconnect.disable(in: config.preferences) {
-            Coordinator.logger.error("Link preconnect stays on (\(failure, privacy: .public))")
+            // Fail safe: with preconnect on, a script's link click would connect to the link's host.
+            Coordinator.logger.error("Link preconnect stays on (\(failure, privacy: .public)); the page runs without JavaScript")
+            config.defaultWebpagePreferences.allowsContentJavaScript = false
         }
         config.userContentController.addUserScript(
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.allowsLinkPreview = false
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         webView.isOpaque = false

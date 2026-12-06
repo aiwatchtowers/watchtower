@@ -1,11 +1,11 @@
 import AppKit
-import ChatUI
 import Network
 import SwiftUI
 import WebKit
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
+import WatchtowerChatText
 import WatchtowerTestSupport
 
 /// The in-app view really keeps a page off the network (#535): every
@@ -128,7 +128,8 @@ final class SandboxedHTMLViewTests: XCTestCase {
     /// view with preconnect back on, aimed at a second listener) shows the
     /// attempt does connect, and its connection is the barrier: it is made
     /// after every attempt above it.
-    func testNoScriptLinkClickReachesTheNetwork() async throws {
+    /// BEHAVIOR CHAT-05 — see docs/inventory/chat.md
+    func testChat05_NoScriptLinkClickReachesTheNetwork() async throws {
         let probe = CoordinatorProbe()
         let webView = probe.makeWebView()
         var opened: [URL] = []
@@ -175,7 +176,8 @@ final class SandboxedHTMLViewTests: XCTestCase {
     /// does). A double-click's second click, Enter on a focused link and a
     /// link whose `href` the page changes in its own click handler open
     /// nothing; nothing reaches a server and the page stays.
-    func testTheOwnersClickOpensAWebLinkOnce() async throws {
+    /// BEHAVIOR CHAT-05 — see docs/inventory/chat.md
+    func testChat05_TheOwnersClickOpensAWebLinkOnce() async throws {
         let probe = CoordinatorProbe()
         let webView = probe.makeWebView()
         let window = Self.offscreenWindow()

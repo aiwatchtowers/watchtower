@@ -1,5 +1,4 @@
 import AppKit
-import ChatUI
 import os
 import SwiftUI
 import WatchtowerCore
@@ -106,7 +105,10 @@ struct SandboxedHTMLView: NSViewRepresentable {
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
         if let failure = WebKitLinkPreconnect.disable(in: config.preferences) {
-            htmlPreviewLog.error("Link preconnect stays on (\(failure, privacy: .public))")
+            // Fail safe: with preconnect on, a script's link click would
+            // connect to the link's host, so the page runs without scripts.
+            htmlPreviewLog.error("Link preconnect stays on (\(failure, privacy: .public)); the page runs without JavaScript")
+            config.defaultWebpagePreferences.allowsContentJavaScript = false
         }
         config.userContentController.addUserScript(
             WKUserScript(source: HTMLPreviewPolicy.recordOwnerClicks, injectionTime: .atDocumentStart, forMainFrameOnly: false,
@@ -114,6 +116,7 @@ struct SandboxedHTMLView: NSViewRepresentable {
         )
         config.setURLSchemeHandler(coordinator.files, forURLScheme: HTMLPreviewPolicy.scheme)
         let webView = WKWebView(frame: frame, configuration: config)
+        webView.allowsLinkPreview = false
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         coordinator.webView = webView

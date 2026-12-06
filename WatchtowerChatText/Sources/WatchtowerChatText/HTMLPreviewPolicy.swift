@@ -137,9 +137,11 @@ public enum HTMLPreviewPolicy {
     /// prevents nothing: a cancelled navigation is the view's job, and
     /// WebKit's link preconnect is off in the view's preferences. The
     /// page's scripts cannot see this world, and it uses only its own
-    /// prototypes, so a page cannot clobber what it reads.
+    /// prototypes, so a page cannot clobber what it reads (the record is set
+    /// at document start, so a page element named like it is never read).
     public static let recordOwnerClicks = """
     (() => {
+      window.watchtowerOwnerClick = null;
       const selector = "a[href], area[href], a[*|href]";
       const matches = Element.prototype.matches, getAttribute = Element.prototype.getAttribute;
       const getAttributeNS = Element.prototype.getAttributeNS;
@@ -159,7 +161,7 @@ public enum HTMLPreviewPolicy {
     """
 
     /// How long after the owner's click its link may still be taken.
-    public static let ownerClickWindowMs = 2000
+    public static let ownerClickWindowMs = 1000
 
     /// A `callAsyncJavaScript` body for `recordOwnerClicks`' world in the
     /// frame a link navigation came from: the URL of the owner's last click

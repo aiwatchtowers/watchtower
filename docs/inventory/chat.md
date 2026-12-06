@@ -295,13 +295,14 @@ page itself never leaves the view. WebKit's link preconnect is off in both sandb
 before #1203 a cancelled link navigation still connected to the link's host around the content rules, so a
 page's own `a.click()` could carry text out in a host name). A cancelled link navigation opens the browser only
 when its URL equals the link of the owner's own trusted single click in that frame, recorded in an isolated
-content world (`HTMLPreviewPolicy.recordOwnerClicks`, taken once, at most 2 s old); a script's click, Enter, a
-double-click's second click and a link whose `href` changed after the click open nothing. Accepted limit: a page
-may put a link of its choosing under the pointer, so a clicked link may carry text the page chose.
-Guards: `testNoScriptLinkClickReachesTheNetwork` and `testTheOwnersClickOpensAWebLinkOnce`
-(`WatchtowerDesktop/Tests/SandboxedHTMLViewTests.swift`), `testOnlyAWebLinkOpensInTheBrowser`
-(`WatchtowerDesktop/Tests/Core/HTMLPreviewPolicyTests.swift`), `WebKitLinkPreconnectTests`
-(`WatchtowerChat/Tests/ChatUITests/WebKitLinkPreconnectTests.swift`).
+content world (`HTMLPreviewPolicy.recordOwnerClicks`, taken once, at most 1 s old); a script's click, Enter, a
+double-click's second click and a link whose `href` changed after the click open nothing. If the switch is missing, the view runs the page without JavaScript. Accepted limit: a page
+may put a link of its choosing under the pointer, so a click may open text the page chose.
+Guards: `testChat05_NoScriptLinkClickReachesTheNetwork` and `testChat05_TheOwnersClickOpensAWebLinkOnce`
+(`WatchtowerDesktop/Tests/SandboxedHTMLViewTests.swift`), `testChat05_OnlyAWebLinkOpensInTheBrowser`
+and `testChat05_LinkPreconnectSwitch`
+(`WatchtowerDesktop/Tests/Core/HTMLPreviewPolicyTests.swift`), `testLinkPreconnectIsOff`
+(`WatchtowerMobile/Tests/ChatArtifactWebRTCTests.swift`).
 
 **Guard:** `testChat05ArtifactActionsOnlyOpenOrCopy`
 (`WatchtowerDesktop/Tests/Core/ArtifactActionsTests.swift`);
