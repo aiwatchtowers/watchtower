@@ -164,6 +164,29 @@ final class HomeWorkbenchSummaryTests: XCTestCase {
         XCTAssertEqual(summary.moreLines, 1, "busy 9 only; the quiet workbenches are not lines")
     }
 
+    func testSameCreatedAtKeepsTheQueryOrder() throws {
+        let rows = try asks { d in
+            let zulu = try TestDatabase.insertWorkbench(d, name: "zulu", folder: "/tmp/zulu")
+            let alpha = try TestDatabase.insertWorkbench(d, name: "alpha", folder: "/tmp/alpha")
+            let at = stamp(3_600)
+            try TestDatabase.insertOwnerAsk(d, projectID: zulu, createdAt: at)
+            try TestDatabase.insertOwnerAsk(d, projectID: alpha, createdAt: at)
+        }
+        let summary = HomeWorkbenchSummary.build(sessions: [], asks: rows, now: now)
+        XCTAssertEqual(summary.lines.map(\.name), ["zulu", "alpha"], "a tie keeps the query's id order, not the name")
+    }
+
+    func testUnparseableCreatedAtHasNoOldest() throws {
+        let rows = try asks { d in
+            let id = try TestDatabase.insertWorkbench(d, name: "acme")
+            try TestDatabase.insertOwnerAsk(d, projectID: id, createdAt: "not a date")
+        }
+        let line = try XCTUnwrap(HomeWorkbenchSummary.build(sessions: [], asks: rows, now: now).lines.first)
+        XCTAssertNil(line.oldest)
+        XCTAssertFalse(line.oldestStale)
+        XCTAssertEqual(line.activity, "1 ask · 1 question", "the line still shows")
+    }
+
     func testOldestAmberAfterSevenDays() throws {
         let week = 7 * Self.day
         for (ago, stale) in [(week + 1, true), (week - 1, false)] {
