@@ -6,7 +6,8 @@ import WebKit
 
 /// An html artifact (mockup 3b, CHAT-05): a `WKWebView` with a non-persistent store, the content rules above
 /// installed before anything loads (if they cannot be compiled the page is never shown), no script message
-/// handlers, every navigation away from the page cancelled, no new windows, no camera or microphone.
+/// handlers, every navigation away from the page cancelled, WebKit's link preconnect off (`WebKitLinkPreconnect`), no
+/// new windows, no camera or microphone.
 public struct SandboxedArtifactWebView: UIViewRepresentable {
     /// The compiled content-rule list's name (the rules: `HTMLPreviewPolicy.contentRules(allowFiles: false)`, the
     /// Mac's chat-artifact rules — no network of any scheme).
@@ -36,6 +37,10 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.allowsInlineMediaPlayback = false
+        // A cancelled link navigation still preconnected to the link's host (#1203).
+        if let failure = WebKitLinkPreconnect.disable(in: config.preferences) {
+            Coordinator.logger.error("Link preconnect stays on (\(failure, privacy: .public))")
+        }
         config.userContentController.addUserScript(
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
@@ -63,7 +68,7 @@ public struct SandboxedArtifactWebView: UIViewRepresentable {
         weak var webView: WKWebView?
         var load: Task<Void, Never>?
         private var shown: String?
-        nonisolated private static let logger = Logger(subsystem: "WatchtowerChat", category: "ArtifactWebView")
+        nonisolated static let logger = Logger(subsystem: "WatchtowerChat", category: "ArtifactWebView")
 
         func show(_ html: String) {
             guard shown != html else { return }

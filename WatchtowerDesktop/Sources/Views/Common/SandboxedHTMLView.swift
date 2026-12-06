@@ -1,4 +1,5 @@
 import AppKit
+import ChatUI
 import os
 import SwiftUI
 import WatchtowerCore
@@ -29,11 +30,10 @@ enum SandboxedHTMLContent: Equatable {
 /// symlinks into them, #563), WebRTC and DNS prefetch turned off in the
 /// preferences (`lockDown`, every frame) plus a document-start script
 /// removing the WebRTC globals in every frame, every navigation away from
-/// its own content cancelled, every link activation held in the page
-/// (`HTMLPreviewPolicy.holdLinks`: no navigation, no preconnect) — an http(s)
-/// link the owner clicks opens in the default browser instead
-/// (`SandboxedWebView`, #1203) — and a UI delegate that opens no window,
-/// grants no camera or microphone and picks no file.
+/// its own content cancelled — an http(s) link the owner clicked opens in the
+/// default browser instead (`HTMLPreviewPolicy.recordOwnerClicks`, #1203) —
+/// WebKit's link preconnect off (`WebKitLinkPreconnect`), and a UI delegate
+/// that opens no window, grants no camera or microphone and picks no file.
 /// Nothing loads until the rule list is installed; if it cannot be compiled
 /// the page is never shown (the rules are the network barrier).
 struct SandboxedHTMLView: NSViewRepresentable {
@@ -45,6 +45,10 @@ struct SandboxedHTMLView: NSViewRepresentable {
     var focusOnLoad = false
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// The content world `recordOwnerClicks` runs in: the page's scripts
+    /// cannot see or change it.
+    static let linkWorld = WKContentWorld.world(name: "watchtower-links")
 
     /// The WebKit preferences (no public API) behind `lockDown`.
     struct LockDownSelectors {
@@ -101,12 +105,15 @@ struct SandboxedHTMLView: NSViewRepresentable {
         config.userContentController.addUserScript(
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
+        if let failure = WebKitLinkPreconnect.disable(in: config.preferences) {
+            htmlPreviewLog.error("Link preconnect stays on (\(failure, privacy: .public))")
+        }
         config.userContentController.addUserScript(
-            WKUserScript(source: HTMLPreviewPolicy.holdLinks, injectionTime: .atDocumentStart, forMainFrameOnly: false,
-                         in: SandboxedWebView.linkWorld)
+            WKUserScript(source: HTMLPreviewPolicy.recordOwnerClicks, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+                         in: Self.linkWorld)
         )
         config.setURLSchemeHandler(coordinator.files, forURLScheme: HTMLPreviewPolicy.scheme)
-        let webView = SandboxedWebView(frame: frame, configuration: config)
+        let webView = WKWebView(frame: frame, configuration: config)
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         coordinator.webView = webView
@@ -137,6 +144,9 @@ struct SandboxedHTMLView: NSViewRepresentable {
         var onFailed: (@MainActor (String) -> Void)?
         /// Serves a file preview's folder under `HTMLPreviewPolicy.scheme`.
         let files = SandboxedHTMLSchemeHandler()
+        /// Opens a link the owner clicked; false when it did not open (a test
+        /// records it instead).
+        var openLink: @MainActor (URL) -> Bool = { NSWorkspace.shared.open($0) }
         /// Where the rule list comes from (a test swaps in a failing one).
         var rules: @MainActor (_ allowFiles: Bool) async throws -> WKContentRuleList = { try await SandboxedHTMLRules.list(allowFiles: $0) }
         private var shown: SandboxedHTMLContent?
@@ -227,6 +237,33 @@ struct SandboxedHTMLView: NSViewRepresentable {
                 to: navigationAction.request.url, isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true, page: page
             )
             decisionHandler(allowed ? .allow : .cancel)
+            if !allowed { openIfOwnerClicked(navigationAction, in: webView) }
+        }
+
+        /// A cancelled link navigation (or a `target="_blank"` link) whose
+        /// URL is the link the owner just clicked in its frame opens in the
+        /// default browser (#1203, CHAT-05 amendment, ask #1093). The page
+        /// itself never leaves the view; a script's click, Enter, a
+        /// double-click's second click and a link whose `href` changed after
+        /// the click open nothing.
+        private func openIfOwnerClicked(_ action: WKNavigationAction, in webView: WKWebView) {
+            guard action.navigationType == .linkActivated,
+                  let url = HTMLPreviewPolicy.browserLink(action.request.url?.absoluteString) else { return }
+            let frame = action.sourceFrame
+            Task { @MainActor [weak self, weak webView] in
+                guard let self, let webView else { return }
+                let clicked: Any?
+                do {
+                    clicked = try await webView.callAsyncJavaScript(
+                        HTMLPreviewPolicy.takeOwnerClick, arguments: [:], in: frame, contentWorld: SandboxedHTMLView.linkWorld
+                    )
+                } catch {
+                    htmlPreviewLog.error("HTML preview could not read the clicked link: \(error.localizedDescription, privacy: .public)")
+                    return
+                }
+                guard let clicked = clicked as? String, URL(string: clicked)?.absoluteString == url.absoluteString else { return }
+                if !self.openLink(url) { htmlPreviewLog.error("HTML preview link did not open in the browser") }
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -274,7 +311,9 @@ struct SandboxedHTMLView: NSViewRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            nil
+            // A `target="_blank"` link: no window here, the browser at most.
+            openIfOwnerClicked(navigationAction, in: webView)
+            return nil
         }
 
         func webView(
@@ -295,54 +334,6 @@ struct SandboxedHTMLView: NSViewRepresentable {
         ) {
             completionHandler(nil)
         }
-    }
-}
-
-/// The sandboxed view's web view. The page holds every link activation
-/// (`HTMLPreviewPolicy.holdLinks`); a link the owner clicks, or presses Enter
-/// on, is read back from the page's isolated world at that moment and, when
-/// it is http(s), opened in the default browser (#1203, CHAT-05 amendment,
-/// ask #1093). Nothing the page's own script does reaches `openLink`.
-final class SandboxedWebView: WKWebView {
-    /// The content world `holdLinks` runs in and links are read from: the
-    /// page's scripts cannot see or change it.
-    static let linkWorld = WKContentWorld.world(name: "watchtower-links")
-
-    /// Opens a link the owner clicked (a test records it instead).
-    var openLink: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
-    private var mouseDownAt: NSPoint?
-
-    override func mouseDown(with event: NSEvent) {
-        mouseDownAt = convert(event.locationInWindow, from: nil)
-        super.mouseDown(with: event)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        super.mouseUp(with: event)
-        let point = convert(event.locationInWindow, from: nil)
-        defer { mouseDownAt = nil }
-        // A click, not the end of a drag (a text selection).
-        guard let down = mouseDownAt, hypot(point.x - down.x, point.y - down.y) < 5 else { return }
-        let scale = max(pageZoom * magnification, 0.01)
-        let y = isFlipped ? point.y : bounds.height - point.y
-        Task { await openClickedLink(at: ["x": Double(point.x / scale), "y": Double(y / scale)]) }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        super.keyDown(with: event)
-        // Return or keypad Enter on a focused link.
-        guard event.keyCode == 36 || event.keyCode == 76 else { return }
-        Task { await openClickedLink(at: [:]) }
-    }
-
-    /// Opens the link at `point` (viewport CSS pixels, keys `x`/`y`), or the
-    /// focused link with no point, if `HTMLPreviewPolicy.browserLink` allows it.
-    func openClickedLink(at point: [String: Any]) async {
-        let raw = try? await callAsyncJavaScript(
-            HTMLPreviewPolicy.linkAtPoint, arguments: point, in: nil, contentWorld: Self.linkWorld
-        )
-        guard let link = HTMLPreviewPolicy.browserLink(raw as? String) else { return }
-        openLink(link)
     }
 }
 
