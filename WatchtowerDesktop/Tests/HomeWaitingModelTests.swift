@@ -1,0 +1,147 @@
+import XCTest
+import GRDB
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerInterface
+import WatchtowerTestSupport
+
+/// Home's Waiting for you split into New and Older (Home switches spec §1):
+/// New newest first, Older oldest first and Review only, a row without a
+/// stamp last, Slack drafts named by their addressee, the counts Go's, and
+/// the row cap that fills Day's floor (D15). Times are seeded from now.
+@MainActor
+final class HomeWaitingModelTests: XCTestCase {
+    private let now = Date()
+
+    private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .current
+        return calendar
+    }()
+
+    private func stamp(_ ago: TimeInterval) -> String {
+        ISO8601DateFormatter().string(from: now.addingTimeInterval(-ago))
+    }
+
+    private func model(_ cards: [Card], records: [Int64: AgentAction] = [:]) -> HomeWaitingModel {
+        HomeWaitingModel(
+            feed: InboxListFeeds.counted(InboxListFeeds.feed(cards: cards)), records: records, now: now,
+            calendar: Self.utc)
+    }
+
+    /// Two pending proposals the approve gate allows (ids 1 and 2).
+    private func approvable() throws -> [Int64: AgentAction] {
+        let rows = try TestDatabase.create().write { db in
+            try TestDatabase.insertAgentAction(db)
+            try TestDatabase.insertAgentAction(db)
+            return try AgentActionQueries.fetch(db, ids: [1, 2])
+        }
+        return Dictionary(rows.map { ($0.id, $0) }) { first, _ in first }
+    }
+
+    func testNewestFirst() throws {
+        var approval = try InboxListFeeds.approval("a1", title: "Create target “Upgrade SDK to 4.2”")
+        approval.stamp = stamp(3 * 3600)
+        var reminder = try InboxListFeeds.reminder("r1")
+        reminder.stamp = stamp(25 * 60)
+        var thread = try InboxListFeeds.threads(n: 1)
+        thread.refFacts[0].stamp = stamp(2 * 86400)
+        let waiting = model([approval, reminder, thread])
+        XCTAssertEqual(waiting.newRows.map(\.entry.cardID), ["r1", "a1", "o7"])
+        let due = FeedTime.string(now.addingTimeInterval(-25 * 60), "HH:mm", Self.utc)
+        XCTAssertEqual(waiting.newRows.map(\.age), [due, "3 h", "2 d"], "a due reminder shows its time")
+        XCTAssertTrue(waiting.olderRows.isEmpty)
+    }
+
+    func testOlderOldestFirstReviewOnly() throws {
+        let records = try approvable()
+        var recent = try InboxListFeeds.olderApproval("a1", title: "Create target “Rotate acme keys”")
+        recent.stamp = stamp(10 * 86400)
+        var oldest = try InboxListFeeds.olderApproval("a2", title: "Create target “Old one”")
+        oldest.stamp = stamp(20 * 86400)
+        let waiting = model([recent, oldest], records: records)
+        XCTAssertEqual(waiting.olderRows.map(\.entry.cardID), ["a2", "a1"])
+        XCTAssertEqual(waiting.olderRows.map(\.press), [.review, .review])
+        XCTAssertEqual(waiting.olderRows.map(\.age), ["20 d", "10 d"])
+        XCTAssertTrue(waiting.newRows.isEmpty)
+
+        // The same proposal, New, would offer Approve: Older never does.
+        var fresh = recent
+        fresh.waitingOlder = 0
+        XCTAssertEqual(model([fresh], records: records).newRows.first?.press.label, "Approve")
+    }
+
+    /// Review Focus 1: a row with no stamp reads as New, sorts last and shows no age.
+    func testRowWithoutStampSortsLast() throws {
+        var unstamped = try InboxListFeeds.approval("a1", title: "Create target “No stamp”")
+        unstamped.stamp = ""
+        var stamped = try InboxListFeeds.approval("a2", title: "Create target “Stamped”")
+        stamped.stamp = stamp(2 * 86400)
+        let waiting = model([unstamped, stamped])
+        XCTAssertEqual(waiting.newRows.map(\.entry.cardID), ["a2", "a1"])
+        XCTAssertEqual(waiting.newRows.last?.age, "")
+    }
+
+    func testSlackDraftNamedByRecipient() throws {
+        var addressed = try InboxListFeeds.approval("a1", tool: "send_slack_message", title: "Send to Slack")
+        addressed.approval?.recipient = "#release-acme"
+        var unparsed = try InboxListFeeds.approval("a2", tool: "send_slack_message", title: "Send to Slack")
+        unparsed.approval?.recipient = ""
+        let waiting = model([addressed, unparsed])
+        let byCard = Dictionary(waiting.newRows.map { ($0.entry.cardID, $0) }) { first, _ in first }
+        XCTAssertEqual(byCard["a1"]?.who, "→ #release-acme")
+        XCTAssertNotEqual(byCard["a1"]?.who, byCard["a1"]?.entry.title, "never the tool title when a recipient exists")
+        XCTAssertEqual(byCard["a2"]?.who, byCard["a2"]?.entry.title)
+    }
+
+    /// The counts are Go's sums from the folders, never the rows listed.
+    func testMoreCountsFromGo() throws {
+        var cards = try (1...5).map { try InboxListFeeds.approval("a\($0)", title: "Create target “New \($0)”") }
+        cards += try (6...10).map { try InboxListFeeds.olderApproval("a\($0)", title: "Create target “Old \($0)”") }
+        var approvals = InboxListFeeds.approvals
+        approvals.count = 246
+        approvals.waiting = 246
+        approvals.waitingOlder = 234
+        let feed = InboxListFeeds.feed(folders: [InboxListFeeds.root, approvals, InboxListFeeds.release], cards: cards)
+        let waiting = HomeWaitingModel(feed: feed, records: [:], now: now)
+        XCTAssertEqual(waiting.newCount, 12)
+        XCTAssertEqual(waiting.olderCount, 234)
+        XCTAssertEqual(waiting.rows(.new, cap: 5).count, 5)
+        XCTAssertEqual(waiting.more(.new, cap: 5), 7)
+        XCTAssertEqual(waiting.more(.older, cap: 5), 229)
+        XCTAssertEqual(waiting.more(.new, cap: 50), 7, "never more rows than listed")
+        XCTAssertFalse(waiting.showsDismiss, "Task 8 brings the dismiss plan")
+    }
+
+    func testRowCap() {
+        XCTAssertEqual(HomeWaitingModel.rowCap(available: 600, chrome: 80, rowHeight: 40), 13)
+        XCTAssertEqual(HomeWaitingModel.rowCap(available: 100, chrome: 80, rowHeight: 40), 5)
+        XCTAssertEqual(HomeWaitingModel.rowCap(available: 600, chrome: 80, rowHeight: 0), 5, "before a row is measured")
+    }
+
+    /// The approve gate's records: every New approval row's proposal, never an older one's.
+    func testNewApprovalIDs() throws {
+        let feed = InboxListFeeds.counted(InboxListFeeds.feed(cards: [
+            try InboxListFeeds.approval("a1", title: "Create target “New”"),
+            try InboxListFeeds.olderApproval("a2", title: "Create target “Old”"),
+            try InboxListFeeds.reminder("r1")
+        ]))
+        XCTAssertEqual(HomeWaitingModel.newApprovalIDs(feed, now: now), [1])
+    }
+}
+
+extension InboxListFeeds {
+    /// `feed` with each folder's `waiting` and `waitingOlder` summed from
+    /// its cards, as Go counts them.
+    static func counted(_ feed: Feed) -> Feed {
+        var feed = feed
+        feed.folders = feed.folders.map { folder in
+            var folder = folder
+            let cards = feed.cards.filter { $0.folderID == folder.id }
+            folder.waiting = cards.reduce(0) { $0 + $1.waiting }
+            folder.waitingOlder = cards.reduce(0) { $0 + $1.waitingOlder }
+            return folder
+        }
+        return feed
+    }
+}
