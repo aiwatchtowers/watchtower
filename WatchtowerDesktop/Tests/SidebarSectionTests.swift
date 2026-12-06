@@ -25,7 +25,6 @@ final class SidebarSectionTests: XCTestCase {
 
     func testSectionMembership() {
         XCTAssertEqual(SidebarSection.today.items, [.catchUp])
-        XCTAssertEqual(SidebarSection.delivery.items, [.projectMap, .releases, .blockers, .workload])
         XCTAssertEqual(SidebarSection.analytics.items, [.digests, .people, .memory, .statistics])
     }
 
@@ -64,6 +63,16 @@ final class SidebarSectionTests: XCTestCase {
         XCTAssertFalse(SidebarDestination.allCases.map(\.title).contains { ["Briefings", "Day Plan", "Tracks", "Ideas"].contains($0) })
     }
 
+    /// The EXECUTION section and its four tabs are gone: their raw values
+    /// decode to nil, so a stored selection or hidden entry names nothing.
+    func testTheExecutionTabsAreNotDestinations() {
+        for raw in ["workload", "blockers", "projectMap", "releases"] {
+            XCTAssertNil(SidebarDestination(rawValue: raw), raw)
+        }
+        XCTAssertNil(SidebarSection(rawValue: "delivery"))
+        XCTAssertEqual(SidebarSection.ordered, [.today, .analytics])
+    }
+
     /// The Workbench tab keeps the persisted raw value of the old Projects
     /// tab (spec 2026-10-02 A9): `sidebar.hiddenItems` and every stored tab id
     /// written before the rename still resolve to it.
@@ -80,9 +89,9 @@ final class SidebarSectionTests: XCTestCase {
     }
 
     func testPartitionSplitsHiddenPreservingOrder() {
-        let (visible, hidden) = SidebarSection.delivery.partition(hidden: [SidebarDestination.releases.id])
-        XCTAssertEqual(visible, [.projectMap, .blockers, .workload])
-        XCTAssertEqual(hidden, [.releases])
+        let (visible, hidden) = SidebarSection.analytics.partition(hidden: [SidebarDestination.people.id])
+        XCTAssertEqual(visible, [.digests, .memory, .statistics])
+        XCTAssertEqual(hidden, [.people])
     }
 
     func testPartitionEmptyHiddenKeepsAllVisible() {
@@ -93,13 +102,12 @@ final class SidebarSectionTests: XCTestCase {
 
     func testCollapsedByDefault() {
         XCTAssertFalse(SidebarSection.today.collapsedByDefault, "FOCUS is an everyday section and should start expanded")
-        XCTAssertTrue(SidebarSection.delivery.collapsedByDefault, "EXECUTION should start collapsed")
         XCTAssertTrue(SidebarSection.analytics.collapsedByDefault, "INSIGHTS should start collapsed")
     }
 
     func testContainingReturnsTheOwningSection() {
         XCTAssertEqual(SidebarSection.containing(.digests), .analytics)
-        XCTAssertEqual(SidebarSection.containing(.releases), .delivery)
+        XCTAssertEqual(SidebarSection.containing(.statistics), .analytics)
         XCTAssertEqual(SidebarSection.containing(.catchUp), .today)
     }
 
@@ -122,9 +130,9 @@ final class SidebarSectionTests: XCTestCase {
     /// the owner set it — nothing closes.
     func testExpandingSectionKeepsOtherSectionsFolds() {
         let updated = SidebarView.expandingSection(
-            for: .workload, in: ["today": true, "delivery": true, "analytics": false]
+            for: .digests, in: ["today": true, "analytics": true]
         )
-        XCTAssertEqual(updated, ["today": true, "delivery": false, "analytics": false])
+        XCTAssertEqual(updated, ["today": true, "analytics": false])
     }
 
     /// A cold launch has no last-seen selection: the persisted folds stand.
@@ -165,17 +173,17 @@ final class SidebarSectionTests: XCTestCase {
     /// A toggle flips only the clicked section: several sections can be
     /// open at once (the rail is no longer an accordion).
     func testToggleFlipsOnlyTheClickedSection() {
-        let open: [String: Bool] = ["today": false, "delivery": false, "analytics": true]
+        let open: [String: Bool] = ["today": false, "analytics": true]
         let updated = SidebarView.togglingSection(.analytics, in: open)
-        XCTAssertEqual(updated, ["today": false, "delivery": false, "analytics": false])
+        XCTAssertEqual(updated, ["today": false, "analytics": false])
         XCTAssertEqual(SidebarView.togglingSection(.today, in: updated)["today"], true)
-        XCTAssertEqual(SidebarView.togglingSection(.today, in: updated)["delivery"], false)
+        XCTAssertEqual(SidebarView.togglingSection(.today, in: updated)["analytics"], false)
     }
 
     /// A section with no entry flips away from its default.
     func testToggleOfAMissingEntryFlipsTheDefault() {
         XCTAssertEqual(SidebarView.togglingSection(.today, in: [:]), ["today": true])
-        XCTAssertEqual(SidebarView.togglingSection(.delivery, in: [:]), ["delivery": false])
+        XCTAssertEqual(SidebarView.togglingSection(.analytics, in: [:]), ["analytics": false])
     }
 
     private func scratchDefaults() throws -> UserDefaults {
@@ -187,7 +195,7 @@ final class SidebarSectionTests: XCTestCase {
 
     func testLoadFallsBackToSectionDefaults() throws {
         let loaded = SidebarView.loadCollapsedSections(from: try scratchDefaults())
-        XCTAssertEqual(loaded, ["today": false, "delivery": true, "analytics": true])
+        XCTAssertEqual(loaded, ["today": false, "analytics": true])
     }
 
     /// A fold persists under `sidebar.section.<id>.collapsed` and a relaunch
@@ -197,7 +205,7 @@ final class SidebarSectionTests: XCTestCase {
         let before = SidebarView.loadCollapsedSections(from: defaults)
         let after = SidebarView.toggledSection(.today, in: before, persistingTo: defaults)
         XCTAssertEqual(defaults.object(forKey: "sidebar.section.today.collapsed") as? Bool, true)
-        XCTAssertNil(defaults.object(forKey: "sidebar.section.delivery.collapsed"), "an unchanged section is not written")
+        XCTAssertNil(defaults.object(forKey: "sidebar.section.analytics.collapsed"), "an unchanged section is not written")
         XCTAssertEqual(SidebarView.loadCollapsedSections(from: defaults), after)
     }
 
@@ -225,7 +233,7 @@ final class SidebarSectionTests: XCTestCase {
         defaults.set(true, forKey: "sidebar.section.today.collapsed")
         XCTAssertEqual(
             SidebarView.loadCollapsedSections(from: defaults),
-            ["today": true, "delivery": true, "analytics": true]
+            ["today": true, "analytics": true]
         )
     }
 
@@ -292,7 +300,7 @@ final class SidebarSectionTests: XCTestCase {
 
     func testFallbackIsHomeEvenWhenInboxShows() {
         XCTAssertEqual(
-            SidebarDestination.fallbackDestination(current: .workload, disabled: [], connected: ConnectedSources(slack: true)),
+            SidebarDestination.fallbackDestination(current: .calendar, disabled: [], connected: ConnectedSources(slack: true)),
             .home
         )
     }
@@ -351,10 +359,6 @@ final class SidebarSectionTests: XCTestCase {
         ]
         for (tab, connected, expected) in cases {
             XCTAssertEqual(tab.isVisible(disabledFeatures: [], connected: connected), expected, "\(tab) with \(connected)")
-        }
-        for tab in [SidebarDestination.workload, .blockers, .projectMap, .releases] {
-            XCTAssertTrue(tab.isVisible(disabledFeatures: [], connected: ConnectedSources(jira: true)), "\(tab)")
-            XCTAssertFalse(tab.isVisible(disabledFeatures: [], connected: ConnectedSources(slack: true, mail: true, calendar: true)), "\(tab)")
         }
         // Both axes: a source alone does not resurrect a disabled feature's tab.
         XCTAssertFalse(SidebarDestination.people.isVisible(disabledFeatures: ["people-cards"], connected: .all))
