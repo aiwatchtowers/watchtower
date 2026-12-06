@@ -161,7 +161,7 @@ final class HomeLinkTests: XCTestCase {
                   let copyFeature = copy.feature else {
                 // The three whose screen has no feature empty state.
                 let exempt: [ReadinessFeature: SidebarDestination] = [
-                    .knowledgeIndex: .chat, .jira: .connections, .linear: .connections,
+                    .knowledgeIndex: .chat, .jira: .connections, .linear: .connections
                 ]
                 XCTAssertEqual(exempt[feature]?.rawValue, key, "\(feature) → \(key) has no empty state")
                 continue
