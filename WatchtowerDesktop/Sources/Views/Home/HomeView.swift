@@ -3,8 +3,8 @@ import WatchtowerCore
 
 /// The Home tab: where the app opens. Binds `AppState.homeCenter`'s snapshot
 /// to `HomeContent`; it never reads on its own, so coming back to Home shows
-/// the snapshot the center already holds. Only today's AI spend (a CLI read,
-/// not the DB) is read while Home is on screen.
+/// the snapshot the center already holds. Only the shown period's AI spend (a
+/// CLI read, not the DB) is read while Home is on screen.
 struct HomeView: View {
     @Environment(AppState.self) private var appState
 
@@ -22,6 +22,7 @@ struct HomeView: View {
                 onOpenCoach: { appState.openCoachInAnalytics(workbench: $0) },
                 onRetryWorkbench: { Task { await appState.homeCenter.rereadNow() } },
                 onHideGettingReady: { appState.homeCenter.hideGettingReady() },
+                onRetryWatchman: { Task { await appState.homeCenter.rereadNow() } },
                 switches: appState.homeCenter.switches,
                 onSwitches: { appState.homeCenter.setSwitches($0) },
                 inbox: appState.homeInbox.state(now: context.date),
@@ -39,14 +40,15 @@ struct HomeView: View {
                 learn: appState.learnCenter.zone,
                 learnActions: appState.learnZoneActions,
                 coachNote: appState.homeCenter.coachNote,
-                aiSpend: appState.homeCenter.aiSpend,
+                aiSpend: appState.homeCenter.aiSpend(appState.homeCenter.switches.numbers),
                 onAllowBackgroundAI: { appState.presentBackgroundAIConsent() },
                 backgroundAI: HomeBackgroundAICard.make(appState.backgroundAI)
             )
             // Waiting for you reads on arrival and each minute Home shows.
             .task(id: context.date) { await appState.homeInbox.refresh() }
         }
-        .task { await appState.homeCenter.refreshAISpend() }
+        // The shown period's AI spend only; the switch restarts the loop.
+        .task(id: appState.homeCenter.switches.numbers) { await appState.homeCenter.refreshAISpend() }
     }
 }
 
@@ -66,6 +68,8 @@ struct HomeContent: View {
     let onOpenCoach: (Int64) -> Void
     /// The Workbench block's Retry: re-reads its asks and coach proposal.
     let onRetryWorkbench: () -> Void
+    /// Watchman's Retry after a failed read (C11): the same re-read.
+    let onRetryWatchman: () -> Void
     let onHideGettingReady: () -> Void
     /// Home's switches (`HomeCenter.switches`) and the owner's press on one.
     let switches: HomeSwitches
@@ -89,7 +93,7 @@ struct HomeContent: View {
     let learn: LearnSelection?
     let learnActions: LearnZoneActions
     let coachNote: String?
-    /// The numbers' AI spend (`HomeCenter.aiSpend`).
+    /// The numbers' AI spend for the shown period (`HomeCenter.aiSpend(_:)`).
     let aiSpend: HomeAISpend
     /// Background AI paused or turned off by the organization (#1886): one
     /// card above the Getting ready zone, never hidden with it.
@@ -106,6 +110,7 @@ struct HomeContent: View {
         onOpenCoach: @escaping (Int64) -> Void = { _ in },
         onRetryWorkbench: @escaping () -> Void = {},
         onHideGettingReady: @escaping () -> Void,
+        onRetryWatchman: @escaping () -> Void = {},
         switches: HomeSwitches = HomeSwitches(),
         onSwitches: @escaping (HomeSwitches) -> Void = { _ in },
         inbox: HomeWaitingState = HomeWaitingState(),
@@ -141,6 +146,7 @@ struct HomeContent: View {
         self.onDecideCoach = onDecideCoach
         self.onOpenCoach = onOpenCoach
         self.onRetryWorkbench = onRetryWorkbench
+        self.onRetryWatchman = onRetryWatchman
         self.snapshot = snapshot
         self.today = today
         self.digestsTurnOn = digestsTurnOn
@@ -203,11 +209,22 @@ struct HomeContent: View {
                         .homeGridSlot(.workbench)
                 }
                 WatchmanHomeRow(
-                    counts: snapshot.watchman, off: snapshot.watchmanOff,
-                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) })
+                    counts: snapshot.watchman, off: snapshot.watchmanOff, failed: snapshot.watchmanFailed,
+                    onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) },
+                    onRetry: onRetryWatchman)
                     .homeGridSlot(.watchman)
-                if let numbers = snapshot.numbers {
-                    NumbersZoneView(numbers: numbers, aiSpend: aiSpend, onLink: onLink)
+                // From the first numbers read on; the shown range's numbers,
+                // none while its read is in flight.
+                if snapshot.numbers != nil || snapshot.numbersWeek != nil {
+                    NumbersZoneView(
+                        numbers: switches.numbers == .week ? snapshot.numbersWeek : snapshot.numbers,
+                        aiSpend: aiSpend, view: switches.numbers,
+                        onView: { view in
+                            var next = switches
+                            next.numbers = view
+                            onSwitches(next)
+                        },
+                        onLink: onLink)
                         .homeGridSlot(.numbers)
                 }
             }
@@ -409,7 +426,9 @@ private struct HomeZoneFill: Layout {
     }
 }
 
-private extension View {
+extension View {
+    /// As tall as the grid proposes when that is taller than the content
+    /// (`HomeZoneFill`), for blocks that draw their own card (Watchman, Numbers).
     func homeZoneFill() -> some View {
         HomeZoneFill { self }
     }
