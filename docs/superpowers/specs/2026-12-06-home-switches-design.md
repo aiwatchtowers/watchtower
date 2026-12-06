@@ -19,6 +19,10 @@ Builds on: Home H2 in the Inbox redesign ([2026-11-28-inbox-redesign-design.md](
 | D9 | The main blocks get explicit switches instead: Waiting for you **New / Older**, Day **Today / Tomorrow / Week**, Numbers **Today / Week**. The defaults are New, Today and Today. Each switch's choice is remembered across launches. | ask #1074 |
 | D10 | The header is "Home" and the date. | ask #1074 |
 | D11 | The round-3 mockup is approved: "do it". | ask #1077 |
+| D12 | The iPhone's Inbox tab badge also counts only New, as on the Mac. | ask #1079 |
+| D13 | In the Inbox screen itself, the Waiting for you group splits too: rows older than 7 days fold under "Older ▸". | ask #1079 |
+| D14 | When every Learn card is seen and the block hides, row 3 holds Numbers on the left and Watchman on the right. | ask #1079 |
+| D15 | When the Workbench block is hidden and Day is taller than Waiting for you, Waiting shows more rows instead of an empty band. | ask #1079 |
 
 ## Why
 
@@ -45,8 +49,8 @@ The approved design keeps the data and changes how it is presented. Each block s
 
 - New data or AI. Every row and number comes from what Home or the Inbox already reads, with one exception: G2 needs the feed to say how old each waiting row is (Go, §"Go and interface changes").
 - Changing what waits. The set of things that wait on the owner (`waitingCounts`, `Card.Waiting`) stays exactly as it is. Only its split by age is new.
-- The Inbox screen's own list. It is unchanged, apart from what the badge counts (see Q2).
-- The iPhone. It has no Home tab. Its Inbox tab badge is unchanged unless the owner decides otherwise (Q1).
+- A Home on the iPhone. The phone has no Home tab; it gets only the New-only badge (D12) and the Inbox list's Older fold (D13), §8.
+- Any other change to the Inbox list than the Older fold under All (§8).
 
 ## Anti-goals (a failure even if it works)
 
@@ -84,10 +88,14 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
   - **Rows 1–2.** The left column sets the height: the sum of its blocks' natural heights (Waiting for you + `Spacing.page` + Workbench). Day fills exactly that height, and its timeline stretches to fill it (§Day).
     - **Day's content never drives the row height.** When Day's content is taller than that height (an expanded day in Week, a Today or Tomorrow range of many hours at 44 pt per hour), Day's body scrolls inside the block: the header (title, switch, "Calendar ›") and the title line stay fixed, the body (the hour timeline, or the week rows with the expanded timeline) scrolls with the system's overlay scroll indicator, and the lines under it stay pinned under the scroll area. Day never pushes Workbench (or Waiting) taller, so no left block grows an empty band for it (§Anti-goals). Test: `HomeViewTests.dayScrollsInsteadOfStretchingLeftColumn`.
     - Day has a floor: its header, the switch, six hour rows of 44 pt (a 30-minute meeting keeps one readable line), and the lines under the timeline. The floor is fixed: an expanded day or a long range never raises it (they scroll, above).
-    - Only when the left column itself is shorter than that floor (in practice, Waiting for you alone with Workbench hidden) does the left column's last block (Workbench, or Waiting when Workbench is hidden) take the difference, with its content top-aligned. Whether that band is acceptable is open (Q9).
+    - Only when the left column itself is shorter than that floor (in practice, Waiting for you alone with Workbench hidden) does the left column's last block (Workbench, or Waiting when Workbench is hidden) take the difference, and fills it with rows (D15):
+      - **Waiting for you fills the height.** Its row cap rises from 5 to as many rows as fit in the height it is given (never fewer than 5), in both views; "N more new ›" (New) or "N more in Inbox ›" (Older) then counts the rest, and the older hint stays at the bottom. The cap is measured from the height, not from a fixed number: `HomeWaitingZoneView` lays rows until the next one would not fit. Test: `HomeViewTests.waitingFillsDayFloorWhenWorkbenchHidden`.
+      - Only when fewer rows exist than fit (All clear, Nothing older, a short list) does an empty band remain under the rows; nothing else could fill it.
+      - Workbench never takes the difference: when it shows, the left column is in practice taller than Day's floor; if it is not, Workbench takes it top-aligned, as before.
   - **Row 3.** It is as tall as the taller side: Learn, or Watchman + `Spacing.page` + Numbers.
     - When Learn is shorter, its cards stretch.
     - When the right side is shorter, Numbers takes the difference. Watchman never stretches.
+    - **Learn hidden** (every card seen, D14): Numbers on the left (3 fr) and Watchman on the right (2 fr). Watchman takes Numbers' height with its line at the top. Test: `HomeViewTests.learnHiddenRowThreeNumbersLeftWatchmanRight`.
   - No block has `maxHeight: .infinity`. `HomeTile.minHeight` goes away.
 - **Narrow** (< `HomeContent.twoColumnWidth`, 900 pt). One column in this order: Waiting for you, Day, Workbench, Learn, Watchman, Numbers, links. Each block takes its natural height. Day's timeline uses its floor of six 44 pt rows, or more when the day needs more.
 - **Above the grid, unchanged.** The account purge banners, the background AI card and Getting ready.
@@ -133,7 +141,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 
 **New** (the default):
 
-- **Rows.** Up to 5, newest first by row stamp. This is a change: today Home keeps the Inbox's approval → reminder → other order.
+- **Rows.** Up to 5 (more when Workbench is hidden, §Layout, D15), newest first by row stamp. This is a change: today Home keeps the Inbox's approval → reminder → other order.
 - **Row content.** Who or where, the gist, the age, and one button.
   - **Who or where.** A person (`RefFacts.title`), a tool title ("Save automation") or a reminder's note.
   - **Slack drafts.** A `send_slack_message` approval shows its addressee, "→ #channel" or "→ Colleague A", from the new `Approval.Recipient`. It never shows "Send to Slack". With no recipient (an unparseable draft) it keeps the tool title.
@@ -150,8 +158,8 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 
 - **Lead line.** One line on top: "Older than 7 days, oldest first. Nothing here is sent until you approve it."
 - **Dismiss button.** "Dismiss all older than 30 days" (`.kitSecondary`) sits beside the lead line. It shows only while at least one **proposal** in the waiting group of Home's latest read is older than 30 days. That only decides whether the button shows; the count and the ids come from the fresh read at the press (§Dismiss).
-- **Rows.** Up to 5, oldest first, with the age in amber (`Tone.warning`) and the button **Review** (opens its card, `HomeInboxDestination.card`). Older rows never offer Approve from Home: a draft weeks old is reviewed in its card first.
-- **More.** Then "N more in Inbox ›", which opens the Inbox on All.
+- **Rows.** Up to 5 (more when Workbench is hidden, D15), oldest first, with the age in amber (`Tone.warning`) and the button **Review** (opens its card, `HomeInboxDestination.card`). Older rows never offer Approve from Home: a draft weeks old is reviewed in its card first.
+- **More.** Then "N more in Inbox ›", which opens the Inbox on All with its Older fold open (`HomeInboxDestination.allOlder`, new; §8).
 - **Empty.** "Nothing older than 7 days."
 
 **Read failure.** "Couldn't read the Inbox." with **Retry** (unchanged, `HomeInboxCenter.retry`), in both views and never All clear. The switch keeps its last counts, greyed out, and its numbers hide (`countDetail` today).
@@ -208,7 +216,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
   - The fallback is today's local path, kept; only the age split needs the tower. The next successful read replaces the fallback with Go's New count.
   - Tests: `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountBeforeTower`, `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers`.
 - **Re-reads.** The badge is re-read on its existing triggers and also on a new 5-minute tick (one `limit: 1` read), so a row that ages past 7 days with no write leaves the badge within 5 minutes. Test: `SidebarCountsViewModelTests.testBadgeTickRereadsTheTower`.
-- **Phone.** `InboxRootModel.badge` (all waiting) stays as it is for the phone (Q1).
+- **Phone** (D12). The iPhone's Inbox tab badge (`InboxCenter.badge`) and the All row's number in its filter list (`InboxPhoneList`) read `InboxRootModel.newBadge` too. The phone has no local count: before the hub's first feed it shows no badge, as today. Its feed is read with the hub's limit, and `newBadge` sums the folders' `Waiting − WaitingOlder`, which Go computes before the cut, so cut cards count as they do today.
 
 ## 2 · Day — the day calendar and the brief (D3)
 
@@ -351,7 +359,7 @@ action: nav:home
 -->
 ```
 
-**All seen.** When `home` is empty and `total > 0`, there is no block, and "Learn Watchtower" appears at the end of the links line. It opens See all, as today's link does. What fills row 3's left side then is Q4.
+**All seen.** When `home` is empty and `total > 0`, there is no block, and "Learn Watchtower" appears at the end of the links line. It opens See all, as today's link does. Row 3 then holds Numbers on the left and Watchman on the right (§Layout, D14).
 
 **Failed or empty catalog.** No block and no link, as today.
 
@@ -415,6 +423,22 @@ The Claude plan cell (5 h · week) is removed: the limits are in the status bar.
 - **Failure.** A failed links read says so, as today.
 - **Help line.** The "Stuck? Press ⌘/ to ask, or open the User Guide." line under Home goes, as in the approved mockup (C13, ask #1077). ⌘/ and Help › User Guide stay reachable from the Help menu, unchanged. Test: `HomeViewTests.noHelpLine`.
 
+## 8 · The Inbox list: Older folds (D13)
+
+The Inbox screen's Waiting for you group (Mac and phone; both draw `InboxListModel`) splits at 7 days the same way Home does, from the same Go flags.
+
+- **Where.** Only under the **All** filter. Under Needs approval, Waiting for me and every folder the list is unchanged: Needs approval must draw every open approval on screen (APPROVAL-01), so no fold may hide one there (C17).
+- **New rows.** Rows whose card or ref is not `Older` are listed as today, in today's order. The group header's number is the New count (`InboxListGroup.count` under All), the number the badge shows.
+- **The fold.** Rows marked `Older` leave their place and fold under one line at the end of the group: "▸ Older than 7 days · M", collapsed by default. M is Go's sum (Σ shown folders' `WaitingOlder`, cut cards included), so the phone's limit never makes it smaller than the badge's complement.
+  - A click (Mac) or tap (phone) opens it in place: "▾ Older than 7 days · M", then the older rows in today's order, drawn exactly like the other rows of the list, with the same buttons (the Inbox, unlike Home, keeps Approve; C10 is Home-only). A second click closes it.
+  - The open state is not remembered (C18): it lives in the list's view state (`ActionStripViewModel.olderOpen` on the Mac, `InboxPhoneList` state on the phone), as a card's "▸ N more threads" fold does, and closes on relaunch. Home's "N more in Inbox ›" sets it open.
+  - A card with both new and older thread rows splits by row (`RefFacts.Older`); its older rows go to the fold, and its thread fold counts only the rows left in place.
+  - On the phone, older rows the hub's limit cut are not listed in the open fold; the existing "N more waiting — open on the Mac" line follows the group as today.
+- **Nothing new.** When every waiting row is older, the group stays with its header at 0 and the fold line, so the older rows are still reachable. With nothing waiting at all the group is left out, as today.
+- **An older tower** sends no `WaitingOlder` and no `Older` flags: every row reads as New and there is no fold.
+- **Tests.** `InboxListModelTests.testOlderFoldsUnderAllOnly`, `InboxListModelTests.testNeedsApprovalNeverFolds`, `InboxListModelTests.testOlderFoldCountIncludesCut`, `InboxListModelTests.testMixedCardSplitsByRow`, `InboxListModelTests.testOnlyOlderKeepsTheGroup`; Desktop `InboxListPanelTests.olderFoldOpensInPlace`, `InboxListPanelTests.homeMoreOpensOlder`; phone `InboxListScreenTests.testOlderFoldOpensInPlace`.
+- **Mockups.** `state-inbox-older-folded.png`, `state-inbox-older-open.png`, `state-phone-inbox-older.png`.
+
 ## Go and interface changes
 
 All changes are additive. `FeedVersion` does not bump.
@@ -434,10 +458,10 @@ All changes are additive. `FeedVersion` does not bump.
 - **`cmd/usage_llm.go`.** `--since week`. This is a CLI value only, not the interface.
 - **`make gen-interface`: yes.** The `api` types change, so the generated Swift (`WatchtowerInterface/…/Generated/`) and `internal/tower/interface_version.go` are regenerated, along with `api/testdata/Feed.json` (golden `-update`). `make gen-interface-check` must pass.
 - **WatchtowerInterface** (Swift, shared with the phone):
-  - `InboxRootModel.newBadge` (Mac sidebar) beside the unchanged `badge` (phone).
+  - `InboxRootModel.newBadge`, read by the Mac sidebar and the phone's tab badge (D7, D12). `badge` stays for the counts that mean everything waiting.
   - `InboxListEntry` gains `older: Bool` and `stamp: Date?` from the card or ref, which `HomeWaitingModel` uses to split and sort.
-  - The Inbox list's own rendering does not change (Q2).
-- **The phone.** It reads the same feed through the hub, and has no Home. With this spec its Inbox tab badge and list are unchanged: it keeps `InboxRootModel.badge`. The new fields decode and are ignored. An older phone decodes a newer tower thanks to `swift:"zero"`/`omitempty`, and a newer phone decodes an older tower with zeros, which reads as "nothing older". No `make mobile-test` expectation changes unless Q1 changes the badge.
+  - `InboxListModel` gains the Older fold under All (`olderOpen` parameter, `InboxListGroup.olderFold`), §8.
+- **The phone.** It reads the same feed through the hub, and has no Home. Its tab badge counts New (D12) and its Inbox list gets the Older fold under All (D13, §8). An older phone decodes a newer tower thanks to `swift:"zero"`/`omitempty` and keeps counting everything waiting; a newer phone decodes an older tower with zeros, which reads as "nothing older". `make mobile-test` runs in the gate; the badge and list expectations change as §8 lists.
 - **No migration.** No table or column changes.
 
 ## Behaviour changes to existing screens and APIs, each mapped to one ask
@@ -466,6 +490,11 @@ All changes are additive. `FeedVersion` does not bump.
 | Watchman sized to content, copy as drawn | `WatchmanHomeRow` | #1077 |
 | Watchman's read failure line (C11) | `WatchmanHomeRow`, `HomeWatchmanRead.failed` | — (house rule PROJ-01, failed ≠ all-clear; no new decision) |
 | The new Learn card "Clear stale drafts" | `docs/guide/features/home.md` | #1077 |
+| The iPhone's tab badge and its All row count only New | `InboxCenter.badge`, `InboxPhoneList`, `InboxRootModel.newBadge` | #1079 |
+| The Inbox list (Mac and phone, All only) folds rows older than 7 days under "Older ▸"; the group's number becomes the New count | `InboxListModel`, `InboxListPanel`, `InboxPhoneList` | #1079 |
+| Home's "N more in Inbox ›" (Older) opens the Inbox with the fold open | `HomeInboxDestination.allOlder` | #1079 (the fold exists only because of it; without it the link would land on a closed fold) |
+| Learn hidden: row 3 is Numbers left, Watchman right | `HomeGridLayout` | #1079 |
+| Workbench hidden: Waiting shows as many rows as fit Day's floor | `HomeWaitingZoneView`, `HomeGridLayout` | #1079 |
 
 ## Calls I made (the owner can overturn any)
 
@@ -477,12 +506,14 @@ All changes are additive. `FeedVersion` does not bump.
 - **C6. The badge gets a 5-minute tower tick,** so aging alone moves it.
 - **C7. No `.kitPrimary` on Home rows.** The style guide allows at most one prominent action per screen and makes no exception for empty states (its `FeatureEmptyState` draws its own action prominent). So every Waiting row button, Workbench's Check and Coach's Accept are `.kitSecondary` (bordered), and the only prominent button on Home is Watchman's Turn On, which shows only while Watchman is off. Rows are kit rows without dividers, so the repo mockup does not copy the canvas's row lines.
 - **C8. The switches are per install** (`UserDefaults.standard`), not per workspace: they are view preferences.
-- **C9. Day follows the left column's height; its content never sets it.** A taller Day content (an expanded Week day, a long timeline) scrolls inside Day instead of stretching the left column. Day keeps a fixed floor (header, switch, six 44 pt hour rows, the lines under); only a left column shorter than that floor is stretched, by its last block (Q9).
+- **C9. Day follows the left column's height; its content never sets it.** A taller Day content (an expanded Week day, a long timeline) scrolls inside Day instead of stretching the left column. Day keeps a fixed floor (header, switch, six 44 pt hour rows, the lines under); only a left column shorter than that floor is stretched, and then Waiting fills it with rows (D15).
 - **C10. Older rows offer Review only, never Approve.**
 - **C11. A failed Watchman read gets its own line** ("Couldn't read last night." + Retry) instead of today's quiet line, under the failed ≠ all-clear rule.
 - **C13. The help line under Home goes, as in the approved mockup; help stays in the Help menu.**
 - **C14. "Overdue:" stays under Today's timeline,** after "Due today:", as in today's brief zone.
 - **C15. Dismiss all older than 30 days rejects exactly like a one-by-one Reject** (`rejected`); no separate status.
+- **C17. The Inbox's Older fold is only under All.** Needs approval must draw every open approval (APPROVAL-01), and the other folders are the owner's own narrowing, so a fold there would hide what they picked a folder to see.
+- **C18. The Inbox's Older fold is not remembered,** like a card's thread fold: it opens closed each launch, so the list always starts with what is new.
 - **C16. Numbers' "targets new / done" stays workbench targets only** (today's source); the label drops "workbench" for width.
 ## Failure modes and races
 
@@ -498,6 +529,9 @@ All changes are additive. `FeedVersion` does not bump.
 | Waiting counts and badge | the Inbox is open on a folder filter | N, M and the badge are Go's sums over the shown folders of an unfiltered read; the folder changes none of them | `HomeWaitingInboxTests.countsIgnoreTheInboxFolder` |
 | Dismiss | one reject fails (refused, transport) | the run goes on; then "Dismissed D of K. F couldn't be dismissed." + Retry (re-plans from a fresh read) | `HomeInboxCenterTests.dismissPartlyFails` |
 | Dismiss | a row is approved meanwhile from the phone or the Inbox | Go's `changed` refusal; the row is skipped, not counted as a failure; the approval stands (first decision wins, `TransitionAgentAction` from `pending` only) | Go `TestAct_RejectAfterApproveIsChanged`; Swift `HomeInboxCenterTests.dismissSkipsADecidedRow` |
+| Inbox Older fold | the phone's feed was cut by the hub's limit and older rows are among the cut cards | M stays Go's full count; the open fold lists the received older rows and the existing "N more waiting — open on the Mac" line follows | `InboxListModelTests.testOlderFoldCountIncludesCut` |
+| Inbox Older fold | an older tower sends no `WaitingOlder` or `Older` | every row reads as New; no fold; the badge counts all waiting, as today | `InboxListModelTests.testOlderFoldsUnderAllOnly` (zero-field case) |
+| Inbox Older fold | a row ages past 7 days while the fold is closed | the next feed read moves it into the fold and M grows; nothing is lost, the row is one click away | `InboxListModelTests.testOlderFoldsUnderAllOnly` |
 | Dismiss | a row is already rejected (a double press, a second Mac window) | Go's `already`; counted done; a second press during a run sends nothing | `HomeInboxCenterTests.dismissTwiceSendsOnce` |
 | Dismiss | the owner leaves Home mid-run | the run continues in `HomeInboxCenter`; the result shows on return | `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation` |
 | Dismiss | no tower | fails at once with `TowerText.couldNotSend`; nothing is written; no CLI fallback | `HomeInboxCenterTests.dismissWithoutTowerSendsNothing` |
@@ -527,6 +561,7 @@ All changes are additive. `FeedVersion` does not bump.
   - Needs approval still draws every open approval.
   - Home's Older shows them too, and nothing hides one.
   - Dismiss closes them by an owner decision, the same transition a manual Reject makes.
+  - The Inbox's Older fold is never drawn under Needs approval (C17, `InboxListModelTests.testNeedsApprovalNeverFolds`).
   - `TestApproval01_*` pass unchanged.
 - **STRIP-03** (`docs/inventory/reaction-commands.md`): **intact.** Reject goes through `inbox.act approval reject` → `Registry.Reject`, the path the Inbox's own Reject takes since the tower (`AgentActionFeed.towerDecide`). Home adds no new write path for agent-action rows.
 - **STRIP-01 / STRIP-02:** **intact.** The feed read stays one pure read, and the new fields are computed in it.
@@ -538,11 +573,12 @@ All changes are additive. `FeedVersion` does not bump.
 - **LEARN-01** (`docs/inventory/learn.md`): **intact.** The new card follows the card contract (`TestGuideCardsValid`). Show me records `action` only from the owner's press.
 - **The badge.** Counting only what waits is not an inventory guard (it is a changelog line of 2026-11-30 under `reaction-commands.md`). Counting only New gets its own changelog line there with ask #1073. Expectation changes, none of them a guard:
   - `SidebarCountsViewModelTests` (badge values in feeds with older rows);
-  - `ActionStripFeedTests.testBadgeIsTheRootModelBadge` (now `newBadge`).
+  - `ActionStripFeedTests.testBadgeIsTheRootModelBadge` (now `newBadge`);
+  - the phone's badge tests (`InboxCenterTests`, now `newBadge`) and the Inbox list's waiting-group count under All (`InboxListModelTests`, `InboxListScreenTests`), which becomes the New count.
 
 ## Owner approval needed
 
-None of the guards above has to change. The phone badge (Q1) would change a phone contract. It is left unchanged here until the owner answers.
+None of the guards above has to change. The phone badge and the Inbox list's fold change phone and Inbox behaviour, approved in ask #1079 (D12, D13); no guard is touched by them.
 
 ## Tests to write
 
@@ -562,8 +598,10 @@ None of the guards above has to change. The phone badge (Q1) would change a phon
 - **WatchtowerInterface**:
   - `InboxRootModelTests.testNewBadgeLeavesOutOlder`;
   - `InboxRootModelTests.newBadgeWithoutWaitingOlder`;
-  - `InboxRootModelTests.testPhoneBadgeUnchanged`;
-  - `InboxListModelTests.testEntriesCarryOlderAndStamp`.
+  - `InboxRootModelTests.testPhoneBadgeCountsNew`;
+  - `InboxListModelTests.testEntriesCarryOlderAndStamp`;
+  - the §8 fold tests.
+- **iPhone (`make mobile-test`)**: `InboxCenterTests.testBadgeCountsNew`, `InboxListScreenTests.testOlderFoldOpensInPlace`, `InboxListScreenTests.testAllRowNumberIsNew`.
 - **Core (`Tests/Core`)**:
   - `HomeSwitchStoreTests` (defaults, remembered, unknown value);
   - `HomeDayBuilderTests` (range, overlaps in columns, now line only on Today, no events, all-day only, past midnight, DST, next meeting within 14 days, `anyWeekdayTimeline` (a timeline for any day of the week, the now line only when it is today), `overdueLineWhenTargetsAreOverdue`: the Overdue line is there when targets are overdue and absent otherwise);
@@ -572,12 +610,13 @@ None of the guards above has to change. The phone badge (Q1) would change a phon
   - `HomeDismissPlanTests` (pending approvals > 30 d only, recipe-drawn rows included, reminders, thread rows and failed rows excluded, fixed at the press, planned from the fresh feed it is given);
   - `HomeNumbersQueriesTests.testWeekRange`.
 - **Desktop tests**:
-  - `HomeViewTests`, rewritten: the grid order; narrow order; the switch views; All clear; Older empty; the older hint; Dismiss confirmation text with K; partial-failure line; Day failure; Day with no meetings; a Week day row expands its timeline in place and collapses on a second click, the switch staying on Week (`weekDayExpandsInline`); one day expanded at a time (`weekOneDayExpandedAtATime`); the expanded day not remembered (`weekExpandedDayNotRemembered`); expanding scrolls the row into view without changing Day's or Workbench's height (`weekExpandScrollsRowIntoView`); a Day content taller than the left column scrolls inside Day and never stretches Workbench (`dayScrollsInsteadOfStretchingLeftColumn`); the week rollover collapses it (`weekRolloverCollapsesExpandedDay`); Workbench failure; Learn hidden → link; Watchman off; Numbers zero shows 0; the header has no greeting; no help line (`noHelpLine`); no `.kitPrimary` on rows, Turn On the only prominent button.
+  - `HomeViewTests`, rewritten: the grid order; narrow order; the switch views; All clear; Older empty; the older hint; Dismiss confirmation text with K; partial-failure line; Day failure; Day with no meetings; a Week day row expands its timeline in place and collapses on a second click, the switch staying on Week (`weekDayExpandsInline`); one day expanded at a time (`weekOneDayExpandedAtATime`); the expanded day not remembered (`weekExpandedDayNotRemembered`); expanding scrolls the row into view without changing Day's or Workbench's height (`weekExpandScrollsRowIntoView`); a Day content taller than the left column scrolls inside Day and never stretches Workbench (`dayScrollsInsteadOfStretchingLeftColumn`); the week rollover collapses it (`weekRolloverCollapsesExpandedDay`); Workbench failure; Learn hidden → link and row 3 Numbers left, Watchman right (`learnHiddenRowThreeNumbersLeftWatchmanRight`); Workbench hidden → Waiting fills Day's floor (`waitingFillsDayFloorWhenWorkbenchHidden`); Watchman off; Numbers zero shows 0; the header has no greeting; no help line (`noHelpLine`); no `.kitPrimary` on rows, Turn On the only prominent button.
   - `HomeWaitingInboxTests`: New count = badge; counts ignore the Inbox's folder; newest first; Slack addressee; the row moves to Older.
   - `HomeInboxCenterTests` (dismiss cases above, `dismissIgnoresTheInboxFolder` and `dismissReadFailedSendsNothing` included).
   - `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation`.
   - `SidebarCountsViewModelTests` (`testBadgeFallsBackToLocalCountBeforeTower`, `testBadgeFallsBackToLocalCountWhenTowerFails`, `testBadgeShowsNewCountAfterTowerAnswers`, 5-minute tick).
   - `LearnZoneViewTests` rewritten for the block.
+  - `InboxListPanelTests` (`olderFoldOpensInPlace`, `homeMoreOpensOlder`).
   - DesignShots `home-*` re-shot from these mockups, with `DesignShotFixtures+Home` gaining the states.
 
 ## Docs to update
@@ -585,16 +624,16 @@ None of the guards above has to change. The phone badge (Q1) would change a phon
 - **`docs/guide/features/home.md`.** Rewrite "How it works" for the grid. Add a switches paragraph, a section for each block (Day replaces Daily brief; Numbers replaces Today in numbers) and Dismiss. Add the new learn card. Drop any mention of the help line under Home (help is in the Help menu).
   - The `home-daily-brief` card is replaced by `home-day` (`replaces: [home-daily-brief]`, with `changed`).
   - `home-waiting` gets `changed` for New / Older.
-- **`docs/guide/features/inbox.md`.** The sidebar badge counts what waited less than 7 days; older items are under Home's Older and still in the Inbox.
+- **`docs/guide/features/inbox.md`.** The sidebar badge (and the iPhone's tab badge) counts what waited less than 7 days; under All, older items fold under "Older than 7 days ▸" at the end of Waiting for you, and Home's Older lists them too.
+- **`docs/features/mobile-companion.md`** and the phone's guide page (`docs/guide/`, the iPhone Inbox page): the badge counts New; the Older fold.
+- **`docs/features/inbox-core.md`.** `newBadge`, the Older flags and the fold in `InboxListModel`.
 - **`docs/features/first-run.md`.** A "Home with switches" section after "Home H2", which amends H2's layout (ask #1073) and points here.
 - **`docs/features/README.md`.** Update the first-run and learn summaries (Learn is a Home block again).
 - **`docs/features/learn.md`.** The Summary and Desktop bullets: the block, and the link only while it is hidden.
 - **`docs/design/desktop-style-guide.md`.** The Home exception becomes: two aligned columns at 3 : 2, Day spanning rows 1–2, row 3 Learn and Watchman/Numbers, no stretched tiles, one column below 900 pt (asks #1073, #1074).
-- **`docs/inventory/reaction-commands.md`.** A changelog line: the badge counts New only (ask #1073), no guard relaxed.
+- **`docs/inventory/reaction-commands.md`.** A changelog line: the Mac and phone badges count New only (asks #1073, #1079), no guard relaxed.
+- **`docs/inventory/inbox-folders.md`.** A changelog line: the Older fold is under All only, never Needs approval (APPROVAL-01 intact, ask #1079).
 
 ## Open questions
 
-- **Q1.** Should the iPhone's Inbox tab badge also count only New, as the Mac sidebar now does? This spec leaves it counting all waiting.
-- **Q2.** Should the Inbox screen's own "Waiting for you" group split or fold rows older than 7 days? This spec leaves the Inbox list unchanged, and "N more in Inbox ›" opens All.
-- **Q4.** When every Learn card is seen and the block hides, what fills row 3's left side? The states mockup draws one possibility, marked as a proposal: Numbers on the left (3 fr) and Watchman on the right (2 fr), with Watchman taking Numbers' height and its line at the top.
-- **Q9.** With the Workbench block hidden, Day's floor is usually taller than Waiting for you alone. The states mockup (`state-workbench-empty.png`) draws the rule in §Layout: Waiting takes the difference, which leaves an empty band under its rows. This concerns only Day's fixed floor; an expanded Week day or a long timeline never stretches the left column (they scroll inside Day, C9). Is that acceptable, or should Day's timeline shrink below 44 pt per hour (with clipped labels on short meetings) so that both end at Waiting's height?
+None. Q1, Q2, Q4 and Q9 were answered in ask #1079 (D12–D15).
