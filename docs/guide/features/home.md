@@ -99,7 +99,7 @@ replaces: [home-learn]
 changed: Learn Watchtower is a block on Home again, not a link.
 -->
 
-The block shows three cards you haven't seen ("3 of 12 new to you"). A card's button is **Show me** when it leads to a screen, else its own action, such as **Read more**. **See all ›** lists every card, this version's first, with **Got it** and **Show again**. When every card is seen the block hides and **Learn Watchtower** joins the links line.
+The block shows three cards you haven't seen ("3 of 12 new to you"). A card's button is **Show me** when it leads to a screen, else its own action, such as **Read more**. **See all ›** lists every card, this version's first, with **Got it** and **Show again**; once every card is seen the block hides and **Learn Watchtower** joins the links line.
 
 ### Watchman
 <!-- learn: none -->
