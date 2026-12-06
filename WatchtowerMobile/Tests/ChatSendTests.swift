@@ -483,6 +483,44 @@ final class ChatKeptDraftTests: XCTestCase {
         XCTAssertEqual(center.drafts.draft(7).text, "and more")
     }
 
+    /// The screen is left (`composerDisappeared`, then `leave()`) while its Send waits for the echo, and the kept draft
+    /// starts with the sent text again: the applied send leaves it once (the coordinator settles it; the composer's
+    /// `onLateApplied` only drops the key), so "Hi Hi again" keeps "Hi again".
+    func testASendAppliedAfterLeavingIsTakenOutOfTheKeptDraftOnce() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        center.register(composer, for: 7)
+        type(center, composer, "Hi")
+        let send = try await send(composer)
+        type(center, composer, "Hi Hi again")
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "Hi again", "the sent text leaves the kept draft exactly once")
+        let (_, reopened) = center.conversation(ChatRoute(id: 7))
+        XCTAssertEqual(reopened.draft, "Hi again")
+    }
+
+    /// Left with the field still exactly the message on its way: the kept draft holds its key; once applied the text
+    /// and the key both go, so a later Send of the same words is a new turn.
+    func testASendAppliedAfterLeavingDropsItsKeyFromTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let composer = screen(center)
+        center.register(composer, for: 7)
+        type(center, composer, "Hi")
+        let send = try await send(composer)
+        center.composerDisappeared(composer)
+        composer.leave()
+        center.keepDraft(7, text: composer.draft, quotes: composer.quotes, clientKey: composer.keptDraft.clientKey)
+        XCTAssertNotNil(center.drafts.draft(7).clientKey, "the kept draft is the send on its way")
+        center.receiveApplied(applied(1))
+        try await finish(send)
+        XCTAssertEqual(center.drafts.draft(7).text, "")
+        XCTAssertNil(center.drafts.draft(7).clientKey)
+    }
+
     func testARefusedSendLeavesTheKeptDraft() async throws {
         let center = ChatFixture.center(recorder, sleeper: sleeper)
         let composer = screen(center)
