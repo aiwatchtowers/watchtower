@@ -81,4 +81,43 @@ final class InboxRootModelTests: XCTestCase {
         XCTAssertEqual(Set(folder.cards.map(\.id)), ["o12", "o13", "o14"])
         XCTAssertEqual(folder.olderLine, "5 older cards are on your Mac.")
     }
+
+    // MARK: - The New-only badge (Home switches D7, D12)
+
+    func testNewBadgeLeavesOutOlder() {
+        let feed = Fix.feed(folders: [
+            Fix.root, Fix.folder(10, position: 1, count: 5, waiting: 5, waitingOlder: 2),
+            Fix.folder(11, position: 2, count: 3, waiting: 3),
+            Fix.folder(12, position: 3, count: 4, waiting: 4, waitingOlder: 4, hidden: true)
+        ])
+        let model = InboxRootModel(feed: feed, platform: .mac)
+        XCTAssertEqual(model.badge, 8, "badge still counts everything waiting")
+        XCTAssertEqual(model.newBadge, 6, "newBadge leaves the older part out; a hidden folder counts in neither")
+    }
+
+    /// An older tower sends no `waiting_older`: everything waiting is New.
+    func testNewBadgeWithoutWaitingOlder() throws {
+        let json = """
+        {"v": 1, "built_at": "2026-11-16T12:00:00Z", "folders": [
+          {"id": 1, "kind": "root", "slug": "inbox", "title": "Inbox", "icon": "", "position": 0,
+           "hidden": false, "own_hidden": false, "count": 4, "waiting": 3}
+        ]}
+        """
+        let feed = try JSONDecoder().decode(Feed.self, from: Data(json.utf8))
+        let model = InboxRootModel(feed: feed, platform: .phone)
+        XCTAssertEqual(model.badge, 3)
+        XCTAssertEqual(model.newBadge, model.badge)
+    }
+
+    /// The phone's feed is cut by the hub's limit, but Go sums a folder's
+    /// `waiting_older` before the cut: the phone's New badge equals the Mac's.
+    func testPhoneBadgeCountsNew() {
+        let feed = Fix.feed(
+            folders: [Fix.root, Fix.folder(10, position: 1, count: 9, waiting: 7, waitingOlder: 3)],
+            more: [FolderMore(folderID: 10, count: 6, group: "", waiting: 5, waitingOlder: 2)]
+        )
+        let phone = InboxRootModel(feed: feed, platform: .phone)
+        XCTAssertEqual(phone.newBadge, 4)
+        XCTAssertEqual(phone.newBadge, InboxRootModel(feed: feed, platform: .mac).newBadge)
+    }
 }

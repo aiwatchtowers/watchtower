@@ -16,11 +16,12 @@ final class InboxListModelTests: XCTestCase {
         hidden: InboxHiddenRows = InboxHiddenRows(),
         now: String? = nil,
         zone: String = "UTC",
-        expanding: Set<String> = []
+        expanding: Set<String> = [],
+        olderOpen: Bool = false
     ) throws -> InboxListModel {
         InboxListModel(
             feed: feed, filter: filter, platform: platform, hidden: hidden,
-            now: try Fix.date(now ?? self.now), timeZone: try Fix.zone(zone), expanding: expanding
+            now: try Fix.date(now ?? self.now), timeZone: try Fix.zone(zone), expanding: expanding, olderOpen: olderOpen
         )
     }
 
@@ -711,6 +712,245 @@ final class InboxListModelTests: XCTestCase {
         hidden.hideOnOK("a5")
         let feed = Fix.feed(folders: [Fix.root], cards: [try Fix.approval("a5", folder: 1), try Fix.artifact("t1")])
         XCTAssertEqual(try model(feed, hidden: hidden).groups.flatMap { $0.entries.map(\.id) }, ["t1"])
+    }
+
+    // MARK: - Entry age and the Older fold (Home switches §8, D13)
+
+    private static let olderStamp = "2026-11-02T09:00:00Z"
+
+    private func waitingGroup(_ list: InboxListModel) -> InboxListGroup? {
+        list.groups.first { $0.group == .waiting }
+    }
+
+    private func foldIDs(_ list: InboxListModel) -> [String]? {
+        waitingGroup(list)?.olderFold?.entries.map(\.id)
+    }
+
+    /// A pending approval whose whole waiting is older than 7 days.
+    private func olderApproval(_ id: String, folder: Int64 = 2) throws -> Card {
+        var card = try Fix.approval(id, folder: folder)
+        card.waitingOlder = card.waiting
+        card.stamp = Self.olderStamp
+        return card
+    }
+
+    /// A thread ref, older than 7 days when `older`.
+    private func thread(_ id: Int64, older: Bool) -> RefFacts {
+        Fix.ref(.inboxItem, id, reply: true) {
+            $0.title = "Colleague \(id) · #release-acme"
+            $0.triggerType = "mention"
+            $0.older = older
+            $0.stamp = older ? Self.olderStamp : "2026-11-16T11:00:00Z"
+        }
+    }
+
+    /// A Waiting for me card with `new` new and `older` older thread rows (refs 1...new+older, new first).
+    private func mixed(_ id: String = "o1", folder: Int64 = 1, new: Int, older: Int) throws -> Card {
+        let refs = (0..<(new + older)).map { i in thread(Int64(i + 1), older: i >= new) }
+        return try Fix.artifact(id, folder: folder, unread: true, waiting: new + older, waitingOlder: older, group: .waiting, refs: refs)
+    }
+
+    func testEntriesCarryOlderAndStamp() throws {
+        var approval = try Fix.approval("a5")
+        approval.waitingOlder = 1
+        approval.stamp = "2026-11-20T09:00:00Z"
+        let card = try Fix.artifact("o1", waiting: 1, group: .waiting, refs: [
+            Fix.ref(.inboxItem, 4) {
+                $0.older = false
+                $0.stamp = "2026-11-15T09:00:00Z"
+            }
+        ])
+        let feed = Fix.feed(folders: [Fix.root, Self.approvals], cards: [approval, card])
+        let row = try XCTUnwrap(try model(feed, filter: .needsApproval).groups.first?.entries.first)
+        XCTAssertTrue(row.older)
+        XCTAssertEqual(row.stamp, try Fix.date("2026-11-20T09:00:00Z"))
+        let threadRow = try XCTUnwrap(waitingGroup(try model(feed))?.entries.first { $0.id == "o1#inbox_item:4" })
+        XCTAssertFalse(threadRow.older)
+        XCTAssertEqual(threadRow.stamp, try Fix.date("2026-11-15T09:00:00Z"))
+    }
+
+    func testEntryWithoutStampHasNilStamp() throws {
+        var approval = try Fix.approval("a5")
+        approval.stamp = ""
+        var garbled = try Fix.approval("a6")
+        garbled.stamp = "yesterday"
+        let refRow = try Fix.artifact("o1", waiting: 1, group: .waiting, refs: [Fix.ref(.inboxItem, 4)])
+        let feed = Fix.feed(folders: [Fix.root, Self.approvals], cards: [approval, garbled, refRow])
+        let rows = try XCTUnwrap(waitingGroup(try model(feed))?.entries)
+        XCTAssertEqual(rows.map(\.id), ["a5", "a6", "o1#inbox_item:4"])
+        XCTAssertEqual(rows.map(\.stamp), [nil, nil, nil], "an empty or unparseable stamp reads as no stamp")
+        XCTAssertEqual(rows.map(\.older), [false, false, false])
+    }
+
+    func testOlderFoldsUnderAllOnly() throws {
+        let folders = [Fix.root, Self.approvals, Fix.folder(10, position: 1)]
+        let cards = [
+            try Fix.approval("a1"), try olderApproval("a2"), try mixed(folder: 10, new: 1, older: 1)
+        ]
+        let feed = Fix.feed(folders: folders, cards: cards)
+        let all = try model(feed)
+        XCTAssertEqual(ids(all, .waiting), ["a1", "o1#inbox_item:1"])
+        XCTAssertEqual(foldIDs(all), ["a2", "o1#inbox_item:2"])
+        let inFolder = try model(feed, filter: .folder(10))
+        XCTAssertNil(waitingGroup(inFolder)?.olderFold)
+        XCTAssertEqual(ids(inFolder, .waiting), ["o1#inbox_item:1", "o1#inbox_item:2"])
+        let mine = try model(feed, filter: .waitingForMe)
+        XCTAssertNil(waitingGroup(mine)?.olderFold)
+        XCTAssertEqual(ids(mine, .waiting), ["o1#inbox_item:1", "o1#inbox_item:2"])
+
+        // An older tower sends no flags: every row is New and nothing folds.
+        let zeroed = Fix.feed(folders: folders, cards: cards.map { card in
+            var card = card
+            card.waitingOlder = 0
+            card.refFacts = card.refFacts.map { ref in
+                var ref = ref
+                ref.older = false
+                return ref
+            }
+            return card
+        })
+        for filter in [InboxListFilter.all, .needsApproval, .waitingForMe, .folder(10)] {
+            XCTAssertNil(waitingGroup(try model(zeroed, filter: filter))?.olderFold, "\(filter)")
+        }
+        XCTAssertEqual(ids(try model(zeroed), .waiting), ["a1", "a2", "o1#inbox_item:1", "o1#inbox_item:2"])
+
+        // The next read marks a New row older: it moves into the fold.
+        let aged = Fix.feed(folders: folders, cards: [try Fix.approval("a1"), try olderApproval("a2"), try mixed(folder: 10, new: 0, older: 2)])
+        XCTAssertEqual(ids(try model(aged), .waiting), ["a1"])
+        XCTAssertEqual(foldIDs(try model(aged)), ["a2", "o1#inbox_item:1", "o1#inbox_item:2"])
+    }
+
+    /// APPROVAL-01: Needs approval draws every open approval on screen.
+    func testNeedsApprovalNeverFolds() throws {
+        let feed = Fix.feed(folders: [Fix.root, Self.approvals], cards: [
+            try olderApproval("a1"), try Fix.approval("a2"), try olderApproval("a3")
+        ])
+        let list = try model(feed, filter: .needsApproval)
+        XCTAssertEqual(ids(list, .waiting), ["a1", "a2", "a3"])
+        XCTAssertNil(waitingGroup(list)?.olderFold)
+    }
+
+    func testHeaderCountsEverythingAsToday() throws {
+        let feed = Fix.feed(folders: [Fix.root], cards: [try mixed(new: 3, older: 4)])
+        for filter in [InboxListFilter.all, .waitingForMe, .folder(1)] {
+            XCTAssertEqual(waitingGroup(try model(feed, filter: filter))?.count, 7, "\(filter)")
+        }
+        XCTAssertEqual(waitingGroup(try model(feed))?.olderFold?.count, 4)
+    }
+
+    /// The Mac reads with no limit: with nothing hidden, M is Go's sum.
+    func testFoldEqualsGoSumWhenNothingHidden() throws {
+        let feed = try olderFeed()
+        let root = InboxRootModel(feed: feed, platform: .mac)
+        let goSum = root.badge - root.newBadge
+        XCTAssertEqual(goSum, 3)
+        XCTAssertEqual(waitingGroup(try model(feed))?.olderFold?.count, goSum)
+    }
+
+    /// A row hidden on this device leaves M; Go's sum never sees the hide.
+    func testFoldCountLeavesOutHiddenRows() throws {
+        let feed = try olderFeed()
+        var hidden = InboxHiddenRows()
+        hidden.hideOnOK(InboxRefRowModel.key(thread(3, older: true)))
+        let fold = try XCTUnwrap(waitingGroup(try model(feed, hidden: hidden))?.olderFold)
+        XCTAssertEqual(fold.count, 2)
+        XCTAssertEqual(fold.entries.map(\.id), ["a2", "o1#inbox_item:2"])
+        let root = InboxRootModel(feed: feed, platform: .mac)
+        XCTAssertEqual(root.badge - root.newBadge, 3)
+    }
+
+    /// One older approval in Needs approval and a card in folder 10 with one
+    /// new and two older thread rows; the folders carry Go's sums.
+    private func olderFeed() throws -> Feed {
+        Fix.feed(
+            folders: [
+                Fix.root, Fix.folder(2, kind: .approvals, count: 1, waiting: 1, waitingOlder: 1),
+                Fix.folder(10, position: 1, count: 1, waiting: 3, waitingOlder: 2)
+            ],
+            cards: [try olderApproval("a2"), try mixed(folder: 10, new: 1, older: 2)]
+        )
+    }
+
+    func testOlderFoldCountIncludesCut() throws {
+        var hidden = InboxHiddenRows()
+        hidden.hideOnOK(InboxRefRowModel.key(thread(2, older: true)))
+        let feed = Fix.feed(
+            folders: [Fix.root, Fix.folder(10, position: 1, hidden: true)],
+            cards: [try mixed(new: 1, older: 3)],
+            more: [
+                FolderMore(folderID: 1, count: 2, group: "", waiting: 4, waitingOlder: 3),
+                FolderMore(folderID: 10, count: 5, group: "", waiting: 5, waitingOlder: 5)
+            ]
+        )
+        let phone = try XCTUnwrap(waitingGroup(try model(feed, platform: .phone, hidden: hidden))?.olderFold)
+        XCTAssertEqual(phone.entries.count, 2, "the hidden older row is not listed; cut rows never are")
+        XCTAssertEqual(phone.count, 2 + 3, "listed older rows plus the shown folders' cut older part")
+        let mac = try XCTUnwrap(waitingGroup(try model(feed, platform: .mac, hidden: hidden))?.olderFold)
+        XCTAssertEqual(mac.count, 2)
+    }
+
+    func testMixedCardSplitsByRow() throws {
+        let feed = Fix.feed(folders: [Fix.root], cards: [try mixed(new: 2, older: 3)])
+        let group = try XCTUnwrap(waitingGroup(try model(feed)))
+        XCTAssertEqual(group.entries.map(\.id), ["o1#inbox_item:1", "o1#inbox_item:2"])
+        XCTAssertEqual(group.olderFold?.entries.map(\.id), ["o1#inbox_item:3", "o1#inbox_item:4", "o1#inbox_item:5"])
+        XCTAssertEqual(group.folds, [])
+
+        // The thread fold counts only the rows left in place; the Older fold has no cap.
+        let wide = Fix.feed(folders: [Fix.root], cards: [try mixed(new: 6, older: 7)])
+        let split = try XCTUnwrap(waitingGroup(try model(wide)))
+        XCTAssertEqual(split.entries.count, 5)
+        XCTAssertEqual(split.folds, [InboxThreadFold(cardID: "o1", hidden: 1)])
+        XCTAssertEqual(split.olderFold?.entries.count, 7)
+        XCTAssertEqual(waitingGroup(try model(wide, filter: .waitingForMe))?.folds, [InboxThreadFold(cardID: "o1", hidden: 8)])
+    }
+
+    func testOnlyOlderKeepsTheGroup() throws {
+        let feed = Fix.feed(folders: [Fix.root, Self.approvals], cards: [try olderApproval("a2"), try mixed(new: 0, older: 2)])
+        let group = try XCTUnwrap(waitingGroup(try model(feed)))
+        XCTAssertEqual(group.entries, [])
+        let fold = try XCTUnwrap(group.olderFold)
+        XCTAssertEqual(fold.count, 3)
+        XCTAssertEqual(group.count, fold.count)
+        XCTAssertGreaterThan(group.count, 0)
+
+        // On the phone the cut's older part keeps the group even with nothing listed.
+        let cutOnly = Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 2, group: "", waiting: 2, waitingOlder: 2)])
+        let phone = try XCTUnwrap(waitingGroup(try model(cutOnly, platform: .phone)))
+        XCTAssertEqual(phone.entries, [])
+        XCTAssertEqual(phone.olderFold?.count, 2)
+        XCTAssertEqual(phone.count, 2)
+        XCTAssertNil(waitingGroup(try model(cutOnly, platform: .mac)), "the Mac has no cut")
+    }
+
+    func testEmptyFoldDisappears() throws {
+        let before = Fix.feed(folders: [Fix.root, Self.approvals], cards: [try Fix.approval("a1"), try olderApproval("a2")])
+        XCTAssertEqual(foldIDs(try model(before)), ["a2"])
+        let decided = Fix.feed(folders: [Fix.root, Self.approvals], cards: [try Fix.approval("a1")])
+        let group = try XCTUnwrap(waitingGroup(try model(decided, olderOpen: true)))
+        XCTAssertNil(group.olderFold)
+        XCTAssertEqual(group.entries.map(\.id), ["a1"])
+        var hidden = InboxHiddenRows()
+        hidden.hideOnOK("a2")
+        XCTAssertNil(waitingGroup(try model(before, hidden: hidden))?.olderFold, "hidden on this device: nothing left to fold")
+    }
+
+    func testNoFoldWithoutAFeed() throws {
+        let feed = Fix.feed(folders: [Fix.root], cards: [try Fix.artifact("t1", group: .today)])
+        let list = try model(feed, olderOpen: true)
+        XCTAssertNil(waitingGroup(list))
+        XCTAssertEqual(list.groups.map(\.group), [.today])
+    }
+
+    func testOlderOpenSetsIsOpen() throws {
+        let feed = try olderFeed()
+        let closed = try XCTUnwrap(waitingGroup(try model(feed)))
+        let open = try XCTUnwrap(waitingGroup(try model(feed, olderOpen: true)))
+        XCTAssertEqual(closed.olderFold?.isOpen, false)
+        XCTAssertEqual(open.olderFold?.isOpen, true)
+        XCTAssertEqual(open.olderFold?.entries, closed.olderFold?.entries)
+        XCTAssertEqual(open.olderFold?.count, closed.olderFold?.count)
+        XCTAssertEqual(open.entries, closed.entries)
     }
 
     private static func planItem(_ id: Int64, stamp: String) -> LegacyItem {
