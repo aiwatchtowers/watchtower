@@ -429,8 +429,8 @@ The Inbox screen's Waiting for you group (Mac and phone; both draw `InboxListMod
 
 - **Where.** Only under the **All** filter. Under Needs approval, Waiting for me and every folder the list is unchanged: Needs approval must draw every open approval on screen (APPROVAL-01), so no fold may hide one there (C17).
 - **New rows.** Rows whose card or ref is not `Older` are listed as today, in today's order.
-- **The header's number changes under All** (a behaviour change, approved with D13 in ask #1079; table below). Today "Waiting for you (241)" counts every waiting row; under All it becomes the New count only ("Waiting for you (7)"), the number the badge shows (D7, D12), and the fold line carries the rest ("Older than 7 days · 234"). The two together are today's number, so nothing that waits drops out of sight: the header opens the group and the fold line closes it, both always drawn while M > 0. Under Needs approval, Waiting for me and every folder the header counts every waiting row, as today. Tests: `InboxListModelTests.testHeaderUnderAllCountsNew`, `InboxListModelTests.testHeaderAndFoldSumToToday`, `InboxListModelTests.testOtherFiltersCountEverything`.
-- **The fold.** Rows marked `Older` leave their place and fold under one line at the end of the group: "▸ Older than 7 days · M", collapsed by default. M is Go's sum (Σ shown folders' `WaitingOlder`, cut cards included), so the phone's limit never makes it smaller than the badge's complement.
+- **The header's number is unchanged.** It counts every waiting row under every filter, as today ("Waiting for you (241)"); the fold line shows how many of them are older ("Older than 7 days · 234"). Only the badge counts New (D7, D12). Test: `InboxListModelTests.testHeaderCountsEverythingAsToday`.
+- **The fold.** Rows marked `Older` leave their place and fold under one line at the end of the group: "▸ Older than 7 days · M", collapsed by default. M has one formula, the same shape as the header's count today: the older rows the fold lists (rows hidden on this device left out, `InboxHiddenRows`, which Go never sees), plus, on the phone, the older part of the cards the hub's limit cut (`FolderMore.waitingOlder` of the shown folders). Go's `Folder.WaitingOlder` is not used for M; it feeds only the badge (`newBadge`) and Home's counts.
   - A click (Mac) or tap (phone) opens it in place: "▾ Older than 7 days · M", then the older rows in today's order, drawn exactly like the other rows of the list, with the same buttons (the Inbox, unlike Home, keeps Approve; C10 is Home-only). A second click closes it.
   - The open state is not remembered (C18): it lives in the list's view state (`ActionStripViewModel.olderOpen` on the Mac, `InboxPhoneList` state on the phone), as a card's "▸ N more threads" fold does, and closes on relaunch. Home's "N more in Inbox ›" sets it open.
   - **A selected row is never inside a closed fold** (Mac). Whenever the list's selected entry is an `Older` row under All, the fold opens and the row is scrolled into view. This covers every way in:
@@ -446,7 +446,7 @@ The Inbox screen's Waiting for you group (Mac and phone; both draw `InboxListMod
 - **Edge cases and failures** (each also in §"Failure modes and races"):
   - **Read failure or before the first read.** The list shows its existing error or loading state; no fold and no counts are drawn, never a "0" that reads as all clear (PROJ-01).
   - **Keys.** ↑/↓ skip the rows of a closed fold, as they skip a folded Earlier's rows (`ActionStripViewModel+ListKeys`); the fold line is not a row. ⌘↩ presses only what is drawn (STRIP-03), so a row inside a closed fold is never pressed. Test: `InboxListKeysTests.arrowsSkipClosedOlderFold`.
-  - **Rows hidden on this device** (`InboxHiddenRows`). M counts the older rows the fold would list, hidden ones left out, the same way the header counts today; on the phone Go's `FolderMore.WaitingOlder` adds the cut part. Test: `InboxListModelTests.testFoldCountLeavesOutHiddenRows`.
+  - **Rows hidden on this device** (`InboxHiddenRows`) are left out of M by the formula above; the cut part is added on top and holds no hidden row (the phone cannot hide what it never received). Tests: `InboxListModelTests.testFoldCountLeavesOutHiddenRows`, `InboxListModelTests.testOlderFoldCountIncludesCut` (one feed with both a hidden older row and a cut older card, asserting M = listed + cut).
   - **A row in the open fold is decided** (Approve, Reject, Done, from here, the phone or Home's Dismiss). It leaves the fold at the next read and M drops; the selection moves on as today. When M reaches 0 the fold line goes and its open state resets. Test: `InboxListModelTests.testEmptyFoldDisappears`.
   - **A feed reload while the fold is open** keeps it open; a reload never closes it, only the owner or a relaunch does.
   - **A row ages past 7 days** between reads: it moves into the fold at the next read (the feed's tick), never between.
@@ -468,7 +468,9 @@ All changes are additive. `FeedVersion` does not bump.
   - One cutoff, `olderThan = now − 7 × 24 h`, taken once per feed build from the act/feed clock. It is used by `waitingCounts`'s new twin `waitingOlderCounts` and by each card's builder.
   - An approval's or reminder's whole `Waiting` is older or not. An artifact counts its waiting refs whose `Stamp` is older.
   - The limit cut carries `WaitingOlder` into `FolderMore`.
-- **`internal/hub/slices/sources/inbox*`.** The new fields ride the `inbox_card-<id>` records as the other fields do. A record is at most a few bytes larger.
+- **`internal/hub/slices/sources/inbox.go`.** The new card, ref and approval fields ride the `inbox_card-<id>` records, and `Folder.WaitingOlder` rides the folder record inside its embedded `Folder`, as the other fields do. The cut part does not ride by itself: the folder record sums `Feed.More` into `more` and `more_waiting` and drops the rest, so it gains `more_waiting_older` (`inboxFolderRecord.MoreWaitingOlder`, the `FolderMore.WaitingOlder` entries summed per folder, `omitempty`). A record is at most a few bytes larger. Test: `TestInboxSource_FolderRecordCarriesMoreWaitingOlder`.
+- **The phone's hub decoder** (`WatchtowerMobile/…/Inbox/HubTransport.swift`, `FolderExtra` and the records-to-`Feed` rebuild) reads `more_waiting_older` into the rebuilt `FolderMore(waitingOlder:)`, 0 from an older hub (then M lists only received rows, and the badge is unchanged by it: `newBadge` reads `Folder.WaitingOlder`, which already counts the cut cards). Test: `HubTransportTests.testFolderRecordMoreWaitingOlder`.
+- **These change together:** `inboxfeed`'s limit cut (`FolderMore.WaitingOlder`) → `api` + `make gen-interface` → the hub folder record → `HubTransport` → `InboxListModel`'s M. A plan task for the fold names all five.
 - **`cmd/usage_llm.go`.** `--since week`. This is a CLI value only, not the interface.
 - **`make gen-interface`: yes.** The `api` types change, so the generated Swift (`WatchtowerInterface/…/Generated/`) and `internal/tower/interface_version.go` are regenerated, along with `api/testdata/Feed.json` (golden `-update`). `make gen-interface-check` must pass.
 - **WatchtowerInterface** (Swift, shared with the phone):
@@ -505,7 +507,7 @@ All changes are additive. `FeedVersion` does not bump.
 | Watchman's read failure line (C11) | `WatchmanHomeRow`, `HomeWatchmanRead.failed` | — (house rule PROJ-01, failed ≠ all-clear; no new decision) |
 | The new Learn card "Clear stale drafts" | `docs/guide/features/home.md` | #1077 |
 | The iPhone's tab badge and its All row count only New | `InboxCenter.badge`, `InboxPhoneList`, `InboxRootModel.newBadge` | #1079 |
-| The Inbox list (Mac and phone, All only) folds rows older than 7 days under "Older ▸"; under All the group header's number becomes the New count (other filters unchanged); a selected older row opens the fold | `InboxListModel`, `InboxListPanel`, `InboxPhoneList` | #1079 |
+| The Inbox list (Mac and phone, All only) folds rows older than 7 days under "Older ▸"; the group header's number is unchanged; a selected older row opens the fold | `InboxListModel`, `InboxListPanel`, `InboxPhoneList` | #1079 |
 | Home's "N more in Inbox ›" (Older) opens the Inbox with the fold open | `HomeInboxDestination.allOlder` | #1079 (the fold exists only because of it; without it the link would land on a closed fold) |
 | Learn hidden: row 3 is Numbers left, Watchman right | `HomeGridLayout` | #1079 |
 | Workbench hidden: Waiting shows as many rows as fit Day's floor | `HomeWaitingZoneView`, `HomeGridLayout` | #1079 |
@@ -543,7 +545,7 @@ All changes are additive. `FeedVersion` does not bump.
 | Waiting counts and badge | the Inbox is open on a folder filter | N, M and the badge are Go's sums over the shown folders of an unfiltered read; the folder changes none of them | `HomeWaitingInboxTests.countsIgnoreTheInboxFolder` |
 | Dismiss | one reject fails (refused, transport) | the run goes on; then "Dismissed D of K. F couldn't be dismissed." + Retry (re-plans from a fresh read) | `HomeInboxCenterTests.dismissPartlyFails` |
 | Dismiss | a row is approved meanwhile from the phone or the Inbox | Go's `changed` refusal; the row is skipped, not counted as a failure; the approval stands (first decision wins, `TransitionAgentAction` from `pending` only) | Go `TestAct_RejectAfterApproveIsChanged`; Swift `HomeInboxCenterTests.dismissSkipsADecidedRow` |
-| Inbox Older fold | the phone's feed was cut by the hub's limit and older rows are among the cut cards | M stays Go's full count; the open fold lists the received older rows and the existing "N more waiting — open on the Mac" line follows | `InboxListModelTests.testOlderFoldCountIncludesCut` |
+| Inbox Older fold | the phone's feed was cut by the hub's limit and older rows are among the cut cards | M = the received older rows (hidden left out) + the cut part `FolderMore.waitingOlder`; the open fold lists the received older rows and the existing "N more waiting — open on the Mac" line follows | `InboxListModelTests.testOlderFoldCountIncludesCut` |
 | Inbox Older fold | an older tower sends no `WaitingOlder` or `Older` | every row reads as New; no fold; the badge counts all waiting, as today | `InboxListModelTests.testOlderFoldsUnderAllOnly` (zero-field case) |
 | Inbox Older fold | a row ages past 7 days while the fold is closed | the next feed read moves it into the fold and M grows; nothing is lost, the row is one click away | `InboxListModelTests.testOlderFoldsUnderAllOnly` |
 | Inbox Older fold | the selected row (or the card Home's Review opens) is older than 7 days | the fold opens on it and scrolls it into view; a selection is never hidden in a closed fold | `InboxListPanelTests.reviewFromHomeOpensFoldOnTheRow`, `InboxListPanelTests.selectedRowAgingIntoOlderOpensFold` |
@@ -592,7 +594,7 @@ All changes are additive. `FeedVersion` does not bump.
 - **The badge.** Counting only what waits is not an inventory guard (it is a changelog line of 2026-11-30 under `reaction-commands.md`). Counting only New gets its own changelog line there with ask #1073. Expectation changes, none of them a guard:
   - `SidebarCountsViewModelTests` (badge values in feeds with older rows);
   - `ActionStripFeedTests.testBadgeIsTheRootModelBadge` (now `newBadge`);
-  - the phone's badge tests (`InboxCenterTests`, now `newBadge`) and the Inbox list's waiting-group count under All (`InboxListModelTests`, `InboxListScreenTests`), which becomes the New count.
+  - the phone's badge tests (`InboxCenterTests`, now `newBadge`). The Inbox list's group counts do not change.
 
 ## Owner approval needed
 
@@ -610,7 +612,7 @@ None of the guards above has to change. The phone badge and the Inbox list's fol
     - `TestAct_RejectNeverRunsTheTool`;
     - `TestAct_RejectAfterApproveIsChanged`;
     - new feed cases `waiting-older-*` in `testdata/inbox_feed_cases.json`.
-  - `internal/hub/slices/sources`: `TestInboxSource_RecordsMatchTheGoGolden` regenerated.
+  - `internal/hub/slices/sources`: `TestInboxSource_RecordsMatchTheGoGolden` regenerated; `TestInboxSource_FolderRecordCarriesMoreWaitingOlder`.
   - `internal/tower/api`: golden regenerated.
   - `cmd`: `TestUsageLLM_SinceWeekStartsMonday`.
 - **WatchtowerInterface**:
@@ -619,7 +621,7 @@ None of the guards above has to change. The phone badge and the Inbox list's fol
   - `InboxRootModelTests.testPhoneBadgeCountsNew`;
   - `InboxListModelTests.testEntriesCarryOlderAndStamp`;
   - the §8 fold tests.
-- **iPhone (`make mobile-test`)**: `InboxCenterTests.testBadgeCountsNew`, `InboxListScreenTests.testOlderFoldOpensInPlace`, `InboxListScreenTests.testAllRowNumberIsNew`.
+- **iPhone (`make mobile-test`)**: `HubTransportTests.testFolderRecordMoreWaitingOlder`, `InboxCenterTests.testBadgeCountsNew`, `InboxListScreenTests.testOlderFoldOpensInPlace`, `InboxListScreenTests.testAllRowNumberIsNew`.
 - **Core (`Tests/Core`)**:
   - `HomeSwitchStoreTests` (defaults, remembered, unknown value);
   - `HomeDayBuilderTests` (range, overlaps in columns, now line only on Today, no events, all-day only, past midnight, DST, next meeting within 14 days, `anyWeekdayTimeline` (a timeline for any day of the week, the now line only when it is today), `overdueLineWhenTargetsAreOverdue`: the Overdue line is there when targets are overdue and absent otherwise);
