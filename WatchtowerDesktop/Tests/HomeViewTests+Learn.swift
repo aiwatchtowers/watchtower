@@ -49,18 +49,12 @@ extension HomeViewTests {
         let page = Self.learnPage(selection)
         XCTAssertThrowsError(try page.inspect().find(LearnZoneView.self), "every card seen: no block")
         XCTAssertEqual(try Self.linkTitles(page).last, "Learn Watchtower")
-        // Row 3 without Learn: Numbers left, Watchman right (D14).
+        // Row 3 without Learn (D14): the grid gets no `.learn` slot, since
+        // `LearnZoneView` is its only carrier, and Numbers and Watchman are
+        // both on the page. Where the layout puts them with no Learn is the
+        // layout unit check `testLearnHiddenRowThreeNumbersLeftWatchmanRight`.
         XCTAssertNoThrow(try page.inspect().find(NumbersZoneView.self))
         XCTAssertNoThrow(try page.inspect().find(WatchmanHomeRow.self))
-        let frames = HomeGridLayout.frames(
-            width: 1_000, spacing: 20,
-            heights: HomeGridHeights(
-                waiting: 300, workbench: nil, dayFloor: 300, dayNatural: 300, learn: nil, watchman: 60, numbers: 120))
-        let numbers = try XCTUnwrap(frames[.numbers])
-        let watchman = try XCTUnwrap(frames[.watchman])
-        XCTAssertEqual(numbers.minX, 0)
-        XCTAssertGreaterThan(watchman.minX, numbers.maxX)
-        XCTAssertEqual(numbers.minY, watchman.minY)
     }
 
     func testFailedCatalogNoBlockNoLink() throws {
