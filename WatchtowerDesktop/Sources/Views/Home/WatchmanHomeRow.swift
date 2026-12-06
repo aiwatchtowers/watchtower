@@ -70,9 +70,9 @@ struct WatchmanHomeRow: View {
                     Image(systemName: WatchmanStyle.icon)
                         .foregroundStyle(WatchmanJournalStyle.tone)
                         .accessibilityHidden(true)
-                    Text(WatchmanJournalCopy.homeRow(counts))
+                    Text(Self.nightLine(counts))
                         .font(.callout)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                 }
             }
             .buttonStyle(.plain)
@@ -83,6 +83,20 @@ struct WatchmanHomeRow: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// "Night: 4 decisions · 1 unsure" with the unsure part amber
+    /// (`Tone.warning`); no unsure part at 0.
+    static func nightLine(_ counts: WatchmanNightCounts) -> AttributedString {
+        let parts = WatchmanJournalCopy.homeRowParts(counts)
+        var line = AttributedString(parts.decisions)
+        if let unsure = parts.unsure {
+            line += AttributedString(" · ")
+            var amber = AttributedString(unsure)
+            amber.foregroundColor = Tone.warning
+            line += amber
+        }
+        return line
     }
 
     /// What Watchman does, with Turn On on the right.

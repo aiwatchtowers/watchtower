@@ -112,6 +112,32 @@ extension HomeViewTests {
         XCTAssertEqual(links, [.watchmanJournal])
     }
 
+    /// Last night in one line, "Night: 4 decisions · 1 unsure", the unsure
+    /// part amber and the rest not; it opens the journal.
+    func testWatchmanNightLine() throws {
+        let night = WatchmanNightCounts(start: Date(), decided: 4, unsure: 1, waiting: 0)
+        let line = WatchmanHomeRow.nightLine(night)
+        XCTAssertEqual(String(line.characters), "Night: 4 decisions · 1 unsure")
+        let colours = line.runs.map { (String(line[$0.range].characters), $0.foregroundColor) }
+        XCTAssertEqual(colours.filter { $0.1 == Tone.warning }.map(\.0), ["1 unsure"])
+        XCTAssertNil(colours.first?.1, "the decisions keep the row's colour")
+        let calm = WatchmanHomeRow.nightLine(WatchmanNightCounts(start: Date(), decided: 1, unsure: 0, waiting: 2))
+        XCTAssertEqual(String(calm.characters), "Night: 1 decision")
+        XCTAssertTrue(calm.runs.allSatisfy { $0.foregroundColor == nil })
+
+        var links: [HomeLink] = []
+        let page = HomeContent(snapshot: Self.snapshot(watchman: night), today: Date(), onLink: { links.append($0) },
+                               onHideGettingReady: {})
+        let all = try Self.watchmanTexts(page)
+        XCTAssertTrue(all.contains("Night: 4 decisions · 1 unsure"), "\(all)")
+        XCTAssertFalse(all.contains(WatchmanHomeRow.quietLine))
+        let open = try page.inspect().find(ViewType.Button.self) {
+            try $0.labelView().find(text: "Night: 4 decisions · 1 unsure") != nil
+        }
+        try open.tap()
+        XCTAssertEqual(links, [.watchmanJournal])
+    }
+
     // MARK: - Numbers
 
     /// All-zero numbers read "0", and Numbers stays on Today (D8): nothing
