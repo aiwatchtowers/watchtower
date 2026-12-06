@@ -100,7 +100,7 @@ On a new install a **Getting ready** zone sits above the rows, its header counti
 
 While no account tells Watchtower who you are, the Inbox, Briefing and Day Plan lines say "Connect Slack, Google, Jira, Linear or an email account to get this" instead of a time, with **Open Connections**. A Jira site or Linear workspace that has not reported who you are yet shows "Waiting for your Jira identity…" (or Linear) instead.
 
-A source you haven't connected becomes one dashed row ("Connect Jira to get Workload, Blockers, Project Map and Releases") with a **Connect** button. A row goes only when your company forbids every source behind it. A connected Jira with no board picked keeps **Choose Jira boards**, which opens **Connections** → **Jira** → **Boards**.
+A source you haven't connected becomes one dashed row ("Connect Slack to get …", naming what it fills) with a **Connect** button. A row goes only when your company forbids every source behind it. A connected Jira with no board picked keeps **Choose Jira boards**, which opens **Connections** → **Jira** → **Boards**.
 
 When every feature is ready or retrying on its own, the zone shrinks to "Everything's ready" for the rest of that launch. It folds three days after it first showed, whatever still waits. An install that was already ready never sees it.
 
@@ -111,10 +111,9 @@ When every feature is ready or retrying on its own, the zone shrinks to "Everyth
 
 ### The menu on the left
 
-The menu lists Home, Inbox, Targets, Workbench, Automations and Calendar, then three collapsible sections:
+The menu lists Home, Inbox, Targets, Workbench, Automations and Calendar, then two collapsible sections:
 
 - **FOCUS**: Catch Up (briefings, plans, tracks and ideas live in the Inbox's root).
-- **EXECUTION**: Project Map, Releases, Blockers, Workload.
 - **INSIGHTS**: Digests, People, Memory, Statistics.
 
 Chats and the TOOLS (Connections, with a badge for services that need you, Usage, MCP Server) sit at the bottom. FOCUS starts open, the others folded; your folds are remembered.

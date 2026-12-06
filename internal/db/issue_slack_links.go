@@ -202,11 +202,6 @@ func (db *DB) GetJiraSlackLinksByIssue(issueKey string) ([]IssueSlackLink, error
 	return db.GetIssueSlackLinksByKeys(TrackerJira, []string{issueKey})
 }
 
-// GetJiraSlackLinksByIssueKeys returns all Jira Slack links for a set of issue keys.
-func (db *DB) GetJiraSlackLinksByIssueKeys(keys []string) ([]IssueSlackLink, error) {
-	return db.GetIssueSlackLinksByKeys(TrackerJira, keys)
-}
-
 // GetJiraSlackLinksByMessage returns all Jira links for a specific Slack message.
 func (db *DB) GetJiraSlackLinksByMessage(channelID, messageTS string) ([]IssueSlackLink, error) {
 	return db.queryIssueSlackLinks("by message",
@@ -217,20 +212,4 @@ func (db *DB) GetJiraSlackLinksByMessage(channelID, messageTS string) ([]IssueSl
 func (db *DB) GetJiraSlackLinksByTrackID(trackID int) ([]IssueSlackLink, error) {
 	return db.queryIssueSlackLinks(fmt.Sprintf("by track %d", trackID),
 		`tracker = 'jira' AND track_id = ?`, trackID)
-}
-
-// GetJiraDecisionCountByIssueKeys returns the number of Jira slack links with
-// link_type='decision' for the given issue keys.
-func (db *DB) GetJiraDecisionCountByIssueKeys(keys []string) (int, error) {
-	if len(keys) == 0 {
-		return 0, nil
-	}
-	ph, args := keyArgs(keys)
-	var count int
-	err := db.QueryRow(`SELECT COUNT(*) FROM issue_slack_links
-		WHERE tracker = 'jira' AND issue_key IN (`+ph+`) AND link_type = 'decision'`, args...).Scan(&count)
-	if err != nil {
-		return 0, fmt.Errorf("counting jira decisions by issue keys: %w", err)
-	}
-	return count, nil
 }

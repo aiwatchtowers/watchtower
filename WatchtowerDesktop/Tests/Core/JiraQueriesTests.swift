@@ -107,40 +107,6 @@ final class JiraQueriesTests: XCTestCase {
         XCTAssertTrue(stats.labels.isEmpty)
     }
 
-    // MARK: - Team workload
-
-    func testTeamWorkloadAggregatesPerAssignee() throws {
-        let queue = try TestDatabase.create()
-        try queue.write { db in
-            let acct = try TestDatabase.insertJiraAccount(db)
-            let ann: (inout JiraIssueFixture) -> Void = { $0.assignee = "U1"; $0.assigneeName = "Ann" }
-            try issue(db, acct, "PROJ-1") {
-                ann(&$0); $0.status = "Blocked"; $0.category = "in_progress"
-                $0.dueDate = TestDatabase.jiraDay(self.daysAgo(2)); $0.storyPoints = 3
-            }
-            try issue(db, acct, "PROJ-2") { ann(&$0); $0.storyPoints = 2 }
-            // Resolved 10 days ago after 4 days: inside the 30-day cycle window.
-            try issue(db, acct, "PROJ-3") {
-                ann(&$0); $0.category = "done"; $0.created = self.daysAgo(14); $0.resolved = self.daysAgo(10)
-            }
-            // Resolved 40 days ago: outside the window, so not in the average.
-            try issue(db, acct, "PROJ-4") {
-                ann(&$0); $0.category = "done"; $0.created = self.daysAgo(60); $0.resolved = self.daysAgo(40)
-            }
-            try issue(db, acct, "PROJ-5") { $0.assignee = "U2"; $0.assigneeName = "Bo" }
-            try issue(db, acct, "PROJ-6")
-        }
-
-        let rows = try queue.read { db in try JiraQueries.fetchTeamWorkload(db) }
-        XCTAssertEqual(rows.map(\.slackUserID), ["U1", "U2"], "unassigned dropped, busiest first")
-        let ann = try XCTUnwrap(rows.first)
-        XCTAssertEqual(ann.openIssues, 2)
-        XCTAssertEqual(ann.storyPoints, 5)
-        XCTAssertEqual(ann.overdueCount, 1)
-        XCTAssertEqual(ann.blockedCount, 1)
-        XCTAssertEqual(ann.avgCycleTimeDays, 4, accuracy: 0.01)
-    }
-
     // MARK: - Links
 
     func testIssuesForTracksGroupByTrackAndSkipDeleted() throws {
@@ -234,8 +200,6 @@ final class JiraQueriesTests: XCTestCase {
             XCTAssertEqual(try JiraQueries.fetchChannelsWithoutJira(db, since: since).map(\.channelID), ["C1"],
                            "a channel with only a Linear link is still without Jira")
             XCTAssertTrue(try JiraQueries.fetchIssuesForDigest(db, digestID: 7).isEmpty)
-            XCTAssertNil(try JiraQueries.fetchSlackContextForIssue(db, issueKey: "PROJ-1"))
-            XCTAssertTrue(try JiraQueries.fetchSlackLinksForIssueKeys(db, keys: ["PROJ-1"]).isEmpty)
         }
     }
 }

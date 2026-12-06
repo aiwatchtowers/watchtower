@@ -53,7 +53,10 @@ extension ScreenshotTourTests {
         try await sealing.save(try DemoSeed.calendarRecords(now: now))
         _ = await env.refresh(.pull)
         let start = now.addingTimeInterval(1_500)
-        try await poll({ env.calendarReplica.snapshot.events.contains { $0.id == "demo-evt-roadmap" && abs($0.startDate.timeIntervalSince(start)) < 1 } },
-                       "the calendar seeded around \(now)")
+        try await poll({
+            env.calendarReplica.snapshot.events.contains {
+                $0.id == "demo-evt-roadmap" && abs($0.startDate.timeIntervalSince(start)) < 1
+            }
+        }, "the calendar seeded around \(now)")
     }
 }

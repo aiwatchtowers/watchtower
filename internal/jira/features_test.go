@@ -15,7 +15,7 @@ func TestFeatureValue(t *testing.T) {
 	assert.True(t, ok)
 	assert.True(t, val)
 
-	val, ok = FeatureValue(&toggles, "team_workload")
+	val, ok = FeatureValue(&toggles, "iteration_progress")
 	assert.True(t, ok)
 	assert.False(t, val)
 
