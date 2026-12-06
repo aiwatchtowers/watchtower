@@ -16,7 +16,7 @@ struct ApprovalPartView: View {
             action: action, services: services,
             outlined: AgentActionCard.isAwaited(action, runningTurnID: context.runningTurnID)
                 || services.highlighted?(action) == true,
-            fallbackTitle: payload.title, drafts: nil
+            fallbackTitle: payload.title, drafts: nil, presentation: .feed
         )
         .accessibilityIdentifier("chat.approval.\(payload.id)")
     }

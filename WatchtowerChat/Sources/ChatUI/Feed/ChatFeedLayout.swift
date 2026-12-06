@@ -37,6 +37,49 @@ public enum ChatFeedLayout {
         return rows
     }
 
+    /// A reply's parts once its answered actions are folded (spec 2026-12-06-chat-compact-action-cards goal 1).
+    public struct Folded: Equatable {
+        public let parts: [ChatPart]
+        /// The settled actions, in the order of their cards; the steps part draws them as rows.
+        public let settled: [ChatAgentAction]
+    }
+
+    /// Folds a final reply's settled actions into its steps: each approval part whose action (`resolve`: the screen's
+    /// row, else the payload) is settled (`ActionHeadline.isSettled`) leaves the parts and joins `settled`; a reply
+    /// with settled actions and no steps part gets an empty one where its first folded card was, so the "Worked"
+    /// disclosure draws them. A reply still being written folds nothing (CHAT-02: a waiting card stays in view), nor
+    /// does a card `keepsCard` holds out (the Mac's actions under review). Pure; recomputed per render.
+    public static func fold(
+        _ parts: [ChatPart],
+        final: Bool,
+        resolve: (ChatApprovalPayload) -> ChatAgentAction,
+        keepsCard: (ChatAgentAction) -> Bool = { _ in false }
+    ) -> Folded {
+        guard final else { return Folded(parts: parts, settled: []) }
+        var out: [ChatPart] = []
+        var settled: [ChatAgentAction] = []
+        var firstFolded: Int?
+        for part in parts {
+            if part.kind == ChatPartKind.approval, let payload = try? part.decodePayload(ChatApprovalPayload.self) {
+                let action = resolve(payload)
+                if ActionHeadline.isSettled(action), !keepsCard(action) {
+                    settled.append(action)
+                    if firstFolded == nil { firstFolded = out.count }
+                    continue
+                }
+            }
+            out.append(part)
+        }
+        if let firstFolded, !out.contains(where: { $0.kind == ChatPartKind.steps }) {
+            out.insert(emptyStepsPart, at: firstFolded)
+        }
+        return Folded(parts: out, settled: settled)
+    }
+
+    /// The steps part a reply with folded actions and no steps of its own draws them under.
+    static let emptyStepsPart = ChatPart(kind: ChatPartKind.steps, payload: .object(["steps": .array([])]),
+                                         fallback: ChatPartFallback(text: ""))
+
     /// A question card is answerable on the latest reply that nothing has answered yet, while no turn runs (a
     /// `system` line after it does not count).
     public static func isAnswerable(_ id: Int64, in messages: [ChatFeed.Message], isTurnRunning: Bool) -> Bool {

@@ -72,6 +72,9 @@ public struct ChatPartContext {
     public var actions: ChatPartActions
     /// The feed colours the agent's text (`ChatFeedContext.agentTextHighlighting`); nil keeps it plain.
     public var agentTextHighlighting: AgentTextHighlighting?
+    /// The reply's answered actions, folded out of its cards into its steps (`ChatFeedLayout.fold`): the steps part
+    /// draws them as action rows after its step lines.
+    public var settledActions: [ChatAgentAction] = []
 
     public init(
         message: ChatFeed.Message,

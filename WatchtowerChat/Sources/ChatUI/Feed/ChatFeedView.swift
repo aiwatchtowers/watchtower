@@ -292,7 +292,9 @@ public struct ChatFeedRows: View {
                 SystemRow(kind: .line(message.text))
             }
         case let .message(message, parts):
-            ChatMessageRow(message: message, parts: parts, context: partContext(message), rowActions: context.rowActions,
+            let folded = folded(message, parts)
+            ChatMessageRow(message: message, parts: folded.parts, context: partContext(message, settled: folded.settled),
+                           rowActions: context.rowActions,
                            isTurnRunning: context.isTurnRunning, caption: context.caption?(message),
                            captionView: context.captionView?(message), ownerHeader: context.ownerHeader?(message),
                            isLast: message.id == (context.lastMessageID ?? messages.last?.id))
@@ -306,8 +308,8 @@ public struct ChatFeedRows: View {
         }
     }
 
-    func partContext(_ message: ChatFeed.Message) -> ChatPartContext {
-        ChatPartContext(
+    func partContext(_ message: ChatFeed.Message, settled: [ChatAgentAction] = []) -> ChatPartContext {
+        var partContext = ChatPartContext(
             message: message,
             provider: context.provider,
             artifacts: context.artifacts,
@@ -316,6 +318,19 @@ public struct ChatFeedRows: View {
             runningTurnID: context.runningTurnID,
             actions: context.partActions,
             agentTextHighlighting: context.agentTextHighlighting
+        )
+        partContext.settledActions = settled
+        return partContext
+    }
+
+    /// The reply's parts with its answered actions folded into its steps (`ChatFeedLayout.fold`); a card the screen
+    /// marks (the Mac's actions under review) stays a card.
+    private func folded(_ message: ChatFeed.Message, _ parts: [ChatPart]) -> ChatFeedLayout.Folded {
+        let services = context.partActions.approvals
+        return ChatFeedLayout.fold(
+            parts, final: message.status != ChatMessageStatus.pending,
+            resolve: { services.resolve?($0) ?? ChatAgentAction(payload: $0) },
+            keepsCard: { services.highlighted?($0) == true }
         )
     }
 

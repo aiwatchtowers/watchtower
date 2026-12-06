@@ -28,6 +28,12 @@ public enum ActionHeadline {
         return base
     }
 
+    /// A non-built-in action's headline says its whole reason: there is one, on one line.
+    public static func reasonIsHeadline(_ action: ChatAgentAction) -> Bool {
+        let reason = action.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !reason.isEmpty && !reason.contains(where: \.isNewline)
+    }
+
     /// The action is answered for good: not waiting for the owner, not approved or running (spec goal 1). A row with
     /// no status (a payload from an older engine) is not settled: it stays a card.
     public static func isSettled(_ action: ChatAgentAction) -> Bool {

@@ -143,6 +143,8 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     public static let denyLabel = "Deny"
     public static let showDiffLabel = "Show diff ▸"
     public static let hideDiffLabel = "Hide diff ▾"
+    public static let showAllLabel = "Show all ▸"
+    public static let showLessLabel = "Show less"
     public static let expiredTimeoutLine = "Expired — no answer in 15 min"
     public static let expiredSessionLine = "Expired — the chat ended before an answer"
     public static let stoppedLine = "Stopped — the chat stopped before an answer"
