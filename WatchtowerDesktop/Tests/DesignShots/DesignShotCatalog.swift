@@ -260,10 +260,14 @@ enum DesignShotCatalog {
             DesignShot(name: "home-account-purge", size: NSSize(width: 1280, height: 720)) {
                 HomeShotFixtures.home(purges: HomeShotFixtures.purges)
             },
-            // Learn Watchtower (#718): the last link of the links line (C4),
-            // which opens the list.
-            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 960)) {
+            // Learn Watchtower (Home switches D4): the block in row 3, three
+            // cards; every card seen, the links line carries the link and row 3
+            // is Numbers left, Watchman right (D14).
+            DesignShot(name: "home-learn", size: NSSize(width: 1280, height: 1200)) {
                 HomeShotFixtures.home(learn: LearnShotFixtures.selection())
+            },
+            DesignShot(name: "home-learn-done", size: NSSize(width: 1280, height: 1200)) {
+                HomeShotFixtures.home(learn: LearnShotFixtures.allSeen())
             },
             DesignShot(name: "learn-all-sheet", size: NSSize(width: 680, height: 760)) {
                 AnyView(LearnShotFixtures.sheet().shotFrame())

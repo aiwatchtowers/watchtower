@@ -85,7 +85,8 @@ struct HomeContent: View {
     /// Open account purges (board #601): the red banner above Getting ready.
     let purges: [AccountPurge]
     let onReconnect: (String) -> Void
-    /// The links line's Learn Watchtower; nil leaves it out (catalog failed or empty).
+    /// Learn Watchtower: the block while it has cards, else the links line's
+    /// link; nil shows neither (the catalog failed).
     let learn: LearnSelection?
     let learnActions: LearnZoneActions
     let coachNote: String?
@@ -202,6 +203,10 @@ struct HomeContent: View {
                         coachNote: coachNote)
                         .homeGridSlot(.workbench)
                 }
+                if let learn, !learn.home.isEmpty {
+                    LearnZoneView(selection: learn, actions: learnActions)
+                        .homeGridSlot(.learn)
+                }
                 WatchmanHomeRow(
                     counts: snapshot.watchman, off: snapshot.watchmanOff,
                     onOpen: { onLink(.watchmanJournal) }, onTurnOn: { onLink(.watchmanSettings) })
@@ -211,12 +216,20 @@ struct HomeContent: View {
                         .homeGridSlot(.numbers)
                 }
             }
-            if !snapshot.links.isEmpty || learn != nil {
+            let linkLearn = Self.linksLearn(learn)
+            if !snapshot.links.isEmpty || linkLearn != nil {
                 LinksZoneView(
-                    links: snapshot.links, failed: snapshot.linksFailed, learn: learn, learnActions: learnActions,
+                    links: snapshot.links, failed: snapshot.linksFailed, learn: linkLearn, learnActions: learnActions,
                     onLink: onLink)
             }
         }
+    }
+
+    /// The links line carries Learn Watchtower only while the block is
+    /// hidden: every card seen, the catalog not empty (spec §4).
+    static func linksLearn(_ learn: LearnSelection?) -> LearnSelection? {
+        guard let learn, learn.home.isEmpty, learn.total > 0 else { return nil }
+        return learn
     }
 
     private static func showsWorkbench(_ snapshot: HomeSnapshot, coachNote: String?) -> Bool {

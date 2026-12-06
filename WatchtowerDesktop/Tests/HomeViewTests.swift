@@ -691,9 +691,10 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(links, [.watchmanSettings, .watchmanJournal])
     }
 
-    /// Links and Learn are one quiet line under the tiles: Briefing · Day plan
-    /// · Catch-Up · Digests · Learn Watchtower, with no zone of their own;
-    /// a link's status is its tooltip.
+    /// Links and Learn are one quiet line under the blocks: Briefing · Day
+    /// plan · Catch-Up · Digests · Learn Watchtower (Learn only while its
+    /// block is hidden), with no zone of their own; a link's status is its
+    /// tooltip.
     func testLinksAreOneLine() throws {
         let card = LearnCard(id: "inbox", title: "Title inbox", text: "Text.", area: .communication, level: .basics,
                              kind: .feature, since: "0.24.0")
@@ -707,9 +708,10 @@ final class HomeViewTests: XCTestCase {
         XCTAssertEqual(try line.inspect().find(button: "Briefing").help().string(), "ready 08:12", "statuses are tooltips")
         XCTAssertFalse(all.contains("Title inbox"), "no Learn cards on Home")
 
+        let allSeen = LearnSelector.select(LearnSelectorInput(catalog: LearnCatalog(cards: [card]), seen: ["inbox": .gotIt]))
         let page = HomeContent(
             snapshot: viewSnapshot(links: Self.links), today: Date(), onLink: { _ in }, onHideGettingReady: {},
-            learn: learn)
+            learn: allSeen)
         XCTAssertNoThrow(try page.inspect().find(button: "Learn Watchtower"))
         XCTAssertThrowsError(try page.inspect().find(button: "See all →"))
         let withoutLearn = LinksZoneView(links: Self.links, failed: false) { _ in }

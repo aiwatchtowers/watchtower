@@ -1,8 +1,85 @@
 import SwiftUI
 import WatchtowerCore
 
-/// What the Learn Watchtower list (`LearnAllSheet`, opened from Home's
-/// links line) does; `HomeContent` stays closure-driven.
+/// Home's Learn Watchtower block (Home switches spec §4, D4): up to three
+/// unseen cards side by side, each with its title, one line of text and the
+/// card's own primary button (Show me for a screen); "N of M new to you" and
+/// See all, which opens `LearnAllSheet`. No Got it here: it stays in See all.
+/// The cards take the height the grid gives the block.
+struct LearnZoneView: View {
+    let selection: LearnSelection
+    let actions: LearnZoneActions
+    @State private var showsAll: Bool
+
+    static let title = "Learn Watchtower"
+
+    init(selection: LearnSelection, actions: LearnZoneActions, showsAll: Bool = false) {
+        self.selection = selection
+        self.actions = actions
+        _showsAll = State(initialValue: showsAll)
+    }
+
+    var body: some View {
+        HomeZone(title: Self.title, detail: Self.detail(selection)) {
+            Button("See all ›") { showsAll = true }
+        } content: {
+            HStack(alignment: .top, spacing: Spacing.regular) {
+                ForEach(selection.home) { pick in
+                    LearnBlockCard(pick: pick) { actions.primary(pick) }
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .homeZoneInset()
+            .padding(.top, Spacing.small)
+        }
+        .sheet(isPresented: $showsAll) {
+            LearnAllSheet(selection: selection, actions: actions) { showsAll = false }
+        }
+    }
+
+    /// "3 of 8 new to you": the cards shown of the unseen ones.
+    static func detail(_ selection: LearnSelection) -> String {
+        "\(selection.home.count) of \(selection.total - selection.seenCount) new to you"
+    }
+
+    /// The Learn screen's own primary for the card, with a screen named
+    /// "Show me" on Home.
+    static func buttonTitle(_ pick: LearnPick) -> String {
+        let primary = LearnPrimary(pick)
+        if case .nav = primary { return "Show me" }
+        return LearnText.primaryTitle(primary)
+    }
+}
+
+/// One card of the Learn block: title, its text on a few lines, the button
+/// at the bottom.
+struct LearnBlockCard: View {
+    let pick: LearnPick
+    let onPrimary: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text(LearnText.styled(pick.card.title))
+                .font(.callout.weight(.semibold))
+                .lineLimit(2)
+            Text(LearnText.styled(LearnText.text(pick)))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: Spacing.regular)
+            Button(LearnZoneView.buttonTitle(pick), action: onPrimary)
+                .buttonStyle(.kitQuiet)
+                .controlSize(.small)
+        }
+        .padding(Spacing.medium)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .card()
+    }
+}
+
+/// What the Learn Watchtower block and its list (`LearnAllSheet`) do;
+/// `HomeContent` stays closure-driven.
 struct LearnZoneActions {
     /// The card's main button (`LearnPrimary`).
     var primary: (LearnPick) -> Void

@@ -1,15 +1,17 @@
 import SwiftUI
 import WatchtowerCore
 
-/// Home's links line (Inbox redesign spec §5, C4): under the tiles, one
+/// Home's links line (Inbox redesign spec §5, C4): under the blocks, one
 /// quiet line — Briefing · Day plan · Catch-Up · Digests, the ones whose tab
-/// is visible, then Learn Watchtower, which opens the full card list (See
-/// all). A link's status ("ready 08:12", "new recap") is its tooltip. A
-/// failed read says so; the links still open their tabs.
+/// is visible, then Learn Watchtower while Home's Learn block is hidden
+/// (every card seen), which opens the full card list (See all). A link's
+/// status ("ready 08:12", "new recap") is its tooltip. A failed read says
+/// so; the links still open their tabs.
 struct LinksZoneView: View {
     let links: [HomeLinkRow]
     let failed: Bool
-    /// nil leaves Learn Watchtower out (its catalog failed or is empty).
+    /// nil leaves Learn Watchtower out (the block shows, or the catalog
+    /// failed or is empty; `HomeContent.linksLearn`).
     var learn: LearnSelection?
     var learnActions: LearnZoneActions = .none
     let onLink: (HomeLink) -> Void

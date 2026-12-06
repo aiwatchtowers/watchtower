@@ -23,6 +23,16 @@ action: nav:home
 replaces: [home-feed, home-feed-more]
 changed: Home's feed became Waiting for you, the Inbox's own waiting list.
 -->
+<!-- learn
+id: home-clear-stale-drafts
+title: Clear stale drafts
+text: Dismiss old assistant drafts from Home in one step: **Older**, then **Dismiss all older than 30 days**.
+area: communication
+level: basics
+kind: feature
+since: next
+action: nav:home
+-->
 
 **Waiting for you** is the Inbox's waiting group, the same rows the Inbox badge counts, and its number sits in the header. It shows up to five rows, each with one button:
 
