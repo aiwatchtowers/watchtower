@@ -114,7 +114,8 @@ public enum HTMLPreviewPolicy {
     /// (any fragment), and a frame inside it may show another file of the
     /// same load (scheme and token) with no hidden (dot) segment (#563; the
     /// handler resolves symlinks). Every other navigation — a clicked link,
-    /// `location = …`, a form — is cancelled: links open nothing.
+    /// `location = …`, a form — is cancelled. A link the owner clicks opens
+    /// in the browser through `SandboxedWebView`, never through here.
     public static func allowsNavigation(to url: URL?, isMainFrame: Bool, page: URL?) -> Bool {
         guard let url, let urlScheme = url.scheme?.lowercased() else { return false }
         if urlScheme == "about" { return true }
@@ -125,6 +126,58 @@ public enum HTMLPreviewPolicy {
             return false
         }
         return !path.split(separator: "/").contains { ($0.removingPercentEncoding ?? ".").hasPrefix(".") }
+    }
+
+    /// Run in an isolated content world of every frame at document start,
+    /// before any page script (#1203): every activation of a link to
+    /// another document (a click, Enter, a script's `a.click()` or a
+    /// dispatched click) has its default action prevented, so WebKit neither
+    /// navigates nor preconnects to the link's host — a preconnect ignores
+    /// the content rules and would carry text out in a host name. A fragment
+    /// of the page itself and a `javascript:` link keep their default. The
+    /// page cannot remove the listener (another world) and runs after it.
+    public static let holdLinks = """
+    (() => {
+      const selector = "a[href], area[href], a[*|href]";
+      const target = (event) => {
+        const el = event.target instanceof Element ? event.target : event.target && event.target.parentElement;
+        return el ? el.closest(selector) : null;
+      };
+      const keepsDefault = (link) => {
+        const raw = link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href") ?? "";
+        if (/^\\s*javascript:/i.test(raw)) return true;
+        try {
+          const to = new URL(raw, document.baseURI), here = new URL(location.href);
+          to.hash = ""; here.hash = "";
+          return to.href === here.href;
+        } catch (e) { return false; }
+      };
+      const hold = (event) => { const link = target(event); if (link && !keepsDefault(link)) event.preventDefault(); };
+      window.addEventListener("click", hold, true);
+      window.addEventListener("auxclick", hold, true);
+    })();
+    """
+
+    /// The absolute URL of the link at viewport point (`x`, `y`) — or, with
+    /// no point, of the focused element — in the main frame, or null. A
+    /// `callAsyncJavaScript` body for the same isolated world as `holdLinks`,
+    /// run only on the owner's own click or Enter in the view.
+    public static let linkAtPoint = """
+    const el = (typeof x === "number") ? document.elementFromPoint(x, y) : document.activeElement;
+    const link = el ? el.closest("a[href], area[href], a[*|href]") : null;
+    if (!link) return null;
+    const raw = link.getAttribute("href") ?? link.getAttributeNS("http://www.w3.org/1999/xlink", "href");
+    try { return new URL(raw, document.baseURI).href; } catch (e) { return null; }
+    """
+
+    /// The link the owner clicked, if it may open in the default browser
+    /// (#1203, CHAT-05 amendment, ask #1093): `http` or `https` with a host.
+    /// Anything else (`file:`, `mailto:`, `javascript:`, `data:`, the
+    /// preview's own scheme) opens nothing.
+    public static func browserLink(_ raw: String?) -> URL? {
+        guard let raw, let url = URL(string: raw), let urlScheme = url.scheme?.lowercased(),
+              urlScheme == "http" || urlScheme == "https", let host = url.host, !host.isEmpty else { return nil }
+        return url
     }
 
     /// Html and htm files get a Preview in the code viewer.

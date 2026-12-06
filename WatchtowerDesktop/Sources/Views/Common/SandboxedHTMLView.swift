@@ -29,8 +29,11 @@ enum SandboxedHTMLContent: Equatable {
 /// symlinks into them, #563), WebRTC and DNS prefetch turned off in the
 /// preferences (`lockDown`, every frame) plus a document-start script
 /// removing the WebRTC globals in every frame, every navigation away from
-/// its own content cancelled — links open nothing — and a UI delegate that
-/// opens no window, grants no camera or microphone and picks no file.
+/// its own content cancelled, every link activation held in the page
+/// (`HTMLPreviewPolicy.holdLinks`: no navigation, no preconnect) — an http(s)
+/// link the owner clicks opens in the default browser instead
+/// (`SandboxedWebView`, #1203) — and a UI delegate that opens no window,
+/// grants no camera or microphone and picks no file.
 /// Nothing loads until the rule list is installed; if it cannot be compiled
 /// the page is never shown (the rules are the network barrier).
 struct SandboxedHTMLView: NSViewRepresentable {
@@ -98,8 +101,12 @@ struct SandboxedHTMLView: NSViewRepresentable {
         config.userContentController.addUserScript(
             WKUserScript(source: HTMLPreviewPolicy.removeWebRTC, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         )
+        config.userContentController.addUserScript(
+            WKUserScript(source: HTMLPreviewPolicy.holdLinks, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+                         in: SandboxedWebView.linkWorld)
+        )
         config.setURLSchemeHandler(coordinator.files, forURLScheme: HTMLPreviewPolicy.scheme)
-        let webView = WKWebView(frame: frame, configuration: config)
+        let webView = SandboxedWebView(frame: frame, configuration: config)
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         coordinator.webView = webView
@@ -288,6 +295,54 @@ struct SandboxedHTMLView: NSViewRepresentable {
         ) {
             completionHandler(nil)
         }
+    }
+}
+
+/// The sandboxed view's web view. The page holds every link activation
+/// (`HTMLPreviewPolicy.holdLinks`); a link the owner clicks, or presses Enter
+/// on, is read back from the page's isolated world at that moment and, when
+/// it is http(s), opened in the default browser (#1203, CHAT-05 amendment,
+/// ask #1093). Nothing the page's own script does reaches `openLink`.
+final class SandboxedWebView: WKWebView {
+    /// The content world `holdLinks` runs in and links are read from: the
+    /// page's scripts cannot see or change it.
+    static let linkWorld = WKContentWorld.world(name: "watchtower-links")
+
+    /// Opens a link the owner clicked (a test records it instead).
+    var openLink: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    private var mouseDownAt: NSPoint?
+
+    override func mouseDown(with event: NSEvent) {
+        mouseDownAt = convert(event.locationInWindow, from: nil)
+        super.mouseDown(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        let point = convert(event.locationInWindow, from: nil)
+        defer { mouseDownAt = nil }
+        // A click, not the end of a drag (a text selection).
+        guard let down = mouseDownAt, hypot(point.x - down.x, point.y - down.y) < 5 else { return }
+        let scale = max(pageZoom * magnification, 0.01)
+        let y = isFlipped ? point.y : bounds.height - point.y
+        Task { await openClickedLink(at: ["x": Double(point.x / scale), "y": Double(y / scale)]) }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        super.keyDown(with: event)
+        // Return or keypad Enter on a focused link.
+        guard event.keyCode == 36 || event.keyCode == 76 else { return }
+        Task { await openClickedLink(at: [:]) }
+    }
+
+    /// Opens the link at `point` (viewport CSS pixels, keys `x`/`y`), or the
+    /// focused link with no point, if `HTMLPreviewPolicy.browserLink` allows it.
+    func openClickedLink(at point: [String: Any]) async {
+        let raw = try? await callAsyncJavaScript(
+            HTMLPreviewPolicy.linkAtPoint, arguments: point, in: nil, contentWorld: Self.linkWorld
+        )
+        guard let link = HTMLPreviewPolicy.browserLink(raw as? String) else { return }
+        openLink(link)
     }
 }
 

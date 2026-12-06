@@ -128,6 +128,17 @@ final class HTMLPreviewPolicyTests: XCTestCase {
         XCTAssertFalse(HTMLPreviewPolicy.allowsNavigation(to: nil, isMainFrame: true, page: nil))
     }
 
+    /// #1203: only an http(s) link with a host goes to the browser.
+    func testOnlyAWebLinkOpensInTheBrowser() {
+        XCTAssertEqual(HTMLPreviewPolicy.browserLink("https://example.com/browse/X-1"), URL(string: "https://example.com/browse/X-1"))
+        XCTAssertEqual(HTMLPreviewPolicy.browserLink("HTTP://example.com/"), URL(string: "HTTP://example.com/"))
+        for raw in ["file:///etc/hosts", "mailto:a@example.com", "javascript:alert(1)", "data:text/html,x", "about:blank",
+                    "wtpreview://0a1b/index.html", "https:///nohost", "x-apple-helpviewer://a", "", "not a url"] {
+            XCTAssertNil(HTMLPreviewPolicy.browserLink(raw), raw)
+        }
+        XCTAssertNil(HTMLPreviewPolicy.browserLink(nil))
+    }
+
     func testAFilePreviewAllowsItsPageAndFramesFromItsFolderOnly() {
         let allows = { (raw: String, main: Bool) in
             HTMLPreviewPolicy.allowsNavigation(to: URL(string: raw), isMainFrame: main, page: self.page)

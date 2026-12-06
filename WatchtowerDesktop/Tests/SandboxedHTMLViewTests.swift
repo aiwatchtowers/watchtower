@@ -118,6 +118,51 @@ final class SandboxedHTMLViewTests: XCTestCase {
         XCTAssertEqual(counter.hits, 0)
     }
 
+    /// #1203 (CHAT-05 amendment, ask #1093). A page's own script clicking a
+    /// link — `a.click()` or a dispatched click — opens nothing and reaches
+    /// no server: before the fix WebKit preconnected to the link's host
+    /// (around the content rules), so a page could carry text out in a host
+    /// name. A fragment link of the page still scrolls. The owner's click
+    /// (the point under the mouse) and Enter (the focused link) open an http
+    /// link in the browser; an empty spot opens nothing.
+    func testOnlyTheOwnersClickOnALinkOpensItAndNoScriptReachesTheNetwork() async throws {
+        let probe = CoordinatorProbe()
+        let webView = try XCTUnwrap(probe.makeWebView() as? SandboxedWebView)
+        var opened: [String] = []
+        webView.openLink = { opened.append($0.absoluteString) }
+        let link = "\(counter.base)/link?d=secret"
+        probe.coordinator.show(.page("""
+        <html><head><title>page</title><style>body{margin:0}</style></head><body>
+        <a id="a" href="\(link)" style="position:absolute;left:0;top:0;width:100px;height:40px;display:block">x</a>
+        <a id="frag" href="#s2" style="position:absolute;left:0;top:60px">frag</a>
+        <div id="s2" style="position:absolute;top:2000px">s2</div>
+        </body></html>
+        """), token: 0)
+        let loaded = try await waitForTitle(webView) { $0 == "page" }
+        XCTAssertEqual(loaded, "page")
+        for script in ["document.getElementById('a').click()",
+                       "document.getElementById('a').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}))"] {
+            _ = try await webView.evaluateJavaScript("\(script); 0")
+        }
+        // An absence: give a preconnect time to reach the listener.
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(counter.hits, 0, "a script's link click reaches no server")
+        XCTAssertEqual(opened, [], "a script's link click opens nothing")
+        await webView.openClickedLink(at: ["x": 300.0, "y": 250.0])
+        XCTAssertEqual(opened, [], "a click on no link opens nothing")
+        await webView.openClickedLink(at: ["x": 10.0, "y": 10.0])
+        XCTAssertEqual(opened, [link], "the owner's click opens the link")
+        _ = try await webView.evaluateJavaScript("document.getElementById('a').focus(); 0")
+        await webView.openClickedLink(at: [:])
+        XCTAssertEqual(opened, [link, link], "Enter on the focused link opens it")
+        // Last: the fragment scrolls the link out of view.
+        _ = try await webView.evaluateJavaScript("document.getElementById('frag').click(); 0")
+        let hash = try await webView.evaluateJavaScript("location.hash") as? String
+        XCTAssertEqual(hash, "#s2", "a fragment link of the page keeps working")
+        XCTAssertEqual(webView.url?.absoluteString.hasPrefix("about:blank"), true)
+        XCTAssertEqual(counter.hits, 0)
+    }
+
     /// A page that navigates itself away is still a loaded page: the
     /// policy cancel of its own navigation is no failure (the printer would
     /// otherwise report "Print failed" for a page that printed fine).
