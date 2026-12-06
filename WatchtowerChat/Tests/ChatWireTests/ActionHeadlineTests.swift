@@ -53,6 +53,9 @@ final class ActionHeadlineTests: XCTestCase {
         let unreadable = ChatAgentAction(id: 8, tool: BuiltinCallProposal.tool, argsJSON: "{", argsStored: false,
                                          argsComplete: false)
         XCTAssertEqual(ActionHeadline.headline(for: unreadable, proposal: nil, home: nil), "Built-in call")
+        let colons = ChatAgentAction(id: 9, tool: BuiltinCallProposal.tool, argsJSON: #"{"tool":":","input":{"#,
+                                     argsStored: false, argsComplete: false)
+        XCTAssertFalse(ActionHeadline.headline(for: colons, proposal: nil, home: nil).isEmpty, "a tool named ':' does not trap")
     }
 
     func testRemindMeWithoutReasonNamesTheTime() {

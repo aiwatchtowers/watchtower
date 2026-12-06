@@ -17,7 +17,8 @@ public enum ActionHeadline {
             if let proposal { return builtin(proposal, home: home) }
             guard let clipped = BuiltinCallProposal.clippedHeadline(action.argsJSON) else { return "Built-in call" }
             let parts = clipped.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-            return call(tool: parts[0], summary: parts.count > 1 ? parts[1] : "", diff: nil, home: home)
+            guard let tool = parts.first else { return clipped }
+            return call(tool: tool, summary: parts.count > 1 ? parts[1] : "", diff: nil, home: home)
         }
         let reason = firstLine(action.reason)
         if !reason.isEmpty { return reason }
@@ -123,7 +124,7 @@ public enum ActionHeadline {
     }
 
     /// `text` cut to `limit` characters by an "…" in its middle.
-    public static func middleTruncated(_ text: String, limit: Int) -> String {
+    static func middleTruncated(_ text: String, limit: Int) -> String {
         guard text.count > limit, limit > 1 else { return text }
         let head = (limit - 1) / 2
         let tail = limit - 1 - head
