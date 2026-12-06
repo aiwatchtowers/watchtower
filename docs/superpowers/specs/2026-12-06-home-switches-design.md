@@ -63,8 +63,8 @@ Tuesday, December 8
 [banners and Getting ready: unchanged, above the grid]
 
 ┌ WAITING FOR YOU [New · N|Older · M]   Inbox › ┐ ┌ DAY [Today|Tomorrow|Week]  Calendar › ┐
-│ up to 5 rows · N more new ›                   │ │ hour timeline (or 7 week rows)        │
-│ "M older than 7 days are under Older."        │ │                                       │
+│ up to 5 rows · N more new ›                   │ │ hour timeline, or 7 week rows         │
+│ "M older than 7 days are under Older."        │ │ (Week: a clicked day expands in place)│
 └───────────────────────────────────────────────┘ │                                       │
 ┌ WORKBENCH  1 ready · 2 running · 10 asks Open ›┐ │                                       │
 │ ready-to-check sessions (≤ 3) · Check         │ │ Urgent / Due / Overdue / overlaps     │
@@ -105,7 +105,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
   - `home.numbers.view`: `today` | `week`, default `today`.
 - **Writes.** A press writes its key at once. No code path writes a key other than the owner's press. There is no time or weekday rule (D8).
 - **Unknown values.** A missing key, a value of another type or an unknown string reads as the default. Each switch decides this separately, and the store logs it once per launch (`home` logger, key name only). The value stays until the next press overwrites it. Test: `HomeSwitchStoreTests`.
-- **Always one segment on.** Each switch always has exactly one segment on (`KitSegmentedPicker`, style guide). No click inside a block changes a switch: clicking a day row in Week opens that day in the Calendar tab (§Day), and Day stays on Week.
+- **Always one segment on.** Each switch always has exactly one segment on (`KitSegmentedPicker`, style guide). No click inside a block changes a switch: clicking a day row in Week expands that day's timeline in place (§Day), and Day stays on Week.
 
 ## 1 · Waiting for you
 
@@ -170,7 +170,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 
 ### Dismiss all older than 30 days (D6)
 
-- **A fresh read, never the displayed feed.** The selection and its count never come from the feed Home last displayed, nor from the open Inbox's `towerFeed` (the strip branch of `HomeInboxCenter.feed(strip:aside:)` is never taken here). On the button press `HomeInboxCenter` does its own read: `HomeInboxCenter.readAside` → `TowerClient.readAside(.inboxFeed, FeedRequest(tz:))`, the `inbox.feed` tower command with no `Folder` and no `Limit` (`internal/inboxfeed` builds every card of every folder; `Limit: 0` = none), so the waiting group is whole: All folders, no card cut. It does not replace Home's shown feed. When this read fails, no dialog opens and the button's line says "Couldn't read the Inbox." with **Retry**; nothing is sent.
+- **A fresh read, never the displayed feed.** The selection and its count never come from the feed Home last displayed, nor from the open Inbox's `towerFeed` (the strip branch of `HomeInboxCenter.feed(strip:aside:)` is never taken here). On the button press `HomeInboxCenter` does its own read: `HomeInboxCenter.readAside` → `TowerClient.readAside(.inboxFeed, FeedRequest(tz:))`, the `inbox.feed` tower command with no `Folder` and no `Limit` (`internal/inboxfeed` builds every card of every folder; `Limit: 0` = none), so the waiting group is whole: All folders, no card cut. It does not replace Home's shown feed. When this read fails, no dialog opens and the line under the button says "Couldn't read the Inbox." with **Retry**; nothing is sent. Older's switch counts and rows stay as last shown, because Home's own feed read did not fail (mockup: `state-dismiss-read-failed.png`).
 - **Selection.** From that fresh read, every waiting **approval** row (`InboxCardClass.approval`, status `pending`) whose stamp is more than 30 × 24 h before the read's `BuiltAt`. This covers native cards and rows drawn by the Needs approval recipe. `HomeDismissPlan` (Core, pure) turns the fresh feed into the list of ids.
   - The 30-day boundary is the plan's own rule over Go's stamps; it is not the 7-day split, which stays Go's alone.
   - Older reminders, thread rows and waiting artifacts are not touched, because the block text says "only rejects proposals".
@@ -201,7 +201,11 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 ### Inbox badge counts only New (D7)
 
 - **Mac sidebar.** `ActionStripViewModel.sidebarBadge(_:)` reads a new `InboxRootModel.newBadge`: the shown folders' `waiting − waitingOlder` summed, Go's New count from the latest read. Its readers are `towerBadge` and `AppState.towerInboxBadge`, whose `limit: 1` read (no folder) carries every folder's counts, so no card list is needed and no folder filter applies.
-- **No Swift cutoff.** Swift never recomputes the 7-day cutoff for the badge. Today, until the tower first answers (`towerBadgeKnown`), `SidebarCountsViewModel` shows a local count (`inboxStripCount` from `awaitingOwnerCount`); that path would need the cutoff in Swift, so it goes. The badge shows Go's New count from the latest tower read, and no number before the first one. This is a change, mapped to ask #1073 in the table below. Test: `SidebarCountsViewModelTests.testBadgeWaitsForTheTower`.
+- **No Swift cutoff, and never blank on a failure.** Swift never recomputes the 7-day cutoff for the badge.
+  - **Once a tower read succeeds,** the badge shows Go's New count from the latest successful read.
+  - **Before the tower first answers, and whenever the latest tower read failed or the tower is unreachable,** the badge falls back to today's local count of everything waiting (`inboxStripCount` from `awaitingOwnerCount`, as `SidebarCountsViewModel` shows today until `towerBadgeKnown`), with no age split. A failure therefore shows a larger number (New and Older together), never an empty badge that reads as "nothing waits" (failed ≠ all-clear, PROJ-01; §Anti-goals).
+  - The fallback is today's local path, kept; only the age split needs the tower. The next successful read replaces the fallback with Go's New count.
+  - Tests: `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountBeforeTower`, `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers`.
 - **Re-reads.** The badge is re-read on its existing triggers and also on a new 5-minute tick (one `limit: 1` read), so a row that ages past 7 days with no write leaves the badge within 5 minutes. Test: `SidebarCountsViewModelTests.testBadgeTickRereadsTheTower`.
 - **Phone.** `InboxRootModel.badge` (all waiting) stays as it is for the phone (Q1).
 
@@ -215,7 +219,7 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
   - Numbers keeps excluding all-day events.
 - **Brief.** Urgent items come from today's brief as today (`HomeBriefOfTheDay.urgent`, from `HomeInboxCenter`'s feed).
 - **Targets.** Due lines come from the targets read (`dueTargets`, `project_id IS NULL`, the PROJ-01 marker kept). It is widened to the end of tomorrow for "Due tomorrow:".
-- **Builder.** A pure Core builder (`HomeDayBuilder`) turns these into `HomeDayTimeline`, `HomeWeekSummary` and `nextMeeting`.
+- **Builder.** A pure Core builder (`HomeDayBuilder`) turns these into `HomeDayTimeline`, `HomeWeekSummary` and `nextMeeting`. It builds a `HomeDayTimeline` for any day of the current week, so Week's expanded day (below) uses the same builder and the events Home already read.
 
 **Header.** "DAY", the switch, and "Calendar ›" (opens the Calendar tab). The title line by view:
 
@@ -249,8 +253,17 @@ Briefing · Day plan · Catch-Up · Digests  (· Learn Watchtower only while the
 **Week:**
 
 - **Rows.** Seven rows, Monday to Sunday of the current week, in the owner's zone (C2). Each row has the day ("Mon 7"), "N meetings" (with " · K overlaps" when there are any), and the span "09:30 – 17:00". A day with no meetings reads "No meetings". Today's row is highlighted (the kit row's selected plate).
-- **Lines under the rows.** "Next meeting: …" (the same rule as above), then the grey hint "Click a day to open it in Calendar."
-- **Click.** Clicking a day row opens that day in the Calendar tab, the destination "Calendar ›" already opens. A new `HomeLink.calendarDay(Date)` sets a pending day on `AppState` (the pattern of `pendingCalendarEventID`) and selects the Calendar tab, which scrolls to that day's section, superseding its Today landing as `CalendarEventsView.openPendingEvent` does. The Day switch stays on Week; nothing is remembered beyond the switch's own value. Test: `HomeViewTests.weekDayOpensCalendar`.
+- **Lines under the rows.** "Next meeting: …" (the same rule as above), then the grey hint "Click a day to see its timeline."
+- **Click: the day expands in place.** Clicking a day row expands that row into the day's hour timeline, right under the row; a second click on the same row collapses it. This is the approved block text: "a click on a day in Week opens its timeline" (round-3 canvas, ask #1077).
+  - **The same timeline rules** as Today and Tomorrow (§Today and Tomorrow): only the hours that have events (the whole hour before the first timed meeting to the whole hour after the last), overlapping meetings side by side in amber, the all-day line above it, past-midnight labels, 44 pt per hour. The now line shows only when the expanded day is today. The lines under Today's and Tomorrow's timelines (Urgent, Due, Overdue, overlaps, Whole brief) are not repeated: the expanded day holds the all-day line and the timeline only. A day with no meetings expands to "No meetings".
+  - **One day at a time.** Expanding a day collapses the one open before it.
+  - **A disclosure row.** Each row carries a chevron (`IconSize.chevron`, ▸ collapsed, ▾ expanded) and is a kit row (`.kitRow`); today's row keeps its selected plate whether expanded or not. No divider between rows or around the timeline (style guide).
+  - **The switch stays on Week.** Exactly one segment stays on (`KitSegmentedPicker`); expanding a day writes no switch key.
+  - **Not remembered.** The expanded day is view state (`@State` in `HomeDayZoneView`), never written to `UserDefaults`; each launch, and each switch back to Week, starts with every day collapsed. When the week rolls over (Sunday → Monday midnight while Home shows), an expanded day that is no longer in the shown week collapses.
+  - **Height.** With a day expanded, Day's floor (§Layout) adds that timeline at 44 pt per hour, so the left column's last block takes the difference when Day grows taller; collapsing gives it back.
+  - **Meetings.** A meeting in the expanded timeline opens in Calendar (`HomeLink.calendarEvent`), as everywhere else. A day row itself opens nothing outside Home.
+  - Tests: `HomeViewTests.weekDayExpandsInline` (a click expands that row's timeline, a second click collapses it, the switch stays on Week), `HomeViewTests.weekOneDayExpandedAtATime`, `HomeViewTests.weekExpandedDayNotRemembered`, `HomeViewTests.weekRolloverCollapsesExpandedDay`, `HomeDayBuilderTests.anyWeekdayTimeline` (now line only when the day is today).
+  - Mockup: `state-week-day-expanded.png`.
 
 **Read failure.** "Couldn't read today's plan." with **Retry**, for the parts that failed. It is never an empty day (`HomeBriefZoneView.failedParts`, extended to the calendar in every view and to the brief only on Today).
 
@@ -438,10 +451,10 @@ All changes are additive. `FeedVersion` does not bump.
 | Older rows offer Review only, never Approve (C10) | `HomeWaitingModel`, `HomeWaitingZoneView` | #1077 (the approved mockup draws Older rows with Review only) |
 | Dismiss all older than 30 days on Home (sends nothing, confirms with the count from a fresh unfiltered read) | `HomeInboxCenter`, `HomeDismissPlan` | #1073 |
 | Dismiss touches only proposals (pending approvals), never reminders, thread rows or artifacts | `HomeDismissPlan` | #1073 (the approved block text: "Dismiss only rejects proposals, sends nothing") |
-| The Mac sidebar badge counts only New, from Go's count; the local pre-tower count goes | `ActionStripViewModel.sidebarBadge`, `InboxRootModel.newBadge`, `SidebarCountsViewModel` | #1073 |
+| The Mac sidebar badge counts only New, from Go's count; today's local count of everything waiting stays as the fallback before the tower answers and after a failed read (only the age split needs the tower) | `ActionStripViewModel.sidebarBadge`, `InboxRootModel.newBadge`, `SidebarCountsViewModel` | #1073 |
 | The badge's 5-minute tower tick (C6) | `SidebarCountsViewModel` | #1073 (a technical consequence of the New-only badge: aging alone must move it) |
 | No `.kitPrimary` on Home rows: Waiting's first-row button, Workbench's Check and Coach's Accept become `.kitSecondary`; Watchman's Turn On stays the one prominent button (C7) | `HomeWaitingZoneView`, `WorkbenchZoneView` | — (house rule: the style guide's one prominent action per screen; no new decision) |
-| A day row in Week opens that day in the Calendar tab | `HomeDayZoneView`, `HomeLink.calendarDay`, `CalendarEventsView` | #1073 (Day with Week; the click target is the existing Calendar destination) |
+| A click on a day row in Week expands that day's timeline in place (one day at a time, not remembered); the switch stays on Week | `HomeDayZoneView`, `HomeDayBuilder` | #1077 (the approved round-3 block text: "a click on a day in Week opens its timeline") |
 | The help line under Home goes; help stays in the Help menu (C13) | `HomeView.helpLine` | #1077 (the approved picture has no such line) |
 | The three switches with their defaults, remembered in `UserDefaults` | `HomeSwitches`, `HomeSwitchStore` | #1074 |
 | No time-of-day greeting or weekday adaptation; the header is "Home" + date | `HomeContent.header` (already so; pinned by a test) | #1074 |
@@ -479,7 +492,7 @@ All changes are additive. `FeedVersion` does not bump.
 | Brief read (Day, Today) | the Inbox read fails while the calendar reads | the timeline shows; the failure line names the brief with Retry; Urgent is not drawn as "none" | `HomeViewTests.dayBriefFailedKeepsTimeline` |
 | Workbench read | `HomeWorkbenchData.failed` | "Couldn't read the workbench." + Retry; live sessions still show; never "no block" | `HomeViewTests.workbenchReadFailed` |
 | Dismiss | the Inbox is open on a folder filter (or Home's shown feed is the open Inbox's) while Home computes Dismiss | the plan comes from Home's own fresh `readAside` (no folder, no limit), never the shown feed: K and the ids cover every pending proposal older than 30 days in All | `HomeInboxCenterTests.dismissIgnoresTheInboxFolder` |
-| Dismiss | the fresh read at the press fails | no dialog; "Couldn't read the Inbox." + Retry under the button; nothing is sent | `HomeInboxCenterTests.dismissReadFailedSendsNothing` |
+| Dismiss | the fresh read at the press fails | no dialog; "Couldn't read the Inbox." + Retry under the button (`state-dismiss-read-failed.png`); nothing is sent | `HomeInboxCenterTests.dismissReadFailedSendsNothing` |
 | Waiting counts and badge | the Inbox is open on a folder filter | N, M and the badge are Go's sums over the shown folders of an unfiltered read; the folder changes none of them | `HomeWaitingInboxTests.countsIgnoreTheInboxFolder` |
 | Dismiss | one reject fails (refused, transport) | the run goes on; then "Dismissed D of K. F couldn't be dismissed." + Retry (re-plans from a fresh read) | `HomeInboxCenterTests.dismissPartlyFails` |
 | Dismiss | a row is approved meanwhile from the phone or the Inbox | Go's `changed` refusal; the row is skipped, not counted as a failure; the approval stands (first decision wins, `TransitionAgentAction` from `pending` only) | Go `TestAct_RejectAfterApproveIsChanged`; Swift `HomeInboxCenterTests.dismissSkipsADecidedRow` |
@@ -495,9 +508,10 @@ All changes are additive. `FeedVersion` does not bump.
 | Day timeline | a DST day | hours from `Calendar`, 23 or 25 rows; no duplicated or missing hour | `HomeDayBuilderTests.dstDay` |
 | 7-day boundary | a row crosses 7 days while Home is open | the next feed read (each minute while Home shows) moves it from New to Older; the badge follows within 5 minutes (C6) | Go `TestFeed_WaitingOlderSplitsAtSevenDays`; `HomeWaitingInboxTests.rowMovesToOlderOnTheNextRead` |
 | 30-day boundary | a row crosses 30 days between the confirmation and the run | the plan is fixed from the fresh read at the press (K ids); the run rejects exactly those, never more | `HomeDismissPlanTests.planIsFixedAtThePress` |
+| Week rollover while a day is expanded | Sunday becomes Monday while Home shows Week | the week rebuilds; an expanded day outside the new week collapses; the switch stays on Week | `HomeViewTests.weekRolloverCollapsesExpandedDay` |
 | Midnight while Home is open | Today becomes tomorrow | `TimelineView(.everyMinute)` rebuilds; Today shows the new day; a remembered Tomorrow shows the new tomorrow (no automatic switch) | `HomeViewTests.midnightKeepsTheSwitch` |
 | Older tower, newer Mac | the feed has no `waiting_older` / `older` | decodes as 0 / false: everything is New, as in v0.30.0; nothing is hidden | `InboxRootModelTests.newBadgeWithoutWaitingOlder` |
-| Badge before the tower answers | the tower has not answered yet, or there is none | no number; never a Swift-computed count | `SidebarCountsViewModelTests.testBadgeWaitsForTheTower` |
+| Badge without a tower answer | the tower has not answered yet, the latest tower read failed, or the tower is unreachable | today's local count of everything waiting (`awaitingOwnerCount`, no age split, no Swift cutoff); never an empty badge; Go's New count again after the next successful read | `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountBeforeTower`, `SidebarCountsViewModelTests.testBadgeFallsBackToLocalCountWhenTowerFails`, `SidebarCountsViewModelTests.testBadgeShowsNewCountAfterTowerAnswers` |
 
 **Writers of the same data, and who wins:**
 
@@ -549,17 +563,17 @@ None of the guards above has to change. The phone badge (Q1) would change a phon
   - `InboxListModelTests.testEntriesCarryOlderAndStamp`.
 - **Core (`Tests/Core`)**:
   - `HomeSwitchStoreTests` (defaults, remembered, unknown value);
-  - `HomeDayBuilderTests` (range, overlaps in columns, now line only on Today, no events, all-day only, past midnight, DST, next meeting within 14 days, `overdueLineWhenTargetsAreOverdue`: the Overdue line is there when targets are overdue and absent otherwise);
+  - `HomeDayBuilderTests` (range, overlaps in columns, now line only on Today, no events, all-day only, past midnight, DST, next meeting within 14 days, `anyWeekdayTimeline` (a timeline for any day of the week, the now line only when it is today), `overdueLineWhenTargetsAreOverdue`: the Overdue line is there when targets are overdue and absent otherwise);
   - `HomeWeekSummaryTests` (Mon–Sun, counts, overlaps, today flagged);
   - `HomeWorkbenchSummaryTests` (ready ≤ 3, per-workbench order and cap 5, ask kinds, amber after 7 d, zero parts left out);
   - `HomeDismissPlanTests` (pending approvals > 30 d only, recipe-drawn rows included, reminders, thread rows and failed rows excluded, fixed at the press, planned from the fresh feed it is given);
   - `HomeNumbersQueriesTests.testWeekRange`.
 - **Desktop tests**:
-  - `HomeViewTests`, rewritten: the grid order; narrow order; the switch views; All clear; Older empty; the older hint; Dismiss confirmation text with K; partial-failure line; Day failure; Day with no meetings; a Week day row opens Calendar and the switch stays on Week (`weekDayOpensCalendar`); Workbench failure; Learn hidden → link; Watchman off; Numbers zero shows 0; the header has no greeting; no help line (`noHelpLine`); no `.kitPrimary` on rows, Turn On the only prominent button.
+  - `HomeViewTests`, rewritten: the grid order; narrow order; the switch views; All clear; Older empty; the older hint; Dismiss confirmation text with K; partial-failure line; Day failure; Day with no meetings; a Week day row expands its timeline in place and collapses on a second click, the switch staying on Week (`weekDayExpandsInline`); one day expanded at a time (`weekOneDayExpandedAtATime`); the expanded day not remembered (`weekExpandedDayNotRemembered`); the week rollover collapses it (`weekRolloverCollapsesExpandedDay`); Workbench failure; Learn hidden → link; Watchman off; Numbers zero shows 0; the header has no greeting; no help line (`noHelpLine`); no `.kitPrimary` on rows, Turn On the only prominent button.
   - `HomeWaitingInboxTests`: New count = badge; counts ignore the Inbox's folder; newest first; Slack addressee; the row moves to Older.
   - `HomeInboxCenterTests` (dismiss cases above, `dismissIgnoresTheInboxFolder` and `dismissReadFailedSendsNothing` included).
   - `HomeCenterSurvivesNavigationTests.dismissSurvivesNavigation`.
-  - `SidebarCountsViewModelTests` (`testBadgeWaitsForTheTower`, 5-minute tick).
+  - `SidebarCountsViewModelTests` (`testBadgeFallsBackToLocalCountBeforeTower`, `testBadgeFallsBackToLocalCountWhenTowerFails`, `testBadgeShowsNewCountAfterTowerAnswers`, 5-minute tick).
   - `LearnZoneViewTests` rewritten for the block.
   - DesignShots `home-*` re-shot from these mockups, with `DesignShotFixtures+Home` gaining the states.
 
