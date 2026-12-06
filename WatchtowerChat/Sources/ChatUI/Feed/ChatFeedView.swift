@@ -308,7 +308,7 @@ public struct ChatFeedRows: View {
         }
     }
 
-    func partContext(_ message: ChatFeed.Message, settled: [ChatAgentAction] = []) -> ChatPartContext {
+    func partContext(_ message: ChatFeed.Message, settled: [ChatFeedLayout.SettledAction] = []) -> ChatPartContext {
         var partContext = ChatPartContext(
             message: message,
             provider: context.provider,

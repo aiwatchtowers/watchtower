@@ -56,6 +56,20 @@ final class CompactActionCardsTests: XCTestCase {
         XCTAssertEqual(folded.parts.count, 3)
     }
 
+    /// A row of a tool the catalog does not know keeps the engine's title, as its card did.
+    func testFoldedActionKeepsThePartsTitle() {
+        let part = ChatPart(kind: ChatPartKind.approval, payload: .object([
+            "id": .integer(4), "tool": .string("frobnicate_widget"), "title": .string("Frobnicate the widget"),
+            "status": .string("applied"), "args_display": .string("{}")
+        ]), fallback: ChatPartFallback(text: "x"))
+        let settled = fold([part]).settled
+        XCTAssertEqual(settled.map(\.fallbackTitle), ["Frobnicate the widget"])
+        let action = settled[0].action
+        XCTAssertEqual(ActionHeadline.headline(for: action, proposal: nil,
+                                               title: AgentActionCard.cardTitle(for: action, fallback: settled[0].fallbackTitle)),
+                       "Frobnicate the widget")
+    }
+
     func testAMarkedCardStaysACard() {
         let folded = fold([steps, approval(1, status: "applied"), approval(2, status: "applied")]) { $0.id == 2 }
         XCTAssertEqual(folded.settled.map(\.id), [1])
@@ -66,7 +80,7 @@ final class CompactActionCardsTests: XCTestCase {
         let folded = ChatFeedLayout.fold([approval(1, status: "pending")], final: true) { payload in
             ChatAgentAction(id: payload.id, tool: payload.tool, status: "applied")
         }
-        XCTAssertEqual(folded.settled.map(\.status), ["applied"], "the Mac's loaded row is newer than the payload")
+        XCTAssertEqual(folded.settled.map(\.action.status), ["applied"], "the Mac's loaded row is newer than the payload")
     }
 
     /// A pending card keeps its view identity (and its unsent edits) when an earlier card folds.
@@ -219,9 +233,10 @@ final class CompactActionCardsTests: XCTestCase {
         var context = ChatPartContext(message: message)
         context.settledActions = [builtin(#"{"command":"ls","description":"List files"}"#, status: "applied"),
                                   builtin(#"{"command":"ls"}"#, status: "failed", error: "exit status 1")]
+            .map { ChatFeedLayout.SettledAction(action: $0) }
         let view = ChatPartRegistry.view(for: ChatFeedLayout.emptyStepsPart, context: context)
         XCTAssertNotNil(ImageRenderer(content: view.frame(width: 480)).cgImage)
-        let row = ActionRow(action: context.settledActions[1], services: ChatApprovalServices())
+        let row = ActionRow(action: context.settledActions[1].action, services: ChatApprovalServices())
         XCTAssertNotNil(ImageRenderer(content: row.frame(width: 480)).cgImage)
         let long = builtin(#"{"command":"\#(String(repeating: "echo x; ", count: 60))","description":"Echo"}"#, status: "pending")
         let card = AgentActionCard(action: long, services: ChatApprovalServices(), fallbackTitle: nil, drafts: nil,

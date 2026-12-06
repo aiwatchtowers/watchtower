@@ -24,7 +24,7 @@ struct StepsPartView: View {
     var body: some View {
         let actions = context.settledActions
         if !payload.steps.isEmpty || !actions.isEmpty {
-            let open = expanded ?? Self.startsExpanded(running: running, actions: actions)
+            let open = expanded ?? Self.startsExpanded(running: running, actions: actions.map(\.action))
             DisclosureGroup(isExpanded: Binding(get: { open }, set: { expanded = $0 })) {
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     ForEach(Array((running ? payload.steps.reversed() : payload.steps).enumerated()), id: \.offset) { _, step in
@@ -34,8 +34,9 @@ struct StepsPartView: View {
                             StepLine(step: step, turnRunning: running)
                         }
                     }
-                    ForEach(actions) { action in
-                        ActionRow(action: action, services: context.actions.approvals)
+                    ForEach(actions) { settled in
+                        ActionRow(action: settled.action, services: context.actions.approvals,
+                                  fallbackTitle: settled.fallbackTitle)
                     }
                 }
                 .padding(.top, Spacing.small)

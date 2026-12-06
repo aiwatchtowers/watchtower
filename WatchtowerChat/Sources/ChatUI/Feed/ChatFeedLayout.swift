@@ -41,7 +41,19 @@ public enum ChatFeedLayout {
     public struct Folded: Equatable {
         public let parts: [ChatPart]
         /// The settled actions, in the order of their cards; the steps part draws them as rows.
-        public let settled: [ChatAgentAction]
+        public let settled: [SettledAction]
+    }
+
+    /// A folded action and its part's title: the row's fallback for a tool the catalog does not know, as the card's.
+    public struct SettledAction: Identifiable, Equatable {
+        public let action: ChatAgentAction
+        public let fallbackTitle: String?
+        public var id: Int64 { action.id }
+
+        public init(action: ChatAgentAction, fallbackTitle: String? = nil) {
+            self.action = action
+            self.fallbackTitle = fallbackTitle
+        }
     }
 
     /// Folds a final reply's settled actions into its steps: each approval part whose action (`resolve`: the screen's
@@ -57,13 +69,13 @@ public enum ChatFeedLayout {
     ) -> Folded {
         guard final else { return Folded(parts: parts, settled: []) }
         var out: [ChatPart] = []
-        var settled: [ChatAgentAction] = []
+        var settled: [SettledAction] = []
         var firstFolded: Int?
         for part in parts {
             if part.kind == ChatPartKind.approval, let payload = try? part.decodePayload(ChatApprovalPayload.self) {
                 let action = resolve(payload)
                 if ActionHeadline.isSettled(action), !keepsCard(action) {
-                    settled.append(action)
+                    settled.append(SettledAction(action: action, fallbackTitle: payload.title.isEmpty ? nil : payload.title))
                     if firstFolded == nil { firstFolded = out.count }
                     continue
                 }

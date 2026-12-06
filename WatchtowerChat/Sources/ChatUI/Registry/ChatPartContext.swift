@@ -74,7 +74,7 @@ public struct ChatPartContext {
     public var agentTextHighlighting: AgentTextHighlighting?
     /// The reply's answered actions, folded out of its cards into its steps (`ChatFeedLayout.fold`): the steps part
     /// draws them as action rows after its step lines.
-    public var settledActions: [ChatAgentAction] = []
+    public var settledActions: [ChatFeedLayout.SettledAction] = []
 
     public init(
         message: ChatFeed.Message,

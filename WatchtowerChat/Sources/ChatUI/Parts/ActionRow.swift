@@ -10,6 +10,8 @@ import WatchtowerDesign
 struct ActionRow: View {
     let action: ChatAgentAction
     let services: ChatApprovalServices
+    /// The engine's title, for a tool the catalog does not know (the part's, as the card's `fallbackTitle`).
+    var fallbackTitle: String?
     // Tri-state by design: nil follows `startsExpanded` until the owner clicks.
     @State private var expanded: Bool? // swiftlint:disable:this discouraged_optional_boolean
     @Environment(\.chatUIStyle) private var style
@@ -42,14 +44,15 @@ struct ActionRow: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("chat.actionRow.\(action.id)")
             if open {
-                AgentActionCard(action: action, services: services, fallbackTitle: nil, drafts: nil, presentation: .details)
+                AgentActionCard(action: action, services: services, fallbackTitle: fallbackTitle, drafts: nil,
+                                presentation: .details)
                     .padding(.leading, Spacing.large)
             }
         }
     }
 
     private func headline(_ proposal: BuiltinCallProposal?) -> String {
-        let title = services.title?(action) ?? AgentActionCard.cardTitle(for: action, fallback: nil)
+        let title = services.title?(action) ?? AgentActionCard.cardTitle(for: action, fallback: fallbackTitle)
         return ActionHeadline.headline(for: action, proposal: proposal, title: title)
     }
 
