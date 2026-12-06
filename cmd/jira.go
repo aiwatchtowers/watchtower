@@ -201,30 +201,6 @@ var jiraBoardsOverrideCmd = &cobra.Command{
 	RunE:  runJiraBoardsOverride,
 }
 
-var jiraWorkloadCmd = &cobra.Command{
-	Use:   "workload",
-	Short: "Show team workload dashboard",
-	RunE:  runJiraWorkload,
-}
-
-var jiraBlockersCmd = &cobra.Command{
-	Use:   "blockers",
-	Short: "Show blocker map",
-	RunE:  runJiraBlockers,
-}
-
-var jiraProjectMapCmd = &cobra.Command{
-	Use:   "project-map",
-	Short: "Show project map of epics",
-	RunE:  runJiraProjectMap,
-}
-
-var jiraReleasesCmd = &cobra.Command{
-	Use:   "releases",
-	Short: "Show release dashboard",
-	RunE:  runJiraReleases,
-}
-
 var jiraFieldsCmd = &cobra.Command{
 	Use:   "fields",
 	Short: "List discovered custom fields",
@@ -268,10 +244,6 @@ func init() {
 	jiraFeaturesCmd.AddCommand(jiraFeaturesEnableCmd)
 	jiraFeaturesCmd.AddCommand(jiraFeaturesDisableCmd)
 	jiraFeaturesCmd.AddCommand(jiraFeaturesResetCmd)
-	jiraCmd.AddCommand(jiraWorkloadCmd)
-	jiraCmd.AddCommand(jiraBlockersCmd)
-	jiraCmd.AddCommand(jiraProjectMapCmd)
-	jiraCmd.AddCommand(jiraReleasesCmd)
 	jiraCmd.AddCommand(jiraFieldsCmd)
 	jiraFieldsCmd.AddCommand(jiraFieldsDiscoverCmd)
 	jiraFieldsCmd.AddCommand(jiraFieldsMapCmd)
@@ -280,12 +252,6 @@ func init() {
 	jiraFieldsCmd.Flags().Bool("json", false, "Output as JSON")
 	jiraFieldsMapCmd.Flags().Bool("force", false, "Regenerate mapping even if one exists")
 
-	jiraWorkloadCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraBlockersCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraProjectMapCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraProjectMapCmd.Flags().String("epic", "", "Show details for a specific epic (e.g. PROJ-100)")
-	jiraReleasesCmd.Flags().Bool("json", false, "Output as JSON")
-	jiraReleasesCmd.Flags().String("release", "", "Show details for a specific release (e.g. v1.0)")
 	jiraCmd.PersistentFlags().Int64Var(&jiraFlagAccount, "account", 0,
 		"Jira account id to operate on (default: the single enabled account)")
 	jiraLoginCmd.Flags().Bool("no-open", false, "don't open the browser automatically")
@@ -1714,16 +1680,10 @@ func featureToggleRef(f *config.JiraFeatureToggles, name string) (*bool, bool) {
 		return &f.AwaitingMyInput, true
 	case "track_linking", "track_jira_linking":
 		return &f.TrackJiraLinking, true
-	case "team_workload":
-		return &f.TeamWorkload, true
-	case "blocker_map":
-		return &f.BlockerMap, true
 	case "iteration_progress":
 		return &f.IterationProgress, true
 	case "epic_progress":
 		return &f.EpicProgress, true
-	case "release_dashboard":
-		return &f.ReleaseDashboard, true
 	case "without_jira", "without_jira_detection":
 		return &f.WithoutJiraDetection, true
 	default:
@@ -1734,8 +1694,7 @@ func featureToggleRef(f *config.JiraFeatureToggles, name string) (*bool, bool) {
 // featureNames is the ordered list of feature toggle short names.
 var featureNames = []string{
 	"my_issues", "awaiting_input", "track_linking",
-	"team_workload", "blocker_map", "iteration_progress", "epic_progress",
-	"release_dashboard", "without_jira",
+	"iteration_progress", "epic_progress", "without_jira",
 }
 
 // jiraFeatureConfigKeys maps every feature name this CLI accepts — the short
@@ -1754,11 +1713,8 @@ var jiraFeatureConfigKeys = map[string]string{
 	"awaiting_my_input":      "awaiting_my_input",
 	"track_linking":          "track_jira_linking",
 	"track_jira_linking":     "track_jira_linking",
-	"team_workload":          "team_workload",
-	"blocker_map":            "blocker_map",
 	"iteration_progress":     "iteration_progress",
 	"epic_progress":          "epic_progress",
-	"release_dashboard":      "release_dashboard",
 	"without_jira":           "without_jira_detection",
 	"without_jira_detection": "without_jira_detection",
 }

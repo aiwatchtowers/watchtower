@@ -31,28 +31,28 @@ func loadJiraFeatures(t *testing.T, configPath string) config.JiraFeatureToggles
 // TestJiraFeaturesEnable_RoundTripsThroughConfigLoad is the test that did not
 // exist in either language: write a toggle through the real CLI writer, read
 // it back through the real config.Load. Before the scalar-key fix the writer
-// emitted `jira.features.teamworkload` (yaml.v3's lowercased Go field name,
+// emitted `jira.features.iterationprogress` (yaml.v3's lowercased Go field name,
 // the struct carries no yaml tags) while the reader's mapstructure tag is
-// `team_workload`, so every toggle the product ever wrote decoded as false.
+// `iteration_progress`, so every toggle the product ever wrote decoded as false.
 //
-// team_workload and blocker_map are both OFF in the IC defaults, so this
+// iteration_progress and without_jira_detection are both OFF in the IC defaults, so this
 // asserts the write, not a default.
 func TestJiraFeaturesEnable_RoundTripsThroughConfigLoad(t *testing.T) {
 	configPath := writeFeaturesConfig(t, "")
 
-	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "team_workload", true))
+	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "iteration_progress", true))
 
 	features := loadJiraFeatures(t, configPath)
-	assert.True(t, features.TeamWorkload, "an enabled toggle must read back true through config.Load")
-	assert.False(t, features.BlockerMap, "enabling one toggle must not touch its siblings")
+	assert.True(t, features.IterationProgress, "an enabled toggle must read back true through config.Load")
+	assert.False(t, features.WithoutJiraDetection, "enabling one toggle must not touch its siblings")
 
 	// The key on disk is the mapstructure long name — the spelling the two
 	// Swift readers of the raw yaml (JiraKeyExtractor, ConfigService) expect.
 	v := viper.New()
 	v.SetConfigFile(configPath)
 	require.NoError(t, v.ReadInConfig())
-	assert.True(t, v.IsSet("jira.features.team_workload"), "the canonical snake_case key must be on disk")
-	assert.False(t, v.IsSet("jira.features.teamworkload"), "the squashed key must never be written again")
+	assert.True(t, v.IsSet("jira.features.iteration_progress"), "the canonical snake_case key must be on disk")
+	assert.False(t, v.IsSet("jira.features.iterationprogress"), "the squashed key must never be written again")
 }
 
 // TestJiraFeaturesEnable_AcceptsLongName pins that the long spelling the
@@ -76,29 +76,29 @@ func TestJiraFeaturesEnable_AcceptsLongName(t *testing.T) {
 func TestJiraFeaturesDisable_RoundTripsThroughConfigLoad(t *testing.T) {
 	configPath := writeFeaturesConfig(t, "")
 
-	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "team_workload", true))
-	require.True(t, loadJiraFeatures(t, configPath).TeamWorkload)
+	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "iteration_progress", true))
+	require.True(t, loadJiraFeatures(t, configPath).IterationProgress)
 
-	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "team_workload", false))
-	assert.False(t, loadJiraFeatures(t, configPath).TeamWorkload, "a disabled toggle must read back false")
+	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "iteration_progress", false))
+	assert.False(t, loadJiraFeatures(t, configPath).IterationProgress, "a disabled toggle must read back false")
 
 	v := viper.New()
 	v.SetConfigFile(configPath)
 	require.NoError(t, v.ReadInConfig())
-	assert.True(t, v.IsSet("jira.features.team_workload"), "disable writes an explicit false, not an absent key")
-	assert.False(t, v.GetBool("jira.features.team_workload"))
+	assert.True(t, v.IsSet("jira.features.iteration_progress"), "disable writes an explicit false, not an absent key")
+	assert.False(t, v.GetBool("jira.features.iteration_progress"))
 }
 
 // TestJiraFeaturesReset_RoundTripsThroughConfigLoad pins the reset writer,
 // which wrote the same unreadable struct. After a reset to the IC baseline,
-// my_issues_in_briefing is on and team_workload — enabled beforehand — is
+// my_issues_in_briefing is on and iteration_progress — enabled beforehand — is
 // off, both observed through config.Load.
 func TestJiraFeaturesReset_RoundTripsThroughConfigLoad(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	configPath := writeFeaturesConfig(t, "")
 
-	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "team_workload", true))
-	require.True(t, loadJiraFeatures(t, configPath).TeamWorkload)
+	require.NoError(t, setJiraFeatureToggle(newJiraFeaturesTestCmd(), "iteration_progress", true))
+	require.True(t, loadJiraFeatures(t, configPath).IterationProgress)
 
 	require.NoError(t, runJiraFeaturesReset(newJiraFeaturesTestCmd(), nil))
 
@@ -169,15 +169,15 @@ func TestJiraFeatureConfigKeys_MatchStructAndToggleRef(t *testing.T) {
 // must carry the repaired values, not the pre-repair ones the caller loaded.
 func TestMigrateJiraFeatureKeys_DaemonHelperReturnsRepairedConfig(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	configPath := writeFeaturesConfig(t, "jira:\n  features:\n    teamworkload: true\n")
+	configPath := writeFeaturesConfig(t, "jira:\n  features:\n    iterationprogress: true\n")
 
 	before, err := config.Load(configPath)
 	require.NoError(t, err)
-	require.False(t, before.Jira.Features.TeamWorkload, "fixture check: unreadable before the repair")
+	require.False(t, before.Jira.Features.IterationProgress, "fixture check: unreadable before the repair")
 
 	logger := log.New(&bytes.Buffer{}, "", 0)
 	after := migrateJiraFeatureKeys(before, logger)
-	assert.True(t, after.Jira.Features.TeamWorkload, "the daemon must run with the repaired values")
+	assert.True(t, after.Jira.Features.IterationProgress, "the daemon must run with the repaired values")
 
 	// A second call has nothing to repair and must hand the same config back
 	// untouched rather than reload for nothing.
@@ -239,11 +239,11 @@ func TestRunSyncDaemon_CallsTheJiraFeatureKeyMigration(t *testing.T) {
 // shadow rootCmd's ensureSchemaFormat: both effects are asserted on the file.
 func TestJiraFeaturesCmd_PersistentPreRunMigratesAndRunsRootHook(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	configPath := writeFeaturesConfig(t, "jira:\n  features:\n    teamworkload: true\n")
+	configPath := writeFeaturesConfig(t, "jira:\n  features:\n    iterationprogress: true\n")
 
 	require.NoError(t, jiraFeaturesCmd.PersistentPreRunE(jiraFeaturesCmd, nil))
 
-	assert.True(t, loadJiraFeatures(t, configPath).TeamWorkload,
+	assert.True(t, loadJiraFeatures(t, configPath).IterationProgress,
 		"a pre-repair enable must be readable by the time any subcommand runs")
 
 	v := viper.New()
