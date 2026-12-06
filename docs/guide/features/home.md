@@ -108,7 +108,7 @@ The **Watchman** block shows last night ("Night: 4 decisions · 1 unsure") and *
 
 ### Numbers
 
-**Numbers** counts today, or Monday to now on **Week**:
+**Numbers** counts today, or this week, Monday to Sunday, on **Week**:
 
 - **messages to me / sent**: Slack DMs and mentions from others, and your sent messages, in every workspace.
 - **meetings**: count and hours; all-day, cancelled and declined events don't count.
