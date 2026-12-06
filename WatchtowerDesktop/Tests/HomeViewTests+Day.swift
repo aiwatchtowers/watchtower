@@ -43,8 +43,8 @@ extension HomeViewTests {
         var data = HomeFeedData()
         data.events = [
             dayEvent("standup", "Standup", time(now, 10), minutes: 30),
-            dayEvent("budget", "Budget review", time(now, 15, 30), minutes: 60),
             dayEvent("contractor", "Contractor call", time(now, 16), minutes: 60),
+            dayEvent("budget", "Budget review", time(now, 16, 30), minutes: 60),
             dayEvent("design", "Design sync", time(tomorrow, 9), minutes: 60),
             dayEvent("vendor", "Vendor call", time(tomorrow, 9, 30), minutes: 30),
             dayEvent("thu", "Thursday review", time(weekday(3), 10), minutes: 60),
@@ -299,7 +299,7 @@ extension HomeViewTests {
         let zone = dayContent(day: Self.sampleDay(), state: HomeBriefState(briefFailed: true), onRetry: retry)
         let all = try texts(zone)
         XCTAssertTrue(all.contains(HomeDayZoneView.failedLine))
-        XCTAssertTrue(all.contains { $0.hasPrefix("15:30 Budget review") }, "\(all)")
+        XCTAssertTrue(all.contains { $0.hasPrefix("16:30 Budget review") }, "\(all)")
         XCTAssertFalse(all.contains { $0.hasPrefix("Urgent:") })
         try zone.inspect().find(button: "Retry").tap()
         XCTAssertEqual(retried, [[.brief]])
@@ -356,7 +356,7 @@ extension HomeViewTests {
             day: Self.sampleDay(), feed: feed,
             state: HomeBriefState(readiness: "Brief at 8:00 AM"), view: .tomorrow))
         XCTAssertTrue(all.contains("Due tomorrow: Release notes"), "\(all)")
-        XCTAssertTrue(all.contains("09:30 Vendor call overlaps Design sync"))
+        XCTAssertTrue(all.contains("09:00 Design sync overlaps Vendor call"))
         for absent in ["Due today:", "Overdue:", "Urgent:", "Brief at", "Next meeting:", "Budget review"] {
             XCTAssertFalse(all.contains { $0.hasPrefix(absent) }, absent)
         }

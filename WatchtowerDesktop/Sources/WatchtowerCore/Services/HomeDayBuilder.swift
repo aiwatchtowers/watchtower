@@ -40,7 +40,7 @@ package struct HomeDayTimeline: Equatable, Sendable {
     package let allDayLine: String?
     /// The current time, only when the day is today and it falls in the range.
     package let nowLine: Date?
-    /// "16:00 Contractor call overlaps Budget review", the later-starting meeting first.
+    /// "16:00 Contractor call overlaps Budget review": the earlier-starting meeting first, at its start.
     package let overlapLines: [String]
     /// "Today", "Tomorrow", or the weekday ("Thursday").
     package let title: String
@@ -344,14 +344,14 @@ package enum HomeDayBuilder {
         lhs.0 < rhs.1 && rhs.0 < lhs.1
     }
 
-    /// One line per overlapping pair, in start order: the later-starting one
-    /// first, at its start time.
+    /// One line per overlapping pair, in start order: the earlier-starting
+    /// one first, at its start time (the spec's copy and mockup).
     private static func overlapLines(_ meetings: [HomeTimelineMeeting], format: Formats) -> [String] {
         let ordered = meetings.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         var lines: [String] = []
         for (index, earlier) in ordered.enumerated() {
             for later in ordered[(index + 1)...] where overlap((earlier.start, earlier.end), (later.start, later.end)) {
-                lines.append("\(format.time.string(from: later.start)) \(later.title) overlaps \(earlier.title)")
+                lines.append("\(format.time.string(from: earlier.start)) \(earlier.title) overlaps \(later.title)")
             }
         }
         return lines

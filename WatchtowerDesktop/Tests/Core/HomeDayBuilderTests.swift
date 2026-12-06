@@ -97,7 +97,7 @@ final class HomeDayBuilderTests: XCTestCase {
         XCTAssertEqual(byID["b"]?.overlaps, true)
         XCTAssertEqual(byID["c"].map { [$0.column, $0.columns] }, [0, 1])
         XCTAssertEqual(byID["c"]?.overlaps, false)
-        XCTAssertEqual(line.overlapLines, ["14:30 Contractor call overlaps Budget review"], "the later-starting one first")
+        XCTAssertEqual(line.overlapLines, ["14:00 Budget review overlaps Contractor call"], "the earlier-starting one first, at its start")
     }
 
     // MARK: - Now line
