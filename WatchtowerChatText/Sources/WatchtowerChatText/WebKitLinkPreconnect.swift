@@ -50,6 +50,8 @@ public enum WebKitLinkPreconnect {
     private static let list = NSSelectorFromString("_features")
     private static let setter = NSSelectorFromString("_setEnabled:forFeature:")
     private static let getter = NSSelectorFromString("_isEnabledForFeature:")
+    /// A feature's `key`; checked before KVC so a renamed property fails safe, never raises.
+    private static let keyGetter = NSSelectorFromString("key")
 
     private static func feature(_ key: String, of preferences: NSObject) -> Result<NSObject, Missing> {
         let type: AnyObject = Swift.type(of: preferences)
@@ -57,7 +59,9 @@ public enum WebKitLinkPreconnect {
             return .failure(Missing(text: "the preferences have no feature selectors"))
         }
         guard let features = type.perform(list)?.takeUnretainedValue() as? [NSObject],
-              let feature = features.first(where: { ($0.value(forKey: "key") as? String) == key }) else {
+              let feature = features.first(where: {
+                  $0.responds(to: keyGetter) && ($0.value(forKey: "key") as? String) == key
+              }) else {
             return .failure(Missing(text: "WebKit has no \(key) feature"))
         }
         return .success(feature)
