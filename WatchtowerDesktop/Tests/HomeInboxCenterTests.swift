@@ -101,7 +101,8 @@ final class HomeInboxCenterTests: XCTestCase {
         try dialog.dismiss()
         XCTAssertNil(center.dismiss.confirm, "the dismissal cleared the plan first")
         try button.tap()
-        for _ in 0..<1000 where center.dismiss.progressDone != nil || calls.rejects.count < 2 { await Task.yield() }
+        let finished = await settles { center.dismiss.progressDone == nil && calls.rejects.count >= 2 }
+        XCTAssertTrue(finished, "the run finished")
         XCTAssertEqual(calls.rejects, [2, 1])
         XCTAssertEqual(calls.refreshesAfterDismiss, 1)
         XCTAssertNil(center.dismiss.progressDone)
@@ -187,7 +188,8 @@ final class HomeInboxCenterTests: XCTestCase {
         await center.planDismiss()
         let again = plan(center)
         let run = Task { await center.confirmDismiss(again) }
-        while calls.rejects.count < 3 { await Task.yield() }
+        let started = await settles { calls.rejects.count >= 3 }
+        XCTAssertTrue(started, "the second run sent its first reject")
         XCTAssertNotNil(center.dismiss.progressDone)
         await center.planDismiss()
         XCTAssertEqual(calls.freshReads, 2, "no read while a run goes")

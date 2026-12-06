@@ -72,16 +72,19 @@ final class HomeCenterSurvivesNavigationTests: XCTestCase {
             onRetry: {}, dismiss: center.dismiss, onConfirmDismiss: center.startDismiss)
         XCTAssertNotNil(home)
         home?.onConfirmDismiss(center.dismiss.confirm ?? [])
-        while gates.isEmpty { await Task.yield() }
+        let firstHeld = await settles { !gates.isEmpty }
+        XCTAssertTrue(firstHeld, "the run sent its first reject")
 
         // Away: the view is gone; the run goes on.
         home = nil
         XCTAssertEqual(center.dismiss.progressDone, 0)
         gates.removeFirst().resume()
-        while gates.isEmpty { await Task.yield() }
+        let secondHeld = await settles { !gates.isEmpty }
+        XCTAssertTrue(secondHeld, "the run sent its second reject")
         XCTAssertEqual(center.dismiss.progressDone, 1)
         gates.removeFirst().resume()
-        while center.dismiss.progressDone != nil { await Task.yield() }
+        let finished = await settles { center.dismiss.progressDone == nil }
+        XCTAssertTrue(finished, "the run finished")
 
         // Back on Home: the result is there.
         XCTAssertEqual(center.dismiss.resultLine, "Dismissed 1 of 2. 1 couldn't be dismissed.")

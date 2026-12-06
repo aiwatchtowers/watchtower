@@ -7,6 +7,9 @@ import Foundation
 /// few turns later).
 @MainActor
 public func settles(turns: Int = 100_000, _ condition: () -> Bool) async -> Bool {
-    for _ in 0..<turns where !condition() { await Task.yield() }
+    for _ in 0..<turns {
+        if condition() { return true }
+        await Task.yield()
+    }
     return condition()
 }
