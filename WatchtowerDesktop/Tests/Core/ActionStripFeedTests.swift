@@ -201,6 +201,43 @@ final class ActionStripFeedTests: XCTestCase {
         XCTAssertEqual(vm.folderMenu.snapshot.counts[901], 4)
     }
 
+    /// M-c: with the Inbox open on a quiet database (no `changed` event),
+    /// the badge tick reads the feed again once its answer is old, so a row
+    /// Go now counts older leaves the badge; a fresh answer is used as is.
+    func testOpenFeedBadgeRereadsAnOldFeed() async throws {
+        let (vm, _, _, transport) = try await seeded()
+        let root = vm.folderMenu.tree.root.id
+        func feed(older: Int) -> Feed {
+            Feed(v: 1, builtAt: "2026-10-02T10:00:00Z", folders: [
+                folder(root, .root, count: 0),
+                folder(900, .approvals, count: 3, waiting: 3, waitingOlder: older, parent: root)
+            ], cards: [])
+        }
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        let loader = try XCTUnwrap(vm.feedLoader)
+        loader.clock = { clock.now }
+        transport.answer(feed(older: 0))
+        let closed = await vm.openFeedBadge(maxAge: 0)
+        XCTAssertNil(closed, "the Inbox closed: the badge's own read answers instead")
+        XCTAssertTrue(transport.feedCalls.isEmpty, "nothing read while closed")
+        vm.setOnScreen(true)
+        await settle(vm)
+        defer { vm.setOnScreen(false) }
+
+        transport.answer(feed(older: 2))
+        let reads = transport.feedCalls.count
+        let fresh = await vm.openFeedBadge(maxAge: 150)
+        XCTAssertEqual(fresh, 3, "a fresh answer is used as is")
+        XCTAssertEqual(transport.feedCalls.count, reads, "no read for a fresh answer")
+
+        clock.now = clock.now.addingTimeInterval(300)
+        let aged = await vm.openFeedBadge(maxAge: 150)
+        XCTAssertEqual(aged, 1, "the old feed is read again: two rows aged into Older")
+        XCTAssertEqual(transport.feedCalls.count, reads + 1)
+        XCTAssertEqual(vm.towerBadge, 1, "the list took the same read")
+    }
+
     func testTheFolderListIsTheFeedsOrderWithTheMacTexts() async throws {
         let (vm, older, newer, transport) = try await seeded()
         let root = vm.folderMenu.tree.root.id
