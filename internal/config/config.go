@@ -243,11 +243,8 @@ type JiraFeatureToggles struct {
 	MyIssuesInBriefing   bool `mapstructure:"my_issues_in_briefing" json:"my_issues_in_briefing"`
 	AwaitingMyInput      bool `mapstructure:"awaiting_my_input" json:"awaiting_my_input"`
 	TrackJiraLinking     bool `mapstructure:"track_jira_linking" json:"track_jira_linking"`
-	TeamWorkload         bool `mapstructure:"team_workload" json:"team_workload"`
-	BlockerMap           bool `mapstructure:"blocker_map" json:"blocker_map"`
 	IterationProgress    bool `mapstructure:"iteration_progress" json:"iteration_progress"`
 	EpicProgress         bool `mapstructure:"epic_progress" json:"epic_progress"`
-	ReleaseDashboard     bool `mapstructure:"release_dashboard" json:"release_dashboard"`
 	WithoutJiraDetection bool `mapstructure:"without_jira_detection" json:"without_jira_detection"`
 }
 

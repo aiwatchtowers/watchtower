@@ -1680,16 +1680,10 @@ func featureToggleRef(f *config.JiraFeatureToggles, name string) (*bool, bool) {
 		return &f.AwaitingMyInput, true
 	case "track_linking", "track_jira_linking":
 		return &f.TrackJiraLinking, true
-	case "team_workload":
-		return &f.TeamWorkload, true
-	case "blocker_map":
-		return &f.BlockerMap, true
 	case "iteration_progress":
 		return &f.IterationProgress, true
 	case "epic_progress":
 		return &f.EpicProgress, true
-	case "release_dashboard":
-		return &f.ReleaseDashboard, true
 	case "without_jira", "without_jira_detection":
 		return &f.WithoutJiraDetection, true
 	default:
@@ -1700,8 +1694,7 @@ func featureToggleRef(f *config.JiraFeatureToggles, name string) (*bool, bool) {
 // featureNames is the ordered list of feature toggle short names.
 var featureNames = []string{
 	"my_issues", "awaiting_input", "track_linking",
-	"team_workload", "blocker_map", "iteration_progress", "epic_progress",
-	"release_dashboard", "without_jira",
+	"iteration_progress", "epic_progress", "without_jira",
 }
 
 // jiraFeatureConfigKeys maps every feature name this CLI accepts — the short
@@ -1720,11 +1713,8 @@ var jiraFeatureConfigKeys = map[string]string{
 	"awaiting_my_input":      "awaiting_my_input",
 	"track_linking":          "track_jira_linking",
 	"track_jira_linking":     "track_jira_linking",
-	"team_workload":          "team_workload",
-	"blocker_map":            "blocker_map",
 	"iteration_progress":     "iteration_progress",
 	"epic_progress":          "epic_progress",
-	"release_dashboard":      "release_dashboard",
 	"without_jira":           "without_jira_detection",
 	"without_jira_detection": "without_jira_detection",
 }
