@@ -97,7 +97,7 @@ enum InboxFixtures {
     ) -> Folder {
         Folder(
             id: id, kind: kind, slug: "f\(id)", title: "Folder \(id)", icon: "", parentID: parent,
-            position: position, hidden: hidden, ownHidden: hidden, count: count, waiting: waiting
+            position: position, hidden: hidden, ownHidden: hidden, count: count, waiting: waiting, waitingOlder: 0
         )
     }
 
@@ -129,7 +129,7 @@ enum InboxFixtures {
     ) -> RefFacts {
         var facts = RefFacts(
             kind: kind, id: id, open: open, waits: waits, reply: reply, replyWaiting: false, link: "",
-            triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: ""
+            triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "", stamp: "", older: false
         )
         edit(&facts)
         return facts

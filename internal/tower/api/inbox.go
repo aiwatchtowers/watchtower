@@ -96,6 +96,11 @@ type Folder struct {
 	Count int `json:"count"`
 	// Waiting is the part of Count that waits on the owner.
 	Waiting int `json:"waiting"`
+	// WaitingOlder is the part of Waiting whose rows are older than 7 × 24 h
+	// at the read: the folder's cards' Card.WaitingOlder summed, as Waiting
+	// sums their Waiting. Omitted when 0; a tower that predates it reads as
+	// nothing older.
+	WaitingOlder int `json:"waiting_older,omitempty" swift:"zero"`
 }
 
 // FolderMore is how many of a folder's cards FeedRequest.Limit (or
@@ -111,6 +116,9 @@ type FolderMore struct {
 	// unit of Folder.Waiting, so the kept cards' Waiting plus it is the
 	// folder's Waiting ("N more waiting"). Omitted when 0.
 	Waiting int `json:"waiting,omitempty" swift:"zero"`
+	// WaitingOlder is the part of Waiting the cut cards held as older rows
+	// (their Card.WaitingOlder summed). Omitted when 0.
+	WaitingOlder int `json:"waiting_older,omitempty" swift:"zero"`
 }
 
 // CardKind is what a card shows.
@@ -177,6 +185,11 @@ type Card struct {
 	// Omitted when 0; swift:"zero" keeps it non-optional in Swift with a
 	// missing key read as 0, so a card from a tower that predates it decodes.
 	Waiting int `json:"waiting,omitempty" swift:"zero"`
+	// WaitingOlder is the part of Waiting whose rows are older than 7 × 24 h
+	// at the read: an approval's or a reminder's whole Waiting when its
+	// stamp (created_at, remind_at) is, an artifact's waiting rows whose
+	// RefFacts.Older is set. Never more than Waiting; omitted when 0.
+	WaitingOlder int `json:"waiting_older,omitempty" swift:"zero"`
 	// Group is where the card is drawn: waiting while Waiting > 0, else
 	// today when its Stamp falls on the client's today (FeedRequest.TZ),
 	// else earlier. Tolerant as Waiting is: a missing key decodes as ""
@@ -295,6 +308,14 @@ type RefFacts struct {
 	// Messages card's items and for an older payload.
 	Title    string `json:"title,omitempty" swift:"zero"`
 	Subtitle string `json:"subtitle,omitempty" swift:"zero"`
+	// Stamp is the record's own time (RFC 3339 UTC): an inbox item's
+	// message time (its last news), an action's created_at, a reminder's
+	// remind_at, a track's or an idea's updated_at (as the Ideas card stamps it); "" when the
+	// record is gone or has none (a plan item).
+	Stamp string `json:"stamp,omitempty" swift:"zero"`
+	// Older: Stamp is more than 7 × 24 h before the read (false when Stamp
+	// is "").
+	Older bool `json:"older,omitempty" swift:"zero"`
 }
 
 // Approval is an approval card's proposal.
@@ -309,6 +330,11 @@ type Approval struct {
 	Reason     string `json:"reason"`
 	// EditOnMac is set for a tool whose args the Mac's Edit… changes.
 	EditOnMac bool `json:"edit_on_mac"`
+	// Recipient is a send_slack_message draft's addressee label
+	// ("#release-acme", "Colleague A"); "" for every other tool and for a
+	// draft whose addressee does not resolve to one place (only workspace
+	// candidates, no recipient). Never a user id.
+	Recipient string `json:"recipient,omitempty" swift:"zero"`
 	// Target is an Inbox target button's state on its newest proposal (a
 	// create_target row of an automation_output context): the
 	// CardAction.Detail values of a target (idle, waiting, creating, stuck,

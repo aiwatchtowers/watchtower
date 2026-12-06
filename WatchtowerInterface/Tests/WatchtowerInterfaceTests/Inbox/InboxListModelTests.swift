@@ -371,7 +371,7 @@ final class InboxListModelTests: XCTestCase {
     func testFilterFolderNarrows() throws {
         let team = Folder(
             id: 10, kind: .owner, slug: "team", title: "Team", icon: "", parentID: 1,
-            position: 1, hidden: false, ownHidden: false, count: 2, waiting: 1
+            position: 1, hidden: false, ownHidden: false, count: 2, waiting: 1, waitingOlder: 0
         )
         let feed = Fix.feed(folders: [Fix.root, team, Fix.folder(11, position: 2)], cards: [
             try waitingForMe("w10", folder: 10, threads: 1),
@@ -679,15 +679,18 @@ final class InboxListModelTests: XCTestCase {
     // MARK: - The phone's cut
 
     func testWaitingMoreLineFromFolderMore() throws {
-        let more = [FolderMore(folderID: 1, count: 15, group: "", waiting: 10), FolderMore(folderID: 1, count: 9, group: "earlier", waiting: 0)]
+        let more = [
+            FolderMore(folderID: 1, count: 15, group: "", waiting: 10, waitingOlder: 0),
+            FolderMore(folderID: 1, count: 9, group: "earlier", waiting: 0, waitingOlder: 0)
+        ]
         let feed = Fix.feed(folders: [Fix.root], more: more)
         XCTAssertEqual(try model(feed, platform: .phone).waitingMoreLine, "10 more waiting — open on the Mac")
         XCTAssertNil(try model(feed, platform: .mac).waitingMoreLine, "the Mac reads with no limit")
-        let noneWaiting = Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 15, group: "", waiting: 0)])
+        let noneWaiting = Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 15, group: "", waiting: 0, waitingOlder: 0)])
         XCTAssertNil(try model(noneWaiting, platform: .phone).waitingMoreLine)
         // A hidden folder's cut never reaches the line.
         let hiddenCut = Fix.feed(
-            folders: [Fix.root, Fix.folder(10, hidden: true)], more: [FolderMore(folderID: 10, count: 3, group: "", waiting: 3)]
+            folders: [Fix.root, Fix.folder(10, hidden: true)], more: [FolderMore(folderID: 10, count: 3, group: "", waiting: 3, waitingOlder: 0)]
         )
         XCTAssertNil(try model(hiddenCut, platform: .phone).waitingMoreLine)
     }
@@ -696,10 +699,10 @@ final class InboxListModelTests: XCTestCase {
     /// any shown folder had waiting cards cut (anti-goal: nothing that waits
     /// vanishes silently).
     func testWaitingForMeCutLineHasNoCount() throws {
-        let cut = Fix.feed(folders: [Fix.root, Fix.folder(10)], more: [FolderMore(folderID: 10, count: 4, group: "", waiting: 2)])
+        let cut = Fix.feed(folders: [Fix.root, Fix.folder(10)], more: [FolderMore(folderID: 10, count: 4, group: "", waiting: 2, waitingOlder: 0)])
         XCTAssertEqual(try model(cut, filter: .waitingForMe, platform: .phone).waitingMoreLine, "More waiting items not shown — open on the Mac")
         XCTAssertNil(try model(cut, filter: .waitingForMe, platform: .mac).waitingMoreLine)
-        let earlierOnly = Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 9, group: "earlier", waiting: 0)])
+        let earlierOnly = Fix.feed(folders: [Fix.root], more: [FolderMore(folderID: 1, count: 9, group: "earlier", waiting: 0, waitingOlder: 0)])
         XCTAssertNil(try model(earlierOnly, filter: .waitingForMe, platform: .phone).waitingMoreLine)
     }
 

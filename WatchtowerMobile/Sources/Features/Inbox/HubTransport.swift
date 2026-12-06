@@ -247,7 +247,7 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
             folders.append((folder, extra?.cardIDs ?? []))
             if let count = extra?.more, count > 0 {
                 // `more_waiting`: how many of the cut cards wait (none from an older hub), for "N more waiting".
-                more.append(FolderMore(folderID: folder.id, count: count, group: "", waiting: extra?.moreWaiting ?? 0))
+                more.append(FolderMore(folderID: folder.id, count: count, group: "", waiting: extra?.moreWaiting ?? 0, waitingOlder: 0))
             }
         }
         folders.sort { ($0.folder.position, $0.folder.id) < ($1.folder.position, $1.folder.id) }

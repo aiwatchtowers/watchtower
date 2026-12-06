@@ -346,7 +346,7 @@ extension DemoSeed {
         ) -> Approval {
             Approval(
                 tool: tool, title: title, summary: summary, argsSHA256: sha, status: status, error: error, proposer: "assistant",
-                reason: "", editOnMac: false, target: "", targetNote: "", targetUntil: "", superseded: false, disclosure: "",
+                reason: "", editOnMac: false, recipient: "", target: "", targetNote: "", targetUntil: "", superseded: false, disclosure: "",
                 recipeText: "", diff: [], recipeClipped: false, argsDisplay: args, argsComplete: args != nil, external: true
             )
         }
@@ -418,7 +418,7 @@ extension DemoSeed {
             ]
             return Feed(
                 v: 1, builtAt: stamp(now), folders: [folders()[0], reports], cards: grouped(cards, now: now),
-                more: more > 0 ? [FolderMore(folderID: reportsID, count: more, group: "", waiting: moreWaiting)] : nil
+                more: more > 0 ? [FolderMore(folderID: reportsID, count: more, group: "", waiting: moreWaiting, waitingOlder: 0)] : nil
             )
         }
 
@@ -445,7 +445,7 @@ extension DemoSeed {
             Folder(
                 id: id, kind: kind, slug: title.lowercased(), title: title, icon: icon, parentID: parent,
                 position: position, hidden: false, ownHidden: false,
-                count: count, waiting: waiting
+                count: count, waiting: waiting, waitingOlder: 0
             )
         }
 
@@ -463,7 +463,8 @@ extension DemoSeed {
         ) -> RefFacts {
             RefFacts(
                 kind: kind, id: id, open: true, waits: waits, reply: reply, replyWaiting: false, link: link, triggerType: trigger,
-                custom: false, linkedTargetID: 0, ideaKind: ideaKind, ideaStatus: ideaStatus, title: title, subtitle: subtitle
+                custom: false, linkedTargetID: 0, ideaKind: ideaKind, ideaStatus: ideaStatus, title: title, subtitle: subtitle,
+                stamp: "", older: false
             )
         }
 
@@ -502,7 +503,7 @@ extension DemoSeed {
         ) -> InboxCard {
             InboxCard(
                 id: id, folderID: folder, cardKind: kind, title: title, sourceLine: source, preview: preview, stamp: stamp(at), living: living,
-                unread: unread, priority: "medium", pinned: pinned, waiting: waiting, group: waiting > 0 ? .waiting : .earlier,
+                unread: unread, priority: "medium", pinned: pinned, waiting: waiting, waitingOlder: 0, group: waiting > 0 ? .waiting : .earlier,
                 automation: automation, blocks: rawBlocks ?? document(blocks), body: body,
                 bodyClipped: false, link: link, contentHash: hash ?? "hash-\(id)", actions: actions, refFacts: refs, approval: approval,
                 legacy: legacy
