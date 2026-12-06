@@ -265,7 +265,7 @@ func escalateQuestion(database *db.DB, a escalateArgs, now time.Time) (escalateR
 }
 
 // escalatedAsk builds the raised ask (Part 5.3 step 2): one question q1 with
-// the stored options, the question clipped to the title on one line, the
+// the stored options, the title from escalatedTitle, the
 // summary from escalatedSummary, the session's single linked target (none
 // for none or several), origin chat asked at a.at;
 // validated with origin chat, its level classified (Full for a recorded full request).
