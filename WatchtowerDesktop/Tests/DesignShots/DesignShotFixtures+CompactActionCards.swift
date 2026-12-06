@@ -71,10 +71,10 @@ enum CompactActionCardsShotFixtures {
                                        parts: parts)
         let owner = ChatFeed.Message(id: 9, role: "user", text: "Add invoice_id and paid_at to the acme export and check it.",
                                      createdAt: .distantPast)
-        return VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: Spacing.large) {
             ChatFeedRows(messages: [owner, message], context: ChatFeedContext())
         }
-        .padding(12)
-            .macChatStyle(hooks: ChatMacArtifactHooks())
+        .padding(Spacing.medium)
+        .macChatStyle(hooks: ChatMacArtifactHooks())
     }
 }
