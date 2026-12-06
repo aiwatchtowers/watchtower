@@ -230,7 +230,8 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
 
     // MARK: - The feed
 
-    /// The records back into the generated `Feed`: folders by position (`more` and `more_waiting` read off each folder record), cards
+    /// The records back into the generated `Feed`: folders by position (`more`, `more_waiting` and `more_waiting_older` read off
+    /// each folder record), cards
     /// in the feed's own order from each folder record's `card_ids` (the replica keeps no publish order). A card no
     /// folder lists (an older hub's records) sorts after them in `inboxfeed.Limit`'s order — Needs approval's open
     /// entries, the pinned cards, then newest first. Records that do not decode are left out.
@@ -246,8 +247,11 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
             let extra = try? decoder.decode(RecordExtra.self, from: payload)
             folders.append((folder, extra?.cardIDs ?? []))
             if let count = extra?.more, count > 0 {
-                // `more_waiting`: how many of the cut cards wait (none from an older hub), for "N more waiting".
-                more.append(FolderMore(folderID: folder.id, count: count, group: "", waiting: extra?.moreWaiting ?? 0, waitingOlder: 0))
+                // `more_waiting`: how many of the cut cards wait (none from an older hub), for "N more waiting";
+                // `more_waiting_older`: how many of those are older than 7 days, for the Older fold's M (0 from an older hub).
+                more.append(FolderMore(
+                    folderID: folder.id, count: count, group: "", waiting: extra?.moreWaiting ?? 0, waitingOlder: extra?.moreWaitingOlder ?? 0
+                ))
             }
         }
         folders.sort { ($0.folder.position, $0.folder.id) < ($1.folder.position, $1.folder.id) }
@@ -291,15 +295,18 @@ final class HubTransport: TowerTransport, @unchecked Sendable {
         return card.pinned ? 2 : 3
     }
 
-    /// What a folder record carries beside the generated `Folder`: `more`, `more_waiting` and `card_ids`.
+    /// What a folder record carries beside the generated `Folder`: `more`, `more_waiting`, `more_waiting_older` and
+    /// `card_ids`.
     private struct RecordExtra: Decodable {
         let more: Int?
         let moreWaiting: Int?
+        let moreWaitingOlder: Int?
         let cardIDs: [String]?
 
         enum CodingKeys: String, CodingKey {
             case more
             case moreWaiting = "more_waiting"
+            case moreWaitingOlder = "more_waiting_older"
             case cardIDs = "card_ids"
         }
     }

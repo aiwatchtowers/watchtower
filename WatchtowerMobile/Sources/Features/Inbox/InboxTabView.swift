@@ -257,29 +257,36 @@ struct InboxRootList: View {
     var revealed: [String: HorizontalEdge] = [:]
     @AppStorage(InboxPhoneList.earlierFoldedKey) private var earlierFolded = true
     @AppStorage(InboxThreadFolds.key) private var threadFolds = ""
+    /// The Older fold under All (Home switches §8): closed on every launch, never remembered (C18); it closes again
+    /// once the list has no fold (another filter, or nothing older left).
+    @State private var olderOpen = false
 
     var body: some View {
         let list = InboxPhoneList(
             feed: feed, filter: filter, hidden: center.hidden, now: inputs.now,
-            expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded
+            expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded,
+            olderOpen: olderOpen
         )
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
             InboxListView(
                 center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
-                revealed: revealed
+                olderOpen: $olderOpen, revealed: revealed
             )
             if let older = InboxListView.olderLine(feed: feed, filter: filter, hidden: center.hidden, now: inputs.now) {
                 InboxFootnote(text: older)
             }
         }
         .padding(.horizontal, Spacing.small)
+        .onChange(of: list.hasOlderFold) { _, hasFold in
+            if !hasFold { olderOpen = false }
+        }
     }
 }
 
 /// The list's groups (mockup final.html §5), as the workbench's sessions list draws its sections: a caps header
 /// with its count over one plate of rows; Earlier's header folds it; the hub's waiting cut line under Waiting for
-/// you; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders). A card row
+/// you, whose Older fold opens in place under All; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders). A card row
 /// whose press the hub could not confirm shows Didn't confirm with Refresh in its place. Each row swipes
 /// (`InboxSwipeActions`; the same presses in its context menu and to VoiceOver) and shows its last press: dimmed
 /// while it goes, the refusal in its meta line; a blocked row swipes only to its way out (Refresh or its named Retry).
@@ -291,6 +298,8 @@ struct InboxListView: View {
     let inputs: InboxInputs
     @Binding var earlierFolded: Bool
     @Binding var threadFolds: String
+    /// The Older fold's open state (All's; a folder passes a constant `false`, having no fold).
+    @Binding var olderOpen: Bool
     var showsEmpty = true
     /// The tour's rows drawn swiped open, by row id.
     var revealed: [String: HorizontalEdge] = [:]
@@ -339,20 +348,30 @@ struct InboxListView: View {
                 case let .row(row):
                     self.row(row, models: models)
                 case let .fold(fold):
-                    Button(fold.label) {
+                    foldButton(fold.label) {
                         let ids = Set(feed.cards.map(\.id))
-                        withAnimation(Motion.toggle) { threadFolds = InboxThreadFolds.toggled(fold.cardID, in: threadFolds, feedIDs: ids) }
+                        threadFolds = InboxThreadFolds.toggled(fold.cardID, in: threadFolds, feedIDs: ids)
                     }
-                    .font(TypeScale.meta)
-                    .foregroundStyle(PhoneTone.blue.color)
-                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
-                    .padding(.leading, PhoneMetrics.iconColumn + Spacing.cozy)
-                    .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+                case let .olderFold(fold):
+                    foldButton(fold.label) { olderOpen.toggle() }
                 }
             }
         }
         .card(section.group == .waiting ? .waiting : .plain, padding: PhoneStateRow.plateInsets)
+    }
+
+    /// A fold's line inside the plate ("▸ 3 more threads", "▸ Older than 7 days · 234"): blue meta text under the
+    /// rows' titles, the whole row a touch target.
+    private func foldButton(_ label: String, toggle: @escaping () -> Void) -> some View {
+        Button(label) {
+            withAnimation(Motion.toggle, toggle)
+        }
+        .font(TypeScale.meta)
+        .foregroundStyle(PhoneTone.blue.color)
+        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
+        .padding(.leading, PhoneMetrics.iconColumn + Spacing.cozy)
+        .contentShape(Rectangle())
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder

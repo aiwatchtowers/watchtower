@@ -38,14 +38,37 @@ extension DemoSeed {
             Feed(v: 1, builtAt: stamp(now), folders: folders(), cards: cards(now: now))
         }
 
-        /// The hub's records of `feed(now:)`.
+        /// The hub's records of `feed(now:)`; in a Debug build launched with `-demo.inbox older-fold`, of
+        /// `olderFoldFeed(now:)` instead (Home switches Task 4's screenshots).
         static func records(now: Date) throws -> [CloudRecord] {
+            try records(of: launchFeed(now: now), now: now)
+        }
+
+        /// The launch argument (`UserDefaults`' argument domain) that picks the demo's Inbox.
+        static let launchFeedKey = "demo.inbox"
+
+        static func launchFeed(now: Date, defaults: UserDefaults = .standard) -> Feed {
+            #if DEBUG
+            if defaults.string(forKey: launchFeedKey) == "older-fold" { return olderFoldFeed(now: now) }
+            #endif
+            return feed(now: now)
+        }
+
+        /// `feed`'s records as `InboxSource` writes them: each folder with its cards' ids in the feed's order and its
+        /// `FolderMore` entries summed (`more`, `more_waiting`, `more_waiting_older`); the cards order-free.
+        static func records(of feed: Feed, now: Date) throws -> [CloudRecord] {
             let encoder = JSONEncoder()
-            let cards = cards(now: now)
-            // Each folder with its cards' ids in the feed's order, as the hub publishes it; the cards order-free.
-            let folders = try folders().map { folder in
+            let cards = feed.cards
+            let cut = feed.more ?? []
+            let folders = try feed.folders.map { folder in
                 var object = try JSONSerialization.jsonObject(with: try encoder.encode(folder)) as? [String: Any] ?? [:]
                 object["card_ids"] = cards.filter { $0.folderID == folder.id }.map(\.id)
+                let more = cut.filter { $0.folderID == folder.id }
+                if !more.isEmpty {
+                    object["more"] = more.reduce(0) { $0 + $1.count }
+                    object["more_waiting"] = more.reduce(0) { $0 + $1.waiting }
+                    object["more_waiting_older"] = more.reduce(0) { $0 + $1.waitingOlder }
+                }
                 let payload = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
                 return CloudRecordFactory.record(for: SliceRecord(kind: .inboxFolder, id: String(folder.id), modifiedAt: now, payload: payload))
             }
@@ -419,6 +442,42 @@ extension DemoSeed {
             return Feed(
                 v: 1, builtAt: stamp(now), folders: [folders()[0], reports], cards: grouped(cards, now: now),
                 more: more > 0 ? [FolderMore(folderID: reportsID, count: more, group: "", waiting: moreWaiting, waitingOlder: 0)] : nil
+            )
+        }
+
+        // MARK: The Older fold (Home switches §8)
+
+        /// How many Slack drafts older than 7 days the demo hub's limit cut from Needs approval.
+        static let olderCut = 222
+
+        /// The demo Inbox with Slack drafts left older than 7 days (mockup `state-phone-inbox-older.png`): the seven
+        /// New rows of `feed(now:)` (Needs approval's four and Waiting for me's three, so the badge reads 7), twelve
+        /// older drafts listed and `olderCut` more the hub's limit cut, so All's fold reads "Older than 7 days · 234".
+        static func olderFoldFeed(now: Date) -> Feed {
+            let channels = ["#release-acme", "#acme-support", "#acme-design"]
+            let drafts = (0..<12).map { index in
+                let channel = channels[index % channels.count]
+                let text = "Weekly status for acme, part \(index + 1)."
+                var card = card(
+                    "a\(700 + index)", approvalsID, .approvalNative, "→ \(channel)", source: "to \(channel) · ϟ Weekly status",
+                    at: now.addingTimeInterval(-Double(8 + index) * 86_400), waiting: 1, hash: "args-\(700 + index)",
+                    approval: approval("send_slack_message", "Send a Slack message", text, "args-\(700 + index)", args: slackArgs(channel, text))
+                )
+                card.waitingOlder = 1
+                return card
+            }
+            let older = drafts.count + olderCut
+            let folders = folders().map { folder in
+                guard folder.id == approvalsID else { return folder }
+                var folder = folder
+                folder.count += older
+                folder.waiting += older
+                folder.waitingOlder = older
+                return folder
+            }
+            return Feed(
+                v: 1, builtAt: stamp(now), folders: folders, cards: cards(now: now) + drafts,
+                more: [FolderMore(folderID: approvalsID, count: olderCut, group: "", waiting: olderCut, waitingOlder: olderCut)]
             )
         }
 
