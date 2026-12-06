@@ -134,6 +134,17 @@ final class CompactActionCardsTests: XCTestCase {
         XCTAssertEqual(StepsPartView.header(count: 3, running: true), "Working… · 3 steps")
     }
 
+    /// Steps that carry their times (the Mac's embedded chats) say how long the turn worked, then the actions.
+    func testTimedHeaderCountsActionsToo() throws {
+        let part = ChatPart(kind: ChatPartKind.steps, payload: .object(["steps": .array([
+            .object(["name": .string("Read"), "ok": .bool(true), "started_at": .double(1000), "ended_at": .double(1012)])
+        ])]), fallback: ChatPartFallback(text: ""))
+        let payload = try XCTUnwrap(part.decodePayload(ChatStepsPayload.self))
+        XCTAssertEqual(StepsPartView.header(count: 1, actions: 2, running: false, steps: payload.steps),
+                       "Worked for 12s · 1 step · 2 actions")
+        XCTAssertEqual(StepsPartView.header(count: 1, running: false, steps: payload.steps), "Worked for 12s · 1 step")
+    }
+
     func testWorkedOpensForAFailedAction() {
         let done = ChatAgentAction(id: 1, tool: "create_target", status: "applied")
         let failed = ChatAgentAction(id: 2, tool: "create_target", status: "failed", error: "db busy")
@@ -199,6 +210,31 @@ final class CompactActionCardsTests: XCTestCase {
                                                     presentation: .details),
                        [.init(.code, "ls"), .init(.secondary, "in ~/IdeaProjects/acme"),
                         .init(.secondary, BuiltinCallProposal.expiredTimeoutLine)])
+    }
+
+    /// The credentials warning is a safety line: it stays in a settled call's details.
+    func testCredentialsLineStaysInSettledDetails() {
+        let secret = ChatAgentAction(
+            id: 7, tool: BuiltinCallProposal.tool, external: true,
+            argsJSON: #"{"tool":"Bash","input":{"command":"cat ~/.config/watchtower/config.yaml"},"touches_credentials":true}"#,
+            status: "applied")
+        let lines = AgentActionCard.builtinLines(for: secret, proposal: BuiltinCallProposal(action: secret), diffShown: false,
+                                                 cutNote: "cut", home: "/Users/owner", presentation: .details)
+        XCTAssertTrue(lines.contains(.init(.warning, BuiltinCallProposal.credentialsLine)))
+    }
+
+    /// A row whose args reached this device clipped: its status, tone and details from what the clip left.
+    func testClippedPayloadRow() {
+        let clipped = ChatAgentAction(id: 7, tool: BuiltinCallProposal.tool, external: true,
+                                      argsJSON: #"{"tool":"Bash","input":{"command":"aaa…"#, argsStored: false,
+                                      argsSHA256: "abc", argsComplete: false, status: "applied", resultJSON: #"{"rule":"saved"}"#)
+        XCTAssertNil(BuiltinCallProposal(action: clipped))
+        XCTAssertEqual(ActionRow.status(for: clipped, proposal: nil, sessionHolds: false), "Allowed always")
+        XCTAssertEqual(ActionRow.kind(for: clipped, proposal: nil), .done)
+        XCTAssertFalse(ActionRow.startsExpanded(clipped, proposal: nil))
+        XCTAssertEqual(AgentActionCard.builtinLines(for: clipped, proposal: nil, diffShown: false, cutNote: "cut",
+                                                    presentation: .details),
+                       [.init(.plain, "Allowed always")], "the closed line the clip still lets it say")
     }
 
     // MARK: - The pending card
