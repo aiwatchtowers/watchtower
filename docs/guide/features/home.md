@@ -10,7 +10,7 @@ After a meeting you want one answer: what is waiting for me? Home puts what wait
 
 Home only reads what the app produced, about every 30 seconds, and the Inbox each minute. Two columns at 3 : 2 share their edges: **Waiting for you** over **Workbench** on the left, **Day** beside both on the right. Below sit **Learn Watchtower** left, **Watchman** over **Numbers** right, then a line of links.
 
-Day takes the left column's height and scrolls inside; other blocks fit their content, an empty one hides. Below 900 points they stack.
+Day takes the left column's height and scrolls inside; other blocks fit their content. Below 900 points they stack.
 
 ### Switches you choose
 <!-- learn: none -->
