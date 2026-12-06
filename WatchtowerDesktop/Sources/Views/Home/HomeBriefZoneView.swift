@@ -94,27 +94,35 @@ struct HomeBriefZoneView: View {
                 Button("Whole brief ›") { onOpenBrief(brief.cardID) }
             }
         } content: {
-            let failed = Self.failedParts(feed, state)
-            if !failed.isEmpty {
-                HStack(spacing: Spacing.regular) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .foregroundStyle(Tone.warning)
-                        .accessibilityHidden(true)
-                    Text(Self.failedLine)
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: Spacing.regular)
-                    Button("Retry") { onRetry(failed) }
-                        .buttonStyle(.kitSecondary)
-                        .controlSize(.small)
-                }
-                .padding(.vertical, Spacing.small)
-                .homeZoneInset()
+            // Each row at its own height even when the grid measures the
+            // Day slot's floor (height 0): the brief has no scrolling body,
+            // so its floor is its content.
+            Group { rows }
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var rows: some View {
+        let failed = Self.failedParts(feed, state)
+        if !failed.isEmpty {
+            HStack(spacing: Spacing.regular) {
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(Tone.warning)
+                    .accessibilityHidden(true)
+                Text(Self.failedLine)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: Spacing.regular)
+                Button("Retry") { onRetry(failed) }
+                    .buttonStyle(.kitSecondary)
+                    .controlSize(.small)
             }
-            if let brief = state.brief {
-                briefRows(brief)
-            } else {
-                beforeTheBrief(failed: failed)
-            }
+            .padding(.vertical, Spacing.small)
+            .homeZoneInset()
+        }
+        if let brief = state.brief {
+            briefRows(brief)
+        } else {
+            beforeTheBrief(failed: failed)
         }
     }
 

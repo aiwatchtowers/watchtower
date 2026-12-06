@@ -23,7 +23,7 @@ struct NumbersZoneView: View {
     }
 
     var body: some View {
-        HomeZone(title: "Today in numbers", minHeight: HomeTile.minHeight) {
+        HomeZone(title: "Today in numbers") {
             LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Spacing.cozy) {
                 ForEach(Self.cells(numbers, aiSpend: aiSpend), id: \.caption) { cell in
                     cellView(cell)

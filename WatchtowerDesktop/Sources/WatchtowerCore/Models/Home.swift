@@ -131,6 +131,11 @@ package enum HomeLink: Equatable, Sendable {
     /// The Watchman tile's Turn On: Settings → Profile → Watchman, where
     /// learning starts.
     case watchmanSettings
+    /// Day's "Calendar ›": the Calendar tab.
+    case calendar
+    /// A workbench's Waiting for You: the Workbench tab on that workbench,
+    /// its sessions panel shown and its oldest ask opened.
+    case workbenchWaiting(projectID: Int64)
 }
 
 /// The Workbench zone's read (`HomeQueries.workbench`): the open asks and the

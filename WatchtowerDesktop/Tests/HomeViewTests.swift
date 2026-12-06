@@ -575,25 +575,6 @@ final class HomeViewTests: XCTestCase {
             onRetry: onRetry)
     }
 
-    /// Row 1 is Waiting for you (3 fr) then Brief of the day (2 fr), as tall as the taller one.
-    func testRowOneIsWaitingThenBrief() throws {
-        let snapshot = HomeSnapshot(
-            gettingReady: .hidden, firstSync: nil, feed: Self.feed(later: [Self.event("e1", "Release sync", minutes: 20)]))
-        let page = HomeContent(
-            snapshot: snapshot, today: Self.feedNow, onLink: { _ in }, onHideGettingReady: {},
-            inbox: HomeWaitingState(waiting: try Self.mockupWaiting()))
-        let all = try texts(page)
-        let order = ["Waiting for you", "Create target “Upgrade SDK to 4.2”", "Daily brief", "Release sync"]
-        XCTAssertEqual(all.filter(order.contains), order)
-
-        let layout = HomeRowsLayout(shares: [3, 2], spacing: 20)
-        XCTAssertEqual(layout.childWidths(1_020, count: 2), [600, 400])
-        let frames = layout.frames(width: 1_020, count: 2) { index, _ in index == 0 ? 300 : 180 }
-        XCTAssertEqual(frames, [
-            CGRect(x: 0, y: 0, width: 600, height: 300), CGRect(x: 620, y: 0, width: 400, height: 300)
-        ], "side by side, the shorter one as tall as the taller one")
-    }
-
     /// Up to five rows, each with its primary button, then "N more ›" for
     /// every row past them; the header counts every row that waits.
     func testWaitingShowsFiveThenMore() throws {
@@ -617,16 +598,13 @@ final class HomeViewTests: XCTestCase {
         XCTAssertNoThrow(try zone.inspect().find(button: "Done"), "the reminder's own Done")
     }
 
-    /// Nothing waiting: one line, and the row is only as tall as that line
-    /// or Brief of the day, whichever is taller.
+    /// Nothing waiting: one line (the grid's row height is
+    /// `HomeViewTests+Grid`).
     func testAllClearShrinksRowOne() throws {
         let all = try texts(waitingZone(Self.emptyWaiting))
         XCTAssertTrue(all.contains("All clear — nothing waits for you."))
         XCTAssertFalse(all.contains { $0.hasSuffix("more ›") })
         XCTAssertFalse(all.contains { $0.hasPrefix("· ") }, "no count at zero")
-        let layout = HomeRowsLayout(shares: [3, 2], spacing: 20)
-        let frames = layout.frames(width: 1_020, count: 2) { index, _ in index == 0 ? 60 : 140 }
-        XCTAssertEqual(frames.map(\.height), [140, 140])
 
         // The all-clear is said once on the page, by Waiting for you.
         let page = HomeContent(
@@ -649,33 +627,6 @@ final class HomeViewTests: XCTestCase {
         let stale = try texts(waitingZone(Self.emptyWaiting, readFailed: true))
         XCTAssertTrue(stale.contains("Couldn't read the Inbox."))
         XCTAssertFalse(stale.contains("All clear — nothing waits for you."))
-    }
-
-    /// Below 900 pt the rows stack: Waiting for you, Brief of the day,
-    /// Workbench, Watchman, Numbers, Links.
-    func testNarrowWindowStacksInOrder() throws {
-        let layout = HomeRowsLayout(shares: [3, 2], spacing: 20)
-        var offered: [CGFloat] = []
-        let frames = layout.frames(width: 899, count: 2) { index, width in
-            offered.append(width)
-            return index == 0 ? 300 : 180
-        }
-        XCTAssertEqual(offered, [899, 899])
-        XCTAssertEqual(frames, [CGRect(x: 0, y: 0, width: 899, height: 300), CGRect(x: 0, y: 320, width: 899, height: 180)])
-        XCTAssertEqual(HomeRowsLayout(spacing: 20).frames(width: 899, count: 3) { _, _ in 100 }.map(\.minY), [0, 120, 240])
-
-        let night = WatchmanNightCounts(start: Self.feedNow, decided: 4, unsure: 1, waiting: 0)
-        let asks = try askRows { d in try TestDatabase.insertWorkbench(d, name: "acme", folder: "/tmp/acme") }
-        let snapshot = HomeSnapshot(
-            gettingReady: .hidden, firstSync: nil, feed: Self.feed(),
-            workbench: HomeWorkbenchBuilder.blocks(sessions: [Self.session(1, title: "Fix login redirect", .working)], asks: asks),
-            links: Self.links, numbers: HomeNumbers(), watchman: night)
-        let all = try texts(HomeContent(
-            snapshot: snapshot, today: Self.feedNow, onLink: { _ in }, onHideGettingReady: {},
-            inbox: HomeWaitingState(waiting: Self.emptyWaiting)))
-        let order = ["Waiting for you", "Daily brief", "Workbench", WatchmanJournalCopy.homeRow(night), "Today in numbers",
-                     "Briefing"]
-        XCTAssertEqual(all.filter(order.contains), order)
     }
 
     /// A row that cannot be decided in the row shows Review, which opens its card.
@@ -879,32 +830,6 @@ final class HomeViewTests: XCTestCase {
         XCTAssertTrue(all.contains("Urgent: Q1 budget"))
         XCTAssertFalse(all.contains { $0.localizedCaseInsensitiveContains("no meetings") }, "\(all)")
         XCTAssertFalse(all.contains("Nothing else today."))
-    }
-
-    /// The three tiles take equal shares and one row height, the tallest's,
-    /// and each is at least `HomeTile.minHeight` tall however little it holds.
-    func testTilesShareOneHeight() throws {
-        let layout = HomeRowsLayout(spacing: 20)
-        let frames = layout.frames(width: 1_020, count: 3) { index, _ in [60, 200, 120][index] }
-        XCTAssertEqual(frames.map(\.height), [200, 200, 200])
-        XCTAssertEqual(frames.map(\.width), [327, 327, 326])
-
-        func height(_ view: some View) -> CGFloat {
-            let host = NSHostingView(rootView: view.frame(width: 320))
-            return host.fittingSize.height
-        }
-        XCTAssertEqual(HomeTile.minHeight, 150)
-        XCTAssertGreaterThanOrEqual(height(WatchmanHomeRow(counts: nil) {}), HomeTile.minHeight)
-        XCTAssertGreaterThanOrEqual(height(NumbersZoneView(numbers: HomeNumbers())), HomeTile.minHeight)
-        XCTAssertGreaterThanOrEqual(
-            height(WorkbenchZoneView(blocks: [], coach: nil, failed: true, onLink: { _ in },
-                                     onDecideCoach: { _, _ in nil }, onOpenCoach: { _ in })),
-            HomeTile.minHeight)
-
-        // Watchman's tile shows on a quiet night too: three tiles, never a gap.
-        let page = makeContent(HomeSnapshot(
-            gettingReady: .hidden, firstSync: nil, feed: Self.feed(), numbers: HomeNumbers()))
-        XCTAssertTrue(try texts(page).contains(WatchmanHomeRow.quietLine))
     }
 
     /// Watchman off (on for no workbench): the tile says what it does and

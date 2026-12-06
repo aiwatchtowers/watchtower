@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Observation
+import OSLog
 import WatchtowerCore
 
 /// Home's non-DB inputs, injectable for tests.
@@ -72,6 +73,61 @@ final class GettingReadyStore {
     }
 }
 
+private let homeSwitchLog = Logger(subsystem: Constants.bundleID, category: "home")
+
+/// Home's switches, per install (C8): `home.waiting.view` (`new` | `older`),
+/// `home.day.view` (`today` | `tomorrow` | `week`) and `home.numbers.view`
+/// (`today` | `week`). A missing key, a value of another type or an unknown
+/// string reads as that switch's default; a stored value it cannot read is
+/// logged once per launch (key name only) and left in place until the
+/// owner's next press overwrites it. Only the owner's press writes (D8).
+@MainActor
+final class HomeSwitchStore {
+    static let waitingKey = "home.waiting.view"
+    static let dayKey = "home.day.view"
+    static let numbersKey = "home.numbers.view"
+
+    private let defaults: UserDefaults
+    private let log: (String) -> Void
+    /// What the last read or write saw; `write` sets only the keys that differ.
+    private var last: HomeSwitches?
+    /// Keys whose unreadable value was already logged this launch.
+    private var loggedKeys: Set<String> = []
+
+    init(defaults: UserDefaults = .standard, log: @escaping (String) -> Void = HomeSwitchStore.logUnreadable) {
+        self.defaults = defaults
+        self.log = log
+    }
+
+    var switches: HomeSwitches {
+        let read = HomeSwitches(
+            waiting: value(Self.waitingKey, default: .new),
+            day: value(Self.dayKey, default: .today),
+            numbers: value(Self.numbersKey, default: .today))
+        last = read
+        return read
+    }
+
+    func write(_ next: HomeSwitches) {
+        let previous = last ?? switches
+        if next.waiting != previous.waiting { defaults.set(next.waiting.rawValue, forKey: Self.waitingKey) }
+        if next.day != previous.day { defaults.set(next.day.rawValue, forKey: Self.dayKey) }
+        if next.numbers != previous.numbers { defaults.set(next.numbers.rawValue, forKey: Self.numbersKey) }
+        last = next
+    }
+
+    private func value<V: RawRepresentable>(_ key: String, default fallback: V) -> V where V.RawValue == String {
+        guard let stored = defaults.object(forKey: key) else { return fallback }
+        if let raw = stored as? String, let view = V(rawValue: raw) { return view }
+        if loggedKeys.insert(key).inserted { log(key) }
+        return fallback
+    }
+
+    nonisolated static func logUnreadable(_ key: String) {
+        homeSwitchLog.warning("unreadable Home switch value under \(key, privacy: .public); using its default")
+    }
+}
+
 /// The Home snapshot, app-wide so it survives tab switches, and the only
 /// writer of the Getting ready memory. It re-reads the feed, Workbench and
 /// links tables in one read, and the numbers in a read of their own (a
@@ -90,6 +146,10 @@ final class HomeCenter {
     @ObservationIgnored private let readiness: ReadinessCenter
     @ObservationIgnored private let environment: any HomeEnvironment
     @ObservationIgnored private let store: GettingReadyStore
+    /// Home's switches (D9), app-wide so they survive tab switches; read
+    /// from `switchStore` at init, changed only by `setSwitches`.
+    private(set) var switches: HomeSwitches
+    @ObservationIgnored private let switchStore: HomeSwitchStore
     @ObservationIgnored private let tickInterval: Duration
     /// Today's `usage llm` read behind the numbers' AI spend; not a DB read,
     /// so it runs only while Home is on screen (`refreshAISpend`).
@@ -144,14 +204,23 @@ final class HomeCenter {
         readiness: ReadinessCenter,
         environment: any HomeEnvironment,
         store: GettingReadyStore,
+        switchStore: HomeSwitchStore,
         tickInterval: Duration = .seconds(30),
         spendUsage: LLMUsageViewModel? = nil
     ) {
         self.readiness = readiness
         self.environment = environment
         self.store = store
+        self.switchStore = switchStore
+        self.switches = switchStore.switches
         self.tickInterval = tickInterval
         self.spendUsage = spendUsage ?? LLMUsageViewModel(period: .today)
+    }
+
+    /// The owner's press on a Home switch: shown at once and remembered.
+    func setSwitches(_ next: HomeSwitches) {
+        switches = next
+        switchStore.write(next)
     }
 
     /// How often Home re-reads today's AI spend while it is on screen.
