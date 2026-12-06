@@ -89,10 +89,6 @@ package enum EmptyStateCopyTable {
     /// shows a card per service).
     package static let exempt: Set<String> = ["usage", "mcpServer", "chat", "home", "connections"]
 
-    private static func jira(_ icon: String, _ title: String, _ landsHere: String) -> EmptyStateCopy {
-        EmptyStateCopy(icon: icon, title: title, landsHere: landsHere, feature: .jira, primaryAction: .connect(.jira))
-    }
-
     private static let rows: [String: EmptyStateCopy] = [
         "catchUp": EmptyStateCopy(
             icon: "tray.and.arrow.down", title: "No recap yet",
@@ -168,12 +164,6 @@ package enum EmptyStateCopyTable {
             icon: "archivebox", title: "Nothing remembered yet",
             landsHere: "What the assistant remembers about your work.",
             feature: .memory, primaryAction: .turnOn(featureID: "memory")),
-        "workload": jira("gauge.with.dots.needle.33percent", "No workload yet", "Jira views: who carries how much work."),
-        // Blockers read Jira and Linear (`tracker_issues`); its view folds the
-        // two readiness lines into one (`FeatureReadiness.trackerReadiness`).
-        "blockers": jira("exclamationmark.triangle", "No blockers yet", "Jira and Linear views: what is blocked and by what."),
-        "projectMap": jira("map", "No project map yet", "Jira views: how the projects and their epics fit together."),
-        "releases": jira("shippingbox", "No releases yet", "Jira views: upcoming releases and what is in them."),
         // The workbench's Clean Up screen with nothing that can go (board #1107).
         "workbenchCleanup": EmptyStateCopy(
             icon: "checkmark", title: "Nothing to clean up",

@@ -47,26 +47,6 @@ package struct WithoutJiraRow: Codable, FetchableRecord, Identifiable {
     }
 }
 
-package struct TeamWorkloadRow: Codable, FetchableRecord {
-    package var slackUserID: String
-    package var displayName: String
-    package var openIssues: Int
-    package var storyPoints: Double
-    package var overdueCount: Int
-    package var blockedCount: Int
-    package var avgCycleTimeDays: Double
-
-    package enum CodingKeys: String, CodingKey {
-        case slackUserID = "slack_user_id"
-        case displayName = "display_name"
-        case openIssues = "open_issues"
-        case storyPoints = "story_points"
-        case overdueCount = "overdue_count"
-        case blockedCount = "blocked_count"
-        case avgCycleTimeDays = "avg_cycle_time_days"
-    }
-}
-
 package enum JiraQueries {
 
     // MARK: - Shared Formatters
@@ -74,13 +54,6 @@ package enum JiraQueries {
     private static let isoFormatter: ISO8601DateFormatter = {
         let fmt = ISO8601DateFormatter()
         fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fmt
-    }()
-
-    private static let dayFormatter: DateFormatter = {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        fmt.locale = Locale(identifier: "en_US_POSIX")
         return fmt
     }()
 
@@ -562,33 +535,7 @@ package enum JiraQueries {
         )
     }
 
-    // MARK: - Team Workload
-
-    /// Aggregate workload metrics per assignee (mirrors Go GetJiraTeamWorkload).
-    package static func fetchTeamWorkload(_ db: Database) throws -> [TeamWorkloadRow] {
-        let today = Self.dayFormatter.string(from: Date())
-        let thirtyDaysAgo = Self.dayFormatter.string(
-            from: Calendar.current.date(byAdding: .day, value: -30, to: Date()) ?? Date()
-        )
-
-        let sql = """
-            SELECT
-                ji.assignee_slack_id AS slack_user_id,
-                ji.assignee_display_name AS display_name,
-                COUNT(*) FILTER (WHERE ji.status_category != 'done') AS open_issues,
-                COALESCE(SUM(ji.story_points) FILTER (WHERE ji.status_category != 'done'), 0) AS story_points,
-                COUNT(*) FILTER (WHERE ji.status_category != 'done' AND ji.due_date != '' AND ji.due_date < ?) AS overdue_count,
-                COUNT(*) FILTER (WHERE ji.status_category != 'done' AND LOWER(ji.status) LIKE '%block%') AS blocked_count,
-                COALESCE(AVG(julianday(ji.resolved_at) - julianday(ji.created_at))
-                    FILTER (WHERE ji.status_category = 'done' AND ji.resolved_at != '' AND ji.resolved_at >= ?), 0) AS avg_cycle_time_days
-            FROM jira_issues ji
-            WHERE ji.assignee_slack_id != '' AND ji.is_deleted = 0
-            GROUP BY ji.assignee_slack_id
-            ORDER BY open_issues DESC
-            """
-
-        return try TeamWorkloadRow.fetchAll(db, sql: sql, arguments: [today, thirtyDaysAgo])
-    }
+    // MARK: - Activity
 
     /// Count Slack messages by a user in a time range.
     package static func fetchSlackMessageCount(_ db: Database, userID: String, from: Date, to: Date) throws -> Int {
@@ -635,47 +582,6 @@ package enum JiraQueries {
                 """,
             arguments: [fromStr, toStr, "%\(userID)%", userID]
         ) ?? 0
-    }
-
-    /// Fetch all issues (not done, not deleted) assigned to a given Slack user ID.
-    package static func fetchIssuesByAssignee(_ db: Database, slackID: String) throws -> [JiraIssue] {
-        try JiraIssue.fetchAll(
-            db,
-            sql: """
-                SELECT *
-                FROM jira_issues
-                WHERE assignee_slack_id = ?
-                  AND is_deleted = 0
-                ORDER BY
-                  CASE status_category WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END,
-                  priority,
-                  updated_at DESC
-                """,
-            arguments: [slackID]
-        )
-    }
-
-    // MARK: - Blocker Map Queries
-
-    /// Fetch the latest Slack message text referencing an issue (via issue_slack_links).
-    package static func fetchSlackContextForIssue(
-        _ db: Database,
-        issueKey: String
-    ) throws -> String? {
-        try String.fetchOne(
-            db,
-            sql: """
-                SELECT m.text
-                FROM issue_slack_links jsl
-                JOIN messages m ON m.channel_id = jsl.channel_id
-                                AND m.ts = jsl.message_ts
-                WHERE jsl.tracker = 'jira' AND jsl.issue_key = ?
-                  AND jsl.message_ts != ''
-                ORDER BY m.ts DESC
-                LIMIT 1
-                """,
-            arguments: [issueKey]
-        )
     }
 
     // MARK: - Without Jira Detection
@@ -747,54 +653,7 @@ package enum JiraQueries {
         return (blocks: blocks, blockedBy: blockedBy, relatesTo: relatesTo)
     }
 
-    // MARK: - Releases
-
-    /// Fetch releases for a project, sorted by release_date.
-    package static func fetchReleases(
-        _ db: Database,
-        projectKey: String
-    ) throws -> [JiraRelease] {
-        try JiraRelease
-            .filter(Column("project_key") == projectKey)
-            .order(Column("release_date"))
-            .fetchAll(db)
-    }
-
-    /// Fetch unreleased, non-archived releases across all projects.
-    package static func fetchUnreleasedReleases(
-        _ db: Database
-    ) throws -> [JiraRelease] {
-        try JiraRelease
-            .filter(Column("released") == false)
-            .filter(Column("archived") == false)
-            .order(Column("release_date"))
-            .fetchAll(db)
-    }
-
-    /// Fetch `accountID`'s issues whose fix_versions JSON array contains
-    /// versionName. Version names are site-local strings — two connected sites
-    /// routinely both ship a "1.0" — so the lookup is account-scoped, mirroring
-    /// Go's `GetJiraIssuesByFixVersion` (internal/db/jira_dashboards.go).
-    package static func fetchIssuesByFixVersion(
-        _ db: Database,
-        accountID: Int,
-        versionName: String
-    ) throws -> [JiraIssue] {
-        try JiraIssue.fetchAll(
-            db,
-            sql: """
-                SELECT ji.* FROM jira_issues ji
-                WHERE ji.account_id = ?
-                  AND EXISTS (SELECT 1 FROM json_each(ji.fix_versions) WHERE value = ?)
-                  AND ji.is_deleted = 0
-                ORDER BY
-                  CASE ji.status_category WHEN 'in_progress' THEN 0 WHEN 'todo' THEN 1 ELSE 2 END,
-                  ji.priority,
-                  ji.updated_at DESC
-                """,
-            arguments: [accountID, versionName]
-        )
-    }
+    // MARK: - Epics
 
     /// Fetch all epic-type issues (non-deleted).
     package static func fetchAllEpics(_ db: Database) throws -> [JiraIssue] {
@@ -853,54 +712,6 @@ package enum JiraQueries {
                   let name: String = row["assignee_display_name"] else { return nil }
             return (slackID: slackID, name: name)
         }
-    }
-
-    /// Batch-fetch Slack links for a set of issue keys.
-    package static func fetchSlackLinksForIssueKeys(
-        _ db: Database,
-        keys: [String]
-    ) throws -> [JiraSlackLink] {
-        guard !keys.isEmpty else { return [] }
-        let placeholders = keys.map { _ in "?" }.joined(separator: ",")
-        return try JiraSlackLink.fetchAll(
-            db,
-            sql: """
-                SELECT *
-                FROM issue_slack_links
-                WHERE tracker = 'jira' AND issue_key IN (\(placeholders))
-                ORDER BY detected_at DESC
-                """,
-            arguments: StatementArguments(keys)
-        )
-    }
-
-    /// Count issues added to / removed from a fix version since a given date.
-    /// "Added" = issues currently in the version with synced_at >= since.
-    /// "Removed" = approximated as 0 (fix_versions is current state, no history).
-    /// Account-scoped for the same reason as `fetchIssuesByFixVersion`
-    /// (Go twin: `GetJiraIssueCountAddedSince`).
-    package static func fetchScopeChanges(
-        _ db: Database,
-        accountID: Int,
-        versionName: String,
-        since: Date
-    ) throws -> (added: Int, removed: Int) {
-        let sinceStr = isoFormatter.string(from: since)
-        let added = try Int.fetchOne(
-            db,
-            sql: """
-                SELECT COUNT(*)
-                FROM jira_issues ji
-                WHERE ji.account_id = ?
-                  AND EXISTS (SELECT 1 FROM json_each(ji.fix_versions) WHERE value = ?)
-                  AND ji.synced_at >= ?
-                  AND ji.is_deleted = 0
-                """,
-            arguments: [accountID, versionName, sinceStr]
-        ) ?? 0
-
-        // Removed count requires historical data not available in current schema.
-        return (added: added, removed: 0)
     }
 
     // MARK: - Helpers
