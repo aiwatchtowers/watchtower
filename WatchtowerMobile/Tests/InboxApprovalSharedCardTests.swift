@@ -10,7 +10,7 @@ import XCTest
 final class ChatAgentActionInboxTests: XCTestCase {
     private func approval(args: String?, complete: Bool = true, external: Bool = true, tool: String = "send_slack_message") -> Approval {
         Approval(tool: tool, title: "Send a Slack message", summary: "Release 2.0 is out.", argsSHA256: "args-1", status: "pending",
-                 error: "", proposer: "", reason: "From the release thread", editOnMac: false, target: "", targetNote: "",
+                 error: "", proposer: "", reason: "From the release thread", editOnMac: false, recipient: "", target: "", targetNote: "",
                  targetUntil: "", superseded: false, disclosure: "", recipeText: "", diff: [], recipeClipped: false,
                  argsDisplay: args, argsComplete: args == nil ? nil : complete, external: external)
     }

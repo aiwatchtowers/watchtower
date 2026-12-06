@@ -71,7 +71,9 @@ final class InboxRootModelTests: XCTestCase {
 
         // The deeper folders' cards are listed in the level-3 folder.
         let cards = [try Fix.artifact("o13", folder: 13), try Fix.artifact("o14", folder: 14), try Fix.artifact("o12", folder: 12)]
-        let withCards = Fix.feed(folders: feed.folders, cards: cards, more: [FolderMore(folderID: 14, count: 5, group: "", waiting: 0)])
+        let withCards = Fix.feed(
+            folders: feed.folders, cards: cards, more: [FolderMore(folderID: 14, count: 5, group: "", waiting: 0, waitingOlder: 0)]
+        )
         let folder = InboxFolderModel(
             feed: withCards, folderID: 12, platform: .phone, hidden: InboxHiddenRows(),
             now: try Fix.date("2026-11-16T12:00:00Z"), timeZone: try Fix.zone("UTC")

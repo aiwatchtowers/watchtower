@@ -65,12 +65,12 @@ final class InboxCardWireCompatibilityTests: XCTestCase {
     /// empty; a request without `earlier_limit` folds nothing.
     func testAMoreWithoutGroupAndWaitingDecodes() throws {
         let more = try JSONDecoder().decode(FolderMore.self, from: Data(#"{"folder_id":3,"count":7}"#.utf8))
-        XCTAssertEqual(more, FolderMore(folderID: 3, count: 7, group: "", waiting: 0))
+        XCTAssertEqual(more, FolderMore(folderID: 3, count: 7, group: "", waiting: 0, waitingOlder: 0))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(more)) as? [String: Any])
         XCTAssertNil(object["group"])
         XCTAssertNil(object["waiting"])
 
-        let cut = FolderMore(folderID: 3, count: 7, group: "earlier", waiting: 4)
+        let cut = FolderMore(folderID: 3, count: 7, group: "earlier", waiting: 4, waitingOlder: 0)
         XCTAssertEqual(try JSONDecoder().decode(FolderMore.self, from: JSONEncoder().encode(cut)), cut)
 
         let request = try JSONDecoder().decode(FeedRequest.self, from: Data(#"{"limit":300}"#.utf8))

@@ -32,7 +32,7 @@ final class ActionStripFeedTests: XCTestCase {
         hidden: Bool = false
     ) -> Folder {
         Folder(id: id, kind: kind, slug: "f\(id)", title: "Folder \(id)", icon: "", parentID: parent, position: Int(id),
-               hidden: hidden, ownHidden: hidden, count: count, waiting: waiting)
+               hidden: hidden, ownHidden: hidden, count: count, waiting: waiting, waitingOlder: 0)
     }
 
     private func artifact(
@@ -44,14 +44,14 @@ final class ActionStripFeedTests: XCTestCase {
         refs: [RefFacts] = []
     ) -> Card {
         Card(id: "o\(id)", folderID: folder, cardKind: .artifact, title: title, sourceLine: "Mail summary", preview: "",
-             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false, waiting: 0, group: .today,
+             stamp: stamp, living: false, unread: true, priority: "medium", pinned: false, waiting: 0, waitingOlder: 0, group: .today,
              automation: CardAutomation(id: 1, name: "Mail summary", builtinID: "", runID: runID),
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: [], refFacts: refs)
     }
 
     private func waitingRef(_ id: Int64) -> RefFacts {
         RefFacts(kind: .inboxItem, id: id, open: true, waits: true, reply: false, replyWaiting: false, link: "",
-                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "")
+                 triggerType: "", custom: false, linkedTargetID: 0, ideaKind: "", ideaStatus: "", title: "", subtitle: "", stamp: "", older: false)
     }
 
     /// Two outputs in GRDB (the records), a VM over them with a loader on

@@ -168,7 +168,7 @@ final class InboxListScreenTests: XCTestCase {
             if folder.id == Seed.approvalsID { (folder.count, folder.waiting) = (0, 0) }
             return folder
         }
-        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 3, group: "", waiting: 0)]
+        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 3, group: "", waiting: 0, waitingOlder: 0)]
         let entry = try XCTUnwrap(InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now).items.first { $0.filter == .needsApproval })
         XCTAssertEqual(entry.number, 0)
     }
@@ -203,7 +203,8 @@ final class InboxListScreenTests: XCTestCase {
         }
         let root = Seed.folder(Seed.rootID, .root, "Inbox", parent: nil, position: 0, count: 301, waiting: 301)
         let feed = Feed(
-            v: 1, builtAt: "", folders: [root], cards: cards, more: [FolderMore(folderID: Seed.rootID, count: 1, group: "", waiting: 1)]
+            v: 1, builtAt: "", folders: [root], cards: cards,
+            more: [FolderMore(folderID: Seed.rootID, count: 1, group: "", waiting: 1, waitingOlder: 0)]
         )
         let menu = InboxFilterMenu(feed: feed, hidden: InboxHiddenRows(), now: now)
         XCTAssertEqual(menu.items.first?.number, 301)
@@ -216,12 +217,12 @@ final class InboxListScreenTests: XCTestCase {
     /// Needs approval names its own cut and its older cards, as the pushed folder did.
     func testNeedsApprovalShowsItsOlderLine() {
         var feed = Seed.feed(now: now)
-        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 5, group: "", waiting: 0)]
+        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 5, group: "", waiting: 0, waitingOlder: 0)]
         XCTAssertEqual(
             InboxListView.olderLine(feed: feed, filter: .needsApproval, hidden: InboxHiddenRows(), now: now), InboxText.olderCards(5)
         )
         XCTAssertNil(InboxListView.olderLine(feed: feed, filter: .waitingForMe, hidden: InboxHiddenRows(), now: now))
-        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 5, group: "", waiting: 2)]
+        feed.more = [FolderMore(folderID: Seed.approvalsID, count: 5, group: "", waiting: 2, waitingOlder: 0)]
         XCTAssertEqual(list(feed, .needsApproval).waitingMoreLine, "2 more waiting — open on the Mac")
     }
 
@@ -321,9 +322,9 @@ final class InboxListScreenTests: XCTestCase {
     func testWaitingMoreLine() throws {
         // The hub's 300-card limit cut 290 of the root's cards, 4 of which wait.
         var feed = Seed.feed(now: now)
-        feed.more = [FolderMore(folderID: Seed.rootID, count: 290, group: "", waiting: 4)]
+        feed.more = [FolderMore(folderID: Seed.rootID, count: 290, group: "", waiting: 4, waitingOlder: 0)]
         let assembled = try HubTransport.assemble(try FakeInboxHub.records(feed))
-        XCTAssertEqual(assembled.more, [FolderMore(folderID: Seed.rootID, count: 290, group: "", waiting: 4)])
+        XCTAssertEqual(assembled.more, [FolderMore(folderID: Seed.rootID, count: 290, group: "", waiting: 4, waitingOlder: 0)])
         XCTAssertEqual(list(assembled).waitingMoreLine, "4 more waiting — open on the Mac")
         XCTAssertEqual(list(assembled, .waitingForMe).waitingMoreLine, "More waiting items not shown — open on the Mac")
         XCTAssertNil(list(assembled, .folder(Seed.releaseID)).waitingMoreLine, "the cut is the root's, not this folder's")
