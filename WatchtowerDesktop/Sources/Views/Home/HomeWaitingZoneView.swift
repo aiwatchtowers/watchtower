@@ -21,7 +21,8 @@ struct HomeWaitingModel: Equatable {
     /// gate reads them.
     init(feed: Feed, records: [Int64: AgentAction], now: Date, timeZone: TimeZone = .current) {
         let group = Self.waitingGroup(feed, now: now, timeZone: timeZone)
-        let entries = group?.entries ?? []
+        // Every waiting row, the Older fold's included, until Home splits New and Older.
+        let entries = group?.listedEntries ?? []
         rows = entries.prefix(Self.rowsShown).map { entry in
             let card = feed.cards.first { $0.id == entry.cardID }
             let record = card.flatMap(InboxRowActions.actionID).flatMap { records[$0] }
@@ -35,7 +36,7 @@ struct HomeWaitingModel: Equatable {
     /// The proposals the approve gate needs: those of the approval rows
     /// among the five shown.
     static func shownApprovalIDs(_ feed: Feed, now: Date, timeZone: TimeZone = .current) -> [Int64] {
-        let entries = waitingGroup(feed, now: now, timeZone: timeZone)?.entries.prefix(rowsShown) ?? []
+        let entries = waitingGroup(feed, now: now, timeZone: timeZone)?.listedEntries.prefix(rowsShown) ?? []
         return entries.compactMap { entry in
             feed.cards.first { $0.id == entry.cardID && InboxCardClass($0) == .approval }.flatMap(InboxRowActions.actionID)
         }
