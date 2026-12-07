@@ -177,12 +177,15 @@ final class CodeCLIProcess: @unchecked Sendable {
     }
 
     /// `streamDecodedLines`, with each chunk's lines first turned by
-    /// `prepare` off the main actor — awaited before the next chunk, so
-    /// batches reach `onBatch` in order, and all of them before `onExit`.
+    /// `prepare` off the main actor (nil = nothing to hand over yet) and,
+    /// once stdout ends, whatever `flush` still holds. Each is awaited before
+    /// the next chunk, so batches reach `onBatch` in order, and all of them
+    /// before `onExit`.
     @discardableResult
     func streamDecodedLines<Line: Decodable & Sendable, Batch: Sendable>(
         as _: Line.Type,
-        prepare: @escaping @Sendable ([Line]) async -> Batch,
+        prepare: @escaping @Sendable ([Line]) async -> Batch?,
+        flush: @escaping @Sendable () async -> Batch? = { nil },
         onBatch: @escaping @MainActor @Sendable (Batch) -> Void,
         onExit: @escaping @MainActor @Sendable (Exit, _ malformed: Int) -> Void
     ) -> Task<Void, Never> {
@@ -191,10 +194,11 @@ final class CodeCLIProcess: @unchecked Sendable {
             var decoder = CodeJSONLineDecoder<Line>()
             for await chunk in output {
                 let lines = decoder.feed(chunk)
-                if !lines.isEmpty { await onBatch(prepare(lines)) }
+                if !lines.isEmpty, let batch = await prepare(lines) { await onBatch(batch) }
             }
             let tail = decoder.finish()
-            if !tail.isEmpty { await onBatch(prepare(tail)) }
+            if !tail.isEmpty, let batch = await prepare(tail) { await onBatch(batch) }
+            if let batch = await flush() { await onBatch(batch) }
             if let bad = decoder.firstMalformed {
                 NSLog("CodeCLIProcess: %ld undecodable line(s) from the CLI, first: %@", decoder.malformedCount, bad)
             }

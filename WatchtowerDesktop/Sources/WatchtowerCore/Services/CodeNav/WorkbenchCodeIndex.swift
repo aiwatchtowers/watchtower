@@ -73,11 +73,14 @@ package final class WorkbenchCodeIndex {
     package var corpusSlotCount: Int { store.corpus.slotCount }
 
     /// A full run starts: files it does not list are dropped when it finishes.
+    /// The in-place reference path (tests): `CodeIndexCenter` runs a full
+    /// run through `makeFullRunBuilder`, which does the same off the main actor.
     package func beginFullRun() {
         store.beginFullRun()
     }
 
-    /// The full run reached its done line.
+    /// The full run reached its done line. The in-place reference path, as
+    /// `beginFullRun` (tests).
     package func finishFullRun() {
         store.finishFullRun()
         mirrorStore()
@@ -88,14 +91,24 @@ package final class WorkbenchCodeIndex {
         store.abandonFullRun()
     }
 
-    /// A full run starts off the main actor: the builder applies its batches
-    /// to a copy of the current index, and `publish` takes each result. Nothing
-    /// else may apply lines here until the run ends — `publish` replaces the
-    /// whole index (`CodeIndexCenter` runs one run per root at a time).
-    package func makeFullRunBuilder() -> CodeIndexFullRunBuilder {
+    /// A full run starts off the main actor: the builder applies its lines
+    /// to a copy of the current index, at most once per `publishInterval`
+    /// (`now` is its clock), and `publish` takes each result. Nothing else may
+    /// apply lines here until the run ends — `publish` replaces the whole
+    /// index (`CodeIndexCenter` runs one run per root at a time).
+    ///
+    /// Fragile: the builder keeps the last published store (it shares its
+    /// storage with this index) until the run's stream task releases it after
+    /// `onExit`. A mutation here before then — an update's lines — copies the
+    /// mutated storage whole, on the main actor. Today `CodeIndexCenter` keeps
+    /// the run `.full`, so no update applies, until `onExit`.
+    package func makeFullRunBuilder(
+        publishInterval: Duration = .milliseconds(100),
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) -> CodeIndexFullRunBuilder {
         var start = store
         start.beginFullRun()
-        return CodeIndexFullRunBuilder(start)
+        return CodeIndexFullRunBuilder(start, publishInterval: publishInterval, now: now)
     }
 
     /// A full run's batch, applied off the main actor: it becomes the index.
@@ -390,17 +403,23 @@ package struct CodeIndexStore: Sendable {
 }
 
 /// A full run's index, built off the main actor (the upserts, the prune at
-/// the done line and the corpus compaction): each batch is applied to the
-/// builder's own copy and handed to `WorkbenchCodeIndex.publish`, which only
-/// swaps it in. `CodeIndexCenter` feeds it from the run's stream task, one
-/// batch at a time.
+/// the done line and the corpus compaction): lines are applied to the
+/// builder's own copy and the result handed to `WorkbenchCodeIndex.publish`,
+/// which only swaps it in. `CodeIndexCenter` feeds it from the run's stream
+/// task, one chunk at a time.
+///
+/// The CLI writes a line per file, so a chunk is about one file; applying and
+/// publishing each would copy the whole index per file (the main actor holds
+/// the last published one). So lines wait and go out together at most once
+/// per `publishInterval` — at once with a done line, and the rest by `flush`
+/// when the stream ends.
 package actor CodeIndexFullRunBuilder {
-    /// One applied batch: the whole index after it.
+    /// Applied lines: the whole index after them.
     package struct Batch: Sendable {
         fileprivate let store: CodeIndexStore
-        /// The lines the batch carried (its done line included).
+        /// The lines applied (a done line included).
         package let lineCount: Int
-        /// The batch held the done line: the run is complete and pruned.
+        /// A done line was among them: the run is complete and pruned.
         package let finished: Bool
     }
 
@@ -411,21 +430,46 @@ package actor CodeIndexFullRunBuilder {
     /// The one handed out before it: kept until the main actor has swapped
     /// it out, so its storage is freed here, not on the main actor.
     private var retired: CodeIndexStore?
+    private let publishInterval: Duration
+    private let now: @Sendable () -> ContinuousClock.Instant
+    private var lastPublished: ContinuousClock.Instant?
+    /// Lines held back since the last batch, in order.
+    private var pending: [CodeIndexLine] = []
 
-    fileprivate init(_ start: CodeIndexStore) {
+    fileprivate init(_ start: CodeIndexStore, publishInterval: Duration, now: @escaping @Sendable () -> ContinuousClock.Instant) {
         store = start
         published = start
+        self.publishInterval = publishInterval
+        self.now = now
     }
 
-    package func apply(_ lines: [CodeIndexLine]) -> Batch {
+    /// Takes a chunk's lines: a batch when they go out now (the first chunk,
+    /// a done line, or `publishInterval` since the last batch), else nil —
+    /// held for the next one.
+    package func apply(_ lines: [CodeIndexLine]) -> Batch? {
+        pending += lines
+        let due = lastPublished.map { now() - $0 >= publishInterval } ?? true
+        guard due || lines.contains(where: \.isDone) else { return nil }
+        return applyPending()
+    }
+
+    /// The stream ended: the lines still held back, if any.
+    package func flush() -> Batch? {
+        pending.isEmpty ? nil : applyPending()
+    }
+
+    private func applyPending() -> Batch {
         // The main actor took the previous batch before this one was asked
         // for: what it dropped then is only ours.
         retired = nil
+        let lines = pending
+        pending = []
         store.apply(lines, from: .fullRun)
         let finished = lines.contains(where: \.isDone)
         if finished { store.finishFullRun() }
         retired = published
         published = store
+        lastPublished = now()
         return Batch(store: store, lineCount: lines.count, finished: finished)
     }
 }

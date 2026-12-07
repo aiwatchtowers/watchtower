@@ -93,10 +93,10 @@ final class WorkbenchCodeIndexTests: XCTestCase {
             if n == batches.count - 1 { inPlace.finishFullRun() }
         }
 
-        let builder = built.makeFullRunBuilder()
+        let builder = built.makeFullRunBuilder(publishInterval: .zero)
         var finished: [Bool] = []
         for lines in batches {
-            let batch = await builder.apply(lines)
+            guard let batch = await builder.apply(lines) else { return XCTFail("a zero interval publishes every chunk") }
             XCTAssertEqual(batch.lineCount, lines.count)
             finished.append(batch.finished)
             built.publish(batch)
@@ -125,16 +125,18 @@ final class WorkbenchCodeIndexTests: XCTestCase {
     func testAFullRunChangesTheIndexOnlyWhenABatchIsPublished() async {
         let index = WorkbenchCodeIndex()
         index.applyIndexLines([file("a.swift", [symbol("A", .class, "a.swift")]), file("b.swift")], from: .update)
-        let builder = index.makeFullRunBuilder()
+        let builder = index.makeFullRunBuilder(publishInterval: .zero)
 
-        let empty = await builder.apply([])
+        guard let empty = await builder.apply([]) else { return XCTFail("a zero interval publishes every chunk") }
         XCTAssertEqual(empty.lineCount, 0)
         XCTAssertFalse(empty.finished)
         index.publish(empty)
         XCTAssertEqual(index.files, ["a.swift", "b.swift"])
         XCTAssertEqual(index.filesRevision, 1, "an empty batch changes no membership")
 
-        let unpublished = await builder.apply([file("c.swift"), .done(CodeIndexDone(files: 1, symbols: 0, ms: 1))])
+        guard let unpublished = await builder.apply([file("c.swift"), .done(CodeIndexDone(files: 1, symbols: 0, ms: 1))]) else {
+            return XCTFail("a done line always publishes")
+        }
         XCTAssertTrue(unpublished.finished)
         XCTAssertEqual(index.files, ["a.swift", "b.swift"], "nothing changes before the batch is published")
         XCTAssertEqual(index.symbols(named: "A").map(\.path), ["a.swift"])
@@ -145,13 +147,74 @@ final class WorkbenchCodeIndexTests: XCTestCase {
         XCTAssertEqual(index.symbols(named: "A"), [])
     }
 
+    /// The CLI writes a line per file, so a chunk is about one file: the builder holds lines back and publishes at
+    /// most once per interval — the first chunk at once, a done line always, the rest by `flush` — with every line
+    /// applied, in order, to the same index as one in-place run.
+    func testAFullRunCoalescesChunksIntoFewPublishes() async {
+        final class ManualClock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var instant = ContinuousClock.now
+            var now: ContinuousClock.Instant { lock.withLock { instant } }
+            func advance(_ step: Duration) { lock.withLock { instant += step } }
+        }
+        let clock = ManualClock()
+        let chunks = (0 ..< 50).map { n in [file("f\(n).swift", [symbol("S\(n)", .function, "f\(n).swift")])] }
+        let done = CodeIndexLine.done(CodeIndexDone(files: 50, symbols: 50, ms: 1))
+        let inPlace = WorkbenchCodeIndex()
+        inPlace.beginFullRun()
+        inPlace.applyIndexLines(chunks.flatMap { $0 } + [done], from: .fullRun)
+        inPlace.finishFullRun()
+
+        let built = WorkbenchCodeIndex()
+        let builder = built.makeFullRunBuilder(publishInterval: .milliseconds(100)) { clock.now }
+        var publishes: [Int] = []
+        for chunk in chunks {
+            if let batch = await builder.apply(chunk) {
+                publishes.append(batch.lineCount)
+                built.publish(batch)
+            }
+            clock.advance(.milliseconds(10))
+        }
+        XCTAssertEqual(publishes.first, 1, "the first chunk goes out at once")
+        XCTAssertLessThanOrEqual(publishes.count, 6, "50 chunks 10 ms apart, at most one batch per 100 ms: \(publishes)")
+        XCTAssertLessThan(built.files.count, 50, "lines since the last batch are held back")
+
+        guard let last = await builder.apply([done]) else { return XCTFail("a done line always publishes") }
+        XCTAssertTrue(last.finished)
+        built.publish(last)
+        let leftover = await builder.flush()
+        XCTAssertNil(leftover, "nothing is held back after the done line")
+        XCTAssertEqual(publishes.reduce(0, +) + last.lineCount, 51, "every line applied once")
+        XCTAssertEqual(built.files, inPlace.files)
+        XCTAssertGreaterThan(last.lineCount, 1, "the done line took the held-back lines along")
+        XCTAssertEqual(built.filesRevision, publishes.count + 1, "one bump per batch that added files, the done one included")
+        XCTAssertEqual(built.symbols(named: "S49").map(\.path), ["f49.swift"])
+        XCTAssertEqual(built.query("s4", scope: .all, boosts: .none), inPlace.query("s4", scope: .all, boosts: .none))
+
+        // A stream ending with lines held back and no done line: `flush` hands them over, not finished.
+        let cut = WorkbenchCodeIndex()
+        let cutBuilder = cut.makeFullRunBuilder(publishInterval: .seconds(60)) { clock.now }
+        guard let first = await cutBuilder.apply(chunks[0]) else { return XCTFail("the first chunk goes out at once") }
+        cut.publish(first)
+        let second = await cutBuilder.apply(chunks[1])
+        let third = await cutBuilder.apply(chunks[2])
+        XCTAssertNil(second, "held back within the interval")
+        XCTAssertNil(third, "held back within the interval")
+        guard let rest = await cutBuilder.flush() else { return XCTFail("flush hands over the held lines") }
+        XCTAssertEqual(rest.lineCount, 2)
+        XCTAssertFalse(rest.finished)
+        cut.publish(rest)
+        XCTAssertEqual(cut.files, ["f0.swift", "f1.swift", "f2.swift"])
+    }
+
     /// A run abandoned after some batches keeps what it published; the next update applies on top of it with no
     /// prune left pending from the abandoned run.
     func testAnAbandonedFullRunKeepsWhatItPublished() async {
         let index = WorkbenchCodeIndex()
         index.applyIndexLines([file("a.swift"), file("b.swift")], from: .update)
-        let builder = index.makeFullRunBuilder()
-        index.publish(await builder.apply([file("c.swift")]))
+        let builder = index.makeFullRunBuilder(publishInterval: .zero)
+        guard let batch = await builder.apply([file("c.swift")]) else { return XCTFail("a zero interval publishes every chunk") }
+        index.publish(batch)
         index.abandonFullRun()
         XCTAssertEqual(index.files, ["a.swift", "b.swift", "c.swift"])
         index.finishFullRun()
