@@ -2,6 +2,7 @@ package chat
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -709,4 +710,38 @@ func TestChatWorkDir_TwoRunsShareTheFolder(t *testing.T) {
 	removed, err = removeIfFree(ws, 13)
 	require.NoError(t, err)
 	assert.True(t, removed)
+}
+
+// The removal's open classifies a swap by the refusal itself and by the kind
+// of the entry now at the name, not by its inode only: on Linux a FIFO made
+// right after the folder's removal can get the folder's inode number, and
+// the open fails with ENOTDIR while the name still reads as "the same file".
+func TestChatWorkDir_OpenSwappedClassification(t *testing.T) {
+	base := t.TempDir()
+	dirPath := filepath.Join(base, "dir")
+	require.NoError(t, os.Mkdir(dirPath, 0o700))
+	looked, err := os.Lstat(dirPath)
+	require.NoError(t, err)
+	other := filepath.Join(base, "other")
+	require.NoError(t, os.Mkdir(other, 0o700))
+	otherInfo, err := os.Lstat(other)
+	require.NoError(t, err)
+	fifo := filepath.Join(base, "fifo")
+	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
+	fifoInfo, err := os.Lstat(fifo)
+	require.NoError(t, err)
+
+	wrap := func(e error) error {
+		return fmt.Errorf("x: %w", &fs.PathError{Op: "openat", Path: "34", Err: e})
+	}
+	// The refusal of a non-folder or a link is a swap even when the name
+	// still reads as the folder looked at (inode reuse).
+	assert.True(t, openSwapped(wrap(syscall.ENOTDIR), looked, looked))
+	assert.True(t, openSwapped(wrap(syscall.ELOOP), looked, looked))
+	assert.True(t, openSwapped(wrap(syscall.ENOTDIR), looked, nil))
+	// Another failure is a swap only when the entry changed.
+	assert.True(t, openSwapped(wrap(syscall.EACCES), looked, otherInfo))
+	assert.True(t, openSwapped(wrap(syscall.EACCES), looked, fifoInfo))
+	assert.False(t, openSwapped(wrap(syscall.EACCES), looked, looked))
+	assert.False(t, openSwapped(wrap(syscall.EIO), looked, nil))
 }

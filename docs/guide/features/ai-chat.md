@@ -79,7 +79,7 @@ action: chat:How do I make an automation that runs every Monday?
 
 **Other assistant chats.** The same chat appears in a target's **Assistant** tab, a track, idea, decision, recording or automation, and the setup assistant in Settings, without attachments, @-mentions or branches. All but the setup assistant act through proposals; on Codex, one that reads a folder only reads. At most three replies across all of them run at once; a fourth shows **Queued**.
 
-**Questions about Watchtower itself.** The assistant searches this guide (built in), and links the section it used. An answer can also link a screen, such as **Inbox**: the link opens that tab, and only screens shown in your sidebar become links.
+**Questions about Watchtower itself.** The assistant searches this guide and links the section it used. An answer can also link a screen shown in your sidebar, such as **Inbox**; the link opens that tab.
 
 Messages sent from the ⌘/ panel also tell the assistant your tab and item; that note is never stored.
 
@@ -128,12 +128,23 @@ since: 0.27.0
 action: nav:chat
 -->
 
+<!-- learn
+id: chat-queue-while-answering
+title: Send while the assistant answers
+text: Press Send while the assistant answers: your message queues above the field and goes when the answer ends.
+area: assistant
+level: next
+kind: tip
+since: 0.30.1
+action: nav:chat
+-->
+
 1. Open **Chats**. A start page offers a composer, starter prompts and your recent chats beside [the Chats panel](#the-chats-panel). If you left a chat less than two hours ago, the tab reopens it instead. A chat with a reply running, or an unsent draft or file, always reopens.
-2. Type and press Enter (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover; every version is kept.
+2. Type and press Enter (Shift+Enter adds a line). **Stop** (Esc) keeps what was written and offers **Continue**. **Edit** your message or **Regenerate** a reply on hover; every version is kept. Sent mid-answer, a message queues above the field until the answer ends; **Stop**, a failure or leaving the chat returns it.
 3. Type `@` to point at a person, Slack channel, Jira issue, target or track. Type `/` at the start to load one of your enabled skills.
 4. Attach files with the paperclip, drag and drop, or ⌘V: images (PNG, JPEG, GIF, WebP) up to 5 MB, PDFs up to 32 MB, text-like files up to 256 KB, 30 MB per message. Files are deleted with their chat.
 5. ⌘V attaches copied files, screenshots, images or PDFs; other images become PNGs, shrunk if over 5 MB. A text paste of 10,000 characters or more, up to 256 KB, offers **Attach as File** (⌘Z puts the text back) or **Keep as Text**.
-6. **New chat** is ⌘N (the **+** in the panel header); ⌘K searches the text of every message. Right-click a chat to rename, pin, move to a project, archive or delete. A title comes after the first reply; one you set is kept.
+6. **New chat** is ⌘N; ⌘K searches the text of every message. Right-click a chat to rename, pin, move to a project, archive or delete. A title comes after the first reply; one you set is kept.
 
 ### The Chats panel
 <!-- learn
@@ -198,9 +209,9 @@ since: 0.25.0
 action: nav:chat
 -->
 
-Select a passage of a finished answer and click **Ask about this** next to it. The passage joins the quotes above the message box. Quotes go out with your next message, each with an optional comment.
+Select a passage of a finished answer and click **Ask about this**: it joins the quotes above the message box. Quotes go out with your next message, each with an optional comment.
 
-A selection can run across the paragraphs, headings and lists of an answer, up to the next code block or table. A table is selected whole, with tabs between cells, and ⌘C copies it as plain text.
+A selection can span an answer's paragraphs, headings and lists, up to the next code block or table. A table is selected whole, with tabs between cells, and ⌘C copies it as plain text.
 
 ### Question cards
 

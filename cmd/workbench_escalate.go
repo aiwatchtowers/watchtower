@@ -265,7 +265,7 @@ func escalateQuestion(database *db.DB, a escalateArgs, now time.Time) (escalateR
 }
 
 // escalatedAsk builds the raised ask (Part 5.3 step 2): one question q1 with
-// the stored options, the question clipped to the title on one line, the
+// the stored options, the title from escalatedTitle, the
 // summary from escalatedSummary, the session's single linked target (none
 // for none or several), origin chat asked at a.at;
 // validated with origin chat, its level classified (Full for a recorded full request).
@@ -276,7 +276,7 @@ func escalatedAsk(database *db.DB, tx *sql.Tx, a escalateArgs, q db.ChatQuestion
 	}
 	in := asks.Input{
 		Kind:      asks.KindQuestion,
-		Title:     clipRunes(oneLine(q.Question), asks.MaxTitleRunes),
+		Title:     escalatedTitle(q),
 		Summary:   escalatedSummary(q, escalateReasonLine(a.reason, now.Sub(a.asked))),
 		Questions: []asks.Question{{ID: "q1", Question: q.Question, Options: opts}},
 	}
@@ -314,20 +314,22 @@ func escalatedAsk(database *db.DB, tx *sql.Tx, a escalateArgs, q db.ChatQuestion
 	}, level, nil
 }
 
+// escalatedTitle is the raised ask's title: the question's start on one
+// line, its inline Markdown marks dropped (the drawer header and the phone
+// show a title as plain text), clipped to asks.MaxTitleRunes.
+func escalatedTitle(q db.ChatQuestion) string {
+	return clipRunes(oneLine(plainInline(q.Question)), asks.MaxTitleRunes)
+}
+
 // escalatedSummary is the raised ask's summary, reasonLine always its last
 // line (the Desktop drawer shows that line apart, as a caption): for a chat
-// question the recorded context, a blank line and reasonLine, or reasonLine
-// alone without a context — the question is the title and q1, never
-// repeated here; for a recorded full request its whole text, a newline and
-// reasonLine. The full text stays in the summary for the readers that show
-// the summary as stored (the phone, the CLI); the drawer shows it once, on
-// the question card, and no bubble repeats it. testdata/escalate/
-// summaries.json pins these shapes for the Desktop.
+// question the recorded context, a blank line and reasonLine; reasonLine
+// alone without a context and for a recorded full request — the question is
+// the title and q1, which every reader (the drawer, the phone, the CLI)
+// shows, so it is never repeated here. testdata/escalate/summaries.json pins
+// these shapes for the Desktop.
 func escalatedSummary(q db.ChatQuestion, reasonLine string) string {
-	switch {
-	case q.Level == asks.LevelFull:
-		return q.Question + "\n" + reasonLine
-	case q.Context != "":
+	if q.Level != asks.LevelFull && q.Context != "" {
 		return q.Context + "\n\n" + reasonLine
 	}
 	return reasonLine

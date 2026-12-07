@@ -14,6 +14,10 @@ public final class ChatFeedStore {
     public private(set) var isStale = false
     /// The conversation no longer exists; a later snapshot (the delete undone) clears it.
     public private(set) var isGone = false
+    /// Called after every update is applied (the conversation model tells a running turn's end from it).
+    @ObservationIgnored public var onApply: (@MainActor () -> Void)?
+    /// The last update was a snapshot: the whole feed from one read, so its lease and its messages agree.
+    @ObservationIgnored public private(set) var lastWasSnapshot = false
     /// Called with the feed a snapshot is about to replace and the snapshot (the conversation model keeps or drops
     /// its older pages by it).
     @ObservationIgnored package var willReplace: ((_ current: ChatFeed?, _ snapshot: ChatFeed) -> Void)?
@@ -23,6 +27,8 @@ public final class ChatFeedStore {
     }
 
     public func apply(_ update: ChatFeedUpdate) {
+        defer { onApply?() }
+        if case .snapshot = update { lastWasSnapshot = true } else { lastWasSnapshot = false }
         switch update {
         case .snapshot(let snapshot):
             willReplace?(feed, snapshot)

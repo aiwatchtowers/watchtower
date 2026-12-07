@@ -187,8 +187,8 @@ package enum OwnerAskPresentation {
     /// the context existed, the question itself.
     ///
     /// The question is shown once in full, on the question card: the drawer
-    /// header keeps the title (Go's one-line clip of the question, at most
-    /// 120 runes, cut again by the header's line limit), and the bubble drops
+    /// header keeps the title (Go's `escalatedTitle`: the question's start on
+    /// one line without inline Markdown marks, at most 120 runes, cut again by the header's line limit), and the bubble drops
     /// every paragraph — else every line — that is a question's text or the
     /// title, whitespace aside — the whole rest first, as a full request's
     /// several paragraphs are one question. Every other ask's summary is
@@ -204,8 +204,9 @@ package enum OwnerAskPresentation {
         }
         let repeats = Set((ask.payload.questions.map(\.question) + [ask.title]).map(normalisedText).filter { !$0.isEmpty })
         let isRepeat = { (text: String) in repeats.contains(normalisedText(text)) }
-        // A recorded full request's whole text (Go's `escalatedSummary`): its
-        // paragraphs alone are no question, the text as one is.
+        // A recorded full request's whole text, in the summary of an ask raised
+        // before #1202 (Go's `escalatedSummary` now writes the reason line
+        // alone): its paragraphs alone are no question, the text as one is.
         if isRepeat(lines.joined(separator: "\n")) { return SummaryParts(body: "", reason: reason) }
         let paragraphs = lines.joined(separator: "\n").components(separatedBy: "\n\n").compactMap { paragraph -> String? in
             if isRepeat(paragraph) { return nil }

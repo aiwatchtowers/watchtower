@@ -29,6 +29,46 @@ struct ChatFollowingScroll: View {
     static let blankRepairDelay: Duration = .milliseconds(250)
     /// Jumps per blank spell: a feed that stays blank after them is left alone (no scroll loop).
     static let maxBlankRepairs = 3
+    /// How long rows must stay on screen before a blank that follows is a new spell with a whole budget.
+    static let blankSpellSettle: Duration = .milliseconds(250)
+
+    /// The jumps one blank spell may still make. A spell ends only once the feed has stayed clear (rows on screen,
+    /// or nothing to repair) for `settle`: a lazy stack reports passing frame sets while it lays out, and a jump's own
+    /// layout can flash a row before the feed is blank again — ending the spell on such a flash would let every jump
+    /// refill the budget, a scroll loop the cap exists to prevent.
+    struct BlankRepairBudget {
+        let cap: Int
+        let settle: Duration
+        private(set) var repairs = 0
+        private var clearSince: ContinuousClock.Instant?
+
+        init(cap: Int = ChatFollowingScroll.maxBlankRepairs, settle: Duration = ChatFollowingScroll.blankSpellSettle) {
+            self.cap = cap
+            self.settle = settle
+        }
+
+        var canRepair: Bool { repairs < cap }
+
+        /// One check of the feed: blank (a following feed showing none of its rows) or clear.
+        mutating func observe(blank: Bool, at now: ContinuousClock.Instant) {
+            guard blank else {
+                if clearSince == nil { clearSince = now }
+                return
+            }
+            if let clearSince, now - clearSince >= settle { repairs = 0 }
+            clearSince = nil
+        }
+
+        mutating func repaired() {
+            repairs += 1
+        }
+
+        /// Another conversation, the pane shown again or the app coming back: a new spell whatever came before.
+        mutating func restart() {
+            repairs = 0
+            clearSince = nil
+        }
+    }
 
     /// A reference box: feeding the tracker a measurement does not invalidate the view.
     final class TrackerBox {
@@ -38,8 +78,7 @@ struct ChatFollowingScroll: View {
         var items: [CGRect] = []
         var messageCount = 0
         var blankCheck: Task<Void, Never>?
-        /// Jumps made in the current blank spell; back to 0 once a row shows.
-        var blankRepairs = 0
+        var blankBudget = BlankRepairBudget()
     }
 
     private var state: ChatAutoScrollPolicy.ThreadState {
@@ -160,7 +199,7 @@ struct ChatFollowingScroll: View {
             // Another conversation starts its own blank spell (a blank feed's frames may not change on a switch).
             box.blankCheck?.cancel()
             box.blankCheck = nil
-            box.blankRepairs = 0
+            box.blankBudget.restart()
             scheduleBlankCheck(proxy: proxy)
         case .turnStarted:
             box.tracker.repinToLatest()
@@ -201,20 +240,21 @@ struct ChatFollowingScroll: View {
     }
 
     private func restartBlankSpell(proxy: ScrollViewProxy) {
-        box.blankRepairs = 0
+        box.blankBudget.restart()
         scheduleBlankCheck(proxy: proxy)
     }
 
     /// Jumps to the bottom again when the feed stays blank for `blankRepairDelay`, at most `maxBlankRepairs` times a
-    /// spell, and logs each jump (`event=repaired`).
+    /// spell (`BlankRepairBudget`), and logs each jump (`event=repaired`).
     private func scheduleBlankCheck(proxy: ScrollViewProxy) {
-        guard isBlankWhileFollowing else {
+        let blank = isBlankWhileFollowing
+        box.blankBudget.observe(blank: blank, at: .now)
+        guard blank else {
             box.blankCheck?.cancel()
             box.blankCheck = nil
-            box.blankRepairs = 0
             return
         }
-        guard box.blankCheck == nil, box.blankRepairs < Self.maxBlankRepairs else { return }
+        guard box.blankCheck == nil, box.blankBudget.canRepair else { return }
         let hooks = blankHooks
         box.blankCheck = Task { @MainActor in
             try? await Task.sleep(for: hooks?.delay ?? Self.blankRepairDelay)
@@ -222,7 +262,7 @@ struct ChatFollowingScroll: View {
             guard !Task.isCancelled else { return }
             box.blankCheck = nil
             guard isBlankWhileFollowing else { return }
-            box.blankRepairs += 1
+            box.blankBudget.repaired()
             proxy.scrollTo(Self.bottomID, anchor: .bottom)
             let report = ChatFeedBlankProbe.Report(
                 event: .repaired, messageCount: box.messageCount, follows: true, anchorsBottom: follow.anchorsBottom,

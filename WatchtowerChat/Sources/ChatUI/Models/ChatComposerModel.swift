@@ -19,9 +19,39 @@ public struct ChatComposerAttachment: Equatable, Identifiable, Sendable {
     }
 }
 
+/// A message the owner sent while the assistant answered: it waits in the composer (memory only) and goes as the next
+/// turn once the running one ends with a complete reply.
+public struct ChatQueuedMessage: Identifiable, Equatable {
+    public let id = UUID()
+    /// What the queued row shows: the text it sends, else its files' names.
+    public let preview: String
+    /// It is on its way to the engine: it leaves the queue once its echo is applied, and cannot be removed meanwhile.
+    public internal(set) var isSending = false
+    let content: ChatComposerModel.SentContent
+    let attachments: [ChatComposerAttachment]
+    let text: String
+    let routing: ChatRouting?
+    let screenContext: String?
+    /// The key its first send used, or the unanswered send's key it repeats: a send the engine may have taken goes
+    /// again under it, so it is answered with the first turn, never a second.
+    var clientKey: String?
+    /// The shell's staged files it took when it was queued (the phone); nil without hooks.
+    let shellFiles: ChatShellFiles?
+
+    /// The message as the field held it, with the key it may have been taken under.
+    var draft: ChatComposerDraft {
+        ChatComposerDraft(text: content.draft, quotes: content.quotes, attachments: attachments,
+                          mentions: content.mentions, skill: content.skill, hasShellFiles: shellFiles != nil,
+                          frozenFileCount: shellFiles?.names.count ?? 0, clientKey: clientKey)
+    }
+}
+
 /// The composer (unified chat spec §6.1, CHAT-01): the draft stays in the field until the engine's echo is `applied`;
 /// a refused send (`busy` from a turn another device started, or any other refusal) leaves it there with the reason,
-/// and while the chat is unreachable or the conversation is gone Send is off and the draft is kept.
+/// and while the chat is unreachable or the conversation is gone Send is off and the draft is kept. While a turn runs
+/// (whoever started it) Send queues the message (`queued`): the first goes when the turn ends with a complete reply,
+/// one per turn, in order; a Stop, a failed turn, a refusal, the chat out of reach or gone, or the screen going away
+/// puts every queued message back in the field, never sent unasked and never lost.
 @MainActor
 @Observable
 public final class ChatComposerModel {
@@ -35,6 +65,19 @@ public final class ChatComposerModel {
     public static let retryLabel = "Retry"
     /// A file whose `attach` got no answer (the chat could not be reached); the message itself may still go.
     public static let attachUnreachableLine = "Couldn't reach Watchtower to attach it."
+    /// The caption over the queued messages.
+    public static let queuedCaption = "Queued · sends when the answer ends"
+    /// The caption while the chat cannot be reached: the queue waits for it.
+    public static let queuedOfflineCaption = "Queued · sends when Watchtower is back"
+    public static let queuedSendingCaption = "Sending…"
+    public static let editQueuedLabel = "Edit"
+    public static let removeQueuedLabel = "Remove"
+    /// A queued message whose files are all it carries.
+    public static let queuedFilesPreview = "Attached files"
+    /// The turn did not end with a complete reply (or the chat went away): the queued messages are back in the field.
+    public static let queueReturnedLine = "The answer didn't finish, so your queued messages are back in the field."
+    /// The chat was deleted elsewhere: the queued messages are back in the field.
+    public static let queueGoneLine = "This chat was deleted, so your queued messages are back in the field."
 
     public let conversation: ChatConversationModel
     public var draft = "" {
@@ -68,10 +111,15 @@ public final class ChatComposerModel {
     public var newChatChoices: ChatNewChatChoices?
     /// Why the shell holds sending (for example a send that waits for the hub after a relaunch): Send is off and the
     /// line says so. Nil lets the composer send.
-    public var hold: String?
+    public var hold: String? {
+        // A queued message held back by the shell goes once the hold clears.
+        didSet { if hold == nil, oldValue != nil { checkQueue() } }
+    }
     /// The shell holds files of its own that go with the next send (the phone's staged pills, uploaded by its client):
     /// a saved chat may then send them with no text, as it may its own `attachments`.
     public var hasShellAttachments = false
+    /// The shell's staged files go with a queued message through these (the phone); nil: the shell has none.
+    public var shellFileHooks: ChatShellFileHooks?
     public private(set) var notice: String?
     /// Files being attached (their names) and attachments being removed: the chips show it.
     public private(set) var importing: [String] = []
@@ -82,8 +130,8 @@ public final class ChatComposerModel {
     /// The last send the engine never answered, and what it carried: Send again with the same content reuses its
     /// `client_key`, so the engine answers the first turn instead of starting a second (final review M1).
     @ObservationIgnored private var unanswered: (key: String, content: SentContent)?
-    /// The client key of this composer's own send while its echo is awaited (a fixed answer has none): the shell
-    /// knows the composer that sent a turn is still on screen to settle its own field.
+    /// The client key of this composer's own send (a Send or a queued message's) while its echo is awaited (a fixed
+    /// answer has none): the shell knows the composer that sent a turn is still on screen to settle its own field.
     @ObservationIgnored public private(set) var inFlightKey: String?
     /// The creation in flight — a `chat_new` (the first-keystroke prewarm, an attach, a send) or a send that creates
     /// its chat with its turn (conversation 0): the others await it, so they never make two chats or send into a chat
@@ -93,9 +141,45 @@ public final class ChatComposerModel {
     @ObservationIgnored private var creationFailure: String?
     /// The last import refused while a send waited for its files.
     @ObservationIgnored private var lastImportRefusal: String?
+    /// The messages sent while a turn ran, oldest first.
+    public private(set) var queued: [ChatQueuedMessage] = []
+    /// The reply the queue's head waits for: the turn running when the queue formed, then each queued turn's own.
+    @ObservationIgnored private var awaited: ReplyWait?
+    /// The newest reply seen while a lease was up: a `partial` reply at or before it was seen running.
+    @ObservationIgnored private var leasedReply: Int64?
+    /// Counts the owner's Stops: a queued send that waited for its files across one stays in the field.
+    @ObservationIgnored private var stops = 0
+    /// The shell left this chat (`leave()`): the field is its kept draft, and nothing more is queued or sent.
+    @ObservationIgnored public private(set) var hasLeft = false
+    /// A queued send on its way when the shell left the chat came back unsent (refused, unanswered, the screen
+    /// stopped): the shell keeps it as that chat's draft. The left composer's field gets it too.
+    @ObservationIgnored public var onLateReturn: ((ChatComposerDraft) -> Void)?
+    /// A Send applied after the shell left the chat (the field, and so the kept draft, still held it): what it sent,
+    /// with its key, so the shell takes exactly that out of the kept draft.
+    @ObservationIgnored public var onLateApplied: ((ChatComposerDraft) -> Void)?
+
+    /// A reply the queue waits on: by id when known (the running reply, a queued turn's echo), else the newest reply
+    /// after `after` (a turn whose reply row is not in the feed yet).
+    private struct ReplyWait {
+        let replyID: Int64?
+        let after: Int64
+        /// `replyID` is the reply of this composer's own queued turn, named by its applied echo: it started, so a
+        /// `partial` end of it is a stop even when its lease was never seen (started and stopped in one feed batch).
+        var own = false
+        /// The reply was in the feed once: gone again with no turn running (another branch selected, the turn
+        /// deleted), it will not end here.
+        var seen = false
+
+        /// The reply that decides: the newest one at or after the awaited reply, so a turn another device ran
+        /// after it (or a page that dropped it) is judged by its own end.
+        func reply(in messages: [ChatFeed.Message]) -> ChatFeed.Message? {
+            if let replyID { return messages.last { $0.role == "assistant" && $0.id >= replyID } }
+            return messages.last { $0.role == "assistant" && $0.id > after }
+        }
+    }
 
     /// What a send carries, to tell a resend of the same message from a new one.
-    private struct SentContent: Equatable {
+    struct SentContent: Equatable {
         let draft: String
         let quotes: [ChatQuoteDraft]
         let attachmentIDs: [Int64]
@@ -111,6 +195,7 @@ public final class ChatComposerModel {
             searchEntities: { query in await Self.search(entities: query, client: client) },
             skills: { await Self.skills(client: client) }
         )
+        conversation.onQueueSignal = { [weak self] signal in self?.queueSignal(signal) }
     }
 
     private var client: any ChatClient { conversation.client }
@@ -123,10 +208,23 @@ public final class ChatComposerModel {
     }
 
     public var canSend: Bool {
-        guard conversation.reachability == .connected, !conversation.isGone, !isSending, hold == nil,
-              !conversation.isTurnRunning, fits else { return false }
+        guard conversation.reachability == .connected, !conversation.isGone, !isSending, !isWaitingForAttachments,
+              hold == nil, fits else { return false }
+        if conversation.isTurnRunning, !queuesSend { return false }
         let files = !attachments.isEmpty || !importing.isEmpty || hasShellAttachments
         return sendText != nil || (files && conversation.conversationID != nil)
+    }
+
+    /// The caption over the queued messages: they wait for the answer's end, or for the chat to be reachable.
+    public var queueCaption: String {
+        conversation.reachability == .connected ? Self.queuedCaption : Self.queuedOfflineCaption
+    }
+
+    /// Send now queues the message behind the running turn, or behind messages already queued (so it never jumps
+    /// them): a saved chat, not an edit (an edit waits for the turn, as before).
+    public var queuesSend: Bool {
+        (conversation.isTurnRunning || !queued.isEmpty) && editing == nil && conversation.conversationID != nil
+            && !hasLeft
     }
 
     /// The text is within the hub's cap (32 000 Unicode scalars, `ChatLimits`).
@@ -139,6 +237,12 @@ public final class ChatComposerModel {
 
     /// The state line above the field: unreachable, stopped, gone.
     public var stateLine: ChatStateLine.Content? { conversation.stateLine }
+
+    /// The Mac's status line over the field (`ChatComposerStatus.error`): why Send is off over the length cap, else
+    /// the composer's or the conversation's notice (a refusal, the queue coming back).
+    public var statusNotice: String? {
+        fits ? notice ?? conversation.notice : Self.overLimitLine
+    }
 
     /// The line under the field: a refusal, else the edit mode.
     public var line: String? {
@@ -154,22 +258,20 @@ public final class ChatComposerModel {
     @discardableResult
     public func send(screenContext: String? = nil) async -> Bool {
         guard canSend else { return false }
-        isSending = true
-        defer { isSending = false }
-        var importRefusal: String?
-        if !importing.isEmpty {
-            // The files dropped or pasted just before Send go with it; a refused one leaves its reason, which stays
-            // after the message went.
-            lastImportRefusal = nil
-            isWaitingForAttachments = true
-            await withCheckedContinuation { importWaiters.append($0) }
-            isWaitingForAttachments = false
-            importRefusal = lastImportRefusal
+        if queuesSend {
+            await enqueue(screenContext: screenContext)
+            return false
         }
+        isSending = true
+        defer {
+            isSending = false
+            checkQueue()
+        }
+        let importRefusal = await waitForImports()
         let sentDraft = draft
-        let liveMentions = ComposerPickerModel.liveMentions(text: draft, mentions: mentions)
-        let content = SentContent(draft: draft, quotes: quotes, attachmentIDs: attachments.map(\.id),
-                                  mentions: liveMentions, skill: skill, editing: editing)
+        let sentQuotes = quotes
+        let sentAttachments = sendableAttachments
+        let content = currentContent()
         let clientKey = unanswered?.content == content ? unanswered?.key ?? UUID().uuidString : UUID().uuidString
         let text = sendText ?? ""
         // A client that creates the chat with its first turn sends conversation 0 (the send is kept from the start),
@@ -182,19 +284,9 @@ public final class ChatComposerModel {
             guard let id = await ensureConversation() else { return false }
             conversationID = id
         }
-        let request = ChatTurnRequest(
-            conversationID: conversationID,
-            mode: editing == nil ? .send : .edit,
-            messageID: editing,
-            text: text,
-            attachmentIDs: attachments.map(\.id),
-            routing: routing,
-            compose: skill == nil && liveMentions.isEmpty ? nil : ChatCompose(skill: skill, mentions: liveMentions),
-            screenContext: screenContext,
-            clientKey: clientKey,
-            projectID: createsOnTurn ? projectID : nil,
-            draft: ChatTurnDraft(text: draft, quotes: quotes.map(\.quote), quoteIDs: quotes.map(\.id))
-        )
+        let request = Self.turnRequest(conversationID: conversationID, content: content, text: text, routing: routing,
+                                       screenContext: screenContext, clientKey: clientKey,
+                                       projectID: createsOnTurn ? projectID : nil)
         unanswered = (clientKey, content)
         inFlightKey = clientKey
         // A turn that creates the chat is the creation in flight: a prewarm or an attach meanwhile gets its chat.
@@ -218,6 +310,10 @@ public final class ChatComposerModel {
         }
         switch echo {
         case .applied?:
+            if hasLeft {
+                onLateApplied?(ChatComposerDraft(text: sentDraft, quotes: sentQuotes, attachments: sentAttachments,
+                                                 mentions: content.mentions, skill: content.skill, clientKey: clientKey))
+            }
             unanswered = nil
             notice = importRefusal
             draft = Self.remainder(of: draft, after: sentDraft)
@@ -237,13 +333,364 @@ public final class ChatComposerModel {
         }
     }
 
+    // MARK: - The queue (send while the assistant answers)
+
+    /// Puts the field's message in the queue and clears the field. Files still being attached go with it.
+    private func enqueue(screenContext: String?) async {
+        if queued.isEmpty { awaited = runningReply() }
+        let stopsBefore = stops
+        let importRefusal = await waitForImports()
+        // While the files attached: the shell left the chat (the field is already its kept draft), or the owner
+        // pressed Stop (the message stays in the field, as a queued one would have come back). A failed or
+        // complete end is read by `checkQueue` once the message is queued.
+        guard !hasLeft, stops == stopsBefore else {
+            notice = importRefusal
+            return
+        }
+        let content = currentContent()
+        let text = sendText ?? ""
+        let shellFiles = hasShellAttachments ? shellFileHooks?.freeze() : nil
+        if shellFiles != nil { hasShellAttachments = false }
+        let files = sendableAttachments
+        let names = files.map(\.name) + (shellFiles?.names ?? [])
+        let preview = text.isEmpty ? names.joined(separator: ", ") : text
+        queued.append(ChatQueuedMessage(
+            preview: preview.isEmpty ? Self.queuedFilesPreview : preview, content: content, attachments: files,
+            text: text, routing: routing, screenContext: screenContext,
+            clientKey: unanswered?.content == content ? unanswered?.key : nil, shellFiles: shellFiles
+        ))
+        notice = importRefusal
+        draft = ""
+        quotes = []
+        attachments = []
+        picker.reset()
+        checkQueue()
+    }
+
+    /// The reply of the turn running now. The engine writes a running turn's reply as `partial` in the transaction
+    /// that takes the lease, so under the lease the newest reply that is not final is the live one; else the next
+    /// reply after the newest one in the feed.
+    private func runningReply() -> ReplyWait {
+        let last = conversation.messages.last { $0.role == "assistant" }
+        if let last, last.status != ChatMessageStatus.complete, last.status != ChatMessageStatus.error,
+           conversation.feed?.conversation.lease != nil || last.status == ChatMessageStatus.pending {
+            return ReplyWait(replyID: last.id, after: 0)
+        }
+        return ReplyWait(replyID: nil, after: last?.id ?? 0)
+    }
+
+    /// Drops a queued message (not the one on its way); the engine deletes its files.
+    public func removeQueued(_ id: UUID) {
+        guard let index = queued.firstIndex(where: { $0.id == id && !$0.isSending }) else { return }
+        let removed = queued.remove(at: index)
+        if let key = removed.shellFiles?.key { shellFileHooks?.discard(key) }
+        guard let conversationID = conversation.conversationID else { return }
+        let client = client
+        for file in removed.attachments {
+            Task { _ = try? await client.send(.attachDiscard(conversationID: conversationID, attachmentID: file.id)) }
+        }
+    }
+
+    /// Takes a queued message (not the one on its way) back into the field, ahead of what is typed there.
+    public func editQueued(_ id: UUID) {
+        guard let index = queued.firstIndex(where: { $0.id == id && !$0.isSending }) else { return }
+        restore([queued.remove(at: index)])
+    }
+
+    /// Puts every queued message (but the one on its way, which comes back itself if refused) back in the field, in
+    /// order and ahead of what is typed there. The shell calls it before it leaves the conversation.
+    public func returnQueueToField() {
+        let waiting = queued.filter { !$0.isSending }
+        guard !waiting.isEmpty else { return }
+        queued.removeAll { !$0.isSending }
+        restore(waiting)
+    }
+
+    /// The shell leaves this chat (another chat, or the screen goes): the queue goes back into the field, which the
+    /// shell keeps as the chat's draft, and nothing more is queued or sent from this composer until `rejoin()`.
+    public func leave() {
+        hasLeft = true
+        returnQueueToField()
+    }
+
+    /// The shell is back on a composer it left (the phone's screen under another one, shown again): Send queues again.
+    public func rejoin() {
+        hasLeft = false
+        checkQueue()
+    }
+
+    private func queueSignal(_ signal: ChatConversationModel.QueueSignal) {
+        switch signal {
+        case .feedChanged:
+            checkQueue()
+        case .ownerStopped:
+            stops += 1
+            returnQueueToField()
+        case .reachabilityChanged:
+            checkQueue()
+        }
+    }
+
+    /// Puts the waiting messages back in the field with the line saying why.
+    private func returnQueue(line: String) {
+        guard queued.contains(where: { !$0.isSending }) else { return }
+        returnQueueToField()
+        notice = line
+    }
+
+    /// Reads the queue's state as it is now and acts on it (level-triggered: called on every feed change and once
+    /// the queued send in flight settles). The head goes once no turn runs and the reply it waits for is complete;
+    /// a failed or stopped reply, or a gone chat, puts the queue back in the field.
+    private func checkQueue() {
+        if conversation.feed?.conversation.lease != nil,
+           let newest = conversation.messages.last(where: { $0.role == "assistant" })?.id {
+            leasedReply = max(leasedReply ?? 0, newest)
+        }
+        if awaited?.reply(in: conversation.messages) != nil { awaited?.seen = true }
+        guard !hasLeft, let head = queued.first, !head.isSending else { return }
+        if conversation.isGone { return returnQueue(line: Self.queueGoneLine) }
+        // Out of reach, another device's new turn, the shell's hold, a send of this composer on its way: wait — each
+        // of them looks again when it clears (reachability, the feed, `hold`, the send's end).
+        guard conversation.reachability == .connected, !conversation.isTurnRunning, hold == nil, !isSending,
+              conversation.conversationID != nil else { return }
+        switch awaitedEnd() {
+        case .complete: break
+        case .failed: return returnQueue(line: Self.queueReturnedLine)
+        case .waiting: return
+        }
+        queued[0].isSending = true
+        Task { await sendHead() }
+    }
+
+    /// What `checkQueue` read, read again as the scheduled head is about to go: something changed meanwhile (another
+    /// device started a turn: the head waits; a later turn ended badly: the queue comes back) and it does not go.
+    private func headStillGoes() -> Bool {
+        guard !conversation.isTurnRunning, conversation.reachability == .connected, hold == nil, !isSending else {
+            queued[0].isSending = false
+            return false
+        }
+        switch awaitedEnd() {
+        case .complete:
+            return true
+        case .failed:
+            queued[0].isSending = false
+            returnQueue(line: Self.queueReturnedLine)
+            return false
+        case .waiting:
+            queued[0].isSending = false
+            return false
+        }
+    }
+
+    /// How the turn the queue waits for has ended, read from the feed as it is now (no turn runs).
+    private enum AwaitedEnd { case complete, failed, waiting }
+
+    private func awaitedEnd() -> AwaitedEnd {
+        guard let awaited else { return .complete }
+        // With the lease gone the reply's status is final: the engine writes it and releases the lease in one
+        // transaction, and sends the reply's upsert before the lease-clearing update (and a turn's lease before its
+        // live reply). `partial` is a stop for a reply seen running (under a lease, or named by this composer's
+        // applied echo) or read whole with the feed; another device's reply whose start and stop came in one batch
+        // is never seen running, and the queue waits (a v1 limit).
+        guard let reply = awaited.reply(in: conversation.messages) else {
+            // Not in the feed yet (its echo came first): wait. Gone after it was here: it will not end here.
+            return awaited.seen ? .failed : .waiting
+        }
+        switch reply.status {
+        case ChatMessageStatus.complete:
+            return .complete
+        case ChatMessageStatus.error:
+            return .failed
+        default:
+            let seenRunning = reply.id <= leasedReply ?? 0 || (awaited.own && reply.id == awaited.replyID)
+            return seenRunning || conversation.store.lastWasSnapshot ? .failed : .waiting
+        }
+    }
+
+    /// Sends the queue's head as the next turn, through the same request as `send`, under its own key. It leaves the
+    /// queue once applied (CHAT-01) and the queue then waits for that turn's reply; refused or unanswered, the whole
+    /// queue goes back to the field.
+    private func sendHead() async {
+        guard let head = queued.first, head.isSending, let conversationID = conversation.conversationID else { return }
+        // The chat was left between the check and this task: nothing goes; the message goes to the kept draft.
+        guard !hasLeft else {
+            queued.removeFirst()
+            var unsent = head
+            unsent.isSending = false
+            restore([unsent])
+            onLateReturn?(unsent.draft)
+            return
+        }
+        guard headStillGoes() else { return }
+        isSending = true
+        let after = conversation.messages.last { $0.role == "assistant" }?.id ?? 0
+        let clientKey = head.clientKey ?? UUID().uuidString
+        var request = Self.turnRequest(conversationID: conversationID, content: head.content, text: head.text,
+                                       routing: head.routing, screenContext: head.screenContext, clientKey: clientKey,
+                                       projectID: nil)
+        // Marked queued, so a shell never settles a kept draft with it; with a shell's file hooks only the files
+        // frozen with it go, never the ones staged since.
+        request.draft = ChatTurnDraft(text: head.content.draft, quotes: head.content.quotes.map(\.quote),
+                                      quoteIDs: head.content.quotes.map(\.id),
+                                      frozenFilesKey: shellFileHooks == nil ? nil : head.shellFiles?.key ?? "",
+                                      queued: true)
+        // The composer that queued it is the one that settles it (`inFlightKey`, as for its own Send).
+        inFlightKey = clientKey
+        let echo = await conversation.sendTurn(request)
+        inFlightKey = nil
+        isSending = false
+        queued.removeAll { $0.id == head.id }
+        var unsent = head
+        unsent.isSending = false
+        // Unanswered (or the screen stopped before an answer): the engine may have taken it, so it keeps its key.
+        if echo == nil || Self.isUnreachable(echo) {
+            unsent.clientKey = clientKey
+        } else if case .refused? = echo {
+            // Refused for its own reason: the engine did not take it, so a Send of it is a new message.
+            unsent.clientKey = nil
+        }
+        if hasLeft {
+            // Left meanwhile: nothing more goes from here; an unsent message goes to the shell's kept draft.
+            if case .applied? = echo { return }
+            restore([unsent])
+            onLateReturn?(unsent.draft)
+            return
+        }
+        switch echo {
+        case .applied(let result)?:
+            unanswered = nil
+            notice = nil
+            let reply: Int64? = if case .turn(let started) = result, started.assistantMessageID > 0 {
+                started.assistantMessageID
+            } else {
+                nil
+            }
+            awaited = ReplyWait(replyID: reply, after: after, own: reply != nil)
+            checkQueue()
+        case let .refused(code, message)? where code == ChatConversationModel.unreachableCode:
+            // Unreachable past the patience: the engine may still have taken it. It stays at the head under its key
+            // and goes again at the next look at the feed (the chat back), answered with the first turn if taken.
+            queued.insert(unsent, at: 0)
+            notice = ChatConversationModel.refusalLine(code: code, message: message)
+        case let .refused(code, message)?:
+            // The engine did not take it: the unanswered send it repeated is no longer one either.
+            if unanswered?.key == clientKey { unanswered = nil }
+            returnQueueToField()
+            restore([unsent])
+            notice = ChatConversationModel.refusalLine(code: code, message: message)
+        case nil:
+            returnQueueToField()
+            restore([unsent])
+        }
+    }
+
+    private static func isUnreachable(_ echo: ChatEcho?) -> Bool {
+        if case let .refused(code, _)? = echo { return code == ChatConversationModel.unreachableCode }
+        return false
+    }
+
+    /// Merges messages back into the field ahead of what it holds (`ChatComposerDraft.followed(by:)`).
+    private func restore(_ messages: [ChatQueuedMessage]) {
+        // The frozen files go back ahead of the staged ones, last message first so the first ends up first.
+        for key in messages.compactMap(\.shellFiles?.key).reversed() { shellFileHooks?.restore(key) }
+        let returned = messages.map(\.draft).reduce(ChatComposerDraft()) { $0.followed(by: $1) }
+        // A message the engine may have taken that becomes the whole field keeps its key (`absorb`).
+        absorb(returned)
+    }
+
+    /// The field, whole: what a shell keeps as the chat's draft while another chat is on screen. A file being removed
+    /// is already out: the engine discards it whatever the answer, so a draft opened again never sends it.
+    public var keptDraft: ChatComposerDraft {
+        let content = currentContent()
+        return ChatComposerDraft(text: draft, quotes: quotes, attachments: sendableAttachments, mentions: mentions, skill: skill,
+                                 hasShellFiles: hasShellAttachments,
+                                 clientKey: unanswered?.content == content ? unanswered?.key : nil)
+    }
+
+    /// Takes `sent` (a Send of this chat applied after it was left, `onLateApplied`) out of the field.
+    public func dropApplied(_ sent: ChatComposerDraft) {
+        let rest = keptDraft.removing(sent)
+        draft = rest.text
+        quotes = rest.quotes
+        attachments = rest.attachments
+        mentions = rest.mentions
+        skill = rest.skill
+        if let key = sent.clientKey, unanswered?.key == key { unanswered = nil }
+    }
+
+    /// Puts `kept` into the field ahead of what it holds (into an empty field: the field becomes `kept`); the field's
+    /// own skill wins.
+    public func absorb(_ kept: ChatComposerDraft) {
+        let merged = kept.followed(by: keptDraft)
+        draft = merged.text
+        quotes = merged.quotes
+        attachments = merged.attachments
+        mentions = merged.mentions
+        skill = merged.skill
+        // The field is exactly a message the engine may have taken: Send repeats its key.
+        if let key = merged.clientKey { unanswered = (key, currentContent()) }
+    }
+
+    /// The field's files that go with a message: not the ones being removed (the engine discards them).
+    private var sendableAttachments: [ChatComposerAttachment] {
+        attachments.filter { !removing.contains($0.id) }
+    }
+
+    /// What the field would send now.
+    private func currentContent() -> SentContent {
+        SentContent(draft: draft, quotes: quotes, attachmentIDs: sendableAttachments.map(\.id),
+                    mentions: ComposerPickerModel.liveMentions(text: draft, mentions: mentions), skill: skill,
+                    editing: editing)
+    }
+
+    /// Waits for the files dropped or pasted just before Send: they go with it. A refused one leaves its reason,
+    /// which stays after the message went.
+    private func waitForImports() async -> String? {
+        guard !importing.isEmpty else { return nil }
+        lastImportRefusal = nil
+        isWaitingForAttachments = true
+        await withCheckedContinuation { importWaiters.append($0) }
+        isWaitingForAttachments = false
+        return lastImportRefusal
+    }
+
+    private static func turnRequest(
+        conversationID: Int64,
+        content: SentContent,
+        text: String,
+        routing: ChatRouting?,
+        screenContext: String?,
+        clientKey: String,
+        projectID: Int64?
+    ) -> ChatTurnRequest {
+        ChatTurnRequest(
+            conversationID: conversationID,
+            mode: content.editing == nil ? .send : .edit,
+            messageID: content.editing,
+            text: text,
+            attachmentIDs: content.attachmentIDs,
+            routing: routing,
+            compose: content.skill == nil && content.mentions.isEmpty
+                ? nil : ChatCompose(skill: content.skill, mentions: content.mentions),
+            screenContext: screenContext,
+            clientKey: clientKey,
+            projectID: projectID,
+            draft: ChatTurnDraft(text: content.draft, quotes: content.quotes.map(\.quote),
+                                 quoteIDs: content.quotes.map(\.id))
+        )
+    }
+
     /// Sends a fixed owner text the owner pressed — a fallback's `chat_turn`, a question card's answers — as its own
     /// message, leaving the draft as it is. Refused, it goes into the field so it is not lost.
     public func sendFixed(_ text: String) async {
         guard conversation.reachability == .connected, !conversation.isGone, !isSending, !conversation.isTurnRunning,
               let conversationID = conversation.conversationID else { return }
         isSending = true
-        defer { isSending = false }
+        // A queued head held back by this send looks again when it ends.
+        defer {
+            isSending = false
+            checkQueue()
+        }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: text, clientKey: UUID().uuidString)
         switch await conversation.sendTurn(request) {
         case .applied?:
@@ -263,7 +710,11 @@ public final class ChatComposerModel {
         guard !ids.isEmpty, conversation.reachability == .connected, !conversation.isGone, !isSending,
               !conversation.isTurnRunning, let conversationID = conversation.conversationID else { return false }
         isSending = true
-        defer { isSending = false }
+        // A queued head held back by this send looks again when it ends.
+        defer {
+            isSending = false
+            checkQueue()
+        }
         let request = ChatTurnRequest(conversationID: conversationID, mode: .send, text: "", artifactCommentIDs: ids,
                                       clientKey: UUID().uuidString)
         switch await conversation.sendTurn(request) {
@@ -439,7 +890,7 @@ public final class ChatComposerModel {
     }
 
     /// What is left of the field after the sent text was applied: what the owner typed meanwhile.
-    static func remainder(of current: String, after sent: String) -> String {
+    nonisolated static func remainder(of current: String, after sent: String) -> String {
         guard current != sent else { return "" }
         guard current.hasPrefix(sent) else { return current }
         return String(current.dropFirst(sent.count)).trimmingCharacters(in: .whitespacesAndNewlines)

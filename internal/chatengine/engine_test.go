@@ -535,6 +535,77 @@ func TestChatengine_SendAfterStopReplaysSavedText(t *testing.T) {
 	})
 }
 
+// TestChatengine_TurnEventsKeepTheLeaseAndTheReplyInStep: a turn's start
+// (the lease and the `partial` reply are one transaction) reaches a
+// subscriber as the lease-setting conversation_update first, then the reply's
+// upsert, so a live reply is never seen without the lease; its end (the final
+// status and the lease release are one transaction) as the reply's final
+// upsert first, then the lease-clearing update, so a client that sees the
+// lease gone reads the reply's final status. A stop whose final text equals
+// the streamed one sends no upsert after the lease-clearing update: the reply
+// stays `partial`.
+func TestChatengine_TurnEventsKeepTheLeaseAndTheReplyInStep(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(map[bool]string{false: "complete", true: "stop"}[stop], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newRig(t, fakeOpts{block: true, text: "half"})
+				c := newConversation(t, g.d)
+				sub := g.r.Subscribe(Target{Conversation: c}, Client{Kind: "mac"})
+				defer sub.Close()
+				synctest.Wait()
+				drain(sub)
+				st, err := g.r.Turn(context.Background(), turnReq(c, "q", ""))
+				require.NoError(t, err)
+				synctest.Wait()
+				time.Sleep(FeedCoalesce)
+				synctest.Wait()
+				leased, replied := false, false
+				for _, ev := range drain(sub) {
+					require.NotEqual(t, EventSnapshot, ev.Type, "a turn's start comes as events")
+					switch {
+					case ev.Type == EventConversationUpdate && ev.ConversationUpdate.Lease != nil:
+						leased = true
+					case ev.Type == EventMessageUpsert && ev.Message.ID == st.AssistantMessageID:
+						require.True(t, leased, "the lease-setting update comes before the live reply")
+						replied = true
+					}
+				}
+				require.True(t, replied, "the live reply came")
+
+				if stop {
+					ok, err := g.r.Cancel(c, st.TurnID)
+					require.NoError(t, err)
+					require.True(t, ok)
+				} else {
+					g.f.all()[0].finish()
+				}
+				synctest.Wait()
+				time.Sleep(time.Second)
+				synctest.Wait()
+
+				status, cleared := "", false
+				for _, ev := range drain(sub) {
+					require.NotEqual(t, EventSnapshot, ev.Type, "a turn's end comes as events")
+					switch {
+					case ev.Type == EventMessageUpsert && ev.Message.ID == st.AssistantMessageID:
+						require.False(t, cleared, "the reply's upsert comes before the lease-clearing update")
+						status = ev.Message.Status
+					case ev.Type == EventConversationUpdate && ev.ConversationUpdate.Lease == nil:
+						cleared = true
+					}
+				}
+				require.True(t, cleared, "the lease-clearing conversation_update came")
+				if stop {
+					r, _ := readRow(t, g.d, st.AssistantMessageID)
+					assert.Equal(t, chatstore.StatusPartial, r.status)
+				} else {
+					assert.Equal(t, chatstore.StatusComplete, status)
+				}
+			})
+		})
+	}
+}
+
 // TestChatengine_FailedReadRetriesNeverFakes: while the subscription's reads
 // fail it sends nothing — no empty snapshot standing in for the chat — and
 // tries again each window, so the snapshot and a turn's final status still

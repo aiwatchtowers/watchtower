@@ -91,6 +91,8 @@ struct ChatConversationView: View {
         }
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
+        // A new chat saved by its first turn: its late returns now come under the conversation's id.
+        .onChange(of: conversation.conversationID) { _, id in if let id { center.register(composer, for: id) } }
         .onChange(of: alertScreen) { old, new in
             if let old { env.navigation.screenDisappeared(old) }
             if let new { env.navigation.screenAppeared(new) }
@@ -98,10 +100,17 @@ struct ChatConversationView: View {
         .onAppear {
             if let alertScreen { env.navigation.screenAppeared(alertScreen) }
             center.composerAppeared(composer)
+            center.register(composer, for: conversation.conversationID ?? route.id)
+            composer.rejoin()
         }
         .onDisappear {
             if let alertScreen { env.navigation.screenDisappeared(alertScreen) }
             center.composerDisappeared(composer)
+            // Leaving the chat (popped, or another screen pushed over it) puts the queued messages back into the
+            // kept draft; the camera's full-screen cover only pauses them (sheets do not fire this).
+            guard !camera else { return }
+            composer.leave()
+            keepDraft()
         }
     }
 
@@ -291,7 +300,8 @@ struct ChatConversationView: View {
     }
 
     private func keepDraft() {
-        center.keepDraft(conversation.conversationID ?? 0, text: composer.draft, quotes: composer.quotes)
+        center.keepDraft(conversation.conversationID ?? 0, text: composer.draft, quotes: composer.quotes,
+                         clientKey: composer.keptDraft.clientKey)
     }
 
     // MARK: - Files

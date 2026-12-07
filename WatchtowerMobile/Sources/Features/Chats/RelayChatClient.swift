@@ -417,16 +417,26 @@ final class RelayChatClient: ChatClient {
         // first. Only that turn carries the draft: a fixed reply (a question card's answer, a fallback's `chat_turn`)
         // sends its text alone and leaves the staged files in the draft.
         let takesDraftFiles = request.draft != nil && (mode == .send || mode == .edit)
-        let files = takesDraftFiles ? center?.drafts.draft(request.conversationID).attachments ?? [] : []
+        // A queued message carries only the files frozen with it, never the pills staged since.
+        let frozenKey = request.draft?.frozenFilesKey
+        let files: [ComposerAttachment] = if let frozenKey {
+            center?.drafts.frozenFiles(frozenKey) ?? []
+        } else if takesDraftFiles {
+            center?.drafts.draft(request.conversationID).attachments ?? []
+        } else {
+            []
+        }
         let draft = request.draft.map { draft in ChatDraft(text: draft.text, quotes: draft.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
             conversationID: request.conversationID, mode: mode, messageID: request.messageID, text: request.text,
             attachments: files, projectID: request.projectID, routing: request.routing, draft: draft,
-            attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false
+            attachmentIDs: request.attachmentIDs, compose: request.compose, restoresDraft: false,
+            queued: request.draft?.queued ?? false
         )
         let outcome = await sender.sendTurn(send, clientKey: request.clientKey) { [weak self] id in self?.newChatCreated(id) }
         switch outcome {
         case let .applied(conversation, result):
+            if let frozenKey { center?.drafts.forgetFrozenFiles(frozenKey) }
             guard case .turn(let started)? = Self.decode(.turn(request), result) else { return .applied(.none) }
             return .applied(.turn(ChatTurnStarted(
                 userMessageID: started.userMessageID, assistantMessageID: started.assistantMessageID, turnID: started.turnID,
