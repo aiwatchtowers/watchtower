@@ -297,15 +297,18 @@ final class CodeIndexCenter {
         }
         let runID = session.beginRun(.full(process))
         let total = index.files.count
-        index.beginFullRun()
         index.state = .indexing(done: 0, total: total)
-        process.streamDecodedLines(as: CodeIndexLine.self) { [weak session] lines in
+        // The upserts, the prune at the done line and the corpus compaction
+        // run in the stream task; the main actor only swaps each result in.
+        let builder = index.makeFullRunBuilder()
+        process.streamDecodedLines(as: CodeIndexLine.self) { lines in
+            await builder.apply(lines)
+        } onBatch: { [weak session] batch in
             guard let session, session.isCurrent(runID) else { return }
-            index.applyIndexLines(lines, from: .fullRun)
-            session.fullRunLines += lines.count
-            if lines.contains(where: \.isDone) {
+            index.publish(batch)
+            session.fullRunLines += batch.lineCount
+            if batch.finished {
                 session.fullRunFinished = true
-                index.finishFullRun()
                 index.state = .ready
             } else {
                 index.state = .indexing(done: session.fullRunLines, total: total)

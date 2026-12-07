@@ -64,6 +64,102 @@ final class WorkbenchCodeIndexTests: XCTestCase {
         XCTAssertEqual(index.filesRevision, 3, "the run dropped c.swift")
     }
 
+    /// A full run's batches applied off the main actor (`CodeIndexFullRunBuilder`) and published leave the same
+    /// index as the same batches applied in place: files and their order, the revision, the rules error, symbols,
+    /// languages, Open Quickly's answers and the corpus — prune at the done line included.
+    func testAFullRunBuiltOffTheMainActorMatchesOneAppliedInPlace() async {
+        let before: [CodeIndexLine] = [
+            file("a.swift", [symbol("Old", .class, "a.swift")]),
+            file("gone.swift", [symbol("Gone", .function, "gone.swift")]),
+            file("lib/x.go", lang: "go")
+        ]
+        let batches: [[CodeIndexLine]] = [
+            [file("a.swift", [symbol("Buffer", .class, "a.swift"), symbol("save", .method, "a.swift", line: 4)])],
+            [],
+            [
+                file("b.swift", [symbol("save", .function, "b.swift")]),
+                .file(CodeIndexFileResult(file: "lib/x.go", lang: "go", symbols: [], skipped: true))
+            ],
+            [file("README.md", lang: "markdown", [symbol("Intro", .module, "README.md", outline: true)]),
+             .done(CodeIndexDone(files: 3, symbols: 3, ms: 1, rulesError: "bad YAML"))]
+        ]
+        let inPlace = WorkbenchCodeIndex()
+        let built = WorkbenchCodeIndex()
+        for index in [inPlace, built] { index.applyIndexLines(before, from: .update) }
+
+        inPlace.beginFullRun()
+        for (n, lines) in batches.enumerated() {
+            inPlace.applyIndexLines(lines, from: .fullRun)
+            if n == batches.count - 1 { inPlace.finishFullRun() }
+        }
+
+        let builder = built.makeFullRunBuilder()
+        var finished: [Bool] = []
+        for lines in batches {
+            let batch = await builder.apply(lines)
+            XCTAssertEqual(batch.lineCount, lines.count)
+            finished.append(batch.finished)
+            built.publish(batch)
+        }
+        XCTAssertEqual(finished, [false, false, false, true], "only the batch with the done line finishes the run")
+
+        XCTAssertEqual(built.files, inPlace.files)
+        XCTAssertEqual(built.files, ["a.swift", "b.swift", "README.md"], "the run pruned gone.swift and the skipped lib/x.go")
+        XCTAssertEqual(built.filesRevision, inPlace.filesRevision)
+        XCTAssertEqual(built.rulesError, "bad YAML")
+        XCTAssertEqual(built.corpusSlotCount, inPlace.corpusSlotCount)
+        for name in ["save", "Buffer", "Old", "Gone", "Intro"] {
+            XCTAssertEqual(built.symbols(named: name), inPlace.symbols(named: name), name)
+        }
+        for path in ["a.swift", "b.swift", "README.md", "gone.swift", "lib/x.go"] {
+            XCTAssertEqual(built.symbols(in: path), inPlace.symbols(in: path), path)
+            XCTAssertEqual(built.definitionLanguage(of: path), inPlace.definitionLanguage(of: path), path)
+        }
+        for query in ["", "sav", "buf", "a.sw", "intro"] {
+            XCTAssertEqual(built.query(query, scope: .all, boosts: .none), inPlace.query(query, scope: .all, boosts: .none), query)
+        }
+    }
+
+    /// The builder works on its own copy: the index answers from what was published, so a batch not yet published
+    /// (or one of a run dropped as stale) changes nothing; an empty batch publishes the index unchanged.
+    func testAFullRunChangesTheIndexOnlyWhenABatchIsPublished() async {
+        let index = WorkbenchCodeIndex()
+        index.applyIndexLines([file("a.swift", [symbol("A", .class, "a.swift")]), file("b.swift")], from: .update)
+        let builder = index.makeFullRunBuilder()
+
+        let empty = await builder.apply([])
+        XCTAssertEqual(empty.lineCount, 0)
+        XCTAssertFalse(empty.finished)
+        index.publish(empty)
+        XCTAssertEqual(index.files, ["a.swift", "b.swift"])
+        XCTAssertEqual(index.filesRevision, 1, "an empty batch changes no membership")
+
+        let unpublished = await builder.apply([file("c.swift"), .done(CodeIndexDone(files: 1, symbols: 0, ms: 1))])
+        XCTAssertTrue(unpublished.finished)
+        XCTAssertEqual(index.files, ["a.swift", "b.swift"], "nothing changes before the batch is published")
+        XCTAssertEqual(index.symbols(named: "A").map(\.path), ["a.swift"])
+
+        index.publish(unpublished)
+        XCTAssertEqual(index.files, ["c.swift"], "the done line pruned what the run did not list")
+        XCTAssertEqual(index.filesRevision, 3, "c.swift joined and the prune at the done line: one bump each, as in place")
+        XCTAssertEqual(index.symbols(named: "A"), [])
+    }
+
+    /// A run abandoned after some batches keeps what it published; the next update applies on top of it with no
+    /// prune left pending from the abandoned run.
+    func testAnAbandonedFullRunKeepsWhatItPublished() async {
+        let index = WorkbenchCodeIndex()
+        index.applyIndexLines([file("a.swift"), file("b.swift")], from: .update)
+        let builder = index.makeFullRunBuilder()
+        index.publish(await builder.apply([file("c.swift")]))
+        index.abandonFullRun()
+        XCTAssertEqual(index.files, ["a.swift", "b.swift", "c.swift"])
+        index.finishFullRun()
+        XCTAssertEqual(index.files, ["a.swift", "b.swift", "c.swift"], "no prune is left pending")
+        index.applyIndexLines([.deleted("a.swift")], from: .update)
+        XCTAssertEqual(index.files, ["b.swift", "c.swift"])
+    }
+
     /// Ruling R31: go to definition searches text only in a file whose
     /// language the index does not read.
     func testTheDefinitionLanguageOfAFileAsTheCLIReportedIt() {
