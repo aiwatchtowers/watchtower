@@ -81,6 +81,10 @@ final class CodeCLIProcessTests: XCTestCase {
     func testPreparedBatchesArriveInOrderBeforeTheExit() async throws {
         struct Numbered: Decodable, Sendable { let n: Int }
         let process = try shell("for n in 1 2 3 4 5 6; do echo \"{\\\"n\\\":$n}\"; sleep 0.02; done")
+        addTeardownBlock {
+            process.terminateGroup()
+            _ = await process.exitStatus
+        }
         var events: [String] = []
         let exited = expectation(description: "exit")
         process.streamDecodedLines(as: Numbered.self) { lines in
@@ -106,6 +110,10 @@ final class CodeCLIProcessTests: XCTestCase {
         let script = "for n in $(seq 1 200); do echo \"{\\\"file\\\":\\\"f$n.go\\\",\\\"lang\\\":\\\"go\\\",\\\"symbols\\\":[]}\"; done; "
             + "echo '{\"done\":true,\"files\":200,\"symbols\":0,\"ms\":1}'"
         let process = try shell(script)
+        addTeardownBlock {
+            process.terminateGroup()
+            _ = await process.exitStatus
+        }
         let index = WorkbenchCodeIndex()
         let builder = index.makeFullRunBuilder()
         var batches: [(lines: Int, finished: Bool)] = []
