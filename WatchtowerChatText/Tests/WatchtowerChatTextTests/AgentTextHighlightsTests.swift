@@ -123,6 +123,37 @@ final class AgentTextHighlightsTests: XCTestCase {
         XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "domain-kpi-v2"))
     }
 
+    /// The quote and space variants of a whole code token: one pair of matching quotes comes off, nothing else.
+    func testCodeSpanQuoteAndSpaceVariants() {
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "'#12'")?.kind, .ref(12))
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: " \"10:05\" ")?.kind, .time)
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: " \"10:05\" ")?.text, "10:05")
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "\"PR #7\"")?.kind, .pullRequest(7))
+        let code = " '4d434597' "
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: code).map { String(code[$0.range]) }, "4d434597")
+        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "\"4d434597'"), "quotes that do not match stay")
+        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "\"\"\"#12\"\"\""), "only one pair comes off")
+        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "\""))
+        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "\"\""))
+        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "   "))
+        XCTAssertNil(AgentTextHighlights.codeSpan(inCode: "#12 #13"), "two refs are not one token")
+    }
+
+    /// The v2 patterns (dates, times, `PR #N` / `ask #N`) keep the scan linear on a long unspaced line.
+    func testScanStepsStayLinearWithTheNewKinds() {
+        func steps(_ copies: Int) -> Int {
+            let line = String(repeating: #"{"at":"2026-11-16 10:05","ref":"PR #12","q":"ask #9"},"#, count: copies)
+            var steps = 0
+            _ = AgentTextHighlights.spans(inPlain: line, steps: &steps)
+            XCTAssertLessThanOrEqual(steps, 4 * line.utf16.count, "steps stay linear in the text")
+            return steps
+        }
+        let small = steps(1_000)
+        let large = steps(2_000)
+        XCTAssertGreaterThan(small, 0)
+        XCTAssertLessThanOrEqual(Double(large) / Double(small), 2.2)
+    }
+
     func testOnlyTheOldKindsOpen() {
         XCTAssertTrue([.ref(1), .hash, .path, .command].allSatisfy { (kind: AgentTextHighlights.Kind) in kind.opens })
         XCTAssertFalse([.time, .pullRequest(1), .ask(1)].contains { (kind: AgentTextHighlights.Kind) in kind.opens })
