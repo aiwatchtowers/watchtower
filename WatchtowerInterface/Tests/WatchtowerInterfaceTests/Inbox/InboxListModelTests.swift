@@ -359,6 +359,31 @@ final class InboxListModelTests: XCTestCase {
         XCTAssertNil(entries[1].refKey, "a reminder is one row, not an exploded ref")
     }
 
+    /// Home switches §1 "The split": a reminder the Needs approval recipe
+    /// draws is aged by its `remind_at` (the stamp of its reminder ref, Go's
+    /// `approvalStamp`), never by its artifact's write. A redrawn reminder
+    /// due 10 days ago sits under Older reading "10 d"; without a ref stamp
+    /// the card's stamp stands.
+    func testRecipeReminderIsStampedByItsRemindAt() throws {
+        func recipe(_ id: String, remindAt: String, older: Int) throws -> Card {
+            var card = try Fix.artifact(
+                id, stamp: "2026-11-16T11:00:00Z", unread: true, waiting: 1, waitingOlder: older, group: .waiting,
+                refs: [Fix.ref(.reminder, Int64(id.dropFirst()) ?? 0) { $0.stamp = remindAt }]
+            )
+            card.automation?.builtinID = "needs-approval"
+            return card
+        }
+        let stale = try recipe("o51", remindAt: "2026-11-06T12:00:00Z", older: 1)
+        let unstamped = try recipe("o52", remindAt: "", older: 0)
+        let list = try model(Fix.feed(folders: [Fix.root], cards: [stale, unstamped]))
+        let waiting = try XCTUnwrap(list.groups.first { $0.group == .waiting })
+        let staleRow = try XCTUnwrap(waiting.olderFold?.entries.first { $0.id == "o51" }, "Go's flag puts it under Older")
+        XCTAssertEqual(staleRow.stamp, try Fix.date("2026-11-06T12:00:00Z"))
+        XCTAssertTrue(staleRow.meta.hasSuffix("10 d"), staleRow.meta)
+        let unstampedRow = try XCTUnwrap(waiting.entries.first { $0.id == "o52" })
+        XCTAssertEqual(unstampedRow.stamp, try Fix.date("2026-11-16T11:00:00Z"), "no ref stamp: the card's")
+    }
+
     /// A recipe card with neither a reminder ref nor a proposal (Go's
     /// `TestNeedsApproval_MixedOrderMatchesSwift` o102) is a reminder by
     /// construction (Go's `approvalCard`): a reminder row and rank, its age,

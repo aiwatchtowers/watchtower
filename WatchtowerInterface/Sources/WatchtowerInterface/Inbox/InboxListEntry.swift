@@ -179,18 +179,30 @@ extension InboxListEntry {
 
     /// A due reminder, "reminder". A native reminder's stamp is its due time
     /// ("today 4:00 PM") and it offers Done; the Needs approval recipe's card
-    /// is stamped with its output's write, so it shows that age instead, and
-    /// offers Done only when it carries the reminder's ref (else no step).
+    /// shows an age instead (`reminderStamp`), and offers Done only when it
+    /// carries the reminder's ref (else no step).
     static func reminder(_ card: Card, now: Date, timeZone: TimeZone) -> Self {
         let native = card.cardKind == .reminder
+        let stamp = reminderStamp(card)
         let meta = native
-            ? InboxTime.parse(card.stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? ""
-            : age(card.stamp, now: now)
+            ? InboxTime.parse(stamp).map { TowerText.reminderDue($0, now: now, timeZone: timeZone) } ?? ""
+            : age(stamp, now: now)
         let hasRef = native || card.refFacts.contains { $0.kind == .reminder }
         return Self(
-            waiting: card, symbol: "clock", tint: .blue, title: card.title,
+            waiting: card, stamp: stamp, symbol: "clock", tint: .blue, title: card.title,
             meta: meta, nextStep: hasRef ? TowerText.done : nil, detail: TowerText.reminderDetail
         )
+    }
+
+    /// The time a reminder is aged by (Home switches §1 "The split", Go's
+    /// `approvalStamp`): its `remind_at`. A native card is stamped with it;
+    /// a card the Needs approval recipe draws is stamped with its artifact's
+    /// write, so it reads the stamp of its reminder ref (Go's `remind_at`),
+    /// else (no such ref, or an empty stamp) the card's.
+    static func reminderStamp(_ card: Card) -> String {
+        guard card.cardKind != .reminder,
+              let ref = card.refFacts.first(where: { $0.kind == .reminder && !$0.stamp.isEmpty }) else { return card.stamp }
+        return ref.stamp
     }
 
     /// One waiting ref row of a card (P3): its own words and its source
