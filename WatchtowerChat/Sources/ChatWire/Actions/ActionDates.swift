@@ -18,10 +18,35 @@ enum ActionDates {
             .string(from: date)
     }
 
+    /// The whole value must be one of the two shapes, and its calendar fields must survive a round trip: Foundation's
+    /// formatters ignore trailing text and roll an impossible date ("2026-02-31") into the next month, where Go refuses
+    /// both.
     static func parse(_ text: String, timeZone: TimeZone) -> Date? {
         let value = text.trimmingCharacters(in: .whitespaces)
-        if let date = rfc3339.date(from: value) ?? rfc3339Fractional.date(from: value) { return date }
-        return formatter("yyyy-MM-dd'T'HH:mm", calendar: posixCalendar(timeZone), locale: posix).date(from: value)
+        let fieldsLayout = "yyyy-MM-dd'T'HH:mm"
+        if value.wholeMatch(of: localShape) != nil {
+            let local = formatter(fieldsLayout, calendar: posixCalendar(timeZone), locale: posix)
+            guard let date = local.date(from: value), local.string(from: date) == value else { return nil }
+            return date
+        }
+        guard let match = value.wholeMatch(of: rfc3339Shape),
+              let date = rfc3339.date(from: value) ?? rfc3339Fractional.date(from: value),
+              let zone = offsetZone(String(match.output.zone)) else { return nil }
+        let stated = formatter("yyyy-MM-dd'T'HH:mm:ss", calendar: posixCalendar(zone), locale: posix)
+        return stated.string(from: date) == String(match.output.fields) ? date : nil
+    }
+
+    private nonisolated(unsafe) static let localShape = #/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/#
+    private nonisolated(unsafe) static let rfc3339Shape =
+        #/(?<fields>\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2})(?:\.\d+)?(?<zone>[Zz]|[+-]\d{2}:\d{2})/#
+
+    /// The zone an RFC 3339 offset names ("Z", "+01:00").
+    private static func offsetZone(_ offset: String) -> TimeZone? {
+        if offset == "Z" || offset == "z" { return TimeZone(secondsFromGMT: 0) }
+        let sign = offset.hasPrefix("-") ? -1 : 1
+        let parts = offset.dropFirst().split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 else { return nil }
+        return TimeZone(secondsFromGMT: sign * (parts[0] * 3600 + parts[1] * 60))
     }
 
     private static let rfc3339: ISO8601DateFormatter = {

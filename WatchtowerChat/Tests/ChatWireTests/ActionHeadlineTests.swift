@@ -118,6 +118,12 @@ final class ActionHeadlineTests: XCTestCase {
         XCTAssertEqual(short("2027-01-04T08:30:00+01:00"), "Mon 4 Jan 2027 08:30", "another year names it")
         XCTAssertEqual(short("tomorrow at ten"), "tomorrow at ten", "garbage is shown as it came")
         XCTAssertEqual(short(""), "")
+        XCTAssertEqual(short("2026-12-07T10:00:00Z trailing"), "2026-12-07T10:00:00Z trailing", "trailing text: raw")
+        XCTAssertEqual(short("2026-12-07T10:00junk"), "2026-12-07T10:00junk", "trailing text: raw")
+        XCTAssertEqual(short("2026-02-31T10:00:00Z"), "2026-02-31T10:00:00Z", "31 February is not rolled into March")
+        XCTAssertEqual(short("2026-02-31T10:00"), "2026-02-31T10:00", "31 February is not rolled into March")
+        XCTAssertEqual(short("2026-12-07T25:00:00+01:00"), "2026-12-07T25:00:00+01:00", "hour 25: raw")
+        XCTAssertEqual(short("2026-12-07T05:30:00-04:30"), "Mon 7 Dec 11:00", "a half-hour negative offset")
     }
 
     func testDisplayLinesFormatTheReminderAndSummaryLinesKeepTheRawValue() {
