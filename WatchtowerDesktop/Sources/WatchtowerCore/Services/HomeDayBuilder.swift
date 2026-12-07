@@ -157,6 +157,30 @@ package enum HomeDayScroll {
     }
 }
 
+/// Whether Day's scroll view, when it is born (the body stopped fitting),
+/// scrolls for the state it is born into. Armed on open and by a switch
+/// change, a date rollover or an expand; disarmed once the body is shown
+/// fitting, and by the scroll it arms. So a routine reload that makes the
+/// body overflow never scrolls (spec: auto-scroll only on open, a switch
+/// change or a date rollover).
+package struct HomeDayAppearScroll: Equatable, Sendable {
+    package private(set) var armed = true
+
+    package init() {}
+
+    /// A switch change, a date rollover or an expand: the next birth scrolls.
+    package mutating func arm() { armed = true }
+
+    /// The body is shown fitting: nothing waits to be scrolled for.
+    package mutating func fitted() { armed = false }
+
+    /// The scroll view is born: true when it scrolls; once per arming.
+    package mutating func born() -> Bool {
+        defer { armed = false }
+        return armed
+    }
+}
+
 /// Week's expanded day: one at a time, view state only (never persisted).
 package enum HomeWeekExpansion {
     /// A tap on `tapped`: expands it, or collapses it when it is the one open.

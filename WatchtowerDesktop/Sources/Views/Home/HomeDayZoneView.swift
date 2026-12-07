@@ -155,6 +155,8 @@ struct HomeDayContent: View {
     let onToggleDay: (Date) -> Void
     /// Every scroll event Day raises, before its target is resolved (a test seam).
     var onScrollEvent: (HomeDayScrollEvent) -> Void = { _ in }
+    /// Whether the scroll view scrolls when it is born (`HomeDayAppearScroll`).
+    @State private var appearScroll = HomeDayAppearScroll()
 
     /// Day's floor holds six hour rows.
     static let floorHours = 6
@@ -193,18 +195,29 @@ struct HomeDayContent: View {
                 // block), else the same body in a scroll view at 44 pt per hour.
                 ViewThatFits(in: .vertical) {
                     dayBody(calendarFailed: calendarFailed, stretch: true)
+                        .onAppear { appearScroll.fitted() }
                     ScrollView(.vertical) {
                         dayBody(calendarFailed: calendarFailed, stretch: false)
                     }
-                    // The scroll view is born when the body stops fitting — on
-                    // open, after a switch, or after an expand made Week taller
-                    // — so it scrolls for the state it is born into.
-                    .onAppear { scroll(appearEvent, proxy) }
+                    // The scroll view is born when the body stops fitting. Born
+                    // on open, after a switch, or after an expand made Week
+                    // taller, it scrolls for the state it is born into; born by
+                    // a reload, it keeps the top.
+                    .onAppear { if appearScroll.born() { scroll(appearEvent, proxy) } }
                 }
                 // Outside `ViewThatFits`, so a change that swaps its branch still scrolls.
-                .onChange(of: view) { scroll(.switched, proxy) }
-                .onChange(of: day.today.day) { scroll(.dateRolled, proxy) }
-                .onChange(of: expandedDay) { _, new in scroll(new.map { .expanded($0) } ?? .collapsed, proxy) }
+                .onChange(of: view) {
+                    appearScroll.arm()
+                    scroll(.switched, proxy)
+                }
+                .onChange(of: day.today.day) {
+                    appearScroll.arm()
+                    scroll(.dateRolled, proxy)
+                }
+                .onChange(of: expandedDay) { _, new in
+                    if new != nil { appearScroll.arm() }
+                    scroll(new.map { .expanded($0) } ?? .collapsed, proxy)
+                }
             }
             // The floor (six hour rows), and as tall as the block allows.
             .frame(minHeight: Self.bodyFloor, maxHeight: .infinity, alignment: .top)

@@ -240,6 +240,25 @@ extension HomeViewTests {
         }
     }
 
+    /// Day's scroll view is born whenever the body stops fitting; it
+    /// scrolls only when open, a switch change, a date rollover or an expand
+    /// armed it, never when a routine reload made a fitting body overflow.
+    func testDayScrollViewBornByAReloadKeepsItsPlace() {
+        var opened = HomeDayAppearScroll()
+        XCTAssertTrue(opened.born(), "born on open: scrolls to now")
+        XCTAssertFalse(opened.born(), "born again by a reload: keeps its place")
+
+        var fitting = HomeDayAppearScroll()
+        fitting.fitted()
+        XCTAssertFalse(fitting.born(), "opened fitting, then a reload overflowed it")
+
+        fitting.arm()
+        XCTAssertTrue(fitting.born(), "a switch, a rollover or an expand scrolls")
+        fitting.arm()
+        fitting.fitted()
+        XCTAssertFalse(fitting.born(), "armed, then shown fitting: a later reload does not scroll")
+    }
+
     func testDayScrollsToNowOnOpenAndSwitch() {
         let day = Self.sampleDay()
         XCTAssertNotNil(day.today.nowLine)
