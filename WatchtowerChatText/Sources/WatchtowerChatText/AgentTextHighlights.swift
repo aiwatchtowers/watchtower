@@ -100,7 +100,8 @@ public enum AgentTextHighlights {
         return Span(range: range, kind: whole.kind, text: token)
     }
 
-    /// `codeSpan(inCode:)` with the plain text right before the code: a ref in code after `PR` / `ask` (any case, on
+    /// `codeSpan(inCode:)` with the text right before the code (the caller's choice of how much — the Mac render
+    /// passes a short look-back of plain, link and code text alike): a ref in code after `PR` / `ask` (any case, on
     /// the same line) is that phrase's kind, so ``PR `#1124` `` colours as the phrase and does not open target #1124.
     /// The span still covers the code token only.
     public static func codeSpan(inCode code: String, after plain: String) -> Span? {
