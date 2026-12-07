@@ -51,11 +51,15 @@ struct UpdateServicePureTests {
 
     @Test("flavored build never consults the public release feed")
     @MainActor
-    func flavoredBuildSkipsUpdateCheck() async {
+    func flavoredBuildSkipsUpdateCheck() async throws {
         // A flavored build carries a different baked-in credential set; picking
         // up a public-feed release would silently swap it for the default one.
         let svc = UpdateService()
         svc.buildFlavor = "b2"
+        let suite = "wt-update-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        svc.defaults = defaults
         // Traps instead of the live feed and the system notification center:
         // a regression fails here instead of fetching the real latest release
         // and crashing the test process on a real announcement.

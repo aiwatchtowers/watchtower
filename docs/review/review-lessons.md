@@ -3638,3 +3638,13 @@ Entry format:
 - rule-gap (candidate, dim 9): *a helper that reaches a private API through selectors checks `responds(to:)` for every selector and KVC key it uses, so a renamed one lands in the documented fail-safe branch, not in an Objective-C exception.*
 - rule-gap (candidate, dim 8): *a behaviour change on a surface whose prompt contract describes the old behaviour (`ArtifactsContract`: "no external links") files the prompt follow-up on the board in the same change.*
 - outcome: TBD
+
+## 2026-12-07 — fix/chat-highlights-followups (code ref after a `[PR](url)` / `[ask](url)` link reads as the phrase via a bounded `textBefore` lookback; #1170 workbench skill v26; #1181 UpdateService tests trap the live feed and notifications; 12 files +309/−30; panel: prosecutor (4) + codex (none, static) + code-reviewer + silent-failure + pr-test-analyzer; judge verified by reading, no runs) — verdict: approve
+
+- contested: whether reading "any run text" before inline code (link text, and now also a preceding code span's text) is a regression. Settled as an intended widening that fails safe: colour only, never a wrong click. It was undocumented and unpinned, so it is minor and needs a doc line plus a test. Four lanes raised it independently. [6]
+- false-positive: silent-failure M2 (the real `presentUpdateWindow` is reachable from a test). The seam is an optional that is nil by default, and every call site guards it with `guard let`. Check a seam's declared type before calling it a live surface. [7]
+- miss: none that only one lane caught. The prosecutor alone found the same bug class left open on the plain path (a plain `[PR](url) #7` is still a clickable ref). That one needs a follow-up, not a blocker, because the docs claim only the inline-code form. [6]
+- weak-dimension: none. Codex's static-only pass added nothing on a small Swift text-scanning change.
+- rule-gap (candidate, dim 3/4): *a doc comment that promises a bound ("up to N units", "stays linear") holds for the boundary-snapping code too. Snap a cut forward, inside the window, not backward past it, and the test asserts the documented bound, not the bound plus a fixture-specific slack.*
+- rule-gap (candidate, dim 7): *a test that stubs some seams of a service to keep it hermetic stubs all of the ones the regressed path writes through (here `defaults` as well as `fetchCheck`/`announce`), matching its siblings in the same change.*
+- outcome: TBD

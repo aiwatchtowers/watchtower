@@ -117,7 +117,7 @@ public enum AgentTextHighlights {
     /// `PR #N` / `ask #N` (any case), standing alone, the word and the ref on one line.
     private static let prefixedRefPattern = regex(#"(?i)(?<![\w])(PR|ask)[ \t]+#(\d{1,6})(?![\w])"#)
     /// `PR` / `ask` (any case) standing alone at the end of a stretch, a space or tab after it.
-    private static let phraseWordAtEnd = regex(#"(?i)(?<![\w])(PR|ask)[ \t]+$"#)
+    private static let phraseWordAtEnd = regex(#"(?i)(?<![\w])(PR|ask)[ \t]+\z"#)
     /// `#` and 1–6 digits at a word boundary, not inside a URL or a word (`issue#12`).
     private static let refPattern = regex(#"(?<![\w/#&])#(\d{1,6})(?![\w])"#)
     /// 7–40 lowercase hex characters standing alone (not part of a word, a path or a dotted version).

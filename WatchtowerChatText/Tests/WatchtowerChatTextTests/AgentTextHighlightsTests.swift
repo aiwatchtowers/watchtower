@@ -197,6 +197,7 @@ final class AgentTextHighlightsTests: XCTestCase {
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: " #1124 ", after: "PR ")?.text, "#1124")
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "#12", after: "task ")?.kind, .ref(12))
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "#12", after: "PR\n")?.kind, .ref(12))
+        XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "#12", after: "see PR \n")?.kind, .ref(12), "next line")
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "#12", after: "PR")?.kind, .ref(12))
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "#12", after: "sPR ")?.kind, .ref(12))
         XCTAssertEqual(AgentTextHighlights.codeSpan(inCode: "make test", after: "PR ")?.kind, .command)

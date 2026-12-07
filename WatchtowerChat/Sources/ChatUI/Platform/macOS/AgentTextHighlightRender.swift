@@ -106,8 +106,9 @@ enum AgentTextHighlightRender {
         }
     }
 
-    /// Every candidate span of the run, links left out. Inline code reads the text right before it — a link's
-    /// text included — so ``PR `#1124` `` and ``[PR](url) `#1124` `` are the phrase, not a ref
+    /// Every candidate span of the run, links left out. Inline code reads the text right before it — a link's or
+    /// another code span's text included — so ``PR `#1124` ``, ``[PR](url) `#1124` `` and `` `PR` `#1124` `` are the
+    /// phrase, not a ref
     /// (`codeSpan(inCode:after:)`).
     static func scan(_ text: NSAttributedString) -> [Found] {
         let string = text.string as NSString
@@ -127,12 +128,16 @@ enum AgentTextHighlightRender {
         }
     }
 
-    /// Up to `phraseLookback` UTF-16 units of the run right before `location`, whole characters only: enough for a
-    /// `PR ` / `ask ` word before inline code, and bounded so a run with many code spans stays linear.
+    /// At most `phraseLookback` UTF-16 units of the run right before `location` — plain, link and inline-code text
+    /// alike — whole characters only (a character cut by the window is left out): enough for a `PR ` / `ask ` word
+    /// before inline code, and bounded so a run with many code spans stays linear.
     static func textBefore(_ location: Int, in string: NSString) -> String {
         guard location > 0 else { return "" }
         var start = max(0, location - phraseLookback)
-        if start > 0 { start = string.rangeOfComposedCharacterSequence(at: start).location }
+        if start > 0 {
+            let character = string.rangeOfComposedCharacterSequence(at: start)
+            if character.location < start { start = min(NSMaxRange(character), location) }
+        }
         return string.substring(with: NSRange(location: start, length: location - start))
     }
 

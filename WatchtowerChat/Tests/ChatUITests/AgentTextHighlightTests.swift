@@ -342,11 +342,20 @@ final class AgentTextHighlightTests: XCTestCase {
         XCTAssertEqual(kind(of: "#5", in: text), .ref(5))
     }
 
+    /// Code text before code counts as a phrase word too; a long run before the phrase word does not hide it.
+    func testARefInCodeAfterPhraseCodeOrALongRunIsThePhrase() {
+        let long = String(repeating: "a long sentence before it, ", count: 4)
+        let base = runText("see `PR` `#12`, then `#13` `#14`; \(long)ask `#15`")
+        XCTAssertEqual(AgentTextHighlightRender.scan(base).map(\.span.kind), [.pullRequest(12), .ref(13), .ref(14), .ask(15)])
+    }
+
     /// The text read before inline code is bounded and cut on whole characters; a phrase word far back does not count.
     func testTheTextBeforeCodeIsBounded() {
         let string = ("PR " + String(repeating: "👍", count: 40) + " ") as NSString
         let before = AgentTextHighlightRender.textBefore(string.length, in: string)
-        XCTAssertLessThanOrEqual((before as NSString).length, AgentTextHighlightRender.phraseLookback + 1)
+        XCTAssertLessThanOrEqual((before as NSString).length, AgentTextHighlightRender.phraseLookback)
+        let marks = ("x" + String(repeating: "\u{0301}", count: 500) + " ") as NSString
+        XCTAssertEqual(AgentTextHighlightRender.textBefore(marks.length, in: marks), " ", "a long character cut is left out")
         XCTAssertFalse(before.contains("PR"))
         XCTAssertEqual(before.unicodeScalars.filter { $0.properties.isEmoji }.count, before.count - 1, "no half emoji")
         XCTAssertEqual(AgentTextHighlightRender.textBefore(0, in: string), "")
