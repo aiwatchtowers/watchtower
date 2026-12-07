@@ -36,8 +36,8 @@ enum ActionDates {
         return stated.string(from: date) == String(match.output.fields) ? date : nil
     }
 
-    private nonisolated(unsafe) static let localShape = #/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/#
-    private nonisolated(unsafe) static let rfc3339Shape =
+    nonisolated(unsafe) private static let localShape = #/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/#
+    nonisolated(unsafe) private static let rfc3339Shape =
         #/(?<fields>\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2})(?:\.\d+)?(?<zone>[Zz]|[+-]\d{2}:\d{2})/#
 
     /// The zone an RFC 3339 offset names ("Z", "+01:00").
