@@ -91,6 +91,26 @@ extension HomeViewTests {
         XCTAssertFalse(none.contains { $0.contains("older than 7 days are under") })
     }
 
+    /// Go counts rows this device hides (spec §8): with N or M above zero
+    /// and no row listed, the view never claims all clear; it offers the
+    /// Inbox instead.
+    func testCountWithoutVisibleRowsNeverAllClear() throws {
+        var opened: [HomeInboxDestination] = []
+        let new = Self.waitingView(try Self.waitingModel(new: 0, older: 0, newCount: 3)) { opened.append($0) }
+        let newTexts = try texts(new)
+        XCTAssertTrue(newTexts.contains("New · 3"), "\(newTexts)")
+        XCTAssertFalse(newTexts.contains("All clear — nothing waits for you."), "\(newTexts)")
+        try new.inspect().find(button: "3 more in Inbox ›").tap()
+
+        let older = Self.waitingView(try Self.waitingModel(new: 0, older: 0, olderCount: 4), view: .older) {
+            opened.append($0)
+        }
+        let olderTexts = try texts(older)
+        XCTAssertFalse(olderTexts.contains("Nothing older than 7 days."), "\(olderTexts)")
+        try older.inspect().find(button: "4 more in Inbox ›").tap()
+        XCTAssertEqual(opened, [.all, .allOlder])
+    }
+
     func testOlderEmpty() throws {
         let all = try texts(Self.waitingView(try Self.waitingModel(new: 7, older: 0), view: .older))
         XCTAssertTrue(all.contains("Nothing older than 7 days."), "\(all)")

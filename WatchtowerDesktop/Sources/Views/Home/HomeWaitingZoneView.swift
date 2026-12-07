@@ -352,7 +352,10 @@ struct HomeWaitingZoneView: View {
     @ViewBuilder
     private func newView(_ waiting: HomeWaitingModel) -> some View {
         let rows = waiting.rows(.new, cap: space.cap)
-        if rows.isEmpty {
+        if rows.isEmpty, waiting.newCount > 0 {
+            // Go counts rows this device hides: never "All clear" under "New · N".
+            moreButton("\(waiting.newCount) more in Inbox ›", .all)
+        } else if rows.isEmpty {
             allClearLine
         } else {
             rowList(rows, older: false)
@@ -371,7 +374,10 @@ struct HomeWaitingZoneView: View {
     @ViewBuilder
     private func olderView(_ waiting: HomeWaitingModel) -> some View {
         let rows = waiting.rows(.older, cap: space.cap)
-        if rows.isEmpty {
+        if rows.isEmpty, waiting.olderCount > 0 {
+            // Go counts rows this device hides: never "Nothing older" under "Older · M".
+            moreButton("\(waiting.olderCount) more in Inbox ›", .allOlder)
+        } else if rows.isEmpty {
             quietLine("Nothing older than 7 days.")
         } else {
             HStack(spacing: Spacing.regular) {
