@@ -53,6 +53,21 @@ final class HomeWaitingModelTests: XCTestCase {
         XCTAssertTrue(waiting.olderRows.isEmpty)
     }
 
+    /// Spec §1 "newest first by row stamp" across a card's rows: the Inbox
+    /// folds a card after five thread rows, Home does not, so a seventh row
+    /// that is the newest leads New and every row is listed.
+    func testNewestThreadRowPastTheInboxFoldLeads() throws {
+        var thread = try InboxListFeeds.threads(n: 7)
+        for index in thread.refFacts.indices {
+            thread.refFacts[index].stamp = stamp(TimeInterval(10 - index) * 3600)
+        }
+        thread.refFacts[6].stamp = stamp(60)
+        let waiting = model([thread])
+        XCTAssertEqual(waiting.newRows.count, 7)
+        XCTAssertEqual(waiting.newRows.first?.entry.refKey, InboxRefRowModel.key(thread.refFacts[6]))
+        XCTAssertEqual(waiting.newRows.first?.age, HomeAge.short(from: now.addingTimeInterval(-60), now: now))
+    }
+
     func testOlderOldestFirstReviewOnly() throws {
         let records = try approvable()
         var recent = try InboxListFeeds.olderApproval("a1", title: "Create target “Rotate acme keys”")

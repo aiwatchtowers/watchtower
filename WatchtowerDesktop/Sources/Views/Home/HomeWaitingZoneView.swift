@@ -78,9 +78,11 @@ struct HomeWaitingModel: Equatable {
         }
     }
 
-    /// Task 6's waiting group under All.
+    /// Task 6's waiting group under All, every card's thread rows unfolded:
+    /// Home sorts the rows by stamp, so a card's sixth row may be the newest.
     private static func waitingGroup(_ feed: Feed, now: Date, timeZone: TimeZone) -> InboxListGroup? {
-        InboxListModel(feed: feed, filter: .all, platform: .mac, hidden: InboxHiddenRows(), now: now, timeZone: timeZone)
+        InboxListModel(feed: feed, filter: .all, platform: .mac, hidden: InboxHiddenRows(), now: now, timeZone: timeZone,
+                       expanding: Set(feed.cards.map(\.id)))
             .groups.first { $0.group == .waiting }
     }
 
