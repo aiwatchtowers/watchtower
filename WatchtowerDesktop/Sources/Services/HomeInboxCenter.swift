@@ -45,6 +45,8 @@ final class HomeInboxCenter {
     @ObservationIgnored private let refreshAfterDismiss: () async -> Void
     /// A plan's fresh read is under way: a second press reads nothing.
     @ObservationIgnored private var planning = false
+    /// The app has a tower to read and write through (`screenTower`).
+    @ObservationIgnored private let hasTower: () -> Bool
 
     init(
         readFeed: @escaping () async -> Feed?,
@@ -53,7 +55,8 @@ final class HomeInboxCenter {
         retryTower: @escaping () async -> Void = {},
         readFresh: @escaping () async -> Feed? = { nil },
         reject: @escaping (Int64) async -> HomeDismissStep = { _ in .failed },
-        refreshAfterDismiss: @escaping () async -> Void = {}
+        refreshAfterDismiss: @escaping () async -> Void = {},
+        hasTower: @escaping () -> Bool = { true }
     ) {
         self.readFeed = readFeed
         self.readRecords = readRecords
@@ -62,6 +65,7 @@ final class HomeInboxCenter {
         self.readFresh = readFresh
         self.reject = reject
         self.refreshAfterDismiss = refreshAfterDismiss
+        self.hasTower = hasTower
     }
 
     /// The whole feed beside the screen's read (`readAside`: never the
@@ -137,16 +141,22 @@ final class HomeInboxCenter {
     // MARK: - Dismiss all older than 30 days
 
     /// The button (and Retry under it): plans from a fresh whole read, never
-    /// the shown feed, which it leaves as it is. A failed read opens no
-    /// dialog and says so; an empty plan opens none and reads again, which
-    /// hides the button; else the dialog asks about exactly the plan's ids.
-    /// Nothing happens while a run or another plan is under way.
+    /// the shown feed, which it leaves as it is. With no tower nothing is
+    /// read or sent and the line says the request couldn't be sent; a failed
+    /// read opens no dialog and says so; an empty plan opens none and reads
+    /// again, which hides the button; else the dialog asks about exactly the
+    /// plan's ids. Nothing happens while a run or another plan is under way.
     func planDismiss() async {
         guard dismiss.progressDone == nil, !planning else { return }
         planning = true
         defer { planning = false }
         dismiss.readFailed = false
+        dismiss.noTower = false
         dismiss.resultLine = nil
+        guard hasTower() else {
+            dismiss.noTower = true
+            return
+        }
         guard let fresh = await readFresh() else {
             dismiss.readFailed = true
             return
@@ -244,12 +254,14 @@ enum HomeDismissStep: Equatable {
 
 /// Older's Dismiss as the zone draws it: the dialog's plan (open while
 /// set), the run's progress (`progressDone` set while one goes), a failed
-/// fresh read, and the line after a run where something failed.
+/// fresh read, no tower at the press, and the line after a run where
+/// something failed.
 struct HomeDismissState: Equatable {
     var confirm: [Int64]?
     var progressDone: Int?
     var progressOf: Int?
     var readFailed = false
+    var noTower = false
     var resultLine: String?
 }
 

@@ -383,7 +383,11 @@ struct HomeWaitingZoneView: View {
             }
             .padding(.vertical, Spacing.tight)
             .homeZoneInset()
-            if let line = dismissLine { warningLine(line, retry: onDismiss) }
+            if dismiss.noTower {
+                warningLine(TowerText.couldNotSend, retry: nil)
+            } else if let line = dismissLine {
+                warningLine(line, retry: onDismiss)
+            }
             rowList(rows, older: true)
             let more = waiting.more(.older, cap: space.cap)
             if more > 0 { moreButton("\(more) more in Inbox ›", .allOlder) }
@@ -469,16 +473,19 @@ struct HomeWaitingZoneView: View {
         return dismiss.resultLine
     }
 
-    private func warningLine(_ text: String, retry: @escaping () -> Void) -> some View {
+    /// A warning; Retry only where pressing it again can help (`retry`).
+    private func warningLine(_ text: String, retry: (() -> Void)?) -> some View {
         HStack(spacing: Spacing.regular) {
             Image(systemName: "exclamationmark.triangle")
                 .foregroundStyle(Tone.warning)
                 .accessibilityHidden(true)
             Text(text)
                 .foregroundStyle(.secondary)
-            Button("Retry", action: retry)
-                .buttonStyle(.kitSecondary)
-                .controlSize(.small)
+            if let retry {
+                Button("Retry", action: retry)
+                    .buttonStyle(.kitSecondary)
+                    .controlSize(.small)
+            }
         }
         .padding(.vertical, Spacing.small)
         .homeZoneInset()

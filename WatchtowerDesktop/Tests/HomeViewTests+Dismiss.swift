@@ -104,4 +104,15 @@ extension HomeViewTests {
         try zone.inspect().find(button: "Retry").tap()
         XCTAssertEqual(retried, 1)
     }
+
+    /// No tower at the press: `TowerText.couldNotSend`, no Retry (the
+    /// button itself presses again), never "Couldn't read the Inbox.".
+    func testDismissNoTowerLine() throws {
+        let zone = try Self.dismissZone([40, 50], dismiss: HomeDismissState(noTower: true))
+        let texts = try texts(zone)
+        XCTAssertTrue(texts.contains(TowerText.couldNotSend), "\(texts)")
+        XCTAssertFalse(texts.contains("Couldn't read the Inbox."))
+        XCTAssertThrowsError(try zone.inspect().find(button: "Retry"))
+        XCTAssertNoThrow(try zone.inspect().find(button: Self.dismissTitle))
+    }
 }

@@ -22,7 +22,8 @@ extension AppState {
             },
             readFresh: { [weak self] in await self?.readHomeDismissFeed() },
             reject: { [weak self] in await self?.rejectFromHome($0) ?? .failed },
-            refreshAfterDismiss: { [weak self] in await self?.refreshAfterHomeDismiss() }
+            refreshAfterDismiss: { [weak self] in await self?.refreshAfterHomeDismiss() },
+            hasTower: { [weak self] in self?.screenTower != nil }
         )
     }
 

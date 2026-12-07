@@ -200,13 +200,31 @@ final class HomeInboxCenterTests: XCTestCase {
 
     /// No tower (`AppState.screenTower` nil): the reject the app wires
     /// (`rejectFromHome` → `HomeInboxCenter.reject`) fails at once, with no
-    /// tower call and no CLI. Never drives an `AppState` here: its tower is
-    /// the real socket.
+    /// tower call and no CLI.
     func testDismissWithoutTowerSendsNothing() async {
-        let tower = RecordingTower(outcome: .ok(ActResult()))
         let step = await HomeInboxCenter.reject(7, tower: nil)
         XCTAssertEqual(step, .failed)
-        XCTAssertTrue(tower.requests.isEmpty)
+    }
+
+    /// The press itself with no tower, as the app wires it (a test run's
+    /// `screenTower` is nil, so nothing reaches the socket): nothing is read
+    /// or sent, no dialog opens, and the line is `TowerText.couldNotSend`
+    /// (spec failure table "Dismiss | no tower"), never "Couldn't read the
+    /// Inbox.".
+    func testDismissPressWithoutTowerSaysCouldNotSend() async {
+        let center = AppState.isolated().homeInbox
+        await center.planDismiss()
+        XCTAssertTrue(center.dismiss.noTower)
+        XCTAssertFalse(center.dismiss.readFailed)
+        XCTAssertNil(center.dismiss.confirm)
+
+        var reads = 0
+        let wired = HomeInboxCenter(
+            readFeed: { nil }, readRecords: { _ in [:] }, send: { _ in nil },
+            readFresh: { reads += 1; return nil }, hasTower: { false })
+        await wired.planDismiss()
+        XCTAssertEqual(reads, 0, "no tower: no read")
+        XCTAssertTrue(wired.dismiss.noTower)
     }
 
     /// Each reject is the existing `inbox.act approval reject` on `a<id>`;
