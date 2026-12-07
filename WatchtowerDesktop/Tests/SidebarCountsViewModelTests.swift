@@ -2,6 +2,7 @@ import XCTest
 import GRDB
 import os
 import WatchtowerCore
+import WatchtowerInterface
 @testable import WatchtowerDesktop
 import WatchtowerTestSupport
 
@@ -135,9 +136,10 @@ final class SidebarCountsViewModelTests: XCTestCase {
     /// nothing now. The frozen situations backlog has no screen, so it is
     /// inserted here to prove it contributes zero; an applied proposal and a
     /// reminder not yet due count zero too. Since the badge counts only New
-    /// (Home switches spec D7), the case's three waiting rows — all stamped
-    /// more than 7 days before its `now`, Go's `waiting_older` 3 — count
-    /// nothing either: Go's New count is 0, not the local count of 3.
+    /// (Home switches spec D7), of the case's three waiting rows only the
+    /// pending proposal (a day before its `now`) counts; the failed proposal
+    /// and the due reminder, older than 7 days (Go's `waiting_older` 2),
+    /// count nothing: Go's New count is 1, not the waiting count of 3.
     func testInboxBadgeCountsTheInboxCards() async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
         defer { TestDatabase.cleanup(path: path) }
@@ -151,8 +153,10 @@ final class SidebarCountsViewModelTests: XCTestCase {
         await vm.loadInitial()
         await Self.settleBadge(vm)
 
-        XCTAssertEqual(vm.inboxStripCount, 0,
-                       "2 proposals awaiting the owner + 1 due reminder wait, all Older; the unread message waits on nothing")
+        let served = InboxRootModel(feed: tower.fixture.expect, platform: .mac)
+        XCTAssertEqual(served.badge, 3, "2 proposals awaiting the owner + 1 due reminder wait")
+        XCTAssertEqual(vm.inboxStripCount, 1,
+                       "only the New proposal: the 2 Older rows and the unread message count nothing")
     }
 
     /// Inbox redesign spec §2 "Sidebar": the Mac badge counts only what
