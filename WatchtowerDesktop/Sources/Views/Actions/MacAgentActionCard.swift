@@ -239,7 +239,7 @@ extension MacAgentActionCard {
         } else if let slack = SlackSendProposal(action: action) {
             [slack.recipientLine, slack.text]
         } else {
-            ActionSummaryLines.summaryLines(for: action, workbenchName: workbenchName)
+            ActionSummaryLines.displayLines(for: action, workbenchName: workbenchName)
         }
         let words = detail.filter { !$0.isEmpty }
         return words.isEmpty ? title(for: action) : words.joined(separator: " · ")

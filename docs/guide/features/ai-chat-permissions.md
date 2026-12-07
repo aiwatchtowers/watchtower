@@ -31,11 +31,12 @@ Chats also have a file sandbox. Your private folders (SSH and cloud keys, the `g
 
 ## Using it
 
-1. When the assistant needs a call approved, a card shows the whole call, the folder it runs in and, for an edit, the change (**Show diff**).
+1. When the assistant needs a call approved, a card at the bottom of the reply names it in the assistant's own words, then shows the whole call, the folder it runs in and, for an edit, the change (**Show diff**). A long command shows three lines and **Show all ▸**.
 2. **Allow** runs it once. **Deny** tells the assistant you said no. An unanswered card expires after 15 minutes.
 3. **Allow always “…”** also saves a rule. Its label says what it covers: **Allow any “curl” command always**, **Allow always “git log”**, **Allow reads in ~/notes always**, **Allow edits in repo always**, **Allow example.com always**, **Allow skill “name” always**.
 4. Manage rules in **Settings → Profile → Allowed without asking**. **Remove** makes the chat ask again from its next call.
 5. On your iPhone the same card shows **Allow**, **Allow always** and **Deny**. Without the permission grant it says "Approve on the Mac". A call too long for the phone is answered on the Mac.
+6. Once the reply ends, its answered cards fold into the reply's **Worked** list (**Worked · 9 steps · 5 actions**). Each is one line: what the call did and how it ended (**Allowed**, **Denied**, **Expired**, **Failed**). Click a line to see the whole call. A failed or interrupted call starts open.
 
 A rule for a program trusts everything that program runs from the chat's folders. `make test` runs whatever the repository's Makefile says, and some programs run code through their own options. Every rule applies in every chat, not only the one where you pressed it. A command rule is not tied to a folder. A rule for an edit or a read covers one folder, from any chat. Add a rule only for programs and folders you trust. Edits to `.git`, `.claude` and similar folders always ask.
 

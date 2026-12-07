@@ -31,8 +31,8 @@ extension AgentActionCard {
     }
 
     /// One line of a built-in card's body, in order.
-    public struct BuiltinLine: Equatable {
-        public enum Kind: Equatable {
+    public struct BuiltinLine: Hashable {
+        public enum Kind: Hashable {
             /// The command, monospaced.
             case code
             /// A path, a url, a skill's name, a closed card's line.
@@ -59,37 +59,54 @@ extension AgentActionCard {
     }
 
     /// The body of a built-in card: the call while it waits, the one closed line once answered, or — args clipped on
-    /// the way — the headline the clip left and where to answer instead.
+    /// the way — the headline the clip left and where to answer instead. In a feed action row's details (`.details`) a
+    /// settled call shows the whole call, then how it closed (unless that only repeats "Allowed · <call>") and its rule
+    /// line. Outside the feed (`.standard`) the call's description is one of its fields; in the feed it is the headline.
     public static func builtinLines(
         for action: ChatAgentAction,
         proposal: BuiltinCallProposal?,
         diffShown: Bool,
         cutNote: String,
         home: String? = BuiltinCallProposal.localHome,
-        outcome: BuiltinCallProposal.RuleOutcome? = nil
+        outcome: BuiltinCallProposal.RuleOutcome? = nil,
+        presentation: Presentation = .standard
     ) -> [BuiltinLine] {
         let outcome = outcome ?? BuiltinCallProposal.ruleOutcome(of: action)
         let state = BuiltinCallProposal.state(of: action, proposal: proposal, outcome: outcome)
         if state != .pending,
            let closed = BuiltinCallProposal.closedLine(state, proposal: proposal, action: action, outcome: outcome) {
             let rule = BuiltinCallProposal.ruleLine(state, proposal: proposal, action: action, outcome: outcome)
-            return [BuiltinLine(.plain, closed)] + (rule.map { [BuiltinLine(.secondary, $0)] } ?? [])
+            let ruleLines = rule.map { [BuiltinLine(.secondary, $0)] } ?? []
+            guard presentation == .details, let proposal else { return [BuiltinLine(.plain, closed)] + ruleLines }
+            let closedLines = state == .allowed ? [] : [BuiltinLine(.secondary, closed)]
+            return callLines(proposal, diffShown: diffShown, home: home, presentation: presentation, settled: true)
+                + closedLines + ruleLines
         }
         guard let proposal else {
             return [BuiltinLine(.plain, BuiltinCallProposal.clippedHeadline(action.argsJSON) ?? "Built-in call"),
                     BuiltinLine(.secondary, cutNote)]
         }
+        return callLines(proposal, diffShown: diffShown, home: home, presentation: presentation, settled: false)
+    }
+
+    /// The call whole: its summary, diff, fields, the folder, and the lines about its rule. A settled call drops the
+    /// lines that only explain why Allow always is not offered; the credentials warning always stays.
+    private static func callLines(
+        _ proposal: BuiltinCallProposal, diffShown: Bool, home: String?, presentation: Presentation, settled: Bool
+    ) -> [BuiltinLine] {
         var lines: [BuiltinLine] = []
         if proposal.showsSummary { lines.append(BuiltinLine(proposal.summaryIsCode ? .code : .plain, proposal.summary)) }
         if let diff = proposal.diff {
             lines.append(BuiltinLine(.diffStat, diff.stat))
             if diffShown { lines.append(BuiltinLine(.diff, diff.unified)) }
         }
-        lines += proposal.fields.map { BuiltinLine(.field($0.label), $0.value) }
+        lines += fields(of: proposal, presentation: presentation).map { BuiltinLine(.field($0.label), $0.value) }
         if proposal.kind == .skill { lines.append(BuiltinLine(.warning, BuiltinCallProposal.skillWarning)) }
         if let cwd = proposal.cwdLine(home: home) { lines.append(BuiltinLine(.secondary, cwd)) }
         if proposal.touchesCredentials {
             lines.append(BuiltinLine(.warning, BuiltinCallProposal.credentialsLine))
+        } else if settled {
+            return lines
         } else if proposal.isCompound {
             lines.append(BuiltinLine(.secondary, BuiltinCallProposal.compoundLine))
         } else if proposal.alwaysLabel == nil, !proposal.reason.isEmpty {
@@ -97,6 +114,28 @@ extension AgentActionCard {
             lines.append(BuiltinLine(.secondary, proposal.reason))
         }
         return lines
+    }
+
+    /// The labelled values the body lists, the description among them in its sorted place — except on the feed's card
+    /// whose headline already says the whole description (one line). A row's details always list it: the row's
+    /// one-line headline may cut it.
+    private static func fields(of proposal: BuiltinCallProposal, presentation: Presentation) -> [BuiltinCallProposal.Field] {
+        guard !proposal.description.isEmpty,
+              presentation != .feed || !ActionHeadline.descriptionIsHeadline(proposal) else { return proposal.fields }
+        var fields = proposal.fields
+        let field = BuiltinCallProposal.Field(label: "description", value: proposal.description)
+        fields.insert(field, at: fields.firstIndex { $0.label > field.label } ?? fields.endIndex)
+        return fields
+    }
+
+    /// A call line (the command, a path, a closed line) longer than this many lines or characters is clipped to
+    /// `showAllLineLimit` lines with **Show all ▸**; a shorter one is never clipped, so nothing Allow approves is cut
+    /// without the toggle (AGENT-07).
+    static let showAllLineLimit = 3
+    static let showAllCharacterLimit = 240
+
+    static func needsShowAll(_ text: String) -> Bool {
+        text.count > showAllCharacterLimit || text.split(separator: "\n", omittingEmptySubsequences: false).count > showAllLineLimit
     }
 
     /// The card's title: the kind's ("Run a command"), or the clipped headline's tool's.
@@ -138,21 +177,26 @@ extension AgentActionCard {
             && !BuiltinCallProposal.closedLineCarriesError(state ?? BuiltinCallProposal.state(of: action, proposal: proposal))
     }
 
-    /// A built-in card's header; a pending one with a known age counts it up each second.
+    /// A built-in card's header; a pending one with a known age counts it up each second. In the feed its title is the
+    /// call's headline, the kind's title the label before it.
     @ViewBuilder
     func builtinHeader(_ proposal: BuiltinCallProposal?, state: BuiltinCallProposal.State) -> some View {
-        let title = Self.builtinTitle(for: action, proposal: proposal)
+        let titles = Self.headerTitles(
+            presentation: presentation, cardTitle: Self.builtinTitle(for: action, proposal: proposal),
+            headline: ActionHeadline.headline(for: action, proposal: proposal)
+        )
         if state == .pending, !action.createdAt.isEmpty {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 style.approvalHeader(ChatApprovalHeader(
-                    title: title, status: Self.builtinStatus(for: action, proposal: proposal, now: context.date, state: state),
-                    external: false, kind: .waiting
+                    title: titles.title,
+                    status: Self.builtinStatus(for: action, proposal: proposal, now: context.date, state: state),
+                    external: false, kind: .waiting, label: titles.label
                 ))
             }
         } else {
             style.approvalHeader(ChatApprovalHeader(
-                title: title, status: Self.builtinStatus(for: action, proposal: proposal, now: Date(), state: state),
-                external: false, kind: Self.builtinHeaderKind(state)
+                title: titles.title, status: Self.builtinStatus(for: action, proposal: proposal, now: Date(), state: state),
+                external: false, kind: Self.builtinHeaderKind(state), label: titles.label
             ))
         }
     }
@@ -219,11 +263,15 @@ struct BuiltinCallDetails: View {
     let proposal: BuiltinCallProposal?
     let cutNote: String
     let outcome: BuiltinCallProposal.RuleOutcome?
+    var presentation: AgentActionCard.Presentation = .standard
     @State private var diffShown = false
+    /// The clipped lines the owner opened with **Show all ▸**, by the line itself (its kind and text), so a line
+    /// keeps its state whatever comes before it.
+    @State private var shownWhole: Set<AgentActionCard.BuiltinLine> = []
 
     var body: some View {
         let lines = AgentActionCard.builtinLines(for: action, proposal: proposal, diffShown: diffShown, cutNote: cutNote,
-                                                 outcome: outcome)
+                                                 outcome: outcome, presentation: presentation)
         VStack(alignment: .leading, spacing: Spacing.small) {
             ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                 row(line)
@@ -235,13 +283,16 @@ struct BuiltinCallDetails: View {
     private func row(_ line: AgentActionCard.BuiltinLine) -> some View {
         switch line.kind {
         case .code:
-            Text(line.text)
-                .font(.system(.callout, design: .monospaced))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("agentAction.builtinSummary")
+            clippable(line) {
+                Text(line.text)
+                    .font(.system(.callout, design: .monospaced))
+                    .textSelection(.enabled)
+            }
+            .accessibilityIdentifier("agentAction.builtinSummary")
         case .plain:
-            Text(line.text).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            clippable(line) {
+                Text(line.text).font(.callout).textSelection(.enabled)
+            }
         case .diffStat:
             HStack(spacing: Spacing.regular) {
                 Text(line.text).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -274,6 +325,44 @@ struct BuiltinCallDetails: View {
                 .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// A call line: whole when short; else clipped to three lines with **Show all ▸** / **Show less** under it.
+    @ViewBuilder
+    private func clippable<Content: View>(_ line: AgentActionCard.BuiltinLine, @ViewBuilder _ content: () -> Content) -> some View {
+        let clip = Self.clip(line, shownWhole: shownWhole)
+        if let clip {
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                content()
+                    .lineLimit(clip.lineLimit)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(clip.toggleLabel) { shownWhole = Self.toggling(line, in: shownWhole) }
+                .approvalLinkStyle()
+                .font(.caption)
+                .accessibilityIdentifier("agentAction.builtinShowAll")
+            }
+        } else {
+            content().fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// How a clipped line draws: its line limit and its toggle's label.
+    struct Clip: Equatable {
+        let lineLimit: Int?
+        let toggleLabel: String
+    }
+
+    /// A long line's clip (nil: the line is short and always whole): three lines with **Show all ▸**, or whole with
+    /// **Show less** once opened.
+    static func clip(_ line: AgentActionCard.BuiltinLine, shownWhole: Set<AgentActionCard.BuiltinLine>) -> Clip? {
+        guard AgentActionCard.needsShowAll(line.text) else { return nil }
+        return shownWhole.contains(line) ? Clip(lineLimit: nil, toggleLabel: BuiltinCallProposal.showLessLabel)
+            : Clip(lineLimit: AgentActionCard.showAllLineLimit, toggleLabel: BuiltinCallProposal.showAllLabel)
+    }
+
+    /// The opened lines after a press on `line`'s toggle.
+    static func toggling(_ line: AgentActionCard.BuiltinLine, in shown: Set<AgentActionCard.BuiltinLine>) -> Set<AgentActionCard.BuiltinLine> {
+        shown.contains(line) ? shown.subtracting([line]) : shown.union([line])
     }
 
     private static let diffMaxHeight: CGFloat = 260

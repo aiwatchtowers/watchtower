@@ -3638,3 +3638,12 @@ Entry format:
 - rule-gap (candidate, dim 9): *a helper that reaches a private API through selectors checks `responds(to:)` for every selector and KVC key it uses, so a renamed one lands in the documented fail-safe branch, not in an Objective-C exception.*
 - rule-gap (candidate, dim 8): *a behaviour change on a surface whose prompt contract describes the old behaviour (`ArtifactsContract`: "no external links") files the prompt follow-up on the board in the same change.*
 - outcome: TBD
+
+## 2026-12-06 — feature/chat-tool-cards (compact action rows: settled approval cards fold into the reply's "Worked" disclosure, `ActionHeadline`, `ActionDates`, Show all clip; 27 files +1084/−57; panel: prosecutor (12) + codex (2) + code-reviewer (1+5) + silent-failure (6) + pr-test-analyzer (11, none ≥8); judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: whether a hidden tail of a multi-line Bash `description` on a pending card breaks AGENT-07's "nothing Allow approves is unviewable". The description is not executed, but the args digest covers it. Kept as major together with the row-truncation finding (3 lanes), because the fix is cheap; the anti-goal wording is left to the owner. [6]
+- false-positive: two lanes raised "offset-less remind_at shows a shifted time on the phone". `ActionDates` parses and formats in the same `calendar.timeZone`, so the wall clock is preserved and only the zone label is missing. Before charging a zone mismatch, check whether the value is converted or only re-rendered. [6/8]
+- miss: only codex caught that removing parts from a list rendered by `ForEach(..., id: \.offset)` moves later views' `@State` (here, a pending card's unsent drafts) onto other identities. The prosecutor and four specialists read `fold` as a pure function and never followed its output into the view-identity scheme. [8]
+- weak-dimension: 8. A pure layout transform was reviewed for its outputs, not for what its consumer keys state on.
+- rule-gap (candidate, Swift): *a change that adds, removes or reorders elements of a list drawn by `ForEach(Array(x.enumerated()), id: \.offset)` whose rows hold `@State` must switch to a stable id (the element's own id) in the same change.*
+- outcome: TBD

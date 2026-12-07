@@ -57,7 +57,8 @@ public struct ChatMessageRow: View {
                 ownerBubble
             } else {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
-                    ForEach(Array(replyParts.enumerated()), id: \.offset) { _, part in
+                    let reply = replyParts
+                    ForEach(Array(zip(Self.partIDs(reply), reply)), id: \.0) { _, part in
                         ChatPartRegistry.view(for: part, context: context)
                     }
                     if message.status == ChatMessageStatus.pending, parts.isEmpty {
@@ -71,6 +72,21 @@ public struct ChatMessageRow: View {
         .frame(maxWidth: .infinity, alignment: isOwner ? .trailing : .leading)
         .onHover { hovering = $0 }
         .accessibilityIdentifier("chat.message.\(message.id)")
+    }
+
+    /// A stable identity per part, so a part keeps its view (and its state: a pending card's unsent edits) when an
+    /// earlier card folds into the steps (`ChatFeedLayout.fold`): an approval part by its action's id, any other by its
+    /// kind and its place among the parts of that kind. Pure.
+    static func partIDs(_ parts: [ChatPart]) -> [String] {
+        var seen: [String: Int] = [:]
+        return parts.map { part in
+            if part.kind == ChatPartKind.approval, let payload = try? part.decodePayload(ChatApprovalPayload.self) {
+                return "a\(payload.id)"
+            }
+            let index = seen[part.kind, default: 0]
+            seen[part.kind] = index + 1
+            return "\(part.kind)#\(index)"
+        }
     }
 
     /// The reply's parts in drawing order: the steps first where the style asks for it.
