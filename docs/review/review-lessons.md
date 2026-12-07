@@ -3638,3 +3638,14 @@ Entry format:
 - rule-gap (candidate, dim 9): *a helper that reaches a private API through selectors checks `responds(to:)` for every selector and KVC key it uses, so a renamed one lands in the documented fail-safe branch, not in an Objective-C exception.*
 - rule-gap (candidate, dim 8): *a behaviour change on a surface whose prompt contract describes the old behaviour (`ArtifactsContract`: "no external links") files the prompt follow-up on the board in the same change.*
 - outcome: TBD
+
+## 2026-12-07 — feature/1198-home-redesign (PR #1194, full run round 1: Home with switches — Go 7-day `WaitingOlder` split, New/Older Waiting, Dismiss older than 30 days, New-only tower badge, Day/Numbers switches, phone Older fold; panel: prosecutor (6) + codex (3) + pr-test-analyzer + silent-failure + code-reviewer; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: the recipe-drawn reminder stamp (remind_at vs artifact write) had been ruled out of scope mid-run as #1224, on the grounds that "spec §1 names approvals only". Overturned: §1 lists "a reminder's `remind_at`" on its own line with no qualifier, Go already ages the card by `remind_at`, and the PR introduced the Swift `stamp` field, so the PR itself creates the mismatch. Held as a blocker, and the owner's reading is flagged under Needs human. [6]
+- contested: Home's New list is cut per card (`threadRowsShown`) before its newest-first sort. The prosecutor rated it minor and codex major. Held as a blocker: it breaks the spec's sort contract and the fix is one argument (`expanding:` every card). [6]
+- false-positive: silent-failure H1 (reject causes dropped) was cut from a §9 blocker to minor, because the aggregate failure is returned and shown to the owner. Only the cause is lost. The test-analyzer's "useful assert is step == .failed" was already in the test. [9/7]
+- miss: none was codex-only. Codex added the Day appear-scroll (minor). The reminder stamp was raised by two lanes and then nearly lost to an in-run scope ruling. [6]
+- weak-dimension: 7. An expectation was rewritten 3 → 0 because the fixture aged into the new state. This is the second PR running (after 2026-12-06 drop-execution-tabs) where a rewritten test's fixture already matches the degenerate output.
+- rule-gap (candidate, dim 7, 2nd recurrence of the 2026-12-06 candidate): *when a behaviour change moves a test's expectation to 0 / empty / false, the test must also assert a non-degenerate quantity on the same fixture (here `badge == 3` beside `newBadge == 0`), or reseed it so the expected value differs from what a no-op implementation returns.*
+- rule-gap (candidate, process): *an in-run "out of scope" ruling that cites the spec quotes the spec's line; the judge re-reads that line before accepting the deferral.*
+- outcome: TBD
