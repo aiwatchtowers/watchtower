@@ -25,7 +25,7 @@ Builds on: Home H2 in the Inbox redesign ([2026-11-28-inbox-redesign-design.md](
 | D15 | When the Workbench block is hidden and Day is taller than Waiting for you, Waiting shows more rows instead of an empty band. | ask #1079 |
 | D16 | A ready-to-check session row on Home shows no PR label: Home does not read the session target's PR. | ask #1097 |
 | D17 | A workbench line counts sessions that need approval or failed ("1 needs approval · 1 failed"); a line with nothing to say is not drawn. | ask #1104 |
-| D18 | The Mac badge comes only from the tower (New); before its first answer it shows nothing, after a failed read it keeps the last count. Swift does not count the Inbox. Default pending the owner; the other choice restores a local count without the New/Older split. | ask #1106 |
+| D18 | The Mac badge comes only from the tower (New); before its first answer it shows nothing, after a failed read it keeps the last count. Swift does not count the Inbox. The owner kept this (ask #1106: "as now: tower only"). | ask #1106 |
 
 ## Why
 
