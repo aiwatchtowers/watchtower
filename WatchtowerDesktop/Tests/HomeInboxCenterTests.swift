@@ -227,6 +227,33 @@ final class HomeInboxCenterTests: XCTestCase {
         XCTAssertTrue(wired.dismiss.noTower)
     }
 
+    /// A failed reject logs its cause once (Go's sentence, or a lost answer,
+    /// or no tower); a done or skipped one logs nothing. The owner's line
+    /// only counts the failures.
+    func testRejectLogsEachFailureCause() async {
+        let cases: [(TowerActOutcome<ActResult>, String?)] = [
+            (.ok(ActResult()), nil),
+            (.refused(Refusal(code: .changed, sentence: "It was decided elsewhere.")), nil),
+            (.refused(Refusal(code: .notFound, sentence: "It is gone.")), "It is gone."),
+            (.unknown, "the answer was lost"),
+            (.failed(TowerFailure(kind: .down, sentence: "No answer.")), "No answer.")
+        ]
+        for (outcome, cause) in cases {
+            var lines: [String] = []
+            _ = await HomeInboxCenter.reject(7, tower: RecordingTower(outcome: outcome)) { lines.append($0) }
+            if let cause {
+                XCTAssertEqual(lines.count, 1, "\(outcome)")
+                XCTAssertTrue(lines.first?.contains(cause) == true, "\(lines)")
+                XCTAssertTrue(lines.first?.contains("a7") == true, "\(lines)")
+            } else {
+                XCTAssertTrue(lines.isEmpty, "\(outcome): \(lines)")
+            }
+        }
+        var lines: [String] = []
+        _ = await HomeInboxCenter.reject(7, tower: nil) { lines.append($0) }
+        XCTAssertEqual(lines, ["Dismiss reject a7: no tower"])
+    }
+
     /// Each reject is the existing `inbox.act approval reject` on `a<id>`;
     /// `already` is done, `changed` is skipped, anything else failed.
     func testRejectIsTheExistingRejectAndItsOutcomes() async throws {

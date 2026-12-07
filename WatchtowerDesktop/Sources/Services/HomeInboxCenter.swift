@@ -1,7 +1,10 @@
 import Foundation
 import Observation
+import OSLog
 import WatchtowerCore
 import WatchtowerInterface
+
+private let homeDismissLog = Logger(subsystem: Constants.bundleID, category: "home")
 
 /// Home's "Waiting for you" (Inbox redesign spec §5, C13): its own read of
 /// the Inbox feed — the open Inbox's feed while its last read succeeded,
@@ -222,9 +225,16 @@ final class HomeInboxCenter {
 
     /// One Dismiss reject on the app's tower: `inbox.act` approval reject on
     /// `a<id>` (STRIP-03's path, no new verb). No tower fails at once, never
-    /// the CLI. Go's `already` is done, `changed` skipped, anything else failed.
-    static func reject(_ id: Int64, tower: (any TowerSending)?) async -> HomeDismissStep {
-        guard let tower else { return .failed }
+    /// the CLI. Go's `already` is done, `changed` skipped, anything else
+    /// failed; each failure's cause goes to `log` once (the owner's line
+    /// only counts them).
+    static func reject(
+        _ id: Int64, tower: (any TowerSending)?, log: (String) -> Void = logRejectFailure
+    ) async -> HomeDismissStep {
+        guard let tower else {
+            log("Dismiss reject a\(id): no tower")
+            return .failed
+        }
         let target = "a\(id)"
         let params = ActParams(approvalVerb: .reject)
         let outcome: TowerActOutcome<ActResult> = await tower.act(
@@ -235,8 +245,19 @@ final class HomeInboxCenter {
         switch outcome {
         case .ok: return .done
         case let .refused(refusal) where refusal.code == .changed: return .skipped
-        case .refused, .unknown, .failed: return .failed
+        case let .refused(refusal):
+            log("Dismiss reject \(target) refused (\(refusal.code)): \(refusal.sentence)")
+        case .unknown:
+            log("Dismiss reject \(target): the answer was lost")
+        case let .failed(failure):
+            log("Dismiss reject \(target) failed (\(failure.kind)): \(failure.sentence)")
         }
+        return .failed
+    }
+
+    /// `reject`'s log: the `home` category, as the rest of Home logs.
+    static func logRejectFailure(_ line: String) {
+        homeDismissLog.error("\(line, privacy: .public)")
     }
 
     func state(now: Date) -> HomeWaitingState {
