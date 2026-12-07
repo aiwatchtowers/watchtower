@@ -50,15 +50,29 @@ struct UpdateServicePureTests {
     }
 
     @Test("flavored build never consults the public release feed")
+    @MainActor
     func flavoredBuildSkipsUpdateCheck() async {
         // A flavored build carries a different baked-in credential set; picking
         // up a public-feed release would silently swap it for the default one.
-        let svc = await UpdateService()
-        await MainActor.run {
-            svc.buildFlavor = "b2"
+        let svc = UpdateService()
+        svc.buildFlavor = "b2"
+        // Traps instead of the live feed and the system notification center:
+        // a regression fails here instead of fetching the real latest release
+        // and crashing the test process on a real announcement.
+        var consulted = 0
+        var announced: [String] = []
+        svc.fetchCheck = {
+            consulted += 1
+            return .found(.init(version: "v99.0.0", notes: "", downloadURL: URL(fileURLWithPath: "/tmp/new.zip")))
+        }
+        svc.announce = {
+            announced.append($0)
+            return true
         }
         await svc.checkForUpdates()
-        await MainActor.run { #expect(svc.state == .idle) }
+        #expect(svc.state == .idle)
+        #expect(consulted == 0, "a flavored build must not consult any release feed")
+        #expect(announced.isEmpty)
     }
 
     @Test("isUpdateAvailable reflects state")
@@ -769,9 +783,13 @@ struct UpdateServicePeriodicTests {
     }
 
     @Test("the loop skips the check while busy, re-arms on the interval, and clears itself on exit")
-    func loopSleepsOnInterval() async {
+    func loopSleepsOnInterval() async throws {
+        let (defaults, suite) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let svc = UpdateService()
         svc.buildFlavor = ""
+        // What's New reads and writes its memo; never the test host's own.
+        svc.defaults = defaults
         // Each pass starts with What's New; never the network here.
         svc.fetchInstalledNotes = { _ in "" }
         var fetches = 0
@@ -817,9 +835,18 @@ struct UpdateServicePeriodicTests {
     }
 
     @Test("a result arriving after the user moved on is dropped")
-    func lateResultIsDropped() async {
+    func lateResultIsDropped() async throws {
+        let (defaults, suite) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let svc = UpdateService()
         svc.buildFlavor = ""
+        svc.defaults = defaults
+        // Never the system notification center, even if the result leaked through.
+        var announced: [String] = []
+        svc.announce = {
+            announced.append($0)
+            return true
+        }
         let url = URL(fileURLWithPath: "/tmp/new.zip")
         svc.fetchCheck = {
             svc.state = .downloading(progress: 0.1)
@@ -827,6 +854,7 @@ struct UpdateServicePeriodicTests {
         }
         await svc.checkForUpdates()
         #expect(svc.state == .downloading(progress: 0.1))
+        #expect(announced.isEmpty)
     }
 
     @Test("an update is announced once per version, across service instances")

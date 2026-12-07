@@ -1,7 +1,7 @@
 ---
 name: watchtower-workbench
 description: Use in a folder bound to a Watchtower workbench (the watchtower-workbench MCP server is connected) — to set the workbench up, whenever you start work on a target or a group, whenever you need the owner's answer, decision, check or review, and when you finish a session. Keeps the Watchtower board, asks and comments in step with the work.
-x-watchtower-pack: v25
+x-watchtower-pack: v26
 ---
 
 # Watchtower Workbench
@@ -152,6 +152,10 @@ File an `ask_owner` (usually `kind: question`) written so it can be answered wit
 Everything you write on the board — target texts, intents, comments and replies, the done summary — is in the language the owner uses with you in this session, not the language of the repository, its docs or its code. If the owner writes to you in Russian, the targets and comments are in Russian even when every file in the folder is in English. The brief and `workbench_info` repeat this on a `Board language:` line.
 
 Code identifiers, file paths, commands, issue keys and plan references (`docs/plans/feature-x.md — Task 3`) stay exactly as they are in any language. Do not translate or rewrite what is already on the board.
+
+## Your replies
+
+The owner reads your replies in Watchtower's session chat, where Markdown renders. Put the gist of a reply — the outcome, or the one thing the owner must read or do — in **bold**: one phrase or sentence per message, never whole paragraphs, and no bold headings.
 
 ## Rules
 
