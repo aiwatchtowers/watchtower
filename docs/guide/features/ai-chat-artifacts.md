@@ -46,6 +46,17 @@ since: 0.24.0
 action: nav:chat
 -->
 
+<!-- learn
+id: artifacts-html-links-open
+title: Open links from an HTML page
+text: Click a web link in an HTML page in the chat and it opens in your browser.
+area: assistant
+level: next
+kind: tip
+since: 0.30.1
+action: nav:chat
+-->
+
 A document, table, email or Slack draft, event, code or HTML page opens in the artifact panel instead of the chat. Each change is a new version; you can edit it, copy it, or export it to a file (the extension follows the kind, for example .md, .csv or a language's extension for code).
 
 Select a passage and choose **Comment** to leave a note. Notes stay drafts until you click **Send N comments**, which sends them together; the assistant answers with a new version.

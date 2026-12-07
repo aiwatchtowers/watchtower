@@ -9,7 +9,7 @@ import WatchtowerChatText
 /// never drawn twice. Pure.
 public enum ChatMessageParts {
     public static func parts(for message: ChatFeed.Message) -> [ChatPart] {
-        let final = message.status != ChatMessageStatus.pending
+        let final = message.isFinal
         var out: [ChatPart] = []
         for part in message.resolvedParts {
             switch part.kind {

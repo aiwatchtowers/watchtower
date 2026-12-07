@@ -40,7 +40,7 @@ since: 0.24.0
 
 **A proposal, not an action.** A write tool never acts by itself. Calling it records a proposal and shows a card saying what it wants to do and why. **Approve** runs it once; **Reject** discards it.
 
-A failed card offers **Retry**, and a done card links to what was created or changed. A card closed because its workbench was merged into another has no Retry: ask the chat again. Proposals left from an interrupted reply gather at the bottom of the chat, and proposals from other places (reactions, automations, a workbench terminal) wait in the Inbox.
+A failed card offers **Retry**; a done card links to what it created or changed. An ended reply folds answered cards into **Worked**. A card closed by a workbench merge has no **Retry**: ask the chat again. Proposals of an interrupted reply gather at the bottom; proposals from other places (reactions, automations, a workbench terminal) wait in the Inbox.
 
 **What needs a click.** Anything that writes outside your Mac always waits for Approve, whatever the settings: every Jira tool, Slack send, Confluence edits. Two tools, `create_idea` and `remind_me`, run at once by default and just show what they did. **Settings → Profile → Assistant tools** lists every write tool with **Run without approval in:** checkboxes per place it is offered. External tools stay locked to Approve there.
 

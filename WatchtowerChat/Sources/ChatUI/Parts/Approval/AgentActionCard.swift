@@ -20,6 +20,8 @@ public struct AgentActionCard: View {
 
     /// The engine's title, for a card drawn from its payload whose tool the catalog does not know.
     let fallbackTitle: String?
+    /// Where the card is drawn: outside the feed, the feed's own card, or a feed action row's details.
+    let presentation: Presentation
 
     @Environment(\.chatUIStyle) var style
     @Environment(\.chatHostText) var hostText
@@ -52,7 +54,8 @@ public struct AgentActionCard: View {
         outlined: Bool = false,
         offersRetry: Bool = true,
         fallbackTitle: String?,
-        drafts: CardDrafts?
+        drafts: CardDrafts?,
+        presentation: Presentation = .standard
     ) {
         self.action = action
         self.services = services
@@ -61,7 +64,38 @@ public struct AgentActionCard: View {
         self.outlined = outlined
         self.offersRetry = offersRetry
         self.fallbackTitle = fallbackTitle
+        self.presentation = presentation
         _storedDrafts = State(initialValue: drafts)
+    }
+
+    /// Where a card is drawn (spec 2026-12-06-chat-compact-action-cards).
+    public enum Presentation: Equatable, Sendable {
+        /// The Inbox, the target chat, the automation editor: the kind's title over the call, a built-in call's
+        /// description among its fields.
+        case standard
+        /// The chat feed's card: the action's headline (`ActionHeadline`) as its title, the kind's title the small label
+        /// before it.
+        case feed
+        /// The details of a feed's action row (`ActionRow`): the body with no frame, no header and no pending buttons; a
+        /// settled built-in call shows its whole call rather than the one line it closed to.
+        case details
+    }
+
+    /// The header's title and its small label for this presentation: outside the feed the card's title alone; in the
+    /// feed the headline, with the card's title as the label when it says something else.
+    static func headerTitles(
+        presentation: Presentation, cardTitle: String, headline: String
+    ) -> (title: String, label: String?) {
+        guard presentation != .standard else { return (cardTitle, nil) }
+        return (headline, headline == cardTitle ? nil : cardTitle)
+    }
+
+    /// The italic reason line under the body: outside the feed and in a row's details always (the row's one-line
+    /// headline may cut it); on the feed's card only when the headline could not carry the whole reason (it has more
+    /// than one line).
+    static func showsReasonLine(_ action: ChatAgentAction, presentation: Presentation) -> Bool {
+        guard !action.reason.isEmpty else { return false }
+        return presentation != .feed || !ActionHeadline.reasonIsHeadline(action)
     }
 
     /// The owner's unsent edits on one row: the Slack text and workspace pick, the connector input.
@@ -156,7 +190,7 @@ public struct AgentActionCard: View {
     static let payloadLineLimit = 12
 
     static func bodyLines(for action: ChatAgentAction, workbenchName: ((Int64) -> String?)? = nil) -> [String] {
-        let lines = ActionSummaryLines.summaryLines(for: action, workbenchName: workbenchName)
+        let lines = ActionSummaryLines.displayLines(for: action, workbenchName: workbenchName)
         return action.argsStored ? lines : lines.filter { !$0.isEmpty }
     }
 
@@ -199,21 +233,29 @@ public struct AgentActionCard: View {
         let builtinState = isBuiltin ? BuiltinCallProposal.state(of: action, proposal: builtin, outcome: rule) : .pending
         let details = services.details?(action)
         let signInWaits = Self.signInWaits(action, services: services)
-        style.approvalCard(AnyView(VStack(alignment: .leading, spacing: Spacing.regular) {
+        let cardBody = VStack(alignment: .leading, spacing: Spacing.regular) {
             if let contextLabel {
                 contextLine(contextLabel)
             }
-            if isBuiltin {
+            if presentation == .details {
+                EmptyView()
+            } else if isBuiltin {
                 builtinHeader(builtin, state: builtinState)
             } else {
+                let cardTitle = services.title?(action) ?? Self.cardTitle(for: action, fallback: fallbackTitle)
+                let titles = Self.headerTitles(
+                    presentation: presentation, cardTitle: cardTitle,
+                    headline: ActionHeadline.headline(for: action, proposal: nil, title: cardTitle)
+                )
                 style.approvalHeader(ChatApprovalHeader(
-                    title: services.title?(action) ?? Self.cardTitle(for: action, fallback: fallbackTitle),
+                    title: titles.title,
                     status: Self.statusLabel(for: action, sessionHolds: sessionHolds),
-                    external: action.external, kind: Self.headerKind(action.status)
+                    external: action.external, kind: Self.headerKind(action.status), label: titles.label
                 ))
             }
             if isBuiltin {
-                BuiltinCallDetails(action: action, proposal: builtin, cutNote: hostText.builtinCallCut, outcome: rule)
+                BuiltinCallDetails(action: action, proposal: builtin, cutNote: hostText.builtinCallCut, outcome: rule,
+                                   presentation: presentation)
             } else {
                 content(details: details, connector: connector)
             }
@@ -225,7 +267,7 @@ public struct AgentActionCard: View {
                     .disabled(inFlight)
             }
             // A built-in card words its reason itself (`builtinLines`).
-            if !action.reason.isEmpty, !isBuiltin {
+            if !isBuiltin, Self.showsReasonLine(action, presentation: presentation) {
                 Text(action.reason).font(.caption).foregroundStyle(.secondary).italic()
             }
             outcome
@@ -264,7 +306,12 @@ public struct AgentActionCard: View {
             if !signInWaits {
                 decision(connector: connector, builtin: builtin)
             }
-        }), outlined: outlined)
+        }
+        if presentation == .details {
+            cardBody
+        } else {
+            style.approvalCard(AnyView(cardBody), outlined: outlined)
+        }
     }
 
     @ViewBuilder
