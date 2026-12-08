@@ -152,7 +152,7 @@ struct UpdateAvailableView: View {
 
         case let .downloading(progress, received, expected):
             HStack {
-                ProgressView(value: progress)
+                ProgressView(value: UpdateDownloadProgress.barValue(progress: progress, expected: expected))
                 Text(Copy.downloading(received: received, expected: expected))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)

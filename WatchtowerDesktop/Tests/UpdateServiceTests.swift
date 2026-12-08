@@ -1578,6 +1578,8 @@ struct UpdateServiceDownloadTests {
             await onProgress(progress)
             seen.append(svc.state)
             try Self.writeAppZip(to: destination)
+            _ = progress.record(received: 120_000_000, expected: 120_000_000, at: .now)
+            return progress
         }
         await svc.downloadUpdate()
         #expect(seen == [.downloading(progress: 0.2, received: 30_000_000, expected: 120_000_000)])
@@ -1602,6 +1604,7 @@ struct UpdateServiceDownloadTests {
             requested.append(url)
             if requested.count == 1 { throw UpdateDownloader.Stalled() }
             try Self.writeAppZip(to: destination)
+            return UpdateDownloadProgress(start: .now)
         }
 
         await svc.downloadUpdate()
@@ -1620,7 +1623,10 @@ struct UpdateServiceDownloadTests {
     func retryWithoutAFailedDownloadChecks() async throws {
         let (svc, cleanup) = try service()
         defer { cleanup() }
-        svc.fetchDownload = { _, _, _ in Issue.record("no download expected") }
+        svc.fetchDownload = { _, _, _ in
+            Issue.record("no download expected")
+            return UpdateDownloadProgress(start: .now)
+        }
         svc.fetchCheck = { .found(.init(version: "v99.0.0", notes: "n", downloadURL: url)) }
         svc.state = .error("offline")
         await svc.retryAfterError()
@@ -1642,6 +1648,66 @@ struct UpdateServiceDownloadTests {
         #expect(svc.state == .error("offline"))
         await svc.retryAfterError()
         #expect(downloads == 1)
+    }
+
+    @Test("the download's final byte counts carry into the extract step, even with no report on the way")
+    func finalCountsCarryIntoExtraction() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        svc.fetchDownload = { _, destination, _ in
+            // Not a zip: extraction fails, and its log line sees the 0.9 state.
+            try Data("not a zip".utf8).write(to: destination)
+            var progress = UpdateDownloadProgress(start: .now)
+            _ = progress.record(received: 500, expected: 500, at: .now)
+            return progress
+        }
+        var atFailure: [UpdateService.UpdateState] = []
+        svc.log = { _ in atFailure.append(svc.state) }
+        await svc.downloadUpdate()
+        #expect(atFailure == [.downloading(progress: 0.9, received: 500, expected: 500)])
+        #expect(svc.isDownloadRetryPending, "an extract failure is logged and offers the download Retry")
+    }
+
+    @Test("the background check leaves a failed download's error and its Retry alone")
+    func backgroundCheckKeepsTheDownloadRetry() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        svc.fetchInstalledNotes = { _ in "" }
+        var checks = 0
+        svc.fetchCheck = {
+            checks += 1
+            return .found(.init(version: "v99.0.0", notes: "n", downloadURL: url))
+        }
+        var downloads = 0
+        svc.fetchDownload = { _, destination, _ in
+            downloads += 1
+            if downloads == 1 { throw UpdateDownloader.Stalled() }
+            try Self.writeAppZip(to: destination)
+            return UpdateDownloadProgress(start: .now)
+        }
+        await svc.downloadUpdate()
+        #expect(svc.isDownloadRetryPending)
+
+        svc.startPeriodicChecks { _ in throw CancellationError() }
+        await svc.periodicTask?.value
+        #expect(checks == 0)
+        #expect(svc.state == .error(UpdateWindowCopy.downloadStalled))
+
+        await svc.retryAfterError()
+        #expect(downloads == 2)
+        #expect(!svc.isDownloadRetryPending)
+    }
+
+    @Test("a manual check drops the pending download Retry")
+    func manualCheckDropsTheDownloadRetry() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        svc.fetchCheck = { .failed("offline") }
+        svc.fetchDownload = { _, _, _ in throw UpdateDownloader.Stalled() }
+        await svc.downloadUpdate()
+        #expect(svc.isDownloadRetryPending)
+        await svc.checkForUpdates()
+        #expect(!svc.isDownloadRetryPending)
     }
 
     @Test("late or backward progress reports never rewind the state")
@@ -1673,5 +1739,7 @@ struct UpdateServiceDownloadTests {
         #expect(UpdateService.downloadErrorMessage(URLError(.timedOut)) == UpdateWindowCopy.downloadStalled)
         let lost = UpdateService.downloadErrorMessage(URLError(.networkConnectionLost))
         #expect(lost.hasPrefix("Download failed: "))
+        #expect(UpdateService.downloadErrorMessage(UpdateDownloader.Refused(status: 404))
+            == UpdateWindowCopy.downloadRefused(status: 404))
     }
 }

@@ -47,6 +47,11 @@ package enum UpdateWindowCopy {
     /// (`UpdateDownloadProgress.stallLimit`).
     package static let downloadStalled =
         "The download stalled: no data arrived for a minute. Check your internet connection, then press Retry."
+
+    /// The error a download the server refused ends in (a non-2xx status).
+    package static func downloadRefused(status: Int) -> String {
+        "The update server answered \(status). Press Retry, or download the release from GitHub."
+    }
     package static let readyToInstall = "Ready to install"
     package static let installAndRestart = "Install & Restart"
     package static let installing = "Installing update..."

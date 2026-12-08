@@ -157,7 +157,7 @@ struct SystemSettings: View {
 
             case let .downloading(progress, received, expected):
                 HStack {
-                    ProgressView(value: progress)
+                    ProgressView(value: UpdateDownloadProgress.barValue(progress: progress, expected: expected))
                         .frame(maxWidth: 200)
                     Text(UpdateWindowCopy.downloading(received: received, expected: expected))
                         .monospacedDigit()

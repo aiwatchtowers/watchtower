@@ -5,20 +5,39 @@ import WatchtowerCore
 /// One self-update download (`UpdateService.downloadUpdate`) over its own
 /// `URLSession`, so the delegate sees every chunk: `onProgress` gets the
 /// bytes as they arrive (throttled by `UpdateDownloadProgress.record`), and a
-/// watchdog cancels a transfer that has not received a byte for
-/// `UpdateDownloadProgress.stallLimit`, throwing `Stalled`. A slow transfer
-/// that keeps moving runs to the end: the per-resource timeout is a day, not
-/// the default week but far past a 120 MB zip at a few KB/s.
+/// watchdog cancels a transfer that has not received a byte for the stall
+/// limit, throwing `Stalled`. A slow transfer that keeps moving runs to the
+/// end: the per-resource timeout is a day, far past a 120 MB zip at a few
+/// KB/s.
 final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    /// No byte arrived for `UpdateDownloadProgress.stallLimit`.
+    /// No byte arrived for the stall limit.
     struct Stalled: Error {}
+
+    /// The server answered the download with a non-2xx status.
+    struct Refused: LocalizedError {
+        let status: Int
+        var errorDescription: String? { UpdateWindowCopy.downloadRefused(status: status) }
+    }
 
     /// How often the watchdog looks at the last activity.
     static let watchdogTick: Duration = .seconds(5)
 
+    /// The session configuration of a real download: ephemeral, with the
+    /// idle timeout as a backstop behind the watchdog and a day for the
+    /// whole transfer.
+    static func configuration(stallLimit: Duration = UpdateDownloadProgress.stallLimit) -> URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        let seconds = Double(stallLimit.components.seconds) + Double(stallLimit.components.attoseconds) / 1e18
+        configuration.timeoutIntervalForRequest = 2 * seconds
+        configuration.timeoutIntervalForResource = 24 * 60 * 60
+        return configuration
+    }
+
     private struct State {
         var progress: UpdateDownloadProgress
         var continuation: CheckedContinuation<URLResponse, Error>?
+        /// A completion that arrived before the continuation was stored.
+        var early: Result<URLResponse, Error>?
         /// Moving the finished file failed (the delegate cannot throw).
         var moveError: Error?
         var stalled = false
@@ -34,26 +53,37 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
         state = OSAllocatedUnfairLock(initialState: State(progress: UpdateDownloadProgress(start: .now)))
     }
 
-    /// Downloads `request` to `destination` (replacing a file there). Throws
-    /// `Stalled`, the transfer's error, or `UpdateError.httpError` on a
-    /// non-2xx answer. Cancelling the calling task cancels the transfer.
+    /// Downloads `request` to `destination` (replacing a file there) and
+    /// returns the final byte counts. Throws `Stalled`, `Refused` on a
+    /// non-2xx answer (nothing left at `destination`), or the transfer's
+    /// error. Cancelling the calling task cancels the transfer.
+    @discardableResult
     static func download(
         _ request: URLRequest,
         to destination: URL,
+        configuration: URLSessionConfiguration = UpdateDownloader.configuration(),
+        stallLimit: Duration = UpdateDownloadProgress.stallLimit,
+        watchdogTick: Duration = UpdateDownloader.watchdogTick,
         onProgress: @escaping @MainActor @Sendable (UpdateDownloadProgress) -> Void
-    ) async throws {
-        let response = try await UpdateDownloader(destination: destination, onProgress: onProgress).run(request)
+    ) async throws -> UpdateDownloadProgress {
+        try Task.checkCancellation()
+        let downloader = UpdateDownloader(destination: destination, onProgress: onProgress)
+        let response = try await downloader.run(
+            request, configuration: configuration, stallLimit: stallLimit, watchdogTick: watchdogTick
+        )
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             try? FileManager.default.removeItem(at: destination)
-            throw UpdateError.httpError(http.statusCode)
+            throw Refused(status: http.statusCode)
         }
+        return downloader.state.withLock { $0.progress }
     }
 
-    private func run(_ request: URLRequest) async throws -> URLResponse {
-        let configuration = URLSessionConfiguration.ephemeral
-        // The watchdog reports a stall first; this is only the backstop.
-        configuration.timeoutIntervalForRequest = UpdateDownloadProgress.stallLimit * 2
-        configuration.timeoutIntervalForResource = 24 * 60 * 60
+    private func run(
+        _ request: URLRequest,
+        configuration: URLSessionConfiguration,
+        stallLimit: Duration,
+        watchdogTick: Duration
+    ) async throws -> URLResponse {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         // The session retains its delegate until invalidated.
@@ -63,9 +93,9 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
 
         let watchdog = Task.detached { [state] in
             while true {
-                do { try await Task.sleep(for: Self.watchdogTick) } catch { return }
+                do { try await Task.sleep(for: watchdogTick) } catch { return }
                 let stalled = state.withLock { current in
-                    if current.progress.isStalled(at: .now) { current.stalled = true }
+                    if current.progress.isStalled(at: .now, limit: stallLimit) { current.stalled = true }
                     return current.stalled
                 }
                 if stalled {
@@ -79,8 +109,18 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
         do {
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    state.withLock { $0.continuation = continuation }
-                    task.resume()
+                    // A completion that beat us here (a cancel before the
+                    // task ran) resumes at once instead of being lost.
+                    let early: Result<URLResponse, Error>? = state.withLock { current in
+                        if let early = current.early { return early }
+                        current.continuation = continuation
+                        return nil
+                    }
+                    if let early {
+                        continuation.resume(with: early)
+                    } else {
+                        task.resume()
+                    }
                 }
             } onCancel: {
                 task.cancel()
@@ -121,16 +161,19 @@ final class UpdateDownloader: NSObject, URLSessionDownloadDelegate, @unchecked S
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (continuation, moveError) = state.withLock { current in
-            defer { current.continuation = nil }
-            return (current.continuation, current.moveError)
-        }
-        if let error = error ?? moveError {
-            continuation?.resume(throwing: error)
+        let result: Result<URLResponse, Error>
+        if let error = error ?? state.withLock({ $0.moveError }) {
+            result = .failure(error)
         } else if let response = task.response {
-            continuation?.resume(returning: response)
+            result = .success(response)
         } else {
-            continuation?.resume(throwing: URLError(.badServerResponse))
+            result = .failure(URLError(.badServerResponse))
         }
+        let continuation = state.withLock { current in
+            defer { current.continuation = nil }
+            if current.continuation == nil { current.early = result }
+            return current.continuation
+        }
+        continuation?.resume(with: result)
     }
 }

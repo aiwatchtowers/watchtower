@@ -9,26 +9,29 @@ import Foundation
 /// The download fills the bar's first `downloadShare`; extraction and the
 /// install steps own the rest. An `expected` of zero or less means the
 /// server sent no length (`NSURLSessionTransferSizeUnknown` is -1).
+///
+/// Time is a `SuspendingClock` instant: the Mac asleep does not count as a
+/// stalled download. Callers pass the instants, so tests pick them.
 package struct UpdateDownloadProgress: Sendable, Equatable {
     /// The share of the progress bar the download fills.
     package static let downloadShare = 0.8
     /// No new byte for this long and the download is stalled: cancelled and
     /// reported, never left on a bar that does not move. A slow transfer that
     /// still moves is never cancelled.
-    package static let stallLimit: TimeInterval = 60
+    package static let stallLimit: Duration = .seconds(60)
     /// Publish a new state only after the bar moved this much (1 %)…
     package static let publishStep = 0.01
     /// …or this long passed, so a slow link still sees its bytes tick.
-    package static let publishInterval: TimeInterval = 0.25
+    package static let publishInterval: Duration = .milliseconds(250)
 
     package private(set) var received: Int64 = 0
     package private(set) var expected: Int64 = -1
     /// When the last new byte arrived (the start, before the first one).
-    package private(set) var lastActivity: Date
+    package private(set) var lastActivity: SuspendingClock.Instant
     private var lastPublishedFraction: Double = 0
-    private var lastPublishedAt: Date?
+    private var lastPublishedAt: SuspendingClock.Instant?
 
-    package init(start: Date) {
+    package init(start: SuspendingClock.Instant) {
         lastActivity = start
     }
 
@@ -42,11 +45,18 @@ package struct UpdateDownloadProgress: Sendable, Equatable {
 
     package var barFraction: Double { Self.barFraction(received: received, expected: expected) }
 
+    /// The value a progress bar shows for a `.downloading` state: nil
+    /// (indeterminate) while the download runs without a known size, the
+    /// state's own progress otherwise (and once the download is done).
+    package static func barValue(progress: Double, expected: Int64) -> Double? {
+        expected <= 0 && progress < downloadShare ? nil : progress
+    }
+
     /// Records a progress callback and says whether it is worth publishing:
     /// the first bytes, a 1 % move of the bar, `publishInterval` since the
     /// last publish, or the end of the transfer. Only a byte count that grew
     /// counts as activity for the stall watchdog.
-    package mutating func record(received: Int64, expected: Int64, at now: Date) -> Bool {
+    package mutating func record(received: Int64, expected: Int64, at now: SuspendingClock.Instant) -> Bool {
         if received > self.received { lastActivity = now }
         self.received = received
         self.expected = expected
@@ -54,7 +64,7 @@ package struct UpdateDownloadProgress: Sendable, Equatable {
         let publish: Bool
         if let lastPublishedAt {
             publish = fraction - lastPublishedFraction >= Self.publishStep
-                || now.timeIntervalSince(lastPublishedAt) >= Self.publishInterval
+                || lastPublishedAt.duration(to: now) >= Self.publishInterval
                 || (expected > 0 && received >= expected)
         } else {
             publish = true
@@ -66,9 +76,9 @@ package struct UpdateDownloadProgress: Sendable, Equatable {
         return publish
     }
 
-    /// Whether no new byte arrived for `stallLimit`.
-    package func isStalled(at now: Date) -> Bool {
-        now.timeIntervalSince(lastActivity) >= Self.stallLimit
+    /// Whether no new byte arrived for `limit`.
+    package func isStalled(at now: SuspendingClock.Instant, limit: Duration = stallLimit) -> Bool {
+        lastActivity.duration(to: now) >= limit
     }
 
     /// "12.3 / 120.3 MB" (decimal units, as Finder counts): received of the

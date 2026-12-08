@@ -277,7 +277,7 @@ final class UpdateService {
         // A What's New the last pass could not show (offline, busy recorder,
         // no window yet) is retried here; once seen this is a memo read.
         await showWhatsNewIfUpdated()
-        guard Self.shouldAutoCheck(state: state) else {
+        guard Self.shouldAutoCheck(state: state), !isDownloadRetryPending else {
             // A downloaded update waits for the user; a minimum published
             // meanwhile must still reach them, without touching the download.
             if case .readyToInstall = state {
@@ -543,17 +543,26 @@ final class UpdateService {
 
     // MARK: - Download
 
-    /// Downloads `url` to `destination`, reporting progress. Nil = the real
-    /// network download (`UpdateDownloader`); tests inject one.
+    /// Downloads `url` to `destination`, reporting progress, and returns the
+    /// final byte counts. Nil = the real network download
+    /// (`UpdateDownloader`); tests inject one.
     var fetchDownload: ((
         _ url: URL,
         _ destination: URL,
         _ onProgress: @escaping @MainActor @Sendable (UpdateDownloadProgress) -> Void
-    ) async throws -> Void)?
+    ) async throws -> UpdateDownloadProgress)?
 
     /// The offer whose download failed, so Retry restarts that download
-    /// instead of only re-checking. Any check or new download drops it.
+    /// instead of only re-checking. A manual check or a new download drops
+    /// it; the background check skips while it waits (`runBackgroundCheck`),
+    /// so the download error and its Retry stay until the user acts.
     private var failedDownloadOffer: UpdateState?
+
+    /// A failed download's error is on screen and Retry would download again.
+    var isDownloadRetryPending: Bool {
+        guard case .error = state else { return false }
+        return failedDownloadOffer != nil
+    }
 
     /// Retry from `.error`: the failed download again when there was one
     /// (back on `.available`, then `downloadUpdate`), otherwise a check.
@@ -571,6 +580,7 @@ final class UpdateService {
     /// The error text a failed download shows.
     nonisolated static func downloadErrorMessage(_ error: Error) -> String {
         if error is UpdateDownloader.Stalled { return UpdateWindowCopy.downloadStalled }
+        if let refused = error as? UpdateDownloader.Refused { return UpdateWindowCopy.downloadRefused(status: refused.status) }
         if let urlError = error as? URLError, urlError.code == .timedOut { return UpdateWindowCopy.downloadStalled }
         return "Download failed: \(error.localizedDescription)"
     }
@@ -592,8 +602,7 @@ final class UpdateService {
             try? fm.removeItem(at: zipPath)
             try? fm.removeItem(at: extractDir)
 
-            try await downloadWithProgress(from: downloadURL, to: zipPath)
-            let bytes = downloadedBytes
+            let bytes = try await downloadWithProgress(from: downloadURL, to: zipPath)
             state = .downloading(progress: 0.9, received: bytes.received, expected: bytes.expected)
 
             // Extract using ditto (handles macOS resource forks correctly)
@@ -617,20 +626,14 @@ final class UpdateService {
             let appPath = extractDir.appendingPathComponent(appName)
             state = .readyToInstall(appPath: appPath)
         } catch {
-            log("UpdateService: download failed: \(error)")
-            failDownload(Self.downloadErrorMessage(error), offer: offer)
+            failDownload(Self.downloadErrorMessage(error), offer: offer, detail: "\(error)")
         }
     }
 
-    private func failDownload(_ message: String, offer: UpdateState) {
+    private func failDownload(_ message: String, offer: UpdateState, detail: String? = nil) {
+        log("UpdateService: download failed: \(detail ?? message)")
         failedDownloadOffer = offer
         state = .error(message)
-    }
-
-    /// The bytes the current `.downloading` state carries.
-    private var downloadedBytes: (received: Int64, expected: Int64) {
-        if case let .downloading(_, received, expected) = state { return (received, expected) }
-        return (0, -1)
     }
 
     // MARK: - Install
@@ -1136,20 +1139,21 @@ final class UpdateService {
 
     /// Downloads the zip to `destination`, publishing its bytes into
     /// `.downloading` (0…`downloadShare` of the bar), then the full share.
-    private func downloadWithProgress(from url: URL, to destination: URL) async throws {
+    private func downloadWithProgress(from url: URL, to destination: URL) async throws -> UpdateDownloadProgress {
         let onProgress: @MainActor @Sendable (UpdateDownloadProgress) -> Void = { [weak self] progress in
             self?.publishDownload(progress)
         }
+        let final: UpdateDownloadProgress
         if let fetchDownload {
-            try await fetchDownload(url, destination, onProgress)
+            final = try await fetchDownload(url, destination, onProgress)
         } else {
             var request = URLRequest(url: url)
             request.setValue("Watchtower/\(Constants.appVersion)", forHTTPHeaderField: "User-Agent")
-            try await UpdateDownloader.download(request, to: destination, onProgress: onProgress)
+            final = try await UpdateDownloader.download(request, to: destination, onProgress: onProgress)
         }
-        let bytes = downloadedBytes
         state = .downloading(progress: UpdateDownloadProgress.downloadShare,
-                             received: bytes.received, expected: bytes.expected)
+                             received: final.received, expected: final.expected)
+        return final
     }
 
     /// One throttled progress report. Only while the download phase runs,
