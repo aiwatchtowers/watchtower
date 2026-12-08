@@ -401,4 +401,112 @@ final class KeptChatsTests: XCTestCase {
         try store.apply(batch([], token: 3))
         XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
     }
+
+    // MARK: - Final review fix wave
+
+    /// FEED-06 guard: a frozen hub (the Mac removed this phone) keeps no chat, kept or waiting.
+    func testDropAllKeptChatsEmptiesBothTables() async throws {
+        let (store, keys) = try lockedStore()
+        keys.isLocked = false
+        try await keep(store, [chat("s1"), chat("s2")], token: 1)
+        keys.isLocked = true
+        let sealed = try await seal([chat("s3")])
+        try store.apply(batch(sealed, token: 2))
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 3))
+        XCTAssertEqual(try keptCount(store), 2)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 1)
+
+        try store.dropAllKeptChats()
+        XCTAssertEqual(try keptCount(store), 0)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+        keys.isLocked = false
+        try store.indexPending()
+        XCTAssertEqual(try keptCount(store), 0, "nothing comes back")
+    }
+
+    /// An index pass with nothing to open (an offline phone) still drops expired copies and candidates.
+    func testAnIndexPassWithNothingToOpenStillPrunes() async throws {
+        let (store, keys) = try lockedStore()
+        keys.isLocked = false
+        try await keep(store, [chat("old")], token: 1)
+        keys.isLocked = true
+        let sealed = try await seal([chat("waiting")])
+        try store.apply(batch(sealed, token: 2))
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 3))
+
+        now.value = start.addingTimeInterval(KeptChats.maxAge - 1)
+        XCTAssertTrue(try store.indexPending().isEmpty)
+        XCTAssertEqual(try keptCount(store), 1, "inside the limit")
+
+        now.value = start.addingTimeInterval(KeptChats.maxAge + 1)
+        XCTAssertTrue(try store.indexPending().isEmpty, "locked: nothing opens")
+        XCTAssertEqual(try keptCount(store), 0)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    /// A replica format change drops the kept chats with the slice rows they copy.
+    func testAFormatChangeDropsTheKeptTables() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kept-format-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("replica.sqlite").path
+        let clock = now
+        do {
+            let store = try ReplicaStore(path: path, opener: TestE2E.opener()) { clock.value }
+            try await keep(store, [chat("s1")], token: 1)
+            try await store.writer.write { db in
+                try db.execute(
+                    sql: "INSERT INTO kept_candidates (wire_name, epoch, seq, envelope, modified_at) VALUES ('w', 1, 1, X'00', 0)")
+            }
+            XCTAssertEqual(try keptCount(store), 1)
+        }
+        try await DatabaseQueue(path: path).write { db in
+            try db.execute(sql: "UPDATE replica_meta SET value = '1' WHERE key = 'replica_format'")
+        }
+        let reopened = try ReplicaStore(path: path, opener: TestE2E.opener()) { clock.value }
+        XCTAssertEqual(try keptCount(reopened), 0)
+        XCTAssertEqual(try scalar(reopened, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    /// A new, unindexed version of a record of another kind is deleted, not stashed: it cannot push a chat out.
+    func testAnUnindexedVersionOfAnotherKindIsNotStashed() async throws {
+        let (store, keys) = try lockedStore()
+        let transport = TestE2E.hubTransport(TestE2E.hub())
+        let ask = CloudRecord(
+            recordName: SliceKind.ownerAsk.recordName(id: "42"), zone: .data, kind: SliceKind.ownerAsk.rawValue,
+            modifiedAt: start, payload: Data("{\"id\":42}".utf8))
+        let first = try await transport.seal(ask)
+        keys.isLocked = false
+        try store.apply(batch([first], token: 1))
+        try store.indexPending()
+        keys.isLocked = true
+        let second = try await transport.seal(ask)
+        try store.apply(batch([second], token: 2))
+        XCTAssertEqual(
+            try scalar(store, "SELECT COUNT(*) FROM slice_records WHERE needs_index = 1 AND kind IS NOT NULL") as Int?, 1,
+            "a known kind waits for its index pass")
+        try store.apply(batch([], deleted: [second.recordName], token: 3))
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    /// `seq` is a u64: a copy past Int64.max is newer than one below it, as `data_seen` orders them.
+    func testASeqPastInt64MaxReplacesTheKeptRow() async throws {
+        let store = try makeStore()
+        let below = TestE2E.hubTransport(TestE2E.hub(firstSeq: UInt64(Int64.max)))
+        try store.apply(batch([try await below.seal(chat("s1", text: "below"))], token: 1))
+        try store.indexPending()
+        XCTAssertEqual(try kept(store, "s1")?.seq, Int64.max)
+
+        let above = TestE2E.hubTransport(TestE2E.hub(firstSeq: UInt64(Int64.max) + 1))
+        try store.apply(batch([try await above.seal(chat("s1", text: "above"))], token: 2))
+        try store.indexPending()
+        let newest = try XCTUnwrap(try kept(store, "s1"))
+        XCTAssertEqual(UInt64(bitPattern: newest.seq), UInt64(Int64.max) + 1)
+        XCTAssertEqual(String(bytes: newest.payload, encoding: .utf8)?.contains("above"), true)
+
+        // And an older copy below Int64.max does not replace it.
+        try stashCandidate(store, try await TestE2E.hubTransport(TestE2E.hub()).seal(chat("s1", text: "older")))
+        try store.indexPending()
+        XCTAssertEqual(UInt64(bitPattern: try XCTUnwrap(try kept(store, "s1")).seq), UInt64(Int64.max) + 1)
+    }
 }

@@ -654,6 +654,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertNil(chat.agentID)
         XCTAssertTrue(chat.live)
         XCTAssertEqual(chat.entriesMore, 12)
+        XCTAssertTrue(chat.partial, "the fixture is a cold open's tail")
         XCTAssertEqual(Set(chat.entries.map(\.kind)), Set(SessionChat.Entry.Kind.knownValues))
         XCTAssertTrue(chat.entries.allSatisfy(\.kind.isKnown))
         XCTAssertEqual(chat.entries.filter(\.textClipped).map(\.id), ["e3"])
@@ -669,6 +670,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         let sub = try SessionChat.decode(payload: try fixture("session_chat_subagent"))
         XCTAssertEqual(sub.agentID, "a1b2")
         XCTAssertFalse(sub.live)
+        XCTAssertFalse(sub.partial, "absent: the full chat")
         XCTAssertEqual(sub.entries.count, 2)
     }
 

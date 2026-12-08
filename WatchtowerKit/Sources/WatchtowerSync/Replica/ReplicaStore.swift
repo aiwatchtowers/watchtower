@@ -146,8 +146,12 @@ public final class ReplicaStore: Sendable {
             // `pending_actions` (whose pre-E2E rows the `wire_name` upgrade
             // below drops), `phone_recordings` (with marks), the alert
             // watermark, `envelope_seq_ceiling` (F29), the ordered-actions flag and counter, and the control
-            // tables (`outbound_controls`, `handled_controls`) stay.
-            try db.execute(sql: "DROP TABLE IF EXISTS slice_records; DROP TABLE IF EXISTS slice_assets; DROP TABLE IF EXISTS data_seen")
+            // tables (`outbound_controls`, `handled_controls`) stay. The kept chats (FEED-06) are copies of slice
+            // records, so they go with them.
+            try db.execute(sql: """
+                DROP TABLE IF EXISTS slice_records; DROP TABLE IF EXISTS slice_assets; DROP TABLE IF EXISTS data_seen;
+                DROP TABLE IF EXISTS kept_chats; DROP TABLE IF EXISTS kept_candidates
+                """)
             try db.execute(
                 sql: "DELETE FROM replica_meta WHERE key IN (?, ?)", arguments: [Self.dataTokenKey, Self.relayTokenKey])
             try Self.upsertMeta(db, key: Self.formatKey, value: Self.format)
@@ -638,7 +642,13 @@ public final class ReplicaStore: Sendable {
                 openedCandidates.append((row, frame))
             }
         }
-        guard !opened.isEmpty || !openedCandidates.isEmpty else { return [] }
+        guard !opened.isEmpty || !openedCandidates.isEmpty else {
+            // Nothing to index (an offline phone): expired kept copies still go on time.
+            if try keptChatsNeedPrune() {
+                try writer.write { db in try pruneKeptChats(in: db) }
+            }
+            return []
+        }
         try hook()
         return try writer.write { db -> [AppliedSliceRecord] in
             var indexed: [AppliedSliceRecord] = []
