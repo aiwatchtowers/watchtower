@@ -69,7 +69,8 @@ struct SpecReviewChaptersView: View {
     /// rendered ask; empty until the render is done.
     private var chapterRanges: [String: NSRange] {
         guard let chapters = model.row?.result?.chapters else { return [:] }
-        return model.asks.reviewDocuments.chapterRanges(chapters, askID: model.ask.id) ?? [:]
+        let level = SpecReviewChapterText.chapterLevel(docType: model.ask.docType)
+        return model.asks.reviewDocuments.chapterRanges(chapters, askID: model.ask.id, level: level) ?? [:]
     }
 
     @ViewBuilder

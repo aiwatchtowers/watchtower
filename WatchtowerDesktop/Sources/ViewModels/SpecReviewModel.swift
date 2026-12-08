@@ -456,7 +456,11 @@ final class SpecReviewModel {
     /// the question answers and the note, which go with the marks.
     private var draft: OwnerAskDraft { asks.drafts.askDraft(for: ask.id) }
 
-    private var draftCommentCount: Int { draft.answer(for: ask).comments.count }
+    /// The draft's margin comments as the answer sends them — made in a
+    /// chapter or under **Read the spec** — for the Answer step's list.
+    var marginComments: [OwnerAskAnswer.Comment] { draft.answer(for: ask).comments }
+
+    private var draftCommentCount: Int { marginComments.count }
 
     /// N of **Request changes (N)**: every `comment` mark (Fix, Reviewer is
     /// right, Reopen, Comment) and every margin comment under Read the spec.

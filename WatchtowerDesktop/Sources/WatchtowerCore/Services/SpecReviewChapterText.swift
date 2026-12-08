@@ -41,14 +41,23 @@ package enum SpecReviewChapterText {
         return !digits.isEmpty && digits.allSatisfy(\.isASCII) && digits.allSatisfy(\.isNumber)
     }
 
+    /// The rendered heading level Go cuts chapters at: `## ` in a spec,
+    /// `### Task N:` in a plan (`ask.docType`).
+    package static func chapterLevel(docType: String) -> Int {
+        docType == "plan" ? 3 : 2
+    }
+
     /// Chapter key → its range in `full`. Chapters are matched in Go's
-    /// order, each (the Intro excepted) to the next rendered heading after
-    /// the previous match whose title is the chapter's heading as the
-    /// Markdown renders it (code and emphasis markers gone), whitespace
-    /// collapsed; so two "Tests" chapters get their own text. A chapter
-    /// runs to the next matched chapter's start, or the end; the Intro from
-    /// 0 to the first match. A chapter with no match is left out.
-    package static func ranges(of chapters: [SpecReviewResult.Chapter], in full: RenderedDocument) -> [String: NSRange] {
+    /// order, each (the Intro excepted) to the next rendered heading at
+    /// `level` after the previous match whose title is the chapter's
+    /// heading as the Markdown renders it (code and emphasis markers gone),
+    /// whitespace collapsed; so two "Tests" chapters get their own text and
+    /// a deeper subheading of the same title is never taken for a chapter.
+    /// A chapter runs to the next matched chapter's start, or the end; the
+    /// Intro from 0 to the first match. A chapter with no match is left out.
+    package static func ranges(
+        of chapters: [SpecReviewResult.Chapter], in full: RenderedDocument, level: Int = 2
+    ) -> [String: NSRange] {
         var starts: [(key: String, start: Int)] = []
         var next = 0
         var intro: String?
@@ -59,7 +68,8 @@ package enum SpecReviewChapterText {
             }
             let wanted = renderedTitle(chapter.heading)
             guard !wanted.isEmpty,
-                  let index = full.headings[next...].firstIndex(where: { collapsed($0.title) == wanted }) else { continue }
+                  let index = full.headings[next...].firstIndex(where: { $0.level == level && collapsed($0.title) == wanted })
+            else { continue }
             starts.append((chapter.key, full.headings[index].offset))
             next = index + 1
         }
@@ -75,8 +85,33 @@ package enum SpecReviewChapterText {
         return out
     }
 
-    /// Go's key of the text before the first chapter heading.
-    private static let introKey = "ch:0"
+    /// Go's key of the text before the first chapter heading; it has no
+    /// heading of its own.
+    package static let introKey = "ch:0"
+
+    /// The chapter's text without its own heading line, which the pane's
+    /// title already shows; the Intro has none and keeps everything (a
+    /// document's `# Title` included).
+    package static func bodyRange(of range: NSRange, key: String, in full: RenderedDocument) -> NSRange {
+        guard key != introKey, full.headings.contains(where: { $0.offset == range.location }) else { return range }
+        let text = full.text as NSString
+        var start = range.location
+        let end = NSMaxRange(range)
+        while start < end, !isNewline(text.character(at: start)) { start += 1 }
+        while start < end, isNewline(text.character(at: start)) { start += 1 }
+        return NSRange(location: start, length: end - start)
+    }
+
+    private static func isNewline(_ unit: unichar) -> Bool {
+        Unicode.Scalar(unit).map { Character($0).isNewline } ?? false
+    }
+
+    /// A raw excerpt without its own heading line (see `bodyRange`).
+    package static func body(of excerpt: Substring, key: String) -> Substring {
+        guard key != introKey, excerpt.hasPrefix("#") else { return excerpt }
+        guard let line = excerpt.firstIndex(where: \.isNewline) else { return "" }
+        return excerpt[line...].drop(while: \.isNewline)
+    }
 
     private static func renderedTitle(_ heading: String) -> String {
         let title = DocumentRendering.render("# " + heading).headings.first?.title ?? heading
@@ -102,19 +137,15 @@ package enum SpecReviewChapterText {
         return RenderedDocument(text: text, headings: headings, runs: runs)
     }
 
-    package static func paneState(expanded: Bool, full: RenderedDocument?, range: NSRange?) -> PaneState {
+    /// `key` is the chapter's: every chapter but the Intro drops its own
+    /// heading line (`bodyRange`), and `.text`'s range is the rest.
+    package static func paneState(expanded: Bool, full: RenderedDocument?, range: NSRange?, key: String = "") -> PaneState {
         guard expanded else { return .folded }
         guard let full else { return .loading }
-        guard let range else { return .unplaced }
-        guard NSMaxRange(range) <= full.text.utf16.count else { return .unplaced }
-        let slice = slice(full, range)
-        var body = slice.text[...]
-        if let heading = slice.headings.first, heading.offset == 0, let line = body.firstIndex(of: "\n") {
-            body = body[line...]
-        } else if slice.headings.first?.offset == 0 {
-            body = ""
-        }
-        return body.allSatisfy(\.isWhitespace) ? .empty : .text(slice: slice, range: range)
+        guard let range, NSMaxRange(range) <= full.text.utf16.count else { return .unplaced }
+        let body = bodyRange(of: range, key: key, in: full)
+        let slice = slice(full, body)
+        return slice.text.allSatisfy(\.isWhitespace) ? .empty : .text(slice: slice, range: body)
     }
 
     /// A selection in a chapter's slice, anchored on the full render as

@@ -24,6 +24,8 @@ struct SpecReviewWrapUpView: View {
                 if groups.isEmpty {
                     Text("The reviewer raised no findings.").font(.callout).foregroundStyle(.secondary)
                 }
+                let comments = model.marginComments
+                if !comments.isEmpty { commentList(comments) }
                 if !model.orphans.isEmpty || !model.orphanThreads.isEmpty { orphanList }
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),
@@ -82,6 +84,27 @@ struct SpecReviewWrapUpView: View {
             Image(systemName: "exclamationmark.circle").foregroundStyle(Tone.warning).accessibilityLabel("Not marked")
         }
     }
+
+    /// The owner's margin comments (made in a chapter or under **Read the
+    /// spec**), read-only: the answer sends each once with the marks.
+    private func commentList(_ comments: [OwnerAskAnswer.Comment]) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.tight) {
+            SectionHeader(title: Self.commentsTitle, systemImage: "text.bubble", count: comments.count)
+            ForEach(Array(comments.enumerated()), id: \.offset) { _, comment in
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    Text("“\(comment.quote)”")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Text(comment.body).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .kitRow(isSelected: false)
+            }
+        }
+    }
+
+    static let commentsTitle = "Your comments in the text"
 
     private var orphanList: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {

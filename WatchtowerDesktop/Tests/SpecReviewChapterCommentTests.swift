@@ -1,5 +1,6 @@
 import XCTest
 import GRDB
+import ViewInspector
 @testable import WatchtowerDesktop
 import WatchtowerCore
 import WatchtowerTestSupport
@@ -112,6 +113,13 @@ final class SpecReviewChapterCommentTests: XCTestCase {
         XCTAssertTrue(SpecReviewChapterDocument.addComment(
             "Say why ten", selection: local, chapter: limits, full: full, askID: askID, asks: asks
         ))
+        // The Answer step lists it, from the same draft.
+        XCTAssertEqual(model.marginComments.map(\.body), ["Say why ten"])
+        let result = try XCTUnwrap(model.row?.result)
+        let wrapUp = try SpecReviewWrapUpView(model: model, result: result).inspect()
+        XCTAssertNoThrow(try wrapUp.find(text: "Say why ten"))
+        XCTAssertNoThrow(try wrapUp.find(text: SpecReviewWrapUpView.commentsTitle))
+        XCTAssertNoThrow(try wrapUp.find(text: "The reviewer raised no findings."), "no findings, and still the comment")
         let sent = await model.send()
         guard case .delivered = sent else { return XCTFail("sent: \(sent)") }
         let answer = try await storedAnswer()
@@ -163,5 +171,37 @@ final class SpecReviewChapterCommentTests: XCTestCase {
         XCTAssertNil(asks.reviewDocuments.chapterRanges(chapters, askID: askID), "not rendered yet")
         let (_, ranges) = try await rendered(model)
         XCTAssertEqual(Set(ranges.keys), ["ch:0", "ch:1", "ch:2"])
+    }
+
+    /// The pane's content is taken once per rendered ask and range: the
+    /// word count before the render, the pane (and an unplaced chapter's
+    /// own render) after it.
+    func testChapterContentBeforeAndAfterTheRender() async throws {
+        let model = try await makeModel()
+        let behaviour = try XCTUnwrap(model.chapters.first { $0.key == "ch:1" })
+        let documents = asks.reviewDocuments
+        let before = documents.chapterContent(askID: askID, key: "ch:1", range: nil, excerpt: behaviour.excerpt)
+        XCTAssertEqual(before.words, 4, "the heading line is not counted")
+        XCTAssertNil(before.pane, "not rendered yet")
+        let (_, ranges) = try await rendered(model)
+        let placed = documents.chapterContent(askID: askID, key: "ch:1", range: ranges["ch:1"], excerpt: behaviour.excerpt)
+        guard case let .text(slice, _) = placed.pane else { return XCTFail("Behaviour has text: \(String(describing: placed.pane))") }
+        XCTAssertEqual(slice.text.trimmingCharacters(in: .whitespacesAndNewlines), "Muting lasts twenty-four hours.")
+        let unplaced = documents.chapterContent(askID: askID, key: "ch:1", range: nil, excerpt: behaviour.excerpt)
+        XCTAssertEqual(unplaced.pane, .unplaced)
+        XCTAssertEqual(unplaced.own?.text.trimmingCharacters(in: .whitespacesAndNewlines), "Muting lasts twenty-four hours.",
+                       "its own excerpt, heading dropped")
+    }
+
+    /// "Select text to comment" shows before the render; hidden once the
+    /// chapter is known empty or unplaced, or the ask takes no comments.
+    func testHintShowsBeforeTheRender() {
+        typealias Doc = SpecReviewChapterDocument
+        XCTAssertTrue(Doc.showsHint(editable: true, words: 5, pane: nil))
+        XCTAssertTrue(Doc.showsHint(editable: true, words: 5, pane: .loading))
+        XCTAssertFalse(Doc.showsHint(editable: true, words: 5, pane: .unplaced))
+        XCTAssertFalse(Doc.showsHint(editable: true, words: 5, pane: .empty))
+        XCTAssertFalse(Doc.showsHint(editable: true, words: 0, pane: nil))
+        XCTAssertFalse(Doc.showsHint(editable: false, words: 5, pane: nil))
     }
 }

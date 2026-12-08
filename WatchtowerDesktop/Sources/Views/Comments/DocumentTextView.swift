@@ -61,12 +61,18 @@ struct DocumentTextView: NSViewRepresentable {
     /// owner ask's comments on a 2 MiB snapshot).
     var highlightRanges: [NSRange] = []
     var onOpenLink: ((URL) -> Void)?
+    /// The text sits inside a scrolling page (a spec review chapter): no
+    /// scroller, no bounce, wheel events go to the page, and the text
+    /// view's own laid-out height lands in `fittedHeight` for the host to
+    /// size the view with. Off (the default) it scrolls by itself.
+    var fitsContent = false
+    var fittedHeight: Binding<CGFloat?>?
     let onClick: (Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = Self.makeScrollView(horizontalInset: horizontalInset)
+        let scroll = Self.makeScrollView(horizontalInset: horizontalInset, fitsContent: fitsContent)
         guard let textView = scroll.documentView as? NSTextView else { return scroll }
         textView.delegate = context.coordinator
         textView.layoutManager?.delegate = context.coordinator
@@ -83,9 +89,22 @@ struct DocumentTextView: NSViewRepresentable {
     /// geometry reads `layoutManager` — on a TextKit 2 view that first read
     /// switches it to TextKit 1 mid-session and lays the whole text out
     /// again, so the owner's first selection could move the text (#179).
-    static func makeScrollView(horizontalInset: CGFloat) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+    static func makeScrollView(horizontalInset: CGFloat, fitsContent: Bool = false) -> NSScrollView {
+        var scroll = NSTextView.scrollableTextView()
         guard let textView = scroll.documentView as? NSTextView else { return scroll }
+        if fitsContent {
+            let page = PageScrollView(frame: scroll.frame)
+            scroll.documentView = nil
+            page.documentView = textView
+            page.hasVerticalScroller = false
+            page.hasHorizontalScroller = false
+            page.verticalScrollElasticity = .none
+            page.horizontalScrollElasticity = .none
+            page.drawsBackground = false
+            // The frame follows the laid-out text, never the view's height.
+            textView.minSize = .zero
+            scroll = page
+        }
         _ = textView.layoutManager // opts this view into TextKit 1 while it is still empty
         textView.isEditable = false
         textView.isSelectable = true
@@ -103,6 +122,15 @@ struct DocumentTextView: NSViewRepresentable {
         context.coordinator.applyHighlights(highlightRanges, to: textView, force: replaced)
         context.coordinator.scroll(textView, to: scrollTarget)
         context.coordinator.reportTrackedRects(textView)
+        context.coordinator.reportFittedHeight(textView)
+    }
+
+    /// A `fitsContent` view's scroll view: it never scrolls itself, so a
+    /// wheel event over the text scrolls the page it sits in.
+    final class PageScrollView: NSScrollView {
+        override func scrollWheel(with event: NSEvent) {
+            nextResponder?.scrollWheel(with: event)
+        }
     }
 
     /// A new inset re-wraps every line: the line the owner reads stays at
@@ -230,6 +258,17 @@ struct DocumentTextView: NSViewRepresentable {
             guard let observedTextView else { return }
             reportSelectionRect(observedTextView)
             reportTrackedRects(observedTextView)
+            reportFittedHeight(observedTextView)
+        }
+
+        /// A `fitsContent` view's text height, insets included: the text
+        /// view's own frame, which grows as background layout reaches more
+        /// text and re-wraps with the width — nothing is laid out here.
+        func reportFittedHeight(_ textView: NSTextView) {
+            guard let binding = parent.fittedHeight else { return }
+            let height = ceil(textView.frame.height)
+            guard height > 0, height != binding.wrappedValue else { return }
+            DispatchQueue.main.async { binding.wrappedValue = height }
         }
 
         /// Reports only a change: a body pass with the same ranges and

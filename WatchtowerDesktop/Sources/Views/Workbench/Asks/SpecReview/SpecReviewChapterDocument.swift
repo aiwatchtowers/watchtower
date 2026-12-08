@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import WatchtowerCore
 
@@ -27,13 +26,13 @@ struct SpecReviewChapterDocument: View {
     @State private var extent: CGRect?
     @State private var activeComment: String?
     @State private var width: CGFloat = 0
-    /// The text's laid-out height for the width it was measured at.
-    @State private var measured: (width: CGFloat, height: CGFloat)?
+    /// The text view's own laid-out height (`DocumentTextView.fittedHeight`).
+    @State private var fitted: CGFloat?
 
     static let commentHint = "Select text to comment"
     static let noText = "No text in this section"
     static let rendering = "Rendering the chapter…"
-    /// The text box before its height is measured: the loading box's.
+    /// The text box before its height is known: the loading box's.
     private static let unmeasuredHeight = ListLayout.textColumn / 2
 
     /// Comments are added only while the ask is open and unanswered.
@@ -41,12 +40,19 @@ struct SpecReviewChapterDocument: View {
         ask.answer == nil && ask.status == .open
     }
 
+    /// The hint under the fold: whenever the ask takes comments and the
+    /// chapter has words, before the render too; hidden once the chapter is
+    /// known to be empty or unplaced (no Comment there).
+    static func showsHint(editable: Bool, words: Int, pane: SpecReviewChapterText.PaneState?) -> Bool {
+        guard editable, words > 0 else { return false }
+        return pane != .empty && pane != .unplaced
+    }
+
     private var editable: Bool { Self.isEditable(ask) && !asks.isAnswering(ask.id) }
 
-    private var words: Int { SpecReviewChapterText.wordCount(Self.body(of: chapter.excerpt)) }
-
     var body: some View {
-        let words = words
+        let content = asks.reviewDocuments.chapterContent(askID: ask.id, key: chapter.key, range: range, excerpt: chapter.excerpt)
+        let words = content.words
         VStack(alignment: .leading, spacing: Spacing.small) {
             Button {
                 expanded.toggle()
@@ -62,19 +68,21 @@ struct SpecReviewChapterDocument: View {
             }
             .buttonStyle(.plain)
             .help(expanded ? "Fold the section text" : "Show the section text")
-            if editable, words > 0, range != nil {
+            if Self.showsHint(editable: editable, words: words, pane: content.pane) {
                 Label(Self.commentHint, systemImage: "text.bubble")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                     .padding(.leading, IconSize.chevron + Spacing.compact)
             }
-            pane(SpecReviewChapterText.paneState(expanded: expanded, full: asks.reviewDocuments.rendered[ask.id], range: range))
+            if expanded {
+                pane(content.pane ?? .loading, own: content.own)
+            }
         }
         .task(id: ask.id) { await asks.reviewDocuments.renderSnapshot(ask) }
     }
 
     @ViewBuilder
-    private func pane(_ state: SpecReviewChapterText.PaneState) -> some View {
+    private func pane(_ state: SpecReviewChapterText.PaneState, own: RenderedDocument?) -> some View {
         switch state {
         case .folded:
             EmptyView()
@@ -88,11 +96,10 @@ struct SpecReviewChapterDocument: View {
         case .empty:
             noTextBox
         case .unplaced:
-            let own = DocumentRendering.render(String(chapter.excerpt))
-            if own.text.allSatisfy(\.isWhitespace) {
-                noTextBox
-            } else {
+            if let own, !own.text.allSatisfy(\.isWhitespace) {
                 document(own, range: nil)
+            } else {
+                noTextBox
             }
         case let .text(slice, range):
             document(slice, range: range)
@@ -138,7 +145,16 @@ struct SpecReviewChapterDocument: View {
         let marginWidth = OwnerAskMarginLayout.width(total: width, comments: placed.count)
         let textWidth = max(width - marginWidth, 0)
         let inset = ReviewTypography.horizontalInset(forWidth: textWidth)
-        let height = measured?.width == textWidth ? measured?.height : nil
+        let documents = asks.reviewDocuments
+        let key = chapter.key
+        let height = fitted ?? documents.chapterHeight(askID: askID, key: key, range: range, width: textWidth)
+        let fittedHeight = Binding<CGFloat?>(
+            get: { fitted },
+            set: { value in
+                fitted = value
+                if let value { documents.setChapterHeight(value, askID: askID, key: key, range: range, width: textWidth) }
+            }
+        )
         return HStack(spacing: 0) {
             CommentableDocumentText(
                 text: text,
@@ -150,6 +166,8 @@ struct SpecReviewChapterDocument: View {
                 trackedRects: $rects,
                 textExtent: $extent,
                 highlightRanges: ranges,
+                fitsContent: true,
+                fittedHeight: fittedHeight,
                 onComment: commentHandler(range),
                 onOpenLink: { openURL($0) },
                 onClick: { location in
@@ -172,15 +190,12 @@ struct SpecReviewChapterDocument: View {
             }
         }
         .frame(maxWidth: .infinity)
-        // The whole chapter, laid out at its height: the step scrolls, not the text.
+        // The whole chapter at the height its text view laid it out at: the
+        // step scrolls, not the text.
         .frame(height: height ?? Self.unmeasuredHeight)
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
         .clipShape(RoundedRectangle(cornerRadius: Radius.row))
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: { width = $0 })
-        .onChange(of: MeasureKey(width: textWidth, inset: inset, text: ObjectIdentifier(text)), initial: true) { _, key in
-            guard key.width > 0 else { return }
-            measured = (key.width, Self.height(of: text, width: key.width, inset: key.inset))
-        }
     }
 
     /// Commenting, while the ask takes comments and the chapter is placed in
@@ -194,32 +209,6 @@ struct SpecReviewChapterDocument: View {
             activeComment = asks.drafts.askDraft(for: askID).comments.last?.id.uuidString
             return true
         }
-    }
-
-    private struct MeasureKey: Equatable {
-        let width: CGFloat
-        let inset: CGFloat
-        let text: ObjectIdentifier
-    }
-
-    /// The text's height in a `DocumentTextView` `width` wide with
-    /// `inset` on each side: laid out off screen on the same TextKit 1
-    /// stack, plus the view's vertical insets.
-    private static func height(of text: NSAttributedString, width: CGFloat, inset: CGFloat) -> CGFloat {
-        let scroll = DocumentTextView.makeScrollView(horizontalInset: inset)
-        guard let textView = scroll.documentView as? NSTextView, let layout = textView.layoutManager,
-              let container = textView.textContainer else { return unmeasuredHeight }
-        textView.frame.size.width = width
-        container.containerSize = NSSize(width: max(width - inset * 2, 1), height: .greatestFiniteMagnitude)
-        textView.textStorage?.setAttributedString(text)
-        layout.ensureLayout(for: container)
-        return ceil(layout.usedRect(for: container).height + textView.textContainerInset.height * 2)
-    }
-
-    /// The excerpt without its heading line: the heading is the pane's title.
-    private static func body(of excerpt: Substring) -> Substring {
-        guard excerpt.hasPrefix("#") else { return excerpt }
-        return excerpt.firstIndex(of: "\n").map { excerpt[$0...] } ?? ""
     }
 
     /// Saves a comment on `selection` of a chapter's slice into the ask's

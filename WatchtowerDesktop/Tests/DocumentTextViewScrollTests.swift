@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import SwiftUI
 @testable import WatchtowerDesktop
 import WatchtowerCore
 
@@ -105,4 +106,51 @@ final class DocumentTextViewScrollTests: XCTestCase {
         XCTAssertEqual(ReadingAnchor.top(of: textView)?.character, target.location)
         XCTAssertGreaterThan(scrollTop(scroll), lineTop)
     }
+
+    /// A text inside a scrolling page (a spec review chapter) never scrolls
+    /// itself: no scroller, no bounce, the wheel goes to the page; the
+    /// default view (Read the spec) is unchanged.
+    func testFitsContentForwardsTheWheelToThePage() throws {
+        let plain = DocumentTextView.makeScrollView(horizontalInset: 16)
+        XCTAssertFalse(plain is DocumentTextView.PageScrollView)
+        let scroll = DocumentTextView.makeScrollView(horizontalInset: 16, fitsContent: true)
+        XCTAssertTrue(scroll is DocumentTextView.PageScrollView)
+        XCTAssertFalse(scroll.hasVerticalScroller)
+        XCTAssertEqual(scroll.verticalScrollElasticity, .none)
+        let textView = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertNil(textView.textLayoutManager, "TextKit 1, as the default")
+        XCTAssertEqual(textView.minSize.height, 0, "the frame follows the text, not the view")
+        let page = WheelRecorder(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        page.addSubview(scroll)
+        let wheel = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -40, wheel2: 0, wheel3: 0))
+        scroll.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: wheel)))
+        XCTAssertEqual(page.wheels, 1, "the page scrolls, not the text")
+    }
+
+    /// The fitted height is the text view's own frame, reported once it
+    /// changes; nothing is laid out for it.
+    func testFittedHeightIsTheTextViewsFrame() async throws {
+        var reported: CGFloat?
+        let binding = Binding<CGFloat?>(get: { reported }, set: { reported = $0 })
+        let parent = DocumentTextView(text: NSAttributedString(), contentID: "", selection: .constant(DocumentSelectionCarry.none),
+                                      fitsContent: true, fittedHeight: binding) { _ in }
+        let coordinator = parent.makeCoordinator()
+        let scroll = DocumentTextView.makeScrollView(horizontalInset: 16, fitsContent: true)
+        scroll.frame = NSRect(x: 0, y: 0, width: 400, height: 50)
+        let textView = try XCTUnwrap(scroll.documentView as? NSTextView)
+        coordinator.apply(attributed(DocumentRendering.render(markdown)), contentID: "a", to: textView)
+        if let container = textView.textContainer { textView.layoutManager?.ensureLayout(for: container) }
+        textView.sizeToFit()
+        coordinator.reportFittedHeight(textView)
+        await Task.yield()
+        let height = try XCTUnwrap(reported)
+        XCTAssertEqual(height, ceil(textView.frame.height))
+        XCTAssertGreaterThan(height, 50, "the whole text, not the view's height")
+    }
+}
+
+/// A page that counts the wheel events reaching it.
+private final class WheelRecorder: NSView {
+    var wheels = 0
+    override func scrollWheel(with event: NSEvent) { wheels += 1 }
 }
