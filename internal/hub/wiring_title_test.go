@@ -44,8 +44,9 @@ func TestNameSessionRunsOnTheBackgroundAndCloseCancelsIt(t *testing.T) {
 	default:
 		t.Fatal("close returned while the title call still ran")
 	}
-	// After the close nothing new runs.
+	// After the close nothing new runs (spawn refuses: nothing to wait for).
 	name(43, "Later")
+	w.bg.Wait()
 	select {
 	case got := <-calls:
 		t.Fatalf("a title ran after the close: %+v", got)

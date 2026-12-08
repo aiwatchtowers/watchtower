@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -93,6 +94,20 @@ func TestDaemonSessionTitle_NamesAPhoneStartFromItsBrief(t *testing.T) {
 		assert.Equal(t, c.source, source, "%+v", c)
 	}
 	assert.Len(t, gen.calls, 1, "the skipped rows made no model call")
+
+	// A brief past the Mac path's cap reaches the model cut to it.
+	long := phoneTitleSession(t, d, "claude", "auto")
+	require.NoError(t, name(ctx, long, strings.Repeat("é", terminalTitleOwnerChars+5)))
+	assert.Equal(t, strings.Repeat("é", terminalTitleOwnerChars), gen.calls[len(gen.calls)-1])
+
+	// A cancelled call (the hub closing) writes nothing.
+	gen.calls = nil
+	cancelled := phoneTitleSession(t, d, "claude", "auto")
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, name(cctx, cancelled, "Fix it"), context.Canceled)
+	_, source = phoneTitleOf(t, d, cancelled)
+	assert.Equal(t, "auto", source)
 
 	gen.err = errors.New("model down")
 	failed := phoneTitleSession(t, d, "claude", "auto")

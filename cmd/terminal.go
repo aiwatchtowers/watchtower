@@ -223,9 +223,18 @@ func daemonSessionTitle(cfg *config.Config, database *db.DB) func(ctx context.Co
 		if _, isAgent := agentkind.Parse(sess.Kind); !isAgent || sess.TitleSource != "auto" {
 			return nil
 		}
+		// The Mac's path reads at most terminalTitleOwnerChars of the owner's
+		// text; the phone's brief may be longer.
+		if r := []rune(brief); len(r) > terminalTitleOwnerChars {
+			brief = string(r[:terminalTitleOwnerChars])
+		}
 		title, err := generateTerminalTitle(aiconsent.WithOwnerStarted(ctx), io.Discard, database,
 			daemonTerminalTitleGenerator(cfg), brief)
 		if err != nil {
+			return err
+		}
+		// A call the hub's close or the deadline cut writes nothing late.
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		_, err = database.SetTerminalSessionAITitle(sessionID, title)

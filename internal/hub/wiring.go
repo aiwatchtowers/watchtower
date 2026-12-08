@@ -14,8 +14,8 @@ import (
 	"watchtower/internal/chatengine"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
-	"watchtower/internal/hub/logreason"
 	"watchtower/internal/hub/actions/handlers"
+	"watchtower/internal/hub/logreason"
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/slices/sources"
 	"watchtower/internal/hub/state"
@@ -136,13 +136,16 @@ func (w *wiring) nameSession(title func(ctx context.Context, sessionID int64, br
 		return nil
 	}
 	return func(sessionID int64, brief string) {
-		w.spawn(func() {
+		started := w.spawn(func() {
 			ctx, cancel := context.WithTimeout(w.titles, sessionTitleBudget)
 			defer cancel()
 			if err := title(ctx, sessionID, brief); err != nil {
 				log.Printf("hub: session %d keeps its provisional title (%s)", sessionID, logreason.With("title", err))
 			}
 		})
+		if !started {
+			log.Printf("hub: session %d started while the hub stops: it keeps its provisional title", sessionID)
+		}
 	}
 }
 
