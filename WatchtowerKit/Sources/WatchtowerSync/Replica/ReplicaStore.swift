@@ -77,6 +77,9 @@ public final class ReplicaStore: Sendable {
     /// store, never per tick.
     private let undecodableHeartbeatLogs = OSAllocatedUnfairLock(initialState: 0)
 
+    /// The clock of the kept chats' stamps and prune (`ReplicaStore+KeptChats.swift`).
+    let keptChatsClock: @Sendable () -> Date
+
     private static let dataTokenKey = "data_change_token"
     /// RelayFeed's cursor (Plan 4 decision 3: the phone's SINGLE relay
     /// consumer). Lives beside the data token in `replica_meta`.
@@ -97,7 +100,15 @@ public final class ReplicaStore: Sendable {
     /// across a suspension (0xdead10cc), and `Database.resumeNotification`
     /// when it has work again. While suspended, a statement that needs a
     /// lock fails with `SQLITE_INTERRUPT` instead of taking it.
-    public init(path: String, opener: any ReplicaOpening, observesSuspension: Bool = false) throws {
+    ///
+    /// `keptChatsClock` stamps and prunes the kept chats (`ReplicaStore+KeptChats.swift`); tests inject one.
+    public init(
+        path: String,
+        opener: any ReplicaOpening,
+        observesSuspension: Bool = false,
+        keptChatsClock: @escaping @Sendable () -> Date = Date.init
+    ) throws {
+        self.keptChatsClock = keptChatsClock
         var configuration = Configuration()
         configuration.observesSuspensionNotifications = observesSuspension
         writer = try DatabasePool(path: path, configuration: configuration)
@@ -110,14 +121,17 @@ public final class ReplicaStore: Sendable {
         }
     }
 
-    private init(writer: any DatabaseWriter, opener: any ReplicaOpening) throws {
+    private init(writer: any DatabaseWriter, opener: any ReplicaOpening, keptChatsClock: @escaping @Sendable () -> Date) throws {
+        self.keptChatsClock = keptChatsClock
         self.writer = writer
         self.opener = opener
         try createSchema()
     }
 
-    public static func inMemory(opener: any ReplicaOpening) throws -> ReplicaStore {
-        try ReplicaStore(writer: DatabaseQueue(), opener: opener)
+    public static func inMemory(
+        opener: any ReplicaOpening, keptChatsClock: @escaping @Sendable () -> Date = Date.init
+    ) throws -> ReplicaStore {
+        try ReplicaStore(writer: DatabaseQueue(), opener: opener, keptChatsClock: keptChatsClock)
     }
 
     /// Entry point for the UI's ValueObservation.
@@ -171,6 +185,8 @@ public final class ReplicaStore: Sendable {
                 \(Self.relaySeenTableSQL);
                 \(Self.latencyTablesSQL);
                 \(Self.dataSeenTableSQL);
+                \(Self.keptChatsTableSQL);
+                \(Self.keptCandidatesTableSQL);
                 """)
             return try upgradeSidecarColumns(db)
         }
@@ -443,13 +459,16 @@ public final class ReplicaStore: Sendable {
             }
             for name in batch.deletedRecordNames {
                 if let kind = try Self.storedKind(of: name, in: db) { touchedKinds.insert(kind) }
+                try Self.stashIfUnindexed(wireName: name, now: keptChatsClock().timeIntervalSince1970, in: db)
                 try db.execute(sql: "DELETE FROM slice_records WHERE record_name = ?", arguments: [name])
                 try db.execute(sql: "DELETE FROM slice_assets WHERE record_name = ?", arguments: [name])
             }
             if sweeping {
-                touchedKinds.formUnion(try Self.sweep(keeping: Set(batch.changed.map(\.recordName)), in: db))
+                let sweepNow = keptChatsClock().timeIntervalSince1970
+                touchedKinds.formUnion(try Self.sweep(keeping: Set(batch.changed.map(\.recordName)), now: sweepNow, in: db))
             }
             try Self.bumpKindVersions(touchedKinds, in: db)
+            try pruneKeptChats(in: db)
             if let tokenJSON, !holdToken {
                 try Self.upsertMeta(db, key: Self.dataTokenKey, value: tokenJSON)
             }
@@ -591,6 +610,12 @@ public final class ReplicaStore: Sendable {
     /// between keeps its new version unindexed for the next pass.
     @discardableResult
     public func indexPending() throws -> [AppliedSliceRecord] {
+        try indexPending {}
+    }
+
+    /// `indexPending` with a seam for tests: `hook` runs after the rows are read and opened, before the write.
+    @discardableResult
+    func indexPending(betweenReadAndWrite hook: () throws -> Void) throws -> [AppliedSliceRecord] {
         let rows = try writer.read { db in
             try Row.fetchAll(
                 db,
@@ -606,10 +631,20 @@ public final class ReplicaStore: Sendable {
                 opened.append((row, frame))
             }
         }
-        guard !opened.isEmpty else { return [] }
+        let candidates = try readCandidates()
+        var openedCandidates: [(row: Row, frame: InnerFrame)] = []
+        for row in candidates {
+            if let frame = openRow(wireName: row["wire_name"], payload: row["envelope"]) {
+                openedCandidates.append((row, frame))
+            }
+        }
+        guard !opened.isEmpty || !openedCandidates.isEmpty else { return [] }
+        try hook()
         return try writer.write { db -> [AppliedSliceRecord] in
             var indexed: [AppliedSliceRecord] = []
             var touchedKinds = Set<String>()
+            // Chats deleted before they were indexed go first, so a newer copy of the same chat kept below wins.
+            try promoteCandidates(openedCandidates, in: db)
             for (row, frame) in opened {
                 try db.execute(
                     sql: """
@@ -620,6 +655,9 @@ public final class ReplicaStore: Sendable {
                 )
                 guard db.changesCount > 0 else { continue }
                 touchedKinds.insert(frame.kind)
+                try keepIfChat(
+                    kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
+                    envelope: row["payload"], modifiedAt: row["modified_at"], in: db)
                 guard let kind = SliceKind(rawValue: frame.kind) else { continue }
                 indexed.append(AppliedSliceRecord(
                     recordName: frame.id, kind: kind, notifyLevel: frame.notifyLevel,
@@ -627,6 +665,7 @@ public final class ReplicaStore: Sendable {
                 ))
             }
             try Self.bumpKindVersions(touchedKinds, in: db)
+            try pruneKeptChats(in: db)
             return indexed
         }
     }
@@ -679,7 +718,7 @@ public final class ReplicaStore: Sendable {
     /// The opened payload of one row for a single-record read: a locked
     /// keychain throws (locked is its own state, never "absent"); an
     /// envelope that does not open is counted and throws its error.
-    private func openedPayload(wireName: String, payload: Data) throws -> Data {
+    func openedPayload(wireName: String, payload: Data) throws -> Data {
         do {
             return try opener.open(wireName: wireName, envelope: payload).payload
         } catch let error as EnvelopeError {
@@ -848,7 +887,7 @@ public final class ReplicaStore: Sendable {
     /// Deletes every slice row (and its asset) whose wire name is not in `returned`, except this phone's keybox,
     /// which the hub carries in the switch control rather than republishing; clears the sweep mark. Returns the kinds
     /// it touched.
-    private static func sweep(keeping returned: Set<String>, in db: Database) throws -> Set<String> {
+    private static func sweep(keeping returned: Set<String>, now: Double, in db: Database) throws -> Set<String> {
         let rows = try Row.fetchAll(db, sql: "SELECT record_name, kind FROM slice_records")
         var touched = Set<String>()
         var swept = 0
@@ -856,6 +895,9 @@ public final class ReplicaStore: Sendable {
             let name: String = row["record_name"]
             guard !returned.contains(name), !name.hasPrefix(keyboxPrefix) else { continue }
             if let kind: String = row["kind"] { touched.insert(kind) }
+            // The same hub and keys, a different transport: a not-yet-indexed chat is stashed like a deleted one
+            // (the kept copy is the phone's own, FEED-06).
+            try stashIfUnindexed(wireName: name, now: now, in: db)
             try db.execute(sql: "DELETE FROM slice_records WHERE record_name = ?", arguments: [name])
             try db.execute(sql: "DELETE FROM slice_assets WHERE record_name = ?", arguments: [name])
             swept += 1
