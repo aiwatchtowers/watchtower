@@ -340,6 +340,57 @@ enum SpecReviewPresentation {
         return ranked.map { ($0, counts[$0] ?? 0) }
     }
 
+    /// A note that is only a reference ("D4.", "ask #12", "#7") says nothing
+    /// the source quote's label cannot: it is hidden and its id returned.
+    static func reviewerNote(_ note: String) -> (shown: String?, refLabel: String?) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return (nil, nil) }
+        let pattern = #"^(D\d+|ask #\d+|#\d+)\.?$"#
+        guard trimmed.range(of: pattern, options: .regularExpression) != nil else { return (note, nil) }
+        return (nil, trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed)
+    }
+
+    /// The quotes a card shows, source first, then the document's words (the
+    /// anchor's), the latter only when they differ. A source equal to the
+    /// anchor is dropped and its label goes on the kept quote; an agreement
+    /// with no anchor shows the source alone. An id-only reviewer note ("D4")
+    /// rides on the source's label, unless that label already carries it.
+    static func cardQuotes(for finding: SpecReviewChapterFinding) -> [(label: String, quote: String)] {
+        let ref = reviewerNote(finding.reviewerNote).refLabel
+        func labelled(_ label: String) -> String {
+            guard let ref, !endsWithToken(label, ref) else { return label }
+            return "\(label) · \(ref)"
+        }
+        var anchor: (label: String, quote: String)?
+        if let a = finding.anchor, !a.quote.isEmpty {
+            anchor = (a.heading.isEmpty ? "The document says" : "The document says · \(a.heading)", a.quote)
+        }
+        if let source = finding.sourceQuote, !source.quote.isEmpty {
+            if let anchor, anchor.quote != source.quote {
+                return [(labelled(source.label), source.quote), anchor]
+            }
+            return [(labelled(source.label), anchor?.quote ?? source.quote)]
+        }
+        return anchor.map { [(labelled($0.label), $0.quote)] } ?? []
+    }
+
+    /// True when `label` ends with `token` as a whole word: the character
+    /// before it is whitespace, or the label is the token ("RAID4" has no "D4").
+    private static func endsWithToken(_ label: String, _ token: String) -> Bool {
+        guard label.hasSuffix(token) else { return false }
+        let head = label.dropLast(token.count)
+        return head.isEmpty || head.last?.isWhitespace == true
+    }
+
+    /// The compact row's first button: Discuss opens a thread; where the
+    /// screen has none it is Comment, as on the card's own controls.
+    static func discussTitle(hasThreads: Bool) -> String { hasThreads ? "Discuss" : "Comment" }
+
+    /// An As agreed finding is one row, not a card.
+    static func isCompact(_ finding: SpecReviewChapterFinding) -> Bool {
+        cardKind(for: finding) == .asAgreed
+    }
+
     /// The label over an agreement's source quote. Only the owner's own
     /// words are "What you said"; anything else is named by where it came from.
     static func sourceLabel(_ source: SpecReviewResult.Source) -> String {

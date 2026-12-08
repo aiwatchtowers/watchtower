@@ -14,7 +14,7 @@ struct SpecReviewChaptersView: View {
         let chapters = model.chapters
         HSplitView {
             list(chapters)
-                .frame(minWidth: PaneWidth.sideListMin, idealWidth: PaneWidth.sideListIdeal, maxWidth: PaneWidth.sideListMax)
+                .frame(minWidth: PaneWidth.sideListMin, idealWidth: PaneWidth.sideListIdeal, maxWidth: PaneWidth.sideListIdeal)
             detail(chapters.first { $0.key == model.chapterKey } ?? chapters.first)
                 .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -141,10 +141,8 @@ struct SpecReviewCheckCard: View {
     var body: some View {
         let badge = SpecReviewPresentation.checkBadge(answer: check.answer)
         VStack(alignment: .leading, spacing: Spacing.small) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                SpecReviewChips(severity: check.severity, kind: badge)
-                Text(check.question).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
+            FlowLayout(spacing: Spacing.small) { SpecReviewChips(severity: check.severity, kind: badge) }
+            Text(check.question).font(.callout).fixedSize(horizontal: false, vertical: true)
             if !check.note.isEmpty {
                 Text(check.note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
