@@ -1353,13 +1353,13 @@ final class AppState {
         let vm = AutomationsViewModel(dbPool: dbPool, cli: cli, failureWatch: watch, isOwnerLooking: looking)
         // Daemon-written inbox outputs never fire the counts VM's observation; resolved at call time.
         vm.onInboxOutputCountChanged = { [weak self] in Task { await self?.sidebarCountsViewModel?.refresh() } }
+        automationKeys = makeAutomationKeys(vm, dbPool: dbPool) // before start: its first read prunes
         vm.start()
         automationsViewModel = vm
         let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, cli: cli,
                                       notifier: notifier)
         quickRun.showAutomationsTab = { [weak self] in self?.navigateToAutomations() }
         quickRunCenter = quickRun
-        automationKeys = makeAutomationKeys(vm, databasePath: dbPool.path)
         let editorCenter = AutomationEditorCenter(
             cli: cli,
             grants: { id in try await dbPool.read { db in try AutomationQueries.fetchGrants(db, automationID: id) } },

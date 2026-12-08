@@ -73,6 +73,12 @@ package enum AutomationQueries {
         Set(try Int64.fetchAll(db, sql: "SELECT id FROM automations"))
     }
 
+    /// Whether row `id` exists and is not removed (`removed_at` unset).
+    package static func isLive(_ db: Database, id: Int64) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM automations WHERE id = ? AND removed_at IS NULL)",
+                          arguments: [id]) ?? false
+    }
+
     // MARK: - Card
 
     package static func fetchRuns(_ db: Database, automationID: Int64, limit: Int) throws -> [AutomationRun] {

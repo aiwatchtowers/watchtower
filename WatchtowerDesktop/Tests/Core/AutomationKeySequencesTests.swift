@@ -121,6 +121,37 @@ final class AutomationKeySequencesTests: XCTestCase {
         XCTAssertEqual(changes, 2)
     }
 
+    /// A removed holder found live again at save time (`isLive`)
+    /// blocks like a listed one; its keys stay.
+    func testHolderLiveAgainRefuses() throws {
+        let keys = store()
+        try keys.set("dt", for: 5, names: [:])
+        keys.prune(keeping: [5, 6], listed: [6])
+        keys.isLive = { $0 == 5 }
+        XCTAssertThrowsError(try keys.set("d", for: 6, names: [5: "Deploy test"])) { error in
+            XCTAssertEqual(error as? KeySequenceError, .prefix(short: "d", long: "dt", name: "Deploy test"))
+        }
+        XCTAssertEqual(keys.sequence(for: 5), "dt")
+        XCTAssertNil(keys.sequence(for: 6))
+        keys.isLive = { _ in false }
+        try keys.set("d", for: 6, names: [:])
+        XCTAssertNil(keys.sequence(for: 5), "still removed: dropped")
+    }
+
+    /// Only canonical keys count (`<path>|5`); `|05`, `|+5`, `| 5` are
+    /// ignored and dropped on the next write, so a delete by id always matches.
+    func testNonCanonicalKeysAreDropped() throws {
+        defaults.set(["\(path)|05": "a", "\(path)|+5": "b", "\(path)| 5": "c", "\(path)|7": "x"],
+                     forKey: AutomationKeySequences.sequencesKey)
+        let keys = store()
+        XCTAssertEqual(keys.all(), [7: "x"])
+        try keys.set("ab", for: 5, names: [:])
+        let raw = defaults.dictionary(forKey: AutomationKeySequences.sequencesKey) as? [String: String]
+        XCTAssertEqual(raw, ["\(path)|5": "ab", "\(path)|7": "x"])
+        try keys.set(nil, for: 5, names: [:])
+        XCTAssertEqual(keys.all(), [7: "x"])
+    }
+
     /// The owner's newer choice wins: saving `d` for 6 drops the clashing
     /// `dt` a removed row (5) kept, so restoring 5 leaves 6 its `d`.
     func testNewerChoiceDropsRemovedRowsClash() throws {
@@ -199,12 +230,17 @@ final class AutomationKeySequencesTests: XCTestCase {
         }
     }
 
-    /// A hand-edited stored leader the rules refuse reads as ⌥Space.
-    func testInvalidStoredLeaderReadsAsDefault() {
+    /// A saved leader is read as saved, even one the rules now refuse (the
+    /// controller shows it refused); only an unreadable value reads as ⌥Space.
+    func testStoredLeaderIsNeverSubstituted() {
+        let plainA = KeyCombo(keyCode: 0, modifiers: 0)
         defaults.set(#"{"keyCode":0,"modifiers":0}"#, forKey: AutomationKeySequences.leaderKey)
-        XCTAssertEqual(store().leader, .defaultLeader, "plain A has no ⌘/⌃/⌥")
+        XCTAssertEqual(store().leader, plainA, "read as saved")
+        XCTAssertThrowsError(try store().validateLeader(plainA)) { error in
+            XCTAssertEqual(error as? KeySequenceError, .leaderNeedsModifier)
+        }
         defaults.set(#"{"keyCode":2,"modifiers":6144}"#, forKey: AutomationKeySequences.leaderKey) // ⌃⌥D
-        XCTAssertEqual(store().leader, .defaultLeader, "Quick Capture's chord")
+        XCTAssertEqual(store().leader, .quickCapture)
         defaults.set("garbage", forKey: AutomationKeySequences.leaderKey)
         XCTAssertEqual(store().leader, .defaultLeader)
     }
@@ -255,8 +291,17 @@ final class AutomationKeySequencesTests: XCTestCase {
         let noSleep: (Duration) async -> Void = { _ in }
         let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       sleep: noSleep)
-        vm.keySequences = keys // reads at once: no refresh needed
-        XCTAssertEqual(keys.all(), [kept: "a"], "a removed row is inactive right after attach")
+        vm.keySequences = keys
+        XCTAssertEqual(keys.all().count, 3, "attaching reads nothing (it comes before start)")
+        vm.refresh()
+        XCTAssertEqual(keys.all(), [kept: "a"], "the first read prunes")
+        let removedState = try await pool.read { db in
+            (try AutomationQueries.isLive(db, id: removed), try AutomationQueries.isLive(db, id: kept),
+             try AutomationQueries.isLive(db, id: gone))
+        }
+        XCTAssertFalse(removedState.0, "removed")
+        XCTAssertTrue(removedState.1)
+        XCTAssertFalse(removedState.2, "no such row")
         XCTAssertNil(keys.sequence(for: gone), "a deleted row loses its keys")
         XCTAssertEqual(keys.sequence(for: removed), "c", "a removed row keeps them, inactive")
 

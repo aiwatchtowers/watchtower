@@ -166,6 +166,10 @@ package final class AutomationKeySequences {
     /// Called when a `prune` changes which sequences are active without writing
     /// the defaults (a recipe removed or restored), so an open launcher re-reads.
     package var onActiveChange: (() -> Void)?
+    /// A fresh read at save time of whether a row exists unremoved: a removed
+    /// holder's clashing sequence is dropped only while it is not live again.
+    /// The App reads the database.
+    package var isLive: ((Int64) -> Bool)?
 
     package init(defaults: UserDefaults, databasePath: String, menuShortcuts: @escaping () -> Set<KeyCombo> = { [] }) {
         self.defaults = defaults
@@ -204,9 +208,11 @@ package final class AutomationKeySequences {
     /// prefix of one either way — checked against every stored sequence, a
     /// hand-edited inactive one too. A removed row's sequence does not block
     /// it: one that clashes is dropped (the newer choice wins over a recipe
-    /// that may come back). `names` names the holder in the message.
+    /// that may come back) — unless `isLive` finds the row live again,
+    /// which refuses as usual. `names` names the holder in the message.
+    /// Non-canonical stored keys (`|05`, `|+5`) are dropped on the write.
     package func set(_ seq: String?, for id: Int64, names: [Int64: String]) throws(KeySequenceError) {
-        var map = rawMap()
+        var map = writableMap()
         guard let seq else {
             if map.removeValue(forKey: key(id)) != nil { defaults.set(map, forKey: Self.sequencesKey) }
             return
@@ -215,10 +221,13 @@ package final class AutomationKeySequences {
         var others = live()
         others[id] = nil
         if let error = Self.clash(normal, with: others, names: names) { throw error }
-        for (removed, held) in stored() where removed != id && removedIDs.contains(removed)
-            && Self.clash(normal, with: [removed: held], names: [:]) != nil {
-            map.removeValue(forKey: key(removed))
+        let removedClashes = stored().filter { other, held in
+            other != id && removedIDs.contains(other) && Self.clash(normal, with: [other: held], names: [:]) != nil
         }
+        for (other, held) in removedClashes.sorted(by: { $0.key < $1.key }) where isLive?(other) == true {
+            if let error = Self.clash(normal, with: [other: held], names: names) { throw error }
+        }
+        removedClashes.keys.forEach { map.removeValue(forKey: key($0)) }
         map[key(id)] = normal
         defaults.set(map, forKey: Self.sequencesKey)
     }
@@ -237,7 +246,7 @@ package final class AutomationKeySequences {
         var map = rawMap()
         let gone = map.keys.filter { name in
             guard name.hasPrefix(prefix) else { return false }
-            guard let id = Int64(name.dropFirst(prefix.count)) else { return true }
+            guard let id = automationID(of: name) else { return true }
             return !ids.contains(id)
         }
         guard !gone.isEmpty else { return }
@@ -274,12 +283,25 @@ package final class AutomationKeySequences {
         (defaults.dictionary(forKey: Self.sequencesKey) ?? [:]).compactMapValues { $0 as? String }
     }
 
+    /// `rawMap` without this database's non-canonical keys, for a write.
+    private func writableMap() -> [String: String] {
+        rawMap().filter { !$0.key.hasPrefix(prefix) || automationID(of: $0.key) != nil }
+    }
+
+    /// The automation id of a key of this database, only in its canonical
+    /// form (`<path>|5`, not `|05`, `|+5`, `| 5`), so a delete by id always matches.
+    private func automationID(of name: String) -> Int64? {
+        guard name.hasPrefix(prefix) else { return nil }
+        let suffix = String(name.dropFirst(prefix.count))
+        guard let id = Int64(suffix), String(id) == suffix else { return nil }
+        return id
+    }
+
     /// This database's well-formed entries; a malformed one is ignored (and pruned later).
     private func stored() -> [Int64: String] {
         var result: [Int64: String] = [:]
         for (name, value) in rawMap() where name.hasPrefix(prefix) {
-            guard let id = Int64(name.dropFirst(prefix.count)),
-                  let seq = try? Self.normalized(value) else { continue }
+            guard let id = automationID(of: name), let seq = try? Self.normalized(value) else { continue }
             result[id] = seq
         }
         return result
@@ -287,20 +309,15 @@ package final class AutomationKeySequences {
 
     // MARK: - Leader
 
-    /// The leader; nil = turned off. Absent = ⌥Space; an unreadable or
-    /// refused stored value (a hand edit: no ⌘/⌃/⌥, a Watchtower chord) is
-    /// logged and read as ⌥Space too.
+    /// The stored leader, decoded only; nil = turned off. Absent or
+    /// unreadable = ⌥Space (logged). A saved combo is never swapped for
+    /// ⌥Space: the controller checks it (`validateLeader`) before registering,
+    /// so one that a layout switch or a hand edit made invalid shows as refused.
     package var leader: KeyCombo? {
         guard let raw = defaults.string(forKey: Self.leaderKey) else { return .defaultLeader }
         if raw == Self.offValue { return nil }
         guard let combo = try? JSONDecoder().decode(KeyCombo.self, from: Data(raw.utf8)) else {
             NSLog("AutomationKeySequences: unreadable %@ %@ — using ⌥Space", Self.leaderKey, raw)
-            return .defaultLeader
-        }
-        do throws(KeySequenceError) {
-            try validateLeader(combo)
-        } catch {
-            NSLog("AutomationKeySequences: stored leader %@ refused (%@) — using ⌥Space", combo.display, error.message)
             return .defaultLeader
         }
         return combo

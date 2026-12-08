@@ -329,7 +329,7 @@ final class LeaderHotKeyTests: XCTestCase {
 
     /// A keyboard input-source change re-checks the leader: the menu
     /// shortcuts now resolve to other keys.
-    func testInputSourceChangeRevalidatesLeader() {
+    func testInputSourceChangeRevalidatesLeader() throws {
         let registrar = FakeRegistrar()
         let center = NotificationCenter()
         var menu: Set<KeyCombo> = []
@@ -346,6 +346,28 @@ final class LeaderHotKeyTests: XCTestCase {
         center.post(name: LeaderHotKeyController.inputSourceNotification, object: nil)
         XCTAssertEqual(keys.leaderStatus, .refused(.defaultLeader, .reservedLeader))
         XCTAssertTrue(registrar.live.isEmpty, "unregistered")
+
+        // A saved custom leader a layout switch made clash shows as refused —
+        // never swapped for ⌥Space.
+        let custom = KeyCombo(keyCode: 40, modifiers: KeyCombo.control | KeyCombo.option) // ⌃⌥K
+        menu = []
+        try keys.setLeader(custom)
+        XCTAssertEqual(keys.leaderStatus, .active(custom))
+        menu = [custom]
+        let attempts = registrar.attempts.count
+        center.post(name: LeaderHotKeyController.inputSourceNotification, object: nil)
+        XCTAssertEqual(keys.leaderStatus, .refused(custom, .reservedLeader))
+        XCTAssertEqual(registrar.attempts.count, attempts, "nothing registered, ⌥Space neither")
+        XCTAssertTrue(registrar.live.isEmpty)
+    }
+
+    /// A hand-edited stored leader the rules refuse shows as refused, as saved.
+    func testInvalidStoredLeaderIsRefused() {
+        defaults.set(#"{"keyCode":0,"modifiers":0}"#, forKey: AutomationKeySequences.leaderKey)
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        XCTAssertEqual(keys.leaderStatus, .refused(KeyCombo(keyCode: 0, modifiers: 0), .leaderNeedsModifier))
+        XCTAssertTrue(registrar.attempts.isEmpty)
     }
 
     /// A prune that only changes which sequences are active (a recipe

@@ -166,10 +166,8 @@ package final class AutomationsViewModel {
     @ObservationIgnored private let failureWatch: AutomationFailureWatch?
     /// The key launcher's sequences (set with the leader), pruned on each read to the
     /// automation rows: a deleted row loses its keys, a removed (`removed_at`) one keeps them inactive.
-    /// Attaching it reads at once, so a removed row is inactive from the start.
-    @ObservationIgnored package var keySequences: AutomationKeySequences? {
-        didSet { if keySequences != nil { refresh(drafts: false) } }
-    }
+    /// Attached before `start()`, so the first read already sets removed rows inactive.
+    @ObservationIgnored package var keySequences: AutomationKeySequences?
     @ObservationIgnored private let defaults: UserDefaults
     /// Scopes the per-workspace state in `defaults` (the database path).
     @ObservationIgnored private let workspace: String
