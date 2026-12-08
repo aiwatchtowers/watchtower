@@ -334,3 +334,47 @@ func TestChatActionAnswer_AlwaysRefusedWithoutARule(t *testing.T) {
 		t.Fatalf("%s rules", got)
 	}
 }
+
+// Board #1237: the phone's Reject closes a failed chat action that waits on
+// a Retry — applied {"status":"rejected"}, its error kept; a settled failure
+// and a NoRetry tool's failure answer not_pending and stay as they are.
+func TestChatActionAnswer_RejectClosesAFailedRow(t *testing.T) {
+	c := newChatEnv(t, false)
+	id := c.failedChatAction("fake_send", "jira: 503")
+	out := c.run("chat_action_answer", c.answer(id, "reject"))
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if out.Result["status"] != "rejected" {
+		t.Fatalf("result %+v", out.Result)
+	}
+	if got := c.scalar(`SELECT status || '|' || error FROM agent_actions WHERE id = ?`, id); got != "rejected|jira: 503" {
+		t.Fatalf("row %q, want rejected with its error", got)
+	}
+
+	settled := c.failedChatAction("fake_send", "closed")
+	if _, err := c.db.Exec(`UPDATE agent_actions SET dismissed_at = '2026-12-04T09:00:00Z' WHERE id = ?`, settled); err != nil {
+		t.Fatal(err)
+	}
+	wantOutcome(t, c.run("chat_action_answer", c.answer(settled, "reject")), wire.StatusFailed, reasonNotPending)
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, settled); got != "failed" {
+		t.Fatalf("settled row %q", got)
+	}
+
+	schema, err := jsonschema.For[struct {
+		Text string `json:"text"`
+	}](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.reg.Register(&tools.Tool{
+		Name: "fake_stale", Description: "never retried", InputSchema: schema, Access: tools.AccessWrite, NoRetry: true,
+		Validate: func(context.Context, *db.DB, json.RawMessage) error { return nil },
+		Execute:  func(context.Context, *db.DB, tools.Call) (any, error) { return nil, nil },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	noRetry := c.failedChatAction("fake_stale", "the menu changed")
+	wantOutcome(t, c.run("chat_action_answer", c.answer(noRetry, "reject")), wire.StatusFailed, reasonNotPending)
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, noRetry); got != "failed" {
+		t.Fatalf("NoRetry row %q", got)
+	}
+}
