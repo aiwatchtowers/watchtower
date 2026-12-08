@@ -18,8 +18,8 @@ package struct KeyLauncherRow: Equatable, Identifiable, Sendable {
             .sorted { $0.sequence < $1.sequence }
     }
 
-    /// "acme · asks before it runs", "Personal · disabled — ↩ opens it": the
-    /// group, then the palette's status hint for a row that runs or opens.
+    /// "acme · asks before it runs", "Personal · form", "Personal · disabled — ↩ opens it":
+    /// the group, "form" when a start form opens first, then the palette's status hint.
     package var detail: String {
         let group: String = switch row.group {
         case let .workbench(_, name): name
@@ -30,7 +30,8 @@ package struct KeyLauncherRow: Equatable, Identifiable, Sendable {
         case .runnable: row.asksFirst ? "asks before it runs" : nil
         case .needsConfirmation, .disabled, .parseError: row.reason.map { "\($0) — ↩ opens it" }
         }
-        return [group, hint].compactMap { $0 }.joined(separator: " · ")
+        let form = row.inputs.isEmpty && !row.formUnreadable ? nil : "form"
+        return [group, form, hint].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

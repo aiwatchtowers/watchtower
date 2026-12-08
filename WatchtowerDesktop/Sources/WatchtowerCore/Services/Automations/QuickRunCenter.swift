@@ -55,6 +55,8 @@ package final class QuickRunCenter {
         /// A recipe with a run in progress: that run opens on its card.
         case openedRun(Int64)
         case refused(String)
+        /// Its start form closed without Run, or another form was up: nothing ran.
+        case cancelled
     }
 
     /// A run started here, watched until it ends.
@@ -80,19 +82,17 @@ package final class QuickRunCenter {
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let viewModel: AutomationsViewModel
-    @ObservationIgnored private let cli: AutomationsCLI
     @ObservationIgnored private let notifier: AutomationRunNotifying
 
     /// Registers itself as `viewModel`'s run watcher (held weakly there).
+    /// Runs go through `viewModel.launcher`, the one start-form gate.
     package init(
         dbPool: DatabasePool,
         viewModel: AutomationsViewModel,
-        cli: AutomationsCLI,
         notifier: AutomationRunNotifying
     ) {
         self.dbPool = dbPool
         self.viewModel = viewModel
-        self.cli = cli
         self.notifier = notifier
         viewModel.runWatcher = self
     }
@@ -120,17 +120,28 @@ package final class QuickRunCenter {
     // MARK: - Activate
 
     /// ↩ or a click on a row. Only a runnable row runs, and a `confirm: true`
-    /// one only after `confirmRun()`; a dimmed row opens its confirmation
-    /// sheet or its card instead.
+    /// one only after `confirmRun()` — unless it has a start form, which is
+    /// its confirmation; a dimmed row opens its confirmation sheet or its
+    /// card instead. A start form already up comes forward and nothing
+    /// starts (D15). "Ask first" and the form are decided from the
+    /// automation as it is now, the snapshot the run then uses.
     package func activate(_ row: QuickRunRow, origin: Origin) async -> Outcome {
         switch row.state {
         case .runnable:
-            guard !row.asksFirst else {
-                pendingConfirm = row
+            if viewModel.launcher.bringOpenFormForward() { return .cancelled }
+            let current: QuickRunRow
+            do {
+                current = try await dbPool.read { db in try AutomationQueries.fetchAutomation(db, id: row.id) }
+                    .map { QuickRunCatalog.current(row, automation: $0) } ?? row
+            } catch {
+                return refuse("Could not read the automation: \(error.localizedDescription)")
+            }
+            guard !current.confirmsFirst else {
+                pendingConfirm = current
                 pendingOrigin = origin
                 return .askFirst
             }
-            return await start(row, origin: origin)
+            return await start(current, origin: origin)
         case let .running(runID):
             viewModel.open(automationID: row.id, runID: runID)
             showAutomationsTab()
@@ -175,9 +186,9 @@ package final class QuickRunCenter {
         }
     }
 
-    /// `automations run`, then the finish watch.
+    /// `automations run` (after its start form, when it has one), then the finish watch.
     private func launch(_ row: QuickRunRow, origin: Origin) async throws -> Outcome {
-        let result = try await cli.run(row.id)
+        guard case let .ran(result) = try await viewModel.quickRun(row.startFormSubject) else { return .cancelled }
         watched[result.runID] = WatchedRun(automationID: row.id, name: row.name, origin: origin)
         viewModel.noteRunStarted()
         rebuildRows()

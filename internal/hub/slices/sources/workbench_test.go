@@ -3,8 +3,10 @@ package sources
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"watchtower/internal/hub/state"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
+	"watchtower/internal/hub/wire"
 )
 
 // Go twins of WorkbenchSliceTests (the git refresher's tests move with the
@@ -80,6 +83,8 @@ func TestWorkbenchAutomationsArePublishedPerWorkbench(t *testing.T) {
 	release := insertAutomation(t, d, "release", "Release notes", "button", `{"button":{"label":"Release","confirm":true}}`, &acme, nil)
 	exec(t, d, `INSERT INTO automation_runs (automation_id, trigger, status, queued_at, started_at, finished_at)
 VALUES (?, 'button', 'succeeded', '2026-10-01T09:00:00Z', '2026-10-01T09:00:01Z', '2023-11-14T22:13:20Z')`, release)
+	const form = `[{"key":"project","label":"Project","type":"select","options":["OPS","WT"],"default":"WT","required":true}]`
+	exec(t, d, `UPDATE automations SET inputs_json = ? WHERE id = ?`, form, release)
 	insertAutomation(t, d, "off", "Old", "manual", `{"manual":true}`, &acme, ptr("2026-01-01T00:00:00Z"))
 	insertAutomation(t, d, "mine", "Personal", "manual", `{"manual":true}`, nil, nil)
 
@@ -104,8 +109,96 @@ VALUES (?, 'button', 'succeeded', '2026-10-01T09:00:00Z', '2026-10-01T09:00:01Z'
 	if second["kind"] != "scheduled" {
 		t.Errorf("schedule row kind = %v", second["kind"])
 	}
+	// #2683: the start form as automations.inputs_json holds it, [] for none.
+	var want any
+	if err := json.Unmarshal([]byte(form), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first["inputs"], want) {
+		t.Errorf("inputs = %v, want %s", first["inputs"], form)
+	}
+	if got, ok := second["inputs"].([]any); !ok || len(got) != 0 {
+		t.Errorf("no form: inputs = %#v, want []", second["inputs"])
+	}
 	if _, ok := second["last_run_status"]; ok {
 		t.Error("no run yet: no key")
+	}
+}
+
+// #2683: start forms are published until maxWorkbenchFormBytes of wire
+// bytes ("/" goes out as `\/`); a runnable automation past that carries
+// inputs null and the state form_on_mac — not runnable, so a phone of any
+// version opens it on the Mac — and the record stays inside its envelope
+// with the rest of the workbench. A stored value that is not a JSON array
+// publishes [].
+func TestWorkbenchStartFormsStayInsideTheRecord(t *testing.T) {
+	for _, fill := range []string{"a", "/"} {
+		t.Run(fmt.Sprintf("fill %q", fill), func(t *testing.T) {
+			d := db.OpenTestDB(t)
+			acme := insertWorkbench(t, d, "Acme", home+"/Projects/acme")
+			insertTarget(t, d, acme, targetSeed{})
+			var fields []string
+			for i := range 10 {
+				fields = append(fields, fmt.Sprintf(`{"key":"f%d","label":"Field %d","type":"textarea","default":"%s"}`,
+					i, i, strings.Repeat(fill, 4000)))
+			}
+			big := "[" + strings.Join(fields, ",") + "]"
+			for i := range maxAutomations {
+				id := insertAutomation(t, d, fmt.Sprintf("r%02d", i), fmt.Sprintf("Recipe %02d", i), "manual", `{"manual":true}`, &acme, nil)
+				exec(t, d, `UPDATE automations SET inputs_json = ? WHERE id = ?`, big, id)
+			}
+			odd := insertAutomation(t, d, "odd", "Odd", "manual", `{"manual":true}`, &acme, nil)
+			exec(t, d, `UPDATE automations SET inputs_json = '{"key":"f"}' WHERE id = ?`, odd)
+
+			items, err := workbenchSrc(d, nil).Items(context.Background())
+			if err != nil || len(items) != 1 {
+				t.Fatalf("items = %d, %v", len(items), err)
+			}
+			if n := len(items[0].Payload); n > secure.MaxEnvelopeBytes-4096 {
+				t.Fatalf("record is %d bytes, over the envelope", n)
+			}
+			p := decode(t, items[0].Payload)
+			if p["name"] != "Acme" || num(p["open_targets"]) != 1 || p["session_counts"] == nil {
+				t.Errorf("the rest of the record: name %v open_targets %v session_counts %v", p["name"], p["open_targets"], p["session_counts"])
+			}
+			published, onMac, wireBytes := 0, 0, 0
+			for _, a := range p["automations"].([]any) {
+				row := a.(map[string]any)
+				switch inputs := row["inputs"].(type) {
+				case []any:
+					if row["name"] == "Odd" && len(inputs) != 0 {
+						t.Errorf("a non-array form published %v", inputs)
+					}
+					if len(inputs) == 10 {
+						published++
+						b, err := wire.Marshal(inputs)
+						if err != nil {
+							t.Fatal(err)
+						}
+						wireBytes += len(b)
+					}
+					if row["state"] != "runnable" {
+						t.Errorf("%v: state %v with its form published", row["name"], row["state"])
+					}
+				case nil:
+					if row["state"] != "form_on_mac" {
+						t.Errorf("%v: inputs null in state %v, want form_on_mac", row["name"], row["state"])
+					}
+					onMac++
+				default:
+					t.Errorf("%v: inputs = %T", row["name"], inputs)
+				}
+				if _, ok := row["form_on_mac"]; ok {
+					t.Errorf("%v: a form_on_mac key; the state carries it", row["name"])
+				}
+			}
+			if published == 0 || onMac == 0 || published+onMac != maxAutomations-1 {
+				t.Errorf("published %d, on the Mac %d (of %d forms shown)", published, onMac, maxAutomations-1)
+			}
+			if wireBytes > maxWorkbenchFormBytes {
+				t.Errorf("published forms are %d wire bytes, over %d", wireBytes, maxWorkbenchFormBytes)
+			}
+		})
 	}
 }
 

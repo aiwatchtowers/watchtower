@@ -185,6 +185,34 @@
         "history": []
       },
       "link": ""
+    },
+    {
+      "id": "o2",
+      "folder_id": 10,
+      "card_kind": "artifact",
+      "title": "Release notes",
+      "source_line": "Release notes",
+      "preview": "Draft ready.",
+      "stamp": "2026-11-16T08:30:00Z",
+      "living": false,
+      "unread": false,
+      "priority": "medium",
+      "pinned": false,
+      "group": "today",
+      "automation": {
+        "id": 12,
+        "name": "Release notes",
+        "builtin_id": "",
+        "run_id": 31,
+        "inputs": [{"key": "project", "label": "Project", "type": "select", "options": ["OPS", "WT"], "required": true}]
+      },
+      "blocks": "",
+      "body": "Draft ready.",
+      "body_clipped": false,
+      "content_hash": "7d4e",
+      "actions": [],
+      "ref_facts": [],
+      "link": ""
     }
   ],
   "more": [

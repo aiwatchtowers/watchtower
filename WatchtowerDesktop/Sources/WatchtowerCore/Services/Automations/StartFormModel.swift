@@ -42,12 +42,13 @@ package struct StartFormSubject: Equatable, Sendable {
         self.formUnreadable = formUnreadable
     }
 
-    /// A saved automation's subject: its name, lead and indexed form. A
-    /// built-in or a watch recipe takes no start form values (the CLI
-    /// refuses `--input` for them): no form.
+    /// A saved automation's subject: its name (the slug when it has none,
+    /// as quick run lists it), lead and indexed form. A built-in or a watch
+    /// recipe takes no start form values (the CLI refuses `--input` for
+    /// them): no form.
     package init(automation: Automation, mode: Mode = .run) {
         let takesInput = !automation.isBuiltin && !automation.isWatchRecipe
-        self.init(id: automation.id, name: automation.name,
+        self.init(id: automation.id, name: automation.name.isEmpty ? automation.slug : automation.name,
                   lead: QuickRunCatalog.descriptionLead(automation.recipeText),
                   inputs: takesInput ? automation.inputs : [], mode: mode,
                   formUnreadable: takesInput && automation.inputsUnreadable)
@@ -95,6 +96,17 @@ package final class StartFormModel {
     /// The CLI's refusal of the last Run (or why Run sent nothing), shown
     /// under the form; cleared when a Run starts.
     package var inlineError: String?
+    /// Bumped on every refusal, the same text twice included: the form
+    /// scrolls the refusal into view on each change.
+    package private(set) var refusals = 0
+
+    /// Run was refused (by the CLI, or before sending): `message` shows
+    /// under the form and is scrolled into view.
+    package func refuse(_ message: String) {
+        inlineError = message
+        refusals += 1
+    }
+
     /// Above the buttons: "Finish this form first" (a second manual run while
     /// this form is up, D15); the next edit clears it.
     package var notice: String?

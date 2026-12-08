@@ -32,6 +32,9 @@ final class LeaderHotKeyController {
     /// The bound rows when the launcher opens (`AppState` reads quick run's rows).
     @ObservationIgnored var launcherRows: () -> [KeyLauncherRow] = { [] }
     @ObservationIgnored var launcher: KeyLauncherPresenting?
+    /// D15: true when a start form is up — it comes forward with "Finish this
+    /// form first" and the leader opens nothing (`AppState.bringStartFormForward`).
+    @ObservationIgnored var startFormGate: () -> Bool = { false }
 
     @ObservationIgnored private let registrar: HotKeyRegistering
     @ObservationIgnored private let defaults: UserDefaults
@@ -134,7 +137,7 @@ final class LeaderHotKeyController {
         guard !registrar.isSuspended, let launcher, let leader = leaderStatus.combo else { return }
         if launcher.isShown {
             launcher.close()
-        } else {
+        } else if !startFormGate() { // D15: an open start form keeps the keys and comes forward
             launcher.show(KeyLauncherModel(rows: launcherRows()), leader: leader)
         }
     }

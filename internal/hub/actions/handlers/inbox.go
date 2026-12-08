@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 
@@ -59,7 +60,7 @@ func (h *Handlers) applyInboxAct(ctx context.Context, r actions.Request) actions
 	if h.d.Tower == nil {
 		return failed(reasonNotSupported, inboxNoTowerMsg)
 	}
-	params, err := json.Marshal(r.Action.Params)
+	params, err := marshalParams(r.Action.Params)
 	if err != nil {
 		return failed(reasonInvalidParams, inboxParamsMsg)
 	}
@@ -98,6 +99,19 @@ func (h *Handlers) applyInboxAct(ctx context.Context, r actions.Request) actions
 	}
 }
 
+// marshalParams is the action's params as the inbox.act request, without
+// HTML escaping: json.Marshal would grow each & < > of a typed value (a
+// start form's text) to six bytes before the tower's size limits read it.
+func marshalParams(params map[string]json.RawMessage) (json.RawMessage, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(params); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
 // inboxGrant checks the device's grant for an inbox_act that needs one: ok
 // is false with the device_not_allowed outcome when it lacks it.
 func (h *Handlers) inboxGrant(r actions.Request, grant string) (actions.Outcome, bool) {
@@ -113,7 +127,10 @@ func (h *Handlers) inboxGrant(r actions.Request, grant string) (actions.Outcome,
 		return failed(reasonDeviceNotAllowed, h.withServerAllowStep(inboxPermissionsNotAllowedMsg, r.Device, grant)), false
 	case grant == "typing" && (!linked || !d.TypingAllowed):
 		return failed(reasonDeviceNotAllowed, h.withServerAllowStep(inboxTypingNotAllowedMsg, r.Device, grant)), false
-	case grant != "permissions" && grant != "typing":
+	case grant == "start_sessions" && (!linked || !d.StartSessionsGranted || !d.TypingAllowed || !d.StartSessionsAllowed):
+		// A Run Now with start form values: automation_run's grants.
+		return failed(reasonDeviceNotAllowed, h.startNotAllowed(automationNotAllowedLead, r.Device)), false
+	case grant != "permissions" && grant != "typing" && grant != "start_sessions":
 		// A grant this hub does not know is never given.
 		return failed(reasonDeviceNotAllowed, inboxPermissionsNotAllowedMsg), false
 	}

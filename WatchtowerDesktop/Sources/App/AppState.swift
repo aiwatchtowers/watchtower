@@ -1353,11 +1353,11 @@ final class AppState {
         let vm = AutomationsViewModel(dbPool: dbPool, cli: cli, failureWatch: watch, isOwnerLooking: looking)
         // Daemon-written inbox outputs never fire the counts VM's observation; resolved at call time.
         vm.onInboxOutputCountChanged = { [weak self] in Task { await self?.sidebarCountsViewModel?.refresh() } }
+        vm.launcher = AutomationRunLauncher(cli: cli, presenter: AutomationStartFormPanel())
         automationKeys = makeAutomationKeys(vm, dbPool: dbPool) // before start: its first read prunes
         vm.start()
         automationsViewModel = vm
-        let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, cli: cli,
-                                      notifier: notifier)
+        let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, notifier: notifier)
         quickRun.showAutomationsTab = { [weak self] in self?.navigateToAutomations() }
         quickRunCenter = quickRun
         let editorCenter = AutomationEditorCenter(
@@ -1366,7 +1366,7 @@ final class AppState {
             refresh: { [weak vm] id in
                 vm?.refresh()
                 await vm?.loadDetail(id)
-            }
+            }, launcher: vm.launcher // the one start-form gate, shared with quick run and the tab
         )
         // A new draft the editor holds is a list row, cached draft rows or not.
         vm.openNewDrafts = { [weak editorCenter] in editorCenter?.openNewDraftNames ?? [:] }
@@ -1787,7 +1787,7 @@ final class AppState {
         // the feed's own.
         let runner = InstalledCLIRunner()
         let controls = RecipeCustomTrackControls(
-            cli: AutomationsCLI(runner: runner),
+            cli: AutomationsCLI(runner: runner), formIsUp: { [weak self] in self?.bringStartFormForward() ?? false },
             direct: DirectCustomTrackControls(tower: screenTower, scanService: TrackScanService(runner: runner)))
         customTrackControls = controls
         let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner) {

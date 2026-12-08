@@ -32,6 +32,7 @@ extension AppState {
         }
         panel.onOpenAutomations = { [weak self] in self?.openAutomationsFromTray() }
         keys.launcher = panel
+        keys.startFormGate = { [weak self] in self?.bringStartFormForward() ?? false }
         keys.launcherRows = { [weak self] in self?.keyLauncherRows(sequences) ?? [] }
         keys.start()
         return keys

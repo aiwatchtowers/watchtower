@@ -143,6 +143,29 @@ final class LeaderHotKeyTests: XCTestCase {
         XCTAssertFalse(launcher.isShown)
     }
 
+    /// D15: a leader press while a start form is up opens no launcher; the
+    /// gate brings the form forward ("Finish this form first").
+    func testLeaderWhileFormOpenBringsFormForward() {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        var formOpen = true
+        var broughtForward = 0
+        keys.startFormGate = {
+            guard formOpen else { return false }
+            broughtForward += 1
+            return true
+        }
+        registrar.press(.defaultLeader)
+        XCTAssertTrue(launcher.shown.isEmpty, "the form keeps the keys")
+        XCTAssertEqual(broughtForward, 1)
+
+        formOpen = false
+        registrar.press(.defaultLeader)
+        XCTAssertEqual(launcher.shown.count, 1)
+    }
+
     func testQuickCaptureStillRegistered() {
         let registrar = FakeRegistrar()
         var opened = 0

@@ -32,16 +32,19 @@ enum KeyLauncherShotFixtures {
         _ name: String,
         group: QuickRunRow.Group = .workbench(id: 1, name: "acme"),
         state: QuickRunRow.State = .runnable,
-        asksFirst: Bool = false
+        asksFirst: Bool = false,
+        inputs: [StartFormField] = []
     ) -> QuickRunRow {
-        QuickRunRow(id: id, name: name, group: group, kind: .button, asksFirst: asksFirst, state: state, lastRun: nil)
+        QuickRunRow(id: id, name: name, group: group, kind: .button, asksFirst: asksFirst, state: state, lastRun: nil,
+                    inputs: inputs)
     }
 
     /// The mockup's rows; `typed` nil = no bindings yet.
     private static func launcher(typed: String?) -> some View {
         let rows = [
             row(1, "Release", asksFirst: true), row(2, "Deploy stage", asksFirst: true), row(3, "Deploy test"),
-            row(4, "Weekly project report", group: .personal),
+            row(4, "Weekly project report", group: .personal,
+                inputs: [StartFormField(key: "project", label: "Project", type: .text)]),
             row(5, "Mail digest", group: .personal, state: .disabled)
         ]
         let sequences: [Int64: String] = typed == nil ? [:] : [1: "r", 2: "ds", 3: "dt", 4: "wr", 5: "m"]

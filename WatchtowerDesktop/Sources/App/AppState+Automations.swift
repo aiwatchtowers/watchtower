@@ -170,7 +170,8 @@ extension AppState {
     /// A click on a tray item, or a key sequence in the key launcher
     /// (`origin: .keys`, also windowless). A runnable row runs (a `confirm: true` one
     /// only after **Run** in an app-modal alert — the tray has no window,
-    /// ruling R-P3-16); a row that opens something opens it in a main
+    /// ruling R-P3-16 — or, with a start form, after **Run** in its floating
+    /// panel, which is the confirmation); a row that opens something opens it in a main
     /// window brought forward; a refusal is shown in an alert.
     func runAutomationFromTray(
         _ automationID: Int64,
@@ -180,10 +181,12 @@ extension AppState {
         guard let center = quickRunCenter, let row = center.rows.first(where: { $0.id == automationID }) else { return }
         let alerts = alerts ?? .live
         switch await center.activate(row, origin: origin) {
-        case .started, .coalesced:
+        case .started, .coalesced, .cancelled:
+            // A recipe with a start form ran (or not) through its panel: no alert.
             break
         case .askFirst:
-            guard alerts.confirmRun(row) else {
+            // The row as quick run re-read it at the click, not the menu's.
+            guard alerts.confirmRun(center.pendingConfirm ?? row) else {
                 center.cancelConfirm()
                 return
             }
@@ -201,6 +204,12 @@ extension AppState {
         case let .refused(message):
             alerts.showRefusal(message)
         }
+    }
+
+    /// The start-form gate for starts outside the launcher (a watch track's
+    /// scan): while a form is up it comes forward and true is returned (D15).
+    func bringStartFormForward() -> Bool {
+        automationsViewModel?.launcher.bringOpenFormForward() ?? false
     }
 
     /// "Open Automations…" at the end of the submenu.

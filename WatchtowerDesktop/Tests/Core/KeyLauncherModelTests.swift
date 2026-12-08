@@ -111,6 +111,20 @@ final class KeyLauncherModelTests: XCTestCase {
         XCTAssertEqual(personal.detail, "Personal")
     }
 
+    /// A recipe with a start form says so (mockup: "Personal · form"), before any state hint.
+    func testFormRowShowsHint() {
+        let field = StartFormField(key: "project", label: "Project", type: .text)
+        let form = KeyLauncherRow(row: QuickRunRow(id: 7, name: "Weekly project report", group: .personal, kind: .manual,
+                                                   asksFirst: false, state: .runnable, lastRun: nil, inputs: [field]),
+                                  sequence: "wr")
+        XCTAssertEqual(form.detail, "Personal · form")
+        let unreadable = KeyLauncherRow(row: QuickRunRow(id: 8, name: "Odd", group: .personal, kind: .manual,
+                                                         asksFirst: false, state: .running(runID: 3), lastRun: nil,
+                                                         formUnreadable: true),
+                                        sequence: "o")
+        XCTAssertEqual(unreadable.detail, "Personal · form · ● running")
+    }
+
     // MARK: - Through QuickRunCenter
 
     /// A dimmed row's full sequence opens its card: `QuickRunCenter`'s
@@ -127,7 +141,7 @@ final class KeyLauncherModelTests: XCTestCase {
         let cli = AutomationsCLI(runner: runner)
         let noSleep: (Duration) async -> Void = { _ in }
         let vm = AutomationsViewModel(dbPool: pool, cli: cli, sleep: noSleep)
-        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: cli, notifier: SilentNotifier())
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, notifier: SilentNotifier())
         center.reload()
         let model = KeyLauncherModel(rows: KeyLauncherRow.rows(center.rows, sequences: [disabled: "m", notes: "n"]))
 
