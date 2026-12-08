@@ -23,10 +23,10 @@
 
 ## Review Focus
 
-1. A chapter whose heading appears twice in the document (e.g. two "Tests" sections): the chapter pane shows the first match, never a mix; the `hd:` key resolves to the first chapter. Pinned in Task 2 (`testChapterRangeDuplicateHeadingTakesFirst`) and Task 5 (`TestThreadContext_ChapterKeyDuplicateHeading`).
-2. A heading with inline Markdown (`` 1. The recipe: `inputs:` ``): the result's heading has backticks, the rendered heading title does not. The chapter range lookup compares both with Markdown code/emphasis markers stripped. Pinned in Task 2 (`testChapterRangeMatchesHeadingWithCodeSpan`).
+1. A chapter whose heading appears twice in the document (e.g. two "Tests" sections): each chapter pane shows its own text, because the text is cut by the result's `start`/`end` (Go `specreview.Chapters`), never looked up by heading; only the Discuss thread is shared (spec §4). Pinned in Task 2 (`testDuplicateHeadingChaptersShowTheirOwnText`) and Task 5 (`TestThreadContext_ChapterKeyDuplicateHeading`).
+2. The Intro (`ch:0`, a synthetic "Intro" heading the document does not have) and a plan's `### Task N:` chapters: both come from Go's `Chapters`, so the pane shows them as Go cut them. Pinned in Task 2 (`testIntroChapterRendersTextBeforeFirstHeading`) and Task 5 (`TestThreadContext_DocKeyListsPlanTasks`).
 3. A selection that runs past the chapter's end is impossible in the pane (the slice ends there); a stored comment whose quote spans two chapters shows in both and is sent once. Pinned in Task 2 (`testCrossChapterCommentSentOnce`).
-4. A chapter with no text under its heading: no Comment action, no crash. Pinned in Task 2 (`testEmptyChapterSliceHasNoText`).
+4. A chapter with no text under its heading, or whose render has not finished: the folded label stays; opened, it shows a progress view until the render lands, and "No text in this section" for an empty one; no Comment. Pinned in Task 2 (`testChapterPaneStates`).
 5. A closed (answered) ask: chapter comments shown read-only, no Comment on selection. Pinned in Task 2 (`testClosedAskChapterIsReadOnly`).
 
 ---
@@ -34,8 +34,9 @@
 ## Dependencies
 
 - Task 1: none. **Gate:** its owner review ask must be approved before Tasks 2, 3, 4, 6 start.
-- Task 5: none (Go; may run in parallel with Task 1).
-- Tasks 2, 3, 4: Task 1 approved. Independent of each other (separate files except `SpecReviewView.swift` in Task 4 and `SpecReviewChaptersView.swift` in Task 2 — no overlap).
+- Task 5: Task 1 approved (spec D6: no logic before the screens are approved). Go only, so it may run in parallel with Tasks 2 and 3.
+- Tasks 2, 3: Task 1 approved; independent (Task 2 touches `SpecReviewChaptersView.swift` and new files, Task 3 `SpecReviewFindingCard.swift` and `SpecReviewPresentation`).
+- Task 4: Task 3 (both edit `SpecReviewView.swift` and `SpecReviewViewTests.swift`; run after it in the same lane).
 - Task 6: Tasks 2 and 5.
 - Task 7: all.
 
@@ -48,8 +49,8 @@
 
 **Interfaces:** Produces nothing for later tasks; design-only, static sample data, no production view or model changed (pattern: `DesignShotFixtures+AskExplainItemsMock.swift`).
 
-- [ ] **Step 1:** Build `struct SpecReviewReadableMock: View` with `enum Screen { case chapterRendered, chapterComment, cards, cardsLoop, stepsPlain, stepsLoop, chapterThread, documentThread }`, light and dark. Content: a sample spec "Acme: export button" with a Decisions section, a chapter with bold, code span and a list; cards: a Differs with source + anchor quotes, a Blocker blind spot, an As agreed as one row, an id-only note hidden as "Decisions · D4".
-- [ ] **Step 2:** In the background: `make desktop-shots DESKTOP_SHOTS=build/desktop-shots > build/shots.log 2>&1; echo exit=$?`. Expected `exit=0` and 16 `spec-review-readable-*.png` files (8 screens × light/dark) in `build/desktop-shots`.
+- [ ] **Step 1:** Build `struct SpecReviewReadableMock: View` with `enum Screen { case chapterRendered, chapterComment, chapterRendering, chapterEmpty, cards, cardsLoop, stepsPlain, stepsLoop, chapterThread, documentThread }`, light and dark. Content: a sample spec "Acme: export button" with a Decisions section, a chapter with bold, code span and a list; cards: a Differs with source + anchor quotes, a Blocker blind spot, an As agreed as one row, an id-only note hidden as "Decisions · D4".
+- [ ] **Step 2:** In the background: `make desktop-shots DESKTOP_SHOTS=build/desktop-shots > build/shots.log 2>&1; echo exit=$?`. Expected `exit=0` and 20 `spec-review-readable-*.png` files (10 screens × light/dark) in `build/desktop-shots`.
 - [ ] **Step 3:** Copy the PNGs to `docs/design/mockups/spec-review-readable/`, write README (one line per screen, which complaint it answers, link to the spec).
 - [ ] **Step 4:** `make lint-swift`; commit `docs(spec-review): readable screen mockups (#2685)`.
 - [ ] **Step 5:** `ask_owner` kind `review`, `doc_type: other`, `doc_path` the README. Tasks 2, 3, 4, 6 wait for its approval; apply requested changes to the mockups first.
@@ -63,29 +64,30 @@
 - Test: `WatchtowerDesktop/Tests/Core/SpecReviewChapterTextTests.swift`, `WatchtowerDesktop/Tests/SpecReviewChapterCommentTests.swift`
 
 **Interfaces:**
+- Consumes: `SpecReviewChapterVM.excerpt` — already the result's `start`/`end` slice of the snapshot (UTF-8 bytes, Go `specreview.Chapters`: the Intro, `## ` chapters, a plan's `### Task N:`). No heading lookup in Swift.
 - Produces (in `WatchtowerCore`):
   - `package enum SpecReviewChapterText`
-  - `static func range(heading: String, in doc: RenderedDocument) -> NSRange?` — from the first heading whose normalised title equals the normalised `heading` (trim, collapse whitespace, strip `` ` ``, `*`, `_`) to the next heading of the same or a lower level, or the end; nil when not found or the range is empty after the heading line.
-  - `static func slice(_ doc: RenderedDocument, _ range: NSRange) -> RenderedDocument` — text substring; runs clipped and shifted by `-range.location`; headings inside, shifted.
-  - `static func fullRange(_ selection: NSRange, chapter: NSRange) -> NSRange` — `selection` shifted by `chapter.location`.
-  - `static func folded(heading: String, wordCount: Int) -> String` — `"Section text · \(wordCount) words"`.
-- Produces (Desktop): `struct SpecReviewChapterDocument: View` (`asks: OwnerAsksViewModel`, `ask: OwnerAsk`, `heading: String`, `editable: Bool`) — folded `DisclosureGroup`, opened shows `CommentableDocumentText` over the slice, margin comments for draft/answer comments whose full-doc range intersects the chapter, hint "Select text to comment" when editable.
+  - `static func folded(wordCount: Int) -> String` — `"Section text · \(wordCount) words"` (the heading is already the pane's title above it).
+  - `static func wordCount(_ excerpt: Substring) -> Int` — whitespace-separated words, Markdown markers not counted as words.
+  - `enum PaneState: Equatable { case folded, loading, empty, text(RenderedDocument) }` and `static func paneState(expanded: Bool, excerpt: Substring, rendered: RenderedDocument?) -> PaneState` — folded while closed; `empty` for a whitespace-only excerpt; `loading` while `rendered` is nil; else `text`.
+  - `static func anchor(selection: NSRange, in chapter: RenderedDocument, heading: String) -> CommentAnchor?` — `OwnerAskReviewText.anchor(selection:in:)` on the chapter's rendered slice, its `heading` set to the nearest heading inside the slice before the selection, else `heading` (the chapter's).
+- Produces (Desktop): `struct SpecReviewChapterDocument: View` (`asks: OwnerAsksViewModel`, `ask: OwnerAsk`, `chapter: SpecReviewChapterVM`) — renders `chapter.excerpt` off the main actor (the `DocumentRendering` call `OwnerAskReviewDocuments` uses), cached per ask and chapter key; shows `paneState`; in `text`, `CommentableDocumentText` plus margin comments for every draft/answer comment whose anchor resolves inside this slice (`OwnerAskReviewText.range(of:in: slice)`); hint "Select text to comment" and Comment only when `isEditable(ask)` (`ask.answer == nil && ask.status == .open`).
 
 - [ ] **Step 1: Failing core tests** in `SpecReviewChapterTextTests`:
-  - `testChapterRangeStopsAtNextSameLevelHeading` — doc `# T\n\n## A\n\nx\n\n### A1\n\ny\n\n## B\n\nz`: range of "A" covers "x" and "A1 … y", not "B".
-  - `testChapterRangeMatchesHeadingWithCodeSpan` — heading ``1. The recipe: `inputs:` `` matches rendered title `1. The recipe: inputs:`.
-  - `testChapterRangeDuplicateHeadingTakesFirst`.
-  - `testEmptyChapterSliceHasNoText` — `## A\n\n## B`: `range(heading: "A")` is nil.
-  - `testSliceShiftsRunsAndHeadings` — a bold run inside the chapter keeps its length, location shifted.
+  - `testFoldedLabel` — `folded(wordCount: 240) == "Section text · 240 words"`; `wordCount("**Target:** board `#2`") == 3`.
+  - `testChapterPaneStates` — closed → `.folded`; open, `"  \n"` → `.empty`; open, nil render → `.loading`; open, rendered → `.text`.
+  - `testAnchorInSliceResolvesInFullDocument` — a doc with chapters "A" and "B" (Go cut, byte offsets in the fixture); an anchor made from a selection in B's rendered slice resolves with `OwnerAskReviewText.range(of:in: fullRendered)` to the same text, and its heading is "B".
+  - `testDuplicateHeadingChaptersShowTheirOwnText` — two "Tests" chapters with different text: each slice's rendered text is its own; an anchor made in the second resolves in the second's slice and not in the first's.
+  - `testIntroChapterRendersTextBeforeFirstHeading` — `ch:0` "Intro" excerpt renders, its anchor heading is "Intro".
 - [ ] **Step 2:** `make test-swift FILTER=SpecReviewChapterTextTests` → FAIL (type missing).
 - [ ] **Step 3:** Implement `SpecReviewChapterText`.
 - [ ] **Step 4:** Same command → PASS.
-- [ ] **Step 5: Failing view-model tests** in `SpecReviewChapterCommentTests` (use the existing `OwnerAsksViewModel` test harness of `SpecReviewModelTests`):
-  - `testChapterCommentLandsInAskDraft` — anchor from a selection in chapter "A" via `OwnerAskReviewText.anchor(selection: fullRange(...), in: full)`; after `asks.editDraft` the draft has 1 comment and `OwnerAskReviewText.range(of:in: full)` equals the full range.
-  - `testChapterCommentIsInTheAnswer` — `SpecReviewAnswer` output for the ask contains the comment body once.
-  - `testCrossChapterCommentSentOnce` — a draft comment whose quote spans the end of "A" and the start of "B" intersects both chapter ranges; the answer lists it once.
-  - `testClosedAskChapterIsReadOnly` — `SpecReviewChapterDocument.isEditable(ask:)` (static helper, `ask.answer == nil && ask.status == .open`) is false for an answered ask.
-- [ ] **Step 6:** Run, FAIL; implement `SpecReviewChapterDocument` (reuse `asks.reviewDocuments.renderSnapshot(ask)` for the full doc; one render per ask); wire it into `SpecReviewChaptersView.detail` above the findings; delete `SpecReviewExcerpt`.
+- [ ] **Step 5: Failing view-model tests** in `SpecReviewChapterCommentTests` (the `OwnerAsksViewModel` harness of `SpecReviewModelTests`):
+  - `testChapterCommentLandsInAskDraft` — after `asks.editDraft` with an anchor from `SpecReviewChapterText.anchor`, the draft has 1 comment that `OwnerAskReviewText.range(of:in:)` places in the full rendered snapshot (so **Read the spec** shows it).
+  - `testChapterCommentIsInTheAnswer` — `SpecReviewAnswer` output contains its body once.
+  - `testCrossChapterCommentSentOnce` — a draft comment (made under Read the spec) whose quote spans A's end and B's start: the answer lists it once.
+  - `testClosedAskChapterIsReadOnly` — `isEditable` false for an answered ask.
+- [ ] **Step 6:** Run, FAIL; implement `SpecReviewChapterDocument`; wire it into `SpecReviewChaptersView.detail` above the findings; delete `SpecReviewExcerpt`.
 - [ ] **Step 7:** `make test-swift FILTER='SpecReviewChapterTextTests|SpecReviewChapterCommentTests|SpecReviewModelTests|SpecReviewViewTests'` → PASS; `make lint-swift` clean.
 - [ ] **Step 8:** Commit `feat(spec-review): rendered chapter text with margin comments (#2685)`.
 
@@ -100,13 +102,13 @@
   - `static func cardQuotes(for finding: SpecReviewChapterFinding) -> [(label: String, quote: String)]` — the anchor quote first (label "The document says" or "The document says · <heading>"); the source quote added only when its text differs from the anchor's; for an agreement with no anchor, the source alone.
   - `static func reviewerNote(_ note: String) -> (shown: String?, refLabel: String?)` — id-only note → `(nil, "D4")` (trailing dot dropped); else `(note, nil)`; empty → `(nil, nil)`.
   - `static func isCompact(_ finding: SpecReviewChapterFinding) -> Bool` — true for an agreement with status `as_agreed`.
-- Consumes: `sourceLabel(_:)` (unchanged); the ref label is appended as `"\(sourceLabel) · \(refLabel)"`.
+- Consumes: `sourceLabel(_:)` (unchanged). The ref label goes on the **first** quote `cardQuotes` returns (`"<label> · D4"`), so it survives when the source quote is dropped as equal to the anchor's.
 
 - [ ] **Step 1: Failing tests** in `SpecReviewViewTests`:
   - `testReviewerNoteIdOnlyIsHidden` — `"D4."` → `(nil, "D4")`; `"ask #12"` → `(nil, "ask #12")`; `"#7"` → `(nil, "#7")`.
   - `testReviewerNoteWithWordsStays` — `"D4 says the values are not hashed"` → shown; a note equal to the card title → shown.
   - `testDiffersCardKeepsBothQuotes` — source quote ≠ anchor quote → 2 quotes, anchor first.
-  - `testSameQuoteShownOnce` — source quote == anchor quote → 1.
+  - `testSameQuoteShownOnce` — source quote == anchor quote → 1; with an id-only note `"D4."` that one quote's label ends with `" · D4"`.
   - `testAsAgreedIsCompactAndHasNoFixInLoop` — `isCompact` true; `SpecReviewCardActions` (existing) for an As agreed card with `commentOnly: true` has no `.fix`.
 - [ ] **Step 2:** `make test-swift FILTER=SpecReviewViewTests` → FAIL.
 - [ ] **Step 3:** Implement the three functions; rebuild `SpecReviewFindingCard.body` on them: compact As agreed row (chips, text, Discuss, Not useful, a disclosure for its quotes); the loop's `commentOnly` branch no longer gives Fix to As agreed.
@@ -132,17 +134,19 @@
 **Files:**
 - Modify: `internal/specreview/thread.go`
 - Create: `internal/specreview/testdata/chapter_keys.json`
+- Modify: `internal/specreview/testdata/thread_keys.json` (add `{"workbench_id": 2, "root_ask_id": 8, "item_key": "hd:<hash of a fixture heading>", ...}` and `{"workbench_id": 2, "root_ask_id": 8, "item_key": "doc", "context_id": "2:8:doc"}`; Go `TestThreadContextID_Fixture` and Swift `SpecReviewThreadQueriesTests` both read it)
 - Test: `internal/specreview/thread_test.go`
 
 **Interfaces:**
-- Produces: `func ChapterThreadKey(heading string) string`; `const DocumentThreadKey = "doc"`; kinds `KindChapter = "chapter"`, `KindDocument = "document"`. `findThreadItem` checks `DocumentThreadKey` before reading `row.Result`; item JSON for `doc`: `{"path": ask.DocPath, "headings": [...]}` (the `## ` lines of `ask.DocSnapshot`, so `findThreadItem` takes the ask); for `hd:`: `{"heading": ch.Heading, "text": snapshot[ch.Start:ch.End]}` (bounds clamped).
+- Produces: `func ChapterThreadKey(heading string) string`; `const DocumentThreadKey = "doc"`; kinds `KindChapter = "chapter"`, `KindDocument = "document"`. `findThreadItem` checks `DocumentThreadKey` before reading `row.Result`; item JSON for `doc`: `{"path": ask.DocPath, "chapters": [...]}` — the headings of `Chapters(ask.DocSnapshot, docType)` (the same cut the reviewer and the screen use: Intro, `## `, a plan's tasks), so `findThreadItem` takes the ask; for `hd:`: `{"heading": ch.Heading, "text": snapshot[ch.Start:ch.End]}` (bounds clamped).
 - `chapter_keys.json`: `[{"heading": "...", "item_key": "hd:..."}]` with at least: plain heading, heading with a code span, heading with extra spaces and capitals (same key as its normalised twin), a Cyrillic heading.
 
 - [ ] **Step 1: Failing tests:**
   - `TestChapterThreadKey_Fixture` — every fixture case.
   - `TestThreadContext_ChapterKeyFollowsHeading` — result with chapters "A","B": key of "B" resolves to "B"; after a re-run whose result inserts "Z" before "B", same key still resolves to "B"; a result where "B" is renamed → `ErrNoSuchItem`.
   - `TestThreadContext_ChapterKeyDuplicateHeading` — two "Tests" chapters → the first, no error.
-  - `TestThreadContext_DocKeyWithoutResult` — row `queued`, `Result == ""` → kind `document`, headings from the snapshot.
+  - `TestThreadContext_DocKeyWithoutResult` — row `queued`, `Result == ""` → kind `document`, chapters from the snapshot.
+  - `TestThreadContext_DocKeyListsPlanTasks` — a plan snapshot with `### Task 1:` / `### Task 2:` → its chapters list both tasks.
 - [ ] **Step 2:** `go test ./internal/specreview -run 'ChapterThreadKey|ThreadContext' ` → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** `go test ./internal/specreview ./cmd -run 'SpecReview|ThreadContext|ChapterThreadKey'` → PASS (includes `TestThreadContextID_Fixture`, `TestThreadContext_BlocksAndLookup` unchanged); `make lint-diff` clean.
