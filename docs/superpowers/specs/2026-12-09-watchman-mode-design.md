@@ -118,7 +118,8 @@ imports). Functions, each one transaction:
 - `Get(ctx, d, targetID) (Goal, error)` — goal, revision, criteria with verdicts.
 - `Set(ctx, d, SetRequest{TargetID, Goal, Criteria []string, By, Revision int}) (Goal, error)` — refuses `ErrStale` when the revision moved since the caller read it ("Changed elsewhere — reload"); refuses an empty goal or an empty criteria list (D15).
 - `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it (D2a); `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `SetWatchmanProjectSettingTx` only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the project's Watchman is off (#2730), the session is not an agent session or is finished.
-- `TakeBack(ctx, d, sessionID, origin) (TakeBackResult, error)` — `DeleteWatchmanArming`; returns the deleted row so Undo can re-arm with the same `armed_by`. Keeps the goal, criteria and instruction.
+- `TakeBack(ctx, d, sessionID, origin) (TakeBackResult, error)` — `DeleteWatchmanArming`; returns the deleted row so Undo can restore it. Keeps the goal, criteria and instruction.
+- `UndoTakeBack(ctx, d, row ArmingRow) error` — reinserts the row Take back deleted (§4); no goal check.
 - `GoalBoard(ctx, d, workbenchID) ([]GoalRow, error)` — one query for the workbench: per target with a goal its goal, met/total, state (working / stuck / goal reached / learning), the armed sessions. For #2731.
 - `Progress(ctx, d, workbenchID, sessionID) (Progress, error)` — the Progress screen (§6).
 - `Draft(ctx, provider, source) (goal string, criteria []string, error)` — the drafting call (§3); `source` is the target's text and intent, or for a session without a target its title and first owner prompt.
@@ -209,8 +210,9 @@ review rounds, criteria it serves, changes) · Merging (Project ›) · Journal 
 **A session armed without a goal** exists only from before this feature
 (arming rows written by phase 2). No new path makes one: `watchman arm` without
 `--hand-over-file` is refused when the session's target has no goal ("Hand over
-needs a goal and a criterion"), and Undo re-arms a session whose target keeps
-its goal. A legacy goal-less session keeps today's phase 2 look on both the Mac
+needs a goal and a criterion"), and Undo restores the row Take back deleted,
+so it brings back exactly what was there — a legacy goal-less arming included —
+and never creates a new one. A legacy goal-less session keeps today's phase 2 look on both the Mac
 and the phone — the strip's `◈ Watchman · since HH:MM ▾` button over the
 terminal or workchat, today's `WorkchatView` on the phone — and its ▾ menu (the
 ◈ sheet on the phone) has Goal and criteria…, which opens the approved hand-over
@@ -219,9 +221,14 @@ absent, D2a), and from then on the session has the Watchman view. Until then:
 no chat, no decision lines, no judge — exactly phase 2. No new screen.
 
 **Take back** (menu) → `TakeBack`; the strip and pane return; a toast
-"Session is yours · Undo" for 8 s; Undo runs `watchman arm --session N` with
-the kept instruction (no sheet). An Undo refused (project turned off
-meanwhile) shows the refusal in the toast.
+"Session is yours · Undo" for 8 s; Undo runs `watchman arm --undo-take-back
+--session N --armed-at T` → `watchmangoal.UndoTakeBack`, which reinserts the
+deleted row (scope, ref_id, armed_by, a new armed_at) only if the session has no
+arming row now; the instruction was kept. It is a restore, not a hand-over, so
+the goal rule does not apply to it (a legacy goal-less session gets its arming
+back as it was). It is refused, with the reason in the toast, when the project's
+Watchman was turned off meanwhile, the session finished, or more than 8 s plus
+a 30 s grace passed since the Take back.
 
 ## 5. Judging and goal reached
 
@@ -373,6 +380,7 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 | Armed pane shows only the Watchman view; ⌃` disabled; Take back restores the remembered mode | `WorkspaceLayoutTests.testArmedSessionPaneIsWatchman`, `testTakeBackRestoresMode` |
 | Pane flips on an arming change made elsewhere | `WatchmanCenterTests.testArmingObservationFlipsPane` |
 | Take back toast and Undo | `WatchmanArmingTests.testTakeBackUndoRearms`, `testUndoRefusalShown` |
+| Undo restores the deleted row, also for a legacy goal-less session; refused when project off / session finished / expired / already armed | `TestUndoTakeBack_RestoresGoallessLegacy`, `TestUndoTakeBack_Refusals` |
 | Sheet: draft fills, failure leaves fields, late draft dropped | `WatchmanArmSheetTests.testDraftFills`, `testDraftFailureKeepsFields`, `testLateDraftDropped` |
 | Journal session filter | `WatchmanJournalQueriesTests.testNightsFilterBySession` |
 | Phone slice and actions | `TestWatchmanSessionSlice_*`, `TestHubWatchmanHandOver_*`; Kit `WatchmanSessionViewModelTests` |
