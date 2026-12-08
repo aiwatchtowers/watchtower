@@ -443,9 +443,10 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     }
 
     /// Seen live (#2543): a following feed with nothing laid out (`items=0`) stays blank after every jump to the
-    /// bottom. The repair builds the scroll again instead, within the same budget: the rebuilt scroll appearing does
-    /// not start a new spell, so a feed that stays empty stops after `maxBlankRepairs`.
-    func testAFeedWithNothingLaidOutIsBuiltAgainWithinTheBudget() {
+    /// bottom. The repair builds the scroll again instead, at most `maxBlankRepairs` times until rows show: no appear
+    /// or disappear of the rebuilt scroll resets that count, so a feed that stays empty stops (jumps after that are
+    /// the usual bounded spell).
+    func testAFeedWithNothingLaidOutIsBuiltAgainAFewTimesOnly() {
         var reports: [ChatFeedBlankProbe.Report] = []
         let feed = Feed()
         feed.emptyRows = true
@@ -454,10 +455,17 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         }
         let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
         let rebuilds = { reports.filter { $0.event == .rebuilt }.count }
-        drain(view, for: 10) { rebuilds() >= ChatFollowingScroll.maxBlankRepairs }
-        drain(view, for: 0.3)
-        XCTAssertEqual(rebuilds(), ChatFollowingScroll.maxBlankRepairs, reports.map(\.line).joined(separator: "\n"))
-        XCTAssertEqual(reports.filter { $0.event == .repaired }.count, 0)
+        let cap = ChatFollowingScroll.maxBlankRepairs
+        drain(view, for: 10) { rebuilds() >= cap }
+        let settled = { () -> Int in
+            let before = reports.count
+            self.drain(view, for: 0.3)
+            return reports.count - before
+        }
+        for _ in 0..<(cap + 2) where settled() > 0 {}
+        XCTAssertEqual(settled(), 0, "the repairs stopped: " + reports.map(\.line).joined(separator: "\n"))
+        XCTAssertEqual(rebuilds(), cap)
+        XCTAssertLessThanOrEqual(reports.filter { $0.event == .repaired }.count, cap * (cap + 1))
         XCTAssertTrue(reports.filter { $0.event == .rebuilt }.allSatisfy { $0.items.isEmpty && $0.isNotice })
     }
 

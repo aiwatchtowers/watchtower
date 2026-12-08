@@ -154,10 +154,13 @@ public struct ChatFollowTracker: Equatable, Sendable {
     /// scroll, which the rules below would read as the reader scrolling up (#2543: Workchat blank behind
     /// "Jump to latest"). Until `reflowEnded` (the caller's settle time) a following view keeps following and a
     /// measurement off the bottom pulls it down, at most `maxReflowPulls` times. A view the reader left is left alone.
-    public mutating func reflowStarted() {
-        guard following else { return }
+    /// True when a reflow started (the view follows); the caller then ends it after its settle time.
+    @discardableResult
+    public mutating func reflowStarted() -> Bool {
+        guard following else { return false }
         reflowing = true
         reflowPulls = Self.maxReflowPulls
+        return true
     }
 
     /// The layout settled: moves are read by the usual rules again. True when a following view settled off the

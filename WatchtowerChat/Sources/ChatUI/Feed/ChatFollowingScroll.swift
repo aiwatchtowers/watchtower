@@ -88,8 +88,10 @@ struct ChatFollowingScroll: View {
         /// The rows and the width the last measurement saw; a change is a reflow (`noteShape`).
         var shape: FeedShape?
         var reflowEnd: Task<Void, Never>?
-        /// The scroll was just built again by a blank repair: its appearing is not a new blank spell.
-        var rebuilt = false
+        /// Times the scroll was built again since rows last showed (or the conversation changed): at most
+        /// `maxBlankRepairs`, whatever appears or disappears in between — a rebuild may or may not fire the pane's
+        /// appear and disappear, in either order, so no lifecycle event resets it.
+        var rebuilds = 0
     }
 
     private var state: ChatAutoScrollPolicy.ThreadState {
@@ -134,14 +136,7 @@ struct ChatFollowingScroll: View {
                 // `following` is part of the blank rule: coming back to the bottom (Jump to latest) checks again.
                 .onChange(of: isFollowing) { scheduleBlankCheck(proxy: proxy) }
                 // A pane shown again (it may keep its box) or the app coming back starts a new blank spell.
-                .onAppear {
-                    guard !box.rebuilt else {
-                        box.rebuilt = false
-                        scheduleBlankCheck(proxy: proxy)
-                        return
-                    }
-                    restartBlankSpell(proxy: proxy)
-                }
+                .onAppear { restartBlankSpell(proxy: proxy) }
                 // A counter, as in the probe: the activation stream keeps its closure from the first render, so it
                 // holds only the counter's binding, not this view's messages.
                 .onAppActivation { [activations = $activations] in activations.wrappedValue += 1 }
@@ -153,8 +148,6 @@ struct ChatFollowingScroll: View {
                 .onDisappear {
                     box.blankCheck?.cancel()
                     box.blankCheck = nil
-                    // The rebuilt scroll may not have appeared on its own: the pane's next appearance is a new spell.
-                    box.rebuilt = false
                     endReflow()
                 }
                 .defaultScrollAnchor(follow.anchorsBottom ? .bottom : nil)
@@ -226,6 +219,7 @@ struct ChatFollowingScroll: View {
             box.blankCheck?.cancel()
             box.blankCheck = nil
             box.blankBudget.restart()
+            box.rebuilds = 0
             scheduleBlankCheck(proxy: proxy)
         case .turnStarted:
             box.tracker.repinToLatest()
@@ -261,8 +255,7 @@ struct ChatFollowingScroll: View {
         let first = box.shape == nil
         box.shape = shape
         // A reflow under way is not stretched: rows arriving in a burst never hold off the reader past `reflowSettle`.
-        guard !first, box.reflowEnd == nil else { return }
-        box.tracker.reflowStarted()
+        guard !first, box.reflowEnd == nil, box.tracker.reflowStarted() else { return }
         let settle = blankHooks?.reflowSettle ?? Self.reflowSettle
         box.reflowEnd = Task { @MainActor in
             try? await Task.sleep(for: settle)
@@ -306,6 +299,9 @@ struct ChatFollowingScroll: View {
         guard blank else {
             box.blankCheck?.cancel()
             box.blankCheck = nil
+            if !box.items.isEmpty, !ChatFeedBlankProbe.isBlank(viewport: box.viewport, items: box.items) {
+                box.rebuilds = 0
+            }
             return
         }
         guard box.blankCheck == nil, box.blankBudget.canRepair else { return }
@@ -319,13 +315,13 @@ struct ChatFollowingScroll: View {
             box.blankBudget.repaired()
             // Nothing laid out at all: a jump into the lazy stack lays out nothing either (seen live: three jumps,
             // `items=0` after each). Building the scroll again lays it out at its bottom anchor.
-            let rebuild = box.items.isEmpty
+            let rebuild = box.items.isEmpty && box.rebuilds < Self.maxBlankRepairs
             let report = ChatFeedBlankProbe.Report(
                 event: rebuild ? .rebuilt : .repaired, messageCount: box.messageCount, follows: true,
                 anchorsBottom: follow.anchorsBottom, compact: context.compact, viewport: box.viewport, items: box.items
             )
             if rebuild {
-                box.rebuilt = true
+                box.rebuilds += 1
                 box.tracker.restartTracking(following: true)
                 layoutEpoch += 1
             } else {
