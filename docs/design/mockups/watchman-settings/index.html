@@ -41,7 +41,7 @@ h1{font-size:18px}h2{font-size:14px;color:#a1a1a6;margin:32px 0 8px}
 <div class="page">
  <div class="sec"><div class="sh">What Watchman may do on its own</div><div class="card">
   <div class="sr"><div class="l">Start the next task<div class="c">When a task's work lands, start a session on the next open task of the handed target.</div></div><div class="sw"></div></div>
-  <div class="sr"><div class="l">Merge approved work<div class="c">After its Approve and green CI, merge the PR into the umbrella or main. Off: the PR waits for you.</div></div><div class="sw"></div></div>
+  <div class="sr"><div class="l">Merge approved work<div class="c">After its Approve and green CI. Into the umbrella: task branches land in the umbrella, the umbrella's PR into main is yours. Off: every merge waits for you.</div></div><span class="pk">Into the umbrella and main ▾</span></div>
   <div class="sr"><div class="l">Close tasks already done<div class="c">Close a task when main already has the work, citing the commit. Off: the task stays open.</div></div><div class="sw off"></div></div>
  </div><div class="foot">Defaults for every project. A project can set its own in its Agent settings.</div></div>
  <div class="sec"><div class="sh">Your sleep window</div><div class="card"><div class="sr"><div class="l">23:30 – 07:15<div class="c">Learned from your activity on all projects.</div></div><span class="btn">Edit</span> <span class="btn">Relearn</span></div></div></div>
@@ -51,7 +51,7 @@ h1{font-size:18px}h2{font-size:14px;color:#a1a1a6;margin:32px 0 8px}
   <div class="sr"><div class="l q">+ Add a limit</div></div>
  </div><div class="foot">Built-in limits (main, releases, messages to people, inventory) always apply.</div></div>
  <div class="sec"><div class="sh">Projects</div><div class="card">
-  <div class="sr"><div class="l">acme-app <span class="chip ok">On</span><div class="c">2 own settings · instruction set</div></div><span class="btn">Open</span></div>
+  <div class="sr"><div class="l">acme-app <span class="chip ok">On</span><div class="c">2 own settings · goal set</div></div><span class="btn">Open</span></div>
   <div class="sr"><div class="l">beta-api <span class="chip info">Learning 42%</span><div class="c">As in product</div></div><span class="btn">Open</span></div>
   <div class="sr"><div class="l">gamma-site <span class="chip neu">Not started</span></div><span class="btn">Start learning</span></div>
  </div></div>
@@ -60,12 +60,12 @@ h1{font-size:18px}h2{font-size:14px;color:#a1a1a6;margin:32px 0 8px}
 <h2>2 · Mac — workbench → Agent settings → Watchman (project)</h2>
 <div class="row"><div class="win"><div class="page">
  <div class="sec"><div class="sh">Watchman</div><div class="card">
-  <div class="sr"><div class="l">Watchman on this project<div class="c">Off: nothing can be handed to Watchman here and every hand-over is taken back. Learning pauses and keeps its data.</div></div><div class="sw"></div></div>
+  <div class="sr"><div class="l">Watchman on this project<div class="c">Off takes back every hand-over here (you confirm first) and nothing can be handed over. Learning pauses and keeps its data.</div></div><div class="sw"></div></div>
   <div class="sr"><div class="l">Start the next task</div><span class="pk">As in product (On) ▾</span></div>
-  <div class="sr"><div class="l">Merge approved work<div class="c">Your value. Product: On.</div></div><span class="pk">Off ▾</span></div>
+  <div class="sr"><div class="l">Merge approved work<div class="c">Your value. Product: Into the umbrella and main.</div></div><span class="pk">Into the umbrella ▾</span></div>
   <div class="sr"><div class="l">Close tasks already done</div><span class="pk">As in product (Off) ▾</span></div>
  </div></div>
- <div class="sec"><div class="sh">Instruction for Watchman on this project</div>
+ <div class="sec"><div class="sh">Goal for Watchman on this project</div>
   <div class="field">Never touch the billing module without asking me. Prefer small PRs.</div>
   <div class="foot">Read with every decision here, before a target's and a session's instruction. 63 / 2000 · <span class="btn">Save</span></div></div>
  <div class="sec"><div class="sh">Default criteria</div>
@@ -82,7 +82,7 @@ h1{font-size:18px}h2{font-size:14px;color:#a1a1a6;margin:32px 0 8px}
 <div class="ph"><span class="bk">‹ Settings</span><div class="t">Watchman</div>
  <div class="caps">On its own, by default</div><div class="g">
   <div class="r"><span class="l">Start the next task</span><div class="sw"></div></div>
-  <div class="r"><span class="l">Merge approved work</span><div class="sw"></div></div>
+  <div class="r"><span class="l">Merge approved work</span><span class="v">Umbrella and main ›</span></div>
   <div class="r"><span class="l">Close tasks already done</span><div class="sw off"></div></div></div>
  <div class="sub">A project can set its own.</div>
  <div class="caps">Sleep window</div><div class="g"><div class="r"><span class="l">23:30 – 07:15</span><span class="v">learned ›</span></div></div>
@@ -95,9 +95,9 @@ h1{font-size:18px}h2{font-size:14px;color:#a1a1a6;margin:32px 0 8px}
  <div class="g"><div class="r"><span class="l">On this project</span><div class="sw"></div></div></div>
  <div class="caps">On its own</div><div class="g">
   <div class="r"><span class="l">Start the next task</span><span class="v">As in product ›</span></div>
-  <div class="r"><span class="l">Merge approved work</span><span class="v">Off ›</span></div>
+  <div class="r"><span class="l">Merge approved work</span><span class="v">Into the umbrella ›</span></div>
   <div class="r"><span class="l">Close tasks already done</span><span class="v">As in product ›</span></div></div>
- <div class="caps">Instruction</div><div class="g"><div class="r"><span class="l v">Never touch the billing module without asking me…</span></div></div>
+ <div class="caps">Goal</div><div class="g"><div class="r"><span class="l v">Never touch the billing module without asking me…</span></div></div>
  <div class="caps">Default criteria</div><div class="g"><div class="r"><span class="l v">2 criteria ›</span></div></div>
  <div class="sub">Learned through 7 Dec · backtest 86%</div>
 </div>
