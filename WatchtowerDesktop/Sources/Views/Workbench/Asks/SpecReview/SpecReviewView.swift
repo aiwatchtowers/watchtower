@@ -358,7 +358,7 @@ enum SpecReviewPresentation {
     static func cardQuotes(for finding: SpecReviewChapterFinding) -> [(label: String, quote: String)] {
         let ref = reviewerNote(finding.reviewerNote).refLabel
         func labelled(_ label: String) -> String {
-            guard let ref, !label.hasSuffix(ref) else { return label }
+            guard let ref, !label.hasSuffix(" · \(ref)") else { return label }
             return "\(label) · \(ref)"
         }
         var anchor: (label: String, quote: String)?
@@ -373,6 +373,10 @@ enum SpecReviewPresentation {
         }
         return anchor.map { [(labelled($0.label), $0.quote)] } ?? []
     }
+
+    /// The compact row's first button: Discuss opens a thread; where the
+    /// screen has none it is Comment, as on the card's own controls.
+    static func discussTitle(hasThreads: Bool) -> String { hasThreads ? "Discuss" : "Comment" }
 
     /// An As agreed finding is one row, not a card.
     static func isCompact(_ finding: SpecReviewChapterFinding) -> Bool {

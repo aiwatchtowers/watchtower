@@ -106,6 +106,7 @@ struct SpecReviewFindingCard: View {
                     kind: .asAgreed,
                     commentOnly: model.isLoop,
                     opensEditor: commenting,
+                    onEditingEnded: { commenting = false },
                     onDiscuss: threads == nil ? nil : { thread = .discussed }
                 )
             }
@@ -131,7 +132,7 @@ struct SpecReviewFindingCard: View {
     private func compactButton(_ button: SpecReviewCardButton) -> some View {
         switch button {
         case .discuss:
-            Button("Discuss") {
+            Button(SpecReviewPresentation.discussTitle(hasThreads: threads != nil)) {
                 if threads == nil { commenting = true } else { thread = .discussed }
             }
             .buttonStyle(.kitQuiet)
@@ -340,6 +341,8 @@ struct SpecReviewMarkControls: View {
     /// Starts with the comment editor open (a compact row's Discuss where
     /// the screen has no threads).
     var opensEditor = false
+    /// Called when the comment editor closes (saved or cancelled).
+    var onEditingEnded: (() -> Void)?
     /// Opens the card's thread; nil when the screen has no threads.
     var onDiscuss: (() -> Void)?
     @State private var editing = false
@@ -402,6 +405,7 @@ struct SpecReviewMarkControls: View {
         .controlSize(.small)
         .disabled(model.isAnswering)
         .onAppear { if opensEditor { startEditing() } }
+        .onChange(of: editing) { _, now in if !now { onEditingEnded?() } }
     }
 
     /// One of the card's buttons. The loop's own picks (Reviewer is right,

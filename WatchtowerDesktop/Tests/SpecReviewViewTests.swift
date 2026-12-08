@@ -422,6 +422,26 @@ final class SpecReviewCardTextTests: XCTestCase {
         XCTAssertEqual(quotes[0].label, "Decisions · D4")
     }
 
+    func testIdIsKeptWhenHeadingMerelyEndsLikeIt() throws {
+        let json = #"{"key":"ag:1","text":"T","status":"differs","note":"D4.","#
+            + #""source":{"kind":"spec","ref":"","quote":"S","speaker":"agent"},"#
+            + #""where":{"heading":"RAID4","quote":"A"}}"#
+        let decoded = try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(json.utf8))
+        let quotes = SpecReviewPresentation.cardQuotes(for: .agreement(decoded))
+        XCTAssertEqual(quotes.map(\.label), ["Spec · D4", "The document says · RAID4"])
+        let kept = SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4.", source: "S", anchor: "S"))
+        XCTAssertEqual(kept.map(\.label), ["Decisions · D4"])
+        // No source: the anchor's own label ends in "D4" and must still take the id.
+        let anchorJSON = #"{"key":"ag:2","text":"T","status":"missing","note":"D4","where":{"heading":"RAID4","quote":"A"}}"#
+        let alone = try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(anchorJSON.utf8))
+        XCTAssertEqual(SpecReviewPresentation.cardQuotes(for: .agreement(alone)).map(\.label), ["The document says · RAID4 · D4"])
+    }
+
+    func testCompactDiscussReadsCommentWithoutThreads() {
+        XCTAssertEqual(SpecReviewPresentation.discussTitle(hasThreads: true), "Discuss")
+        XCTAssertEqual(SpecReviewPresentation.discussTitle(hasThreads: false), "Comment")
+    }
+
     func testNoQuotesNoLabelCrash() throws {
         XCTAssertTrue(SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4", source: "", anchor: nil)).isEmpty)
     }
