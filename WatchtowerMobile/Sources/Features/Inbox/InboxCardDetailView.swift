@@ -111,7 +111,7 @@ struct InboxCardDetailView: View {
             if !InboxCardRowModel.isDecision(model.card) {
                 Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
             }
-            if let refusal = runNotice ?? Self.refusal(center.rowState(model.id)) {
+            if let refusal = runNotice ?? Self.refusal(center.rowState(model.id), barShown: Self.showsArtifactBar(model.card, header: header)) {
                 Text(refusal).font(TypeScale.meta).foregroundStyle(.red).padding(.horizontal, Spacing.large)
             }
             if Self.showsUnconfirmedBanner(model.card, center.rowState(model.id)) {
@@ -129,10 +129,12 @@ struct InboxCardDetailView: View {
     }
 
     /// The tower's refusal of the card's own press (Run Now with its form, Done, Dismiss), in red under the header,
-    /// as the list's row shows it. Not delivered is the Retry bar's, never shown twice.
-    static func refusal(_ state: InboxRowState?) -> String? {
-        if case let .refused(sentence, .resend)? = state { return sentence }
-        return nil
+    /// as the list's row shows it. Not delivered is the Retry bar's when the card draws that bar, never shown twice;
+    /// a card without the bar (pinned Waiting for me) keeps the line, or the reason would be gone.
+    static func refusal(_ state: InboxRowState?, barShown: Bool) -> String? {
+        guard case let .refused(sentence, retry)? = state else { return nil }
+        if case .outbox = retry, barShown { return nil }
+        return sentence
     }
 
     /// "Run … now · Didn't confirm" over a card whose own press (Run now) the hub could not confirm. Never over a
@@ -227,7 +229,7 @@ struct InboxCardDetailView: View {
         switch InboxRunNow.route(model, inputs: inputs) {
         case let .form(fields): runForm = StartFormSheetModel(name: model.card.automation?.name ?? model.title, fields: fields)
         case .unreadable: runNotice = StartFormText.unreadable
-        case .notAllowed: runNotice = AutomationRunText.notAllowed(inputs.host)
+        case .notAllowed: runNotice = InboxRunNow.notAllowed(inputs)
         case .send, .confirm: cardVerb(.runNow, model)
         }
     }
@@ -399,6 +401,11 @@ enum InboxRunNow {
     /// Where Run Now goes: the form only with the start-sessions grant (the tower refuses values without it).
     static func route(_ model: InboxCardModel, inputs: InboxInputs) -> StartFormRoute {
         StartFormRoute(card: model.card, startSessionsAllowed: inputs.startSessions)
+    }
+
+    /// Why Run Now's form does not open: the grant could not be read, or the tower did not allow this phone.
+    static func notAllowed(_ inputs: InboxInputs) -> String {
+        inputs.grantProblem ?? AutomationRunText.notAllowed(inputs.host)
     }
 
     @MainActor

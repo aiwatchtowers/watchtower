@@ -10,11 +10,8 @@ struct WorkbenchAutomationsView: View {
     let writer: BoardWriter
     let workbenchID: Int64
     let now: Date
-    @State private var confirming: WorkbenchAutomation?
-    /// The start form open for a recipe with one (#2683), and its recipe.
-    @State private var form: StartFormSheetModel?
-    @State private var formAutomation: WorkbenchAutomation?
-    @State private var sendError: String?
+    /// The confirmation, the start form (#2683) and the line under the rows.
+    @State private var flow = AutomationRunFlow()
 
     var body: some View {
         let model = WorkbenchAutomationsModel(
@@ -26,8 +23,8 @@ struct WorkbenchAutomationsView: View {
                 if let notAllowed = model.notAllowed {
                     Text(notAllowed).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                 }
-                if let sendError {
-                    Text(sendError).font(.footnote).foregroundStyle(.red)
+                if let message = flow.message {
+                    Text(message).font(.footnote).foregroundStyle(.red)
                 }
                 VStack(spacing: 0) {
                     ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
@@ -43,60 +40,61 @@ struct WorkbenchAutomationsView: View {
         }
         .background(Color(.systemBackground))
         .confirmationDialog(
-            confirming.map { AutomationRunText.confirmTitle($0.name) } ?? "",
-            isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
+            flow.confirming.map { AutomationRunText.confirmTitle($0.name) } ?? "",
+            isPresented: Binding(get: { flow.confirming != nil }, set: { shown in
+                guard !shown else { return }
+                flow.confirming = nil
+                closed()
+            }),
             titleVisibility: .visible,
-            presenting: confirming
+            presenting: flow.confirming
         ) { automation in
             Button(AutomationRunText.run) { submit(automation, sheet: nil) }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(item: $form) { sheet in
-            StartFormSheet(model: sheet, host: TowerHost(replica.snapshot.heartbeat, device: env.linkedDevice?.deviceID)) { filled in
+        .sheet(item: $flow.form, onDismiss: closed) { sheet in
+            StartFormSheet(model: sheet, host: host) { filled in
                 // The sheet is the confirmation of a `confirm: true` recipe.
-                if let automation = formAutomation { submit(automation, sheet: filled) }
+                if let automation = flow.formAutomation { submit(automation, sheet: filled) }
             }
         }
     }
 
+    private var host: TowerHost { TowerHost(replica.snapshot.heartbeat, device: env.linkedDevice?.deviceID) }
+
     private func tap(_ automation: WorkbenchAutomation) {
-        sendError = nil
-        switch StartFormRoute(automation) {
-        case .send: send(automation) { try await writer.runAutomation($0, workbenchID: workbenchID) }
-        case .confirm: confirming = automation
-        case let .form(fields):
-            formAutomation = automation
-            form = StartFormSheetModel(name: automation.name, fields: fields)
-        case .unreadable: sendError = StartFormText.unreadable
-        case .notAllowed: sendError = AutomationRunText.notAllowed(TowerHost(replica.snapshot.heartbeat, device: env.linkedDevice?.deviceID))
-        }
+        send(flow.tap(automation, notAllowed: AutomationRunText.notAllowed(host)))
     }
 
     /// The confirmation's or the sheet's Run: sent only when the automation is still what was presented; a changed
-    /// one takes its new route (#2683).
+    /// one takes its new route once the sheet or dialog has closed (#2683).
     private func submit(_ presented: WorkbenchAutomation, sheet: StartFormSheetModel?) {
-        let current = WorkbenchAutomationsModel.current(presented, workbenchID: workbenchID, in: replica.snapshot)
-        switch WorkbenchAutomationsModel.submit(presented: presented, current: current) {
-        case let .send(automation):
-            if let sheet {
-                send(automation) { try await writer.runAutomation($0, workbenchID: workbenchID, sheet: sheet) }
-            } else {
-                send(automation) { try await writer.runAutomation($0, workbenchID: workbenchID, confirmed: true) }
-            }
-        case let .reroute(changed): tap(changed)
-        case let .refuse(message): sendError = message
-        }
+        let current = WorkbenchAutomationsModel.lookup(presented, workbenchID: workbenchID, in: replica.snapshot)
+        send(flow.submit(presented, current: current, sheet: sheet))
+        // The dialog may have closed before its button's action ran.
+        if flow.confirming == nil, flow.form == nil { closed() }
+    }
+
+    /// The sheet or dialog finished closing: a waiting re-route presents now.
+    private func closed() {
+        send(flow.dismissed(notAllowed: AutomationRunText.notAllowed(host)))
     }
 
     /// Sends the run with the automation as the replica holds it now.
-    private func send(_ automation: WorkbenchAutomation, _ run: @escaping (WorkbenchAutomation) async throws -> Bool) {
-        let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
+    private func send(_ send: AutomationRunFlow.Send?) {
+        guard let send else { return }
         Task {
             do {
-                sendError = nil
-                _ = try await run(current)
+                switch send {
+                case let .run(automation, confirmed):
+                    let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
+                    try await writer.runAutomation(current, workbenchID: workbenchID, confirmed: confirmed)
+                case let .sheet(automation, sheet):
+                    let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
+                    try await writer.runAutomation(current, workbenchID: workbenchID, sheet: sheet)
+                }
             } catch {
-                sendError = BoardWriteText.sendError(error)
+                flow.message = BoardWriteText.sendError(error)
             }
         }
     }
@@ -105,7 +103,7 @@ struct WorkbenchAutomationsView: View {
         do {
             try writer.dismissRun(failure)
         } catch {
-            sendError = error.localizedDescription
+            flow.message = error.localizedDescription
         }
     }
 }

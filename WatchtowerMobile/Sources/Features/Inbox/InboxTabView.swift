@@ -30,6 +30,8 @@ struct InboxInputs {
     var builtinAlways = false
     /// This phone may start sessions and run automations with start form values (#2683): Run Now's form needs it.
     var startSessions = false
+    /// Why this phone's grant could not be read (no grant decoded): Run Now's refusal says so, not "not allowed".
+    var grantProblem: String?
 
     @MainActor
     static func current(_ env: AppEnvironment, now: Date) -> Self {
@@ -45,7 +47,8 @@ struct InboxInputs {
             now: now,
             host: TowerHost(heartbeat, device: grant?.deviceID),
             builtinAlways: heartbeat?.capabilities?.builtinAlwaysOn == true,
-            startSessions: StartGrant(grant).startSessionsAllowed
+            startSessions: StartGrant(grant).startSessionsAllowed,
+            grantProblem: grant == nil ? snapshot.grantProblem?.text(heartbeat?.macName ?? "") : nil
         )
     }
 }

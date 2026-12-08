@@ -117,12 +117,31 @@ struct WorkbenchAutomationsModel: Equatable {
         case refuse(String)
     }
 
-    static func submit(presented: WorkbenchAutomation, current: WorkbenchAutomation) -> Submit {
+    static func submit(presented: WorkbenchAutomation, current: WorkbenchAutomation?) -> Submit {
+        // Gone from the workbench meanwhile: nothing to run.
+        guard let current else { return .refuse(StartFormText.changed) }
         // A run that started meanwhile does not stop another (the hub coalesces or queues it).
         guard current.state == .runnable || current.state == .running else { return .refuse(StartFormText.changed) }
-        let same = current.asksFirst == presented.asksFirst && current.inputs == presented.inputs
+        // A form that now arrives empty may be one the hub clipped from the record (a running row keeps its
+        // state): never run a recipe that had a form without its values.
+        if !presented.inputs.isEmpty, current.inputs.isEmpty { return .refuse(StartFormText.changed) }
+        let same = current.asksFirst == presented.asksFirst && sameBytes(current.inputs, presented.inputs)
             && current.inputsUnreadable == presented.inputsUnreadable
         return same ? .send(current) : .reroute(current)
+    }
+
+    /// Two forms alike byte for byte (labels, options, defaults as UTF-8, as Go compares them): Swift's `==` on
+    /// strings would take an NFC option and its NFD twin for the same.
+    private static func sameBytes(_ a: [StartFormField], _ b: [StartFormField]) -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let left = try? encoder.encode(a), let right = try? encoder.encode(b) else { return false }
+        return left == right
+    }
+
+    /// The automation as the replica holds it now, or nil when it left the workbench.
+    static func lookup(_ automation: WorkbenchAutomation, workbenchID: Int64, in snapshot: WorkbenchReplicaSnapshot) -> WorkbenchAutomation? {
+        snapshot.workbench(workbenchID)?.automations?.first { $0.id == automation.id }
     }
 
     /// A runnable recipe whose start form this build cannot read never runs without it (#2683).
@@ -185,4 +204,64 @@ struct WorkbenchAutomationsModel: Equatable {
         formatter.unitsStyle = .short
         return formatter
     }()
+}
+
+/// What the Automations segment has up for a run (#2683): the confirmation, the start form sheet, the line under
+/// the rows, and a re-route waiting for the sheet or dialog to finish closing. A Run on a changed automation
+/// cannot present its new route while the old sheet is still dismissing (SwiftUI would drop it), so it waits for
+/// `dismissed()`, which the sheet's `onDismiss` and the dialog's close call.
+@MainActor
+struct AutomationRunFlow {
+    /// What to send.
+    enum Send {
+        /// Straight out (`confirmed`: after the dialog).
+        case run(WorkbenchAutomation, confirmed: Bool)
+        /// The sheet's Run: `confirmed` with its values.
+        case sheet(WorkbenchAutomation, StartFormSheetModel)
+    }
+
+    var confirming: WorkbenchAutomation?
+    var form: StartFormSheetModel?
+    private(set) var formAutomation: WorkbenchAutomation?
+    private(set) var pendingReroute: WorkbenchAutomation?
+    /// The line under the rows: why nothing ran, or that the automation changed and Run took its new route.
+    var message: String?
+
+    /// A row's Run. `notAllowed` is the hint shown when the tower does not let this phone run it.
+    mutating func tap(_ automation: WorkbenchAutomation, notAllowed: String) -> Send? {
+        message = nil
+        switch StartFormRoute(automation) {
+        case .send: return .run(automation, confirmed: false)
+        case .confirm: confirming = automation
+        case let .form(fields):
+            formAutomation = automation
+            form = StartFormSheetModel(name: automation.name, fields: fields)
+        case .unreadable: message = StartFormText.unreadable
+        case .notAllowed: message = notAllowed
+        }
+        return nil
+    }
+
+    /// The dialog's or the sheet's Run on `presented`, with the automation as the replica holds it now.
+    mutating func submit(_ presented: WorkbenchAutomation, current: WorkbenchAutomation?, sheet: StartFormSheetModel?) -> Send? {
+        switch WorkbenchAutomationsModel.submit(presented: presented, current: current) {
+        case let .send(automation):
+            return sheet.map { .sheet(automation, $0) } ?? .run(automation, confirmed: true)
+        case let .reroute(changed):
+            pendingReroute = changed
+            message = StartFormText.changed
+        case let .refuse(text):
+            message = text
+        }
+        return nil
+    }
+
+    /// The sheet or dialog finished closing: a waiting re-route presents now, with the "changed" line.
+    mutating func dismissed(notAllowed: String) -> Send? {
+        guard form == nil, confirming == nil, let changed = pendingReroute else { return nil }
+        pendingReroute = nil
+        let send = tap(changed, notAllowed: notAllowed)
+        if message == nil { message = StartFormText.changed }
+        return send
+    }
 }

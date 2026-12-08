@@ -48,6 +48,11 @@ final class InboxRunNowFormWiringTests: XCTestCase {
     func testRunNowWithInputsNeedsTheStartGrant() throws {
         let card = try detached(inputs: Self.form)
         XCTAssertEqual(InboxRunNow.route(card, inputs: inputs(startSessions: false)), .notAllowed)
+        XCTAssertEqual(InboxRunNow.notAllowed(inputs(startSessions: false)), AutomationRunText.notAllowed(.mac))
+        // Codex round 2: an unreadable grant says so, as the workbench's Automations do.
+        var unread = inputs(startSessions: false)
+        unread.grantProblem = GrantProblem.unreadable.text("")
+        XCTAssertEqual(InboxRunNow.notAllowed(unread), GrantProblem.unreadable.text(""))
         XCTAssertEqual(InboxRunNow.route(try detached(inputs: nil), inputs: inputs(startSessions: false)), .send,
                        "Run Now without a form is not gated, as before")
         XCTAssertTrue(AutomationRunText.notAllowed(.server(device: nil)).hasPrefix("Your tower has not allowed this phone"))
@@ -116,7 +121,7 @@ final class InboxRunNowFormWiringTests: XCTestCase {
         try await poll({ hub.requests.count == 1 }, "Run Now queued")
         hub.transport.settle(actionID: "act-1", .refused(code: .unsupported, sentence: sentence))
         await press.value
-        XCTAssertEqual(InboxCardDetailView.refusal(center.rowState(model.id)), sentence)
+        XCTAssertEqual(InboxCardDetailView.refusal(center.rowState(model.id), barShown: true), sentence)
     }
 
     /// The card's other own presses (Done, Dismiss) show their refusal on the card too; Not delivered is the Retry
@@ -130,11 +135,14 @@ final class InboxRunNowFormWiringTests: XCTestCase {
             try await poll({ hub.requests.count == 1 }, "\(verb) queued")
             hub.transport.settle(actionID: "act-1", .refused(code: .unsupported, sentence: "The card changed"))
             await press.value
-            XCTAssertEqual(InboxCardDetailView.refusal(center.rowState(model.id)), "The card changed", verb.rawValue)
+            XCTAssertEqual(InboxCardDetailView.refusal(center.rowState(model.id), barShown: true), "The card changed", verb.rawValue)
         }
         let request = try detached(inputs: nil).request(.done, requestID: "r1")
-        XCTAssertNil(InboxCardDetailView.refusal(.refused("Not delivered", .outbox(actionID: "a1", request))))
-        XCTAssertEqual(InboxCardDetailView.refusal(.refused("Refused", .resend(request, dismiss: nil))), "Refused")
-        XCTAssertNil(InboxCardDetailView.refusal(nil))
+        XCTAssertNil(InboxCardDetailView.refusal(.refused("Not delivered", .outbox(actionID: "a1", request)), barShown: true))
+        // Codex round 2: a card without the Retry bar (pinned Waiting for me) keeps the explanation.
+        XCTAssertEqual(InboxCardDetailView.refusal(.refused("Not delivered", .outbox(actionID: "a1", request)), barShown: false),
+                       "Not delivered")
+        XCTAssertEqual(InboxCardDetailView.refusal(.refused("Refused", .resend(request, dismiss: nil)), barShown: true), "Refused")
+        XCTAssertNil(InboxCardDetailView.refusal(nil, barShown: false))
     }
 }

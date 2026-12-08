@@ -272,7 +272,18 @@ final class AutomationRunWiringTests: XCTestCase {
         XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(state: .running, inputs: [Self.project])),
                        .send(changed(state: .running, inputs: [Self.project])), "a run that started meanwhile")
         XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(inputs: newForm)), .reroute(changed(inputs: newForm)))
-        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(inputs: [])), .reroute(changed(inputs: [])))
+        // A form that now arrives empty (dropped, or clipped by the hub's budget on a running row) never runs
+        // without its values; nor does an automation that left the workbench.
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(inputs: [])), .refuse(StartFormText.changed))
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(state: .running, inputs: [])),
+                       .refuse(StartFormText.changed))
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: nil), .refuse(StartFormText.changed))
+        // An option swapped for its NFD twin reads equal to Swift's String == but is another form to Go.
+        let nfc = [StartFormField(key: "place", label: "Place", type: .select, options: ["Caf\u{E9}"])]
+        let nfd = [StartFormField(key: "place", label: "Place", type: .select, options: ["Cafe\u{301}"])]
+        XCTAssertEqual(nfc, nfd, "Swift's == joins them")
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: changed(inputs: nfc), current: changed(inputs: nfd)),
+                       .reroute(changed(inputs: nfd)))
         XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(asksFirst: false, inputs: [Self.project])),
                        .reroute(changed(asksFirst: false, inputs: [Self.project])))
         for state: WorkbenchAutomation.State in [.disabled, .needsConfirmation, .parseError, .formOnMac] {
@@ -285,6 +296,74 @@ final class AutomationRunWiringTests: XCTestCase {
             return XCTFail("a new form reroutes")
         }
         XCTAssertEqual(StartFormRoute(rerouted), .form([Self.project]))
+    }
+
+    /// Review round 2: the sheet's Run on an automation whose form changed must not present the new sheet while
+    /// the old one is still closing (its dismissal would clear it): the re-route waits for the dismissal, then the
+    /// new sheet is up, with the "changed" line.
+    func testRerouteFromTheSheetPresentsAfterTheDismissal() throws {
+        let presented = try releaseWithForm(asksFirst: true)
+        let newForm = [StartFormField(key: "region", label: "Region", type: .select, options: ["EU"], defaultValue: .string("EU"))]
+        let current = WorkbenchAutomation(id: presented.id, name: presented.name, kind: presented.kind, asksFirst: true,
+                                          state: .runnable, lastRunAt: presented.lastRunAt, inputs: newForm)
+        var flow = AutomationRunFlow()
+        XCTAssertNil(flow.tap(presented, notAllowed: "no"))
+        let first = try XCTUnwrap(flow.form)
+
+        XCTAssertNil(flow.submit(presented, current: current, sheet: first), "nothing is sent")
+        XCTAssertEqual(flow.message, StartFormText.changed, "the owner is told why")
+        XCTAssertNil(flow.dismissed(notAllowed: "no"), "the old sheet is still up: nothing presents yet")
+        XCTAssertTrue(flow.form === first)
+
+        flow.form = nil // the sheet's dismiss() clears the binding, then onDismiss runs
+        XCTAssertNil(flow.dismissed(notAllowed: "no"))
+        let second = try XCTUnwrap(flow.form, "the new sheet is up")
+        XCTAssertFalse(second === first)
+        XCTAssertEqual(second.fields, newForm)
+        XCTAssertEqual(flow.formAutomation, current)
+        XCTAssertEqual(flow.message, StartFormText.changed)
+        XCTAssertNil(flow.pendingReroute)
+        XCTAssertNil(flow.dismissed(notAllowed: "no"), "a second close presents nothing more")
+    }
+
+    /// The dialog's Run on a recipe whose form appeared meanwhile: once the dialog has closed, the sheet is up; a
+    /// recipe that dropped its form and its confirmation runs at once; one that can no longer run is refused.
+    func testRerouteFromTheDialog() throws {
+        let plain = try XCTUnwrap(try demoSnapshot(now: now).workbench(DemoSeed.acmeID)?.automations?.first)
+        var flow = AutomationRunFlow()
+        XCTAssertNil(flow.tap(plain, notAllowed: "no"))
+        XCTAssertEqual(flow.confirming, plain)
+        let withForm = try releaseWithForm(asksFirst: true)
+        XCTAssertNil(flow.submit(plain, current: withForm, sheet: nil))
+        flow.confirming = nil
+        XCTAssertNil(flow.dismissed(notAllowed: "no"))
+        XCTAssertEqual(flow.form?.fields, [Self.project])
+        XCTAssertEqual(flow.message, StartFormText.changed)
+
+        var direct = AutomationRunFlow()
+        _ = direct.tap(plain, notAllowed: "no")
+        let dropped = WorkbenchAutomation(id: plain.id, name: plain.name, kind: plain.kind, asksFirst: false, state: .runnable)
+        _ = direct.submit(plain, current: dropped, sheet: nil)
+        direct.confirming = nil
+        guard case let .run(sent, confirmed)? = direct.dismissed(notAllowed: "no") else { return XCTFail("it runs") }
+        XCTAssertEqual(sent, dropped)
+        XCTAssertFalse(confirmed)
+
+        var refused = AutomationRunFlow()
+        _ = refused.tap(plain, notAllowed: "no")
+        let off = WorkbenchAutomation(id: plain.id, name: plain.name, kind: plain.kind, asksFirst: true, state: .disabled)
+        XCTAssertNil(refused.submit(plain, current: off, sheet: nil))
+        refused.confirming = nil
+        XCTAssertNil(refused.dismissed(notAllowed: "no"))
+        XCTAssertNil(refused.form)
+        XCTAssertEqual(refused.message, StartFormText.changed)
+
+        var unchanged = AutomationRunFlow()
+        guard case let .run(again, confirmed: true)? = unchanged.submit(plain, current: plain, sheet: nil) else {
+            return XCTFail("unchanged sends, confirmed")
+        }
+        XCTAssertEqual(again, plain)
+        XCTAssertNil(unchanged.message)
     }
 
     /// A recipe without a form runs as before: the same route, the same params, no `input` key.
