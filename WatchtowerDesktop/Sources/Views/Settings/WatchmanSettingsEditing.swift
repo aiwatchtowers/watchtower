@@ -2,11 +2,13 @@ import DesignKit
 import SwiftUI
 import WatchtowerCore
 
-/// Settings → Watchman's edits (phase 2), each a `WatchmanCenter` call over
-/// the CLI. The view keeps only the open draft; the center keeps the lines.
+/// Settings → Watchman's edits (phase 2), each a `WatchmanCenter` call: the
+/// profile and limit edits run the CLI, the Goal Save and Reload use the
+/// database. The view keeps only the open draft (and a refused Goal Save's
+/// banner); the center keeps the lines.
 struct WatchmanEditActions {
     var saveProfile: @MainActor (_ workbench: Int64, _ key: String, _ text: String) async -> Bool = { _, _, _ in false }
-    var saveGoal: @MainActor (WatchmanGoalSave) async -> Bool = { _ in false }
+    var saveGoal: @MainActor (WatchmanGoalSave) async -> WatchmanGoalSaveResult = { _ in .failed }
     var reloadGoal: @MainActor (_ workbench: Int64) async -> Bool = { _ in false }
     var unpin: @MainActor (_ workbench: Int64, _ key: String) async -> Void = { _, _ in }
     var addLimit: @MainActor (WatchmanLimitKind, _ pattern: String) async -> Bool = { _, _ in false }
@@ -106,9 +108,13 @@ struct WatchmanGoalDraft: Equatable {
     /// Save's compare-and-set base, so a goal a merge or another save wrote
     /// meanwhile is never overwritten.
     private(set) var loaded: String?
+    /// The last Save of this draft that wrote nothing: its banner shows above
+    /// the field until a Save or Reload, and a fresh field starts without one.
+    private(set) var refusal: WatchmanGoalRefusal?
 
-    init(workbench: Int64) {
+    init(workbench: Int64, refusal: WatchmanGoalRefusal? = nil) {
         self.workbench = workbench
+        self.refusal = refusal
     }
 
     func text(stored: String?) -> String { edited ?? stored ?? "" }
@@ -127,10 +133,21 @@ struct WatchmanGoalDraft: Equatable {
                          text: text(stored: stored))
     }
 
+    /// What a Save came back with: saved resets the field, a refusal keeps
+    /// the text under its banner, a failure keeps it under the error line.
+    mutating func apply(_ result: WatchmanGoalSaveResult) {
+        switch result {
+        case .saved: reset()
+        case let .refused(refusal): self.refusal = refusal
+        case .failed: refusal = nil
+        }
+    }
+
     /// Saved, or reloaded: the field shows the stored goal again.
     mutating func reset() {
         edited = nil
         loaded = nil
+        refusal = nil
     }
 }
 
@@ -141,7 +158,7 @@ struct WatchmanGoalSection: View {
     let row: WatchmanWorkbenchStatus
     let several: Bool
     let editing: WatchmanEditingData
-    let save: @MainActor (WatchmanGoalSave) async -> Bool
+    let save: @MainActor (WatchmanGoalSave) async -> WatchmanGoalSaveResult
     let reload: @MainActor (_ workbench: Int64) async -> Bool
     @State private var draft: WatchmanGoalDraft
 
@@ -151,12 +168,13 @@ struct WatchmanGoalSection: View {
         row: WatchmanWorkbenchStatus,
         several: Bool,
         editing: WatchmanEditingData,
-        save: @escaping @MainActor (WatchmanGoalSave) async -> Bool,
-        reload: @escaping @MainActor (_ workbench: Int64) async -> Bool = { _ in false }
+        save: @escaping @MainActor (WatchmanGoalSave) async -> WatchmanGoalSaveResult,
+        reload: @escaping @MainActor (_ workbench: Int64) async -> Bool = { _ in false },
+        refusal: WatchmanGoalRefusal? = nil
     ) {
         (self.row, self.several, self.editing) = (row, several, editing)
         (self.save, self.reload) = (save, reload)
-        _draft = State(initialValue: WatchmanGoalDraft(workbench: row.workbench))
+        _draft = State(initialValue: WatchmanGoalDraft(workbench: row.workbench, refusal: refusal))
     }
 
     var body: some View {
@@ -174,7 +192,7 @@ struct WatchmanGoalSection: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if stored != nil {
-                    if let refusal = editing.goalRefusals[workbench] {
+                    if let refusal = draft.refusal {
                         WriteErrorBanner(
                             message: refusal.message, onClose: nil,
                             action: refusal.offersReload ? WriteErrorBanner.Action(title: Copy.reload) { reloadGoal() } : nil
@@ -207,14 +225,17 @@ struct WatchmanGoalSection: View {
     private func saveDraft(_ stored: String?) {
         let request = draft.save(stored: stored)
         Task {
-            if await save(request) { draft.reset() }
+            let result = await save(request)
+            draft.apply(result)
         }
     }
 
     private func reloadGoal() {
-        let workbench = draft.workbench
+        let before = draft
         Task {
-            if await reload(workbench) { draft.reset() }
+            // The field is disabled while it reloads; still, only a draft
+            // untouched since Reload was pressed is dropped.
+            if await reload(before.workbench), draft == before { draft.reset() }
         }
     }
 }

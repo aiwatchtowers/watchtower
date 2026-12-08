@@ -15,8 +15,8 @@ final class WatchmanGoalSectionTests: XCTestCase {
         WatchmanStatusFixtures.status(WatchmanStatusFixtures.results).workbenches[0]
     }
 
-    private func section(_ editing: WatchmanEditingData) -> WatchmanGoalSection {
-        WatchmanGoalSection(row: row, several: false, editing: editing) { _ in true }
+    private func section(_ editing: WatchmanEditingData, refusal: WatchmanGoalRefusal? = nil) -> WatchmanGoalSection {
+        WatchmanGoalSection(row: row, several: false, editing: editing, save: { _ in .saved }, refusal: refusal)
     }
 
     /// Built before the goal is read: no field. Once the goal is in, the
@@ -77,7 +77,7 @@ final class WatchmanGoalSectionTests: XCTestCase {
     func testSaveButtonSavesToTheWorkbenchTheFieldWasOpenedFor() async throws {
         let (requests, sink) = AsyncStream<WatchmanGoalSave>.makeStream()
         let editing = WatchmanEditingData(goals: [1: "goal of 1", 2: "goal of 2"])
-        let section = WatchmanGoalSection(row: row, several: true, editing: editing) { sink.yield($0); return true }
+        let section = WatchmanGoalSection(row: row, several: true, editing: editing) { sink.yield($0); return .saved }
         try section.inspect().find(button: "Save").tap()
         var next = requests.makeAsyncIterator()
         let request = await next.next()
@@ -91,18 +91,54 @@ final class WatchmanGoalSectionTests: XCTestCase {
     /// A Save that wrote nothing shows its banner above the field and the
     /// field keeps the typed text; Reload only for a changed goal.
     func testRefusalShowsItsBanner() throws {
-        var changed = WatchmanEditingData(goals: [1: "the goal"])
-        changed.goalRefusals[1] = .changed
-        let banner = try section(changed).inspect().find(WriteErrorBanner.self)
+        let editing = WatchmanEditingData(goals: [1: "the goal"])
+        let banner = try section(editing, refusal: .changed).inspect().find(WriteErrorBanner.self)
         XCTAssertEqual(try banner.find(ViewType.Text.self).string(), WatchmanSettingsCopy.goalChanged)
         XCTAssertNoThrow(try banner.find(button: "Reload"))
 
-        var gone = WatchmanEditingData(goals: [1: "the goal"])
-        gone.goalRefusals[1] = .benchGone
-        let goneBanner = try section(gone).inspect().find(WriteErrorBanner.self)
+        let goneBanner = try section(editing, refusal: .benchGone).inspect().find(WriteErrorBanner.self)
         XCTAssertEqual(try goneBanner.find(ViewType.Text.self).string(),
                        "This workbench was merged or deleted — the goal was not saved")
         XCTAssertThrowsError(try goneBanner.find(button: "Reload"), "nothing to reload")
-        XCTAssertThrowsError(try section(WatchmanEditingData(goals: [1: "the goal"])).inspect().find(WriteErrorBanner.self))
+        for refusal in [WatchmanGoalRefusal.tooLarge, .containsNUL] {
+            let refused = try section(editing, refusal: refusal).inspect().find(WriteErrorBanner.self)
+            XCTAssertEqual(try refused.find(ViewType.Text.self).string(), refusal.message)
+            XCTAssertThrowsError(try refused.find(button: "Reload"))
+        }
+        XCTAssertThrowsError(try section(editing).inspect().find(WriteErrorBanner.self))
+    }
+
+    /// #2727 fix round 1: the refusal lives with the draft whose Save it
+    /// refused — kept with its text, dropped by a Save or Reload — so a
+    /// field opened afresh (Settings left and reopened) starts without a
+    /// banner over the database's goal.
+    func testRefusalLivesWithTheDraft() {
+        var draft = WatchmanGoalDraft(workbench: 1)
+        draft.edit("my edit", stored: "the goal")
+        draft.apply(.refused(.changed))
+        XCTAssertEqual(draft.refusal, .changed)
+        XCTAssertEqual(draft.text(stored: "the merged goal"), "my edit", "the typed text is kept below")
+        draft.apply(.failed)
+        XCTAssertNil(draft.refusal, "a failed write shows its line instead")
+        draft.apply(.refused(.changed))
+        draft.reset()
+        XCTAssertNil(draft.refusal, "Reload drops the banner with the draft")
+        draft.edit("again", stored: "the merged goal")
+        draft.apply(.refused(.tooLarge))
+        draft.apply(.saved)
+        XCTAssertNil(draft.refusal)
+        XCTAssertEqual(draft.text(stored: "x"), "x")
+
+        XCTAssertNil(WatchmanGoalDraft(workbench: 1).refusal, "a fresh field has no banner")
+    }
+
+    /// While the goal reloads (its slot in `saving`) the field and Save are
+    /// disabled, so nothing is typed that the reload's reset would drop.
+    func testFieldAndSaveAreDisabledWhileTheGoalReloads() throws {
+        var editing = WatchmanEditingData(goals: [1: "the goal"])
+        editing.saving.insert(.goal(workbench: 1))
+        let inspected = try section(editing, refusal: .changed).inspect()
+        XCTAssertTrue(try inspected.find(ViewType.TextEditor.self).isDisabled())
+        XCTAssertTrue(try inspected.find(button: "Save").isDisabled())
     }
 }

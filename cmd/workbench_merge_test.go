@@ -293,10 +293,16 @@ func TestWorkbenchMergeCarriesTheWatchmanGoal(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Keep the CLI flags stable.", got)
 
+	m := newMergeFixture(t)
+	require.NoError(t, m.database.SetWatchmanInstruction("workbench", m.tools, "Keep the CLI flags stable."))
+	out, errOut, err := runWorkbench(t, "merge", "--from", strconv.FormatInt(m.tools, 10), "--into", m.id())
+	require.NoError(t, err, errOut)
+	assert.Contains(t, out, `The Watchman goal of "tools" is now "acme"'s.`)
+
 	g := newMergeFixture(t)
 	require.NoError(t, g.database.SetWatchmanInstruction("workbench", g.pid, "Ship it."))
 	require.NoError(t, g.database.SetWatchmanInstruction("workbench", g.tools, "Keep the CLI flags stable."))
-	out, errOut, err := runWorkbench(t, "merge", "--from", strconv.FormatInt(g.tools, 10), "--into", g.id())
+	out, errOut, err = runWorkbench(t, "merge", "--from", strconv.FormatInt(g.tools, 10), "--into", g.id())
 	require.NoError(t, err, errOut)
 	assert.Contains(t, out, `The Watchman goal of "tools" was appended to "acme"'s, under "From workbench tools:".`)
 }

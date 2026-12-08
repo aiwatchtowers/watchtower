@@ -125,10 +125,10 @@ enum WatchmanShotFixtures {
                     goals: [1: WatchmanShotFixtures.goal]))
             case .settingsGoalChanged:
                 WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
-                    goals: [1: WatchmanShotFixtures.goal], goalRefusals: [1: .changed]))
+                    goals: [1: WatchmanShotFixtures.goal]), goalRefusals: [1: .changed])
             case .settingsGoalBenchGone:
                 WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
-                    goals: [1: WatchmanShotFixtures.goal], goalRefusals: [1: .benchGone]))
+                    goals: [1: WatchmanShotFixtures.goal]), goalRefusals: [1: .benchGone])
             }
         }
     }
@@ -519,9 +519,11 @@ private struct WatchmanSettingsShot: View {
     let json: String
     var editing = WatchmanEditingData()
     var draft: WatchmanSettingsDraft?
+    var goalRefusals: [Int64: WatchmanGoalRefusal] = [:]
 
     var body: some View {
-        WatchmanSettingsContent(state: .of(WatchmanStatusFixtures.status(json)), editing: editing, draft: draft)
+        WatchmanSettingsContent(state: .of(WatchmanStatusFixtures.status(json)), editing: editing, draft: draft,
+                                goalRefusals: goalRefusals)
             .padding(Spacing.page)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .detailBackground()

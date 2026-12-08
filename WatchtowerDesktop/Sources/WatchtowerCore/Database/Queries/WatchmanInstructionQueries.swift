@@ -41,6 +41,7 @@ package enum WatchmanInstructionQueries {
     package static func saveWorkbenchText(
         _ db: Database, workbenchID: Int64, loaded: String, text: String, now: Date
     ) throws -> WatchmanGoalSaveOutcome {
+        if let refusal = inputRefusal(text) { return refusal }
         let stored = storedText(text)
         let stamp = rfc3339(now)
         switch (loaded.isEmpty, stored.isEmpty) {
@@ -77,11 +78,20 @@ package enum WatchmanInstructionQueries {
         try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)", arguments: [workbenchID]) ?? false
     }
 
-    /// The text a Save stores: Go's `ClipWatchmanInstruction` — trimmed, cut
-    /// to the limit in runes, trimmed again.
+    /// The input Go's `watchman instruct` refuses, refused here the same way
+    /// with nothing written (review-rules dual path): over its 64 KiB of
+    /// UTF-8 before any trim — refused, not cut — or holding a NUL, which
+    /// GRDB would store cut at the NUL while `.saved` showed the whole text.
+    package static func inputRefusal(_ text: String) -> WatchmanGoalSaveOutcome? {
+        if text.utf8.count > WatchmanArmingCopy.instructionMaxBytes { return .tooLarge }
+        if text.utf8.contains(0) { return .containsNUL }
+        return nil
+    }
+
+    /// The text a Save stores: Go's `ClipWatchmanInstruction` — trimmed (by
+    /// Go's blanks), cut to the limit in runes, trimmed again.
     package static func storedText(_ text: String) -> String {
-        WatchmanArmingCopy.clipped(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        WatchmanArmingCopy.goTrimmed(WatchmanArmingCopy.clipped(WatchmanArmingCopy.goTrimmed(text)))
     }
 
     private static func rfc3339(_ date: Date) -> String {
@@ -101,4 +111,8 @@ package enum WatchmanGoalSaveOutcome: Equatable, Sendable {
     case changed
     /// Nothing written: the workbench was merged or deleted.
     case benchGone
+    /// Nothing written: the text is over Go's 64 KiB instruction limit.
+    case tooLarge
+    /// Nothing written: the text holds a NUL character.
+    case containsNUL
 }

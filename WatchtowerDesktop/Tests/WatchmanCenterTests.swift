@@ -780,14 +780,13 @@ final class WatchmanCenterTests: XCTestCase {
         await center.refresh()
         let invocations = runner.invocations
         let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "  Finish the ticket.\n"))
-        XCTAssertTrue(saved)
+        XCTAssertEqual(saved, .saved)
         XCTAssertEqual(runner.invocations, invocations, "the Save runs no CLI")
         let stored = try await queue.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: 1) }
         XCTAssertEqual(stored, "Finish the ticket.")
         XCTAssertEqual(center.editing.goals[1], "Finish the ticket.")
         XCTAssertNotNil(center.editing.goalSavedAt[1])
         XCTAssertNil(center.editing.errors[.goal(workbench: 1)])
-        XCTAssertNil(center.editing.goalRefusals[1])
         XCTAssertTrue(center.editing.saving.isEmpty)
     }
 
@@ -799,7 +798,7 @@ final class WatchmanCenterTests: XCTestCase {
         center.writeGoal = { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked") }
         await center.refresh()
         let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the stored goal", text: "a new goal"))
-        XCTAssertFalse(saved)
+        XCTAssertEqual(saved, .failed)
         XCTAssertEqual(center.editing.errors[.goal(workbench: 1)], Copy.saveFailed("database is locked"))
         XCTAssertEqual(center.editing.goals[1], "the stored goal")
         XCTAssertNil(center.editing.goalSavedAt[1])
@@ -807,7 +806,7 @@ final class WatchmanCenterTests: XCTestCase {
 
         let unwired = WatchmanCenter(runner: runner)
         let refused = await unwired.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "x"))
-        XCTAssertFalse(refused)
+        XCTAssertEqual(refused, .failed)
         XCTAssertEqual(unwired.editing.errors[.goal(workbench: 1)], Copy.saveFailed(WatchmanCenter.goalStoreMissing))
     }
 
@@ -820,7 +819,7 @@ final class WatchmanCenterTests: XCTestCase {
         let long = String(repeating: "g", count: 2500)
         let clipped = String(repeating: "g", count: 2000)
         let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "  " + long + "\n"))
-        XCTAssertTrue(saved)
+        XCTAssertEqual(saved, .saved)
         XCTAssertEqual(center.editing.goals[1], clipped)
     }
 
@@ -838,8 +837,7 @@ final class WatchmanCenterTests: XCTestCase {
                            arguments: [merged])
         }
         let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the goal", text: "my edit"))
-        XCTAssertFalse(saved)
-        XCTAssertEqual(center.editing.goalRefusals[1], .changed)
+        XCTAssertEqual(saved, .refused(.changed))
         XCTAssertNil(center.editing.errors[.goal(workbench: 1)])
         XCTAssertNil(center.editing.goalSavedAt[1])
         let kept = try await queue.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: 1) }
@@ -848,10 +846,10 @@ final class WatchmanCenterTests: XCTestCase {
         let reloaded = await center.reloadGoal(workbench: 1)
         XCTAssertTrue(reloaded)
         XCTAssertEqual(center.editing.goals[1], merged)
-        XCTAssertNil(center.editing.goalRefusals[1])
+        XCTAssertTrue(center.editing.saving.isEmpty)
 
         let again = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: merged, text: "my edit"))
-        XCTAssertTrue(again)
+        XCTAssertEqual(again, .saved)
         XCTAssertEqual(center.editing.goals[1], "my edit")
     }
 
@@ -867,11 +865,59 @@ final class WatchmanCenterTests: XCTestCase {
             try db.execute(sql: "DELETE FROM projects WHERE id = 1")
         }
         let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the goal", text: "my edit"))
-        XCTAssertFalse(saved)
-        XCTAssertEqual(center.editing.goalRefusals[1], .benchGone)
-        XCTAssertFalse(try XCTUnwrap(center.editing.goalRefusals[1]).offersReload)
+        XCTAssertEqual(saved, .refused(.benchGone))
+        XCTAssertFalse(WatchmanGoalRefusal.benchGone.offersReload)
         let rows = try await queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM watchman_instructions") }
         XCTAssertEqual(rows, 0)
+    }
+
+    /// #2727 fix round 1: a text Go's `watchman instruct` refuses — over its
+    /// 64 KiB, or with a NUL — is refused here too with nothing written, and
+    /// its banner offers no Reload; the stored goal stays.
+    func testSaveGoalRefusesWhatGoRefuses() async throws {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        let queue = try goalStore(center, goal: "the goal")
+        await center.refresh()
+        let big = String(repeating: " ", count: WatchmanArmingCopy.instructionMaxBytes) + "tail"
+        let tooLarge = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the goal", text: big))
+        XCTAssertEqual(tooLarge, .refused(.tooLarge))
+        let nul = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the goal", text: "cut\u{0}here"))
+        XCTAssertEqual(nul, .refused(.containsNUL))
+        XCTAssertFalse(WatchmanGoalRefusal.tooLarge.offersReload)
+        XCTAssertFalse(WatchmanGoalRefusal.containsNUL.offersReload)
+        let kept = try await queue.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: 1) }
+        XCTAssertEqual(kept, "the goal")
+        XCTAssertEqual(center.editing.goals[1], "the goal")
+        XCTAssertNil(center.editing.goalSavedAt[1])
+    }
+
+    /// #2727 fix round 1: the goal's controls are disabled while Reload
+    /// reads (the field drops its draft once read, so nothing may be typed
+    /// meanwhile), and a Save pressed during the read does nothing.
+    func testReloadGoalDisablesTheGoalWhileItReads() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        center.readGoal = { _ in "the goal" }
+        await center.refresh()
+        let entered = AsyncGate()
+        let gate = AsyncGate()
+        center.readGoal = { _ in
+            entered.release()
+            await gate.wait()
+            return "the merged goal"
+        }
+        center.writeGoal = { .saved($0.text) }
+        let reload = Task { await center.reloadGoal(workbench: 1) }
+        await entered.wait()
+        XCTAssertTrue(center.editing.saving.contains(.goal(workbench: 1)))
+        let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the goal", text: "typed"))
+        XCTAssertEqual(saved, .failed, "no Save while the goal reloads")
+        gate.release()
+        let reloaded = await reload.value
+        XCTAssertTrue(reloaded)
+        XCTAssertEqual(center.editing.goals[1], "the merged goal")
+        XCTAssertTrue(center.editing.saving.isEmpty)
     }
 
     /// A goal read that started before a save and ends after it writes
@@ -890,7 +936,7 @@ final class WatchmanCenterTests: XCTestCase {
         await entered.wait()
         center.writeGoal = { .saved($0.text) }
         let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "the new goal"))
-        XCTAssertTrue(saved)
+        XCTAssertEqual(saved, .saved)
         gate.release()
         await refresh.value
         XCTAssertEqual(center.editing.goals[1], "the new goal")

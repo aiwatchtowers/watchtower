@@ -33,7 +33,8 @@ struct WatchmanSettingsSection: View {
 }
 
 /// The section's body for one state, so the design shots draw the real
-/// screen on fixture JSON (`draft` opens an editor in a shot).
+/// screen on fixture JSON (`draft` opens an editor in a shot, `goalRefusals`
+/// opens a goal field under a refused Save's banner).
 struct WatchmanSettingsContent: View {
     let state: WatchmanSettingsState
     var phase: (WatchmanWorkbenchStatus) -> WatchmanWorkbenchPhase = { WatchmanWorkbenchPhase.of($0) }
@@ -45,6 +46,7 @@ struct WatchmanSettingsContent: View {
     var editing = WatchmanEditingData()
     var actions = WatchmanEditActions()
     @State var draft: WatchmanSettingsDraft?
+    var goalRefusals: [Int64: WatchmanGoalRefusal] = [:]
 
     private typealias Copy = WatchmanSettingsCopy
 
@@ -96,7 +98,8 @@ struct WatchmanSettingsContent: View {
         }
         ForEach(learned, id: \.workbench) { row in
             WatchmanGoalSection(row: row, several: learned.count > 1, editing: editing,
-                                save: actions.saveGoal, reload: actions.reloadGoal)
+                                save: actions.saveGoal, reload: actions.reloadGoal,
+                                refusal: goalRefusals[row.workbench])
             sleepSection(row, several: learned.count > 1)
             backtestSection(row, several: learned.count > 1)
             if row.isLearned {

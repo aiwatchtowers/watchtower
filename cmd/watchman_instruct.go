@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -83,6 +84,12 @@ func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
 	// Refused, not cut: a cut could leave only blanks, which would clear.
 	if len(b) > watchmanInstructionMaxBytes {
 		return "", fmt.Errorf("the instruction is over %d KiB; Watchman keeps at most %d characters", watchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
+	}
+	// Refused too: the Desktop reads text up to its first NUL, so a stored
+	// NUL would show (and re-save) a cut text. The Desktop Goal Save refuses
+	// the same input (`WatchmanInstructionQueries.saveWorkbenchText`, #2727).
+	if bytes.IndexByte(b, 0) >= 0 {
+		return "", errors.New("the instruction contains a NUL character")
 	}
 	return db.ClipWatchmanInstruction(string(b)), nil
 }

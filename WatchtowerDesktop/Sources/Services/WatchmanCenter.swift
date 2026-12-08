@@ -519,7 +519,7 @@ final class WatchmanCenter {
 
     /// The text as Go stores it: trimmed and clipped.
     nonisolated private static func stored(_ text: String) -> String {
-        WatchmanArmingCopy.clipped(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        WatchmanInstructionQueries.storedText(text)
     }
 
     /// Every running session is armed only as an explicit set: a check that
@@ -699,21 +699,21 @@ final class WatchmanCenter {
 
     /// Saves a workbench's project goal (#2727 §6): a compare-and-set on the
     /// text the field loaded, for the workbench the field was opened for;
-    /// the goal as stored (trimmed, clipped; empty clears it). True once
-    /// saved. A Save that wrote nothing — the goal changed since the load,
-    /// or the workbench was merged or deleted — shows its banner; a failed
-    /// write shows the goal's line. Either way the field keeps its text.
-    @discardableResult
-    func saveGoal(_ request: WatchmanGoalSave) async -> Bool {
+    /// the goal as stored (trimmed, clipped; empty clears it). A Save that
+    /// wrote nothing — the goal changed since the load, the workbench was
+    /// merged or deleted, or the text is one Go refuses — comes back as
+    /// `.refused`, whose banner the field shows (it lives with the field's
+    /// draft, so a fresh field never shows an old one); a failed write shows
+    /// the goal's line. Either way the field keeps its text.
+    func saveGoal(_ request: WatchmanGoalSave) async -> WatchmanGoalSaveResult {
         let workbench = request.workbench
         let slot = WatchmanEditSlot.goal(workbench: workbench)
-        guard editing.saving.insert(slot).inserted else { return false }
+        guard editing.saving.insert(slot).inserted else { return .failed }
         defer { editing.saving.remove(slot) }
         editing.errors[slot] = nil
-        editing.goalRefusals[workbench] = nil
         guard let writeGoal else {
             editing.errors[slot] = WatchmanSettingsCopy.saveFailed(Self.goalStoreMissing)
-            return false
+            return .failed
         }
         let outcome: WatchmanGoalSaveOutcome
         do {
@@ -721,7 +721,7 @@ final class WatchmanCenter {
         } catch {
             print("[WatchmanCenter] saving the goal of workbench \(workbench) failed: \(error)")
             editing.errors[slot] = WatchmanSettingsCopy.saveFailed(Self.message(error))
-            return false
+            return .failed
         }
         switch outcome {
         case let .saved(text):
@@ -729,22 +729,25 @@ final class WatchmanCenter {
             editing.goals[workbench] = text
             editing.goalReadErrors[workbench] = nil
             editing.goalSavedAt[workbench] = Date()
-            return true
-        case .changed:
-            editing.goalRefusals[workbench] = .changed
-            return false
-        case .benchGone:
-            editing.goalRefusals[workbench] = .benchGone
-            return false
+            return .saved
+        case .changed: return .refused(.changed)
+        case .benchGone: return .refused(.benchGone)
+        case .tooLarge: return .refused(.tooLarge)
+        case .containsNUL: return .refused(.containsNUL)
         }
     }
 
     /// Reload on the "changed since you opened it" banner: reads the saved
-    /// goal into the field's stored text and drops the banner. True once
-    /// read (the field then shows it); a failed read shows the goal's read
-    /// line and keeps the banner and the typed text.
+    /// goal into the field's stored text. True once read (the field then
+    /// drops its draft and banner); a failed read shows the goal's read line
+    /// and keeps the banner and the typed text. The goal's controls are
+    /// disabled while it reads, so nothing is typed that the reset would
+    /// drop; a Reload while a Save or Reload of that goal runs does nothing.
     func reloadGoal(workbench: Int64) async -> Bool {
         guard let readGoal else { return false }
+        let slot = WatchmanEditSlot.goal(workbench: workbench)
+        guard editing.saving.insert(slot).inserted else { return false }
+        defer { editing.saving.remove(slot) }
         let token = (goalTokens[workbench] ?? 0) + 1
         goalTokens[workbench] = token
         do {
@@ -752,7 +755,6 @@ final class WatchmanCenter {
             guard goalTokens[workbench] == token else { return false }
             editing.goals[workbench] = text
             editing.goalReadErrors[workbench] = nil
-            editing.goalRefusals[workbench] = nil
             return true
         } catch {
             guard goalTokens[workbench] == token, !(error is CancellationError) else { return false }

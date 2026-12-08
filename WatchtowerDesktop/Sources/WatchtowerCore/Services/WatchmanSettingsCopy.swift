@@ -139,6 +139,8 @@ package enum WatchmanSettingsCopy {
     package static let goalChanged = "The goal changed since you opened it (a workbench merge or another save). "
         + "Your text is kept below — Reload shows the saved goal."
     package static let goalBenchGone = "This workbench was merged or deleted — the goal was not saved"
+    package static let goalTooLarge = "The goal is over 64 KiB — it was not saved; Watchman keeps at most 2000 characters"
+    package static let goalContainsNUL = "The goal contains a NUL character — it was not saved"
     package static let reload = "Reload"
 
     // MARK: Hard limits

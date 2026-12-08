@@ -777,11 +777,16 @@ func TestMergeAppendsTheWatchmanGoal(t *testing.T) {
 	b := bench(t, d, "tools", dir(t, "tools"))
 	setGoal(t, d, a, "Finish the ticket: green CI, merged PR.")
 	setGoal(t, d, b, "Keep the CLI flags stable.")
+	_, err := d.Exec(`UPDATE watchman_instructions SET updated_at = '2026-01-01T00:00:00Z'`)
+	require.NoError(t, err)
 
 	rep, err := Merge(ctx, d, b, a, nil)
 	require.NoError(t, err)
 	assert.Equal(t, GoalAppended, rep.GoalMerged)
 	assert.Equal(t, map[int64]string{a: "Finish the ticket: green CI, merged PR.\n\nFrom workbench tools:\nKeep the CLI flags stable."}, goalRows(t, d))
+	var updated string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_instructions WHERE scope = 'workbench' AND ref_id = ?`, a).Scan(&updated))
+	assert.NotEqual(t, "2026-01-01T00:00:00Z", updated, "the append stamps updated_at")
 }
 
 // Neither bench has a goal: no row, nothing reported; A's own goal stays

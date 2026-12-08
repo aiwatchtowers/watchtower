@@ -181,6 +181,9 @@ final class WatchmanSettingsCopyTests: XCTestCase {
         XCTAssertEqual(Copy.goalChanged, "The goal changed since you opened it (a workbench merge or another save). "
             + "Your text is kept below — Reload shows the saved goal.")
         XCTAssertEqual(Copy.goalBenchGone, "This workbench was merged or deleted — the goal was not saved")
+        XCTAssertEqual(Copy.goalTooLarge,
+                       "The goal is over 64 KiB — it was not saved; Watchman keeps at most 2000 characters")
+        XCTAssertEqual(Copy.goalContainsNUL, "The goal contains a NUL character — it was not saved")
         XCTAssertEqual(Copy.reload, "Reload")
         let saved = Date(timeIntervalSince1970: 1_765_184_520) // 2025-12-08T09:02:00Z
         XCTAssertEqual(Copy.goalSaved(saved, timeZone: .gmt), "Saved 09:02")

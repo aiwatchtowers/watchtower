@@ -118,6 +118,22 @@ package enum WatchmanArmingCopy {
     package static let instructionMaxCharacters = 2000
     /// The count shows past this many characters.
     package static let instructionCounterFrom = 1800
+    /// The most UTF-8 bytes a text may have before any trim or clip: Go's
+    /// `watchmanInstructionMaxBytes` refuses a bigger instruction file, and
+    /// the Settings Goal Save refuses the same text (#2727).
+    package static let instructionMaxBytes = 64 << 10
+    /// The blanks Go trims (`strings.TrimSpace`, `unicode.IsSpace`), so a
+    /// text trims here as it trims there: U+200B and U+FEFF are not among them.
+    package static let goSpace: CharacterSet = {
+        var set = CharacterSet(charactersIn: "\t\n\u{0B}\u{0C}\r \u{85}\u{A0}\u{1680}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}")
+        set.insert(charactersIn: "\u{2000}"..."\u{200A}")
+        return set
+    }()
+
+    /// `text` trimmed as Go's `strings.TrimSpace` trims it.
+    package static func goTrimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: goSpace)
+    }
     package static let fieldLabel = "Instruction for Watchman (optional)"
     package static let placeholder = "What this session is for, what to prefer, what to leave to you — "
         + "e.g. \"ship task 3 only; ask me before touching the schema\""
@@ -144,7 +160,7 @@ package enum WatchmanArmingCopy {
     /// The counter under the field: only past `instructionCounterFrom`
     /// characters of the text as Go stores it (trimmed, counted in runes).
     package static func counter(for text: String) -> String? {
-        let count = text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count
+        let count = goTrimmed(text).unicodeScalars.count
         return count > instructionCounterFrom ? counter(count) : nil
     }
 
@@ -152,9 +168,9 @@ package enum WatchmanArmingCopy {
     /// counted as the counter and Go count them (after the leading blanks;
     /// the trailing ones go with the cut).
     package static func clipped(_ text: String) -> String {
-        guard text.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.count > instructionMaxCharacters
+        guard goTrimmed(text).unicodeScalars.count > instructionMaxCharacters
         else { return text }
-        let lead = text.unicodeScalars.prefix { CharacterSet.whitespacesAndNewlines.contains($0) }.count
+        let lead = text.unicodeScalars.prefix { goSpace.contains($0) }.count
         var scalars = String.UnicodeScalarView()
         scalars.append(contentsOf: text.unicodeScalars.prefix(lead + instructionMaxCharacters))
         return String(scalars)

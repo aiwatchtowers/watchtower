@@ -51,7 +51,7 @@ final class WatchmanInstructionQueriesTests: XCTestCase {
             if let goal {
                 try db.execute(sql: """
                     INSERT INTO watchman_instructions (scope, ref_id, text, updated_at)
-                    VALUES ('workbench', 1, ?, '2025-12-08T01:00:00Z')
+                    VALUES ('workbench', 1, ?, '2025-01-01T00:00:00Z')
                     """, arguments: [goal])
             }
         }
@@ -74,7 +74,7 @@ final class WatchmanInstructionQueriesTests: XCTestCase {
         XCTAssertEqual(try save(queue, loaded: "the goal", text: "  the new goal\n"), .saved("the new goal"))
         let stored = try XCTUnwrap(row(queue))
         XCTAssertEqual(stored["text"] as String, "the new goal")
-        XCTAssertEqual(stored["updated_at"] as String, "2025-12-08T01:00:00Z")
+        XCTAssertEqual(stored["updated_at"] as String, "2025-12-08T01:00:00Z", "the seed's 2025-01-01 stamp moved to now")
     }
 
     /// The row's text was rewritten after the load — in the same second, so
@@ -132,5 +132,42 @@ final class WatchmanInstructionQueriesTests: XCTestCase {
         let long = String(repeating: "я", count: 1999) + " " + String(repeating: "g", count: 10)
         XCTAssertEqual(try save(queue, loaded: "", text: "  " + long), .saved(String(repeating: "я", count: 1999)),
                        "cut at 2000 runes, then the trailing blank trimmed")
+    }
+
+    /// Trimmed by Go's blanks (`unicode.IsSpace`): U+200B is not one, so a
+    /// goal the CLI stored with it re-saves byte for byte; U+3000 and NBSP are.
+    func testGoalSaveTrimsAsGoTrims() throws {
+        let queue = try benchWithGoal(nil)
+        XCTAssertEqual(try save(queue, loaded: "", text: "\u{200B}the goal\u{200B}"), .saved("\u{200B}the goal\u{200B}"))
+        XCTAssertEqual(try row(queue)?["text"] as String?, "\u{200B}the goal\u{200B}")
+        XCTAssertEqual(WatchmanInstructionQueries.storedText("\u{3000}\u{A0}\u{2028} the goal\u{85}\u{0B}"), "the goal")
+        XCTAssertEqual(WatchmanInstructionQueries.storedText("\u{FEFF}x"), "\u{FEFF}x")
+    }
+
+    /// Over Go's 64 KiB instruction limit (counted in UTF-8 before any trim,
+    /// as the CLI reads it): refused with nothing written, not cut. At the
+    /// limit it is clipped and saved as the CLI would.
+    func testGoalSaveRefusesTextOverTheByteLimit() throws {
+        let queue = try benchWithGoal("the goal")
+        let max = WatchmanArmingCopy.instructionMaxBytes
+        XCTAssertEqual(max, 64 << 10, "Go's watchmanInstructionMaxBytes")
+        let over = String(repeating: " ", count: max) + "x"
+        XCTAssertEqual(try save(queue, loaded: "the goal", text: over), .tooLarge)
+        XCTAssertEqual(try row(queue)?["text"] as String?, "the goal")
+        XCTAssertEqual(try row(queue)?["updated_at"] as String?, "2025-01-01T00:00:00Z")
+
+        let atLimit = String(repeating: " ", count: max - 1) + "x"
+        XCTAssertEqual(try save(queue, loaded: "the goal", text: atLimit), .saved("x"))
+    }
+
+    /// A NUL is refused with nothing written (GRDB would store the text cut
+    /// at it), as Go's `watchman instruct` refuses it.
+    func testGoalSaveRefusesANUL() throws {
+        let queue = try benchWithGoal("the goal")
+        XCTAssertEqual(try save(queue, loaded: "the goal", text: "cut\u{0}here"), .containsNUL)
+        XCTAssertEqual(try row(queue)?["text"] as String?, "the goal")
+        let none = try benchWithGoal(nil)
+        XCTAssertEqual(try save(none, loaded: "", text: "\u{0}"), .containsNUL)
+        XCTAssertNil(try row(none))
     }
 }
