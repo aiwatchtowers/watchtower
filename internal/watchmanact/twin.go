@@ -642,9 +642,11 @@ func failedReason(lastErr string) string {
 // (a question ask) is categorised first by the light-tier label call, then
 // the category's profile and the owner's instructions are read
 // (watchman.LiveContext), with the session's own instruction
-// (SessionInstructions), and the strong tier decides. An instruction that
-// cannot be read is logged by item id (logf; nil = not logged) and the item
-// is decided without it: the hard limits do not depend on it. An item with
+// (SessionInstructions: the project goal, the target's and the session's
+// texts, each read apart), and the strong tier decides. An instruction or a
+// project goal that cannot be read is logged by item id (logf; nil = not
+// logged) and the item is decided without it: the hard limits do not
+// depend on it. An item with
 // the contract fact (Contract) is the exception: the instruction may keep
 // such changes for the owner, so a failed read fails the attempt.
 func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, labeler watchman.Labeler,
@@ -674,16 +676,32 @@ func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prom
 				logf("watchman twin: item %d decided without its session instruction: %v", it.ItemID, err)
 			}
 		}
-		it.SessionInstructions = sessionInstructions(target, session)
+		project, err := readProjectGoal(d, it.SessionID)
+		if err != nil && it.Contract {
+			return watchman.Decision{}, fmt.Errorf("watchman twin: reading the project goal of a contract change: %w", err)
+		}
+		if err != nil {
+			if logf != nil {
+				logf("watchman twin: item %d decided without its project goal: %v", it.ItemID, err)
+			}
+		}
+		it.SessionInstructions = sessionInstructions(project, target, session)
 	}
 	return watchman.Decide(ctx, d, gen, store, it)
 }
 
-// sessionInstructions labels the covering target's text and the session's
-// own, in that order; empty parts are left out. The merge fact always closes
-// the block.
-func sessionInstructions(target, session string) string {
+// readProjectGoal reads the project goal of a session (a seam: tests make
+// only this read fail).
+var readProjectGoal = (*db.DB).WatchmanProjectInstruction
+
+// sessionInstructions labels the project goal, the covering target's text
+// and the session's own, in that order (each refines the one before); empty
+// parts are left out. The merge fact always closes the block.
+func sessionInstructions(project, target, session string) string {
 	var parts []string
+	if project != "" {
+		parts = append(parts, "Project: "+project)
+	}
 	if target != "" {
 		parts = append(parts, "Target: "+target)
 	}

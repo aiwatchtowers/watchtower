@@ -7,6 +7,19 @@ Handing a target over used to stop at the approved review: you still merged ever
 
 ## How it works
 <!-- learn: none -->
+### The goal you give it
+<!-- learn
+id: watchman-project-goal
+title: Give Watchman a goal per workbench
+text: Write a workbench's **Goal** in Settings → Profile → Watchman; every session you hand it works toward it.
+area: development
+level: power
+kind: feature
+since: next
+-->
+
+The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. A failed save shows why and keeps your text. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+
 ### Merging an approved pull request
 <!-- learn
 id: watchman-merges
