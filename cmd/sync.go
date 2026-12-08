@@ -1548,6 +1548,9 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.ChatTools = buildToolRegistry(cfg, database)
 	o.ChatEngine = eng
 	o.ChatRouting = chatRoutingCatalog(cfg)
+	// A session the phone starts without a target is named after its brief
+	// here: the Mac names only the runs its window holds (#2720).
+	o.SessionTitle = daemonSessionTitle(cfg, database)
 	// The Inbox Tune chat from the phone: each turn is this daemon's own
 	// binary as a composed `ai query` child, in the daemon's workspace, on
 	// its --config and the database the hub reads.

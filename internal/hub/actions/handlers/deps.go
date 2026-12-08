@@ -215,6 +215,12 @@ type Deps struct {
 	// (inbox.act, as the Mac does over the socket); nil = this hub has no
 	// Inbox, and inbox_act is refused not_supported.
 	Tower *tower.Tower
+	// NameSession names a session started from the phone without a target
+	// after its brief (#2720): fire and forget — the hub runs it on its
+	// tracked background and the start's answer never waits for it. nil =
+	// no naming here (the provisional title stays until the Mac's title
+	// poll names the session).
+	NameSession func(sessionID int64, brief string)
 }
 
 // Handlers is the registered handler set: its in-memory state (asks being

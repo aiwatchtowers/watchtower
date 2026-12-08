@@ -14,6 +14,7 @@ import (
 	"watchtower/internal/chatengine"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
+	"watchtower/internal/hub/logreason"
 	"watchtower/internal/hub/actions/handlers"
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/slices/sources"
@@ -118,6 +119,31 @@ type wiring struct {
 	bgMu     sync.Mutex
 	bgClosed bool
 	bg       sync.WaitGroup
+	// titles is the context of the session titles' model calls (#2720),
+	// cancelled by close before it waits for the background work.
+	titles       context.Context
+	cancelTitles context.CancelFunc
+}
+
+// sessionTitleBudget bounds one session title's model call (a light-tier
+// call takes seconds; a stuck CLI must not hold the hub's background).
+const sessionTitleBudget = 2 * time.Minute
+
+// nameSession is handlers.Deps.NameSession over title: on the tracked
+// background, bounded, a failure logged (the provisional title stays).
+func (w *wiring) nameSession(title func(ctx context.Context, sessionID int64, brief string) error) func(int64, string) {
+	if title == nil {
+		return nil
+	}
+	return func(sessionID int64, brief string) {
+		w.spawn(func() {
+			ctx, cancel := context.WithTimeout(w.titles, sessionTitleBudget)
+			defer cancel()
+			if err := title(ctx, sessionID, brief); err != nil {
+				log.Printf("hub: session %d keeps its provisional title (%s)", sessionID, logreason.With("title", err))
+			}
+		})
+	}
 }
 
 // chatBackgroundBudget bounds the hub stop's wait for the chat's background
@@ -214,6 +240,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	lateEcho func(context.Context, actions.Request, actions.Outcome) error,
 ) (*wiring, error) {
 	w := &wiring{}
+	w.titles, w.cancelTitles = context.WithCancel(context.Background())
 	// An open_existing start never reopens a session in the Desktop's Undo
 	// batch (PROJ-17), as the published sessions leave it out.
 	o.SessionStart.Hidden = func() map[int64]bool {
@@ -304,6 +331,7 @@ func (h *hubRuntime) buildWiring(o Options, st *state.Store, mode string, d *act
 	deps.BringForward = func(workbenchID, sessionID int64) {
 		h.sup.notifyDesktop(ControlAnswer{Event: EventBringForward, OK: true, WorkbenchID: workbenchID, SessionID: sessionID})
 	}
+	deps.NameSession = w.nameSession(o.SessionTitle)
 	w.handlers = handlers.Register(d, deps)
 
 	w.lane = newStateLane(o.DB.DB, o.Clock)
@@ -616,6 +644,9 @@ func (w *wiring) close() {
 	// readers are background work the stop waits for.
 	if w.tune != nil {
 		w.tune.close()
+	}
+	if w.cancelTitles != nil {
+		w.cancelTitles()
 	}
 	w.stopBackground(chatBackgroundBudget)
 	if w.handlers != nil {

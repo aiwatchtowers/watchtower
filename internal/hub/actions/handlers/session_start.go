@@ -132,9 +132,10 @@ func (h *Handlers) startOne(ctx context.Context, r actions.Request, workbenchID 
 		brief = ""
 	}
 	target := targetID
-	return h.launch(ctx, StartRequest{
+	o, _ := h.launch(ctx, StartRequest{
 		Workbench: workbenchID, Target: &target, Brief: brief, PlanFirst: planFirst, OpenExisting: mode == "open_existing",
 	})
+	return o
 }
 
 // startUntargeted is a start with no target (#1189): New Session with the
@@ -170,16 +171,32 @@ func (h *Handlers) startUntargeted(ctx context.Context, r actions.Request, workb
 	if !exists {
 		return failed(reasonNotFound, "This workbench no longer exists on your tower")
 	}
-	return h.launch(ctx, StartRequest{Workbench: workbenchID, Brief: brief, PlanFirst: planFirst})
+	o, id := h.launch(ctx, StartRequest{Workbench: workbenchID, Brief: brief, PlanFirst: planFirst})
+	// Only the Mac's title poll names a session, and only one its window
+	// runs: a run the hub started stays "New session · HH:MM" until opened
+	// there (#2720). The brief is the owner's first message, so it names the
+	// session now, without its transcript; a target's start is named after
+	// the target.
+	if id > 0 && h.d.NameSession != nil {
+		h.d.NameSession(id, brief)
+	}
+	return o
 }
 
-// launch starts the session through the port and answers its echo.
-func (h *Handlers) launch(ctx context.Context, req StartRequest) actions.Outcome {
+// launch starts the session through the port and answers its echo, with
+// the started session's id (0 when it did not start).
+func (h *Handlers) launch(ctx context.Context, req StartRequest) (actions.Outcome, int64) {
 	res, err := h.d.Sessions.Start(ctx, req)
+	if err == nil {
+		return applied(map[string]any{"session_id": res.SessionID, "stage": "starting"}), res.SessionID
+	}
+	return startFailed(err), 0
+}
+
+// startFailed is the phone's answer to a start the port refused.
+func startFailed(err error) actions.Outcome {
 	var missing *AgentNotFoundError
 	switch {
-	case err == nil:
-		return applied(map[string]any{"session_id": res.SessionID, "stage": "starting"})
 	case errors.As(err, &missing):
 		// A value that is no agent kind of this version is refused as such,
 		// never read as another agent's.
