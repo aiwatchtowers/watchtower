@@ -27,6 +27,8 @@ public enum KeptChats {
     public static let maxAge: TimeInterval = 7 * 24 * 60 * 60
     /// At most this many deleted-before-indexed envelopes wait for an index pass; the oldest go first.
     static let maxCandidates = 100
+    /// How many times `dropAllKeptChats` tries a TRUNCATE checkpoint that a reader blocks.
+    static let checkpointAttempts = 3
     /// The slice kind that is kept.
     static let kind = SliceKind.sessionChat.rawValue
 }
@@ -133,6 +135,11 @@ extension ReplicaStore {
         return KeptChatStamp(epoch: UInt32(truncatingIfNeeded: row["epoch"] as Int64), seq: row["seq"])
     }
 
+    /// Whether a kept copy stamped `keptAt` is past `KeptChats.maxAge` by the store's clock (what its read would say).
+    public func keptChatIsExpired(keptAt: Date) -> Bool {
+        keptAt < keptChatsClock().addingTimeInterval(-KeptChats.maxAge)
+    }
+
     /// Deletes the kept copy of `recordName` that read `.unopenable(epoch:seq:)`; a row replaced since (another
     /// stamp) stays.
     public func dropKeptChat(recordName: String, epoch: UInt32, seq: Int64) throws {
@@ -146,14 +153,22 @@ extension ReplicaStore {
 
     /// Deletes every kept chat and every waiting candidate, then checkpoints the WAL (TRUNCATE) so no envelope stays
     /// in it: the hub was frozen (the Mac removed this phone or revoked its keybox), and FEED-06's copy leaves with
-    /// the hub's data.
-    public func dropAllKeptChats() throws {
+    /// the hub's data. A checkpoint that a reader blocks (the pragma's `busy` column, not an error) is tried
+    /// `checkpointAttempts` times and then logged; the rows are deleted either way (the cells are zeroed,
+    /// `secure_delete`) and a later checkpoint empties the WAL. Returns whether the WAL was truncated.
+    @discardableResult
+    public func dropAllKeptChats() throws -> Bool {
         try writer.write { db in
             try db.execute(sql: "DELETE FROM kept_chats; DELETE FROM kept_candidates")
         }
-        try writer.writeWithoutTransaction { db in
-            try db.execute(sql: "PRAGMA wal_checkpoint(TRUNCATE)")
+        for _ in 0..<KeptChats.checkpointAttempts {
+            let busy = try writer.writeWithoutTransaction { db in
+                try Int.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") ?? 0
+            }
+            if busy == 0 { return true }
         }
+        logger.notice("kept chats dropped; the WAL checkpoint stayed busy (a reader), the next one empties it")
+        return false
     }
 
     /// Stashes the envelope of a record deleted before it was ever indexed: its name and kind are unknown until it

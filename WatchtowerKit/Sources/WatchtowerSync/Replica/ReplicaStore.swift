@@ -612,14 +612,17 @@ public final class ReplicaStore: Sendable {
     /// counted corrupt (or newer-format) and retried on the next pass.
     /// Opening happens outside the write transaction; a row replaced in
     /// between keeps its new version unindexed for the next pass.
+    ///
+    /// `keepsChats` false (a frozen hub: the Mac removed this phone) indexes as usual but keeps no chat and opens
+    /// no candidate, so nothing refills the kept tables `dropAllKeptChats` emptied (FEED-06).
     @discardableResult
-    public func indexPending() throws -> [AppliedSliceRecord] {
-        try indexPending {}
+    public func indexPending(keepsChats: Bool = true) throws -> [AppliedSliceRecord] {
+        try indexPending(keepsChats: keepsChats) {}
     }
 
     /// `indexPending` with a seam for tests: `hook` runs after the rows are read and opened, before the write.
     @discardableResult
-    func indexPending(betweenReadAndWrite hook: () throws -> Void) throws -> [AppliedSliceRecord] {
+    func indexPending(keepsChats: Bool = true, betweenReadAndWrite hook: () throws -> Void) throws -> [AppliedSliceRecord] {
         let rows = try writer.read { db in
             try Row.fetchAll(
                 db,
@@ -635,7 +638,7 @@ public final class ReplicaStore: Sendable {
                 opened.append((row, frame))
             }
         }
-        let candidates = try readCandidates()
+        let candidates = keepsChats ? try readCandidates() : []
         var openedCandidates: [(row: Row, frame: InnerFrame)] = []
         for row in candidates {
             if let frame = openRow(wireName: row["wire_name"], payload: row["envelope"]) {
@@ -665,9 +668,11 @@ public final class ReplicaStore: Sendable {
                 )
                 guard db.changesCount > 0 else { continue }
                 touchedKinds.insert(frame.kind)
-                try keepIfChat(
-                    kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
-                    envelope: row["payload"], modifiedAt: row["modified_at"], in: db)
+                if keepsChats {
+                    try keepIfChat(
+                        kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
+                        envelope: row["payload"], modifiedAt: row["modified_at"], in: db)
+                }
                 guard let kind = SliceKind(rawValue: frame.kind) else { continue }
                 indexed.append(AppliedSliceRecord(
                     recordName: frame.id, kind: kind, notifyLevel: frame.notifyLevel,
