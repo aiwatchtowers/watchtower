@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 import GRDB
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -407,6 +408,37 @@ final class WorkbenchesViewModelGitTests: XCTestCase {
         await vm.switchBranch("feature/x", project: project)
         await vm.refreshGitStatus(projectID: project.id)
         XCTAssertNotNil(vm.pendingBranchConfirmation[project.id], "the poll's read changes nothing it asked about")
+    }
+
+    /// The git watcher re-reads on every index touch of a busy agent: a read
+    /// that found the same status writes nothing, so no view that reads the
+    /// status maps (the sessions panel's place lines) renders again. A
+    /// status that did change is a write.
+    func testAnIdenticalStatusReadIsNoObservableChange() async {
+        let runner = ScriptedCLIRunner(results: [
+            .success(status(branch: "main")),
+            .success(status(branch: "main")),
+            .success(status(branch: "main", dirty: true))
+        ])
+        let vm = makeVM(runner)
+        await vm.refreshGitStatus(projectID: project.id)
+        XCTAssertEqual(vm.gitStatus[project.id]?.branch, "main")
+
+        let same = ChangeFlag()
+        withObservationTracking {
+            _ = vm.gitStatus
+            _ = vm.gitStatusErrors
+            _ = vm.gitScopeNotes
+        } onChange: { same.set() }
+        await vm.refreshGitStatus(projectID: project.id)
+        XCTAssertEqual(runner.invocations.count, 2, "the second read ran")
+        XCTAssertFalse(same.isSet, "the same status is written to none of the maps")
+
+        let changed = ChangeFlag()
+        withObservationTracking { _ = vm.gitStatus } onChange: { changed.set() }
+        await vm.refreshGitStatus(projectID: project.id)
+        XCTAssertTrue(changed.isSet, "a changed status is a write")
+        XCTAssertEqual(vm.gitStatus[project.id]?.dirty, true)
     }
 
     /// Asked while on main; the folder moved to another branch (the agent,
@@ -1530,4 +1562,12 @@ private final class WorktreeRunner: CLIRunnerProtocol, @unchecked Sendable {
              "folder_requested":"\#(folder)","folder_scope":"worktree","folder_root":"\#(folder)","worktree_name":"\#(name)"}
             """#.utf8)
     }
+}
+
+/// Set from an observation's `onChange`, which may run off the main actor.
+private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }

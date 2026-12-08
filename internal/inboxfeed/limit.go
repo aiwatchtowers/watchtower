@@ -74,8 +74,8 @@ func FoldEarlier(cards []api.Card, n int) (kept []api.Card, more []api.FolderMor
 }
 
 // cut splits cards by keep: the kept ones in their list order, and per
-// folder in first-seen order the left-out ones' count and Waiting rows,
-// tagged group.
+// folder in first-seen order the left-out ones' count, Waiting rows and
+// the older part of them (WaitingOlder), tagged group.
 func cut(cards []api.Card, keep []bool, group string) (kept []api.Card, more []api.FolderMore) {
 	at := map[int64]int{}
 	for i, c := range cards {
@@ -91,6 +91,7 @@ func cut(cards []api.Card, keep []bool, group string) (kept []api.Card, more []a
 		}
 		more[j].Count++
 		more[j].Waiting += c.Waiting
+		more[j].WaitingOlder += c.WaitingOlder
 	}
 	return kept, more
 }

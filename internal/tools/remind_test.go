@@ -56,7 +56,7 @@ func TestRemindMe_Registration(t *testing.T) {
 	assert.Equal(t, "remind_me", tool.Name)
 	assert.Equal(t, AccessWrite, tool.Access)
 	assert.False(t, tool.External)
-	assert.ElementsMatch(t, []string{"reaction", "main", AutomationSurface}, tool.Surfaces, "reaction path + main chat + automations; never the target chat (TGT-BRIEF-01 axis 3)")
+	assert.ElementsMatch(t, append(AllChatSurfaces(), "reaction", AutomationSurface), tool.Surfaces, "reaction path + every chat (spec 2026-12-03 §1) + automations")
 	require.NotNil(t, tool.InputSchema)
 }
 

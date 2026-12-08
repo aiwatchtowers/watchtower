@@ -149,7 +149,8 @@ func TestSearchKnowledge_WorkbenchScopeErrors(t *testing.T) {
 
 	_, err := searchIn(t, reg, 0, `{"queries":["стейдж"],"workbench_scope":"only"}`)
 	require.ErrorAs(t, err, &ve)
-	assert.Equal(t, "workbench_scope works only in a workbench session (watchtower mcp --workbench N) or a chat project's chat", ve.Msg)
+	assert.Equal(t, "workbench_scope works only for a caller tied to a workbench (its sessions, a chat "+
+		"bound to it, its automations) or in a chat project's chat", ve.Msg)
 
 	_, err = searchIn(t, reg, p, `{"queries":["стейдж"],"workbench_scope":"all"}`)
 	require.ErrorAs(t, err, &ve)
@@ -221,7 +222,21 @@ func TestProj08_KnowledgeToolsShowFolderFilesOnlyToTheirWorkbench(t *testing.T) 
 		require.NoError(t, err)
 	}
 
-	for _, b := range []Binding{{}, {Surface: "main", ConversationID: 3}, {ContextType: "target", ContextID: "9"}, {WorkbenchID: other}} {
+	// A chat bound to the workbench sees its files as its session does (ask
+	// #2118); a chat bound to another workbench sees none of them.
+	for _, surface := range AllChatSurfaces() {
+		out, err := reg.CallRead(ctx, "search_knowledge", json.RawMessage(`{"queries":["канареечн*"]}`),
+			Binding{Surface: surface, ConversationID: 3, WorkbenchID: p})
+		require.NoError(t, err)
+		assert.Len(t, out.(kb.Result).Hits, 2, surface)
+		for _, ref := range refs {
+			_, err = reg.CallRead(ctx, "get_knowledge_document", json.RawMessage(`{"ref":"`+ref+`"}`),
+				Binding{Surface: surface, ConversationID: 3, WorkbenchID: p})
+			require.NoError(t, err, surface)
+		}
+	}
+	for _, b := range []Binding{{}, {Surface: "main", ConversationID: 3}, {ContextType: "target", ContextID: "9"}, {WorkbenchID: other},
+		{Surface: "target", ConversationID: 3, WorkbenchID: other}} {
 		out, err := reg.CallRead(ctx, "search_knowledge", json.RawMessage(`{"queries":["канареечн*"]}`), b)
 		require.NoError(t, err)
 		assert.Empty(t, out.(kb.Result).Hits, "binding %+v", b)
@@ -278,5 +293,6 @@ func TestSearchKnowledge_ProjectDocSourceOutsideAProjectSessionIsRefused(t *test
 	_, err := reg.CallRead(context.Background(), "search_knowledge", json.RawMessage(`{"queries":["x"],"sources":["project_doc"]}`), Binding{})
 	var ve *ValidationError
 	require.ErrorAs(t, err, &ve)
-	assert.Contains(t, ve.Msg, "only from that workbench's own session")
+	assert.Contains(t, ve.Msg, "only by a caller tied to that workbench")
+	assert.NotContains(t, ve.Msg, "this chat", "no chat is calling")
 }

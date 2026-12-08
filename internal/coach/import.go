@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 )
 
@@ -65,6 +66,9 @@ func suggestionProposal(open []db.CoachProposal, s db.InstructionSuggestion, bef
 	return db.CoachProposal{Fingerprint: fp, Kind: "add", Destination: dest, WorkbenchID: key.wb,
 		Title: cutRunes(oneLine(s.Text), maxImportTitleRunes), Why: importWhy(lang, s.SessionCount),
 		Metric: "owner_loop", BeforeText: before, AfterText: after,
+		// A folded suggestion names no counter: "none", so it is never read
+		// as a row filed before coach v2.
+		Signal:   agentreport.SignalNone,
 		Evidence: []db.CoachEvidence{{Kind: "suggestion", Ref: "sg:" + strconv.FormatInt(s.ID, 10)}},
 		Sources:  s.SessionCount}, true
 }

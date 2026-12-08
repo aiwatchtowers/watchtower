@@ -118,6 +118,9 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         /// windows only: in the app only a visible key window gets keys.
         var isKey: @MainActor (NSWindow) -> Bool = { $0.isKeyWindow || !$0.isVisible }
         private var clickMonitor: Any?
+        // An outside click cancels outstanding requests to take the keyboard,
+        // even when it puts focus back on the very same terminal.
+        private var outsideClickCount = 0
         /// What a click inside took the keyboard from, until
         /// `handBackKeyboard` or a later click takes it from something else.
         private var currentLoan: OwnerAskKeyboardLoan { loan ?? ownLoan }
@@ -144,12 +147,28 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         func clicked(_ event: NSEvent) {
             guard let window, event.window === window else { return }
             let point = event.locationInWindow
-            onMouseDown?(isInside(point))
-            guard isInside(point), point.x >= convert(bounds, to: nil).minX + resizeEdge else { return }
+            let inside = isInside(point)
+            onMouseDown?(inside)
+            guard inside, point.x >= convert(bounds, to: nil).minX + resizeEdge else {
+                outsideClickCount += 1
+                return
+            }
+            let outsideClicksBefore = outsideClickCount
             // Who has the keyboard before AppKit handles the click, which
             // may move it (into a field, or onto the control itself).
             let before = window.firstResponder
-            DispatchQueue.main.async { [weak self] in self?.takeKeyboard(in: window, before: before) }
+            // AppKit can reuse the same field editor for the drawer's field.
+            // Capture the original field and caret while they still belong together.
+            let editor = (before as? NSText).flatMap { $0.isFieldEditor ? $0 : nil }
+            let lender = editor == nil ? before as? NSView : editor?.delegate as? NSView
+            let selection = editor?.selectedRange
+            let canLend = before.map { isWorkspace($0) || !liesInside($0) } ?? false
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.window === window, self.outsideClickCount == outsideClicksBefore,
+                      self.takeKeyboard(in: window, before: before), canLend, let lender else { return }
+                self.currentLoan.lender = lender
+                self.currentLoan.selection = selection
+            }
         }
 
         /// A click inside moves the keyboard here, as a click into any
@@ -166,18 +185,11 @@ struct OwnerAskKeyCatcher: NSViewRepresentable {
         /// Full Keyboard Access that is the terminal, not the control —
         /// also a terminal the drawer covers (expanded, or a pane too
         /// narrow for both), which lies under it but is no part of it.
-        func takeKeyboard(in window: NSWindow, before: NSResponder?) {
-            guard let responder = window.firstResponder, responder !== window, !isOwnText(responder) else { return }
-            guard responder === before || liesInside(responder) else { return }
-            // A text field lends the keyboard, not the editor it borrowed —
-            // with its caret. Both read before the editor lets go of them.
-            let editor = (before as? NSText).flatMap { $0.isFieldEditor ? $0 : nil }
-            let field = editor?.delegate as? NSView
-            let selection = editor?.selectedRange
-            guard window.makeFirstResponder(nil) else { return }
-            guard let before, before !== window, isWorkspace(before) || !liesInside(before) else { return }
-            currentLoan.lender = editor == nil ? before as? NSView : field
-            currentLoan.selection = selection
+        private func takeKeyboard(in window: NSWindow, before: NSResponder?) -> Bool {
+            guard let responder = window.firstResponder, responder !== window else { return false }
+            if isOwnText(responder) { return true }
+            guard responder === before || liesInside(responder) else { return false }
+            return window.makeFirstResponder(nil)
         }
 
         /// The drawer going: the keyboard back to what a click in it took

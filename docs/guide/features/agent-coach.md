@@ -31,15 +31,27 @@ A weekly suggestion edits one place, always your own setup and never a file in a
 
 The [tuning session](tuning-session.md) files proposals too, and they can also edit your Claude Code and Codex skills, extra lines for a Watchtower skill, `~/.codex/AGENTS.md`, the Codex allow rules, and the workbench folder's `CLAUDE.md`, `AGENTS.md`, skills and `.watchtower/workflow.md`. In a GitHub folder, accepting one of those opens a pull request for you to merge (log in once with `gh auth login`); elsewhere you commit it yourself.
 
-After you accept, the coach waits 14 days and compares the measure it targeted with the 14 days before. The verdict is **works**, **no effect** or **too little data**. It shows what changed since the edit, not that the edit caused it. A no-effect edit gets a suggestion to remove it.
+Every suggestion names its **signal**: the one thing the coach counts to see whether the edit helped, such as repeat build runs per session or denied git calls per session. After you accept, the coach waits 14 days and compares that count with the 14 days before. The verdict is **works** (down 10 % or more), **no effect**, **too little data** (under 5 sessions, or too few of that signal) or **not measured**, for an edit nothing can count. A no-effect edit gets a suggestion to remove it.
+
+The card also shows the **context**: the older workbench-wide measure, such as corrections per task, before and after. It is for reading only and does not decide the verdict. Edits judged before this change keep their old verdict, marked "judged by the workbench-wide metric (before v2)", and never get a removal suggestion. The verdict shows what changed since the edit, not that the edit caused it.
 
 ## The Analytics screen
+<!-- learn
+id: agent-coach-signal-verdict
+title: See whether a coach edit helped
+text: A coach edit names the signal it counts; 14 days after **Accept**, its verdict says **works** or **no effect**.
+area: development
+level: power
+kind: tip
+since: 0.30.0
+action: nav:projects
+-->
 
 Open a workbench's **Analytics** (analytics must be on for it). From the top:
 
 - **How it's going** has four tiles for the period you pick (**1 day**, **7 days** or **30 days**) against the period before: corrections per task, hours and cost per task, your share of active time, and review findings. Lower is better; a change under 5 % reads "about the same", and a tile with too little behind it says so instead of showing a trend.
 - **Proposed edits** lists up to three weekly suggestions and the tuning session's proposals. Each card shows what it moves, why, the lines removed and added, how big the text gets against its limit, and links to the evidence. **Accept** applies it. **Edit…** opens the whole proposed text so you can change it first (not for Claude Code permission rules). **Decline** asks once and is for good. Below, **Run Now** does the weekly pass at once; if the daemon is already running it, the screen says so and updates when it finishes.
-- **Accepted edits** is the log, newest first, with a verdict line: **works**, **no effect**, **too little data** or **measuring**. **Roll Back** undoes an edit; if you changed the text since, it shows the difference and offers **Roll Back Anyway** (for a merged pull request it asks you to revert the file by hand instead).
+- **Accepted edits** is the log, newest first, with a verdict line: **works**, **no effect**, **too little data**, **not measured** (a hollow ring, hover for why) or **measuring**. **Roll Back** undoes an edit; if you changed the text since, it shows the difference and offers **Roll Back Anyway** (for a merged pull request it asks you to revert the file by hand instead).
 - **Statistics** is the rest of the view, described in [Agent analytics](agent-analytics.md).
 
 Home shows the newest suggestion as **Coach suggests**, with the change itself, **Accept**, **Decline** and **Open in Analytics**. A change longer than four lines shows its first four and offers only **Open in Analytics** and **Decline**, so you never accept a change you cannot see whole.
@@ -73,7 +85,6 @@ On a spec review's findings screen, **Not useful** sits next to **Fix**, **Skip*
 - **No suggestions:** the coach needs three separate sources for a pattern and runs about once a week. Run `watchtower coach run` to try now.
 - **Numbers show unknown:** turn on **Analytics** for the workbench; without tasks or sessions there is nothing to divide by.
 - **"The text changed since":** you edited that text meanwhile, so the card closes. The next weekly pass can suggest again.
-- **A superseded suggestion:** you edited that text meanwhile. The next weekly pass can suggest again.
 - **Rolled-back CLAUDE.md is empty:** if an edit created the file, rolling back leaves it empty.
 - The weekly pass never edits a project's own `CLAUDE.md`, workflow file or skills; only a tuning session proposal you accept does.
 

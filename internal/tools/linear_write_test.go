@@ -137,14 +137,14 @@ func TestLinearWriteTools_ExternalOnMainTargetAutomation(t *testing.T) {
 		assert.Equal(t, names[i], tool.Name)
 		assert.Equal(t, AccessWrite, tool.Access)
 		assert.True(t, tool.External, "%s leaves the machine", tool.Name)
-		want := []string{"main", "target", AutomationSurface}
+		want := append(AllChatSurfaces(), AutomationSurface)
 		if tool.Name == "create_linear_issue" {
 			// The create alone answers an issue reaction, like create_jira_issue.
-			want = []string{"main", "target", "reaction", AutomationSurface}
+			want = append(AllChatSurfaces(), "reaction", AutomationSurface)
 		}
 		if tool.Name == "add_linear_comment" {
 			// The comment alone answers an Inbox row's Reply (ask #445).
-			want = []string{"main", "target", AutomationSurface, InboxSurface}
+			want = append(AllChatSurfaces(), AutomationSurface, InboxSurface)
 		}
 		assert.Equal(t, want, tool.Surfaces)
 		assert.Contains(t, tool.InputSchema.Required, "reason")

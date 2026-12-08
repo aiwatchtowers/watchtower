@@ -21,9 +21,9 @@ enum CoachPointerShotFixtures {
                 after: (1...7).map { "Rule \($0): run make lint-diff before handing a task back." }.joined(separator: "\n")),
             targetWorkbench: 1)
         return AnyView(VStack(alignment: .leading, spacing: 24) {
-            WorkbenchZoneView(blocks: [], coach: short, failed: false, onLink: { _ in },
+            WorkbenchZoneView(summary: HomeWorkbenchSummary(), coach: short, failed: false, onLink: { _ in }, onRetry: {},
                               onDecideCoach: { _, _ in nil }, onOpenCoach: { _ in })
-            WorkbenchZoneView(blocks: [], coach: long, failed: false, onLink: { _ in },
+            WorkbenchZoneView(summary: HomeWorkbenchSummary(), coach: long, failed: false, onLink: { _ in }, onRetry: {},
                               onDecideCoach: { _, _ in nil }, onOpenCoach: { _ in })
         }
         .padding(16)

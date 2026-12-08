@@ -524,3 +524,31 @@ func TestInboxSource_FolderMoreSumsItsGroups(t *testing.T) {
 		}
 	}
 }
+
+// TestInboxSource_FolderRecordCarriesMoreWaitingOlder: a folder's record
+// sums its FolderMore entries' WaitingOlder into more_waiting_older, and a
+// folder with none omits the key.
+func TestInboxSource_FolderRecordCarriesMoreWaitingOlder(t *testing.T) {
+	build := func(context.Context, inboxfeed.Options) (api.Feed, error) {
+		return api.Feed{V: 1, Folders: []api.Folder{{ID: 1, Kind: api.FolderRoot}, {ID: 2}},
+			More: []api.FolderMore{
+				{FolderID: 1, Count: 2, Waiting: 2, WaitingOlder: 1, Group: "earlier"},
+				{FolderID: 2, Count: 1, Waiting: 1},
+				{FolderID: 1, Count: 3, Waiting: 3, WaitingOlder: 2},
+			}}, nil
+	}
+	folders, _ := inboxItems(t, InboxSource(build, nil))
+	var rec struct {
+		MoreWaiting      int `json:"more_waiting"`
+		MoreWaitingOlder int `json:"more_waiting_older"`
+	}
+	if err := json.Unmarshal(folders["1"], &rec); err != nil {
+		t.Fatalf("folder 1 record %s: %v", folders["1"], err)
+	}
+	if rec.MoreWaiting != 5 || rec.MoreWaitingOlder != 3 {
+		t.Errorf("folder 1: more_waiting %d, more_waiting_older %d; want 5 and 3", rec.MoreWaiting, rec.MoreWaitingOlder)
+	}
+	if strings.Contains(string(folders["2"]), "more_waiting_older") {
+		t.Errorf("folder 2 has no older cut, yet its record carries the key: %s", folders["2"])
+	}
+}

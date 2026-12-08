@@ -292,7 +292,9 @@ public struct ChatFeedRows: View {
                 SystemRow(kind: .line(message.text))
             }
         case let .message(message, parts):
-            ChatMessageRow(message: message, parts: parts, context: partContext(message), rowActions: context.rowActions,
+            let folded = ChatFeedLayout.fold(parts, of: message, services: context.partActions.approvals)
+            ChatMessageRow(message: message, parts: folded.parts, context: partContext(message, settled: folded.settled),
+                           rowActions: context.rowActions,
                            isTurnRunning: context.isTurnRunning, caption: context.caption?(message),
                            captionView: context.captionView?(message), ownerHeader: context.ownerHeader?(message),
                            isLast: message.id == (context.lastMessageID ?? messages.last?.id))
@@ -306,8 +308,8 @@ public struct ChatFeedRows: View {
         }
     }
 
-    func partContext(_ message: ChatFeed.Message) -> ChatPartContext {
-        ChatPartContext(
+    func partContext(_ message: ChatFeed.Message, settled: [ChatFeedLayout.SettledAction] = []) -> ChatPartContext {
+        var partContext = ChatPartContext(
             message: message,
             provider: context.provider,
             artifacts: context.artifacts,
@@ -317,6 +319,8 @@ public struct ChatFeedRows: View {
             actions: context.partActions,
             agentTextHighlighting: context.agentTextHighlighting
         )
+        partContext.settledActions = settled
+        return partContext
     }
 
     /// A reply's approval parts as the cards draw them (the screen's row, else the payload).

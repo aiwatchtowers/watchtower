@@ -34,6 +34,7 @@ extension WorkbenchesViewModel {
         setSessionError(nil, projectID: session.projectID)
         movePanelCursorOff(session)
         let at = now()
+        committedDeletes.remove(session.id)
         pendingDeletes.enqueueSessionDelete(
             .init(sessionID: session.id, workbenchID: session.projectID, title: session.title), now: at
         )
@@ -90,6 +91,7 @@ extension WorkbenchesViewModel {
                 try await startDeleteRequests(rows.map(\.sessionID)).value
                 enqueueAutoCleanup(rows)
             }
+            committedDeletes.formUnion(ids)
         } catch {
             for list in lists {
                 setSessionError("Could not delete the session: \(error.localizedDescription)", projectID: list)

@@ -278,9 +278,9 @@ extension CompanySetupWizardModel {
         }
     }
 
-    /// A refusal of Watchtower's own after the sign-in (Google's `account_gone`,
-    /// not a vendor verdict): the account was not connected; the reason is the
-    /// CLI's message.
+    /// A refusal of Watchtower's own after the sign-in
+    /// (`CompanyCheckResult.isWatchtowerRefusal`, not a vendor verdict): the
+    /// account was not connected; the reason is the CLI's message.
     static func notRecordedLine(_ message: String) -> String {
         "The sign-in was not saved to your account: \(message)."
     }

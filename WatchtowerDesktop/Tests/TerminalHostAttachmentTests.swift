@@ -58,6 +58,43 @@ final class TerminalHostAttachmentTests: XCTestCase {
         XCTAssertEqual(terminal.frame, container.bounds.insetBy(dx: margin, dy: margin))
     }
 
+    /// A new host's container is still 0×0 when the terminal goes in: the
+    /// terminal keeps its frame (an empty one hides every Metal redraw,
+    /// #2554) until the container is laid out.
+    func testAttachToEmptyContainerKeepsFrame() {
+        let container = TerminalContainerView(frame: .zero)
+        let frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        let terminal = NSView(frame: frame)
+        XCTAssertTrue(TerminalHostAttachment.attach(terminal, to: container))
+        XCTAssertEqual(terminal.frame, frame)
+
+        container.setFrameSize(NSSize(width: 600, height: 400))
+        XCTAssertEqual(terminal.frame, container.bounds.insetBy(dx: margin, dy: margin))
+    }
+
+    /// A container narrower than its two margins has no room inside: the
+    /// terminal keeps its frame on attach and on resize, never an empty
+    /// inset one.
+    func testContainerNarrowerThanTheMarginsKeepsTheFrame() {
+        let container = TerminalContainerView(frame: NSRect(x: 0, y: 0, width: 15, height: 300))
+        let frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        let terminal = NSView(frame: frame)
+        TerminalHostAttachment.attach(terminal, to: container)
+        XCTAssertEqual(terminal.frame, frame, "attach")
+
+        container.setFrameSize(NSSize(width: 600, height: 400))
+        let laidOut = terminal.frame
+        XCTAssertEqual(laidOut, container.bounds.insetBy(dx: margin, dy: margin))
+        container.setFrameSize(NSSize(width: 15, height: 300))
+        XCTAssertEqual(terminal.frame, laidOut, "resize")
+    }
+
+    /// A container collapsed below its margins keeps the terminal's larger
+    /// frame; it clips it, so the terminal never paints over its neighbours.
+    func testTheContainerClipsToItsBounds() {
+        XCTAssertTrue(TerminalContainerView(frame: .zero).clipsToBounds)
+    }
+
     /// The margin is the terminal's own background, following it when the
     /// terminal repaints its layer (OSC 11, reverse video) and cleared when
     /// no terminal is shown.

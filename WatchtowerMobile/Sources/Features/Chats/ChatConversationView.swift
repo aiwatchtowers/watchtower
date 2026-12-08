@@ -51,8 +51,7 @@ struct ChatConversationView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             screen(inputs: ChatsGateInputs.current(env, shot: shot, center: center, now: context.date))
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .pushedTitle(title)
         .sheet(item: $artifact) { artifact in
             NavigationStack {
                 ScrollView {
@@ -92,6 +91,8 @@ struct ChatConversationView: View {
         }
         .onChange(of: composer.draft) { keepDraft() }
         .onChange(of: composer.quotes) { keepDraft() }
+        // A new chat saved by its first turn: its late returns now come under the conversation's id.
+        .onChange(of: conversation.conversationID) { _, id in if let id { center.register(composer, for: id) } }
         .onChange(of: alertScreen) { old, new in
             if let old { env.navigation.screenDisappeared(old) }
             if let new { env.navigation.screenAppeared(new) }
@@ -99,10 +100,17 @@ struct ChatConversationView: View {
         .onAppear {
             if let alertScreen { env.navigation.screenAppeared(alertScreen) }
             center.composerAppeared(composer)
+            center.register(composer, for: conversation.conversationID ?? route.id)
+            composer.rejoin()
         }
         .onDisappear {
             if let alertScreen { env.navigation.screenDisappeared(alertScreen) }
             center.composerDisappeared(composer)
+            // Leaving the chat (popped, or another screen pushed over it) puts the queued messages back into the
+            // kept draft; the camera's full-screen cover only pauses them (sheets do not fire this).
+            guard !camera else { return }
+            composer.leave()
+            keepDraft()
         }
     }
 
@@ -242,12 +250,14 @@ struct ChatConversationView: View {
         let permissions = inputs.grant?.permissionsAllowed ?? false
         let host = inputs.host
         let retryDismiss = inputs.heartbeat?.capabilities?.chatRetryAndDismiss == true
+        let always = inputs.heartbeat?.capabilities?.builtinAlwaysOn == true
         return ChatPartActions(
             openURL: { openURL($0) },
             copy: { UIPasteboard.general.string = $0 },
             openArtifact: { artifact = $0 },
             openSources: { sources = $0 },
-            approvals: approvals(client: client, permissions: permissions, host: host, retryDismiss: retryDismiss)
+            approvals: approvals(client: client, permissions: permissions, host: host, retryDismiss: retryDismiss,
+                                 builtinAlways: always)
         )
     }
 
@@ -256,7 +266,12 @@ struct ChatConversationView: View {
     /// #1553) go as `chat_action_answer` `retry` / `dismiss`; the card says where to do them instead without the grant
     /// or the hub's `chat_actions` (`ChatApprovalCardModel.settledNote`).
     static func approvals(
-        client: RelayChatClient, permissions: Bool, host: TowerHost, retryDismiss: Bool, runningTurnID: String?
+        client: RelayChatClient,
+        permissions: Bool,
+        host: TowerHost,
+        retryDismiss: Bool,
+        runningTurnID: String?,
+        builtinAlways: Bool = false
     ) -> ChatApprovalServices {
         ChatApprovalServices(
             decide: { action, answer in
@@ -268,19 +283,25 @@ struct ChatConversationView: View {
                 }
             },
             state: { action in client.approvalCard(action, permissions: permissions, host: host, retryDismiss: retryDismiss).state },
+            // Allow always (#2595) only to a hub that takes it (`builtin_always`); an older one offers Allow and Deny.
+            approveAlways: builtinAlways
+                ? { action in Task { await client.decide(action, .approveAlways, permissions: permissions) } } : nil,
             retry: { action in Task { await client.decide(action, .retry, permissions: permissions, retryDismiss: retryDismiss) } },
             dismiss: { action in Task { await client.decide(action, .dismiss, permissions: permissions, retryDismiss: retryDismiss) } },
             sessionHoldsCall: { ConnectorCallProposal.sessionHolds($0, runningTurnID: runningTurnID) }
         )
     }
 
-    private func approvals(client: RelayChatClient, permissions: Bool, host: TowerHost, retryDismiss: Bool) -> ChatApprovalServices {
+    private func approvals(
+        client: RelayChatClient, permissions: Bool, host: TowerHost, retryDismiss: Bool, builtinAlways: Bool
+    ) -> ChatApprovalServices {
         Self.approvals(client: client, permissions: permissions, host: host, retryDismiss: retryDismiss,
-                       runningTurnID: conversation.runningTurnID)
+                       runningTurnID: conversation.runningTurnID, builtinAlways: builtinAlways)
     }
 
     private func keepDraft() {
-        center.keepDraft(conversation.conversationID ?? 0, text: composer.draft, quotes: composer.quotes)
+        center.keepDraft(conversation.conversationID ?? 0, text: composer.draft, quotes: composer.quotes,
+                         clientKey: composer.keptDraft.clientKey)
     }
 
     // MARK: - Files

@@ -21,12 +21,64 @@ struct ChatFollowingScroll: View {
     @State private var box = TrackerBox()
     /// The loading row at the top is on screen (`follow.loadsEarlierAtTop`).
     @State private var earlierRowVisible = false
+    @Environment(\.chatFeedBlankHooks) private var blankHooks
+    @State private var activations = 0
     private static let bottomID = "chat-feed-bottom"
     private static let scrollSpace = "chat-feed-scroll"
+    /// How long a following feed may show none of its rows before it jumps to the bottom again (#2543).
+    static let blankRepairDelay: Duration = .milliseconds(250)
+    /// Jumps per blank spell: a feed that stays blank after them is left alone (no scroll loop).
+    static let maxBlankRepairs = 3
+    /// How long rows must stay on screen before a blank that follows is a new spell with a whole budget.
+    static let blankSpellSettle: Duration = .milliseconds(250)
+
+    /// The jumps one blank spell may still make. A spell ends only once the feed has stayed clear (rows on screen,
+    /// or nothing to repair) for `settle`: a lazy stack reports passing frame sets while it lays out, and a jump's own
+    /// layout can flash a row before the feed is blank again — ending the spell on such a flash would let every jump
+    /// refill the budget, a scroll loop the cap exists to prevent.
+    struct BlankRepairBudget {
+        let cap: Int
+        let settle: Duration
+        private(set) var repairs = 0
+        private var clearSince: ContinuousClock.Instant?
+
+        init(cap: Int = ChatFollowingScroll.maxBlankRepairs, settle: Duration = ChatFollowingScroll.blankSpellSettle) {
+            self.cap = cap
+            self.settle = settle
+        }
+
+        var canRepair: Bool { repairs < cap }
+
+        /// One check of the feed: blank (a following feed showing none of its rows) or clear.
+        mutating func observe(blank: Bool, at now: ContinuousClock.Instant) {
+            guard blank else {
+                if clearSince == nil { clearSince = now }
+                return
+            }
+            if let clearSince, now - clearSince >= settle { repairs = 0 }
+            clearSince = nil
+        }
+
+        mutating func repaired() {
+            repairs += 1
+        }
+
+        /// Another conversation, the pane shown again or the app coming back: a new spell whatever came before.
+        mutating func restart() {
+            repairs = 0
+            clearSince = nil
+        }
+    }
 
     /// A reference box: feeding the tracker a measurement does not invalidate the view.
     final class TrackerBox {
         var tracker = ChatFollowTracker()
+        /// What the blank check reads: the viewport's and the laid-out items' global frames, the message count.
+        var viewport: CGRect = .zero
+        var items: [CGRect] = []
+        var messageCount = 0
+        var blankCheck: Task<Void, Never>?
+        var blankBudget = BlankRepairBudget()
     }
 
     private var state: ChatAutoScrollPolicy.ThreadState {
@@ -54,6 +106,31 @@ struct ChatFollowingScroll: View {
                     )
                 }
                 .coordinateSpace(name: Self.scrollSpace)
+                .environment(\.chatFeedMeasuresItems, true)
+                .onPreferenceChange(ChatFeedItemFramesKey.self) { frames in
+                    box.items = frames
+                    scheduleBlankCheck(proxy: proxy)
+                }
+                .onChange(of: viewport.frame(in: .global), initial: true) { _, frame in
+                    box.viewport = frame
+                    scheduleBlankCheck(proxy: proxy)
+                }
+                .onChange(of: messages.count, initial: true) { _, count in
+                    box.messageCount = count
+                    scheduleBlankCheck(proxy: proxy)
+                }
+                // `following` is part of the blank rule: coming back to the bottom (Jump to latest) checks again.
+                .onChange(of: isFollowing) { scheduleBlankCheck(proxy: proxy) }
+                // A pane shown again (it may keep its box) or the app coming back starts a new blank spell.
+                .onAppear { restartBlankSpell(proxy: proxy) }
+                // A counter, as in the probe: the activation stream keeps its closure from the first render, so it
+                // holds only the counter's binding, not this view's messages.
+                .onAppActivation { [activations = $activations] in activations.wrappedValue += 1 }
+                .onChange(of: activations) { restartBlankSpell(proxy: proxy) }
+                .onDisappear {
+                    box.blankCheck?.cancel()
+                    box.blankCheck = nil
+                }
                 .defaultScrollAnchor(follow.anchorsBottom ? .bottom : nil)
                 .onPreferenceChange(ContentFrameKey.self) { frame in
                     guard let frame else { return }
@@ -119,6 +196,11 @@ struct ChatFollowingScroll: View {
             box.tracker.restartTracking(following: true)
             sync()
             proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            // Another conversation starts its own blank spell (a blank feed's frames may not change on a switch).
+            box.blankCheck?.cancel()
+            box.blankCheck = nil
+            box.blankBudget.restart()
+            scheduleBlankCheck(proxy: proxy)
         case .turnStarted:
             box.tracker.repinToLatest()
             sync()
@@ -141,6 +223,54 @@ struct ChatFollowingScroll: View {
         // The loading row appeared before this scroll registered, or the content is still short.
         if (wasFollowing && !box.tracker.following && earlierRowVisible) || isShort(current) {
             context.rowActions.loadEarlier()
+        }
+    }
+
+    private var isBlankWhileFollowing: Bool {
+        Self.isBlankWhileFollowing(following: box.tracker.following, messageCount: box.messageCount,
+                                   viewport: box.viewport, items: box.items)
+    }
+
+    /// A following feed whose viewport shows none of its laid-out rows: a lazy stack's jump to the bottom by guessed
+    /// row heights can leave the offset where no row exists until the reader scrolls (#2543, seen on Workchat's open).
+    /// A feed the reader scrolled up in is theirs: it is never pulled down.
+    static func isBlankWhileFollowing(following: Bool, messageCount: Int, viewport: CGRect, items: [CGRect]) -> Bool {
+        following && messageCount > 0 && viewport.width > 0 && viewport.height >= ChatFeedBlankProbe.minimumViewport
+            && ChatFeedBlankProbe.isBlank(viewport: viewport, items: items)
+    }
+
+    private func restartBlankSpell(proxy: ScrollViewProxy) {
+        box.blankBudget.restart()
+        scheduleBlankCheck(proxy: proxy)
+    }
+
+    /// Jumps to the bottom again when the feed stays blank for `blankRepairDelay`, at most `maxBlankRepairs` times a
+    /// spell (`BlankRepairBudget`), and logs each jump (`event=repaired`).
+    private func scheduleBlankCheck(proxy: ScrollViewProxy) {
+        let blank = isBlankWhileFollowing
+        box.blankBudget.observe(blank: blank, at: .now)
+        guard blank else {
+            box.blankCheck?.cancel()
+            box.blankCheck = nil
+            return
+        }
+        guard box.blankCheck == nil, box.blankBudget.canRepair else { return }
+        let hooks = blankHooks
+        box.blankCheck = Task { @MainActor in
+            try? await Task.sleep(for: hooks?.delay ?? Self.blankRepairDelay)
+            // A cancelled check may already have a successor in `blankCheck`: leave its handle alone.
+            guard !Task.isCancelled else { return }
+            box.blankCheck = nil
+            guard isBlankWhileFollowing else { return }
+            box.blankBudget.repaired()
+            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            let report = ChatFeedBlankProbe.Report(
+                event: .repaired, messageCount: box.messageCount, follows: true, anchorsBottom: follow.anchorsBottom,
+                compact: context.compact, viewport: box.viewport, items: box.items
+            )
+            (hooks?.sink ?? ChatFeedBlankLog.write)(report)
+            // A jump that lands blank again changes nothing the checks watch: look once more.
+            scheduleBlankCheck(proxy: proxy)
         }
     }
 

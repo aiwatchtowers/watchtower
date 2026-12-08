@@ -159,7 +159,6 @@ func DefaultJiraFeatures(role string) JiraFeatureToggles {
 			MyIssuesInBriefing:   true,
 			AwaitingMyInput:      true,
 			TrackJiraLinking:     true,
-			BlockerMap:           true,
 			WithoutJiraDetection: true,
 		}
 	case "middle_management":
@@ -167,14 +166,11 @@ func DefaultJiraFeatures(role string) JiraFeatureToggles {
 			MyIssuesInBriefing: true,
 			AwaitingMyInput:    true,
 			TrackJiraLinking:   true,
-			TeamWorkload:       true,
-			BlockerMap:         true,
 			IterationProgress:  true,
 		}
 	case "direction_owner":
 		return JiraFeatureToggles{
 			TrackJiraLinking:     true,
-			BlockerMap:           true,
 			IterationProgress:    true,
 			EpicProgress:         true,
 			WithoutJiraDetection: true,
@@ -182,11 +178,8 @@ func DefaultJiraFeatures(role string) JiraFeatureToggles {
 	case "top_management":
 		return JiraFeatureToggles{
 			TrackJiraLinking:  true,
-			TeamWorkload:      true,
-			BlockerMap:        true,
 			IterationProgress: true,
 			EpicProgress:      true,
-			ReleaseDashboard:  true,
 		}
 	default: // "ic" and any unknown role
 		return JiraFeatureToggles{

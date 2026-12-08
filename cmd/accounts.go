@@ -207,7 +207,7 @@ var sourceGuardExempt = map[string]bool{
 	"outlook logout": true, "outlook rename": true,
 	"caldav list": true, "caldav remove": true, "caldav rename": true,
 	"jira accounts": true, "jira disable": true, "jira remove": true, "jira rename": true, "jira logout": true,
-	"jira status": true, "jira blockers": true, "jira workload": true, "jira project-map": true, "jira releases": true,
+	"jira status":          true,
 	"jira features enable": true, "jira features disable": true, "jira features reset": true,
 	"jira boards override": true, "jira boards deselect": true, "jira users map": true,
 	"confluence status": true, "confluence unselect": true,

@@ -1,6 +1,7 @@
 import ChatUI
 import SwiftUI
 import UIKit
+import WatchtowerChatText
 import WebKit
 import XCTest
 @testable import WatchtowerMobile
@@ -69,6 +70,25 @@ final class PhoneArtifactWebRTCTests: XCTestCase {
         let webView = try XCTUnwrap(found, "the viewer hosts a web view")
         let sandboxed = await result(of: webView)
         XCTAssertEqual(sandboxed, "undefined,undefined,undefined,undefined,undefined")
+    }
+
+    /// #1203 (CHAT-05): link preconnect is off in the viewer, so a script's link click (even a cancelled one)
+    /// connects to no host; this also pins that the phone's WebKit has the switch. Link previews are off too.
+    func testLinkPreconnectIsOff() async throws {
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        window.rootViewController = UIHostingController(rootView: SandboxedArtifactWebView(html: Self.page))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        var found: WKWebView?
+        for _ in 0..<2_000 where found == nil {
+            window.layoutIfNeeded()
+            found = Self.webView(in: window)
+            await Task.yield()
+        }
+        let webView = try XCTUnwrap(found, "the viewer hosts a web view")
+        XCTAssertEqual(WebKitLinkPreconnect.isEnabled(in: webView.configuration.preferences), false)
+        XCTAssertTrue(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript, "the switch held, scripts run")
+        XCTAssertFalse(webView.allowsLinkPreview)
     }
 
     private static func webView(in view: UIView) -> WKWebView? {

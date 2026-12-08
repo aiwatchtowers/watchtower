@@ -11,7 +11,8 @@ package extension TestInboxFeeds {
     /// Artifact `o<id>` with `actions` and `refs`.
     static func artifact(_ id: Int64, folder: Int64 = 0, actions: [CardAction] = [], refs: [RefFacts] = []) -> Card {
         Card(id: "o\(id)", folderID: folder, cardKind: .artifact, title: "o\(id)", sourceLine: "", preview: "",
-             stamp: "2026-11-16T10:00:00Z", living: false, unread: true, priority: "medium", pinned: false, waiting: 0, group: .today,
+             stamp: "2026-11-16T10:00:00Z", living: false, unread: true, priority: "medium", pinned: false, waiting: 0,
+             waitingOlder: 0, group: .today,
              blocks: "", body: "", bodyClipped: false, link: "", contentHash: "", actions: actions, refFacts: refs)
     }
 
@@ -21,7 +22,7 @@ package extension TestInboxFeeds {
         title: String, summary: [String] = [], target: String = "", superseded: Bool = false
     ) -> Approval {
         Approval(tool: "create_target", title: title, summary: summary.joined(separator: "\n"),
-                 argsSHA256: "", status: "pending", error: "", proposer: "", reason: "", editOnMac: false,
+                 argsSHA256: "", status: "pending", error: "", proposer: "", reason: "", editOnMac: false, recipient: "",
                  target: target, targetNote: "", targetUntil: "", superseded: superseded, disclosure: "",
                  recipeText: "", diff: [], recipeClipped: false)
     }

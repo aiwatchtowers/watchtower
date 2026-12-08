@@ -53,7 +53,7 @@ func TestDismissTracks_Registration(t *testing.T) {
 	assert.Equal(t, AccessWrite, tool.Access)
 	assert.False(t, tool.External, "a local soft dismiss never leaves the machine")
 	assert.True(t, tool.AlwaysAsk, "a bulk dismiss never auto-executes")
-	assert.Equal(t, []string{"main"}, tool.Surfaces, "main chat only — never target, reaction or project")
+	assert.Equal(t, AllChatSurfaces(), tool.Surfaces, "every chat (spec 2026-12-03 §1) — never reaction or project")
 }
 
 func TestDismissTracks_ValidateRejectsBadInput(t *testing.T) {

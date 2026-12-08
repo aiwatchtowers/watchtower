@@ -187,6 +187,44 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(hub.requests.first?.params.approvalVerb, .reject)
     }
 
+    /// A chat's built-in call held in a Tune turn draws the shared card (#2595): Allow always is `inbox.act` approve
+    /// with `always`; without the `permissions` grant it says Approve on the Mac and sends nothing.
+    func testBuiltinCallDrawsSharedCard() async throws {
+        var feed = feedWithApproval(tool: BuiltinCallProposal.tool)
+        let index = try XCTUnwrap(feed.cards.firstIndex { $0.id == DemoSeed.Inbox.slackProposal })
+        feed.cards[index].approval?.argsDisplay = #"{"tool":"Bash","input":{"command":"git log -5"},"cwd":"/work/acme","#
+            + #""always_label":"Allow always “git log”","reason":"runs a command"}"#
+        feed.cards[index].approval?.argsComplete = true
+        let hub = FakeInboxHub(feed: feed)
+        let inbox = try await startedInboxCenter(hub)
+        let proposal = TuneFeed.Proposal(actionID: 101, tool: BuiltinCallProposal.tool, status: "pending", messageID: 2)
+        guard case let .card(card)? = InboxTuneProposals.rows([proposal], inbox: inbox).first else { return XCTFail("its card") }
+        let action = ChatAgentAction(inboxCard: card)
+        XCTAssertEqual(AgentActionCard.builtinButtons(for: action, proposal: BuiltinCallProposal(action: action), canAlways: true),
+                       [.deny, .allowAlways("Allow always “git log”"), .allow])
+
+        let older = InboxApprovalCard.services(center: inbox, card: card, grants: .all, hubAway: false, hubName: "Acme Mac", now: now)
+        XCTAssertNil(older.approveAlways, "a hub without builtin_always is offered Allow and Deny only")
+
+        let noGrant = Grants(permissions: false, typing: true)
+        let off = InboxApprovalCard.services(center: inbox, card: card, grants: noGrant, hubAway: false, hubName: "Acme Mac", now: now,
+                                             builtinAlways: true)
+        XCTAssertEqual(off.state?(action)?.approveNote, "Approve on the Mac")
+        off.approveAlways?(action)
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(hub.requests.isEmpty, "nothing goes without the grant")
+
+        let services = InboxApprovalCard.services(center: inbox, card: card, grants: .all, hubAway: false, hubName: "Acme Mac", now: now,
+                                                  builtinAlways: true)
+        let always = try XCTUnwrap(services.approveAlways, "the shared card offers Allow always")
+        always(action)
+        try await pollBounded({ hub.requests.count == 1 }, "inbox.act sent")
+        let sent = try XCTUnwrap(hub.requests.first)
+        XCTAssertEqual(sent.params.approvalVerb, .approve)
+        XCTAssertEqual(sent.params.always, true)
+        XCTAssertEqual(TuneText.tool(BuiltinCallProposal.tool), "Built-in call")
+    }
+
     func testDecidedOnTheMacShowsTheOutcome() async throws {
         // Decided on the Mac: the Needs approval card is gone from the Inbox, the record carries the outcome.
         var feed = DemoSeed.Inbox.feed(now: now)
@@ -935,6 +973,119 @@ final class InboxTuneSheetTests: XCTestCase {
         XCTAssertEqual(try recorder.params(TuneTurnParams.self).count, 1, "no second turn while the first is on its way")
         center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
         _ = try await finished(firstSend)
+    }
+
+    // MARK: - Send while the answer runs
+
+    private func tuneTurns() -> [TuneTurnParams] {
+        (try? recorder.params(TuneTurnParams.self)) ?? []
+    }
+
+    private static let running = [ChatFixture.message(1, "user", "Go"), ChatFixture.message(2, "assistant", "Wor", status: "pending")]
+    private static let answered = [ChatFixture.message(1, "user", "Go"), ChatFixture.message(2, "assistant", "Done.")]
+
+    /// A reply runs on Tune chat 3 and `text` is queued behind it (nothing sent).
+    private func queueDuringReply(_ center: ChatsCenter, _ made: InboxTuneSession, _ text: String) async throws {
+        publish(center, 3, Self.tune(messages: Self.running, running: true))
+        try await pollBounded({ made.conversation.isTurnRunning }, "answering")
+        type(made, text)
+        let sent = await made.composer.send()
+        XCTAssertFalse(sent, "queued, not sent")
+        XCTAssertEqual(made.composer.queued.map(\.preview), [text])
+        XCTAssertTrue(tuneTurns().isEmpty, "nothing goes while the reply runs")
+    }
+
+    /// A queued Tune turn applied after the sheet hid never settles the Tune kept draft: its text left the field when
+    /// it was queued, so newer text that happens to start with it stays whole.
+    func testAQueuedTuneTurnAppliedAfterTheSheetHidLeavesTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        try await queueDuringReply(center, made, "Hi")
+        publish(center, 3, Self.tune(messages: Self.answered))
+        try await pollBounded({ self.tuneTurns().count == 1 }, "the queued message went")
+        made.setVisible(false)
+        center.keepDraft(3, text: "Hi and more", quotes: [])
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        try await pollBounded({ made.composer.queued.isEmpty && !made.composer.isSending }, "applied")
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi and more", "a queued turn takes nothing out of the kept draft")
+    }
+
+    /// Closing the sheet during a reply leaves the chat: the queued message goes back into the field and the kept
+    /// draft, the reopened sheet shows it, and the closed sheet's composer sends nothing when the reply ends.
+    func testClosingTheSheetDuringAReplyKeepsTheQueuedMessage() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        try await queueDuringReply(center, first, "Also this")
+        first.setVisible(false)
+        XCTAssertTrue(first.composer.queued.isEmpty, "the queue went back to the field")
+        XCTAssertEqual(center.drafts.draft(3).text, "Also this", "kept with the chat")
+
+        let second = try await openedSession(center)
+        XCTAssertEqual(second.composer.draft, "Also this", "back in the reopened sheet's field")
+        publish(center, 3, Self.tune(messages: Self.answered))
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertTrue(tuneTurns().isEmpty, "the closed sheet sends nothing on its own")
+
+        let send = Task { await second.composer.send() }
+        try await pollBounded({ self.tuneTurns().count == 1 }, "sent from the reopened sheet")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        XCTAssertEqual(tuneTurns().map(\.text), ["Also this"], "sent once")
+    }
+
+    /// A queued message on its way when the sheet closed, refused, comes back into the kept draft ahead of what was
+    /// typed; the reopened sheet shows it.
+    func testAQueuedMessageRefusedAfterTheSheetClosedComesBackToTheKeptDraft() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        try await queueDuringReply(center, first, "Also this")
+        publish(center, 3, Self.tune(messages: Self.answered))
+        try await pollBounded({ self.tuneTurns().count == 1 }, "the queued message went")
+        type(first, "And that")
+        first.setVisible(false)
+        refuse(center, try turnIndex(), .conversationBusy, "This chat is already answering. Wait for it or stop it.")
+        try await pollBounded({ center.drafts.draft(3).text == "Also this\n\nAnd that" }, "back ahead of the typed text")
+
+        let second = try await openedSession(center)
+        XCTAssertEqual(second.composer.draft, "Also this\n\nAnd that")
+        XCTAssertEqual(tuneTurns().count, 1, "nothing sent again")
+    }
+
+    /// A Send applied after its sheet closed, with a reopened sheet showing the kept draft that starts with the sent
+    /// text again: the text leaves once (the coordinator's settle, which the open sheet follows).
+    func testASendAppliedAfterTheSheetClosedLeavesTheReopenedFieldOnce() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let first = try await openedSession(center)
+        type(first, "Hi")
+        let send = Task { await first.composer.send() }
+        try await pollBounded({ self.tuneTurns().count == 1 }, "sent")
+        type(first, "Hi Hi again")
+        first.setVisible(false)
+        let second = try await openedSession(center)
+        XCTAssertEqual(second.composer.draft, "Hi Hi again")
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi again")
+        XCTAssertEqual(second.composer.draft, "Hi again", "the sent text leaves the field once")
+    }
+
+    /// The sheet goes blocked (chat access revoked) while its Send is on its way, with text typed after it: the
+    /// coordinator settles the kept draft (no composer on screen) and the hidden composer settles its own field, so
+    /// the field must not also follow the settle; closing the sheet then keeps "Hi again", never "again".
+    func testABlockedSheetsSendLeavesTheFieldAndTheKeptDraftOnce() async throws {
+        let center = ChatFixture.center(recorder, sleeper: sleeper)
+        let made = try await openedSession(center)
+        type(made, "Hi")
+        let send = Task { await made.composer.send() }
+        try await pollBounded({ self.tuneTurns().count == 1 }, "sent")
+        type(made, "Hi Hi again")
+        made.follow(Self.inputs(grant: ChatFixture.grant(chat: false, device: Self.phone)))
+        center.receiveApplied(applied(try turnIndex(), .tuneTurn, ["conversation_id": .integer(3), "already": .bool(false)]))
+        _ = try await finished(send)
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi again", "the coordinator settles the kept draft once")
+        XCTAssertEqual(made.composer.draft, "Hi again", "the composer settles its own field once")
+        made.setVisible(false)
+        XCTAssertEqual(center.drafts.draft(3).text, "Hi again", "closing keeps what was typed after the send")
     }
 }
 

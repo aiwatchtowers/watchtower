@@ -77,7 +77,7 @@ func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string) *Too
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding create_targets args: %w", err)
 			}
-			folders, err := itemFolders(ctx, d, call.Binding.WorkbenchID, sessionEnv, a.Items)
+			folders, err := itemFolders(ctx, d, call.Binding.WorkbenchID, callSessionEnv(call.Binding, sessionEnv), a.Items)
 			if err != nil {
 				return nil, err
 			}
@@ -90,7 +90,7 @@ func NewCreateTargets(store workbenchfiles.Store, sessionEnv func() string) *Too
 			for _, c := range created {
 				ids = append(ids, c.TargetID)
 			}
-			linkSession(d, call.Binding, sessionEnv, out, true, ids...)
+			linkSession(d, call.Binding, callSessionEnv(call.Binding, sessionEnv), out, true, ids...)
 			return out, nil
 		},
 	}
@@ -386,7 +386,7 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 			if err := json.Unmarshal(call.Args, &a); err != nil {
 				return nil, fmt.Errorf("decoding update_target args: %w", err)
 			}
-			folder, setFolder, err := targetFolder(ctx, d, call.Binding.WorkbenchID, sessionEnv, a.Folder,
+			folder, setFolder, err := targetFolder(ctx, d, call.Binding.WorkbenchID, callSessionEnv(call.Binding, sessionEnv), a.Folder,
 				strings.TrimSpace(deref(a.Branch)) != "" || strings.TrimSpace(deref(a.PR)) != "")
 			if err != nil {
 				return nil, err
@@ -400,7 +400,7 @@ func NewUpdateTarget(store workbenchfiles.Store, sessionEnv func() string) *Tool
 				return nil, err
 			}
 			addTargetProcedure(d, call.Binding.WorkbenchID, a, out)
-			linkSession(d, call.Binding, sessionEnv, out, statusWritten, a.TargetID)
+			linkSession(d, call.Binding, callSessionEnv(call.Binding, sessionEnv), out, statusWritten, a.TargetID)
 			return out, nil
 		},
 	}

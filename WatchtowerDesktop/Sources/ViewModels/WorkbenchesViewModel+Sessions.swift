@@ -407,6 +407,15 @@ extension WorkbenchesViewModel {
     /// the parents the rollup moved are reported as the owner's writes (no
     /// notice), and the Board reloads at once (`boardReloads`). A failed write
     /// leaves the session running and says so on the page.
+    /// Status writes Go made in the owner's name on a workbench's targets
+    /// (Work on it, the Watchman journal's Undo): each target is reported as
+    /// the owner's write (no notice, though the rollup's parents carry
+    /// `actor=system` history rows), and that workbench's Board reloads at once.
+    func reportOwnerWrites(workbenchID: Int64, targetIDs: [Int64]) {
+        for id in targetIDs { onOwnerWrite?(workbenchID, .target(id)) }
+        boardReloads[workbenchID, default: 0] += 1
+    }
+
     private func markInProgressOnWorkOn(_ targetID: Int64, session row: TerminalSession) async {
         guard terminalCenter?.states[row.id] == .running, let projectID = row.projectID else { return }
         do {
@@ -415,10 +424,7 @@ extension WorkbenchesViewModel {
                 ScreenIDRequest(requestID: $0, id: targetID)
             }
             guard result.moved else { return }
-            for id in [targetID] + result.rolledUp.sorted() {
-                onOwnerWrite?(projectID, .target(id))
-            }
-            boardReloads[projectID, default: 0] += 1
+            reportOwnerWrites(workbenchID: projectID, targetIDs: [targetID] + result.rolledUp.sorted())
         } catch {
             NSLog("WorkbenchesViewModel: Work on It could not set target %lld in progress: %@",
                   targetID, error.localizedDescription)

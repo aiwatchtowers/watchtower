@@ -4,7 +4,7 @@ The Watchtower iPhone app is a window onto your tower: your Mac or server runnin
 
 ## Why use it
 
-You step away while a Workbench session waits on a question. The phone shows an orange card; a few taps answer it. **Record** sends a meeting's audio to your Mac for the transcript and recap.
+You step away while a session waits on a question. The phone shows an orange card; a few taps answer it. **Record** sends a meeting's audio to your Mac for the transcript and recap.
 
 ## How it works
 
@@ -22,7 +22,7 @@ Settings → **Mobile** on the Mac lists each phone with how it syncs and who sw
 
 ### Which builds pair
 
-iCloud keeps a Development and a Production environment; records saved in one never reach the other. The downloaded (Developer ID) Mac app and a TestFlight or App Store phone build are both Production and pair.
+iCloud keeps Development and Production apart; records in one never reach the other. The downloaded (Developer ID) Mac app and a TestFlight or App Store phone build are both Production and pair.
 
 A phone run from Xcode is Development and pairs only with a Development Mac. A mixed pair fails silently.
 
@@ -48,11 +48,11 @@ action: hotkey:settings
 done_when: iphone.paired
 -->
 
-1. On the Mac, open Settings → **Mobile** and turn on **Mobile sync**. It applies at once.
-2. Under **Phones**, press **Link a phone…**. A QR code appears for 10 minutes. **New code** makes another.
+1. On the Mac, open Settings → **Mobile** and turn on **Mobile sync**.
+2. Under **Phones**, press **Link a phone…**. A QR code appears for 10 minutes.
 3. On the iPhone, tap **Scan the code on your tower** (or scan with the Camera app) and point it at the code.
 4. The phone shows a four-digit code. Check it matches the code on the Mac, then click **Link** there (**Refuse** cancels).
-5. The phone shows **Linked to <Mac name>**. **Continue** asks for notification permission and opens **Now**.
+5. The phone shows **Linked to <Mac name>**. **Continue** asks for notification permission and opens **Inbox**.
 
 On the Mac's Apple ID, the phone syncs through your private iCloud. With another Apple ID, it joins the two folders the Mac shares. Failed phone recordings wait under **Recordings** (**Retry**, **Discard…**).
 
@@ -60,7 +60,7 @@ On the Mac's Apple ID, the phone syncs through your private iCloud. With another
 <!-- learn
 id: iphone-answer-asks
 title: Answer asks from your phone
-text: A session's question shows under **Waiting for you** on the phone's **Now**; answer it and the session goes on.
+text: A session's question shows under **Waiting for you** on the phone's **Inbox**; answer it and the session goes on.
 area: iphone
 level: basics
 kind: feature
@@ -69,32 +69,33 @@ since: 0.24.0
 <!-- learn
 id: iphone-record
 title: Record a meeting on your iPhone
-text: Tap **Record** in the phone's **Calendar**; your Mac transcribes the audio and writes the recap.
+text: Tap **Record** on the next meeting in **Inbox** or **Apps**; your Mac transcribes and writes the recap.
 area: iphone
 level: next
 kind: feature
 since: 0.24.0
 -->
 <!-- learn
-id: iphone-inbox-waiting
-title: See what waits in the phone's Inbox
-text: The phone's Inbox lists what waits on you first, then today's and earlier cards; **All ▾** picks a folder.
+id: iphone-inbox-apps
+title: Inbox and Apps on your phone
+text: **Inbox** now starts with your sessions; **Apps** holds **Calendar**, **Recordings**, **Towers** and **Settings**.
 area: iphone
 level: basics
 kind: feature
-since: 0.29.12
+since: 0.30.0
+replaces: [iphone-inbox-waiting]
+changed: Now moved into Inbox; Calendar and Settings moved into Apps.
 -->
 
-- **Now** shows your tower's status, then **Waiting for you**, **Working**, **Ended** and the next meeting (see [Now and sessions](iphone-workbench.md#now-and-sessions)). The gear opens Settings.
-- **Inbox**: **Waiting for you**, **Today**, **Earlier**; **All ▾** picks a filter or folder. The badge counts what waits. Swipe a row to act; an approval only opens. **Tune** asks your Mac to change what lands there. See [Inbox](inbox.md), [Tune](inbox-tune.md).
-- **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Now) or **Board** (targets with status, priority and comments). A group's done sub-targets hide behind **Show done (N)** (remembered).
+- **Inbox** starts with your sessions: **Waiting for you**, **Working**, **Next meeting**, **Ended** ([Now and sessions](iphone-workbench.md#now-and-sessions)). Then the Mac's Inbox: **Waiting for you** (on **All**, a week-old row folds under **Older than 7 days**), **Today**, **Earlier**. **All ▾** picks a filter or folder; **Tune** asks your Mac to change what lands there. The badge counts waiting sessions and new Inbox rows. Swipe a row to act; an approval only opens. See [Inbox](inbox.md), [Tune](inbox-tune.md).
+- **Workbench** lists your workbenches as cards. Open one for **Sessions** (split like Inbox) or **Board**. A group's done sub-targets hide behind **Show done (N)** (remembered).
 - **Chats** holds your AI chats; without Relay it says why it can't chat ([iPhone: AI chat](iphone-chat.md)).
-- **Calendar** shows your tower's events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
+- **Apps** (a round button by the tab bar on iOS 26, a fourth tab before) shows your next meeting with **Record** and tiles **Calendar**, **Recordings**, **Towers** and **Settings**. **Calendar** lists events with prep and **Record**, kept 30 minutes past an unrecorded event's end. **Recordings** has **Record a voice note**.
 
-Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or a note) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
+Asks come in three kinds: a question, a review (hold a paragraph to comment; **Request changes** needs a comment or note) and a check (**Works**, **Doesn't work** or **Didn't check** per step).
 
 ### Read a session's chat
-A session opens as its chat, with a field to write to it and its report behind **⋯**. Tool output is never shown. See [iPhone: the workchat](iphone-workbench.md).
+A session opens as its chat, with a field to write to it and its report behind **⋯**. See [iPhone: the workchat](iphone-workbench.md).
 
 ### Let the phone do more
 <!-- learn
@@ -118,10 +119,10 @@ kind: feature
 since: 0.24.0
 -->
 
-Three switches under Settings → **Workbench** on the phone:
+Three switches under **Apps → Settings → Workbench** on the phone:
 
 - **Start sessions from this phone** lets you start a session from a target, or from the Workbench's **New session** with **No target** and a task you type. It runs the Mac's default agent. The Mac decides: allow typing on its phone row, then **Allow…** on **Starting sessions off**. Until then **Start session** stays off and says why.
-- **Type into sessions from this phone** lets you send a line to a running session. The Mac must also approve: the phone row on the Mac shows **Asks to type into sessions**, and **Allow…** grants it. **Revoke** takes it back.
+- **Type into sessions from this phone** lets you send a line to a running session. The Mac approves too: the phone row on the Mac shows **Asks to type into sessions**, and **Allow…** grants it. **Revoke** takes it back.
 - **Answer permission prompts from this phone** answers them (off by default: approvals wait at the Mac). The Mac's row shows **Asks to answer permission prompts**, with its own **Allow…**.
 
 Without the typing switch, a running session's bottom bar says so, with **Turn On**. A server tower has no Settings window: the phone shows the `watchtower hub allow` command to run there.
@@ -142,13 +143,13 @@ From a target, the sheet shows its intent and a ready brief: press **Start sessi
 ### Read your timings
 <!-- learn: none -->
 
-Settings → **Diagnostics** shows "Action → result on screen · 7 days": your action count, how long results took (p50, p90) and the "Tower's answer" part, measured on this iPhone, sent nowhere. "Timings need an updated Watchtower on your tower." means no tower can be timed yet. **Battery** is here too.
+**Apps → Settings → Diagnostics** shows "Action → result on screen · 7 days": your action count, how long results took (p50, p90) and the "Tower's answer" part, measured on this iPhone, sent nowhere. "Timings need an updated Watchtower on your tower." means none can be timed yet. **Battery** is here too.
 
 ### Link another tower, or unlink
 <!-- learn
 id: iphone-more-macs
 title: Link up to four towers
-text: In the phone's Settings → **Towers**, press **Add tower** and scan another code, then switch between them.
+text: In the phone's **Apps → Towers**, press **Add tower** and scan another code, then switch between them.
 area: iphone
 level: power
 kind: feature
@@ -157,14 +158,14 @@ since: 0.24.0
 <!-- learn
 id: iphone-tower-switcher
 title: Switch towers from the status chip
-text: With several towers linked, tap the status chip atop **Now** to see them all and switch every tab.
+text: With several towers linked, tap the status chip atop every tab to see them all and switch every tab.
 area: iphone
 level: next
 kind: tip
 since: 0.28.3
 -->
 
-Settings → **Towers** lists your towers. **Add tower** scans another code (up to four); drag rows to reorder. **Unlink** (or **Forget**, for one that removed the phone or is long offline) deletes its data from the phone and says how many unsent changes it lost. With several, the status chip atop Now, Workbench and Calendar (**Acme Mac · online ▾**) lists them and the questions waiting on the others; a tap switches every tab.
+**Apps → Towers** lists your towers. **Add tower** scans another code (up to four); drag to reorder. **Unlink** (or **Forget**, for one that removed the phone or is long offline) deletes its data from the phone and says how many unsent changes it lost. With several, the status chip atop every tab lists them and their waiting questions; tap one to switch.
 
 On the Mac, **Remove…** next to a phone unlinks it. The phone keeps what it synced readable until you tap **Forget**. A phone on another Apple ID also leaves the Mac's iCloud sharing.
 

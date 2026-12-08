@@ -388,8 +388,10 @@ func TestSessionAttachmentCapability_MatchesTheCodexClient(t *testing.T) {
 	require.True(t, caps.Images)
 	cfg := &config.Config{}
 	cfg.AI.Provider = "codex"
-	var q chat.Querier = codexSessionClient(sessionWiring{cfg: cfg, database: db.OpenTestDB(t), dbPath: ":memory:",
+	c, err := codexSessionClient(sessionWiring{cfg: cfg, database: db.OpenTestDB(t), dbPath: ":memory:",
 		conv: &db.ChatConversation{ID: 1}, model: "m"})
+	require.NoError(t, err)
+	var q chat.Querier = c
 	_, ok := q.(interface{ SetImages([]string) })
 	require.True(t, ok, "the codex chat client takes images")
 }

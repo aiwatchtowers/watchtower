@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Заголовки экранов: было и стало</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit}
+</style>
+</helmet>
+<div style="width: 880px; height: 844px; box-sizing: border-box; padding: 40px; background: #FFFFFF; font-family: -apple-system, 'SF Pro Text', system-ui, sans-serif; color: #111114; display: flex; flex-direction: column; gap: 24px;">
+
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px;">
+    <div style="font-size: 22px; font-weight: 700;">Было</div>
+    <div style="font-size: 22px; font-weight: 700;">Стало</div>
+  </div>
+
+  <!-- row: Inbox -->
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px;">
+    <div style="background: #F2F2F7; border-radius: 20px; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 6px; height: 150px; box-sizing: border-box;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="height: 30px; padding: 0 10px; border-radius: 15px; background: #FFFFFF; font-size: 13px; display: flex; align-items: center;">MacBook Pro ⌄</span>
+        <div style="flex-grow: 1;"></div>
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#0A62D0" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>
+      </div>
+      <div style="font-size: 34px; font-weight: 700; letter-spacing: -0.5px;">Now</div>
+      <div style="font-size: 13px; color: #6B6B73;">Updated 1 min ago</div>
+      <div style="font-size: 17px; font-weight: 600; color: #3C3C43;">Waiting for you · 3</div>
+    </div>
+    <div style="background: #F2F2F7; border-radius: 20px; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; height: 150px; box-sizing: border-box;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="height: 32px; padding: 0 12px; border-radius: 16px; background: #FFFFFF; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px;"><span style="width: 8px; height: 8px; border-radius: 4px; background: #2E9E5B;"></span>MacBook Pro ⌄</span>
+        <span style="font-size: 12px; color: #6B6B73;">synced 1 min ago</span>
+        <div style="flex-grow: 1;"></div>
+        <span style="width: 32px; height: 32px; border-radius: 16px; background: #FFFFFF; display: flex; align-items: center; justify-content: center;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#111114" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="font-size: 20px; font-weight: 700;">Waiting for you</span>
+        <span style="height: 22px; padding: 0 7px; border-radius: 11px; background: #C25400; color: #FFFFFF; font-size: 13px; font-weight: 700; display: flex; align-items: center;">4</span>
+      </div>
+      <div style="height: 34px; border-radius: 12px; background: #FFFFFF;"></div>
+    </div>
+  </div>
+
+  <!-- row: Workbench -->
+  <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 40px;">
+    <div style="background: #F2F2F7; border-radius: 20px; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 6px; height: 130px; box-sizing: border-box;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="height: 30px; padding: 0 10px; border-radius: 15px; background: #FFFFFF; font-size: 13px; display: flex; align-items: center;">MacBook Pro ⌄</span>
+        <div style="flex-grow: 1;"></div>
+        <span style="font-size: 22px; color: #0A62D0;">+</span>
+      </div>
+      <div style="font-size: 34px; font-weight: 700; letter-spacing: -0.5px;">Workbench</div>
+      <div style="font-size: 17px; font-weight: 600; color: #3C3C43;">watchtower</div>
+    </div>
+    <div style="background: #F2F2F7; border-radius: 20px; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; height: 130px; box-sizing: border-box;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="height: 32px; padding: 0 12px; border-radius: 16px; background: #FFFFFF; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px;"><span style="width: 8px; height: 8px; border-radius: 4px; background: #2E9E5B;"></span>MacBook Pro ⌄</span>
+        <div style="flex-grow: 1;"></div>
+        <span style="height: 32px; padding: 0 12px; border-radius: 16px; background: #0A62D0; color: #FFFFFF; font-size: 14px; font-weight: 600; display: flex; align-items: center;">+ Session</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span style="font-size: 20px; font-weight: 700;">watchtower</span>
+        <span style="font-size: 15px; color: #6B6B73; font-weight: 600;">3 sessions</span>
+      </div>
+      <div style="height: 20px; border-radius: 10px; background: #FFFFFF;"></div>
+    </div>
+  </div>
+
+  <!-- the rule -->
+  <div style="background: #F7F7FA; border-radius: 16px; padding: 18px 20px; display: flex; flex-direction: column; gap: 8px; font-size: 15px; line-height: 22px;">
+    <div style="font-weight: 700;">Правило для всех вкладок</div>
+    <div>• Большого заголовка-названия вкладки нет: где ты — видно по таб-бару, а 34 pt «Now / Workbench / Calendar» съедали ~90 pt сверху.</div>
+    <div>• Верхняя строка одна на все экраны: чип Мака со статусом и свежестью слева, одно главное действие справа (поиск, + Session, новый чат).</div>
+    <div>• Иерархию несут заголовки секций, 20 pt bold со счётчиком — это то, что реально читаешь.</div>
+    <div>• На вложенных экранах (карточка, сессия, чат) — обычный компактный заголовок 17 pt по центру и «назад».</div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":880,"height":844}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

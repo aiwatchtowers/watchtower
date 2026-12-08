@@ -8,12 +8,23 @@ public struct ChatProviderCaps: Equatable, Hashable, Sendable {
     public var pdfs: Bool
     public var readFolder: Bool
     public var claudeAITools: Bool
+    /// Every tool call of a chat run on this transport can be held for the owner (the table's `chat_gate`): the
+    /// chat's built-in commands, edits and fetches need it.
+    /// nil: the row does not say (an older daemon), and nothing is asserted from it.
+    public var chatGate: Bool? // swiftlint:disable:this discouraged_optional_boolean
 
-    public init(images: Bool = false, pdfs: Bool = false, readFolder: Bool = false, claudeAITools: Bool = false) {
+    public init(
+        images: Bool = false,
+        pdfs: Bool = false,
+        readFolder: Bool = false,
+        claudeAITools: Bool = false,
+        chatGate: Bool? = nil // swiftlint:disable:this discouraged_optional_boolean
+    ) {
         self.images = images
         self.pdfs = pdfs
         self.readFolder = readFolder
         self.claudeAITools = claudeAITools
+        self.chatGate = chatGate
     }
 
     /// The transport takes any binary attachment (an image or a PDF).
@@ -107,7 +118,7 @@ public struct ChatRoutingCatalog: Equatable, Sendable {
         self.init(providers: routing.providers.map { row in
             Provider(id: row.id, displayName: row.displayName, reservePeer: row.reservePeer, models: models[row.id] ?? [],
                      caps: ChatProviderCaps(images: row.images, pdfs: row.pdfs, readFolder: row.readFolder,
-                                            claudeAITools: row.claudeAITools))
+                                            claudeAITools: row.claudeAITools, chatGate: row.chatGate))
         }, status: routing.status, statusError: routing.error)
     }
 

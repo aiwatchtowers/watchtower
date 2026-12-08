@@ -53,8 +53,17 @@ package enum WatchmanJournalCopy {
 
     // MARK: Home
 
+    /// Home's one line (Home switches spec §5): "Night: 4 decisions · 1
+    /// unsure"; "1 decision" in the singular; the unsure part left out at 0.
     package static func homeRow(_ counts: WatchmanNightCounts) -> String {
-        "Overnight Watchman decided \(counts.decided) — \(counts.unsure) unsure, \(counts.waiting) waiting for you"
+        let parts = homeRowParts(counts)
+        return parts.unsure.map { "\(parts.decisions) · \($0)" } ?? parts.decisions
+    }
+
+    /// `homeRow`'s two parts, so the view can draw the unsure part amber.
+    package static func homeRowParts(_ counts: WatchmanNightCounts) -> (decisions: String, unsure: String?) {
+        let decisions = "Night: \(counts.decided) \(counts.decided == 1 ? "decision" : "decisions")"
+        return (decisions, counts.unsure > 0 ? "\(counts.unsure) unsure" : nil)
     }
 
     // MARK: Nights
@@ -227,6 +236,8 @@ package enum WatchmanJournalCopy {
     package static let undo = "Undo"
     /// The card's line once the owner reopened a task Watchman closed.
     package static let undone = "You reopened this task — Watchman will not close it again"
+    /// The action line when Undo found the close no longer standing.
+    package static let undoNothing = "This task changed after Watchman closed it, so there is nothing to undo."
     package static let sending = "Sending your correction…"
 
     /// The card's line once the owner corrected it.

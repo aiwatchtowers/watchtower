@@ -14,6 +14,7 @@ import (
 
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionhost"
 	"watchtower/internal/sessionstate"
 )
 
@@ -39,6 +40,8 @@ type fakePort struct {
 	checks    []CheckAnswer
 	// onDeliver, when set, runs inside Deliver before it answers.
 	onDeliver func(DeliverRequest)
+	// err, when set, fails Deliver after the line was recorded.
+	err error
 }
 
 func newFakePort() *fakePort {
@@ -70,6 +73,9 @@ func (p *fakePort) Deliver(ctx context.Context, r DeliverRequest) (DeliverResult
 	defer p.mu.Unlock()
 	p.delivered = append(p.delivered, r)
 	p.checks = append(p.checks, check)
+	if p.err != nil {
+		return DeliverResult{}, p.err
+	}
 	return p.result, nil
 }
 
@@ -865,5 +871,41 @@ func TestAHeldLineOfAnAskNoLongerAnsweredIsSkipped(t *testing.T) {
 		if len(e.port.lines()) != 0 || heldCount(e.a) != 0 {
 			t.Fatalf("%s: lines = %d held = %d", status, len(e.port.lines()), heldCount(e.a))
 		}
+	}
+}
+
+// DeliverLineUnsure: a no_session that may follow a paste is unsure (the
+// host failed after the request went, or lost the run after the paste); a
+// no_session before any paste, or an error from before the request reached
+// the host, is sure.
+func TestAnswerer_DeliverLineUnsure(t *testing.T) {
+	if DeliverLostAfterPaste != sessionhost.LostAfterPaste {
+		t.Fatalf("DeliverLostAfterPaste = %q, the host says %q", DeliverLostAfterPaste, sessionhost.LostAfterPaste)
+	}
+	if DeliverReturnLost != sessionhost.ReturnLost {
+		t.Fatalf("DeliverReturnLost = %q, the host says %q", DeliverReturnLost, sessionhost.ReturnLost)
+	}
+	for _, c := range []struct {
+		name   string
+		result DeliverResult
+		err    error
+		unsure bool
+	}{
+		{name: "no session before the paste", result: DeliverResult{Outcome: DeliverNoSession}},
+		{name: "lost after the paste", result: DeliverResult{Outcome: DeliverNoSession, Reason: DeliverLostAfterPaste}, unsure: true},
+		{name: "return write failed after the paste", result: DeliverResult{Outcome: DeliverNoSession, Reason: DeliverReturnLost}, unsure: true},
+		{name: "not sent to the host", err: fmt.Errorf("%w: no connection", ErrDeliverNotSent)},
+		{name: "host failed after the request", err: errors.New("delivering into session: EOF"), unsure: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			s := e.seedAsk()
+			e.port.start(s.session)
+			e.port.result, e.port.err = c.result, c.err
+			got, unsure := e.a.DeliverLineUnsure(context.Background(), s.session, "x")
+			if got != DeliveryNoSession || unsure != c.unsure {
+				t.Fatalf("delivery = %q unsure %v, want no_session unsure %v", got, unsure, c.unsure)
+			}
+		})
 	}
 }

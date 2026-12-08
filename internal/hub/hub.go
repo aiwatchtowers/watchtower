@@ -749,10 +749,11 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
 	st.Impl, st.HubID, st.Phones = impl, hubID, len(devices)
-	var err error
-	if st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy, err = statusFacts(s.st, s.o.Desktop != nil); err != nil {
+	adoption, ident, sw, err := statusFacts(s.st, s.o.Desktop != nil)
+	if err != nil {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
+	st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy = adoption, ident, sw.switchedAt, sw.switchedBy
 	switch h := s.hub; {
 	case mode == policy.MobileOff:
 		st.Reason = ReasonPolicyOff
@@ -770,7 +771,12 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		if h.isPaused() || h.iCloudPaused() {
 			st.State = StatePaused
 		}
-		st.RelayDeviceID, st.Transport = h.relayID, string(h.tr.Kind())
+		st.RelayDeviceID = h.relayID
+		if h.sw != nil && sw.kind != "" {
+			st.Transport = sw.kind
+		} else {
+			st.Transport = string(h.tr.Kind())
+		}
 		st.Bridge = h.bridgeState()
 		st.CloudKit = h.cloudKitStatus()
 		st.Relay, st.PayingPhones, st.MailboxFullPhones = h.relayFacts(devices, devErr == nil)

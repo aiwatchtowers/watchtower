@@ -30,7 +30,11 @@ struct WorkbenchSessionsPanel: View {
             header
             OwnerAskStackSection(vm: vm, project: project)
             SessionStartNotice(vm: vm, projectID: project.id)
-            SessionsPanelSectionLabel(vm: vm, projectID: project.id)
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+                SessionsPanelSectionLabel(vm: vm, projectID: project.id)
+                // The workbench's Decisions screen (board #2640), beside its sessions.
+                SessionsPanelDecisionsButton(vm: vm, projectID: project.id)
+            }
                 .padding(.horizontal, 12)
                 .padding(.top, 4)
                 .padding(.bottom, 2)
@@ -206,6 +210,33 @@ struct SessionRowActions {
     var setTarget: ((TerminalSession, Int64?) -> Void)?
     /// The board tree the submenu is built from, per workbench.
     var targetRoots: (Int64) -> [WorkbenchBoardNode] = { _ in [] }
+}
+
+/// **Decisions** by the SESSIONS label: the workbench's decisions journal
+/// as a page screen over the workspace (board #2640); lit while it is open,
+/// a second click closes it.
+private struct SessionsPanelDecisionsButton: View {
+    @Bindable var vm: WorkbenchesViewModel
+    let projectID: Int64
+
+    var body: some View {
+        let isOpen = vm.pageScreen(projectID: projectID) == .decisions
+        Button {
+            if isOpen {
+                vm.closePageScreen(projectID: projectID)
+            } else {
+                vm.openDecisionsScreen(projectID: projectID)
+            }
+        } label: {
+            Label(SessionDecisionCopy.title, systemImage: SessionDecisionCopy.icon)
+                .font(.caption)
+                .foregroundStyle(isOpen ? Color.accentColor : .secondary)
+        }
+        .buttonStyle(.kitQuiet)
+        .fixedSize()
+        .help(isOpen ? "Close the decisions and show the workspace"
+                     : "The decisions this workbench's sessions made, and who made them")
+    }
 }
 
 /// The last start's one line (board #229): why a session started in the

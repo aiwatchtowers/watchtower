@@ -19,8 +19,35 @@ extension AppState {
             retryTower: { [weak self] in
                 guard let self, screenTower != nil else { return }
                 await towerClient.retry()
-            }
+            },
+            readFresh: { [weak self] in await self?.readHomeDismissFeed() },
+            reject: { [weak self] in await self?.rejectFromHome($0) ?? .failed },
+            refreshAfterDismiss: { [weak self] in await self?.refreshAfterHomeDismiss() },
+            hasTower: { [weak self] in self?.screenTower != nil }
         )
+    }
+
+    /// Dismiss's own whole read (`readAside`: no folder, no limit), never
+    /// the open Inbox's feed; nil with no tower or no answer.
+    func readHomeDismissFeed() async -> Feed? {
+        guard screenTower != nil else { return nil }
+        return await HomeInboxCenter.readAside(towerClient)
+    }
+
+    /// One Dismiss reject on the app's tower (`HomeInboxCenter.reject`);
+    /// with no tower it fails at once, never through the CLI.
+    func rejectFromHome(_ id: Int64) async -> HomeDismissStep {
+        await HomeInboxCenter.reject(id, tower: screenTower)
+    }
+
+    /// After a Dismiss run: the Inbox's view model when attached (its
+    /// refresh also refreshes the badge), else the badge.
+    func refreshAfterHomeDismiss() async {
+        if let strip = actionStripViewModel {
+            await strip.refresh()
+        } else {
+            await sidebarCountsViewModel?.refresh()
+        }
     }
 
     /// Brief of the day's Retry: the Inbox read for today's brief, Home's
@@ -65,7 +92,8 @@ extension AppState {
     }
 
     /// Home's "Inbox ›" (the Inbox as the owner left it), "N more ›" (All),
-    /// Review (the card's row) and a thread's Reply (its row and composer):
+    /// Older's "N more in Inbox ›" (All, the Older fold open), Review (the
+    /// card's row) and a thread's Reply (its row and composer):
     /// `ActionStripViewModel.openFromHome`, which never overwrites the
     /// owner's saved filter.
     func openInboxFromHome(_ destination: HomeInboxDestination) {
@@ -74,6 +102,7 @@ extension AppState {
         switch destination {
         case .inbox: return
         case .all: Task { await strip.openFromHome(cardID: nil, replyTo: nil) }
+        case .allOlder: Task { await strip.openFromHome(cardID: nil, replyTo: nil, openOlder: true) }
         case let .card(cardID): Task { await strip.openFromHome(cardID: cardID, replyTo: nil) }
         case let .reply(cardID, itemID): Task { await strip.openFromHome(cardID: cardID, replyTo: itemID) }
         }

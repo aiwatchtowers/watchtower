@@ -11,6 +11,8 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
+
+	"watchtower/internal/sessionagent"
 )
 
 // readChunk is the PTY read size; one read becomes one Output frame.
@@ -59,11 +61,12 @@ type session struct {
 	// held while waiting for anything but the write; taken before mu.
 	wmu sync.Mutex
 
-	mu     sync.Mutex // guards the fields below
-	modes  ModeTracker
-	conn   *conn
-	exited bool
-	code   *int
+	mu            sync.Mutex // guards the fields below
+	modes         ModeTracker
+	programStatus sessionagent.ProgramStatus
+	conn          *conn
+	exited        bool
+	code          *int
 	// reaped: cmd.Wait returned (the child is gone, its output may still
 	// drain). A Stop after this point finds the exit natural.
 	reaped bool
@@ -88,20 +91,25 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time) (*s
 	if err != nil {
 		return nil, fmt.Errorf("launch %s: %w", req.Executable, err)
 	}
+	var programStatus sessionagent.ProgramStatus
+	if a, ok := sessionagent.Of(req.Agent); ok {
+		programStatus = a.NewProgramStatus()
+	}
 	return &session{
-		key:       sessionKey{row: req.Row, run: req.Run},
-		scope:     req.Scope,
-		agent:     req.Agent,
-		profile:   ProfileFor(req.Agent),
-		launch:    launch,
-		pid:       cmd.Process.Pid,
-		startedAt: now,
-		ptmx:      ptmx,
-		cmd:       cmd,
-		ring:      NewRing(ringSize),
-		readDone:  make(chan struct{}),
-		signal:    killGroup,
-		afterFunc: time.AfterFunc,
+		programStatus: programStatus,
+		key:           sessionKey{row: req.Row, run: req.Run},
+		scope:         req.Scope,
+		agent:         req.Agent,
+		profile:       ProfileFor(req.Agent),
+		launch:        launch,
+		pid:           cmd.Process.Pid,
+		startedAt:     now,
+		ptmx:          ptmx,
+		cmd:           cmd,
+		ring:          NewRing(ringSize),
+		readDone:      make(chan struct{}),
+		signal:        killGroup,
+		afterFunc:     time.AfterFunc,
 	}, nil
 }
 
@@ -121,6 +129,9 @@ func (s *session) readLoop() {
 				s.ringWritten = nil
 			}
 			s.modes.Observe(chunk)
+			if s.programStatus != nil {
+				s.programStatus.Observe(chunk)
+			}
 			if s.conn != nil {
 				s.conn.send(Output, chunk)
 			}
@@ -214,17 +225,22 @@ func (s *session) bracketedPaste() bool {
 
 // infoLocked returns the session's list entry. The caller holds s.mu.
 func (s *session) infoLocked() SessionInfo {
+	var permissionPrompt *bool
+	if !s.reaped && !s.exited && s.programStatus != nil {
+		permissionPrompt = s.programStatus.PermissionPrompt()
+	}
 	return SessionInfo{
-		Row:         s.key.row,
-		Run:         s.key.run,
-		Pid:         s.pid,
-		StartedAtMs: s.startedAt.UnixMilli(),
-		Exited:      s.exited,
-		Code:        s.code,
-		Scope:       s.scope,
-		Launch:      s.launch,
-		Agent:       s.agent,
-		Watched:     s.watched,
+		Row:                   s.key.row,
+		Run:                   s.key.run,
+		Pid:                   s.pid,
+		StartedAtMs:           s.startedAt.UnixMilli(),
+		Exited:                s.exited,
+		Code:                  s.code,
+		Scope:                 s.scope,
+		Launch:                s.launch,
+		Agent:                 s.agent,
+		Watched:               s.watched,
+		CodexPermissionPrompt: permissionPrompt,
 	}
 }
 

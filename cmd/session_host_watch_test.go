@@ -354,3 +354,54 @@ func TestSessionProbe_CodexBridgeAbortedTurnIsWaiting(t *testing.T) {
 	require.NoError(t, database.QueryRow(`SELECT agent_watch_issue FROM terminal_sessions WHERE id = ?`, row).Scan(&issue))
 	assert.False(t, issue.Valid)
 }
+
+// A denied tool has no PostToolUse. A subsequent failed model step also
+// skips Stop. The hook marker survives a subagent write and only its exact
+// rollout and turn can convert the stuck approval into an error.
+func TestCodexDeniedToolThenFailedTurn(t *testing.T) {
+	database, wb, rowID := codexRowFixture(t, codexTUISession)
+	stepClock(t)
+	_, err := database.MarkTerminalAgentRun(rowID, wb, codexTUISession, time.Now().Add(-time.Hour), "")
+	require.NoError(t, err)
+	_, err = database.SetTerminalTranscriptPath(rowID, wb, codexTUISession, codexTUIRollout)
+	require.NoError(t, err)
+	runCodexState(t, string(codexHookFixture(t, "user_prompt_submit")))
+	runCodexState(t, string(codexHookFixture(t, "permission_request")))
+	_, err = database.RecordTerminalAgentTurn(rowID, wb, codexTUISession, "child", true, time.Now())
+	require.NoError(t, err)
+
+	row, err := database.GetCodexWatchRow(rowID)
+	require.NoError(t, err)
+	require.NotEmpty(t, row.ApprovalTurnID)
+	require.Equal(t, "approval", row.State)
+	ended := sessionfeed.CodexTurn{Failed: true, TurnID: row.ApprovalTurnID, Error: "other", At: row.StateAt.Add(time.Second)}
+	foreign := ended
+	foreign.TurnID = codexExecSession
+	require.NoError(t, recordCodexPull(database, row, foreign))
+	require.Equal(t, "approval", storedAgentState(t, database, rowID))
+
+	stale := row
+	stale.TranscriptPath += ".old"
+	require.NoError(t, recordCodexPull(database, stale, ended))
+	require.Equal(t, "approval", storedAgentState(t, database, rowID))
+	stale = row
+	stale.StateAt = stale.StateAt.Add(-time.Millisecond)
+	require.NoError(t, recordCodexPull(database, stale, ended))
+	require.Equal(t, "approval", storedAgentState(t, database, rowID))
+
+	// A new permission can follow without an intervening PostToolUse. Its
+	// own turn ID and timestamp must win even if both states read approval.
+	runCodexState(t, codexPayload(t, "permission_request", map[string]any{"turn_id": codexExecSession}))
+	require.NoError(t, recordCodexPull(database, row, ended))
+	require.Equal(t, "approval", storedAgentState(t, database, rowID))
+	row, err = database.GetCodexWatchRow(rowID)
+	require.NoError(t, err)
+	require.Equal(t, codexExecSession, row.ApprovalTurnID)
+	ended.TurnID, ended.At = row.ApprovalTurnID, row.StateAt.Add(time.Second)
+
+	require.NoError(t, recordCodexPull(database, row, ended))
+	got := codexRow(t, database, rowID)
+	require.Equal(t, "waiting", got.AgentState.String)
+	require.NotNil(t, got.AgentFailure)
+	require.Equal(t, "other", got.AgentFailure.Error)
+}

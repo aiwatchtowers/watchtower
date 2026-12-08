@@ -185,12 +185,17 @@ struct DesignKitChatStyle: ChatUIStyle {
 
     private static let approvalFillOpacity = 0.06
 
-    /// The external or checklist icon, the title and the status, in caption type.
+    /// The external or checklist icon, the title and the status, in caption type; in the chat the kind's title is a
+    /// label before the action's headline, which then reads in the primary tone.
     func approvalHeader(_ header: ChatApprovalHeader) -> AnyView {
         AnyView(HStack(spacing: Spacing.compact) {
             Image(systemName: header.external ? "arrow.up.right.square" : "checklist")
                 .foregroundStyle(Color.accentColor)
-            Text(header.title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            if let label = header.label {
+                Text("\(label) ·").font(.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            Text(header.title).font(.caption.weight(.semibold))
+                .foregroundStyle(header.label == nil ? Color.secondary : Color.primary)
             Spacer()
             Text(header.status)
                 .font(.caption)

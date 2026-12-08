@@ -16,8 +16,8 @@ A service that needs you gets a banner on top with **Reconnect**, which opens th
 | **Google** | Connections → Google | Calendar events and the Gmail inbox, switched separately per account | Calendar, meeting prep, Day Plan, Briefings, Attention detection, Stream Digests, Ideas, Knowledge search |
 | **Email** | Connections → Email | New mail from an IMAP or Outlook mailbox | Knowledge search, Catch Up, Attention detection |
 | **Calendar** | Connections → Calendar | A CalDAV account or an ICS feed | Calendar, meeting prep, Day Plan |
-| **Jira** | Connections → Jira | Issues, boards, sprints, releases and comments of a Jira Cloud site; Confluence spaces you pick under the site on its **Accounts** page; boards on its **Boards** page | Targets, Workload, Blockers, Knowledge search, Ideas |
-| **Linear** | Connections → Linear | Issues, cycles and projects of the teams you select ([Linear](../features/linear.md)) | Blockers, weekly digest progress, the main chat; identifies you as the owner |
+| **Jira** | Connections → Jira | Issues, boards, sprints, releases and comments of a Jira Cloud site; Confluence spaces you pick under the site on its **Accounts** page; boards on its **Boards** page | Targets, Briefings, Digests, Knowledge search, Ideas |
+| **Linear** | Connections → Linear | Issues, cycles and projects of the teams you select ([Linear](../features/linear.md)) | Briefings, weekly digest progress, the main chat; identifies you as the owner |
 | **Quick Connections** | Connections → Quick Connections | Nothing is synced. The assistant can call an external tool server (MCP) you add, only when you ask in chat | The main chat. See [Quick Connections](../features/quick-connections.md) |
 
 Slack syncs in **Full**, through your workspace's own Watchtower app: one person sets it up, colleagues connect from its About page in Slack ([Slack Full](../features/slack-full.md)). Slack is read-only. The assistant sends a Slack message only after you approve it, and Slack may ask you to reconnect once to grant that permission. Why Watchtower asks for each Slack permission:

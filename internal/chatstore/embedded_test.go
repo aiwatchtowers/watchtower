@@ -249,3 +249,11 @@ func TestEmbeddedTurn_DeletedConversationMidTurnIsGone(t *testing.T) {
 	_, err = s.BeginEmbedded(context.Background(), conv, &text, "t2", "")
 	require.ErrorIs(t, err, ErrConversationGone)
 }
+
+// TestFailure_KeepsTheWorkbenchFolderCode (#2595 final review, codex P1-4):
+// an unreachable workbench folder is stored under its own code, so the card
+// asks to restore access instead of "Something went wrong".
+func TestFailure_KeepsTheWorkbenchFolderCode(t *testing.T) {
+	assert.Equal(t, chat.CodeWorkbenchFolderUnavailable,
+		Failure{Code: chat.CodeWorkbenchFolderUnavailable}.PersistenceCode())
+}

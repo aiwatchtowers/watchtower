@@ -25,6 +25,8 @@ package struct ClaudeSessionAgent: SessionAgent {
             cloudProviders: ["cloud_bedrock": cloud("Bedrock"), "cloud_vertex": cloud("Vertex"), "cloud_foundry": cloud("Foundry")])
     }()
 
+    package let reportsTerminalPermissionPrompt = false
+
     package var kind: AgentKind { .claude }
 
     package var caps: AgentSessionCaps {

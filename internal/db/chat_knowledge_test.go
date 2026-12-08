@@ -217,10 +217,12 @@ func TestListChatTurnsForIdeas_SkipsAskExplainChats(t *testing.T) {
 
 	plain := insertChatConversation(t, d, "", "")
 	explain := insertChatConversation(t, d, AskExplainContextType, "4:7")
+	discuss := insertChatConversation(t, d, SessionDecisionDiscussContextType, "4:8")
 	before := insertChatMessage(t, d, plain, "user", "we ship on Monday", old)
 	owner := insertChatMessage(t, d, explain, "user", "we decided to drop the cache", old)
 	insertChatMessage(t, d, explain, "assistant", "the ask means this", old)
 	attachChatImage(t, d, explain, owner, "shot.png")
+	insertChatMessage(t, d, discuss, "user", "why did we pick the queue", old)
 	after := insertChatMessage(t, d, plain, "user", "after", old)
 
 	got, err := d.ListChatTurnsForIdeas(0, cutoff.Format(time.RFC3339), 10)

@@ -384,6 +384,21 @@ func (db *DB) GetOwnerAskByID(id int64) (*OwnerAsk, error) {
 	return a, nil
 }
 
+// OwnerAskWorkbenchID is the workbench ask id belongs to, or ErrAskNotFound:
+// one column, for a caller that only routes by the ask (a chat resolving its
+// workbench on every tool call).
+func (db *DB) OwnerAskWorkbenchID(id int64) (int64, error) {
+	var wb int64
+	err := db.QueryRow(`SELECT project_id FROM owner_asks WHERE id = ?`, id).Scan(&wb)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("ask %d: %w", id, ErrAskNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("loading the workbench of ask %d: %w", id, err)
+	}
+	return wb, nil
+}
+
 func getOwnerAsk(q targetsQuerier, cols string, workbenchID, id int64) (*OwnerAsk, error) {
 	a, err := scanOwnerAsk(q.QueryRow(`SELECT `+cols+` FROM owner_asks a WHERE a.id = ? AND a.project_id = ?`, id, workbenchID))
 	if errors.Is(err, sql.ErrNoRows) {

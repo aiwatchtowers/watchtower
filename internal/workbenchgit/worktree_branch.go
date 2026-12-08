@@ -63,10 +63,10 @@ func BranchWorktree(ctx context.Context, o Options, branch string) (res Worktree
 	}
 	res.Branch, res.BaseBranch = branch, branch
 	res.Path = filepath.Join(p.topLevel, filepath.FromSlash(worktreesDir), slug)
-	if err := ensureExcludeLine(p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
+	if err := ensureExcludeLine(ctx, p.commonDir, "session worktrees", worktreeExcludeLine); err != nil {
 		res.Warning = clip("adding the exclude line: " + err.Error())
 	}
-	if err := ensureExcludeLine(p.commonDir, "include staging", includeStageExcludeLine); err != nil {
+	if err := ensureExcludeLine(ctx, p.commonDir, "include staging", includeStageExcludeLine); err != nil {
 		res.Warning = joinWarning(res.Warning, "adding the exclude line: "+err.Error())
 	}
 	_, code, err := r.run(ctx, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
@@ -88,7 +88,10 @@ func BranchWorktree(ctx context.Context, o Options, branch string) (res Worktree
 		res.Error = gitError(err)
 		return res
 	}
-	_, err = r.git(ctx, args...)
+	err = realWorktreesFolder(p.topLevel)
+	if err == nil {
+		_, err = r.git(ctx, args...)
+	}
 	unlock()
 	if err != nil {
 		res.Error = gitError(err)

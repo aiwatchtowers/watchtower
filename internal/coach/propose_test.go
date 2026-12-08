@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentreport"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
 	"watchtower/internal/prompts"
@@ -404,7 +405,7 @@ func TestFingerprint_ExistingFormatUnchanged(t *testing.T) {
 
 // sessionAddReply is a weekly reply with one valid add to the global session text.
 const sessionAddReply = `{"proposals":[{"title":"Short","why":"w","destination":"session","workbench_id":0,"prompt_id":"",` +
-	`"kind":"add","find":"","replace":"Keep answers short.","metric":"corrections","evidence":["s1","s2","s3"]}]}`
+	`"kind":"add","find":"","replace":"Keep answers short.","metric":"corrections","signal":"none","evidence":["s1","s2","s3"]}]}`
 
 func chatOpen(dests ...[2]string) []db.CoachProposal {
 	var out []db.CoachProposal
@@ -450,4 +451,173 @@ func TestProposer_ChatProposalsDoNotFillSlots(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, gen.calls, "chat proposals take no weekly slot")
 	assert.Contains(t, gen.user, "SLOTS: 3\n")
+}
+
+// signalProposal is one weekly proposal of a reply: an add to dest (global,
+// empty find) citing evidence, with signal and signalArg ("-" leaves the
+// signal field out).
+func signalProposal(dest, replace, signal, signalArg string, evidence ...string) string {
+	sig := ""
+	if signal != "-" {
+		sig = `"signal":` + strconv.Quote(signal) + `,"signal_arg":` + strconv.Quote(signalArg) + `,`
+	}
+	ev := make([]string, len(evidence))
+	for i, e := range evidence {
+		ev[i] = strconv.Quote(e)
+	}
+	return `{"title":"t ` + dest + `","why":"w","destination":"` + dest + `","workbench_id":0,"prompt_id":"",` +
+		`"kind":"add","find":"","replace":` + strconv.Quote(replace) + `,"metric":"corrections",` + sig +
+		`"evidence":[` + strings.Join(ev, ",") + `]}`
+}
+
+func signalReply(props ...string) string {
+	return `{"proposals":[` + strings.Join(props, ",") + `]}`
+}
+
+// signalInputs is proposeInputs with a fired H1 hint (its counter is
+// repeat_runs), a hint no signal counts (H2), an H6 whose counter stayed at 0
+// (it fired on cache cost alone) and ten more sessions s4-s13.
+func signalInputs() Inputs {
+	in := proposeInputs()
+	in.Signals = append(in.Signals,
+		Signal{Ref: "hint:H1@wb1", Kind: KindHint, WorkbenchID: 1, Text: "go test ran 4 times", counter: "repeat_runs"},
+		Signal{Ref: "hint:H2@wb1", Kind: KindHint, WorkbenchID: 1, Text: "a slow read"},
+		Signal{Ref: "hint:H6@wb1", Kind: KindHint, WorkbenchID: 1, Text: "cache cost"})
+	for i := 4; i <= 13; i++ {
+		in.Signals = append(in.Signals, Signal{Ref: "s" + strconv.Itoa(i), Kind: KindOwnerLine, WorkbenchID: 1, Text: "x"})
+	}
+	return in
+}
+
+// twelveSessions is s1-s12: as many refs as a proposal stores.
+func twelveSessions() []string {
+	var out []string
+	for i := 1; i <= maxEvidence; i++ {
+		out = append(out, "s"+strconv.Itoa(i))
+	}
+	return out
+}
+
+var threeSessions = []string{"s1", "s2", "s3"}
+
+func TestValidate_SignalStored(t *testing.T) {
+	got, err := Validate(signalReply(signalProposal("session", "Run one package.", "repeat_runs", "", threeSessions...)), signalInputs())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "repeat_runs", got[0].Signal)
+	assert.Empty(t, got[0].SignalArg)
+}
+
+func TestValidate_UnknownSignalRejected(t *testing.T) {
+	got, err := Validate(signalReply(
+		signalProposal("session", "Run one package.", "speed", "", threeSessions...),
+		signalProposal("chat", "Answer briefly.", "interrupts", "", threeSessions...)), signalInputs())
+	require.NoError(t, err)
+	require.Len(t, got, 1, "the unknown signal is dropped, the next proposal kept")
+	assert.Equal(t, DestChat, got[0].Destination)
+	assert.Equal(t, "interrupts", got[0].Signal)
+}
+
+func TestValidate_BadSignalArgRejected(t *testing.T) {
+	for _, c := range []struct{ signal, arg string }{{"denied", "git push"}, {"repeat_runs", "git"}, {"denied", strings.Repeat("a", 65)}} {
+		got, err := Validate(signalReply(signalProposal("session", "Run one package.", c.signal, c.arg, threeSessions...)), signalInputs())
+		require.NoError(t, err)
+		assert.Empty(t, got, "%s %q", c.signal, c.arg)
+	}
+	got, err := Validate(signalReply(signalProposal("session", "Run one package.", "denied", "git", threeSessions...)), signalInputs())
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "denied", got[0].Signal)
+	assert.Equal(t, "git", got[0].SignalArg)
+}
+
+func TestValidate_NoneWithHintEvidenceRejected(t *testing.T) {
+	got, err := Validate(signalReply(signalProposal("session", "Run one package.", "none", "", "hint:H1@wb1", "s1", "s2")), signalInputs())
+	require.NoError(t, err)
+	assert.Empty(t, got, "a hint whose counter names a signal cannot back an unmeasured edit")
+
+	// A counted hint past the stored evidence (the 13th ref) still counts.
+	got, err = Validate(signalReply(signalProposal("session", "Run one package.", "none", "",
+		append(twelveSessions(), "hint:H1@wb1")...)), signalInputs())
+	require.NoError(t, err)
+	assert.Empty(t, got, "every cited ref is checked, before the evidence cap")
+
+	// A fired hint cited without its workbench part, or a hint ref naming no
+	// hint, cannot back none either.
+	for _, bad := range []string{"hint:H1", "hint:H1@wbX", "hint:"} {
+		got, err = Validate(signalReply(signalProposal("session", "Run one package.", "none", "", "s1", "s2", "s3", bad)), signalInputs())
+		require.NoError(t, err)
+		assert.Empty(t, got, bad)
+	}
+
+	// A mapped hint whose counter stayed at 0 (H6 on cache cost alone) does
+	// not forbid none, like an unmapped one (H2).
+	for _, ev := range [][]string{threeSessions, {"ask:10#ag:1", "ask:11#bs:2", "ask:12#ck:1"},
+		{"hint:H2@wb1", "s1", "s2"}, {"hint:H6@wb1", "s1", "s2"}} {
+		got, err := Validate(signalReply(signalProposal("session", "Run one package.", "none", "", ev...)), signalInputs())
+		require.NoError(t, err)
+		require.Len(t, got, 1, ev)
+		assert.Equal(t, "none", got[0].Signal)
+	}
+}
+
+// Review Focus 4: a reply without a signal (an old prompt, a model that
+// skipped it) writes nothing and is no error.
+func TestValidate_ReplyWithoutSignalWritesNothing(t *testing.T) {
+	got, err := Validate(signalReply(signalProposal("session", "Run one package.", "-", "", threeSessions...)), signalInputs())
+	require.NoError(t, err)
+	assert.Empty(t, got)
+}
+
+func TestSignalFits(t *testing.T) {
+	byID := func(_, id string) string { return map[string]string{"T2": "denied"}[id] }
+	assert.False(t, signalFits("none", []string{"s1", " hint:T2@wb12 "}, byID))
+	assert.False(t, signalFits("none", []string{"hint:T2"}, byID), "no workbench part")
+	assert.False(t, signalFits("none", []string{"hint:T2@wbX"}, byID), "a bad workbench part")
+	assert.False(t, signalFits("none", []string{"hint:"}, byID), "a hint ref naming no hint")
+	assert.True(t, signalFits("none", []string{"hint:H6@wb12", "s1"}, byID))
+	assert.True(t, signalFits("denied", []string{"hint:T2@wb12", "hint:"}, byID))
+	assert.True(t, signalFits("none", nil, byID))
+}
+
+func TestHintID(t *testing.T) {
+	for ref, want := range map[string][2]string{"hint:T2@wb12": {"T2", "T2@wb12"}, "hint:T2": {"T2", "T2"},
+		"hint:T2@wbX": {"T2", "T2"}, "hint:T2@wb007": {"T2", "T2@wb7"}, "hint:": {"", ""}, "hint:@wb1": {"", ""}} {
+		id, key, ok := hintID(ref)
+		assert.True(t, ok, ref)
+		assert.Equal(t, want, [2]string{id, key}, ref)
+	}
+	_, _, ok := hintID("s1")
+	assert.False(t, ok)
+}
+
+// The weekly pass judges a cited hint by its own workbench: H6 fired on wb2
+// only, so wb1's H6 (shown with no signal) backs none, wb2's does not, and a
+// citation with no workbench, or of a workbench never shown H6, falls back to
+// fired on any workbench.
+func TestValidate_NoneJudgedPerWorkbench(t *testing.T) {
+	in := signalInputs()
+	in.Signals = append(in.Signals,
+		Signal{Ref: "hint:H6@wb2", Kind: KindHint, WorkbenchID: 2, Text: "compactions", counter: "compactions"})
+	for ref, keep := range map[string]bool{"hint:H6@wb1": true, "hint:H6@wb2": false, "hint:H6": false, "hint:H6@wbX": false,
+		"hint:H6@wb999": false} {
+		got, err := Validate(signalReply(signalProposal("session", "Run one package.", "none", "", "s1", "s2", "s3", ref)), in)
+		require.NoError(t, err)
+		if keep {
+			assert.Len(t, got, 1, ref)
+		} else {
+			assert.Empty(t, got, ref)
+		}
+	}
+}
+
+// TestCoachPrompt_SignalsMatchGo pins coach.propose's signal list to the
+// catalogue: every id the prompt names, with its label, and nothing Go refuses.
+func TestCoachPrompt_SignalsMatchGo(t *testing.T) {
+	tmpl := prompts.Defaults[prompts.CoachPropose]
+	for _, id := range []string{"repeat_runs", "fail_streaks", "serial_subagents", "owner_wait", "compactions",
+		"repeat_reads", "denied", "interrupts", "spec_findings", "none"} {
+		require.True(t, agentreport.ValidSignal(id, ""), id)
+		assert.Contains(t, tmpl, `"`+id+`" (`+agentreport.SignalLabel(id, "")+`)`, id)
+	}
 }

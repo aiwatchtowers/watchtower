@@ -346,3 +346,131 @@ func TestBuild_ClippedSlackDraftStillNeedsItsWorkspace(t *testing.T) {
 		t.Fatal("a pinned send needs no workspace")
 	}
 }
+
+// olderEdge are two stamps a second either side of testNow − 7 × 24 h: the
+// first is New, the second Older.
+var olderEdge = [2]string{
+	testNow.Add(-olderAge + time.Second).Format(stampLayout),
+	testNow.Add(-olderAge - time.Second).Format(stampLayout),
+}
+
+func cardsByID(feed api.Feed) map[string]api.Card {
+	out := map[string]api.Card{}
+	for _, c := range feed.Cards {
+		out[c.ID] = c
+	}
+	return out
+}
+
+// TestFeed_WaitingOlderSplitsAtSevenDays: an approval, a reminder and an
+// artifact's waiting thread rows are Older exactly when their stamp is
+// more than 7 × 24 h before the read; the folders sum their cards' part.
+func TestFeed_WaitingOlderSplitsAtSevenDays(t *testing.T) {
+	rows := `{"v":1,"blocks":[{"type":"list","title":"Threads","rows":[` +
+		`{"title":"New thread","ref":{"kind":"inbox_item","id":1}},{"title":"Old thread","ref":{"kind":"inbox_item","id":2}}]}]}`
+	d := seeded(t, []string{
+		`INSERT INTO agent_actions (id, tool, args_json, reason, status, created_at)
+			VALUES (1, 'create_target', '{"text":"New"}', 'New', 'pending', '` + olderEdge[0] + `')`,
+		`INSERT INTO agent_actions (id, tool, args_json, reason, status, created_at)
+			VALUES (2, 'create_target', '{"text":"Old"}', 'Old', 'pending', '` + olderEdge[1] + `')`,
+		`INSERT INTO reminders (id, note, remind_at) VALUES (1, 'New', '` + olderEdge[0] + `')`,
+		`INSERT INTO reminders (id, note, remind_at) VALUES (2, 'Old', '` + olderEdge[1] + `')`,
+		"INSERT INTO automations (id, slug, scope, path, name) VALUES (1, 'threads', 'personal', '/recipes/threads.md', 'Threads')",
+		"INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')",
+		`INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, created_at)
+			VALUES (1, 'C1', '1.0', 'U1', 'mention', '` + olderEdge[0] + `')`,
+		`INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, created_at)
+			VALUES (2, 'C1', '2.0', 'U1', 'mention', '` + olderEdge[1] + `')`,
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, blocks_json, created_at)
+			VALUES (1, 1, 1, 'inbox', 'Threads', 'Two threads.', '` + rows + `', '2026-11-16T08:00:00Z')`,
+	})
+	feed, err := Build(context.Background(), d, Options{Now: testNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := cardsByID(feed)
+	for _, pair := range [][2]string{{"a1", "a2"}, {"r1", "r2"}} {
+		fresh, old := cards[pair[0]], cards[pair[1]]
+		if fresh.Waiting != 1 || fresh.WaitingOlder != 0 {
+			t.Errorf("%s: waiting %d, older %d; want 1 and 0", fresh.ID, fresh.Waiting, fresh.WaitingOlder)
+		}
+		if old.Waiting != 1 || old.WaitingOlder != 1 {
+			t.Errorf("%s: waiting %d, older %d; want 1 and 1", old.ID, old.Waiting, old.WaitingOlder)
+		}
+	}
+	if r := cards["r2"].RefFacts; len(r) != 1 || !r[0].Older || r[0].Stamp != olderEdge[1] {
+		t.Errorf("r2's ref facts %+v, want older, stamped its remind_at", r)
+	}
+	if r := cards["r1"].RefFacts; len(r) != 1 || r[0].Older || r[0].Stamp != olderEdge[0] {
+		t.Errorf("r1's ref facts %+v, want new, stamped its remind_at", r)
+	}
+	art := cards["o1"]
+	if art.Waiting != 2 || art.WaitingOlder != 1 {
+		t.Errorf("o1: waiting %d, older %d; want 2 and 1", art.Waiting, art.WaitingOlder)
+	}
+	if f := art.RefFacts; len(f) != 2 || f[0].Older || !f[1].Older {
+		t.Errorf("o1's ref facts %+v, want new then older", f)
+	}
+	sum := map[int64]int{}
+	for _, c := range feed.Cards {
+		sum[c.FolderID] += c.WaitingOlder
+	}
+	for _, f := range feed.Folders {
+		if f.WaitingOlder != sum[f.ID] {
+			t.Errorf("folder %d: waiting_older %d, its cards sum %d", f.ID, f.WaitingOlder, sum[f.ID])
+		}
+	}
+}
+
+// TestFeed_FolderWaitingOlderSumsCards: over every shared case, each
+// folder's WaitingOlder is its cards' sum and never more than its Waiting.
+func TestFeed_FolderWaitingOlderSumsCards(t *testing.T) {
+	for _, c := range loadCases(t) {
+		d := seeded(t, c.Seed)
+		feed := buildCase(t, d, c, api.FeedRequest{TZ: c.Opts.TZ, Day: c.Opts.Day})
+		sum := map[int64]int{}
+		for _, card := range feed.Cards {
+			if card.WaitingOlder > card.Waiting {
+				t.Errorf("%s: %s waiting_older %d > waiting %d", c.Name, card.ID, card.WaitingOlder, card.Waiting)
+			}
+			sum[card.FolderID] += card.WaitingOlder
+		}
+		for _, f := range feed.Folders {
+			if f.WaitingOlder != sum[f.ID] || f.WaitingOlder > f.Waiting {
+				t.Errorf("%s: folder %d waiting_older %d, cards sum %d, waiting %d", c.Name, f.ID, f.WaitingOlder, sum[f.ID], f.Waiting)
+			}
+		}
+	}
+}
+
+// TestFeed_RefFactsStampIsTheRecordsTime: an inbox item ref is stamped
+// with its message time (its last news), an action ref with its
+// created_at, both RFC 3339 UTC.
+func TestFeed_RefFactsStampIsTheRecordsTime(t *testing.T) {
+	rows := `{"v":1,"blocks":[{"type":"list","rows":[` +
+		`{"title":"Thread","ref":{"kind":"inbox_item","id":1}},{"title":"Proposal","ref":{"kind":"action","id":1}}]}]}`
+	d := seeded(t, []string{
+		"INSERT INTO automations (id, slug, scope, path, name) VALUES (1, 'a', 'personal', '/recipes/a.md', 'A')",
+		"INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')",
+		`INSERT INTO inbox_items (id, channel_id, message_ts, sender_user_id, trigger_type, created_at, mentioned_at)
+			VALUES (1, 'C1', '1.0', 'U1', 'mention', '2026-11-14T08:00:00Z', '2026-11-15T09:30:00+02:00')`,
+		`INSERT INTO agent_actions (id, tool, args_json, reason, status, created_at)
+			VALUES (1, 'create_target', '{"text":"x"}', 'x', 'pending', '2026-11-13T07:00:00Z')`,
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, blocks_json, created_at)
+			VALUES (1, 1, 1, 'inbox', 'Rows', 'Rows.', '` + rows + `', '2026-11-16T08:00:00Z')`,
+	})
+	feed, err := Build(context.Background(), d, Options{Now: testNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := cardsByID(feed)["o1"].RefFacts
+	if len(f) != 2 {
+		t.Fatalf("ref facts %+v", f)
+	}
+	if f[0].Stamp != "2026-11-15T07:30:00Z" {
+		t.Errorf("inbox item stamp %q, want its mentioned_at in UTC", f[0].Stamp)
+	}
+	if f[1].Stamp != "2026-11-13T07:00:00Z" || f[1].Older {
+		t.Errorf("action ref %+v, want stamped 2026-11-13T07:00:00Z, not older", f[1])
+	}
+}

@@ -46,6 +46,14 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		}
 	default:
 	}
+	if a.req.Params.Always && a.req.Params.ApprovalVerb != api.ApprovalApprove {
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
+	}
+	if a.req.Params.Always && a.req.Params.ArgsSHA256 == "" {
+		// A rule outlives the call: Allow always binds the args the owner
+		// saw (AGENT-07), so it never goes without their digest.
+		return api.ActResult{}, a.refuse(api.CodeChanged, reasonChanged)
+	}
 	switch v := a.req.Params.ApprovalVerb; v {
 	case api.ApprovalApprove, api.ApprovalRetry:
 		if hub && len(a.req.Params.Patch) > 0 {
@@ -87,9 +95,25 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 	if row.Status != "pending" {
 		return a.decided(row)
 	}
-	ok, err := reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+	var ok bool
+	var ruleNote string
+	if a.req.Params.Always {
+		// Allow always (#2595): the rule lands with the approval; one that
+		// cannot be saved still allows the call once, its error on the row
+		// (Approval.RuleError).
+		var ruleErr error
+		ok, ruleErr, err = reg.ApproveSeenAlways(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+		if ruleErr != nil {
+			log.Printf("inbox: action %d allowed once, its rule not saved: %v", id, ruleErr)
+			ruleNote = ruleNotSavedNote(ruleErr)
+		}
+	} else {
+		ok, err = reg.ApproveSeen(ctx, id, a.req.Params.Patch, a.req.Params.ArgsSHA256)
+	}
 	var v *tools.ValidationError
 	switch {
+	case errors.Is(err, tools.ErrNoAlwaysRule):
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonUnsupported)
 	case errors.Is(err, tools.ErrArgsChanged):
 		return api.ActResult{}, a.refuse(api.CodeArgsChanged, "")
 	case errors.Is(err, tools.ErrNotFound):
@@ -107,9 +131,20 @@ func (a actor) approve(ctx context.Context, reg *tools.Registry, id int64, hub b
 	}
 	if t, known := reg.Get(row.Tool); known && t.AppliedBySession {
 		// Its chat session claims it (mayApplyHere): approved, run there.
-		return api.ActResult{Status: statusApplying}, nil
+		return api.ActResult{Status: statusApplying, Note: ruleNote}, nil
 	}
-	return a.runTool(ctx, reg, row, hub), nil
+	res := a.runTool(ctx, reg, row, hub)
+	if res.Note == "" {
+		res.Note = ruleNote
+	}
+	return res, nil
+}
+
+// ruleNotSavedNote is the partial success an Allow always answers when its
+// rule could not be saved: the call was allowed once (#2595). The phone
+// shows it as a notice, since its card leaves the list on the approve.
+func ruleNotSavedNote(ruleErr error) string {
+	return "Allowed once — the rule was not saved: " + ruleErr.Error()
 }
 
 // decided answers a decision on a row that is no longer pending: approved
@@ -171,8 +206,8 @@ const reasonNoRetry = "ask Tune to propose it again."
 // never both run the tool); a stuck Inbox target row's executing claim is
 // reclaimed first; executing (not stuck) or applied is already, with its
 // state; an older row of a button whose newer proposal is open, a rejected
-// row, a session-applied call and a failed row of a NoRetry tool are
-// refused (*ActionRefusal). A missing
+// row, a session-applied call, a failed row of a NoRetry tool and a settled
+// (dismissed) failed row are refused (*ActionRefusal). A missing
 // row is refused not_found.
 func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.AgentAction, api.ActResult, bool, error) {
 	row, err := d.GetAgentAction(id)
@@ -195,6 +230,12 @@ func RetryAction(d *db.DB, reg *tools.Registry, id int64, now time.Time) (*db.Ag
 	}
 	if known && t.NoRetry && row.Status == "failed" {
 		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeUnsupported, Reason: reasonNoRetry}
+	}
+	// A dismissed failed row is settled (db.TransitionAgentAction never moves
+	// it — a chat proposal a workbench merge closed): the state changed under
+	// the press. Registry.Apply refuses it too, for a press that raced it.
+	if row.Status == "failed" && row.DismissedAt != "" {
+		return nil, api.ActResult{}, false, &ActionRefusal{Code: api.CodeChanged}
 	}
 	switch row.Status {
 	case "approved", "failed":

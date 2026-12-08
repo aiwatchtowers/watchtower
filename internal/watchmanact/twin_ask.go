@@ -10,8 +10,10 @@ import (
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
+	"watchtower/internal/workbenchgit"
 )
 
 // Item outcomes the twin writes (watchman_items.outcome).
@@ -110,7 +112,7 @@ func askLimitReason(l watchman.HardLimit) string {
 // attempt that runs past it writes nothing (the item was retaken).
 func (t *Twin) handle(ctx context.Context, it db.WatchmanItem) {
 	j := &job{t: t, parent: ctx, it: it, lease: *it.LeaseUntil}
-	ctx, cancel := context.WithDeadline(ctx, j.lease)
+	ctx, cancel := context.WithTimeout(ctx, j.lease.Sub(j.now()))
 	defer cancel()
 	if it.Kind == "permission" {
 		j.permission(ctx)
@@ -514,13 +516,14 @@ func (t *Twin) startNext(ctx context.Context, it db.WatchmanItem, ask *db.OwnerA
 		return
 	}
 	brief := handoverBriefHead + db.WatchmanAskText(ask.Title, ask.Summary)
-	_, err = t.d.StartSession(ctx, it.WorkbenchID, it.TargetID, brief)
+	// Unattended, as every start Watchman makes (startForTarget).
+	_, err = t.d.StartSession(workbenchgit.WithUnattendedCheckout(ctx), it.WorkbenchID, it.TargetID, brief)
 	switch {
 	case err == nil:
 		t.setStartError(it.ID, startingMark, "")
 	case tries >= MaxAttempts:
 		log.Printf("watchman twin: item %d: the next session did not start, giving up", it.ID)
-		t.setStartError(it.ID, startingMark, watchman.Clip(startFailedPrefix+err.Error(), errorTextLimit))
+		t.setStartError(it.ID, startingMark, watchman.Clip(startFailedPrefix+logredact.Full(err), errorTextLimit))
 	default:
 		log.Printf("watchman twin: item %d: the next session did not start, retried next pass", it.ID)
 		t.setStartError(it.ID, startingMark, pendingStart)

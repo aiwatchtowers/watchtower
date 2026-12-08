@@ -112,3 +112,104 @@ func TestWorktreeCreate_SubfolderMissingFromHEADIsCreatedEmpty(t *testing.T) {
 	assert.DirExists(t, res.Cwd)
 	assert.Contains(t, res.Warning, "the workbench folder app/new is not in the commit; created it empty")
 }
+
+// symlinkedWorktreesFolder makes link (".claude" or ".claude/worktrees") in
+// dir a symlink to a fresh folder outside the repository, returned.
+func symlinkedWorktreesFolder(t *testing.T, dir, link string) string {
+	t.Helper()
+	outside := t.TempDir()
+	at := filepath.Join(top(t, dir), filepath.FromSlash(link))
+	require.NoError(t, os.MkdirAll(filepath.Dir(at), 0o755))
+	require.NoError(t, os.Symlink(outside, at))
+	return outside
+}
+
+// refusedThroughALink: the add was refused with the folder named, nothing
+// was made through the link and no worktree add ran.
+func refusedThroughALink(t *testing.T, res WorktreeResult, outside string, rec *recorder) {
+	t.Helper()
+	assert.False(t, res.Created, "%+v", res)
+	assert.Contains(t, res.Error, "not a real folder")
+	entries, err := os.ReadDir(outside)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing made through the link")
+	for _, c := range rec.argv() {
+		assert.False(t, len(c) > 1 && c[0] == "worktree" && c[1] == "add", "no worktree add")
+	}
+}
+
+// A placed worktree refuses a .claude or .claude/worktrees that is a
+// symlink: git's mkdir -p would follow it out of the repository (spec
+// 2026-12-02 §2b).
+func TestPlaceWorktree_RefusesSymlinkedWorktreesFolder(t *testing.T) {
+	for _, link := range []string{".claude", ".claude/worktrees"} {
+		t.Run(link, func(t *testing.T) {
+			dir := newRepo(t)
+			outside := symlinkedWorktreesFolder(t, dir, link)
+			rec := &recorder{}
+			res := CreateWorktree(context.Background(), options(dir, rec), WorktreeRequest{Slug: "x"})
+			refusedThroughALink(t, res, outside, rec)
+		})
+	}
+}
+
+func TestBranchWorktree_RefusesSymlinkedWorktreesFolder(t *testing.T) {
+	for _, link := range []string{".claude", ".claude/worktrees"} {
+		t.Run(link, func(t *testing.T) {
+			dir := newRepo(t)
+			outside := symlinkedWorktreesFolder(t, dir, link)
+			rec := &recorder{}
+			res := BranchWorktree(context.Background(), options(dir, rec), "feature")
+			refusedThroughALink(t, res, outside, rec)
+		})
+	}
+}
+
+func TestEnsureWorktree_RefusesSymlinkedWorktreesFolder(t *testing.T) {
+	for _, link := range []string{".claude", ".claude/worktrees"} {
+		t.Run(link, func(t *testing.T) {
+			dir := newRepo(t)
+			gitIn(t, dir, "branch", "wt/x")
+			outside := symlinkedWorktreesFolder(t, dir, link)
+			rec := &recorder{}
+			res := EnsureWorktree(context.Background(), options(dir, rec), filepath.Join(top(t, dir), ".claude", "worktrees", "x"), "wt/x")
+			refusedThroughALink(t, res, outside, rec)
+		})
+	}
+}
+
+// A repository with no .claude yet: the check makes the folders, and the
+// worktree lands under .claude/worktrees.
+func TestBranchWorktree_NoClaudeFolderYet(t *testing.T) {
+	dir := newRepo(t)
+	require.NoDirExists(t, filepath.Join(dir, ".claude"))
+	res := BranchWorktree(context.Background(), Options{Folder: dir}, "feature")
+	require.True(t, res.Created, "%+v", res)
+	assert.Equal(t, filepath.Join(dir, ".claude", "worktrees", "br-feature"), res.Path)
+	info, err := os.Lstat(filepath.Join(dir, ".claude", "worktrees"))
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+}
+
+// A .claude the check cannot read refuses the add; nothing is made.
+func TestBranchWorktree_UnreadableClaudeRefused(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 folder")
+	}
+	dir := newRepo(t)
+	claude := filepath.Join(dir, ".claude")
+	require.NoError(t, os.Mkdir(claude, 0o755))
+	require.NoError(t, os.Chmod(claude, 0))
+	t.Cleanup(func() { _ = os.Chmod(claude, 0o755) })
+	rec := &recorder{}
+	res := BranchWorktree(context.Background(), options(dir, rec), "feature")
+	assert.False(t, res.Created, "%+v", res)
+	assert.NotEmpty(t, res.Error)
+	for _, c := range rec.argv() {
+		assert.False(t, len(c) > 1 && c[0] == "worktree" && c[1] == "add", "no worktree add")
+	}
+	require.NoError(t, os.Chmod(claude, 0o755))
+	entries, err := os.ReadDir(claude)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing created")
+}

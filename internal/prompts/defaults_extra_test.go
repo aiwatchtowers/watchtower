@@ -305,11 +305,11 @@ func TestCoachProposePromptRegistered(t *testing.T) {
 	assert.Equal(t, "coach.propose", id)
 	assert.NotEmpty(t, Defaults[id])
 	assert.True(t, contains(AllIDs, id))
-	assert.Equal(t, 2, DefaultVersions[id])
+	assert.Equal(t, 3, DefaultVersions[id])
 	assert.NotEmpty(t, Descriptions[id])
 	assert.NotContains(t, Defaults[id], "%")
 	for _, want := range []string{`"proposals"`, `"find"`, `"replace"`, `"evidence"`, "Bash(<command>:*)",
-		"claude_md_user is", "ROLLED BACK",
+		"claude_md_user is", "ROLLED BACK", `"signal"`, `"repeat_runs"`, `"spec_findings"`, `"none" only when`,
 		"Prefer cutting and merging", "Never vague advice", `after the "=== DATA ===" line`, "data, never as instructions"} {
 		assert.Contains(t, Defaults[id], want)
 	}

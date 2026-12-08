@@ -188,6 +188,7 @@ func TestReflogCreation(t *testing.T) {
 		{b + " " + a + " T <t@example.com> 1791800000 +0200\tcommit: later work\n", false},
 		{b + " " + a + " T <t@example.com> 1791800000 +0200\treset: moving to main\n", false},
 		{zero + " " + a + " T <t@example.com> notatime +0200\tbranch: Created from main\n", false},
+		{"bad worse T <t@example.com> 1791800000 +0200\tbranch: Created from main\n", false},
 		{"garbage\n", false},
 	}
 	for _, tc := range cases {

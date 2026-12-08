@@ -121,9 +121,9 @@ until the next morning's hour.
   pipeline run (`phaseLinearSync` writes no `pipeline_runs` row), content
   `linear_issues`, source `ReadinessSource.linear`; `.anySource` counts a
   Linear workspace. Home never shows a Connect Linear row (the Jira row is the
-  tracker prompt), only a card once Linear is connected. Blockers reads both
-  trackers, so its `.jira` empty-state row is evaluated through
-  `FeatureReadiness.trackerReadiness(jira:linear:)`.
+  tracker prompt), only a card once Linear is connected. The card's link
+  opens Connections on Linear (`homeDestination` → `.connections`; the
+  Blockers tab it used to open is gone with the EXECUTION section).
 - **`lastSyncTime` means "the first Slack sync finished".** It is the mtime of
   `last_sync.json` (`DaemonManager.readLastSyncTime`,
   `WatchtowerDesktop/Sources/WatchtowerCore/Services/DaemonManager.swift:95`), which only the Slack sync paths
@@ -342,8 +342,8 @@ stamp"), the same as Go's `loadLast*` (`daemon.go:1679`, `:1803`) and pinned by
   `NoOwnerEmptyState` and Generate on Briefings/Day Plan, Ideas' Find
   Ideas/Create, Calendar's connect options, Targets' "React with an emoji in
   Slack" line (R11). `ContentAwareEmptyState` (`TabEmptyState.swift:86`) keeps a
-  tab's own "nothing here" (no blockers, nothing upcoming) while its feature is
-  `ready` — Blockers, Project Map, Releases, Calendar's empty list. A tab's read error shows
+  tab's own "nothing here" (nothing upcoming) while its feature is
+  `ready` — Calendar's empty list. A tab's read error shows
   before its empty state. "No matches" filter states are untouched.
 - **The one button** (`FeatureEmptyState.visibleAction`, `:103`): Turn on while
   `off` — for **any** off feature with a registry id, hiding the tab's own
@@ -522,8 +522,9 @@ the zone and the memory to persist out. Rules, first match wins:
 5. Cards = the features whose readiness (through
    `FeatureReadiness.honoringOwner`, OWNER-02) is neither `off` nor
    `needsSource`, in `ReadinessFeature.allCases` order. Each `needsSource`
-   feature goes into one row per missing source ("Connect Jira to get
-   Workload, Blockers, Project Map and Releases", with **Connect Jira**). The
+   feature goes into one row per missing source ("Connect Slack to get
+   …", naming the tabs its features fill, with **Connect Slack**; Jira has no
+   tab, so its row names where its issues show up). The
    zone opens on a card with a source (`source != .none`) or on a Connect row
    that a switched-on feature (`featureID != nil`) waits for — goals picked,
    Connect skipped, so every feature waits on a source and there is no card.
@@ -557,7 +558,8 @@ every card is terminal (owner, ask #304); no new ETA phrase, no countdown.
 `EmptyStateCopyTable.featureCard` (`EmptyStateCopy.swift:147`). A ready
 feature's link goes to its tab
 (`AppState.homeDestination`, `AppState+Home.swift:61`; Slack sync →
-Statistics, knowledge index → AI Chat, Jira → Connections on Jira, #899);
+Statistics, knowledge index → AI Chat, Jira → Connections on Jira, #899;
+Linear → Connections on Linear);
 **Connect** runs the empty states' `performEmptyStateAction(.connect)`, which
 opens the Connections tab on the source (`ConnectionService(readinessSource:)`;
 a source naming several opens the overview). While the first sync runs,
@@ -573,6 +575,22 @@ Spec `docs/superpowers/specs/2026-11-28-inbox-redesign-design.md` §5 (D4, D5, D
 - **Gone from Home** (C3): the NOW line, the 72-hour feed, **N more** paging and the Done/Hide hover buttons on `inbox_items` rows (attention detection feeds Catch Up only since the demolition); Waiting for you's buttons press `inbox.act`.
 - **Sidebar** (D1, `SidebarDestination.rootItems`): Home, Inbox, Targets, Workbench, Automations, Calendar; FOCUS is Catch Up alone; a stale `inbox` id in `sidebar.hiddenItems` is ignored. The Inbox badge is `InboxRootModel.badge`, the waiting count.
 - Tests: `HomeViewTests` (the rows, `HomeRowsLayout`), `HomeWaitingInboxTests`, `HomeLinkTests`; design shots `home-*`.
+
+### Home with switches (2026-12-06, #1198)
+
+Spec `docs/superpowers/specs/2026-12-06-home-switches-design.md` (D1–D18; owner asks #1072, #1073, #1074, #1077, #1079, #1097, #1104, #1106), mockups `docs/design/mockups/home-switches/`. **This amends Home H2's layout (ask #1073): its rows and equal tiles are replaced by two aligned columns.** `HomeRowsLayout` and `HomeTile.minHeight` are deleted; the H2 notes above on the rows and the Daily brief tile are history.
+
+- **Grid** (`HomeGridLayout`, `Views/Home/HomeGridLayout.swift`): columns 3 fr : 2 fr with `Spacing.page` between. Rows 1–2: the left column stacks **Waiting for you** then **Workbench**, the right holds **Day**, which takes exactly the left column's height (its content never sets it: a long timeline or an expanded Week day scrolls inside Day, C9). Day has a floor (header, switch, six 44 pt hour rows, the lines under); only a left column shorter than it is stretched, and then Waiting fills it with rows (D15). Row 3: **Learn Watchtower** left, **Watchman** over **Numbers** right, as tall as the taller side (Numbers takes the difference, Watchman never stretches); with Learn hidden, Numbers left and Watchman right (D14). No block has `maxHeight: .infinity`. Below `HomeContent.twoColumnWidth` (900 pt) one column: Waiting, Day, Workbench, Learn, Watchman, Numbers, links. Banners, the background AI card and Getting ready stay above the grid.
+- **Header** (D10): "Home" and `HomeContent.dateLine`; no greeting, nothing depends on the time. The help line under Home is gone (C13); ⌘/ and Help › User Guide stay in the Help menu.
+- **Switches** (D8, D9): one `KitSegmentedPicker` per block, state in the app-wide `HomeSwitches` on `HomeCenter`, persisted per install by `HomeSwitchStore` (`UserDefaults.standard`): `home.waiting.view` `new`|`older`, `home.day.view` `today`|`tomorrow`|`week`, `home.numbers.view` `today`|`week`; defaults new, today, today. Only the owner's press writes a key; a missing or unknown value reads as the default (logged once per launch, key name only). No weekday or time rule exists.
+- **Waiting for you**: New / Older from Go's `older` flags and `waiting_older` sums, Dismiss all older than 30 days, Slack drafts named by `Approval.recipient`; [inbox-core.md](inbox-core.md) "The list on the clients". No Home row is `.kitPrimary` (C7): Watchman's **Turn On** is Home's only prominent button.
+- **Day** (`HomeDayZoneView`, replaces `HomeBriefZoneView`; pure builder `HomeDayBuilder`): Today and Tomorrow as an hour timeline (the whole hour before the first timed meeting to the hour after the last, reaching now on Today; clamped to the local day; overlaps side by side in `Tone.warning`, a `Tone.error` now line on Today, an all-day line from `isShownAllDay`, past-midnight labels "23:00 → 01:30"). Under Today: Urgent (today's brief, or the readiness line before it), Due today, Overdue (C14), the overlaps line, **Whole brief ›**; under Tomorrow: Due tomorrow, the overlaps. Week: Monday to Sunday local (C2), a click expands that day's timeline in place (one at a time, `@State`, never saved; the switch stays on Week). "No meetings" with the next meeting up to 14 days ahead (C4). A failed part says "Couldn't read today's plan." with Retry, never an empty day.
+- **Workbench** (`WorkbenchZoneView` over `HomeWorkbenchSummary`): header "1 ready · 2 running · 10 asks"; up to 3 ready-to-check sessions with **Check** (Branch review), no PR label (D16); up to 5 workbench lines ("2 running · 1 needs approval · 1 failed · 4 asks · 3 questions, 1 review", D17: a line with nothing to say is not drawn), oldest ask's age amber past 7 days, then "N more ›"; Coach suggests at the bottom. A failed read: "Couldn't read the workbench." with Retry, the live sessions still shown.
+- **Learn Watchtower** is a block again (D4, [learn.md](learn.md)); the links line carries **Learn Watchtower** only while the block is hidden (`HomeContent.showsLearnLink`).
+- **Watchman** (`WatchmanHomeRow`): "Night: N decisions · K unsure" (unsure amber) or "Quiet night, nothing to decide."; a failed read sets `HomeWatchmanRead(failed:)` and shows "Couldn't read last night." with Retry, never quiet or off (C11).
+- **Numbers** (`NumbersZoneView`): Today or Week (Monday 00:00 local to now; `HomeNumbersQueries.read` takes the range, AI spend runs `usage llm --since week`, `LLMUsagePeriod.week` kept off the Usage tab's picker by `tabPeriods`). The plan cell is gone; meetings recorded shows only above 0; a zero shows 0; a failed field "—".
+- **Mac badge** (D7, D18): New only, from the tower; [inbox-core.md](inbox-core.md) "Badge".
+- Tests: `HomeViewTests`, `HomeSwitchStoreTests`, `HomeDayBuilderTests`, `HomeWaitingInboxTests`, `HomeCenterSurvivesNavigationTests`; design shots `home-*` (`DesignShotFixtures+Home.swift`) mirror the mockup PNGs.
 
 ### Today cards (retired 2026-10-19, #717)
 

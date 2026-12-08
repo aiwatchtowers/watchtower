@@ -42,7 +42,7 @@ var (
 const usageLLMBusy = 2 * time.Second
 
 func init() {
-	usageLLMCmd.Flags().StringVar(&flagUsageLLMSince, "since", "7d", "period: today, 7d or 30d")
+	usageLLMCmd.Flags().StringVar(&flagUsageLLMSince, "since", "7d", "period: today, week, 7d or 30d")
 	usageLLMCmd.Flags().BoolVar(&flagUsageLLMJSON, "json", false, "print JSON")
 	usageCmd.AddCommand(usageLLMCmd)
 }
@@ -189,12 +189,18 @@ func usageLLMSince(period string, now time.Time) (time.Time, error) {
 	case "today":
 		y, m, d := now.Local().Date()
 		return time.Date(y, m, d, 0, 0, 0, 0, time.Local), nil
+	case "week":
+		// Monday 00:00 local, whatever the locale's first weekday (Home's
+		// Numbers Week); time.Date normalises a day before the 1st.
+		y, m, d := now.Local().Date()
+		back := (int(now.Local().Weekday()) + 6) % 7
+		return time.Date(y, m, d-back, 0, 0, 0, 0, time.Local), nil
 	case "7d":
 		return now.Add(-7 * 24 * time.Hour), nil
 	case "30d":
 		return now.Add(-30 * 24 * time.Hour), nil
 	}
-	return time.Time{}, fmt.Errorf("--since must be today, 7d or 30d, not %q", period)
+	return time.Time{}, fmt.Errorf("--since must be today, week, 7d or 30d, not %q", period)
 }
 
 func runUsageLLM(cmd *cobra.Command, _ []string) error {

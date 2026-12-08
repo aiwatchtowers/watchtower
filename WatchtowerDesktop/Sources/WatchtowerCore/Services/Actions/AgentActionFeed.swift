@@ -54,6 +54,39 @@ package final class AgentActionFeed {
     private var observationTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var conversationID: Int64?
+    /// Polls only while a view draws its cards (`viewerAppeared`): an embedded panel's chat outlives its panel in the
+    /// app's center until the sweep, and a hidden panel has no card to keep fresh (#2595 fix round 1).
+    private let pollsOnlyWhileShown: Bool
+    private var viewers = 0
+
+    /// Workbench names by id, read with the rows: a chat's workbench-tool proposal pins `workbench_id` in its args,
+    /// which its card names by the workbench's name (#2595 carryover 6).
+    package private(set) var workbenchNames: [Int64: String] = [:]
+
+    nonisolated private static func read(_ db: Database, conversationID: Int64) throws -> ([AgentAction], [Int64: String]) {
+        let rows = try AgentActionQueries.fetchByConversation(db, conversationID: conversationID)
+        return (rows, try WorkbenchQueries.names(db, ids: workbenchIDs(rows)))
+    }
+
+    /// The workbenches the rows' proposals pin (`workbench_id` in their args): the only names a card asks for.
+    /// Only a row that can pin one is decoded (`mayPinWorkbench`); `decode` is the test seam.
+    package nonisolated static func workbenchIDs(
+        _ rows: [AgentAction],
+        decode: (AgentAction) -> Int64? = ActionSummaryLines.workbenchID(of:)
+    ) -> Set<Int64> {
+        Set(rows.filter(mayPinWorkbench).compactMap(decode))
+    }
+
+    /// Go pins `workbench_id` into a chat proposal's stored args (`tools.pinWorkbenchArg`, for a tool that accepts
+    /// it): a session-applied call (a built-in or connector call) never carries one, and a row whose args text does
+    /// not name the key cannot — neither is decoded (a built-in call's args can be megabytes of file content).
+    package nonisolated static func mayPinWorkbench(_ row: AgentAction) -> Bool {
+        row.tool != BuiltinCallProposal.tool && row.tool != ConnectorCallProposal.tool
+            && row.argsJSON.contains("\"workbench_id\"")
+    }
+
+    /// The poll runs (a test seam: a stopped feed, or a hidden panel's, polls no more).
+    package var isPolling: Bool { pollTask != nil }
 
     /// The verb is kept so the card retries what actually failed: a failed
     /// Reject must never turn into a button that approves.
@@ -61,7 +94,9 @@ package final class AgentActionFeed {
         package let verb: String
         package let message: String
 
-        package var isApprove: Bool { verb == "approve" }
+        package var isApprove: Bool { verb == "approve" || verb == AgentActionFeed.approveAlwaysVerb }
+        /// The failed press was Allow always: its Retry presses Allow always again (#2595).
+        package var isApproveAlways: Bool { verb == AgentActionFeed.approveAlwaysVerb }
 
         package init(verb: String, message: String) {
             self.verb = verb
@@ -74,8 +109,10 @@ package final class AgentActionFeed {
         cliRunner: CLIRunnerProtocol? = nil,
         automationsWake: (() async throws -> Void)? = nil,
         pollInterval: Duration = .seconds(30),
+        pollsOnlyWhileShown: Bool = false,
         pollSleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) {
+        self.pollsOnlyWhileShown = pollsOnlyWhileShown
         self.dbPool = dbPool
         self.cliRunner = cliRunner
         self.automationsWake = automationsWake
@@ -89,18 +126,24 @@ package final class AgentActionFeed {
         let pool = dbPool
         observationTask = Task { [weak self] in
             let observation = ValueObservation.tracking { db in
-                try AgentActionQueries.fetchByConversation(db, conversationID: conversationID)
+                try Self.read(db, conversationID: conversationID)
             }
             do {
-                for try await rows in observation.values(in: pool) {
+                for try await (rows, names) in observation.values(in: pool) {
                     guard !Task.isCancelled, let self else { break }
                     self.rows = rows
+                    self.workbenchNames = names
                     if !self.hasObserved { self.hasObserved = true }
                 }
             } catch {
                 self?.lastError = error.localizedDescription
             }
         }
+        if !pollsOnlyWhileShown || viewers > 0 { startPolling() }
+    }
+
+    private func startPolling() {
+        guard pollTask == nil, conversationID != nil else { return }
         let interval = pollInterval
         let pollSleep = pollSleep
         pollTask = Task { [weak self] in
@@ -110,6 +153,22 @@ package final class AgentActionFeed {
                 self?.refresh()
             }
         }
+    }
+
+    /// A view drawing this feed's cards appeared: a feed that polls only while shown starts its poll, after a read.
+    package func viewerAppeared() {
+        viewers += 1
+        guard pollsOnlyWhileShown, viewers == 1, conversationID != nil else { return }
+        refresh()
+        startPolling()
+    }
+
+    /// The last view drawing its cards went away: such a feed stops its poll (the observation stays).
+    package func viewerDisappeared() {
+        viewers = max(0, viewers - 1)
+        guard pollsOnlyWhileShown, viewers == 0 else { return }
+        pollTask?.cancel()
+        pollTask = nil
     }
 
     package func stop() {
@@ -133,9 +192,7 @@ package final class AgentActionFeed {
     package func refresh() {
         guard let conversationID else { return }
         do {
-            rows = try dbPool.read { db in
-                try AgentActionQueries.fetchByConversation(db, conversationID: conversationID)
-            }
+            (rows, workbenchNames) = try dbPool.read { db in try Self.read(db, conversationID: conversationID) }
         } catch {
             lastError = error.localizedDescription
         }
@@ -175,6 +232,21 @@ package final class AgentActionFeed {
         await run("approve", id: id, extra: pin + (patch.map { ["--patch", $0] } ?? []))
         await startWatchingIfTrack(id)
     }
+
+    /// Allow always on a chat's built-in call (#2595): the approve pinned to the digest the card showed, with the
+    /// rule its card offers saved in the same write (`actions approve --always`, or `inbox.act` `always`). A rule Go
+    /// could not save still allows the call once; the row's `result_json` carries the rule's error, which the card's
+    /// closed line shows ("Allowed once — the rule was not saved: …").
+    package func approveAlways(_ id: Int64, digest: String) async {
+        if let towerDecide {
+            await decide(Self.approveAlwaysVerb, id) { await towerDecide(.approveAlways(argsSHA256: digest), id) }
+            return
+        }
+        await run("approve", id: id, extra: ["--args-sha256", digest, "--always"], errorVerb: Self.approveAlwaysVerb)
+    }
+
+    /// The row error's verb of a failed Allow always (`RowError.isApproveAlways`).
+    nonisolated package static let approveAlwaysVerb = "approveAlways"
 
     /// The verb of a failed `tracks start` after an approved `create_track`:
     /// its error shows on the applied card.
@@ -242,6 +314,8 @@ package final class AgentActionFeed {
     /// feeds leave it nil and run `watchtower actions …`.
     package enum TowerDecision: Equatable, Sendable {
         case approve(argsSHA256: String, patch: String?)
+        /// Approve with the card's Allow always rule (`ActParams.always`).
+        case approveAlways(argsSHA256: String)
         case reject, retry, dismiss
     }
 
@@ -264,9 +338,11 @@ package final class AgentActionFeed {
 
     /// The rows "Approve all" covers. A session-applied call is left to its
     /// own card, which offers Approve only while its chat session holds it
-    /// and the call is readable.
+    /// and the call is readable. A Slack send is left to its own
+    /// **Approve & send** too: the owner's text edits and workspace pick live
+    /// on its card, and a bulk approve of the stored args would drop them.
     package func bulkApprovable(forTurn turnID: String) -> [AgentAction] {
-        cards(forTurn: turnID).filter { $0.isPending && !$0.isSessionApplied }
+        cards(forTurn: turnID).filter { $0.isPending && !$0.isSessionApplied && $0.tool != SlackSendProposal.tool }
     }
 
     /// One owner gesture over several rows: each row keeps its own error, so a
@@ -330,11 +406,12 @@ package final class AgentActionFeed {
     /// Clears only this row's error: another row's failure stays on its card.
     /// `lastError` is reset too — the `refresh()` below re-reports a read that
     /// still fails.
-    private func run(_ verb: String, id: Int64, extra: [String] = []) async {
+    private func run(_ verb: String, id: Int64, extra: [String] = [], errorVerb: String? = nil) async {
+        let failedVerb = errorVerb ?? verb
         rowErrors[id] = nil
         lastError = nil
         guard let runner = cliRunner ?? ProcessCLIRunner.makeDefault() else {
-            rowErrors[id] = RowError(verb: verb, message: CLIRunnerError.binaryNotFound.localizedDescription)
+            rowErrors[id] = RowError(verb: failedVerb, message: CLIRunnerError.binaryNotFound.localizedDescription)
             return
         }
         inFlight.insert(id)
@@ -344,7 +421,7 @@ package final class AgentActionFeed {
             completed = true
             if let env = try? JSONDecoder().decode(Envelope.self, from: data),
                let err = env.error, !err.isEmpty {
-                rowErrors[id] = RowError(verb: verb, message: err)
+                rowErrors[id] = RowError(verb: failedVerb, message: err)
             }
         } catch CLIRunnerError.nonZeroExit(Self.stateMovedExit, _) {
             // Exit 3 (an Inbox button's row): the row's state moved under
@@ -352,7 +429,7 @@ package final class AgentActionFeed {
             // refresh below draws the state the row is in now.
             completed = true
         } catch {
-            rowErrors[id] = RowError(verb: verb, message: error.localizedDescription)
+            rowErrors[id] = RowError(verb: failedVerb, message: error.localizedDescription)
         }
         inFlight.remove(id)
         // The CLI wrote on its own connection; the observation will never fire

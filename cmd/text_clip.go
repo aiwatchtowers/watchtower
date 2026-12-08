@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,6 +22,18 @@ func briefClip(s string, n int) string {
 // oneLine collapses every run of whitespace, line breaks included, to one
 // space.
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// inlineMarks are the inline Markdown marks plainInline drops.
+var inlineMarks = strings.NewReplacer("`", "", "**", "")
+
+// headingMark is a Markdown heading's lead at the start of a text.
+var headingMark = regexp.MustCompile(`^#{1,6}[ \t]+`)
+
+// plainInline is s without inline Markdown marks (code spans, bold) and
+// without the marks of a heading on its first line.
+func plainInline(s string) string {
+	return inlineMarks.Replace(headingMark.ReplaceAllString(strings.TrimSpace(s), ""))
+}
 
 // clipRunes cuts s to at most n runes.
 func clipRunes(s string, n int) string {

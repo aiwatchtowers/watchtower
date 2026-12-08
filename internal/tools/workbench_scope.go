@@ -1,9 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"watchtower/internal/db"
 )
@@ -31,4 +34,90 @@ func workbenchOf(_ context.Context, d *db.DB, b Binding) (*db.Workbench, error) 
 		return nil, fmt.Errorf("loading workbench %d: %w", b.WorkbenchID, err)
 	}
 	return p, nil
+}
+
+// workbenchArgOf resolves the workbench a call of t runs in when t takes the
+// workbench_id argument (AcceptsWorkbenchArg), and returns args without that
+// argument — the tool's own decoders refuse unknown fields — and b bound to
+// the workbench. A bound binding (a workbench session, a chat of a
+// workbench's target, automation or ask) takes the argument absent or equal
+// to its own and refuses another; an unbound chat must name one. The
+// workbench must exist: "workbench N no longer exists" otherwise, at Propose
+// and again at Apply (a chat row's pinned id). The reads marked
+// seesChatWorkbench (list_targets, get_target, search_knowledge,
+// get_knowledge_document) run in a bound chat as its workbench's session
+// does — only that workbench's targets and folder files (ask #2118, PROJ-01,
+// PROJ-08). Every other tool runs in a chat as in a chat with no workbench.
+func workbenchArgOf(ctx context.Context, d *db.DB, t *Tool, args json.RawMessage, b Binding) (json.RawMessage, Binding, error) {
+	if !t.AcceptsWorkbenchArg {
+		if !t.needsWorkbench && !t.seesChatWorkbench && KnownChatSurface(b.Surface) {
+			b.WorkbenchID = 0
+		}
+		return args, b, nil
+	}
+	id, rest, err := splitWorkbenchArg(args)
+	if err != nil {
+		return nil, b, err
+	}
+	switch {
+	case b.WorkbenchID != 0 && id != 0 && id != b.WorkbenchID:
+		who := "this chat"
+		if b.Surface == WorkbenchSurface {
+			who = "this session"
+		}
+		return nil, b, &ValidationError{Msg: fmt.Sprintf("%s works on workbench %d: leave %s out or pass %d",
+			who, b.WorkbenchID, workbenchIDArg, b.WorkbenchID)}
+	case b.WorkbenchID == 0 && id == 0:
+		return nil, b, &ValidationError{Msg: "name the workbench: call list_workbenches and pass its id as " + workbenchIDArg}
+	case b.WorkbenchID == 0:
+		b.WorkbenchID = id
+	}
+	if _, err := workbenchOf(ctx, d, b); err != nil {
+		return nil, b, err
+	}
+	return rest, b, nil
+}
+
+// splitWorkbenchArg takes workbench_id out of args: its value (0 when
+// absent) and the args without it — args unchanged when it is absent.
+func splitWorkbenchArg(args json.RawMessage) (int64, json.RawMessage, error) {
+	if len(bytes.TrimSpace(args)) == 0 || string(bytes.TrimSpace(args)) == "null" {
+		return 0, args, nil
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(args, &m); err != nil {
+		return 0, nil, &ValidationError{Msg: "arguments must be a JSON object"}
+	}
+	raw, ok := m[workbenchIDArg]
+	if !ok {
+		return 0, args, nil
+	}
+	var id int64
+	if err := json.Unmarshal(raw, &id); err != nil || id <= 0 {
+		return 0, nil, &ValidationError{Msg: workbenchIDArg + " must be a workbench id (list_workbenches)"}
+	}
+	delete(m, workbenchIDArg)
+	rest, err := json.Marshal(m)
+	if err != nil {
+		return 0, nil, fmt.Errorf("encoding the arguments: %w", err)
+	}
+	return id, rest, nil
+}
+
+// pinWorkbenchArg returns args with workbench_id set to id: the workbench a
+// chat's proposal was resolved to, kept in its stored args.
+func pinWorkbenchArg(args json.RawMessage, id int64) (json.RawMessage, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(args, &m); err != nil {
+		return nil, fmt.Errorf("pinning %s: the arguments are not an object: %w", workbenchIDArg, err)
+	}
+	if m == nil {
+		m = map[string]json.RawMessage{}
+	}
+	m[workbenchIDArg] = json.RawMessage(strconv.FormatInt(id, 10))
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil, fmt.Errorf("pinning %s: %w", workbenchIDArg, err)
+	}
+	return out, nil
 }

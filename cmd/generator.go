@@ -187,16 +187,25 @@ func buildQuerier(cfg *config.Config, opts transport.Options) ai.Provider {
 // returns a cleanup to run after the query drains (closing the tool-loop's
 // DB, if one was opened); the cleanup is a no-op otherwise.
 func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (ai.Provider, func(), error) {
+	return newQueryClientWith(cfg, dbPath, opts, aiFlagTools)
+}
+
+// newQueryClientWith is newQueryClient with the run's tool set given
+// (aiFlagTools, or "" for a routed leaf that drops the chat tools:
+// routedQueryLeaf).
+func newQueryClientWith(cfg *config.Config, dbPath string, opts transport.Options, toolSet string) (ai.Provider, func(), error) {
 	if err := aiconsent.Check(context.Background()); err != nil {
 		return nil, func() {}, err // BGAI-01, as newAIClientWithModel
 	}
 	// A connect run is never routed: no automatic fallback mid-setup (agent
 	// connect spec §8); a quota or provider failure surfaces as the turn's
 	// error, which the Desktop offers to retry.
-	if aiFlagTools != toolsConnect && toolRoutingEnabled(cfg, aiFlagModel) {
-		routed := newToolRouteProvider(cfg, func(actual *config.Config) (ai.Provider, func(), error) { return newQueryClient(actual, dbPath, opts) })
+	if toolSet != toolsConnect && toolRoutingEnabled(cfg, aiFlagModel) {
+		routed := newToolRouteProvider(cfg, func(actual *config.Config) (ai.Provider, func(), error) {
+			return routedQueryLeaf(actual, dbPath, opts, toolSet)
+		})
 		routed.readFolder = opts.ReadFolder
-		routed.capable = queryReserveCapable(cfg, dbPath, aiFlagTools, aiFlagSurface)
+		routed.capable = queryReserveCapable(cfg, dbPath, toolSet, aiFlagSurface, opts.ReadFolder)
 		return routed, func() {}, nil
 	}
 	noop := func() {}
@@ -204,19 +213,19 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 		return nil, noop, err
 	}
 	model := aiFlagModel
-	if aiFlagTools == toolsConnect && connectProbing() {
+	if toolSet == toolsConnect && connectProbing() {
 		// The S1 probe: Claude in Chrome's list_connected_browsers only, and
 		// no MCP server of ours — no connect tool, no socket, no token.
 		if err := connectProbeCheck(cfg.AI.Provider); err != nil {
 			return nil, noop, err
 		}
-		opts.DBPath, opts.Model = dbPath, model
+		opts.DBPath, opts.Model = childDBPath(dbPath), model
 		opts.BrowserProbe = true
 		// Nor does the probe's child inherit them from this process.
 		opts.ChildEnv = connectProbeEnv(os.Environ())
 		return buildQuerier(cfg, opts), noop, nil
 	}
-	if aiFlagTools == toolsConnect {
+	if toolSet == toolsConnect {
 		// A connect run: only `mcp --connect <service>`, never the Quick
 		// Connections nor runtime B; the browser comes from the row's
 		// Connect capability, never a provider name (LLMTRANSPORT-01).
@@ -225,7 +234,7 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 			return nil, noop, providers.CapabilityError(cfg.AI.Provider, providers.ToolPreflight,
 				errors.New("this provider cannot guide a connection"))
 		}
-		opts.DBPath, opts.Model = dbPath, model
+		opts.DBPath, opts.Model = childDBPath(dbPath), model
 		opts.MCPArgs = []string{"--connect", aiFlagConnectService}
 		opts.MCPEnvVars = []string{connectwire.SocketEnv, connectwire.TokenEnv}
 		opts.Browser = connectplay.Mode(aiFlagConnectMode) == connectplay.ModeBrowser && c.Connect == caps.ConnectBrowser
@@ -234,7 +243,7 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 	// Runtime B: a provider with no MCP child on a tool-bearing chat surface
 	// gets the in-process loop. Handled first so we never build (and
 	// discard) a plain client, nor resolve the model twice.
-	if aiFlagTools == "chat" && !providers.RunsChild(providers.ByID(cfg.AI.Provider).ID) {
+	if toolSet == "chat" && !providers.RunsChild(providers.ByID(cfg.AI.Provider).ID) {
 		if model == "" {
 			_, model = providers.ResolveModelsFor(cfg, cfg.AI.Provider)
 		}
@@ -254,8 +263,9 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 			ContextID:      aiFlagContextID,
 			TurnID:         aiFlagTurn,
 		}
+		binding.WorkbenchIDFunc = chatWorkbenchFunc(database, aiFlagContextType, aiFlagContextID, aiFlagChatWorkbench)
 		// The owner's Quick Connections, as the MCP-child transports get
-		// them; the automation editor gets none (quickConnectionsOn).
+		// them on every chat surface (quickConnectionsOn).
 		var ext []ai.ExternalMCPServer
 		if quickConnectionsOn(aiFlagSurface) {
 			ext = loadExternalMCPServersFrom(cfg, database, nil)
@@ -264,22 +274,92 @@ func newQueryClient(cfg *config.Config, dbPath string, opts transport.Options) (
 		return loop, func() { _ = database.Close() }, nil
 	}
 
-	opts.DBPath, opts.Model = dbPath, model
-	if aiFlagTools == "chat" {
+	opts.DBPath, opts.Model = childDBPath(dbPath), model
+	if toolSet == "chat" {
 		opts.MCPArgs = chatMCPArgs() // the MCP-child transports reach tools via the MCP subprocess
 		if quickConnectionsOn(aiFlagSurface) {
 			opts.ExternalMCP = loadExternalMCPServersWith(cfg, dbPath, quickConnectionEnv(cfg.AI.Provider))
 		}
 	}
-	return buildQuerier(cfg, opts), noop, nil
+	q := buildQuerier(cfg, opts)
+	if gate := wiringFor(cfg.AI.Provider).queryChatGate; aiFlagTools == "chat" && gate != nil && ai.ChatBuiltinsOn() {
+		// The chat's built-ins behind the owner's card (#2595).
+		gated, closeGate, err := gate(q, queryGateWiring{cfg: cfg, dbPath: dbPath, readFolder: opts.ReadFolder, warn: os.Stderr})
+		if err != nil {
+			return nil, noop, err
+		}
+		return gated, closeGate, nil
+	}
+	if sandboxed := wiringFor(cfg.AI.Provider).readFolderSandbox; opts.ReadFolder != "" && sandboxed != nil {
+		// A read-folder run without the gate still reads inside the file
+		// sandbox (#2595 final review I-1).
+		q, err := sandboxed(q, opts.ReadFolder, os.Stderr)
+		if err != nil {
+			return nil, noop, err
+		}
+		return q, noop, nil
+	}
+	return q, noop, nil
+}
+
+// folderDropsChatTools reports whether a read-folder run's chat tools are
+// dropped on provider: a provider without the chat gate (codex: its shell
+// reads under the sandbox with no press) runs the folder turn as it did
+// before the chat tools came, with no Watchtower write tool and no Quick
+// Connection (chat workbench parity spec 2026-12-03, P2). Only a routed run
+// reaches it: a pinned provider is refused up front (readFolderToolsErr).
+func folderDropsChatTools(readFolder, toolSet, provider string) bool {
+	return readFolder != "" && toolSet == "chat" && !providers.CapsOf(provider).ChatGate
+}
+
+// routedQueryLeaf builds a routed query's leaf for the selected provider:
+// with the run's tool set, or without the chat tools when the router picked
+// a provider that drops them for this folder run (a quota fallback from
+// claude to codex): the turn still runs, as a plain read-folder run.
+func routedQueryLeaf(actual *config.Config, dbPath string, opts transport.Options, toolSet string) (ai.Provider, func(), error) {
+	if !folderDropsChatTools(opts.ReadFolder, toolSet, actual.AI.Provider) {
+		return newQueryClientWith(actual, dbPath, opts, toolSet)
+	}
+	leaf, cleanup, err := newQueryClientWith(actual, dbPath, opts, "")
+	if err != nil {
+		return nil, cleanup, err
+	}
+	return toolsDroppedLeaf{leaf}, cleanup, nil
+}
+
+// toolsDroppedNote ends the system prompt of a folder turn whose chat tools
+// were dropped (routedQueryLeaf): the prompt the Desktop built still
+// describes the write tools and Quick Connections the turn was asked with.
+// Only what was dropped is named: the leaf keeps the read-only Watchtower
+// tools (`watchtower mcp --db-path`) beside the folder.
+const toolsDroppedNote = "\n\n=== THIS TURN RUNS WITHOUT WRITE TOOLS ===\n" +
+	"The provider answering this turn has no write or proposal tool and no Quick Connection, whatever the text " +
+	"above says: you cannot change anything or propose a change. You can still read the folder and use the " +
+	"read-only Watchtower tools."
+
+// toolsDroppedLeaf is a leaf built without the run's chat tools: every
+// query's system prompt gets toolsDroppedNote.
+type toolsDroppedLeaf struct{ ai.Provider }
+
+func (l toolsDroppedLeaf) Query(ctx context.Context, systemPrompt, userMessage, sessionID string) (<-chan ai.StreamChunk, <-chan error, <-chan string) {
+	return l.Provider.Query(ctx, systemPrompt+toolsDroppedNote, userMessage, sessionID)
+}
+
+func (l toolsDroppedLeaf) QuerySync(ctx context.Context, systemPrompt, userMessage, sessionID string) (string, *ai.Usage, error) {
+	return l.Provider.QuerySync(ctx, systemPrompt+toolsDroppedNote, userMessage, sessionID)
 }
 
 // queryReserveCapable is a routed query's reserve check: only a chat-tools
 // turn on a surface that mounts the owner's Quick Connections needs them to
-// work on the reserve provider.
-func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface string) func(string) (bool, error) {
+// work on the reserve provider — not a folder turn whose reserve drops the
+// chat tools (folderDropsChatTools), which reads no connection.
+func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface, readFolder string) func(string) (bool, error) {
 	return func(provider string) (bool, error) {
 		if provider == cfg.AI.Provider || toolSet != "chat" || !quickConnectionsOn(surface) {
+			return true, nil
+		}
+		if folderDropsChatTools(readFolder, toolSet, provider) {
+			// The leaf mounts no Quick Connection there: nothing to load.
 			return true, nil
 		}
 		database, err := db.Open(dbPath)
@@ -292,11 +372,11 @@ func queryReserveCapable(cfg *config.Config, dbPath, toolSet, surface string) fu
 }
 
 // quickConnectionsOn reports whether a chat surface mounts the owner's Quick
-// Connections. The automation editor carries only draft/save and read tools
-// (spec 2026-10-14 §14.5, D11) and the inbox Tune chat only its own (spec
-// 2026-11-28 §4); an external server may expose writes.
+// Connections: every chat surface does (the owner reversed D11 in asks #2068
+// and #2078). The QC-02 per-tool allowlist and the organization's policy still
+// bound what an external server may offer, writes included.
 func quickConnectionsOn(surface string) bool {
-	return surface != tools.AutomationEditorSurface && surface != tools.SurfaceInboxTuning
+	return tools.KnownChatSurface(surface)
 }
 
 // loadExternalMCPServers reads the owner's enabled external MCP connections
@@ -341,24 +421,7 @@ func loadExternalMCPServersFrom(cfg *config.Config, database *db.DB, codexEnv []
 		log.Printf("external MCP: listing enabled connections: %v", err)
 		return nil
 	}
-	// A reserved name is refused first: before the codex env probe reads its
-	// secret, and before any listing could start its server.
-	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
-		if !externalmcp.ReservedName(c.Name) {
-			return false
-		}
-		recordReservedName(database, c)
-		return true
-	})
-	// The organization's policy (#608) next, before any secret is read or
-	// server started; the QC-02 checks below still apply to the rest.
-	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
-		err := connectionPolicyError(c.Name, c.Kind, c.URL, c.Command)
-		if err != nil {
-			log.Printf("external connection %d (%s): not mounted: %v", c.ID, c.Name, err)
-		}
-		return err != nil
-	})
+	conns = dropUnmountable(database, conns)
 	var skipped map[int64]string
 	if codexEnv != nil {
 		skipped = codexEnvSkips(cfg, conns, codexEnv)
@@ -374,6 +437,29 @@ func loadExternalMCPServersFrom(cfg *config.Config, database *db.DB, codexEnv []
 		}
 	}
 	return servers
+}
+
+// dropUnmountable leaves out the enabled connections no chat launch mounts: a
+// reserved name first (before the codex env probe reads its secret, and
+// before any listing could start its server), then the organization's policy
+// (#608). The mount path and the reserve capability check share it, so a
+// connection that is never mounted never blocks a fallback.
+func dropUnmountable(database *db.DB, conns []db.ExternalConnection) []db.ExternalConnection {
+	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
+		if !externalmcp.ReservedName(c.Name) {
+			return false
+		}
+		recordReservedName(database, c)
+		return true
+	})
+	conns = slices.DeleteFunc(conns, func(c db.ExternalConnection) bool {
+		err := connectionPolicyError(c.Name, c.Kind, c.URL, c.Command)
+		if err != nil {
+			log.Printf("external connection %d (%s): not mounted: %v", c.ID, c.Name, err)
+		}
+		return err != nil
+	})
+	return conns
 }
 
 // codexEnvSkips are the stdio connections whose secret env a codex launch

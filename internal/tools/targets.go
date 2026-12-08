@@ -124,7 +124,7 @@ func NewCreateTarget() *Tool {
 		// "reaction": the seeded :white_check_mark: reaction command proposes it.
 		// "inbox": an Inbox card's target button; never a trust place, so
 		// its proposal always waits for the owner's Approve.
-		Surfaces: []string{"main", "reaction", AutomationSurface, InboxSurface},
+		Surfaces: append(AllChatSurfaces(), "reaction", AutomationSurface, InboxSurface),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			var a createTargetArgs
 			if err := decodeStrict(raw, &a); err != nil {

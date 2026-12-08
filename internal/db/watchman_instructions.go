@@ -9,7 +9,7 @@ import (
 )
 
 // Watchman instructions (00211, tuning spec §2): the owner's own words for a
-// handed session or target, and since 00218 the project goal of a
+// handed session or target, and since 00221 the project goal of a
 // workbench (scope 'workbench', ref_id = projects.id). Kept apart from
 // watchman_arming so Take back keeps them (D7). Written only by `watchman
 // arm --instructions-file` and `watchman instruct`; the last write wins. The twin reads them only for an

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"watchtower/internal/chat/connectorpolicy"
+	"watchtower/internal/db"
 	"watchtower/internal/tools"
 )
 
@@ -55,6 +56,24 @@ type ConnectorCall struct {
 	Input json.RawMessage
 }
 
+// BuiltinCall is one Claude Code built-in call (Bash, Edit, WebFetch, a Read
+// outside the chat's folder…) the gate holds for the owner's Allow (#2595):
+// a builtin_tool_call row.
+type BuiltinCall struct {
+	TurnID, Tool string
+	// Input is the request's input byte for byte: what runs once allowed.
+	Input json.RawMessage
+	// Cwd is the chat's folder the call runs in ("" when it has none).
+	Cwd string
+	// AlwaysKey and AlwaysLabel are the Allow always rule the card offers
+	// (connectorpolicy.AlwaysKey; "" = none); TouchesCredentials marks a
+	// call naming Watchtower's or the assistant's credentials.
+	AlwaysKey, AlwaysLabel string
+	TouchesCredentials     bool
+	// Reason is the policy's line for the card ("runs a command").
+	Reason string
+}
+
 // ActionSink is the gate's view of the agent_actions registry. The
 // implementation binds every row to one session token generated once per
 // `ai session` process (Binding.SessionToken) and passes it to every per-row
@@ -63,6 +82,8 @@ type ConnectorCall struct {
 type ActionSink interface {
 	// ProposeConnectorCall records a pending claude_ai_connector_call row.
 	ProposeConnectorCall(ctx context.Context, c ConnectorCall) (int64, error)
+	// ProposeBuiltinCall records a pending builtin_tool_call row.
+	ProposeBuiltinCall(ctx context.Context, c BuiltinCall) (int64, error)
 	// ActionStatus is the row's status (pending, approved, rejected, …).
 	ActionStatus(ctx context.Context, id int64) (string, error)
 	// ClaimApproved moves an approved row to executing and returns the
@@ -80,11 +101,14 @@ type ActionSink interface {
 	// request, the child gone); false when it was claimed or settled.
 	ExpireCall(ctx context.Context, id int64, reason string) (bool, error)
 	// ExpireOrphans fails the rows a previous session of this conversation
-	// (and any stale session) left open; it runs before the first spawn.
+	// (and any stale session) left open — connector and built-in calls; it
+	// runs at every gate start: the warm session's first spawn, every
+	// one-shot chat run.
 	ExpireOrphans(ctx context.Context) error
 }
 
-// GateOptions turns on the permission gate of a claude.ai-mode session.
+// GateOptions turns on the permission gate of a chat's Claude child: the
+// claude.ai-mode session's, and with Builtin every Claude chat run's.
 type GateOptions struct {
 	Sink ActionSink
 	// Publish is the conversation's publish dir: Write and the Artifact
@@ -97,7 +121,22 @@ type GateOptions struct {
 	// Disabled must be non-nil (empty = nothing switched off): a caller that
 	// failed to load the owner's switches must not pass nil, so a nil map
 	// refuses to start.
-	Policy          connectorpolicy.Policy
+	Policy connectorpolicy.Policy
+	// Builtin turns on the built-in branch (#2595): Claude Code's built-ins
+	// are decided against the chat's folders, the secret lists and the
+	// owner's Allow always rules, and an Ask becomes a builtin_tool_call
+	// card. Nil keeps the claude.ai-only table (every other built-in
+	// denied). It replaces Policy.Builtin.
+	Builtin *connectorpolicy.BuiltinContext
+	// LoadRules reads the owner's Allow always rules before each built-in
+	// decision, so a rule pressed mid-session matches the next call; nil
+	// keeps Builtin.Rules. A failed read decides with no rule (a card).
+	LoadRules func() ([]db.ChatToolRule, error)
+	// WorkDir is the child's effective working directory, recorded on each
+	// built-in card as the folder the call runs in — apart from Builtin's
+	// folder grants. The warm backend fills it from its own WorkDir; ""
+	// records Builtin.Cwd.
+	WorkDir         string
 	ApprovalTimeout time.Duration    // default GateApprovalTimeout
 	PollInterval    time.Duration    // default 1 s
 	Now             func() time.Time // default time.Now
@@ -203,6 +242,14 @@ type gate struct {
 	haltedHook func()
 }
 
+// workDir is the folder a built-in card says the call runs in.
+func (g *gate) workDir() string {
+	if g.opts.WorkDir != "" {
+		return g.opts.WorkDir
+	}
+	return g.policy.Builtin.Cwd
+}
+
 // newGate validates opts and binds the policy to the session.
 func newGate(opts GateOptions, turnID func() string, warn io.Writer) (*gate, error) {
 	if opts.Sink == nil {
@@ -231,6 +278,11 @@ func newGate(opts GateOptions, turnID func() string, warn io.Writer) (*gate, err
 		g.policy.PathCheck, g.policy.PublishDir = opts.Publish.Check, opts.Publish.Path()
 	}
 	g.policy.OwnArtifact, g.policy.OwnDoc = g.ownLink, g.ownLink
+	g.policy.Builtin = nil
+	if opts.Builtin != nil {
+		bc := *opts.Builtin
+		g.policy.Builtin = &bc
+	}
 	g.catalog = newConnectorCatalog()
 	g.policy.Catalog = g.catalog
 	return g, nil
@@ -297,7 +349,7 @@ func (g *gate) handle(p *claudeProc, req permissionRequest, w *gateWait) {
 			return
 		}
 	}
-	d := g.policy.Decide(call)
+	d := g.policyFor(call).Decide(call)
 	if reason := g.catalog.unavailableReason(); connector && d.Verdict == connectorpolicy.Deny && reason != "" {
 		d.Reason = reason // why no connector is listed, not "not one of this account's"
 	}
@@ -318,7 +370,7 @@ func (g *gate) handle(p *claudeProc, req permissionRequest, w *gateWait) {
 		}
 		g.answer(p, line)
 	case connectorpolicy.Ask:
-		g.ask(p, req, w)
+		g.ask(p, req, w, d)
 	default:
 		reason := d.Reason
 		if reason == "" {
@@ -326,6 +378,33 @@ func (g *gate) handle(p *claudeProc, req permissionRequest, w *gateWait) {
 		}
 		g.answer(p, permissionDenyLine(req.RequestID, reason))
 	}
+}
+
+// builtinCall reports whether the policy decides call by its built-in
+// branch (connectorpolicy.Policy.Decide's own routing): a built-in other
+// than Artifact, with the branch on.
+func (g *gate) builtinCall(call connectorpolicy.Call) bool {
+	return g.policy.Builtin != nil && call.Server == "" && call.Tool != "Artifact"
+}
+
+// policyFor is the policy one call is decided by: the gate's, with the
+// owner's Allow always rules read afresh for a built-in call (LoadRules).
+// A copy: the gate's own policy is shared by every request goroutine.
+func (g *gate) policyFor(call connectorpolicy.Call) connectorpolicy.Policy {
+	pol := g.policy
+	if !g.builtinCall(call) || g.opts.LoadRules == nil {
+		return pol
+	}
+	rules, err := g.opts.LoadRules()
+	if err != nil {
+		// Fail closed: no rule matches, so the call gets its card.
+		fmt.Fprintf(g.warn, "chat gate: reading the Allow always rules: %v\n", err)
+		rules = nil
+	}
+	bc := *pol.Builtin
+	bc.Rules = rules
+	pol.Builtin = &bc
+	return pol
 }
 
 // answerControl writes one control answer; a child that stopped reading is
@@ -382,13 +461,25 @@ func childGone(p *claudeProc) bool {
 	}
 }
 
-// ask proposes the call, shows the waiting step and waits for the owner.
-func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait) {
+// ask proposes the call (a built-in's as a builtin_tool_call card with the
+// decision's Allow always rule, anything else as a connector call), shows
+// the waiting step and waits for the owner.
+func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait, d connectorpolicy.Decision) {
 	if g.settledByStop(p, req, w) {
 		return
 	}
 	turn := g.turnID()
-	id, err := g.opts.Sink.ProposeConnectorCall(context.Background(), connectorCall(turn, req))
+	var id int64
+	var err error
+	if g.builtinCall(req.policyCall()) {
+		id, err = g.opts.Sink.ProposeBuiltinCall(context.Background(), BuiltinCall{
+			TurnID: turn, Tool: req.ToolName, Input: req.Input, Cwd: g.workDir(),
+			AlwaysKey: d.AlwaysKey, AlwaysLabel: d.AlwaysLabel, TouchesCredentials: d.TouchesCredentials,
+			Reason: builtinCallReason(d),
+		})
+	} else {
+		id, err = g.opts.Sink.ProposeConnectorCall(context.Background(), connectorCall(turn, req))
+	}
 	if err == nil && id <= 0 {
 		err = fmt.Errorf("invalid action id %d", id)
 	}
@@ -397,13 +488,26 @@ func (g *gate) ask(p *claudeProc, req permissionRequest, w *gateWait) {
 			"This call needs the owner's approval, but the approval card could not be created (%v). It was not sent.", err)))
 		return
 	}
-	select {
-	case p.events <- toolWaitEvent(turn, req.ToolUseID, id):
-	case <-w.stop:
-	case <-p.exited:
-	case <-p.stop:
+	// A one-shot run's child (StreamGate) has no event stream: its card
+	// shows from the row alone.
+	if p.events != nil {
+		select {
+		case p.events <- toolWaitEvent(turn, req.ToolUseID, id):
+		case <-w.stop:
+		case <-p.exited:
+		case <-p.stop:
+		}
 	}
 	g.await(p, req, w, id)
+}
+
+// builtinCallReason is a built-in card's line: the policy's reason, else a
+// fixed text (every row needs one).
+func builtinCallReason(d connectorpolicy.Decision) string {
+	if r := strings.TrimSpace(d.Reason); r != "" {
+		return r
+	}
+	return "needs the owner's OK"
 }
 
 // connectorCall is the row an asked request proposes.

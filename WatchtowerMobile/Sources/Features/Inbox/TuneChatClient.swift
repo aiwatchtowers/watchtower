@@ -263,10 +263,12 @@ final class TuneChatClient: ChatClient {
         guard !sender.isSending(request.conversationID) else {
             return .refused(code: "conversation_busy", message: ChatText.waitingForHub(host))
         }
-        // A fixed answer (a card's) carries no draft: nothing of the kept draft is settled by it.
+        // A fixed answer (a card's) carries no draft: nothing of the kept draft is settled by it; nor is it by a queued
+        // message, whose text left the field when it was queued.
         let draft = request.draft.map { ChatDraft(text: $0.text, quotes: $0.quoteDrafts) }
         let send = ChatSendCoordinator.Request(
-            conversationID: request.conversationID, text: request.text, draft: draft, restoresDraft: false, tune: true
+            conversationID: request.conversationID, text: request.text, draft: draft, restoresDraft: false, tune: true,
+            queued: request.draft?.queued ?? false
         )
         switch await sender.sendTurn(send, clientKey: request.clientKey) {
         case .applied: return .applied(.none)

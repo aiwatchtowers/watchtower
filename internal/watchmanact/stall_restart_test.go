@@ -1,8 +1,11 @@
 package watchmanact
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/db"
+	"watchtower/internal/logredact"
 )
 
 // restartEnv is a stallEnv whose target is armed and whose twin can stop and
@@ -331,6 +335,102 @@ func TestStall_AtCapWritesOneCardAndNoStop(t *testing.T) {
 	require.Equal(t, "the target keeps restarting — last cause: stalled session #"+itoa(e.session), card)
 }
 
+// The cap park re-reads the count and finds it below the cap (a start left
+// the window meanwhile): no cap card, no stall card, the stall stays open,
+// and the next tick restarts.
+func TestStall_CapRecheckUnderCapRetriesNextTick(t *testing.T) {
+	e := newRestartEnv(t)
+	for i := 0; i < MaxStartsPerDay; i++ {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+			StartedAt: stallT0}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	beforeCapPark = func() {
+		_, err := e.db.Exec(`DELETE FROM watchman_starts WHERE id = (SELECT MAX(id) FROM watchman_starts)`)
+		e.must(err)
+	}
+	t.Cleanup(func() { beforeCapPark = func() {} })
+	at := e.decide(e.stalledAfterThreePings())
+	beforeCapPark = func() {}
+	require.Empty(t, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.capCards(), "no cap card")
+	require.Zero(t, e.stallItemCount(), "no stall card")
+	require.Nil(t, e.row().ParkedAt, "the stall stays open")
+
+	e.check(at.Add(time.Second))
+	require.Equal(t, []int64{e.session}, e.stopped(), "the next tick restarts")
+	require.Len(t, e.placed(), 1)
+	require.Zero(t, e.stallItemCount())
+}
+
+// The second cap check, inside the start after the stop, finds the cap
+// changed on fresh reads: the stall is not parked, the owed-restart marker
+// stays, and the next tick starts the replacement.
+func TestStall_StaleCapAfterStopKeepsTheMarker(t *testing.T) {
+	e := newRestartEnv(t)
+	claim := func() {
+		_, ok, err := e.db.ClaimWatchmanStart(context.Background(), db.WatchmanStart{TargetID: e.target, Cause: db.WatchmanStartDrive,
+			StartedAt: stallT0}, MaxStartsPerDay, stallT0.Add(-startWindow))
+		e.must(err)
+		require.True(t, ok)
+	}
+	for i := 0; i < MaxStartsPerDay-1; i++ {
+		claim()
+	}
+	afterRestartPlace = func() { claim() } // the 10th start lands after the first check
+	beforeCapPark = func() {               // and leaves the window before the park re-reads
+		_, err := e.db.Exec(`DELETE FROM watchman_starts WHERE id = (SELECT MAX(id) FROM watchman_starts)`)
+		e.must(err)
+	}
+	t.Cleanup(func() { afterRestartPlace, beforeCapPark = func() {}, func() {} })
+	at := e.decide(e.stalledAfterThreePings())
+	afterRestartPlace, beforeCapPark = func() {}, func() {}
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.capCards())
+	require.Zero(t, e.stallItemCount(), "the stall is not parked")
+	require.Equal(t, stallRestarting, e.row().LastDelivery, "the owed-restart marker stays")
+
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick starts the replacement")
+	require.Zero(t, e.stallItemCount())
+	require.True(t, e.finished(e.session))
+}
+
+// The replacement's claim finds the target's armed target changed (its own
+// arming taken back and the target moved under armed R3 after the start's
+// live check, so its nearest armed target is R3 now): the stall is not
+// parked, the owed-restart marker stays, and the next tick restarts.
+func TestStall_ClaimMovedKeepsTheMarker(t *testing.T) {
+	e := newRestartEnv(t)
+	r3 := db.SeedTestWorkbenchTarget(t, e.db, e.wb, sql.NullInt64{}, "root 3")
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: r3, ArmedAt: stallT0, ArmedBy: "cli"}))
+	calls := 0
+	e.onLive = func() {
+		calls++
+		if calls == 2 { // inside the replacement's start, after its live check reads the old armed target
+			_, err := e.db.Exec(`UPDATE targets SET parent_id = ? WHERE id = ?`, r3, e.target)
+			e.must(err)
+			_, err = e.db.DeleteWatchmanArming("target", e.target)
+			e.must(err)
+		}
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	e.onLive = nil
+	require.Equal(t, 2, calls, "the decision's check and the start's")
+	require.Equal(t, []int64{e.session}, e.stopped())
+	require.Empty(t, e.placed())
+	require.Zero(t, e.stallItemCount(), "the stall is not parked")
+	require.Equal(t, stallRestarting, e.row().LastDelivery, "the owed-restart marker stays")
+	require.Zero(t, e.startRows(), "no claim was written")
+
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick restarts under R3")
+	require.Zero(t, e.stallItemCount())
+}
+
 // Retries spent for the restart: the start-failure card stands for the stall.
 func TestStall_RetriesSpentWritesOneCardAndNoStop(t *testing.T) {
 	e := newRestartEnv(t)
@@ -478,6 +578,20 @@ func TestStall_OtherTargetsSessionDoesNotBlock(t *testing.T) {
 	e.setLive(other, true)
 	e.decide(e.stalledAfterThreePings())
 	require.Len(t, e.placed(), 1)
+}
+
+// A restart refused with git's words (a logredact.DetailError) parks with
+// the whole reason on the owner's card (#2568).
+func TestStall_StartFailureParkKeepsTheFullReason(t *testing.T) {
+	e := newRestartEnv(t)
+	e.startErr = logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	e.decide(e.stalledAfterThreePings())
+	require.Contains(t, e.parkedReason(), "/planted-dir/planted-file")
+	require.Contains(t, logged.String(), "parked for the owner", "the park is logged")
+	require.NotContains(t, logged.String(), "planted", "FILES-01: the daemon log names no path")
 }
 
 func TestStall_StartFailsAfterStopParks(t *testing.T) {

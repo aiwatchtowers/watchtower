@@ -126,7 +126,7 @@ struct ArtifactPanelView: View {
                 .font(.system(.body, design: .monospaced))
                 .padding(6)
         } else if let draft = model.displayed, draft.kind == "html", draft.isComplete {
-            // Sandboxed: no network, no bridge, links open nothing (#535).
+            // Sandboxed: no network, no bridge; only the owner's click opens a web link, in the browser (#535, #1203).
             SandboxedHTMLView(content: .page(draft.content), reloadToken: htmlReload)
         } else if model.canComment, let rendered = model.comments.rendered, !rendered.text.isEmpty, let draft = model.displayed {
             // The latest version: one view to read and to comment on.

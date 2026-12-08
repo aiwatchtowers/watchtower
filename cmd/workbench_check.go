@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"watchtower/internal/agentfiles"
 	"watchtower/internal/agentkind"
+	"watchtower/internal/config"
 	"watchtower/internal/db"
 	"watchtower/internal/devpack"
 	"watchtower/internal/sessionagent"
@@ -87,7 +89,7 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	agent, flagErr := hookAgentFor(cmd, workbenchCheckFlagAgent)
 	if workbenchCheckFlagStopHook {
 		if flagErr == nil && launchHooks(agent) {
-			runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr())
+			runCodexStopHook(ctx, cmd.InOrStdin(), cmd.OutOrStdout(), cmd.ErrOrStderr(), false)
 			return nil
 		}
 		if flagErr != nil {
@@ -111,7 +113,7 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	if workbenchCheckFlagStaleDays <= 0 {
 		return errors.New("--stale-days must be positive")
 	}
-	_, database, err := openJiraCmdDB()
+	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		return err
 	}
@@ -119,6 +121,7 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	rep, err := checkWorkbench(ctx, database, id, workbenchcheck.Options{
 		StaleAfter: time.Duration(workbenchCheckFlagStaleDays) * 24 * time.Hour,
 		Network:    !workbenchCheckFlagNoNetwork,
+		CacheDir:   driftCacheDir(cfg),
 	})
 	if err != nil {
 		return err
@@ -128,6 +131,12 @@ func runWorkbenchCheck(cmd *cobra.Command, _ []string) error {
 	}
 	printCheckReport(cmd.OutOrStdout(), rep)
 	return nil
+}
+
+// driftCacheDir is where the drift check keeps its verdict cache: inside the
+// workspace, never inside a repository (PROJ-07).
+func driftCacheDir(cfg *config.Config) string {
+	return filepath.Join(cfg.WorkspaceDir(), "cache", "drift")
 }
 
 // checkWorkbench loads workbench id's board and checks each target in its
@@ -457,6 +466,7 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 	}
 	// database is nil until opened; the state write opens its own then.
 	var database *db.DB
+	var cacheDir string
 	defer func() {
 		if database != nil {
 			database.Close()
@@ -466,12 +476,14 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 		// Not under the hook's own budget: db.Open may be applying a migration,
 		// which our deadline must never cut off part-way (Claude Code's hook
 		// timeout still bounds the whole run).
-		if _, database, err = openJiraCmdDB(); err != nil {
+		var cfg *config.Config
+		if cfg, database, err = openJiraCmdDB(); err != nil {
 			fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
 			return
 		}
+		cacheDir = driftCacheDir(cfg)
 		turnEndErr := markStopTurnEnd(database, id, in)
-		if blocked := stopHookDrift(ctx, stdout, stderr, database, id); blocked {
+		if blocked := stopHookDrift(ctx, stdout, stderr, database, id, cacheDir); blocked {
 			// No state write follows to record it again and report it.
 			if turnEndErr != nil {
 				fmt.Fprintf(stderr, "watchtower: turn end not recorded: %v\n", turnEndErr)
@@ -482,14 +494,10 @@ func runStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer,
 	recordStopAgentState(stderr, database, id, in, at)
 }
 
-// runCodexStopHook is `workbench check --agent codex --stop-hook`, the Codex
-// Stop hook with runStopHook's contract: the drift check of the row's
-// workbench (once per stop: stop_hook_active skips it), then "waiting" on the
-// Codex row the hook runs in when the turn ends. No turn end is recorded
-// (Codex state hooks are synchronous, spec §4.3), and the state hooks are
-// there by construction: the whole hook set arrives in one launch and is
-// trusted in one batch, so this hook running proves they run (§6.3).
-func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) {
+// runCodexStopHook serves the current combined Stop and the drift check
+// still registered on older launches. Only the combined decision owns the
+// session's transition to waiting.
+func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, withAskGuard bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			fmt.Fprintf(stderr, "watchtower: board drift check failed: %v\n", r)
@@ -502,13 +510,21 @@ func runCodexStopHook(ctx context.Context, stdin io.Reader, stdout, stderr io.Wr
 		return
 	}
 	noteForeignCodexSession(stderr, row, in.SessionID, "Stop state")
-	_, database, err := openJiraCmdDB()
+	cfg, database, err := openJiraCmdDB()
 	if err != nil {
 		fmt.Fprintf(stderr, "watchtower: board drift check skipped%s: %v\n", stopStateLost(in.SessionID), err)
 		return
 	}
 	defer database.Close()
-	if !in.StopHookActive && stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64) {
+	if !withAskGuard {
+		// An older launch also runs this drift-only hook. Its independent
+		// decision cannot declare the session idle.
+		if !in.StopHookActive {
+			stopHookDrift(ctx, stdout, stderr, database, row.WorkbenchID.Int64, driftCacheDir(cfg))
+		}
+		return
+	}
+	if codexCombinedStopBlocked(ctx, stdout, stderr, cfg, database, row, in, at) {
 		return
 	}
 	if err := recordCodexStopState(database, row, in, at); err != nil {
@@ -596,16 +612,28 @@ var stopHookCheck = checkWorkbench
 
 // stopHookDrift runs the drift check and prints the block JSON when git
 // certainly disagrees with the board; true when it blocked the stop.
-func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.DB, id int64) bool {
+func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.DB, id int64, cacheDir string) bool {
+	return writeStopBlock(stdout, stopHookDriftReason(ctx, stderr, database, id, cacheDir))
+}
+
+func writeStopBlock(stdout io.Writer, reason string) bool {
+	if reason == "" {
+		return false
+	}
+	_ = json.NewEncoder(stdout).Encode(stopHookOutput{Decision: "block", Reason: reason})
+	return true
+}
+
+func stopHookDriftReason(ctx context.Context, stderr io.Writer, database *db.DB, id int64, cacheDir string) string {
 	ctx, cancel := context.WithTimeout(ctx, stopHookBudget)
 	defer cancel()
-	rep, err := stopHookCheck(ctx, database, id, workbenchcheck.Options{OpenOnly: true})
+	rep, err := stopHookCheck(ctx, database, id, workbenchcheck.Options{OpenOnly: true, CacheDir: cacheDir})
 	switch {
 	case errors.Is(err, db.ErrWorkbenchNotFound):
-		return false // a deleted workbench's leftover hook: nothing to say
+		return "" // a deleted workbench's leftover hook: nothing to say
 	case err != nil:
 		fmt.Fprintf(stderr, "watchtower: board drift check skipped: %v\n", err)
-		return false
+		return ""
 	case rep.Incomplete:
 		fmt.Fprintf(stderr, "watchtower: board drift check ran out of time after %s; only part of the board was checked\n", stopHookBudget)
 	case len(rep.Skipped) > 0:
@@ -613,10 +641,9 @@ func stopHookDrift(ctx context.Context, stdout, stderr io.Writer, database *db.D
 	}
 	findings := rep.BlockingFindings()
 	if len(findings) == 0 {
-		return false
+		return ""
 	}
-	_ = json.NewEncoder(stdout).Encode(stopHookOutput{Decision: "block", Reason: stopHookReason(id, findings)})
-	return true
+	return stopHookReason(id, findings)
 }
 
 // skippedFolders lists the folders whose branch checks did not run, as

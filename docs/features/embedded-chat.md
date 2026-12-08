@@ -42,7 +42,7 @@ See spec `docs/superpowers/specs/2026-10-02-chat-question-card-design.md`.
 
 ## Contracts
 
-- A draft-only surface never sends a `toolMode`. Only the target spec uses `.actions("target")`, and only when the provider is not ollama.
+- A draft-only surface never sends a `toolMode`. Since 2026-12-05 (chat workbench parity, [chat-workbench-parity.md](chat-workbench-parity.md)) only the Setup assistant is draft-only (AGENT-04); the target uses `.actions("target")`, the idea, track, meeting, Not clear?, spec review thread and reviewer chats `.actions(surface: "main")`, Code question `.actionsIfChatGate(surface: "main")` (a tool mode only on a provider whose capability row has `chat_gate`; a folder turn on one without it runs tool-free), and every one of them mounts Quick Connections. `ChatSurfaceSpec.feedDrawsActionCards` makes the engine hold an `AgentActionFeed` for the conversation (read at each tool step and turn end, polled every 5 s, stopped at `shutdown`) and `EmbeddedChatActionCards` draw the shared cards, **including the built-in call card (Allow / Allow always / Deny)**, under each reply; a memory chat holds no feed. A tool-mode turn whose reply is only proposals completes with a status line instead of an empty-reply error, and a failed receipt lookup ends it `tools_unverified` (no Retry).
 - `postTurn` runs only for a completed turn. A stopped or failed reply is never parsed (no half-streamed directive is ever applied).
 - `postTurn` is `async` (board #670): the target chat's execute-mode actions await the database writer there instead of blocking the main thread. Until it returns the turn is still live (`isStreaming`, its stream slot held) but no longer running (`isFinishing`), so Stop, a quit and a late stream event cannot end it twice and no other turn starts; the composer says "Applying the reply’s changes…" with Stop disabled, and a surface that deletes the conversation awaits `finished()` first; the reply is already on disk as `partial`, so a quit meanwhile keeps it as such.
 - Owner text is on disk before a turn is sent. If that write fails, nothing is sent and the text goes back to the composer. A `TargetBriefCenter` brief that never starts (that write failed, or the chat was busy) also lands in the target chat's composer, after any owner draft.
@@ -56,6 +56,8 @@ See spec `docs/superpowers/specs/2026-10-02-chat-question-card-design.md`.
 
 ## Limits
 
+- `EmbeddedChatReplay.historyUnreadableContextTypes` is a hand copy of Go's `boundConversation` list with no sync guard (follow-up).
+- Codex folder turns of the former draft-only chats stay tool-free; codex chats have no built-ins ([chat-workbench-parity.md](chat-workbench-parity.md)).
 - The target's action cards are still memory-only.
 - `TargetBriefCenter` runs count against the 3-turn limit.
 - Onboarding and the setup assistants own their (memory) engines directly: the window or sheet is their lifetime. They share the app's turn gate (`appState.embeddedChatCenter.gate`), and have no draft mirror, so nothing of theirs survives a restart.

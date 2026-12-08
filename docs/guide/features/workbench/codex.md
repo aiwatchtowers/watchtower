@@ -23,8 +23,8 @@ Differences from Claude Code you may notice:
 - A turn that stops on an error, such as a usage limit or a provider error, shows **Error: …** within a couple of seconds, for example "Error: usage limit exceeded". Your next prompt clears it. Watchtower reads this from Codex's session log, also while the app is closed.
 - When Watchtower cannot read that log, the session shows **Working · not watched** instead of a plain **Working**. Hover over it for the reason. Watching starts again with your next prompt. An automation waiting on such a session gets "not watched" right away and reports it; it never counts it as done.
 - A line you send from Workchat while Codex works waits for the end of the turn: Codex can open a form mid-turn that Watchtower cannot see.
-- Codex permission prompts are answered in the terminal only: no Workchat card, no answer from the iPhone.
-- Codex reports no idle prompt and no MCP form, so a Codex session sends no idle notice. **Settings → Features → Notifications** says **Idle notices are not available for Codex sessions.** under **Workbench notifications**.
+- With a Codex version that reports its terminal state, an automatic permission check shows **Working**. When Codex opens a permission dialog, the session shows **Needs approval**. Open the terminal on the Mac to answer it. With an older Codex or session host, Watchtower uses the permission request from the hook, which can also fire for automatic checks.
+- Idle notices rely on an idle hook that Codex does not provide. **Settings → Features → Notifications** shows **Idle notices are not available for Codex sessions.** under **Workbench notifications**.
 
 ## Using it
 <!-- learn

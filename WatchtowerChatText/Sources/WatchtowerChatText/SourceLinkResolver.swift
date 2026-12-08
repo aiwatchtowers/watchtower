@@ -6,11 +6,6 @@ import Foundation
 /// `PublishedLink.permits` it (#737); otherwise a `jira:<KEY>`
 /// ref resolves to its site's browse URL; every other url-less source
 /// stays unresolved (`ChatSourcesPanelView`'s documented v1 limit).
-///
-/// The browse-URL formula duplicates `JiraHelpers.browseURL` (app target,
-/// `Sources/Utilities/JiraHelpers.swift`) rather than sharing it: `WatchtowerCore`
-/// cannot depend on the app target, so this is a small, deliberate two-copy
-/// pin — `JiraHelpersTests` covers one side, `SourceLinkResolverTests` the other.
 public enum SourceLinkResolver {
     public static func url(for source: ChatSource, jiraSiteURL: String?) -> URL? {
         if source.kind == PublishedLink.sourceKind {

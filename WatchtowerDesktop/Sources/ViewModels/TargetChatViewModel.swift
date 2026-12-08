@@ -203,7 +203,7 @@ final class TargetChatViewModel {
             store: DatabaseEmbeddedChatStore(dbPool: dbManager.dbPool, writes: writes, conversationID: conversationID),
             aiService: aiService ?? WatchtowerAIService(),
             gate: EmbeddedStreamGate(),
-            provider: Constants.aiProviderID()
+            currentProvider: Constants.aiProviderID
         )
         engine.update(spec: makeSpec(conversationID: conversationID))
         // The tab container keeps this engine as long as it keeps this VM:
@@ -283,6 +283,7 @@ final class TargetChatViewModel {
                 guard let self else { return Self.closedChat("system prompt", "") }
                 return Self.buildSystemPrompt(target: self.target, dbPool: dbPool, toolsAvailable: tools)
             },
+            actionCardsInChat: true,
             turnPrompt: { [weak self] input in self?.turnPrompt(input) ?? Self.closedChat("turn prompt", input.text) },
             postTurn: { [weak self] input in
                 guard let self else {
@@ -436,11 +437,12 @@ final class TargetChatViewModel {
             // Only drafts before a tool call: the notice below says why.
             displayText = "(no action proposed after the tool call)"
         } else {
-            // Only registry tool calls (their proposals were written by the
-            // chat-mode subprocess): name them, or this is an empty reply.
-            actionFeed.refresh()
-            let proposed = actionFeed.cards(forTurn: input.turnID).count
-            displayText = proposed > 0 ? "(proposed \(proposed) change(s) below)" : ""
+            // Only registry tool calls (their receipts were written by the
+            // chat-mode subprocess): the engine names them by status —
+            // done, failed or waiting on the cards below — or fails the
+            // empty reply. Their cards show at the turn's end
+            // (`turnFinished` refreshes the feed).
+            displayText = ""
         }
 
         let assistantMessageID = UUID(chatRowID: input.messageID)
@@ -746,9 +748,12 @@ final class TargetChatViewModel {
     So "convert sub-items into sub-tasks" = emit one create_child_target per item.
 
     === TASK ACTIONS ===
-    Creating or changing tasks works ONLY through the blocks below. You have NO
-    todo list and NO task tool — never use any built-in to-do/task/sub-agent tool.
-    To create or change anything, output a fenced block exactly like:
+    Changes to THIS task and its vertical line (its sub-tasks, sub-items and
+    parent chain) work ONLY through the blocks below. Any other work item goes
+    through the write tools under AGENT ACTIONS (when listed) as a card — never
+    as a block. You have NO todo list — never use any built-in
+    to-do/task/sub-agent tool.
+    To change this task or its vertical line, output a fenced block exactly like:
     ```watchtower-action
     { "type": "<action>", ...fields, "reason": "<why>" }
     ```
@@ -826,7 +831,9 @@ final class TargetChatViewModel {
     the directive implies. Findings beyond the mandate (sibling branches, other
     people's blockers) go into your prose reply, NEVER into actions. Never emit
     actions the owner did not ask for, and never create targets outside this
-    task's vertical line.
+    task's vertical line with an action block. When the owner asks for work
+    outside it (another task, an issue, a message), propose it with the write
+    tools when AGENT ACTIONS below lists them; without them, say so in prose.
 
     WHERE BLOCKS GO: write action blocks after your last tool call, at the end
     of your reply. A block written before a tool call is ignored, so after a
@@ -1051,7 +1058,7 @@ final class TargetChatViewModel {
             - list_targets / get_target — other targets and their links (resolve ids for link_target here).
             - get_person / list_people — people cards; list_tracks / list_digests / list_jira_issues — work context.
             - list_transcripts / get_transcript — recorded meeting transcripts.
-            \(ChatPromptRules.noLiveSourcesRule)
+            \(ChatPromptRules.toolModeSourcesRule)
             """
             : AgentToolsContract.noToolsBlock
         let linkSourceRule = toolsAvailable

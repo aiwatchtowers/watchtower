@@ -53,7 +53,7 @@ func TestCoachProposal_RoundTrip(t *testing.T) {
 	assert.Equal(t, 2, n)
 
 	base := 2.5
-	require.NoError(t, d.MarkCoachAccepted(id, "after edited", "", "", &base, 4, now.Add(time.Hour)))
+	require.NoError(t, d.MarkCoachAccepted(id, "after edited", "", "", CoachBaseline{Value: &base, N: 4}, now.Add(time.Hour)))
 	acc, err := d.ListCoachProposals("accepted")
 	require.NoError(t, err)
 	require.Len(t, acc, 1)
@@ -61,10 +61,10 @@ func TestCoachProposal_RoundTrip(t *testing.T) {
 	assert.Equal(t, 2.5, *acc[0].Baseline)
 	assert.Equal(t, 4, acc[0].BaselineN)
 	assert.Equal(t, "after edited", acc[0].AfterText)
-	assert.Error(t, d.MarkCoachAccepted(id, "x", "", "", nil, 1, now), "only from open")
+	assert.Error(t, d.MarkCoachAccepted(id, "x", "", "", CoachBaseline{N: 1}, now), "only from open")
 
 	v := 1.0
-	require.NoError(t, d.SetCoachVerdict(id, "works", &v, now.Add(2*time.Hour)))
+	require.NoError(t, d.SetCoachVerdict(id, "works", &v, nil, now.Add(2*time.Hour)))
 	got, err = d.GetCoachProposal(id)
 	require.NoError(t, err)
 	assert.Equal(t, "works", got.Verdict)
@@ -72,7 +72,7 @@ func TestCoachProposal_RoundTrip(t *testing.T) {
 	assert.Equal(t, 1.0, *got.VerdictValue)
 
 	// Only an accepted proposal takes a verdict.
-	assert.ErrorIs(t, d.SetCoachVerdict(global, "works", &v, now), ErrCoachStateChanged)
+	assert.ErrorIs(t, d.SetCoachVerdict(global, "works", &v, nil, now), ErrCoachStateChanged)
 
 	fps, err := d.CoachFingerprints()
 	require.NoError(t, err)
@@ -82,7 +82,7 @@ func TestCoachProposal_RoundTrip(t *testing.T) {
 	assert.ErrorIs(t, err, sql.ErrNoRows)
 
 	require.NoError(t, d.DecideCoachProposal(id, "accepted", "rolled_back", now))
-	assert.ErrorIs(t, d.SetCoachVerdict(id, "no_effect", nil, now), ErrCoachStateChanged)
+	assert.ErrorIs(t, d.SetCoachVerdict(id, "no_effect", nil, nil, now), ErrCoachStateChanged)
 }
 
 func TestInsertCoachProposal_DuplicateFingerprintIsNoop(t *testing.T) {
@@ -431,9 +431,9 @@ func TestCoachProposal_WrittenBranchAndMeasureFrom(t *testing.T) {
 	other, err := d.InsertCoachProposal(coachFixture("s1"), now)
 	require.NoError(t, err)
 	for _, id := range []int64{a, b, c, rolled, other} {
-		require.NoError(t, d.MarkCoachAccepted(id, "a\nb", "feature/x", "", nil, 0, now))
+		require.NoError(t, d.MarkCoachAccepted(id, "a\nb", "feature/x", "", CoachBaseline{}, now))
 	}
-	require.NoError(t, d.SetCoachVerdict(c, "too_little_data", nil, now.Add(31*24*time.Hour)))
+	require.NoError(t, d.SetCoachVerdict(c, "too_little_data", nil, nil, now.Add(31*24*time.Hour)))
 	require.NoError(t, d.DecideCoachProposal(rolled, "accepted", "rolled_back", now))
 
 	got, err := d.GetCoachProposal(a)
@@ -487,8 +487,8 @@ func TestCoachProposal_PRURLs(t *testing.T) {
 		return id
 	}
 	pr, plain, open := repo("p1"), repo("p2"), repo("p3")
-	require.NoError(t, d.MarkCoachAccepted(pr, "a", "main", "https://example.com/o/r/pull/1", nil, 0, now))
-	require.NoError(t, d.MarkCoachAccepted(plain, "a", "main", "", nil, 0, now))
+	require.NoError(t, d.MarkCoachAccepted(pr, "a", "main", "https://example.com/o/r/pull/1", CoachBaseline{}, now))
+	require.NoError(t, d.MarkCoachAccepted(plain, "a", "main", "", CoachBaseline{}, now))
 
 	got, err := d.GetCoachProposal(pr)
 	require.NoError(t, err)
@@ -519,4 +519,109 @@ func TestCoachProposal_PRURLs(t *testing.T) {
 	assert.ErrorIs(t, d.MarkCoachRolledBack(pr, "x", now), ErrCoachStateChanged, "only from accepted")
 	assert.ErrorIs(t, d.MarkCoachRolledBack(open, "", now), ErrCoachStateChanged, "an open row")
 	require.NoError(t, d.MarkCoachRolledBack(plain, "", now))
+}
+
+func coachF(v float64) *float64 { return &v }
+
+func TestCoachProposal_SignalRoundTrip(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	p := coachFixture("fp-signal")
+	p.Signal, p.SignalArg = "denied", "git"
+	id, err := d.InsertCoachProposal(p, now)
+	require.NoError(t, err)
+	require.NoError(t, d.MarkCoachAccepted(id, "a\nb", "", "",
+		CoachBaseline{Value: coachF(2.0), N: 7, Context: coachF(1.5)}, now.Add(time.Hour)))
+	require.NoError(t, d.SetCoachVerdict(id, "no_effect", coachF(2.1), coachF(1.4), now.Add(15*24*time.Hour)))
+
+	got, err := d.GetCoachProposal(id)
+	require.NoError(t, err)
+	assert.Equal(t, "denied", got.Signal)
+	assert.Equal(t, "git", got.SignalArg)
+	require.NotNil(t, got.Baseline)
+	assert.Equal(t, 2.0, *got.Baseline)
+	assert.Equal(t, 7, got.BaselineN)
+	require.NotNil(t, got.ContextBaseline)
+	assert.Equal(t, 1.5, *got.ContextBaseline)
+	assert.Equal(t, "no_effect", got.Verdict)
+	require.NotNil(t, got.VerdictValue)
+	assert.Equal(t, 2.1, *got.VerdictValue)
+	require.NotNil(t, got.ContextValue)
+	assert.Equal(t, 1.4, *got.ContextValue)
+}
+
+func TestCoachProposal_SignalRoundTripChatInsert(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	p := coachFixture("fp-signal-chat")
+	p.Signal = "repeat_runs"
+	id, err := d.InsertChatCoachProposal(p, nil, now)
+	require.NoError(t, err)
+	got, err := d.GetCoachProposal(id)
+	require.NoError(t, err)
+	assert.Equal(t, "repeat_runs", got.Signal)
+	assert.Empty(t, got.SignalArg)
+}
+
+func TestCoachProposal_PreV2LeavesContextNull(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	id, err := d.InsertCoachProposal(coachFixture("fp-prev2"), now)
+	require.NoError(t, err)
+	require.NoError(t, d.MarkCoachAccepted(id, "a\nb", "", "", CoachBaseline{Value: coachF(3), N: 5}, now))
+	require.NoError(t, d.SetCoachVerdict(id, "works", coachF(1), nil, now.Add(15*24*time.Hour)))
+
+	got, err := d.GetCoachProposal(id)
+	require.NoError(t, err)
+	assert.Empty(t, got.Signal)
+	assert.Empty(t, got.SignalArg)
+	assert.Nil(t, got.ContextBaseline)
+	assert.Nil(t, got.ContextValue)
+}
+
+func acceptedCoachRow(t *testing.T, d *DB, fp string, now time.Time) int64 {
+	t.Helper()
+	id, err := d.InsertCoachProposal(coachFixture(fp), now)
+	require.NoError(t, err)
+	require.NoError(t, d.MarkCoachAccepted(id, "a\nb", "", "", CoachBaseline{Value: coachF(3), N: 5}, now))
+	return id
+}
+
+func TestSetCoachVerdict_DecidedRowRefused(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	id := acceptedCoachRow(t, d, "fp-decided", now)
+	require.NoError(t, d.SetCoachVerdict(id, "works", coachF(1), nil, now))
+	assert.ErrorIs(t, d.SetCoachVerdict(id, "no_effect", coachF(4), nil, now), ErrCoachStateChanged)
+
+	got, err := d.GetCoachProposal(id)
+	require.NoError(t, err)
+	assert.Equal(t, "works", got.Verdict)
+	require.NotNil(t, got.VerdictValue)
+	assert.Equal(t, 1.0, *got.VerdictValue)
+}
+
+func TestSetCoachVerdict_TooLittleDataRejudged(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	id := acceptedCoachRow(t, d, "fp-retry", now)
+	require.NoError(t, d.SetCoachVerdict(id, "too_little_data", nil, nil, now))
+	require.NoError(t, d.SetCoachVerdict(id, "works", coachF(1), nil, now.Add(24*time.Hour)))
+
+	got, err := d.GetCoachProposal(id)
+	require.NoError(t, err)
+	assert.Equal(t, "works", got.Verdict)
+}
+
+func TestSetCoachVerdict_NotMeasuredAccepted(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	id := acceptedCoachRow(t, d, "fp-not-measured", now)
+	require.NoError(t, d.SetCoachVerdict(id, "not_measured", nil, nil, now))
+	got, err := d.GetCoachProposal(id)
+	require.NoError(t, err)
+	assert.Equal(t, "not_measured", got.Verdict)
+	// Any other value is still refused by the CHECK.
+	id2 := acceptedCoachRow(t, d, "fp-bad-verdict", now)
+	assert.Error(t, d.SetCoachVerdict(id2, "maybe", nil, nil, now))
 }

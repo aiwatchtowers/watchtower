@@ -1,5 +1,7 @@
 import XCTest
 import WatchtowerCore
+import WatchtowerInterface
+import WatchtowerTestSupport
 @testable import WatchtowerDesktop
 
 /// The journal's OK, Correct… and Open session (spec §10, D26): the
@@ -408,7 +410,7 @@ final class WatchmanCorrectTests: XCTestCase {
         let reads = Recorder()
         let nightDate = date("2026-11-16T12:00:00Z")
         var actions = WatchmanJournalViewModel.Actions.none
-        actions.undo = { recorder.calls.append("undo \($0)"); return true }
+        actions.undo = { recorder.calls.append("undo \($0.id)"); return true }
         let vm = WatchmanJournalViewModel(read: {
             reads.calls.append("read")
             let night = WatchmanNight(date: nightDate, decided: [reads.calls.count > 1 ? undone : closed])
@@ -436,6 +438,243 @@ final class WatchmanCorrectTests: XCTestCase {
         await vm.undo(1840)
         XCTAssertEqual(reads.calls.count, 1)
         XCTAssertEqual(vm.actionError?.contains("Watchtower isn't running."), true)
+    }
+
+    /// Undo on a close that no longer stands (Go answered applied=false):
+    /// the action line says there was nothing to undo, and the journal rereads.
+    func testUndoNotAppliedShowsNothingToUndo() async {
+        let reads = Recorder()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in false }
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item(1840)])
+        let vm = WatchmanJournalViewModel(read: { reads.calls.append("read"); return .init(nights: [night], deciding: []) },
+                                          actions: actions)
+        await vm.load()
+        await vm.undo(1840)
+        XCTAssertEqual(reads.calls.count, 2)
+        XCTAssertEqual(vm.actionError, WatchmanJournalCopy.undoNothing)
+    }
+
+    /// An applied Undo (the app's `AppState.watchmanUndo` over the tower)
+    /// reports the task and the parent the rollup moved as the owner's
+    /// writes, and that workbench's Board reloads at once.
+    func testUndoAppliedReportsOwnerWrites() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let suite = "WatchmanCorrectTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let workbenches = WorkbenchesViewModel(dbPool: pool, cli: nil, defaults: defaults)
+        var reported: [(Int64, WorkbenchSubject)] = []
+        workbenches.onOwnerWrite = { reported.append(($0, $1)) }
+        let tower = FakeScreenTower()
+        tower.next(.watchmanUndoRelevance, .ok(#"{"applied": true, "rolled_up": [1700]}"#))
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = AppState.watchmanUndo(tower: tower) { workbenchID, targetIDs in
+            workbenches.reportOwnerWrites(workbenchID: workbenchID, targetIDs: targetIDs)
+        }
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [item(1840, target: 1801)])
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
+        await vm.load()
+
+        await vm.undo(1840)
+
+        XCTAssertEqual(reported.map(\.0), [1, 1])
+        XCTAssertEqual(reported.map(\.1), [.target(1801), .target(1700)])
+        XCTAssertEqual(workbenches.boardReloads[1], 1)
+        XCTAssertNil(vm.actionError)
+        XCTAssertEqual(tower.calls(.watchmanUndoRelevance).first?.params["id"] as? Int, 1840)
+    }
+
+    /// A second Undo on the same item while the first is under way (sent,
+    /// not yet reread) sends nothing and never says "nothing to undo"; the
+    /// card's Undo is off meanwhile.
+    func testDoubleUndoSendsOnce() async throws {
+        let tower = FakeScreenTower()
+        tower.always(.watchmanUndoRelevance, .ok(#"{"applied": true, "rolled_up": []}"#))
+        let held = FirstCallGate()
+        tower.onOK = { _, _ in await held.pass() }
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = AppState.watchmanUndo(tower: tower) { _, _ in }
+        let night = WatchmanNight(date: date("2026-11-16T12:00:00Z"), decided: [relevanceItem(undoable: true)])
+        let vm = WatchmanJournalViewModel(read: { .init(nights: [night], deciding: []) }, actions: actions)
+        await vm.load()
+
+        let first = Task { await vm.undo(1840) }
+        for _ in 0..<10_000 where !held.entered { await Task.yield() }
+        guard held.entered else {
+            XCTFail("the first Undo never reached the tower")
+            first.cancel()
+            held.release()
+            return
+        }
+        XCTAssertEqual(vm.page?.decided.first?.undoing, true)
+        await vm.undo(1840) // a regressed guard sends it: the gate lets it through, the count fails
+        held.release()
+        await first.value
+
+        XCTAssertEqual(tower.calls(.watchmanUndoRelevance).count, 1)
+        XCTAssertNil(vm.actionError)
+        XCTAssertEqual(vm.page?.decided.first?.undoing, false)
+    }
+
+    /// A load that started during Undo's reread wins the read token, so
+    /// Undo's own reread is dropped: Undo stays off on the stale card until
+    /// a snapshot read after the write applies, then follows that snapshot.
+    func testUndoStaysOffUntilAPostWriteSnapshotApplies() async throws {
+        let reads = HeldReads()
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in true }
+        let nightDate = date("2026-11-16T12:00:00Z")
+        let vm = WatchmanJournalViewModel(read: { await reads.next() }, actions: actions)
+        vm.apply(.success(.init(nights: [WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: true)])],
+                                deciding: [])))
+        let stale = WatchmanJournalViewModel.Snapshot(
+            nights: [WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: true)])], deciding: [])
+        let after = WatchmanJournalViewModel.Snapshot(
+            nights: [WatchmanNight(date: nightDate, decided: [relevanceItem(undoable: false)])], deciding: [])
+
+        // Each read is known by the task that issued it, so an order flip
+        // cannot answer the wrong one.
+        let undo = Task { await HeldReads.$reader.withValue("undo") { await vm.undo(1840) } }
+        guard await reads.issued("undo") else {
+            XCTFail("Undo's reread never started")
+            undo.cancel()
+            reads.answerAll(stale)
+            return
+        }
+        let tick = Task { await HeldReads.$reader.withValue("tick") { await vm.load() } }
+        guard await reads.issued("tick") else {
+            XCTFail("the tick's read never started")
+            undo.cancel()
+            tick.cancel()
+            reads.answerAll(stale)
+            return
+        }
+
+        reads.answer("undo", stale)
+        await undo.value
+        XCTAssertEqual(vm.page?.decided.first?.canUndo, true, "Undo's own reread lost the token: the card is stale")
+        XCTAssertEqual(vm.page?.decided.first?.undoing, true, "so its Undo stays off")
+
+        reads.answer("tick", after)
+        await tick.value
+        XCTAssertEqual(vm.page?.decided.first?.canUndo, false)
+        XCTAssertEqual(vm.page?.decided.first?.undoing, false)
+    }
+
+    private func relevanceItem(undoable: Bool) -> WatchmanItem {
+        var closed = item(1840)
+        closed.kind = "relevance"
+        closed.undoable = undoable
+        return closed
+    }
+
+    /// Holds the first call until `release`; every later call passes at once.
+    private final class FirstCallGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var calls = 0
+        private var held: CheckedContinuation<Void, Never>?
+        private var released = false
+        var entered: Bool { lock.withLock { calls > 0 } }
+
+        func pass() async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let hold = lock.withLock { () -> Bool in
+                    calls += 1
+                    guard calls == 1, !released else { return false }
+                    held = continuation
+                    return true
+                }
+                if !hold { continuation.resume() }
+            }
+        }
+
+        func release() {
+            let continuation = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                released = true
+                defer { held = nil }
+                return held
+            }
+            continuation?.resume()
+        }
+    }
+
+    /// Journal reads held until the test answers them, each known by the
+    /// task that issued it (`reader`, a task-local name).
+    private final class HeldReads: @unchecked Sendable {
+        @TaskLocal static var reader = ""
+        private let lock = NSLock()
+        private var pending: [(reader: String, read: CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>)] = []
+
+        func next() async -> WatchmanJournalViewModel.Snapshot {
+            let reader = Self.reader
+            return await withCheckedContinuation { continuation in
+                lock.withLock { pending.append((reader, continuation)) }
+            }
+        }
+
+        /// Whether `reader` has a read waiting, turning the executor a
+        /// bounded number of times (no clock) for it to start.
+        func issued(_ reader: String) async -> Bool {
+            for _ in 0..<10_000 {
+                if lock.withLock({ pending.contains { $0.reader == reader } }) { return true }
+                await Task.yield()
+            }
+            return lock.withLock { pending.contains { $0.reader == reader } }
+        }
+
+        /// Answers `reader`'s waiting read; nothing when it has none.
+        func answer(_ reader: String, _ snapshot: WatchmanJournalViewModel.Snapshot) {
+            let read = lock.withLock { () -> CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>? in
+                guard let index = pending.firstIndex(where: { $0.reader == reader }) else { return nil }
+                return pending.remove(at: index).read
+            }
+            read?.resume(returning: snapshot)
+        }
+
+        /// Answers every waiting read (a failed test's cleanup).
+        func answerAll(_ snapshot: WatchmanJournalViewModel.Snapshot) {
+            let reads = lock.withLock { () -> [CheckedContinuation<WatchmanJournalViewModel.Snapshot, Never>] in
+                defer { pending = [] }
+                return pending.map(\.read)
+            }
+            reads.forEach { $0.resume(returning: snapshot) }
+        }
+    }
+
+    /// Undo is one press per item: every send for an item goes under
+    /// `watchman.undo_relevance:<id>`, so a press re-sent after a lost answer
+    /// keeps its request_id; a not-applied Undo reports nothing.
+    func testUndoUsesStablePressKey() async throws {
+        let tower = KeyRecordingTower()
+        var reports = 0
+        let undo = AppState.watchmanUndo(tower: tower) { _, _ in reports += 1 }
+        let closed = item(1840)
+
+        let first = try await undo(closed)
+        let second = try await undo(closed)
+
+        XCTAssertFalse(first)
+        XCTAssertFalse(second)
+        XCTAssertEqual(tower.keys, ["watchman.undo_relevance:1840", "watchman.undo_relevance:1840"])
+        XCTAssertEqual(reports, 0)
+    }
+
+    /// A tower that records each press's key and answers Undo not applied.
+    private final class KeyRecordingTower: TowerSending, @unchecked Sendable {
+        private let lock = NSLock()
+        private var recorded: [String] = []
+        var keys: [String] { lock.withLock { recorded } }
+
+        func act<Resp: Decodable & Sendable, Params: Encodable & Sendable>(
+            _ command: TowerCommand, key: String, params: (String) -> Params
+        ) async -> TowerActOutcome<Resp> {
+            lock.withLock { recorded.append(key) }
+            guard let value = try? JSONDecoder().decode(Resp.self, from: Data(#"{"applied": false, "rolled_up": []}"#.utf8))
+            else { return .unknown }
+            return .ok(value)
+        }
     }
 
     /// Fix 2: a correction stored but never delivered (the app quit) is Not

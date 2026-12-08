@@ -257,6 +257,27 @@ func TestInboxAct_RejectAndRetryAndDismiss(t *testing.T) {
 	}
 }
 
+// inbox.act's retry of a settled row (a chat proposal a workbench merge
+// closed) is refused changed, never answered "applying"; the row keeps its
+// reason.
+func TestInboxAct_RetryOfASettledRowIsRefused(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	const reason = "workbench 2 (tools) was merged into workbench 1 (acme); ask the chat again"
+	if _, err := d.Exec(`UPDATE agent_actions SET status = 'failed', error = ?, dismissed_at = '2026-12-04T09:00:00Z' WHERE id = 1`,
+		reason); err != nil {
+		t.Fatal(err)
+	}
+	resp := callAct(t, tw, actParams(t, "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalRetry}), socket)
+	if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeChanged {
+		t.Fatalf("retry of a settled row: %s %+v, want changed", resp.Status, resp.Refusal)
+	}
+	row, err := d.GetAgentAction(1)
+	if err != nil || row.Status != "failed" || row.Error != reason {
+		t.Fatalf("row %+v err %v", row, err)
+	}
+}
+
 // replyRecipe is a recipe that reacts to its own Inbox buttons.
 const replyRecipe = "---\nname: Triage\ntrigger:\n  manual: true\npermissions:\n  - llm:light\n  - inbox:reply\n" +
 	"outputs: [inbox]\n---\nA reply test recipe.\n\n```js\nreturn 1\n```\n"
@@ -546,5 +567,55 @@ func TestInboxAct_ApprovedCreateTrackStartsWatching(t *testing.T) {
 	}
 	if len(started) != 2 {
 		t.Errorf("%d starts, want one per applied create_track", len(started))
+	}
+}
+
+// TestAct_RejectNeverRunsTheTool: rejecting a pending proposal settles it
+// rejected and never runs its tool (Home's Dismiss rests on it).
+func TestAct_RejectNeverRunsTheTool(t *testing.T) {
+	var runs atomic.Int64
+	d, _, reg := approvalRig(t, func() { runs.Add(1) })
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	reject := actParams(t, "a1", api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalReject})
+	if res := actResult(t, callAct(t, tw, reject, socket)); res.Already {
+		t.Errorf("reject %+v, want a write", res)
+	}
+	if s := actionStatusOf(t, d, 1); s != "rejected" {
+		t.Errorf("row %s, want rejected", s)
+	}
+	if n := runs.Load(); n != 0 {
+		t.Errorf("the tool ran %d times on a reject", n)
+	}
+}
+
+// TestAct_RejectAfterApproveIsChanged: a reject of a row already approved
+// (and applied) is refused changed and leaves the row as it was; a second
+// reject of a rejected row is already.
+func TestAct_RejectAfterApproveIsChanged(t *testing.T) {
+	d, _, reg := approvalRig(t, nil)
+	tw := actTower(d, actNow, ActDeps{Registry: reg})
+	if res := actResult(t, callAct(t, tw, approveParams(t, tools.ArgsSHA256(pendingArgs)), socket)); res.Status != "applied" {
+		t.Fatalf("approve %+v, want applied", res)
+	}
+	reject := func(target string) api.Response {
+		return callAct(t, tw, actParams(t, target, api.ActApproval, api.ActParams{ApprovalVerb: api.ApprovalReject}), socket)
+	}
+	resp := reject("a1")
+	if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeChanged {
+		t.Fatalf("reject after approve: %s %+v, want refused changed", resp.Status, resp.Refusal)
+	}
+	if s := actionStatusOf(t, d, 1); s != "applied" {
+		t.Errorf("row %s after the refused reject, want applied", s)
+	}
+
+	if _, err := d.Exec(`INSERT INTO agent_actions (id, tool, args_json, reason, status, created_at)
+		VALUES (2, 'fake', '` + pendingArgs + `', 'r', 'pending', '2026-11-16T09:30:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if res := actResult(t, reject("a2")); res.Already {
+		t.Errorf("first reject of a2 %+v, want a write", res)
+	}
+	if res := actResult(t, reject("a2")); !res.Already {
+		t.Errorf("second reject of a2 %+v, want already", res)
 	}
 }

@@ -12,6 +12,8 @@ enum InboxRoute: Hashable {
     case row(cardID: String, row: String)
     /// A past brief day from the brief's History, by date ("2026-11-27"), opened from its record.
     case briefDay(String)
+    /// The outbox's Not delivered list (relay client mockup 5a), from Now's row or the Inbox's line.
+    case notDelivered
 }
 
 /// What the Inbox screens read off the hub besides the feed: the `inbox` capability (nil from an older hub), the
@@ -24,6 +26,8 @@ struct InboxInputs {
     var now: Date
     /// The Mac or a server tower: the approval card's "Retry on the Mac" / "on your tower".
     var host: TowerHost = .mac
+    /// The hub takes Allow always on a chat's built-in call (#2595, `builtin_always`); an older hub offers Allow only.
+    var builtinAlways = false
 
     @MainActor
     static func current(_ env: AppEnvironment, now: Date) -> Self {
@@ -37,7 +41,8 @@ struct InboxInputs {
             macAway: env.macReachability(now: now).asOf,
             grants: Grants(permissions: grant?.permissionsAllowed == true, typing: grant?.typingAllowed == true),
             now: now,
-            host: TowerHost(heartbeat, device: grant?.deviceID)
+            host: TowerHost(heartbeat, device: grant?.deviceID),
+            builtinAlways: heartbeat?.capabilities?.builtinAlwaysOn == true
         )
     }
 }
@@ -56,6 +61,14 @@ struct InboxShot {
     var showsCardMenu = false
     /// The brief's screen opens scrolled to its History.
     var scrollsToHistory = false
+}
+
+/// The screenshot tour's overrides of Now's parts on the Inbox root: a Relay banner and term rows in place of the
+/// live ones, and how far Now's clock runs ahead (the next-meeting frame).
+struct NowShot {
+    var banner: RelayBannerModel?
+    var termRows: [NowTermRow]?
+    var clockOffset: TimeInterval = 0
 }
 
 /// A card's meta line, as the card screen's header reads it (mobile Inbox mockup §1): "4 waiting · updated 6 min
@@ -92,14 +105,17 @@ struct InboxCardRowModel: Equatable {
     }
 }
 
-/// The Inbox tab (mobile Inbox spec §7, mockup §6; Inbox redesign mockup final.html §5): the hub's state, then
-/// the list — Waiting for you, Today and Earlier under the "All ▾" filter — and the screens it pushes.
+/// The Inbox tab (mobile Inbox spec §7, mockup §6; Inbox redesign mockup final.html §5; three tabs spec §2): the
+/// root with Now merged in over the Inbox's list (`InboxRootScreen`), one pull-to-refresh that fetches both Now's
+/// records and the Inbox feed, and every screen either pushes on its stack.
 struct InboxTabView: View {
     @Environment(AppEnvironment.self) private var env
     private let shot: InboxShot?
+    private let nowShot: NowShot?
 
-    init(shot: InboxShot? = nil) {
+    init(shot: InboxShot? = nil, nowShot: NowShot? = nil) {
         self.shot = shot
+        self.nowShot = nowShot
     }
 
     private var center: InboxCenter { shot?.center ?? env.inbox }
@@ -109,14 +125,18 @@ struct InboxTabView: View {
         NavigationStack(path: $navigation.inboxPath) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let inputs = shot?.inputs ?? InboxInputs.current(env, now: context.date)
-                InboxRootScreen(center: center, inputs: inputs, revealed: shot?.revealed ?? [:])
+                InboxRootScreen(
+                    center: center, inputs: inputs, now: context.date.addingTimeInterval(nowShot?.clockOffset ?? 0), nowShot: nowShot,
+                    revealed: shot?.revealed ?? [:]
+                )
             }
-            .navigationTitle(InboxPhoneText.tabTitle)
+            .tabRoot()
             .hubSwitcher()
             .navigationDestination(for: InboxRoute.self) { route in
                 InboxDestination(route: route, center: center, shot: shot)
             }
-            .navigationDestination(for: NowRoute.self) { _ in NotDeliveredView() }
+            .nowDestinations(replica: env.workbenchReplica)
+            // `refresh(.pull)` fetches every slice in one pass: Now's replica and the Inbox feed alike.
             .refreshable { await env.refresh(.pull) }
         }
     }
@@ -143,58 +163,10 @@ struct InboxDestination: View {
                 InboxCardDetailView(
                     center: center, cardID: InboxBriefHistory.cardID(date), inputs: inputs, shot: shot, gone: InboxCardDetailView.goneLine(route)
                 )
+            case .notDelivered:
+                NotDeliveredView().accessibilityIdentifier(ScreenID.notDelivered)
             }
         }
-    }
-}
-
-/// The root over one state (mockup §6): loading, empty, an older hub, the organization's policy, or the list
-/// with the "All ▾" menu trailing the title (Inbox redesign mockup final.html §5).
-struct InboxRootScreen: View {
-    let center: InboxCenter
-    let inputs: InboxInputs
-    /// The tour's rows drawn swiped open.
-    var revealed: [String: HorizontalEdge] = [:]
-    @State private var filter: InboxListFilter = .all
-
-    var body: some View {
-        let state = InboxTabState.resolve(
-            capability: inputs.capability, fetched: center.fetched, feed: center.feed, hubName: TowerText.label(inputs.hubName),
-            macAway: inputs.macAway
-        )
-        let menu = center.feed.map { InboxFilterMenu(feed: $0, hidden: center.hidden, now: inputs.now) }
-        let shown = menu?.shown(filter) ?? .all
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HubSwitcherChip(now: inputs.now).padding(.horizontal, Spacing.large)
-                if case let .macAway(_, asOf) = state {
-                    // The cards stay as of the hub's last publish (mockup §6 Mac away).
-                    Text(InboxPhoneText.asOf(LastSeen.phrase(asOf, now: inputs.now)))
-                        .font(TypeScale.meta)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, Spacing.large)
-                }
-                switch state {
-                case .ready, .macAway:
-                    if let feed = center.feed {
-                        InboxRootList(center: center, feed: feed, inputs: inputs, filter: shown, revealed: revealed)
-                    }
-                case .loading:
-                    InboxStateMessage(state: state, spinner: true)
-                default:
-                    InboxStateMessage(state: state, spinner: false)
-                }
-            }
-            .padding(.bottom, Spacing.large)
-        }
-        .toolbar {
-            if let menu, state.showsList {
-                ToolbarItem(placement: .topBarTrailing) {
-                    InboxFilterPicker(menu: menu, filter: Binding { shown } set: { filter = $0 })
-                }
-            }
-        }
-        .inboxTuneButton(folderID: InboxTune.buttonFolderID(feed: center.feed, filter: shown))
     }
 }
 
@@ -285,29 +257,36 @@ struct InboxRootList: View {
     var revealed: [String: HorizontalEdge] = [:]
     @AppStorage(InboxPhoneList.earlierFoldedKey) private var earlierFolded = true
     @AppStorage(InboxThreadFolds.key) private var threadFolds = ""
+    /// The Older fold under All (Home switches §8): closed on every launch, never remembered (C18); it closes again
+    /// once the list has no fold (another filter, or nothing older left).
+    @State private var olderOpen = false
 
     var body: some View {
         let list = InboxPhoneList(
             feed: feed, filter: filter, hidden: center.hidden, now: inputs.now,
-            expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded
+            expanding: InboxThreadFolds.expanding(threadFolds, feedIDs: Set(feed.cards.map(\.id))), earlierFolded: earlierFolded,
+            olderOpen: olderOpen
         )
         VStack(alignment: .leading, spacing: 0) {
             InboxOutboxLines(center: center, macAway: inputs.macAway != nil)
             InboxListView(
                 center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
-                revealed: revealed
+                olderOpen: $olderOpen, revealed: revealed
             )
             if let older = InboxListView.olderLine(feed: feed, filter: filter, hidden: center.hidden, now: inputs.now) {
                 InboxFootnote(text: older)
             }
         }
         .padding(.horizontal, Spacing.small)
+        .onChange(of: list.hasOlderFold) { _, hasFold in
+            if !hasFold { olderOpen = false }
+        }
     }
 }
 
 /// The list's groups (mockup final.html §5), as the workbench's sessions list draws its sections: a caps header
 /// with its count over one plate of rows; Earlier's header folds it; the hub's waiting cut line under Waiting for
-/// you; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders). A card row
+/// you, whose Older fold opens in place under All; "Nothing here right now." when it lists nothing (`showsEmpty`: not under a folder's subfolders). A card row
 /// whose press the hub could not confirm shows Didn't confirm with Refresh in its place. Each row swipes
 /// (`InboxSwipeActions`; the same presses in its context menu and to VoiceOver) and shows its last press: dimmed
 /// while it goes, the refusal in its meta line; a blocked row swipes only to its way out (Refresh or its named Retry).
@@ -319,6 +298,8 @@ struct InboxListView: View {
     let inputs: InboxInputs
     @Binding var earlierFolded: Bool
     @Binding var threadFolds: String
+    /// The Older fold's open state (All's; a folder passes a constant `false`, having no fold).
+    @Binding var olderOpen: Bool
     var showsEmpty = true
     /// The tour's rows drawn swiped open, by row id.
     var revealed: [String: HorizontalEdge] = [:]
@@ -367,20 +348,30 @@ struct InboxListView: View {
                 case let .row(row):
                     self.row(row, models: models)
                 case let .fold(fold):
-                    Button(fold.label) {
+                    foldButton(fold.label) {
                         let ids = Set(feed.cards.map(\.id))
-                        withAnimation(Motion.toggle) { threadFolds = InboxThreadFolds.toggled(fold.cardID, in: threadFolds, feedIDs: ids) }
+                        threadFolds = InboxThreadFolds.toggled(fold.cardID, in: threadFolds, feedIDs: ids)
                     }
-                    .font(TypeScale.meta)
-                    .foregroundStyle(PhoneTone.blue.color)
-                    .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
-                    .padding(.leading, PhoneMetrics.iconColumn + Spacing.cozy)
-                    .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+                case let .olderFold(fold):
+                    foldButton(fold.label) { olderOpen.toggle() }
                 }
             }
         }
         .card(section.group == .waiting ? .waiting : .plain, padding: PhoneStateRow.plateInsets)
+    }
+
+    /// A fold's line inside the plate ("▸ 3 more threads", "▸ Older than 7 days · 234"): blue meta text under the
+    /// rows' titles, the whole row a touch target.
+    private func foldButton(_ label: String, toggle: @escaping () -> Void) -> some View {
+        Button(label) {
+            withAnimation(Motion.toggle, toggle)
+        }
+        .font(TypeScale.meta)
+        .foregroundStyle(PhoneTone.blue.color)
+        .frame(maxWidth: .infinity, minHeight: PhoneMetrics.minTouch, alignment: .leading)
+        .padding(.leading, PhoneMetrics.iconColumn + Spacing.cozy)
+        .contentShape(Rectangle())
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -619,7 +610,7 @@ struct InboxOutboxLines: View {
             .padding(.top, Spacing.regular)
         }
         if let title = model.undeliveredTitle {
-            NavigationLink(value: NowRoute.notDelivered) {
+            NavigationLink(value: InboxRoute.notDelivered) {
                 HStack(spacing: Spacing.medium) {
                     Text(title).font(TypeScale.rowTitle).foregroundStyle(PhoneTone.red.color)
                     Spacer(minLength: Spacing.medium)
@@ -663,6 +654,27 @@ enum InboxCardDocument {
         switch decode(card) {
         case .none, .document: true
         case .unsupported, .unreadable: false
+        }
+    }
+}
+
+/// A press's partial success (`InboxCenter.notice`): "Allowed once — the rule was not saved: …", with Close.
+struct InboxNoticeLine: View {
+    let center: InboxCenter
+
+    var body: some View {
+        if let notice = center.notice {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                Label(notice, systemImage: "exclamationmark.triangle.fill")
+                    .font(TypeScale.meta)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.regular)
+                Button(TuneText.close) { center.dismissNotice() }
+                    .font(TypeScale.meta)
+            }
+            .padding(.vertical, Spacing.small)
+            .accessibilityIdentifier("inbox.notice")
         }
     }
 }

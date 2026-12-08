@@ -19,6 +19,7 @@ import (
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
 )
@@ -33,6 +34,11 @@ type twinSessions struct {
 	onDeliver func()
 	// outcome is what Deliver answers ("" = submitted).
 	outcome string
+	// reason goes with outcome (a no_session's return_lost).
+	reason string
+	// deliverErr fails Deliver after the line was recorded (a host that
+	// failed mid-delivery).
+	deliverErr error
 }
 
 func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
@@ -47,15 +53,18 @@ func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, boo
 func (s *twinSessions) Deliver(_ context.Context, r askanswer.DeliverRequest) (askanswer.DeliverResult, error) {
 	s.mu.Lock()
 	s.lines = append(s.lines, r)
-	hook, outcome := s.onDeliver, s.outcome
+	hook, outcome, reason, deliverErr := s.onDeliver, s.outcome, s.reason, s.deliverErr
 	s.mu.Unlock()
 	if hook != nil {
 		hook()
 	}
+	if deliverErr != nil {
+		return askanswer.DeliverResult{}, deliverErr
+	}
 	if outcome == "" {
 		outcome = askanswer.DeliverSubmitted
 	}
-	return askanswer.DeliverResult{Outcome: outcome}, nil
+	return askanswer.DeliverResult{Outcome: outcome, Reason: reason}, nil
 }
 
 func (s *twinSessions) delivered() int {
@@ -1398,6 +1407,22 @@ func TestTwin_HandoverStartGivesUpAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// A handover start that fails without its worktree (sessionstart's
+// unattended refusal, a logredact.DetailError naming git's words) stores
+// the whole reason as the item's owner-visible start error (#2568).
+func TestTwin_HandoverStartFailureKeepsTheFullReason(t *testing.T) {
+	e, itemID := continueEnv(t, func() error {
+		return logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	})
+	for range MaxAttempts + 2 {
+		e.run()
+	}
+	want := startFailedPrefix + "the session's worktree could not be made: /planted-dir/planted-file"
+	if got := e.item(itemID).Error; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
 func TestTwin_OwnerFirstOnAContinueOwesNoStart(t *testing.T) {
 	e, itemID := continueEnv(t, func() error { return nil })
 	askID := int64(0)
@@ -1793,6 +1818,11 @@ func (e *twinEnv) pastBackoff() {
 // queueItem inserts a queued item as a wait point's writer would (the
 // production writers check the arming; these tests set it up themselves).
 func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error) {
+	return queueItemAt(d, it, time.Now())
+}
+
+// queueItemAt is queueItem with created_at stamped from at (a fixture clock).
+func queueItemAt(d *db.DB, it db.WatchmanItem, at time.Time) (id int64, inserted bool, err error) {
 	nullID := func(v int64) any {
 		if v == 0 {
 			return nil
@@ -1805,7 +1835,7 @@ func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error
 			THEN (SELECT workbench_folder_id FROM targets WHERE id = ?6)
 			ELSE (SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?2) END) ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
 		it.WorkbenchID, nullID(it.SessionID), nullID(it.TargetID), it.Kind, it.RefKind, it.RefID, it.Question,
-		time.Now().UTC().Format(time.RFC3339))
+		at.UTC().Format(time.RFC3339))
 	if err != nil {
 		return 0, false, err
 	}

@@ -558,6 +558,25 @@ final class WorkbenchOwnerPresenceScreenTests: XCTestCase {
         XCTAssertEqual(vm.ownerPresenceScreen(), .other)
     }
 
+    /// A page screen (Clean Up, Agent Settings, Decisions) covers the
+    /// workspace with its panes kept alive: no session is on screen until
+    /// it closes.
+    func testAPageScreenOverTheSessionIsOther() async throws {
+        let session = try await insertSession("a")
+        let vm = try await page()
+        await vm.showSession(id: session.id)
+        let shown = OwnerPresenceCenter.Screen(keyWindowShows: .workbenchSession, selectedSession: session.id)
+
+        for open in [{ vm.openDecisionsScreen(projectID: self.projectID) },
+                     { vm.openAgentSettingsScreen(projectID: self.projectID) },
+                     { vm.openCleanupScreen(projectID: self.projectID).cancel() }] {
+            open()
+            XCTAssertEqual(vm.ownerPresenceScreen(), .other)
+            vm.closePageScreen(projectID: projectID)
+            XCTAssertEqual(vm.ownerPresenceScreen(), shown)
+        }
+    }
+
     func testAStandaloneTerminalIsOther() async throws {
         let session = try await insertSession("a")
         let vm = try await page()
