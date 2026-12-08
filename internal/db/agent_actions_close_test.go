@@ -145,7 +145,7 @@ func TestCloseStaleAgentActions_ExpiresAfterMaxWait(t *testing.T) {
 
 	var refs []string
 	d.SetApprovalHook(func(ref string) { refs = append(refs, ref) })
-	closed, err := d.CloseStaleAgentActions(now)
+	closed, err := closeIDs(d, now)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int64{oldPending, oldFailed}, closed)
 	assert.ElementsMatch(t, []string{ActionRef(oldPending), ActionRef(oldFailed)}, refs, "each close notifies")
@@ -171,7 +171,7 @@ func TestCloseStaleAgentActions_ExpiresAfterMaxWait(t *testing.T) {
 		assert.Empty(t, row.DismissedAt)
 	}
 
-	again, err := d.CloseStaleAgentActions(now)
+	again, err := closeIDs(d, now)
 	require.NoError(t, err)
 	assert.Empty(t, again, "a closed row is not closed twice")
 }
@@ -223,7 +223,7 @@ func TestCloseStaleAgentActions_SlackSendToAGoneWorkspace(t *testing.T) {
 	}
 	decided := send(disabled, "applied")
 
-	closed, err := d.CloseStaleAgentActions(now)
+	closed, err := closeIDs(d, now)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, gone, closed)
 	for _, id := range gone {
@@ -260,14 +260,14 @@ func TestCloseStaleAgentActions_LeavesAWaitingAutomationRunsRow(t *testing.T) {
 		ContextID: strconv.FormatInt(runID, 10)})
 	ageAction(t, d, row, now.Add(-ApprovalMaxWait-time.Hour))
 
-	closed, err := d.CloseStaleAgentActions(now)
+	closed, err := closeIDs(d, now)
 	require.NoError(t, err)
 	assert.Empty(t, closed)
 	assert.Equal(t, "pending", getAction(t, d, row).Status)
 
 	_, err = d.Exec(`UPDATE automation_runs SET status = 'expired' WHERE id = ?`, runID)
 	require.NoError(t, err)
-	closed, err = d.CloseStaleAgentActions(now)
+	closed, err = closeIDs(d, now)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{row}, closed)
 }
@@ -279,7 +279,7 @@ func TestCloseStaleAgentActions_NeverAWorkbenchAuditRow(t *testing.T) {
 	now := time.Now().UTC()
 	id := insertAction(t, d, AgentAction{Tool: "create_target", ContextType: "project", ContextID: "1", Status: "failed"})
 	ageAction(t, d, id, now.Add(-ApprovalMaxWait-time.Hour))
-	closed, err := d.CloseStaleAgentActions(now)
+	closed, err := closeIDs(d, now)
 	require.NoError(t, err)
 	assert.Empty(t, closed)
 	assert.Empty(t, getAction(t, d, id).DismissedAt)
@@ -302,7 +302,7 @@ func TestCloseStaleAgentActions_NeverASessionAppliedCall(t *testing.T) {
 			ids = append(ids, id)
 		}
 	}
-	closed, err := d.CloseStaleAgentActions(now)
+	closed, err := closeIDs(d, now)
 	require.NoError(t, err)
 	assert.Empty(t, closed)
 	for _, id := range ids {
@@ -320,4 +320,31 @@ func TestSessionAppliedToolsMatchFixture(t *testing.T) {
 	var want []string
 	require.NoError(t, json.Unmarshal(raw, &want))
 	assert.Equal(t, want, SessionAppliedTools)
+}
+
+// closeIDs is CloseStaleAgentActions' closed rows, every reason.
+func closeIDs(d *DB, now time.Time) ([]int64, error) {
+	closed, err := d.CloseStaleAgentActions(now)
+	return closed.IDs(), err
+}
+
+// TestCloseStaleAgentActions_ReturnsTheGoneRowsWithASecondStatementsError:
+// the workspace rule's closes are committed before the expiry statement
+// runs, so its failure still reports them, by reason.
+func TestCloseStaleAgentActions_ReturnsTheGoneRowsWithASecondStatementsError(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now()
+	gone := insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","target":{"account_id":9999,"channel_id":"C1"}}`})
+	old := insertAction(t, d, AgentAction{Tool: "create_target"})
+	ageAction(t, d, old, now.Add(-ApprovalMaxWait-time.Hour))
+	_, err := d.Exec(`CREATE TRIGGER refuse_expiry BEFORE UPDATE ON agent_actions
+		WHEN NEW.error = '` + ExpiredNoAnswer + `' BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
+
+	closed, err := d.CloseStaleAgentActions(now)
+	require.Error(t, err)
+	assert.Equal(t, []int64{gone}, closed.Gone)
+	assert.Empty(t, closed.Expired)
+	assert.Equal(t, "failed", getAction(t, d, gone).Status)
+	assert.Equal(t, "pending", getAction(t, d, old).Status)
 }

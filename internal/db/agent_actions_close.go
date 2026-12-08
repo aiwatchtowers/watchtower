@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -119,21 +120,30 @@ const slackWorkspaceGoneClause = `tool = '` + SlackSendTool + `'
 // appended (a gone workspace's failure already says so and is kept as is).
 // Two short statements, each closing at most staleCloseLimit rows; the
 // approval hook is called for each closed row once its statement is done
-// (Fire merges a burst into one queued needs-approval run).
-func (db *DB) CloseStaleAgentActions(now time.Time) ([]int64, error) {
+// (Fire merges a burst into one queued needs-approval run). When the second
+// statement fails, the rows the first one closed still come back with the
+// error.
+func (db *DB) CloseStaleAgentActions(now time.Time) (StaleClosed, error) {
 	stamp := now.UTC().Format("2006-01-02T15:04:05Z")
 	cutoff := now.Add(-ApprovalMaxWait).UTC().Format("2006-01-02T15:04:05Z")
-	gone, err := db.closeStale(slackWorkspaceGoneClause, stamp, SlackWorkspaceGone, false)
-	if err != nil {
-		return nil, err
+	var closed StaleClosed
+	var err error
+	if closed.Gone, err = db.closeStale(slackWorkspaceGoneClause, stamp, SlackWorkspaceGone, false); err != nil {
+		return closed, err
 	}
-	expired, err := db.closeStale(`(CASE WHEN status = 'failed' AND applied_at != '' THEN applied_at ELSE created_at END) <= ?`,
+	closed.Expired, err = db.closeStale(`(CASE WHEN status = 'failed' AND applied_at != '' THEN applied_at ELSE created_at END) <= ?`,
 		stamp, ExpiredNoAnswer, true, cutoff)
-	if err != nil {
-		return nil, err
-	}
-	return append(gone, expired...), nil
+	return closed, err
 }
+
+// StaleClosed is what CloseStaleAgentActions closed, by reason.
+type StaleClosed struct {
+	Gone    []int64 // a Slack send to a gone workspace (SlackWorkspaceGone)
+	Expired []int64 // waited ApprovalMaxWait or longer (ExpiredNoAnswer)
+}
+
+// IDs is every closed row, the gone ones first.
+func (c StaleClosed) IDs() []int64 { return append(slices.Clone(c.Gone), c.Expired...) }
 
 // closeStale closes the waiting rows matching where (with its args) as
 // CloseStaleAgentActions describes; appendToFailed appends reason to a

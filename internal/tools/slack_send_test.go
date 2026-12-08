@@ -599,7 +599,8 @@ func TestSendSlackMessage_PossiblyLandedRetryToAGoneWorkspaceStaysRetryable(t *t
 	assert.False(t, strings.HasPrefix(row.Error, SlackNotSentPrefix))
 	assert.Contains(t, row.Error, "disabled or removed")
 
-	closed, err := env.d.CloseStaleAgentActions(time.Now())
+	res, err := env.d.CloseStaleAgentActions(time.Now())
+	closed := res.IDs()
 	require.NoError(t, err)
 	assert.NotContains(t, closed, id)
 
