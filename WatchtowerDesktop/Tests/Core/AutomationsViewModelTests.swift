@@ -1060,6 +1060,95 @@ final class AutomationsViewModelTests: XCTestCase {
         await read.value
         XCTAssertEqual(vm.items, [], "nothing lands after stop()")
     }
+
+    /// The poll loop reads off the main actor, and a loop restarted while
+    /// its read is in flight (a run just started) ends there: it never goes
+    /// on to check the watched runs in its cancelled task, where the read
+    /// would throw its own cancellation and show as a database error.
+    func testPollRestartedMidReadReportsNoWatchedRunsError() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, name: "Notes") }
+        let pool = try XCTUnwrap(self.pool)
+        runner.on("run") { _ in
+            let runID = try pool.write { db in try TestDatabase.insertAutomationRun(db, automationID: id, status: "queued") }
+            return Self.json(#"{"run_id":\#(runID),"coalesced":false,"daemon_running":true}"#)
+        }
+        let sleeper = SteppedSleep()
+        let vm = makeViewModel { await sleeper.sleep($0) }
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: AutomationsCLI(runner: runner),
+                                    notifier: CountingNotifier())
+        center.reload()
+        let row = try XCTUnwrap(center.rows.first { $0.id == id })
+        _ = await center.activate(row, origin: .palette)
+        XCTAssertTrue(center.hasWatchedRuns)
+
+        let gate = ReadGate()
+        vm.pollReadFinished = { await gate.hold() }
+        vm.start()
+        defer {
+            vm.stop()
+            gate.release()
+        }
+        await untilObserved { sleeper.intervals.count == 1 }
+        sleeper.wake()
+        await untilObserved { gate.holdCount == 1 }
+
+        // Another run starts while the tick's read is held: the loop restarts.
+        vm.noteRunStarted()
+        await untilObserved { sleeper.intervals.count == 2 }
+        gate.release()
+
+        // The restarted loop's next read is a whole database read later
+        // than the cancelled loop's resume: by then that loop has ended.
+        sleeper.wake()
+        await untilObserved { gate.holdCount == 2 }
+        XCTAssertNil(center.lastError)
+        XCTAssertTrue(center.hasWatchedRuns, "the run is still watched")
+    }
+
+    /// Hiding the tab restarts the poll without reading, so a read that
+    /// finished before it is still applied — the badge does not wait a
+    /// hidden-cadence interval for it.
+    func testReadFinishedBeforeTheTabIsHiddenIsApplied() async throws {
+        let sleeper = SteppedSleep()
+        let vm = makeViewModel { await sleeper.sleep($0) }
+        let gate = ReadGate()
+        vm.pollReadFinished = { await gate.hold() }
+        vm.setTabVisible(true)
+        vm.start()
+        defer {
+            vm.stop()
+            gate.release()
+        }
+        await untilObserved { sleeper.intervals.count == 1 }
+        try await pool.write { db in _ = try TestDatabase.insertAutomation(db, name: "Notes") }
+        sleeper.wake()
+        await untilObserved { gate.holdCount == 1 }
+        XCTAssertEqual(vm.items, [], "the read is held before its apply")
+
+        vm.setTabVisible(false)
+        await untilObserved { sleeper.intervals.count == 2 }
+        gate.release()
+
+        // The restarted loop's read reaches the gate after the held one
+        // resumed; it is held there, so the list is the first read's.
+        sleeper.wake()
+        await untilObserved { gate.holdCount == 2 }
+        XCTAssertEqual(vm.items.map(\.automation.name), ["Notes"])
+        XCTAssertNil(vm.lastError)
+    }
+
+    /// A read the cancellation itself ended is no result: no error, nothing applied.
+    func testOffMainReadCancelledBeforeItRanShowsNoError() async throws {
+        try await pool.write { db in _ = try TestDatabase.insertAutomation(db) }
+        let vm = makeViewModel()
+        let read = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await vm.refreshOffMain(drafts: true)
+        }
+        await read.value
+        XCTAssertNil(vm.lastError)
+        XCTAssertEqual(vm.items, [])
+    }
 }
 
 /// Holds the poll's read between its return and its apply until the test
@@ -1068,12 +1157,15 @@ final class AutomationsViewModelTests: XCTestCase {
 @Observable
 private final class ReadGate {
     private(set) var isHolding = false
+    /// How many reads reached the gate so far.
+    private(set) var holdCount = 0
     @ObservationIgnored private var continuation: CheckedContinuation<Void, Never>?
 
     func hold() async {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             isHolding = true
+            holdCount += 1
         }
     }
 

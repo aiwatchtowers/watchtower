@@ -267,6 +267,10 @@ package final class AutomationsViewModel {
                 guard !Task.isCancelled, let self else { return }
                 // A hidden tab's tick is for the badge: the draft rows wait.
                 await self.refreshOffMain(drafts: self.tabVisible)
+                // The read suspends: a loop restarted meanwhile ends here,
+                // before a watched-runs read that would only throw its
+                // own cancellation.
+                guard !Task.isCancelled else { return }
                 await self.runWatcher?.checkWatched()
             }
         }
@@ -285,7 +289,9 @@ package final class AutomationsViewModel {
     /// The poll's read: the same snapshot as `refresh(drafts:)`, read on a
     /// GRDB reader off the main actor (the daemon's writes make it a disk
     /// read) and applied back here — unless a newer read or `stop()` came
-    /// meanwhile.
+    /// meanwhile. A read that finished is applied even when its task was
+    /// cancelled since (hiding the tab restarts the poll without reading);
+    /// only a read the cancellation itself ended is no result.
     package func refreshOffMain(drafts: Bool) async {
         readGeneration += 1
         let generation = readGeneration
@@ -297,7 +303,8 @@ package final class AutomationsViewModel {
             result = .failure(error)
         }
         await pollReadFinished?()
-        guard generation == readGeneration, !Task.isCancelled else { return }
+        guard generation == readGeneration else { return }
+        if case .failure(let error) = result, error is CancellationError { return }
         finishRead(result)
     }
 
