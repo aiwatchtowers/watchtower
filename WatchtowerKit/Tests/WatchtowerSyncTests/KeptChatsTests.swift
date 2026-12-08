@@ -25,10 +25,10 @@ final class KeptChatsTests: XCTestCase {
         return try ReplicaStore.inMemory(opener: TestE2E.opener()) { clock.value }
     }
 
-    private func chat(_ id: String, text: String? = nil) -> CloudRecord {
+    private func chat(_ id: String, text: String? = nil, at modified: Date? = nil) -> CloudRecord {
         CloudRecord(
             recordName: SliceKind.sessionChat.recordName(id: id), zone: .data, kind: SliceKind.sessionChat.rawValue,
-            modifiedAt: start, payload: Data("{\"session_id\":\"\(id)\",\"text\":\"\(text ?? marker)\"}".utf8))
+            modifiedAt: modified ?? start, payload: Data("{\"session_id\":\"\(id)\",\"text\":\"\(text ?? marker)\"}".utf8))
     }
 
     private func batch(_ records: [CloudRecord], deleted: [String] = [], token: Int) -> CloudChangeBatch {
@@ -47,8 +47,14 @@ final class KeptChatsTests: XCTestCase {
         try store.indexPending()
     }
 
-    private func kept(_ store: ReplicaStore, _ id: String) throws -> KeptChat? {
+    private func read(_ store: ReplicaStore, _ id: String) throws -> ReplicaStore.KeptChatRead {
         try store.reader.read { db in try store.keptChat(recordName: SliceKind.sessionChat.recordName(id: id), from: db) }
+    }
+
+    /// The opened kept chat, or nil for none or unopenable.
+    private func kept(_ store: ReplicaStore, _ id: String) throws -> KeptChat? {
+        if case .kept(let chat) = try read(store, id) { return chat }
+        return nil
     }
 
     /// Synchronous: inside an async test GRDB would pick its async overloads.
@@ -102,7 +108,7 @@ final class KeptChatsTests: XCTestCase {
         try await keep(store, [chat("s1")], token: 1)
         now.value = start.addingTimeInterval(60)
         let transport = TestE2E.hubTransport(TestE2E.hub(firstSeq: 5))
-        try store.apply(batch([try await transport.seal(chat("s1", text: "second"))], token: 2))
+        try store.apply(batch([try await transport.seal(chat("s1", text: "second", at: start.addingTimeInterval(60)))], token: 2))
         try store.indexPending()
 
         let chat = try XCTUnwrap(try kept(store, "s1"))
@@ -115,7 +121,7 @@ final class KeptChatsTests: XCTestCase {
         let store = try makeStore()
         for index in 0..<(KeptChats.maxRows + 3) {
             now.value = start.addingTimeInterval(Double(index))
-            try await keep(store, [chat("s\(index)")], token: index + 1)
+            try await keep(store, [chat("s\(index)", at: now.value)], token: index + 1)
         }
         XCTAssertEqual(try keptCount(store), KeptChats.maxRows)
         XCTAssertNil(try kept(store, "s0"))
@@ -137,25 +143,112 @@ final class KeptChatsTests: XCTestCase {
         XCTAssertEqual(try keptCount(store), 0)
     }
 
-    func testAKeptRowThatDoesNotOpenReadsNilAndDropGoesWithIt() async throws {
+    func testAKeptRowThatDoesNotOpenReadsUnopenableAndDropGoesWithIt() async throws {
         let store = try makeStore()
         try await keep(store, [chat("s1")], token: 1)
         let name = SliceKind.sessionChat.recordName(id: "s1")
         try corrupt(store, name)
-        XCTAssertNil(try kept(store, "s1"))
+        XCTAssertEqual(try read(store, "s1"), .unopenable(epoch: 1, seq: 1))
         XCTAssertEqual(try keptCount(store), 1, "a read never deletes")
 
-        try store.dropKeptChat(recordName: name)
+        try store.dropKeptChat(recordName: name, epoch: 1, seq: 1)
+        XCTAssertEqual(try keptCount(store), 0)
+        XCTAssertEqual(try read(store, "s1"), .none)
+    }
+
+    func testGoneEpochKeysReadUnopenableNotAThrow() async throws {
+        let keys = try TestE2E.phoneStore()
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys)) { [now] in now.value }
+        try await keep(store, [chat("s1")], token: 1)
+        _ = try keys.updateHubLink(TestE2E.hubID.uuidString) { link in
+            var changed = link
+            changed.epochs = []
+            return changed
+        }
+        XCTAssertEqual(try read(store, "s1"), .unopenable(epoch: 1, seq: 1))
+        try store.dropKeptChat(recordName: SliceKind.sessionChat.recordName(id: "s1"), epoch: 1, seq: 1)
         XCTAssertEqual(try keptCount(store), 0)
     }
 
-    func testALockedKeychainThrowsInsteadOfReadingNil() async throws {
+    func testDropWithAStaleStampLeavesTheNewerRow() async throws {
+        let store = try makeStore()
+        try await keep(store, [chat("s1")], token: 1)
+        let name = SliceKind.sessionChat.recordName(id: "s1")
+        try store.dropKeptChat(recordName: name, epoch: 1, seq: 99)
+        try store.dropKeptChat(recordName: name, epoch: 0, seq: 1)
+        XCTAssertEqual(try keptCount(store), 1)
+    }
+
+    func testALockedKeychainThrowsInsteadOfReadingNone() async throws {
         let keys = try TestE2E.phoneStore()
         let store = try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys)) { [now] in now.value }
         try await keep(store, [chat("s1")], token: 1)
         keys.isLocked = true
-        XCTAssertThrowsError(try kept(store, "s1"))
+        XCTAssertThrowsError(try read(store, "s1")) { XCTAssertEqual($0 as? KeyStoreError, .locked) }
         XCTAssertEqual(try keptCount(store), 1)
+    }
+
+    func testAnExpiredRowIsNotServedWithoutAnyWrite() async throws {
+        let store = try makeStore()
+        try await keep(store, [chat("s1")], token: 1)
+        now.value = start.addingTimeInterval(KeptChats.maxAge + 1)
+        XCTAssertEqual(try read(store, "s1"), .none)
+    }
+
+    func testKeptAtIsTheHubsWriteTimeNotTheIndexTime() async throws {
+        let store = try makeStore()
+        let older = chat("old", at: start.addingTimeInterval(-100))
+        let newer = chat("new", at: start.addingTimeInterval(-10))
+        let future = chat("future", at: start.addingTimeInterval(500))
+        try await keep(store, [older, newer, future], token: 1)
+        XCTAssertEqual(try kept(store, "old")?.keptAt, start.addingTimeInterval(-100))
+        XCTAssertEqual(try kept(store, "new")?.keptAt, start.addingTimeInterval(-10))
+        XCTAssertEqual(try kept(store, "future")?.keptAt, start, "capped at the clock")
+    }
+
+    func testPruneOrderFollowsTheHubsWriteTime() async throws {
+        let store = try makeStore()
+        var records: [CloudRecord] = []
+        for index in 0..<(KeptChats.maxRows + 2) {
+            records.append(chat("s\(index)", at: start.addingTimeInterval(Double(-index))))
+        }
+        try await keep(store, records, token: 1)
+        XCTAssertEqual(try keptCount(store), KeptChats.maxRows)
+        XCTAssertNotNil(try kept(store, "s0"))
+        XCTAssertNil(try kept(store, "s\(KeptChats.maxRows)"), "the oldest by write time goes")
+        XCTAssertNil(try kept(store, "s\(KeptChats.maxRows + 1)"))
+    }
+
+    func testAChatDeletedBeforeItWasIndexedIsStillKept() async throws {
+        let keys = try TestE2E.phoneStore()
+        keys.isLocked = true
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys)) { [now] in now.value }
+        let sealed = try await seal([chat("s1"), chat("gone", text: "other")])
+        try store.apply(batch(sealed, token: 1))
+        XCTAssertTrue(try store.indexPending().isEmpty, "locked: nothing opens")
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 2))
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM slice_records") as Int?, 0)
+
+        keys.isLocked = false
+        try store.indexPending()
+        XCTAssertNotNil(try kept(store, "s1"))
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    func testADeletedUnindexedRecordOfAnotherKindIsDiscarded() async throws {
+        let keys = try TestE2E.phoneStore()
+        keys.isLocked = true
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys)) { [now] in now.value }
+        let ask = CloudRecord(
+            recordName: SliceKind.ownerAsk.recordName(id: "42"), zone: .data, kind: SliceKind.ownerAsk.rawValue,
+            modifiedAt: start, payload: Data("{\"id\":42}".utf8))
+        let sealed = try await seal([ask])
+        try store.apply(batch(sealed, token: 1))
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 2))
+        keys.isLocked = false
+        try store.indexPending()
+        XCTAssertEqual(try keptCount(store), 0)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
     }
 
     func testTheKeptRowIsCiphertextAtRest() async throws {

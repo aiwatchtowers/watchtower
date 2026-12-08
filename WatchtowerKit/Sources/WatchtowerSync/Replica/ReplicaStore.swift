@@ -186,6 +186,7 @@ public final class ReplicaStore: Sendable {
                 \(Self.latencyTablesSQL);
                 \(Self.dataSeenTableSQL);
                 \(Self.keptChatsTableSQL);
+                \(Self.keptCandidatesTableSQL);
                 """)
             return try upgradeSidecarColumns(db)
         }
@@ -458,6 +459,7 @@ public final class ReplicaStore: Sendable {
             }
             for name in batch.deletedRecordNames {
                 if let kind = try Self.storedKind(of: name, in: db) { touchedKinds.insert(kind) }
+                try Self.stashIfUnindexed(wireName: name, in: db)
                 try db.execute(sql: "DELETE FROM slice_records WHERE record_name = ?", arguments: [name])
                 try db.execute(sql: "DELETE FROM slice_assets WHERE record_name = ?", arguments: [name])
             }
@@ -622,10 +624,26 @@ public final class ReplicaStore: Sendable {
                 opened.append((row, frame))
             }
         }
-        guard !opened.isEmpty else { return [] }
+        let candidates = try writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT wire_name, epoch, seq, envelope, modified_at FROM kept_candidates")
+        }
+        var openedCandidates: [(row: Row, frame: InnerFrame)] = []
+        for row in candidates {
+            if let frame = openRow(wireName: row["wire_name"], payload: row["envelope"]) {
+                openedCandidates.append((row, frame))
+            }
+        }
+        guard !opened.isEmpty || !openedCandidates.isEmpty else { return [] }
         return try writer.write { db -> [AppliedSliceRecord] in
             var indexed: [AppliedSliceRecord] = []
             var touchedKinds = Set<String>()
+            // Chats deleted before they were indexed go first, so a newer copy of the same chat kept below wins.
+            for (row, frame) in openedCandidates {
+                try keepIfChat(
+                    kind: frame.kind, plainName: frame.id, wireName: row["wire_name"], epoch: row["epoch"], seq: row["seq"],
+                    envelope: row["envelope"], modifiedAt: row["modified_at"], in: db)
+                try db.execute(sql: "DELETE FROM kept_candidates WHERE wire_name = ?", arguments: [row["wire_name"] as String])
+            }
             for (row, frame) in opened {
                 try db.execute(
                     sql: """
@@ -638,7 +656,7 @@ public final class ReplicaStore: Sendable {
                 touchedKinds.insert(frame.kind)
                 try keepIfChat(
                     kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
-                    envelope: row["payload"], in: db)
+                    envelope: row["payload"], modifiedAt: row["modified_at"], in: db)
                 guard let kind = SliceKind(rawValue: frame.kind) else { continue }
                 indexed.append(AppliedSliceRecord(
                     recordName: frame.id, kind: kind, notifyLevel: frame.notifyLevel,
