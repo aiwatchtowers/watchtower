@@ -358,7 +358,7 @@ enum SpecReviewPresentation {
     static func cardQuotes(for finding: SpecReviewChapterFinding) -> [(label: String, quote: String)] {
         let ref = reviewerNote(finding.reviewerNote).refLabel
         func labelled(_ label: String) -> String {
-            guard let ref, !label.hasSuffix(" · \(ref)") else { return label }
+            guard let ref, !endsWithToken(label, ref) else { return label }
             return "\(label) · \(ref)"
         }
         var anchor: (label: String, quote: String)?
@@ -372,6 +372,14 @@ enum SpecReviewPresentation {
             return [(labelled(source.label), anchor?.quote ?? source.quote)]
         }
         return anchor.map { [(labelled($0.label), $0.quote)] } ?? []
+    }
+
+    /// True when `label` ends with `token` as a whole word: the character
+    /// before it is whitespace, or the label is the token ("RAID4" has no "D4").
+    private static func endsWithToken(_ label: String, _ token: String) -> Bool {
+        guard label.hasSuffix(token) else { return false }
+        let head = label.dropLast(token.count)
+        return head.isEmpty || head.last?.isWhitespace == true
     }
 
     /// The compact row's first button: Discuss opens a thread; where the

@@ -437,6 +437,15 @@ final class SpecReviewCardTextTests: XCTestCase {
         XCTAssertEqual(SpecReviewPresentation.cardQuotes(for: .agreement(alone)).map(\.label), ["The document says · RAID4 · D4"])
     }
 
+    func testBareHashIdIsNotRepeatedWhenLabelCarriesIt() throws {
+        let json = ##"{"key":"ag:3","text":"T","status":"differs","note":"#12","##
+            + #""source":{"kind":"comment","ref":"comment:12","quote":"S","speaker":"owner"},"#
+            + #""where":{"heading":"H","quote":"A"}}"#
+        let decoded = try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(json.utf8))
+        let quotes = SpecReviewPresentation.cardQuotes(for: .agreement(decoded))
+        XCTAssertEqual(quotes.first?.label, "What you said · comment #12")
+    }
+
     func testCompactDiscussReadsCommentWithoutThreads() {
         XCTAssertEqual(SpecReviewPresentation.discussTitle(hasThreads: true), "Discuss")
         XCTAssertEqual(SpecReviewPresentation.discussTitle(hasThreads: false), "Comment")
