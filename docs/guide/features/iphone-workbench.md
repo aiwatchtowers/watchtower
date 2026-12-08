@@ -10,7 +10,16 @@ Follow an agent away from your desk, add a line, answer its question.
 
 The phone gets no terminal output. The Mac sends the session's dialog only while the screen is open and five minutes after, refreshing it every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
 
-The phone keeps the last 20 chats, up to 7 days, encrypted on the phone only. A kept chat shows at once with **as of 12 min ago** under it; the fresh one replaces it. A long chat shows its newest 40 messages first.
+The phone keeps the last 20 chats, up to 7 days, encrypted on the phone only. A kept chat shows at once with **as of 12 min ago** under it; the fresh one replaces it. A long chat can show its newest 40 messages first while the rest loads.
+<!-- learn
+id: iphone-workchat-reopen
+title: Reopen a recent chat at once
+text: The phone keeps your latest chats; one reopens at once with **as of** under it and is replaced when the tower answers.
+area: iphone
+level: next
+kind: tip
+since: next
+-->
 
 A Claude Code session takes your line while it works and reads it at its next step. A Codex session takes your line when idle: while it works, the Mac holds the line until Codex stops. If the Mac refuses a line, the line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
@@ -32,22 +41,13 @@ The old Now screen is the top of **Inbox**. Tab roots have no large title: the t
 - **Waiting for you**, newest first, while something waits: asks, permission prompts, failed runs you can **Continue**. Suggested answers are one-tap chips; if many or long, **Answer…** opens the ask. Once answered, it shows **Sending answer…**, **Answer waiting to send**, **Answer not delivered** with **Retry**, or why the tower refused it, with **Retry** when trying again can help, else **Dismiss**. Past 20: **N more on your tower**.
 - **Working**: sessions whose agent works, with a timer (**as of 40 min ago** while the Mac is asleep).
 - **Ended**: sessions that stopped, finished or failed in the last 24 hours. A session with an open ask shows as that ask. **Clear** hides them all on this phone; **Seen** (hold a row) hides one.
-- **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if it is today. The Mac's Inbox follows **Ended**, with its own **Waiting for you**.
+- **Next meeting**, with **Record** from 10 minutes before it starts to 10 minutes after. **Apps** shows it too if it is today. The Mac's Inbox follows **Ended**.
 
 The **Inbox** tab's badge counts asks, permission prompts and failed runs to continue on the tower on screen, plus the Inbox's waiting rows. The app icon counts only the first part, over all your towers.
 
 A workbench opens on its sessions, split as on **Inbox** (checks count as waiting), then **N older** folded. **N closed** at the end holds answered asks. The board's counts show on **Board**; a group there counts its sub-targets as **0/2 · 1 archived**: done of those on the board, then archived, and **N more on the tower** for any the phone lacks.
 
 ### Follow a session
-<!-- learn
-id: iphone-workchat-reopen
-title: Reopen a recent chat at once
-text: The phone keeps your latest chats; one reopens at once with **as of** under it and is replaced when the tower answers.
-area: iphone
-level: next
-kind: tip
-since: 0.30.3
--->
 <!-- learn
 id: iphone-workchat
 title: Steer a session from your iPhone
@@ -112,7 +112,7 @@ kind: feature
 since: 0.28.3
 -->
 
-The **Board** opens on **Waiting for me** (an ask or permission prompt on the target or its session), else **Sessions running**, else **All**. **High**, **Blocked**, **Done** and **Archive** sit beside them. Search by title, `#number` or branch covers the whole board, archive too. Lanes follow the Mac's columns. Under **All**, groups and the **Backlog** and **Done** lanes start folded (remembered).
+The **Board** opens on **Waiting for me** (an ask or prompt on the target or its session), else **Sessions running**, else **All**. **High**, **Blocked**, **Done** and **Archive** sit beside them. Search by title, `#number` or branch covers the whole board, archive too. Lanes follow the Mac's columns. Under **All**, groups and the **Backlog** and **Done** lanes start folded (remembered).
 
 Your board changes show at once; until your tower confirms they read **Sending…**, or **Waiting for your tower** while it is asleep; a refused one goes back with **Your tower could not make this change**.
 
