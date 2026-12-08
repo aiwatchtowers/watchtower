@@ -394,12 +394,7 @@ func TestWatchmanHeldHandoverOpenAsks(t *testing.T) {
 	wb := newTestWorkbench(t, d)
 	s := newTestSession(t, d, wb)
 	other := newTestSession(t, d, wb)
-	count := func() (int, int) {
-		t.Helper()
-		all, questions, err := d.WatchmanHeldHandoverOpenAsks(s)
-		require.NoError(t, err)
-		return all, questions
-	}
+	ctx := context.Background()
 	handover := func(session, ask int64, state, errText string) int64 {
 		t.Helper()
 		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
@@ -408,47 +403,71 @@ func TestWatchmanHeldHandoverOpenAsks(t *testing.T) {
 		id, _ := res.LastInsertId()
 		return id
 	}
-	assertCount := func(wantAll, wantQuestions int, msg string) {
+	// assertCount checks one read: open, open questions, held, held questions.
+	assertCount := func(session int64, want [4]int, msg string) {
 		t.Helper()
-		all, questions := count()
-		assert.Equal(t, wantAll, all, msg)
-		assert.Equal(t, wantQuestions, questions, msg)
+		h, err := d.WatchmanHeldHandoverOpenAsks(ctx, session)
+		require.NoError(t, err)
+		assert.Equal(t, want, [4]int{h.Open, h.OpenQuestions, h.Held, h.HeldQuestions}, msg)
 	}
-	assertCount(0, 0, "no items")
+	assertCount(s, [4]int{}, "no asks")
 
 	q := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(s), Kind: "question", Title: "Left: the import"})
 	item := handover(s, q, "queued", WatchmanHandoverHeld)
-	assertCount(1, 1, "a held handover of an open question")
+	assertCount(s, [4]int{1, 1, 1, 1}, "a held handover of an open question")
 	_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding' WHERE id = ?`, item)
 	require.NoError(t, err)
-	assertCount(1, 1, "held and deciding")
+	assertCount(s, [4]int{1, 1, 1, 1}, "held and deciding")
+	// A second handover item on one ask is refused by the items' unique
+	// (ref_kind, ref_id, kind); another item on the same ask still counts once.
+	_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
+		VALUES (?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, wb, s, q, WatchmanHandoverHeld, wmTime(time.Now()))
+	require.Error(t, err, "one handover item per ask")
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
+		VALUES (?, ?, 'ask', 'ask', ?, 'queued', ?, ?)`, wb, s, q, WatchmanHandoverHeld, wmTime(time.Now()))
+	require.NoError(t, err)
+	assertCount(s, [4]int{1, 1, 1, 1}, "two items on one ask count once")
+	twin, _ := res.LastInsertId()
+	_, err = d.Exec(`DELETE FROM watchman_items WHERE id = ?`, twin)
+	require.NoError(t, err)
 
 	check := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(s), Kind: "check", Title: "Check the export"})
 	handover(s, check, "queued", WatchmanHandoverHeld)
-	assertCount(2, 1, "a held handover of an open check counts in all only")
+	assertCount(s, [4]int{2, 1, 2, 1}, "a held handover of an open check counts in all only")
 
 	_, err = d.Exec(`UPDATE watchman_items SET error = '' WHERE id = ?`, item)
 	require.NoError(t, err)
-	assertCount(1, 0, "a released handover does not count")
+	assertCount(s, [4]int{2, 1, 1, 0}, "a released handover does not count")
 	_, err = d.Exec(`UPDATE watchman_items SET error = ?, state = 'done' WHERE id = ?`, WatchmanHandoverHeld, item)
 	require.NoError(t, err)
-	assertCount(1, 0, "a decided handover does not count")
+	assertCount(s, [4]int{2, 1, 1, 0}, "a decided handover does not count")
 	_, err = d.Exec(`UPDATE watchman_items SET state = 'queued' WHERE id = ?`, item)
 	require.NoError(t, err)
-	assertCount(2, 1, "held again")
+	assertCount(s, [4]int{2, 1, 2, 1}, "held again")
 
 	markAskAnswered(t, d, q)
-	assertCount(1, 0, "an answered ask does not count")
+	assertCount(s, [4]int{1, 0, 1, 0}, "an answered ask does not count")
 
 	theirs := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(other), Kind: "question", Title: "Theirs"})
 	handover(other, theirs, "queued", WatchmanHandoverHeld)
-	assertCount(1, 0, "another session's held handover does not count")
-	all, questions, err := d.WatchmanHeldHandoverOpenAsks(other)
-	require.NoError(t, err)
-	assert.Equal(t, [2]int{1, 1}, [2]int{all, questions}, "it counts for its own session")
+	assertCount(s, [4]int{1, 0, 1, 0}, "another session's held handover does not count")
+	assertCount(other, [4]int{1, 1, 1, 1}, "it counts for its own session")
 
 	mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(s), Kind: "question", Title: "Unrelated"})
-	assertCount(1, 0, "an open ask with no held handover does not count")
+	assertCount(s, [4]int{2, 1, 1, 0}, "an open ask with no held handover is open, not held")
+
+	// An ask in the spec review's author loop is not one sessionstate counts:
+	// neither open nor held here, even with a held handover on it.
+	loop := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(s), Kind: "question", Title: "Spec: review"})
+	_, err = d.Exec(`INSERT INTO spec_reviews (ask_id, status, queued_at, loop) VALUES (?, 'running', '2026-10-01T00:00:00Z', 'author')`, loop)
+	require.NoError(t, err)
+	handover(s, loop, "queued", WatchmanHandoverHeld)
+	assertCount(s, [4]int{2, 1, 1, 0}, "a spec-loop ask is excluded")
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = d.WatchmanHeldHandoverOpenAsks(cancelled, s)
+	require.Error(t, err, "the read honours its context")
 }
 
 // watchmanPendingCase is one case of testdata/watchman_session_pending_cases.json:

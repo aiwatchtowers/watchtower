@@ -218,7 +218,7 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	} else if memo.childLive {
 		memo.childLive, memo.childrenAt = false, now
 	}
-	t.dropHeldHandoverAsks(id, memo, &row)
+	t.dropHeldHandoverAsks(ctx, id, memo, &row)
 	if sessionstate.Resolve(row, now) != sessionstate.StateStopped {
 		return
 	}
@@ -289,8 +289,8 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 // A failed read leaves row as it was (no held handover assumed: the session
 // reads as waiting for the owner, whose card it is, and is not pinged),
 // logged once per failing streak.
-func (t *Twin) dropHeldHandoverAsks(id int64, memo *stallMemo, row *sessionstate.Row) {
-	if err := t.heldAsksOut(id)(row); err != nil {
+func (t *Twin) dropHeldHandoverAsks(ctx context.Context, id int64, memo *stallMemo, row *sessionstate.Row) {
+	if err := t.heldAsksOut(ctx, id, row); err != nil {
 		if !memo.heldFailing {
 			log.Printf("watchman stall: %v", err)
 		}
@@ -300,23 +300,27 @@ func (t *Twin) dropHeldHandoverAsks(id int64, memo *stallMemo, row *sessionstate
 	memo.heldFailing = false
 }
 
-// heldAsksOut is the adjustment itself, for session id's rows: the tick's
-// and SubmitLineNow's reads (the ping goes only into the state the tick
-// saw); a row with no open ask is left unread.
-func (t *Twin) heldAsksOut(id int64) func(*sessionstate.Row) error {
-	return func(row *sessionstate.Row) error {
-		if row.OpenAsks == 0 {
-			return nil
-		}
-		all, questions, err := t.d.DB.WatchmanHeldHandoverOpenAsks(id)
-		if err != nil {
-			return err
-		}
-		// Two reads: an ask filed between them may be counted only here.
-		row.OpenAsks = max(row.OpenAsks-all, 0)
-		row.OpenQuestionAsks = max(row.OpenQuestionAsks-questions, 0)
+// heldAsksOut is the adjustment itself, for a row of session id read just
+// before: the tick's, stillStalled's and SubmitLineNow's reads (the ping and
+// the restart go only into the state the tick saw). A row with no open ask
+// is left unread. The held counts come with the open counts of their own
+// read; when those differ from the row's (an ask filed, answered or
+// withdrawn between the two reads) the read is stale and fails — the row is
+// left as it was rather than lose a real owner ask.
+func (t *Twin) heldAsksOut(ctx context.Context, id int64, row *sessionstate.Row) error {
+	if row.OpenAsks == 0 {
 		return nil
 	}
+	h, err := t.d.DB.WatchmanHeldHandoverOpenAsks(ctx, id)
+	if err != nil {
+		return err
+	}
+	if h.Open != row.OpenAsks || h.OpenQuestions != row.OpenQuestionAsks {
+		return fmt.Errorf("the open asks of session %d changed between two reads", id)
+	}
+	row.OpenAsks -= h.Held
+	row.OpenQuestionAsks -= h.HeldQuestions
+	return nil
 }
 
 // resetStall is progress (or Mark done): the count, the park and the last
@@ -354,7 +358,9 @@ func (t *Twin) offerPing(ctx context.Context, s db.ArmedSession, st *db.Watchman
 		}
 		return false
 	}
-	delivery := t.d.Answerer.SubmitLineNow(ctx, id, stop, StallPing, t.heldAsksOut(id))
+	delivery := t.d.Answerer.SubmitLineNow(ctx, id, stop, StallPing, func(ctx context.Context, row *sessionstate.Row) error {
+		return t.heldAsksOut(ctx, id, row)
+	})
 	if delivery != askanswer.DeliverySubmitted && delivery != askanswer.DeliveryTyped {
 		log.Printf("watchman stall: session %d: ping not sent (%s)", id, delivery)
 		return false

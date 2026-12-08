@@ -1207,3 +1207,18 @@ func fakeWorkTree(t *testing.T, dir string) string {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
 	return dir
 }
+
+// A session held behind its handover that stops again after the third ping is
+// restarted like any other stall: stillStalled reads its held ask out as the
+// tick did (spec 2026-12-08-watchman-held-handover §1).
+func TestStall_HeldHandoverRestartsAfterThreePings(t *testing.T) {
+	e := newRestartEnv(t)
+	e.openHeldHandover(stallT0)
+	review := e.finishReview("done", stallT0)
+	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	e.decide(e.stalledAfterThreePings())
+	require.Equal(t, []int64{e.session}, e.stopped(), "the held session is stopped")
+	require.Len(t, e.placed(), 1, "and restarted")
+	require.Zero(t, e.stallItemCount(), "a restart made is no card")
+}

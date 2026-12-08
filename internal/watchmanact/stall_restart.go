@@ -155,6 +155,11 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 	if !fresh {
 		return false
 	}
+	// As the tick read it: a held handover's open ask is not the owner's wait
+	// (spec 2026-12-08-watchman-held-handover §1); a failed read stops.
+	if err := t.heldAsksOut(ctx, id, &row); err != nil {
+		return false
+	}
 	if row.LiveChildren, err = t.liveChildren(ctx, id); err != nil || row.LiveChildren > 0 {
 		return false
 	}

@@ -12,9 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
+	"watchtower/internal/sessionstate"
 )
 
 // stallPort is a session host for the stall watch: every live session's run
@@ -1283,4 +1286,37 @@ func TestStall_HeldHandoverReadErrorFallsBack(t *testing.T) {
 	}
 	_, err = e.db.Exec(`ALTER TABLE watchman_items RENAME COLUMN error_x TO error`)
 	e.must(err)
+}
+
+// heldAsksOut subtracts only from a row whose open counts are the ones its own
+// read saw; a row read before an ask came or went is left as it was, so a real
+// owner ask is never hidden behind a stale held count.
+func TestStall_HeldAsksOutRefusesAStaleRow(t *testing.T) {
+	e := newStallEnv(t)
+	e.openHeldHandover(stallT0)
+	e.openQuestion("Which export format")
+	ctx := context.Background()
+
+	row := sessionstate.Row{OpenAsks: 2, OpenQuestionAsks: 2}
+	require.NoError(t, e.twin.heldAsksOut(ctx, e.session, &row))
+	require.Equal(t, [2]int{1, 1}, [2]int{row.OpenAsks, row.OpenQuestionAsks}, "the held ask is taken out")
+
+	for _, stale := range []sessionstate.Row{
+		{OpenAsks: 1, OpenQuestionAsks: 1}, // read before the second question
+		{OpenAsks: 3, OpenQuestionAsks: 3}, // read before an ask was answered
+		{OpenAsks: 2, OpenQuestionAsks: 1}, // kinds differ
+	} {
+		got := stale
+		require.Error(t, e.twin.heldAsksOut(ctx, e.session, &got), "%+v", stale)
+		require.Equal(t, stale, got, "a stale row is left as it was")
+	}
+
+	empty := sessionstate.Row{}
+	require.NoError(t, e.twin.heldAsksOut(ctx, e.session, &empty), "no open ask: nothing read")
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	row = sessionstate.Row{OpenAsks: 2, OpenQuestionAsks: 2}
+	require.Error(t, e.twin.heldAsksOut(cancelled, e.session, &row), "a read past its deadline fails")
+	require.Equal(t, 2, row.OpenAsks)
 }

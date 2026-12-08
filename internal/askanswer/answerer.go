@@ -406,11 +406,11 @@ func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Con
 // reason), so the caller counts it as typed and its stuck park can surface
 // it. DeliverySubmitted is the only outcome that reached the agent.
 //
-// adjust, when not nil, is applied to every row read before it is resolved
-// (the caller's view of the session, as its own tick resolved it: the stall
-// watch takes the open asks of held handovers out); an adjust that fails
-// makes the read count as failed.
-func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSince time.Time, line string, adjust func(*sessionstate.Row) error) string {
+// adjust, when not nil, is applied to every row read before it is resolved,
+// under the read's own context (the caller's view of the session, as its own
+// tick resolved it: the stall watch takes the open asks of held handovers
+// out); an adjust that fails makes the read count as failed.
+func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSince time.Time, line string, adjust func(context.Context, *sessionstate.Row) error) string {
 	live, ok, err := a.d.Sessions.Live(ctx, sessionID)
 	if err != nil {
 		return DeliveryHeld
@@ -431,7 +431,7 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		if !fresh || adjust == nil {
 			return s, r, fresh
 		}
-		if adjust(&r) != nil {
+		if adjust(ctx, &r) != nil {
 			return "", r, false
 		}
 		return sessionstate.Resolve(r, now), r, true

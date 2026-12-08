@@ -2115,16 +2115,28 @@ func TestTwin_Session374HeldHandoverPingedNeverMerges(t *testing.T) {
 			}
 
 			// The agent calls finish_session; it passes (the review parked) and
-			// releases the handover, which the twin then decides.
+			// releases the handover, which the twin then decides. The gate
+			// itself (checkFinishGates, unexported in internal/tools) is driven
+			// only through finish_session on a tools.Registry, whose fixtures
+			// (a git repo session, its cached overview) are internal/tools test
+			// helpers; its pass on a parked review is that package's
+			// TestProj14_FinishArmedPassesWhenReviewParked
+			// (internal/tools/workbench_finish_watchman_test.go). Here the
+			// settle it ends in, FinishTerminalSessionSettling, is called as the
+			// tool calls it.
 			released, err := e.db.FinishTerminalSessionSettling(e.session, "Done.", time.Now(), askID)
 			e.must(err)
 			if !released {
 				t.Fatal("the finish did not release the handover")
 			}
 			e.finishSession()
+			const parkWhy = "the owner reviews this himself"
 			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
 				d := decision(choice)
 				d.Category = watchman.CategoryFinish
+				if choice == HandoverPark {
+					d.Rationale = parkWhy
+				}
 				return d, nil
 			}
 			if n := e.run(); n != 1 {
@@ -2134,6 +2146,31 @@ func TestTwin_Session374HeldHandoverPingedNeverMerges(t *testing.T) {
 				t.Fatalf("handover = %s/%q, want decided", it.State, it.Error)
 			}
 			e.run()
+
+			// Decide ran once, on the handover, and its choice is what was stored.
+			if e.decideCalls() != 1 || strings.Join(e.decided[0].Options, "|") != strings.Join(HandoverOptions, "|") {
+				t.Fatalf("decisions = %d %+v, want one, on the handover", e.decideCalls(), e.decided)
+			}
+			switch choice {
+			case HandoverPark:
+				e.wantParked(askID, itemID, parkWhy)
+			default:
+				it := e.item(itemID)
+				wantOutcome(t, it, OutcomeAnswered)
+				if it.Choice != choice {
+					t.Fatalf("stored choice = %q, want %q", it.Choice, choice)
+				}
+				if status, ans := e.askAnswer(askID); status != "answered" || len(ans.Answers) != 1 || ans.Answers[0].Other != choice {
+					t.Fatalf("ask = %s %+v, want answered %q", status, ans, choice)
+				}
+			}
+			wantStarted := 0
+			if choice == HandoverContinue {
+				wantStarted = 1
+			}
+			if len(e.started) != wantStarted {
+				t.Fatalf("started = %+v, want %d session(s)", e.started, wantStarted)
+			}
 
 			var merges int
 			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&merges))

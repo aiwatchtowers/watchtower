@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -357,24 +358,34 @@ func (db *DB) WatchmanSessionItemsPending(sessionID int64) (bool, error) {
 	return yes, nil
 }
 
-// WatchmanHeldHandoverOpenAsks counts sessionID's open asks that are the
-// asks of its handover items held for the finish (queued or deciding, error
-// WatchmanHandoverHeld): all of them and the question ones, the same asks
-// sessionstate.Load counts (the session's own, open, outside the spec
-// review's author loop), so the stall watch can subtract them before
-// Resolve — a held handover's open ask is the twin's to answer once the
-// finish passes, not the owner's wait (spec 2026-12-08-watchman-held-handover
-// §1).
-func (db *DB) WatchmanHeldHandoverOpenAsks(sessionID int64) (all, questions int, err error) {
-	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(a.kind = 'question'), 0) FROM owner_asks a
-		WHERE a.session_id = ? AND a.status = 'open' AND NOT `+AskInSpecLoopSQL("a")+`
-		  AND EXISTS (SELECT 1 FROM watchman_items i WHERE i.ref_kind = 'ask' AND i.ref_id = a.id
-		      AND i.session_id = a.session_id AND i.kind = 'handover' AND i.state IN ('queued','deciding')
-		      AND i.error = `+watchmanHeldSQL+`)`,
-		sessionID).Scan(&all, &questions); err != nil {
-		return 0, 0, fmt.Errorf("reading the held handover asks of session %d: %w", sessionID, err)
+// WatchmanHeldAsks is one read of a session's open asks (the ones
+// sessionstate.Load counts: its own, open, outside the spec review's author
+// loop) and, among them, those that are the asks of its handover items held
+// for the finish (queued or deciding, error WatchmanHandoverHeld).
+type WatchmanHeldAsks struct {
+	Open, OpenQuestions int
+	Held, HeldQuestions int
+}
+
+// watchmanAskHeldSQL is true for owner_asks row "a" that is the ask of a
+// handover item of its session held for the finish.
+var watchmanAskHeldSQL = `EXISTS (SELECT 1 FROM watchman_items i WHERE i.ref_kind = 'ask' AND i.ref_id = a.id
+	AND i.session_id = a.session_id AND i.kind = 'handover' AND i.state IN ('queued','deciding')
+	AND i.error = ` + watchmanHeldSQL + `)`
+
+// WatchmanHeldHandoverOpenAsks reads sessionID's WatchmanHeldAsks in one
+// statement, so the held counts always belong to the open counts beside
+// them: the stall watch subtracts them before Resolve only from a row whose
+// own counts match (spec 2026-12-08-watchman-held-handover §1).
+func (db *DB) WatchmanHeldHandoverOpenAsks(ctx context.Context, sessionID int64) (WatchmanHeldAsks, error) {
+	var h WatchmanHeldAsks
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(a.kind = 'question'), 0),
+		COALESCE(SUM(`+watchmanAskHeldSQL+`), 0), COALESCE(SUM(a.kind = 'question' AND `+watchmanAskHeldSQL+`), 0)
+		FROM owner_asks a WHERE a.session_id = ? AND a.status = 'open' AND NOT `+AskInSpecLoopSQL("a"),
+		sessionID).Scan(&h.Open, &h.OpenQuestions, &h.Held, &h.HeldQuestions); err != nil {
+		return WatchmanHeldAsks{}, fmt.Errorf("reading the held handover asks of session %d: %w", sessionID, err)
 	}
-	return all, questions, nil
+	return h, nil
 }
 
 // WatchmanStallItemDone reports whether sessionID's stall item exists and

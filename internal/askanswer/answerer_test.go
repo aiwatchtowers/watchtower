@@ -546,7 +546,7 @@ func TestAnswerer_SubmitLineNowAdjustsEveryRead(t *testing.T) {
 	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliveryHeld {
 		t.Fatalf("beside an open ask, no adjust: %q", got)
 	}
-	failing := func(*sessionstate.Row) error { return errors.New("unread") }
+	failing := func(context.Context, *sessionstate.Row) error { return errors.New("unread") }
 	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", failing); got != DeliveryHeld {
 		t.Fatalf("adjust failed: %q", got)
 	}
@@ -554,7 +554,7 @@ func TestAnswerer_SubmitLineNowAdjustsEveryRead(t *testing.T) {
 		t.Fatalf("typed %d lines", n)
 	}
 	reads := 0
-	drop := func(r *sessionstate.Row) error {
+	drop := func(_ context.Context, r *sessionstate.Row) error {
 		reads++
 		r.OpenAsks, r.OpenQuestionAsks = 0, 0
 		return nil
