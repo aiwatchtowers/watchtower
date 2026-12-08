@@ -807,15 +807,16 @@ extension SpecReviewModel {
     /// thread replying now is refreshed once its turn ends, whatever the
     /// outcome (a plain reply, Stop or a failure reads nothing else, and the
     /// poll may have stopped).
-    private func refreshIfStale(_ key: String, onlyShown: Bool = false) {
-        guard let state = threadStates[key], state.context != nil, !state.isOpening, isStale(state, key: key) else { return }
+    @discardableResult
+    private func refreshIfStale(_ key: String, onlyShown: Bool = false) -> Task<Void, Never>? {
+        guard let state = threadStates[key], state.context != nil, !state.isOpening, isStale(state, key: key) else { return nil }
         let engine = threadEngine(key)
         // A drawn thread's chat is never swept, so drawn means live (or
         // an orphan with no conversation yet).
-        if onlyShown, state.shownViews == 0 { return }
+        if onlyShown, state.shownViews == 0 { return nil }
         if engine?.isBusy == true {
             refreshAfterTurn(key)
-            return
+            return nil
         }
         // The views drawing it mark the reopened chat shown again.
         if let chatKey = state.chatKey {
@@ -826,7 +827,7 @@ extension SpecReviewModel {
         threadStates[key]?.fetchedFor = nil
         threadStates[key]?.isOpening = true
         threadStates[key]?.loadError = nil
-        Task { await prepareThread(key) }
+        return Task { await prepareThread(key) }
     }
 
     /// One wait per thread for its running turn to end, then the refresh.
@@ -927,7 +928,18 @@ extension SpecReviewModel {
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
         _ = chats.engine(for: spec)
         guard let threadCenter, !context.isOrphaned() else { return }
-        Task { await threadCenter.register(thread: context.contextID) { chats.engine(for: spec) } }
+        // A follow-up turn (an author's answer) never runs on a stale
+        // context: the center gets no chat, the thread reads again, and its
+        // registration then (`makeThreadEngine`) sends the follow-up.
+        Task {
+            await threadCenter.register(thread: context.contextID) { [weak self] in
+                if let self, let state = threadStates[key], state.context == nil || isStale(state, key: key) {
+                    refreshIfStale(key)
+                    return nil
+                }
+                return chats.engine(for: spec)
+            }
+        }
     }
 
     /// A completed thread reply's blocks: a question for the author, a
@@ -1172,13 +1184,22 @@ extension SpecReviewModel {
             threadStates[key, default: SpecReviewThreadState()].isOpening = true
             await prepareThread(key)
         }
+        // Read with another result since (a re-run while it was folded):
+        // read again before the turn.
+        await refreshIfStale(key)?.value
         // Held weakly across the waits: a chat the center lets go ends the
         // wait (`nextOutcome`) instead of being kept alive by it.
         weak var engine = threadEngine(key)
-        guard let turns = threadStates[key]?.context?.turns, engine != nil else {
+        guard threadStates[key]?.context != nil, engine != nil else {
             return failed("the thread could not be opened")
         }
         while engine?.isBusy == true { _ = await Self.nextOutcome(of: engine) }
+        // It was replying when it went stale: read again now it is idle.
+        if let refresh = refreshIfStale(key) {
+            await refresh.value
+            engine = threadEngine(key)
+        }
+        guard let turns = threadStates[key]?.context?.turns else { return failed("the thread could not be opened") }
         guard let idle = engine else { return failed("the thread's chat was let go") }
         turns.concluding = true
         idle.sendHidden(Self.conclusionPrompt)

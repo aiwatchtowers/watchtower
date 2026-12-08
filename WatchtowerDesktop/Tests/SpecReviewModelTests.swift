@@ -1092,13 +1092,24 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again on opening")
     }
 
-    /// The turn ends (Stop) before the after-turn wait starts: the wait does
-    /// not park for a next turn, the thread is still refreshed.
+    /// The race: the thread's turn waits in the queue when the result lands
+    /// (the after-turn wait is scheduled), and Stop withdraws it, firing
+    /// `onTurnDropped`, before the wait runs. The wait must not park for a
+    /// next turn that never comes: the thread is still read again. (An
+    /// unconditional waiter hangs here.)
     func testTurnEndedBeforeTheWaitStillRefreshes() async throws {
         runner = FakeCLIRunner(stdout: Data("data".utf8))
         try setRow(status: "queued")
         let key = SpecReviewThreadKey.documentKey
+        let gate = EmbeddedStreamGate(limit: 1)
+        XCTAssertTrue(gate.tryAcquire(UUID()), "another chat holds the only slot")
+        let pool = try XCTUnwrap(pool)
         let ai = ScriptedAIService()
+        threadCenter = EmbeddedChatCenter(gate: gate) { spec, gate in
+            guard case .database(let conversationID) = spec.persistence else { preconditionFailure("database chat") }
+            return EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: conversationID),
+                                      aiService: ai, gate: gate)
+        }
         let model = try await makeThreadModel(ai)
         await model.load()
         let threads = try XCTUnwrap(model.threads)
@@ -1106,16 +1117,41 @@ final class SpecReviewModelTests: XCTestCase {
         model.threadShown(key)
         await waitUntil { model.threadEngine(key) != nil }
         XCTAssertTrue(threads.send(key, "Does it cover a full disk?"))
-        await waitUntil { ai.calls.count == 1 }
+        await waitUntil { model.threadEngine(key)?.isQueued == true }
 
         try setRow(status: "done", result: kindsResultJSON())
-        await model.load() // busy: the wait is scheduled, not started yet
-        threads.stop(key) // the turn ends first
+        await model.load() // queued, so busy: the wait is scheduled, not run
+        XCTAssertEqual(model.threadStates[key]?.refreshAfterTurn, true)
+        threads.stop(key) // withdrawn now: onTurnDropped fires before the wait listens
+        XCTAssertEqual(model.threadEngine(key)?.isBusy, false)
         await waitUntil {
             model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
         }
         let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
         XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
+        XCTAssertEqual(ai.calls.count, 0, "the withdrawn turn never ran")
+    }
+
+    /// Fix on a folded thread read with the previous run's result: the
+    /// thread reads the new result before the conclusion turn starts.
+    func testFixOnAFoldedStaleThreadReadsTheNewResultFirst() async throws {
+        let ai = ScriptedAIService()
+        let model = try await discussedModel(ai)
+        model.hideThread("ag:2")
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=ag:2"]
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
+
+        try setRow(status: "done", result: kindsResultJSON() + " ") // a re-run's new result
+        await model.load()
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1, "folded: not woken")
+
+        let fixing = Task { await model.fix(key: "ag:2") }
+        await waitUntil { ai.calls.count == 2 }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again before the turn")
+        XCTAssertEqual(model.threadStates["ag:2"]?.fetchedFor, model.row?.resultFingerprint)
+        ai.emit(.text("Make it per user."), .turnComplete("Make it per user."), .done)
+        ai.finish()
+        await fixing.value
     }
 
     /// Each chapter carries its thread key, hashed once by the model; Other
