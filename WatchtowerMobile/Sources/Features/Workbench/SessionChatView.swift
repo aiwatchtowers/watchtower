@@ -66,7 +66,7 @@ struct SessionChatView: View {
 
     /// The chat's subagents, built once per render for the button and the sheet.
     private var agents: WorkchatAgents? {
-        viewModel.chat.map { WorkchatAgents(entries: $0.entries, sessionID: viewModel.sessionID) }
+        viewModel.chat.map { WorkchatAgents(entries: $0.entries, sessionID: viewModel.sessionID, isKept: viewModel.keptAt != nil) }
     }
 
     private var waiting: some View {

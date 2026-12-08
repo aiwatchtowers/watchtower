@@ -29,6 +29,14 @@ final class WorkchatAgentsTests: XCTestCase {
         XCTAssertFalse(agents.doneOpenByDefault)
     }
 
+    /// A kept copy's "running" is as of then: the button never says "N working" over it.
+    func testAKeptCopyHasNoWorkingBadge() {
+        let entries = [marker("w1", "running"), marker("d1", "finished")]
+        XCTAssertEqual(WorkchatAgents(entries: entries, sessionID: 3, isKept: true).badge, .done(1))
+        XCTAssertNil(WorkchatAgents(entries: [marker("w1", "running")], sessionID: 3, isKept: true).badge)
+        XCTAssertEqual(WorkchatAgents(entries: entries, sessionID: 3).badge, .working(1), "the fresh record keeps it")
+    }
+
     func testOnlyDoneBadgeAndOpen() {
         let agents = WorkchatAgents(entries: [marker("d1", "finished"), marker("d2", "finished")], sessionID: 3)
         XCTAssertEqual(agents.badge, .done(2))

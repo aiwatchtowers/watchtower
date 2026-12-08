@@ -485,6 +485,29 @@ final class MultiHubEnvironmentTests: XCTestCase {
         XCTAssertEqual(env.openAskTotal, 0, "a frozen hub leaves the app badge")
     }
 
+    /// FEED-06: the kept chats leave with a hub the Mac removed: the freeze empties both kept tables.
+    func testTheFreezeDropsTheKeptChats() async throws {
+        let base = try makeBase()
+        let transport = InMemoryCloudTransport()
+        let hub = try makeSession(TestHub.hubA, base: base, transport: transport)
+        let env = try makeEnvironment([hub]) { _ in }
+        try await bootAll(env)
+        let writer = try XCTUnwrap(hub.store.reader as? any DatabaseWriter)
+        try await writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO kept_chats (record_name, wire_name, envelope, epoch, seq, kept_at) VALUES ('session_chat-1', 'w1', X'00', 1, 1, 0);
+                INSERT INTO kept_candidates (wire_name, epoch, seq, envelope, modified_at) VALUES ('w2', 1, 1, X'00', 0);
+                """)
+        }
+
+        await hub.freeze(as: device)
+
+        let counts = try await writer.read { db in
+            [try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM kept_chats"), try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM kept_candidates")]
+        }
+        XCTAssertEqual(counts, [0, 0])
+    }
+
     /// A hub the Mac removed (frozen, writes off) cannot answer its asks:
     /// they leave the badge, and the chip's other-Macs count, at the freeze.
     func testAFrozenHubsAsksLeaveTheBadgeAndTheChip() async throws {

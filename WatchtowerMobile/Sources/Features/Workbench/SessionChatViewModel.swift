@@ -191,7 +191,10 @@ struct DecodeProbe: Sendable {
 /// One open chat: observes its `session_chat` record and keeps the Mac
 /// asked while the screen is up. An undecodable record reads as absent.
 /// Without a record it shows the phone's kept copy of the last one received
-/// (`keptAt` set, board #2713 Part 3) until the record arrives and replaces it.
+/// (`keptAt` set, board #2713 Part 3) until the record arrives and replaces it;
+/// a record that is a cold open's partial tail leaves a kept copy with more
+/// dialog on screen until the full chat follows. A kept copy goes from the
+/// screen when it passes `KeptChats.maxAge`.
 @MainActor
 @Observable
 final class SessionChatViewModel {
@@ -226,6 +229,11 @@ final class SessionChatViewModel {
     @ObservationIgnored private(set) var timingSource = SessionChatOpenTiming.Source.replica
     @ObservationIgnored private var open = OpenMeasurement()
     @ObservationIgnored private var feedEntriesEmpty = false
+    /// The record arrived as a partial tail while a kept copy with more dialog was on screen: the copy stays.
+    @ObservationIgnored private var holdsKept = false
+    /// The one recheck of the shown kept copy at `keptAt + KeptChats.maxAge`, and the `keptAt` it is for.
+    @ObservationIgnored private var keptExpiry: Task<Void, Never>?
+    @ObservationIgnored private var keptExpiryAt: Date?
     @ObservationIgnored private var newestLocalRow: LocalRow?
     @ObservationIgnored private var shownLocalRows: Set<LocalRow> = []
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatViewModel")
@@ -285,11 +293,15 @@ final class SessionChatViewModel {
         self.sleep = sleep
     }
 
-    /// "12 earlier messages — open on the Mac" or nil.
-    var earlierText: String? { Self.earlierText(chat?.entriesMore ?? 0) }
+    /// "12 earlier messages — open on the tower", "Loading earlier messages…" for a partial tail, or nil.
+    var earlierText: String? { Self.earlierText(chat?.entriesMore ?? 0, partial: chat?.partial ?? false) }
 
-    static func earlierText(_ more: Int) -> String? {
+    static let loadingEarlierText = "Loading earlier messages…"
+
+    static func earlierText(_ more: Int, partial: Bool = false) -> String? {
         guard more > 0 else { return nil }
+        // A cold open's tail: the full chat follows, so the older entries are on their way.
+        if partial { return loadingEarlierText }
         return "\(more) earlier \(more == 1 ? "message" : "messages") — open on the tower"
     }
 
@@ -304,10 +316,11 @@ final class SessionChatViewModel {
         patience = nil
         waitingTooLong = false
         if !hasRecord { startPatience() }
+        if let keptAt { scheduleKeptExpiry(keptAt) }
     }
 
-    /// The tower's record is on screen (not nothing, not the kept copy).
-    private var hasRecord: Bool { chat != nil && keptAt == nil }
+    /// The tower's record arrived: on screen, or held behind a kept copy with more dialog while it is a partial tail.
+    private var hasRecord: Bool { chat != nil && (keptAt == nil || holdsKept) }
 
     /// The screen went away: stop asking.
     func disappeared() {
@@ -319,6 +332,47 @@ final class SessionChatViewModel {
         requester.stop(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
         patience?.cancel()
         patience = nil
+        cancelKeptExpiry()
+    }
+
+    /// Rechecks the shown kept copy once, when it passes `KeptChats.maxAge` (its read then serves none): a
+    /// copy on screen goes as one opened later would not show. Scheduled once per `keptAt`.
+    private func scheduleKeptExpiry(_ keptAt: Date) {
+        guard shown, keptExpiryAt != keptAt else { return }
+        keptExpiry?.cancel()
+        keptExpiryAt = keptAt
+        let delay = max(0, keptAt.addingTimeInterval(KeptChats.maxAge).timeIntervalSinceNow)
+        let sleep = sleep
+        keptExpiry = Task { [weak self] in
+            await sleep(delay)
+            guard !Task.isCancelled, let self else { return }
+            keptExpiry = nil
+            keptExpiryAt = nil
+            recheckKept()
+        }
+    }
+
+    private func cancelKeptExpiry() {
+        keptExpiry?.cancel()
+        keptExpiry = nil
+        keptExpiryAt = nil
+    }
+
+    /// Reads the chat again as the observation would (it fires on writes only, and an expiry writes nothing).
+    private func recheckKept() {
+        let recordName = SessionChat.recordName(sessionID: sessionID, agentID: agentID)
+        let store = store
+        let cache = decodeCache
+        do {
+            let read = try store.reader.read { db in
+                try Self.readShown(recordName: recordName, from: db, store: store, cache: cache)
+            }
+            // The aged copy is not held behind a partial record any more.
+            holdsKept = false
+            show(read, recordName: recordName)
+        } catch {
+            Self.logger.warning("kept chat recheck failed: \(String(describing: error), privacy: .public)")
+        }
     }
 
     private func startPatience() {
@@ -512,25 +566,49 @@ final class SessionChatViewModel {
             },
             onWaitingForKeys: { [weak self] in self?.waitingForKeys = true },
             onChange: { [weak self] read in
-                guard let self else { return }
-                if let stamp = read.unopenable { dropKept(recordName: recordName, stamp) }
-                chat = read.chat
-                keptAt = read.keptAt
-                if let record = read.chat, read.keptAt == nil {
-                    recordArrived(record)
-                    waitingTooLong = false
-                    patience?.cancel()
-                    patience = nil
-                } else {
-                    if let kept = read.chat { keptArrived(kept) }
-                    // No record (none yet, or it went away under an open screen): its wait runs,
-                    // whether or not a kept copy is shown.
-                    if shown, patience == nil { startPatience() }
-                }
-                dropShownSent()
-                waitingForKeys = false
+                self?.show(read, recordName: recordName)
             }
         )
+    }
+
+    /// Puts one read on screen: the record, else the kept copy. A record that is a partial tail leaves a kept
+    /// copy with more dialog on screen (with its "as of" line) until the full chat arrives; the open still
+    /// counts the record's arrival.
+    private func show(_ read: ShownChat, recordName: String) {
+        if let stamp = read.unopenable { dropKept(recordName: recordName, stamp) }
+        if let record = read.chat, read.keptAt == nil {
+            recordArrived(record)
+            waitingTooLong = false
+            patience?.cancel()
+            patience = nil
+            if record.partial, keptAt != nil, let kept = chat, Self.dialogCount(kept) > Self.dialogCount(record) {
+                holdsKept = true
+            } else {
+                holdsKept = false
+                chat = record
+                keptAt = nil
+                cancelKeptExpiry()
+            }
+        } else {
+            holdsKept = false
+            chat = read.chat
+            keptAt = read.keptAt
+            if let kept = read.chat, let keptAt = read.keptAt {
+                keptArrived(kept)
+                scheduleKeptExpiry(keptAt)
+            } else {
+                cancelKeptExpiry()
+            }
+            // No record (none yet, or it went away under an open screen): its wait runs,
+            // whether or not a kept copy is shown.
+            if shown, patience == nil { startPatience() }
+        }
+        dropShownSent()
+        waitingForKeys = false
+    }
+
+    nonisolated static func dialogCount(_ chat: SessionChat) -> Int {
+        chat.entries.lazy.filter(WorkchatAgents.isDialog).count
     }
 
     /// Drops a kept copy that no longer opens, outside the observation (its
@@ -574,7 +652,8 @@ final class SessionChatViewModel {
     /// kind (a heartbeat, the board) opens nothing, while a `session_chat`
     /// write opens it again, exactly when the record would be: keys dropped
     /// since then read `.unopenable` there and the copy is dropped. A locked
-    /// keychain throws, as for the record: nothing is dropped, nothing cached.
+    /// keychain throws, as for the record: nothing is dropped, nothing cached. A record that does not open
+    /// (`EnvelopeError`) reads as absent, so the kept copy shows instead of the observation retrying.
     nonisolated static func readShown(
         recordName: String,
         from db: Database,
@@ -633,7 +712,15 @@ final class SessionChatViewModel {
         probe: DecodeProbe?
     ) throws -> SessionChat? {
         try cache.value(recordName, version: kindVersion) {
-            guard let payload = try store.payload(forRecordName: recordName, from: db) else { return nil }
+            let payload: Data?
+            do {
+                payload = try store.payload(forRecordName: recordName, from: db)
+            } catch is EnvelopeError {
+                // A row that does not open (a newer format, a bad envelope; the store logged it) reads as absent, so
+                // the kept copy shows. A locked keychain or keys not here yet still throw: that is waiting, not gone.
+                return nil
+            }
+            guard let payload else { return nil }
             do {
                 let began = probe?.clock()
                 let chat = try SessionChat.decode(payload: payload)

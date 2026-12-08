@@ -25,8 +25,11 @@ struct WorkchatAgents: Equatable {
     let working: [Row]
     /// Newest first.
     let done: [Row]
+    /// The entries are the phone's kept copy: "running" is as of then, so the button never says "N working".
+    let isKept: Bool
 
-    init(entries: [SessionChat.Entry], sessionID: Int64) {
+    init(entries: [SessionChat.Entry], sessionID: Int64, isKept: Bool = false) {
+        self.isKept = isKept
         var working: [Row] = []
         var done: [Row] = []
         for entry in entries where entry.kind == .subagent {
@@ -59,7 +62,7 @@ struct WorkchatAgents: Equatable {
     }
 
     var badge: Badge? {
-        if !working.isEmpty { return .working(working.count) }
+        if !working.isEmpty, !isKept { return .working(working.count) }
         if !done.isEmpty { return .done(done.count) }
         return nil
     }

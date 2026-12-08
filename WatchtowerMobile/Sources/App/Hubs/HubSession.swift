@@ -2042,6 +2042,12 @@ final class HubSession {
     func freeze(as device: LinkedDevice?) async {
         await shutDown()
         await setLinkedDevice(device, writesAllowed: false)
+        // FEED-06: the kept chats leave with the hub's data; the Mac removed this phone, so none stays readable.
+        do {
+            try store.dropAllKeptChats()
+        } catch {
+            Self.logger.error("kept chats not dropped at the freeze: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// The safety poll's next wait for this session's role and work.
