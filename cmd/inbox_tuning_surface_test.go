@@ -175,3 +175,28 @@ func TestBuildToolRegistry_NoRetryToolsMatchFixture(t *testing.T) {
 	require.NoError(t, json.Unmarshal(raw, &want))
 	assert.Equal(t, want, got)
 }
+
+// TestBuildToolRegistry_SessionAppliedToolsMatchFixture pins the real
+// registry's AppliedBySession tools to internal/tools/testdata/
+// session_applied_tools.json, which db.SessionAppliedTools and the Swift sets
+// (ChatWire ChatAgentAction.sessionAppliedTools, WatchtowerInterface
+// InboxApprovalModel.sessionAppliedTools) are checked against.
+func TestBuildToolRegistry_SessionAppliedToolsMatchFixture(t *testing.T) {
+	database, err := db.Open(":memory:")
+	require.NoError(t, err)
+	database.SetMaxOpenConns(1)
+	defer database.Close()
+	reg := buildToolRegistry(&config.Config{ActiveWorkspace: "test-ws"}, database)
+	var got []string
+	for _, tl := range reg.All() {
+		if tl.AppliedBySession {
+			got = append(got, tl.Name)
+		}
+	}
+	slices.Sort(got)
+	raw, err := os.ReadFile("../internal/tools/testdata/session_applied_tools.json")
+	require.NoError(t, err)
+	var want []string
+	require.NoError(t, json.Unmarshal(raw, &want))
+	assert.Equal(t, want, got)
+}

@@ -1,6 +1,8 @@
 package db
 
 import (
+	"encoding/json"
+	"os"
 	"strconv"
 	"testing"
 	"time"
@@ -307,4 +309,15 @@ func TestCloseStaleAgentActions_NeverASessionAppliedCall(t *testing.T) {
 		row := getAction(t, d, id)
 		assert.Empty(t, row.DismissedAt, row.Tool)
 	}
+}
+
+// TestSessionAppliedToolsMatchFixture: the sweep's exclusion list equals the
+// registry's AppliedBySession tools (internal/tools/testdata/
+// session_applied_tools.json, pinned to the real registry in cmd).
+func TestSessionAppliedToolsMatchFixture(t *testing.T) {
+	raw, err := os.ReadFile("../tools/testdata/session_applied_tools.json")
+	require.NoError(t, err)
+	var want []string
+	require.NoError(t, json.Unmarshal(raw, &want))
+	assert.Equal(t, want, SessionAppliedTools)
 }

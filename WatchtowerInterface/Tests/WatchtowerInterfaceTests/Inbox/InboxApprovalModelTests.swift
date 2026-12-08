@@ -126,6 +126,17 @@ final class InboxApprovalModelTests: XCTestCase {
         XCTAssertEqual(InboxApprovalModel.noRetryTools, Set(names))
     }
 
+    /// `sessionAppliedTools` equals Go's `internal/tools/testdata/session_applied_tools.json` (the registry's
+    /// AppliedBySession tools, pinned in cmd), so the sets never drift.
+    func testSessionAppliedToolsMatchGoFixture() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        let names = try JSONDecoder().decode(
+            [String].self,
+            from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/session_applied_tools.json")))
+        XCTAssertEqual(InboxApprovalModel.sessionAppliedTools, Set(names))
+    }
+
     func testTargetRowFollowsTheMacMapping() throws {
         let now = try Fix.date("2026-11-16T12:00:00Z")
         func row(_ target: String, status: String = "approved", until: String = "") throws -> InboxApprovalModel.TargetRow {

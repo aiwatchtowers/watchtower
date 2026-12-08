@@ -91,6 +91,17 @@ final class AgentActionCardDecisionTests: XCTestCase {
         XCTAssertEqual(ChatAgentAction.noRetryTools, Set(names))
     }
 
+    /// ChatAgentAction.sessionAppliedTools equals Go's `internal/tools/testdata/session_applied_tools.json` (the
+    /// registry's AppliedBySession tools, pinned in cmd), so the two never drift.
+    func testSessionAppliedToolsMatchGoFixture() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<4 { url.deleteLastPathComponent() }
+        let names = try JSONDecoder().decode(
+            [String].self,
+            from: Data(contentsOf: url.appendingPathComponent("internal/tools/testdata/session_applied_tools.json")))
+        XCTAssertEqual(ChatAgentAction.sessionAppliedTools, Set(names))
+    }
+
     /// Dismiss only on a session call whose outcome is unknown, the one row Go dismisses (ask #1549 Q1 = A); an ordinary
     /// failed row never offers it, and a dismissed call stops offering it.
     func testDismissOnlyOnUnknownOutcome() {

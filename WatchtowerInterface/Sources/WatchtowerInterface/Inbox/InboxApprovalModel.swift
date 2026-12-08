@@ -72,8 +72,8 @@ public struct InboxApprovalModel: Equatable, Sendable {
     /// never re-run either: the chat that held it is gone.
     public static let noRetryTools: Set<String> = ["builtin_tool_call", "propose_inbox_route"]
 
-    /// Go `Tool.AppliedBySession` (ChatWire's `ChatAgentAction.sessionAppliedTools`): a failed call is its session's
-    /// or Dismiss's, never Reject's.
+    /// Go `Tool.AppliedBySession` (`internal/tools/testdata/session_applied_tools.json`; ChatWire's
+    /// `ChatAgentAction.sessionAppliedTools`): a failed call is its session's or Dismiss's, never Reject's.
     public static let sessionAppliedTools: Set<String> = ["claude_ai_connector_call", "builtin_tool_call"]
 
     /// `target` of `card`: a native card's own id, else `a<Approval.actionID>`.
