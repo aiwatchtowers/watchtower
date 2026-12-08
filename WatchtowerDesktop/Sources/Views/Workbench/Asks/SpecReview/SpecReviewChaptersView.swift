@@ -116,7 +116,9 @@ struct SpecReviewChaptersView: View {
                 .padding(Spacing.large)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .id(chapter.key)
+            // A re-run can give the same key to other text (chapters shift):
+            // the pane's state (scroll, fitted height, drafts) starts over.
+            .id(SpecReviewChapterText.paneIdentity(key: chapter.key, start: chapter.start, end: chapter.end))
         } else {
             Text("No chapters").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         }

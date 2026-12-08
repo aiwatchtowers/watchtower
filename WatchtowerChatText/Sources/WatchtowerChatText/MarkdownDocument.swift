@@ -60,6 +60,12 @@ public indirect enum MarkdownInline: Hashable, Sendable {
     case softBreak
 }
 
+/// A top-level block and the 1-based source line it starts on.
+public struct MarkdownSourceBlock: Sendable {
+    public let line: Int
+    public let block: MarkdownBlock
+}
+
 /// swift-markdown (cmark-gfm) → our render model. Pure and memoized: chat
 /// transcripts rebuild rows while scrolling, and the streaming row re-parses
 /// at ≤30 fps — only that row, since finished rows hit the cache.
@@ -81,6 +87,17 @@ public enum MarkdownDocument {
         let blocks = Document(parsing: text).children.compactMap(block)
         cache.setObject(Box(blocks), forKey: key, cost: text.utf16.count)
         return blocks
+    }
+
+    /// The top-level blocks, each with the 1-based source line it starts
+    /// on: a document renderer maps a place in the source (a line a
+    /// heading-splitter cut at) to the block drawn from it. Not memoized:
+    /// whole documents, rendered once by their owner.
+    public static func parseWithLines(_ text: String) -> [MarkdownSourceBlock] {
+        Document(parsing: text).children.compactMap { node in
+            guard let block = block(node), let line = node.range?.lowerBound.line else { return nil }
+            return MarkdownSourceBlock(line: line, block: block)
+        }
     }
 
     private static func block(_ node: Markup) -> MarkdownBlock? {

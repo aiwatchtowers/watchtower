@@ -68,12 +68,28 @@ package struct DocumentHeading: Equatable, Sendable {
     }
 }
 
+/// A top-level Markdown block: the 1-based source line it starts on and
+/// the UTF-16 offset it starts at in the rendered text.
+package struct DocumentBlockStart: Equatable, Sendable {
+    package let line: Int
+    package let offset: Int
+
+    package init(line: Int, offset: Int) {
+        self.line = line
+        self.offset = offset
+    }
+}
+
 /// A project document rendered to the plain text comments anchor on, plus
 /// the style runs the app turns into an `NSAttributedString`.
 package struct RenderedDocument: Equatable, Sendable {
     package let text: String
     package let headings: [DocumentHeading]
     package let runs: [DocumentStyleRun]
+    /// Where each top-level block of the source starts in `text` (Markdown
+    /// renders only; empty otherwise), in order: a place in the source maps
+    /// to the render through it.
+    package var blockStarts: [DocumentBlockStart] = []
 
     /// The shape `CommentAnchor.make` takes.
     package var headingOffsets: [(offset: Int, title: String)] {
@@ -87,8 +103,9 @@ package struct RenderedDocument: Equatable, Sendable {
 package enum DocumentRendering {
     package static func render(_ markdown: String) -> RenderedDocument {
         var out = Builder()
-        for block in MarkdownDocument.parse(markdown) {
-            render(block, into: &out, depth: 0)
+        for item in MarkdownDocument.parseWithLines(markdown) {
+            out.blockStarts.append(DocumentBlockStart(line: item.line, offset: out.length))
+            render(item.block, into: &out, depth: 0)
         }
         return out.document
     }
@@ -223,9 +240,10 @@ package enum DocumentRendering {
         var headings: [DocumentHeading] = []
         var runs: [DocumentStyleRun] = []
         var nextTableID = 0
+        var blockStarts: [DocumentBlockStart] = []
 
         var document: RenderedDocument {
-            RenderedDocument(text: text, headings: headings, runs: runs)
+            RenderedDocument(text: text, headings: headings, runs: runs, blockStarts: blockStarts)
         }
 
         mutating func append(_ value: String) {

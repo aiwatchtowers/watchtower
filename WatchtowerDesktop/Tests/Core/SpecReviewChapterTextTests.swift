@@ -97,7 +97,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
         let goals = try XCTUnwrap(bytes(doc, 16..<24))
         XCTAssertEqual(goals, "## Goals")
         let ranges = SpecReviewChapterText.ranges(of: try chapters([("ch:0", "Intro", 0, 16), ("ch:1", "Goals", 16, doc.utf8.count)]),
-                                                  in: full)
+                                                  source: doc, in: full)
         let intro = try XCTUnwrap(ranges["ch:0"])
         guard case let .text(slice, _) = SpecReviewChapterText.paneState(expanded: true, full: full, range: intro, key: "ch:0") else {
             return XCTFail("the Intro holds the title")
@@ -115,7 +115,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
         let full = DocumentRendering.render(doc)
         let ranges = SpecReviewChapterText.ranges(of: try chapters([
             ("ch:1", "Setup", 0, 35), ("ch:2", "Tests", 35, doc.utf8.count)
-        ]), in: full, level: SpecReviewChapterText.chapterLevel(docType: "spec"))
+        ]), source: doc, in: full, level: SpecReviewChapterText.chapterLevel(docType: "spec"))
         XCTAssertTrue(text(full, ranges["ch:1"])?.contains("Setup tests.") == true, "Setup keeps its subsection")
         XCTAssertEqual(ranges["ch:2"]?.location, full.headings.first { $0.title == "Tests" && $0.level == 2 }?.offset)
         XCTAssertFalse(text(full, ranges["ch:2"])?.contains("Setup tests.") == true)
@@ -128,7 +128,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
         let full = DocumentRendering.render(doc)
         let ranges = SpecReviewChapterText.ranges(of: try chapters([
             ("ch:1", "Task 1: Build", 0, 47), ("ch:2", "Task 2: Ship", 47, doc.utf8.count)
-        ]), in: full, level: SpecReviewChapterText.chapterLevel(docType: "plan"))
+        ]), source: doc, in: full, level: SpecReviewChapterText.chapterLevel(docType: "plan"))
         XCTAssertTrue(text(full, ranges["ch:1"])?.contains("A note.") == true)
         XCTAssertTrue(text(full, ranges["ch:2"])?.contains("Do two.") == true)
         XCTAssertFalse(text(full, ranges["ch:2"])?.contains("A note.") == true)
@@ -142,7 +142,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
 
     func testChapterRangesFollowGoOrder() throws {
         let full = DocumentRendering.render(spec)
-        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), in: full)
+        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), source: spec, in: full)
         let a = try XCTUnwrap(headingOffset(full, "A"))
         let recipe = try XCTUnwrap(headingOffset(full, "1. The recipe: inputs:"))
         let b = try XCTUnwrap(headingOffset(full, "B"))
@@ -163,7 +163,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
         let full = DocumentRendering.render(doc)
         let ranges = SpecReviewChapterText.ranges(of: try chapters([
             ("ch:1", "Tests", 0, 29), ("ch:2", "Middle", 29, 53), ("ch:3", "Tests", 53, doc.utf8.count)
-        ]), in: full)
+        ]), source: doc, in: full)
         let first = try XCTUnwrap(ranges["ch:1"])
         let second = try XCTUnwrap(ranges["ch:3"])
         XCTAssertEqual(NSIntersectionRange(first, second).length, 0, "disjoint")
@@ -182,7 +182,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
         let full = DocumentRendering.render(doc)
         let ranges = SpecReviewChapterText.ranges(of: try chapters([
             ("ch:0", "Intro", 0, 16), ("ch:1", "Task 1: Build it", 16, 47), ("ch:2", "Task 2: Ship it", 47, doc.utf8.count)
-        ]), in: full, level: SpecReviewChapterText.chapterLevel(docType: "plan"))
+        ]), source: doc, in: full, level: SpecReviewChapterText.chapterLevel(docType: "plan"))
         XCTAssertEqual(ranges.count, 3)
         XCTAssertTrue(text(full, ranges["ch:0"])?.contains("Plan") == true, "the Intro holds the title")
         XCTAssertEqual(text(full, ranges["ch:1"])?.contains("Do one."), true)
@@ -192,7 +192,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
 
     func testChapterAnchorIsTheReadTheSpecAnchor() throws {
         let full = DocumentRendering.render(spec)
-        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), in: full)
+        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), source: spec, in: full)
         let b = try XCTUnwrap(ranges["ch:3"])
         guard case let .text(slice, range) = SpecReviewChapterText.paneState(expanded: true, full: full, range: b) else {
             return XCTFail("B has text")
@@ -211,7 +211,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
 
     func testHighlightAcrossChaptersIsClipped() throws {
         let full = DocumentRendering.render(spec)
-        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), in: full)
+        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), source: spec, in: full)
         let a = try XCTUnwrap(ranges["ch:1"])
         let recipe = try XCTUnwrap(ranges["ch:2"])
         let span = NSRange(location: NSMaxRange(a) - 3, length: 6)
@@ -222,7 +222,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
 
     func testSliceClipsAndShiftsRuns() throws {
         let full = DocumentRendering.render(spec)
-        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), in: full)
+        let ranges = SpecReviewChapterText.ranges(of: try specChapters(), source: spec, in: full)
         let recipe = try XCTUnwrap(ranges["ch:2"])
         let slice = SpecReviewChapterText.slice(full, recipe)
         let length = slice.text.utf16.count
@@ -255,7 +255,7 @@ final class SpecReviewChapterTextTests: XCTestCase {
         let full = DocumentRendering.render(doc)
         let ranges = SpecReviewChapterText.ranges(of: try chapters([
             ("ch:1", "Out of scope", 0, 16), ("ch:2", "Next", 16, doc.utf8.count)
-        ]), in: full)
+        ]), source: doc, in: full)
         let empty = try XCTUnwrap(ranges["ch:1"])
         XCTAssertEqual(SpecReviewChapterText.paneState(expanded: true, full: full, range: empty, key: "ch:1"), .empty)
         let title = (full.text as NSString).range(of: "Out of scope")
@@ -263,14 +263,67 @@ final class SpecReviewChapterTextTests: XCTestCase {
         XCTAssertFalse(SpecReviewChapterText.belongs(title, to: try XCTUnwrap(ranges["ch:2"])))
     }
 
-    func testUnmatchedChapterIsUnplaced() throws {
-        let full = DocumentRendering.render(spec)
-        var items = try specChapters()
-        items.insert(contentsOf: try chapters([("ch:9", "Ghost", 0, 0)]), at: 2)
-        let ranges = SpecReviewChapterText.ranges(of: items, in: full)
-        XCTAssertNil(ranges["ch:9"])
-        XCTAssertEqual(SpecReviewChapterText.paneState(expanded: true, full: full, range: ranges["ch:9"]), .unplaced)
-        XCTAssertNotNil(ranges["ch:2"], "the chapters after it still match")
-        XCTAssertNotNil(ranges["ch:3"])
+    /// A quoted `> ## Tests` renders as a level-2 heading titled "Tests" but
+    /// Go never cut there: the chapter starts at the real `## Tests`, and
+    /// Setup keeps its quote.
+    func testQuotedHeadingIsNotTheSameTitleChapter() throws {
+        let doc = "## Setup\n\n> ## Tests\n> Quoted note.\n\n## Tests\n\nReal tests.\n"
+        // "## Setup" 0..<37, "## Tests" 37..<end.
+        XCTAssertEqual(bytes(doc, 37..<45), "## Tests")
+        let full = DocumentRendering.render(doc)
+        XCTAssertEqual(full.headings.filter { $0.title == "Tests" && $0.level == 2 }.count, 2, "the quote draws a heading too")
+        let ranges = SpecReviewChapterText.ranges(of: try chapters([
+            ("ch:1", "Setup", 0, 37), ("ch:2", "Tests", 37, doc.utf8.count)
+        ]), source: doc, in: full)
+        XCTAssertEqual(ranges["ch:2"]?.location, headingOffset(full, "Tests", occurrence: 1), "the real heading")
+        XCTAssertTrue(text(full, ranges["ch:1"])?.contains("Quoted note.") == true, "Setup keeps its quote")
+        XCTAssertFalse(text(full, ranges["ch:1"])?.contains("Real tests.") == true)
+        XCTAssertFalse(text(full, ranges["ch:2"])?.contains("Quoted note.") == true)
+        XCTAssertTrue(text(full, ranges["ch:2"])?.contains("Real tests.") == true)
+    }
+
+    /// Headings whose render differs from Go's text (trailing `#`s, a link)
+    /// are placed by their line, not their title.
+    func testHeadingRenderedUnlikeGoTitleStillMatches() throws {
+        let doc = "## A ##\n\nAlpha.\n\n## See [the docs](https://example.com)\n\nBeta.\n"
+        // "## A ##" 0..<17, "## See" 17..<end.
+        XCTAssertEqual(bytes(doc, 17..<23), "## See")
+        let full = DocumentRendering.render(doc)
+        let ranges = SpecReviewChapterText.ranges(of: try chapters([
+            ("ch:1", "A ##", 0, 17), ("ch:2", "See [the docs](https://example.com)", 17, doc.utf8.count)
+        ]), source: doc, in: full)
+        XCTAssertEqual(ranges["ch:1"]?.location, headingOffset(full, "A"))
+        XCTAssertEqual(ranges["ch:2"]?.location, headingOffset(full, "See the docs"))
+        XCTAssertFalse(text(full, ranges["ch:1"])?.contains("Beta.") == true)
+    }
+
+    /// Go cut at a `## ` line that Markdown reads as part of an HTML block:
+    /// no heading there, so that chapter is unplaced, and the chapter
+    /// before it stops where the next block starts — never running on into
+    /// the chapter after.
+    func testUnmatchedHeadingDoesNotJoinTheNextChapter() throws {
+        let doc = "## A\n\nAlpha.\n\n<div>\n## Ghost\n</div>\n\n## B\n\nBeta.\n"
+        // "## A" 0..<20, "## Ghost" 20..<37, "## B" 37..<end.
+        XCTAssertEqual(bytes(doc, 20..<28), "## Ghost")
+        XCTAssertEqual(bytes(doc, 37..<41), "## B")
+        let full = DocumentRendering.render(doc)
+        let ranges = SpecReviewChapterText.ranges(of: try chapters([
+            ("ch:1", "A", 0, 20), ("ch:2", "Ghost", 20, 37), ("ch:3", "B", 37, doc.utf8.count)
+        ]), source: doc, in: full)
+        XCTAssertNil(ranges["ch:2"])
+        XCTAssertEqual(SpecReviewChapterText.paneState(expanded: true, full: full, range: ranges["ch:2"]), .unplaced)
+        let a = try XCTUnwrap(ranges["ch:1"])
+        let b = try XCTUnwrap(ranges["ch:3"])
+        XCTAssertEqual(b.location, headingOffset(full, "B"))
+        XCTAssertLessThanOrEqual(NSMaxRange(a), b.location, "A never runs into B")
+        XCTAssertFalse(text(full, a)?.contains("Beta.") == true)
+    }
+
+    /// A re-run that gives a key other text gives its pane a new identity.
+    func testPaneIdentityFollowsTheRange() {
+        XCTAssertEqual(SpecReviewChapterText.paneIdentity(key: "ch:3", start: 10, end: 20),
+                       SpecReviewChapterText.paneIdentity(key: "ch:3", start: 10, end: 20))
+        XCTAssertNotEqual(SpecReviewChapterText.paneIdentity(key: "ch:3", start: 10, end: 20),
+                          SpecReviewChapterText.paneIdentity(key: "ch:3", start: 30, end: 40))
     }
 }

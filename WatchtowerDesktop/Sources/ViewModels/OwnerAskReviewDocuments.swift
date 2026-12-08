@@ -15,6 +15,9 @@ final class OwnerAskReviewDocuments {
 
     /// Ask id → its rendered snapshot.
     private(set) var rendered: [Int64: RenderedDocument] = [:]
+    /// Ask id → the snapshot `rendered` was drawn from (chapters are placed
+    /// by their source lines).
+    @ObservationIgnored private var sources: [Int64: String] = [:]
     /// Most recent last.
     @ObservationIgnored private var order: [Int64] = []
     @ObservationIgnored private var rendering: Set<Int64> = []
@@ -34,7 +37,9 @@ final class OwnerAskReviewDocuments {
     @ObservationIgnored var renderMarkdown: (String) async -> RenderedDocument = { markdown in
         await Task.detached(priority: .userInitiated) { DocumentRendering.render(markdown) }.value
     }
-    @ObservationIgnored private var chapterHeights: [Int64: [ChapterHeightKey: CGFloat]] = [:]
+    /// Per chapter, its height at the last width it was laid out at only:
+    /// a live resize replaces it instead of keeping one per width.
+    @ObservationIgnored private var chapterHeights: [Int64: [ChapterHeightKey: (width: Int, height: CGFloat)]] = [:]
 
     /// Renders `ask`'s snapshot unless it already is (or is being).
     func renderSnapshot(_ ask: OwnerAsk) async {
@@ -49,6 +54,7 @@ final class OwnerAskReviewDocuments {
         let snapshot = ask.docSnapshot
         let doc = await Task.detached(priority: .userInitiated) { DocumentRendering.render(snapshot) }.value
         rendered[id] = doc
+        sources[id] = snapshot
         touch(id)
     }
 
@@ -77,9 +83,9 @@ final class OwnerAskReviewDocuments {
     /// (`SpecReviewChapterText.ranges`), taken once per rendered ask; nil
     /// until the snapshot is rendered.
     func chapterRanges(_ chapters: [SpecReviewResult.Chapter], askID: Int64, level: Int = 2) -> [String: NSRange]? {
-        guard let doc = rendered[askID] else { return nil }
+        guard let doc = rendered[askID], let source = sources[askID] else { return nil }
         if let known = chapterRanges[askID], known.chapters == chapters { return known.ranges }
-        let ranges = SpecReviewChapterText.ranges(of: chapters, in: doc, level: level)
+        let ranges = SpecReviewChapterText.ranges(of: chapters, source: source, in: doc, level: level)
         chapterRanges[askID] = (chapters, ranges)
         return ranges
     }
@@ -136,11 +142,13 @@ final class OwnerAskReviewDocuments {
     /// The chapter text's laid-out height at a width, as its text view last
     /// reported it: a chapter opened again starts at its height.
     func chapterHeight(askID: Int64, key: String, range: NSRange?, width: CGFloat) -> CGFloat? {
-        chapterHeights[askID]?[ChapterHeightKey(key: key, range: range, width: Int(width.rounded()))]
+        guard let known = chapterHeights[askID]?[ChapterHeightKey(key: key, range: range)],
+              known.width == Int(width.rounded()) else { return nil }
+        return known.height
     }
 
     func setChapterHeight(_ height: CGFloat, askID: Int64, key: String, range: NSRange?, width: CGFloat) {
-        chapterHeights[askID, default: [:]][ChapterHeightKey(key: key, range: range, width: Int(width.rounded()))] = height
+        chapterHeights[askID, default: [:]][ChapterHeightKey(key: key, range: range)] = (Int(width.rounded()), height)
     }
 
     /// A chapter as the reviewer cut it: its key and byte range.
@@ -158,7 +166,6 @@ final class OwnerAskReviewDocuments {
     private struct ChapterHeightKey: Hashable {
         let key: String
         let range: NSRange?
-        let width: Int
     }
 
     private func touch(_ id: Int64) {
@@ -167,6 +174,7 @@ final class OwnerAskReviewDocuments {
         while order.count > Self.limit {
             let evicted = order.removeFirst()
             rendered[evicted] = nil
+            sources[evicted] = nil
             anchorRanges[evicted] = nil
             focusRanges[evicted] = nil
             chapterRanges[evicted] = nil

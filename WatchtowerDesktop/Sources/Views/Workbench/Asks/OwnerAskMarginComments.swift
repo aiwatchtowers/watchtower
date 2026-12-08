@@ -30,6 +30,8 @@ struct OwnerAskMarginComments: View {
     @Binding var active: String?
     let setBody: (UUID, String) -> Void
     let remove: (UUID) -> Void
+    /// The cards' "N / P" hint: off where N / P do not step (chapter pages).
+    var stepHint = true
     @State private var heights: [String: CGFloat] = [:]
 
     private static let estimatedHeight: CGFloat = 64
@@ -69,7 +71,7 @@ struct OwnerAskMarginComments: View {
     }
 
     private func measured(_ comment: OwnerAskMarginComment) -> some View {
-        OwnerAskMarginCommentCard(comment: comment, active: $active, setBody: setBody, remove: remove)
+        OwnerAskMarginCommentCard(comment: comment, active: $active, setBody: setBody, remove: remove, stepHint: stepHint)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { heights[comment.id] = $0 })
     }
 }

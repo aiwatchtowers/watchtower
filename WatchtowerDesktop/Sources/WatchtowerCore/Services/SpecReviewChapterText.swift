@@ -47,42 +47,64 @@ package enum SpecReviewChapterText {
         docType == "plan" ? 3 : 2
     }
 
-    /// Chapter key → its range in `full`. Chapters are matched in Go's
-    /// order, each (the Intro excepted) to the next rendered heading at
-    /// `level` after the previous match whose title is the chapter's
-    /// heading as the Markdown renders it (code and emphasis markers gone),
-    /// whitespace collapsed; so two "Tests" chapters get their own text and
-    /// a deeper subheading of the same title is never taken for a chapter.
-    /// A chapter runs to the next matched chapter's start, or the end; the
-    /// Intro from 0 to the first match. A chapter with no match is left out.
+    /// Chapter key → its range in `full`, the render of `source`. Each
+    /// chapter (the Intro excepted) is placed by where Go cut it — the
+    /// source line its `start` byte is on — at the top-level heading the
+    /// render drew from that line, never by its title: a quoted `> ## Tests`
+    /// or a deeper subheading of the same title is not a chapter, and a
+    /// heading that renders unlike Go's text (trailing `#`s, links) still
+    /// matches. A chapter runs to where the next one starts in the render:
+    /// its heading, or — the next one unplaced — the first top-level block
+    /// on or after its line, so its text never joins the previous chapter.
+    /// The Intro runs from 0. A chapter whose line drew no heading at
+    /// `level` is left out (its pane shows its own excerpt).
     package static func ranges(
-        of chapters: [SpecReviewResult.Chapter], in full: RenderedDocument, level: Int = 2
+        of chapters: [SpecReviewResult.Chapter], source: String, in full: RenderedDocument, level: Int = 2
     ) -> [String: NSRange] {
-        var starts: [(key: String, start: Int)] = []
-        var next = 0
-        var intro: String?
-        for chapter in chapters {
-            if chapter.key == introKey {
-                intro = chapter.key
-                continue
-            }
-            let wanted = renderedTitle(chapter.heading)
-            guard !wanted.isEmpty,
-                  let index = full.headings[next...].firstIndex(where: { $0.level == level && collapsed($0.title) == wanted })
-            else { continue }
-            starts.append((chapter.key, full.headings[index].offset))
-            next = index + 1
-        }
+        let lines = sourceLines(at: chapters.map(\.start), in: source)
         let length = full.text.utf16.count
+        let headingAt = Set(full.headings.filter { $0.level == level }.map(\.offset))
+        let blockAt = Dictionary(full.blockStarts.map { ($0.line, $0.offset) }) { first, _ in first }
+        func begins(_ line: Int) -> Int { full.blockStarts.first { $0.line >= line }?.offset ?? length }
         var out: [String: NSRange] = [:]
-        if let intro {
-            out[intro] = NSRange(location: 0, length: starts.first?.start ?? length)
-        }
-        for (index, item) in starts.enumerated() {
-            let end = index + 1 < starts.count ? starts[index + 1].start : length
-            out[item.key] = NSRange(location: item.start, length: end - item.start)
+        for (index, chapter) in chapters.enumerated() {
+            let start: Int
+            if chapter.key == introKey {
+                start = 0
+            } else {
+                guard let offset = blockAt[lines[index]], headingAt.contains(offset) else { continue }
+                start = offset
+            }
+            let end = index + 1 < chapters.count ? begins(lines[index + 1]) : length
+            out[chapter.key] = NSRange(location: start, length: max(0, end - start))
         }
         return out
+    }
+
+    /// The chapter pane's view identity: its key and the reviewer's byte
+    /// range, so a re-run that moves a key to other text starts the pane over.
+    package static func paneIdentity(key: String, start: Int, end: Int) -> String {
+        "\(key)@\(start)-\(end)"
+    }
+
+    /// The 1-based source line each UTF-8 byte offset is on (Go's chapter
+    /// starts).
+    private static func sourceLines(at offsets: [Int], in source: String) -> [Int] {
+        // Byte offset of each line's first byte; line n starts at lineStarts[n - 1].
+        var lineStarts = [0]
+        for (index, byte) in source.utf8.enumerated() where byte == UInt8(ascii: "\n") {
+            lineStarts.append(index + 1)
+        }
+        return offsets.map { offset in
+            // The last line starting at or before `offset`.
+            var low = 0
+            var high = lineStarts.count
+            while low < high {
+                let mid = (low + high) / 2
+                if lineStarts[mid] <= offset { low = mid + 1 } else { high = mid }
+            }
+            return max(1, low)
+        }
     }
 
     /// Go's key of the text before the first chapter heading; it has no
@@ -111,15 +133,6 @@ package enum SpecReviewChapterText {
         guard key != introKey, excerpt.hasPrefix("#") else { return excerpt }
         guard let line = excerpt.firstIndex(where: \.isNewline) else { return "" }
         return excerpt[line...].drop(while: \.isNewline)
-    }
-
-    private static func renderedTitle(_ heading: String) -> String {
-        let title = DocumentRendering.render("# " + heading).headings.first?.title ?? heading
-        return collapsed(title)
-    }
-
-    private static func collapsed(_ value: String) -> String {
-        value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// `range` of `full` as a document of its own: runs clipped to it and

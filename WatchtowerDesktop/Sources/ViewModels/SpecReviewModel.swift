@@ -102,6 +102,8 @@ final class SpecReviewModel {
     /// they survive the page that drew the thread (the status page giving
     /// way to the result). Not observed: the composer holds what it shows.
     @ObservationIgnored private(set) var threadDrafts: [String: String] = [:]
+    /// Numbers each thread reading (`SpecReviewThreadState.preparingID`).
+    @ObservationIgnored var preparingCounter = 0
 
     func setThreadDraft(_ key: String, _ text: String) {
         threadDrafts[key] = text.isEmpty ? nil : text
@@ -188,6 +190,9 @@ final class SpecReviewModel {
             if chapterKey == nil || !chapters.contains(where: { $0.key == chapterKey }) {
                 chapterKey = chapters.first?.key
             }
+            // In the step that brought the new result: a drawn thread reads
+            // it again before anything (an owner's message) can use the old one.
+            refreshStaleThreads()
         } catch {
             lastError = "Could not read the spec review: \(error.localizedDescription)"
             return
@@ -661,8 +666,16 @@ struct SpecReviewThreadState {
     /// (`SpecReviewRow.resultFingerprint`, nil: no row): another one (the
     /// result arrived, a re-run stored a new one) reads it again.
     var fetchedFor: Int?
+    /// The reading in flight (`startPreparing`): it ends once the thread is
+    /// published and its registration's pass sent any pending follow-up.
+    /// Fix and the owner's send wait for it instead of finding no chat.
+    var preparing: Task<Void, Never>?
+    var preparingID = 0
     /// Waits for its running turn to end, then refreshes it if stale.
     var refreshAfterTurn = false
+    /// That refresh runs even when the thread is not drawn: an author's
+    /// follow-up waits for it (a display-only one skips a folded thread).
+    var refreshForDelivery = false
     /// How many of this screen's views draw the thread now: each one keeps
     /// its chat marked shown in the app's center, so the idle sweep never
     /// lets go of a thread on screen.
@@ -686,7 +699,7 @@ extension SpecReviewModel {
         guard chats != nil else { return nil }
         return SpecReviewThreads(
             thread: { [self] in threadContent($0) },
-            send: { [self] key, text in threadEngine(key)?.send(text) ?? false },
+            send: { [self] key, text in sendToThread(key, text) },
             addToReview: { [self] key, finding in Task { await addToReview(finding, thread: key) } },
             open: { [self] in openThread($0) },
             hide: { [self] in hideThread($0) },
@@ -757,14 +770,9 @@ extension SpecReviewModel {
         threadCenter?.setOpen(threadContextID(key), true)
         var state = threadStates[key] ?? SpecReviewThreadState()
         state.isOpen = true
-        let needsPreparing = state.context == nil && !state.isOpening
-        if needsPreparing {
-            state.isOpening = true
-            state.loadError = nil
-        }
         threadStates[key] = state
-        if needsPreparing {
-            Task { await prepareThread(key) }
+        if state.context == nil && !state.isOpening {
+            startPreparing(key)
         } else if state.context != nil {
             // Read with another result while it was not on screen.
             refreshIfStale(key)
@@ -807,15 +815,17 @@ extension SpecReviewModel {
     /// thread replying now is refreshed once its turn ends, whatever the
     /// outcome (a plain reply, Stop or a failure reads nothing else, and the
     /// poll may have stopped).
+    /// `forDelivery`: an author's follow-up waits for it, so a busy thread
+    /// is refreshed after its turn even when it is not drawn.
     @discardableResult
-    private func refreshIfStale(_ key: String, onlyShown: Bool = false) -> Task<Void, Never>? {
+    private func refreshIfStale(_ key: String, onlyShown: Bool = false, forDelivery: Bool = false) -> Task<Void, Never>? {
         guard let state = threadStates[key], state.context != nil, !state.isOpening, isStale(state, key: key) else { return nil }
         let engine = threadEngine(key)
         // A drawn thread's chat is never swept, so drawn means live (or
         // an orphan with no conversation yet).
         if onlyShown, state.shownViews == 0 { return nil }
         if engine?.isBusy == true {
-            refreshAfterTurn(key)
+            refreshAfterTurn(key, forDelivery: forDelivery)
             return nil
         }
         // The views drawing it mark the reopened chat shown again.
@@ -825,16 +835,16 @@ extension SpecReviewModel {
         threadStates[key]?.context = nil
         threadStates[key]?.preparedOrphaned = false
         threadStates[key]?.fetchedFor = nil
-        threadStates[key]?.isOpening = true
-        threadStates[key]?.loadError = nil
-        return Task { await prepareThread(key) }
+        return startPreparing(key)
     }
 
     /// One wait per thread for its running turn to end, then the refresh.
     /// Busy is checked and the waiter installed in one main-actor step, so
     /// a turn that ended before this ran is not waited for; the engine is
-    /// looked up, never held, so one the center let go ends the wait.
-    private func refreshAfterTurn(_ key: String) {
+    /// looked up, never held, so one the center let go ends the wait. A
+    /// delivery request (`forDelivery`) made while one waits still counts.
+    private func refreshAfterTurn(_ key: String, forDelivery: Bool) {
+        if forDelivery { threadStates[key]?.refreshForDelivery = true }
         guard threadStates[key]?.refreshAfterTurn == false else { return }
         threadStates[key]?.refreshAfterTurn = true
         Task { [weak self] in
@@ -842,12 +852,85 @@ extension SpecReviewModel {
                 _ = await Self.nextOutcome(of: engine)
             }
             await self?.threadEngine(key)?.finished()
+            let delivery = self?.threadStates[key]?.refreshForDelivery ?? false
             self?.threadStates[key]?.refreshAfterTurn = false
-            self?.refreshIfStale(key, onlyShown: true)
+            self?.threadStates[key]?.refreshForDelivery = false
+            self?.refreshIfStale(key, onlyShown: !delivery, forDelivery: delivery)
         }
     }
 
-    private func prepareThread(_ key: String) async {
+    /// Reads `key`'s thread (again): `isOpening` until it is published.
+    /// The returned task — also `preparing` until it ends — ends once the
+    /// thread is published and its registration's pass sent any pending
+    /// follow-up, so whoever waits for it then sees that turn as busy.
+    @discardableResult
+    private func startPreparing(_ key: String) -> Task<Void, Never> {
+        preparingCounter += 1
+        let id = preparingCounter
+        threadStates[key, default: SpecReviewThreadState()].isOpening = true
+        threadStates[key]?.loadError = nil
+        let task = Task { [weak self] in
+            let registering = await self?.prepareThread(key)
+            await registering?.value
+            if self?.threadStates[key]?.preparingID == id { self?.threadStates[key]?.preparing = nil }
+        }
+        threadStates[key]?.preparing = task
+        threadStates[key]?.preparingID = id
+        return task
+    }
+
+    /// The thread's chat once nothing reads or runs in it and it holds the
+    /// screen's result: waits for a reading in flight, for a running turn
+    /// (an author's follow-up included), and reads a stale thread again,
+    /// until all hold at once. The caller acts on it in the same main-actor
+    /// step, so no follow-up slips in between. Nil when it cannot be opened
+    /// or its chat was let go.
+    func freshIdleEngine(_ key: String) async -> EmbeddedChatEngine? {
+        var opened = false
+        while true {
+            guard let state = threadStates[key] else { return nil }
+            if let preparing = state.preparing {
+                await preparing.value
+                opened = true
+                continue
+            }
+            guard state.context != nil else {
+                // Never opened (or its opening failed before): read it once.
+                if opened || state.isOpening { return nil }
+                startPreparing(key)
+                continue
+            }
+            // Held weakly across the waits: a chat the center lets go ends
+            // the wait (`nextOutcome`) instead of being kept alive by it.
+            weak var engine = threadEngine(key)
+            guard let busy = engine?.isBusy else { return nil }
+            if busy {
+                _ = await Self.nextOutcome(of: engine)
+                await engine?.finished()
+                continue
+            }
+            if isStale(state, key: key) {
+                if refreshIfStale(key) == nil { return nil }
+                continue
+            }
+            return engine
+        }
+    }
+
+    /// The owner's message: refused while the thread reads again, or when
+    /// it holds another result than the screen (that reading is started) —
+    /// it must not be answered against the old text. The composer keeps it.
+    func sendToThread(_ key: String, _ text: String) -> Bool {
+        guard let state = threadStates[key], !state.isOpening else { return false }
+        if isStale(state, key: key) {
+            refreshIfStale(key)
+            return false
+        }
+        return threadEngine(key)?.send(text) ?? false
+    }
+
+    @discardableResult
+    private func prepareThread(_ key: String) async -> Task<Void, Never>? {
         let askID = ask.id
         let workbenchID = ask.projectID
         let readFor = row?.resultFingerprint
@@ -871,8 +954,7 @@ extension SpecReviewModel {
             // re-run): what was read is stale and no poll may follow, so
             // read it again now.
             if (orphaned && !isOrphanedItem(key)) || (!orphaned && row?.resultFingerprint != readFor) {
-                await prepareThread(key)
-                return
+                return await prepareThread(key)
             }
             let sessionID = ask.sessionID
             let threadCenter = threadCenter
@@ -900,14 +982,16 @@ extension SpecReviewModel {
             threadStates[key]?.fetchedFor = orphaned ? nil : readFor
             threadStates[key]?.conversationID = conversationID
             threadStates[key]?.isOpening = false
-            makeThreadEngine(key)
+            let registering = makeThreadEngine(key)
             // Views that drew the thread while it was opening.
             if let chatKey = threadStates[key]?.chatKey {
                 for _ in 0..<(threadStates[key]?.shownViews ?? 0) { chats?.markShown(chatKey) }
             }
+            return registering
         } catch {
             threadStates[key, default: SpecReviewThreadState()].isOpening = false
             threadStates[key]?.loadError = "Couldn't open the discussion: \(error.localizedDescription)"
+            return nil
         }
     }
 
@@ -921,20 +1005,23 @@ extension SpecReviewModel {
 
     /// Creates (or refreshes) the thread's chat in the app's center, and
     /// hands it to the thread center: a question closed meanwhile gets its
-    /// follow-up there.
-    private func makeThreadEngine(_ key: String) {
+    /// follow-up there. Returns that registration (its first pass sends
+    /// the follow-up).
+    @discardableResult
+    private func makeThreadEngine(_ key: String) -> Task<Void, Never>? {
         guard let chats, let state = threadStates[key], let context = state.context,
-              let conversationID = state.conversationID else { return }
+              let conversationID = state.conversationID else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
         _ = chats.engine(for: spec)
-        guard let threadCenter, !context.isOrphaned() else { return }
+        guard let threadCenter, !context.isOrphaned() else { return nil }
         // A follow-up turn (an author's answer) never runs on a stale
         // context: the center gets no chat, the thread reads again, and its
         // registration then (`makeThreadEngine`) sends the follow-up.
-        Task {
+        return Task {
             await threadCenter.register(thread: context.contextID) { [weak self] in
                 if let self, let state = threadStates[key], state.context == nil || isStale(state, key: key) {
-                    refreshIfStale(key)
+                    // Folded or busy, it is still read again for this turn.
+                    refreshIfStale(key, forDelivery: true)
                     return nil
                 }
                 return chats.engine(for: spec)
@@ -1031,10 +1118,23 @@ extension SpecReviewModel {
             .joined(separator: "\u{1F}")
     }
 
+    /// Why **Add to review** is off: the reviewer failed or was skipped,
+    /// so there are no chapters to show an added finding in and no mark to
+    /// send it to the author with.
+    static let noResultToAddTo = "Can't add it: the review has no result. Write it in the comment field instead."
+
+    /// Whether an added finding would reach the owner's marks: the review is
+    /// done, or still running (the finding waits for its chapters).
+    var canAddToReview: Bool { row?.status != .failed && row?.status != .skipped }
+
     /// Added (this screen's press, or the same finding stored on the ask),
-    /// refused with Go's words, else proposed.
+    /// refused with Go's words, else proposed — or refused outright while
+    /// the review has failed or was skipped (`canAddToReview`).
     private func proposalStatus(_ finding: SpecReviewProposedFinding, thread key: String) -> SpecReviewProposedFinding.Status {
         if let status = proposalStatuses[proposalKey(finding, thread: key)] { return status }
+        if !canAddToReview, !threadFindings.contains(where: { $0.isSameProposal(as: finding) }) {
+            return .refused(Self.noResultToAddTo)
+        }
         if let stored = threadFindings.first(where: { $0.isSameProposal(as: finding) }) { return .added(key: stored.key) }
         return .proposed
     }
@@ -1045,6 +1145,10 @@ extension SpecReviewModel {
     /// card shows.
     func addToReview(_ finding: SpecReviewProposedFinding, thread key: String) async {
         let id = proposalKey(finding, thread: key)
+        guard canAddToReview else {
+            proposalStatuses[id] = .refused(Self.noResultToAddTo)
+            return
+        }
         do {
             let added = try await cli.specReviewAddFinding(askID: ask.id, thread: threadContextID(key),
                                                            block: try finding.blockJSON())
@@ -1180,27 +1284,13 @@ extension SpecReviewModel {
             NSLog("SpecReviewModel: ask %lld: conclusion for %@: %@", askID, key, why)
             return nil
         }
-        if threadStates[key]?.context == nil, threadStates[key]?.isOpening != true {
-            threadStates[key, default: SpecReviewThreadState()].isOpening = true
-            await prepareThread(key)
-        }
-        // Read with another result since (a re-run while it was folded):
-        // read again before the turn.
-        await refreshIfStale(key)?.value
-        // Held weakly across the waits: a chat the center lets go ends the
-        // wait (`nextOutcome`) instead of being kept alive by it.
-        weak var engine = threadEngine(key)
-        guard threadStates[key]?.context != nil, engine != nil else {
+        // Opened, idle (a reply or an author's follow-up in flight ended)
+        // and read with the screen's result; the turn starts in this same
+        // main-actor step, so nothing slips in before it.
+        weak var engine = await freshIdleEngine(key)
+        guard let idle = engine, let turns = threadStates[key]?.context?.turns else {
             return failed("the thread could not be opened")
         }
-        while engine?.isBusy == true { _ = await Self.nextOutcome(of: engine) }
-        // It was replying when it went stale: read again now it is idle.
-        if let refresh = refreshIfStale(key) {
-            await refresh.value
-            engine = threadEngine(key)
-        }
-        guard let turns = threadStates[key]?.context?.turns else { return failed("the thread could not be opened") }
-        guard let idle = engine else { return failed("the thread's chat was let go") }
         turns.concluding = true
         idle.sendHidden(Self.conclusionPrompt)
         let accepted = idle.isBusy

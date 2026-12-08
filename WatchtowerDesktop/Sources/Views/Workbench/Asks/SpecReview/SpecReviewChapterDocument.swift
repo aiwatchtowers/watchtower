@@ -228,7 +228,8 @@ struct SpecReviewChapterDocument: View {
                     textExtent: extent,
                     active: $activeComment,
                     setBody: setBody,
-                    remove: remove
+                    remove: remove,
+                    stepHint: false
                 )
                 .frame(width: marginWidth)
             }

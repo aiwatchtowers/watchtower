@@ -210,6 +210,12 @@ struct SpecReviewThreadView: View {
     /// Opens a thread whose opening failed again.
     var onReopen: () -> Void = {}
     @State private var draft = ""
+    /// The last Send was not taken (the thread was reading again): said
+    /// under the field until the owner types or sends again.
+    @State private var refused = false
+
+    /// Said when a Send was not taken; the words stay in the field.
+    static let refusedLine = "Not sent: the discussion is reloading. Send again in a moment."
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
@@ -255,12 +261,17 @@ struct SpecReviewThreadView: View {
                 ChatComposerField(
                     text: composerText,
                     isStreaming: content.isReplying || content.isQueued,
-                    config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus),
+                    // While it reads again the owner keeps typing; Send waits.
+                    config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
+                                                    sendBlocked: content.isOpening),
                     onSend: send,
                     onStop: onStop
                 )
                 .macComposerStyle()
-                .disabled(content.isOpening || content.loadError != nil)
+                .disabled(content.loadError != nil)
+                if refused {
+                    Text(Self.refusedLine).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .padding(Spacing.regular)
@@ -311,6 +322,7 @@ struct SpecReviewThreadView: View {
     var composerText: Binding<String> {
         Binding(get: { draft }, set: { text in
             draft = text
+            refused = false
             onDraftChange(text)
         })
     }
@@ -322,7 +334,8 @@ struct SpecReviewThreadView: View {
     func submit(_ text: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !content.isReplying, !content.isQueued else { return }
-        if onSend(text) {
+        refused = !onSend(text)
+        if !refused {
             draft = ""
             onDraftChange("")
         }
