@@ -739,16 +739,28 @@ package struct AutomationHeaderButton: Identifiable, Equatable, Sendable {
     package let confirm: Bool
     package let state: State
     package let activeRunID: Int64?
+    /// The recipe has a start form: a click opens it, and for a `confirm`
+    /// recipe the form is the confirmation (spec §3.1).
+    package let hasInputs: Bool
 
     package var id: Int64 { automationID }
 
-    package init(automationID: Int64, slug: String, label: String, confirm: Bool, state: State, activeRunID: Int64?) {
+    package init(
+        automationID: Int64,
+        slug: String,
+        label: String,
+        confirm: Bool,
+        state: State,
+        activeRunID: Int64?,
+        hasInputs: Bool = false
+    ) {
         self.automationID = automationID
         self.slug = slug
         self.label = label
         self.confirm = confirm
         self.state = state
         self.activeRunID = activeRunID
+        self.hasInputs = hasInputs
     }
 
     /// A parse error first (nothing else about the recipe is known), then

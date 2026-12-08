@@ -64,11 +64,17 @@ final class QuickRunCenterTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func make(_ runner: FakeCLIRunner) -> (QuickRunCenter, AutomationsViewModel) {
+    /// `presenter`: the start form panel of the runs' launcher (none: a
+    /// recipe with a form is refused, as where no panel can show it).
+    private func make(
+        _ runner: FakeCLIRunner,
+        presenter: StartFormPresenting? = nil
+    ) -> (QuickRunCenter, AutomationsViewModel) {
         let now = self.now
         let cli = AutomationsCLI(runner: runner)
         let vm = AutomationsViewModel(dbPool: pool, cli: cli, now: { now }, sleep: { _ in })
-        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: cli, notifier: notifier)
+        vm.launcher = AutomationRunLauncher(cli: cli, presenter: presenter)
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, notifier: notifier)
         return (center, vm)
     }
 
@@ -326,5 +332,61 @@ final class QuickRunCenterTests: XCTestCase {
         try setStatus(runID, "timed_out")
         await center.checkWatched()
         XCTAssertEqual(notifier.notices.map(\.status), [.timedOut])
+    }
+
+    // MARK: - Start form (spec §3.1)
+
+    /// A `confirm: true` button recipe with a start form, as the indexer writes it.
+    private func insertFormRecipe() throws -> Int64 {
+        try pool.write { db in
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#)
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [StartFormSample.inputsJSON, id])
+            return id
+        }
+    }
+
+    /// The form is the confirmation: no "Run …?" sheet first, one form, its
+    /// values sent as `--input`, and the run watched from where it started.
+    func testInputsRecipeRunsThroughForm() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+        }
+        let (center, _) = make(runner, presenter: presenter)
+        let report = try row(center, id)
+        XCTAssertTrue(report.asksFirst)
+        XCTAssertEqual(report.inputs.map(\.key), ["project", "days"])
+        let runID = try queueRun(id)
+
+        let outcome = await center.activate(report, origin: .palette)
+
+        XCTAssertEqual(outcome, .started(runID: runID))
+        XCTAssertNil(center.pendingConfirm, "no confirm sheet before the form")
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(presenter.presented.first?.subject.name, "ACME report")
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "run", String(id), "--json", "--input", #"{"days":7,"project":"OPS"}"#]])
+        XCTAssertEqual(center.watched[runID], .init(automationID: id, name: "ACME report", origin: .palette))
+    }
+
+    func testInputsFormCancelledRunsNothing() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(runner, presenter: presenter)
+
+        let outcome = await center.activate(try row(center, id), origin: .palette)
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertNil(center.lastError)
+        XCTAssertNil(center.pendingConfirm)
+        XCTAssertFalse(center.hasWatchedRuns)
+        XCTAssertEqual(runner.invocations, [])
     }
 }

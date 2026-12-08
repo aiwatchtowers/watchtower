@@ -934,8 +934,7 @@ final class AutomationsViewModelTests: XCTestCase {
         let sleeper = SteppedSleep()
         let vm = makeViewModel { await sleeper.sleep($0) }
         let notifier = CountingNotifier()
-        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: AutomationsCLI(runner: runner),
-                                    notifier: notifier)
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, notifier: notifier)
         center.reload()
         let row = try XCTUnwrap(center.rows.first { $0.id == id })
         let outcome = await center.activate(row, origin: .palette)
@@ -1029,5 +1028,150 @@ extension AutomationsViewModelTests {
         runner.on("enable") { _ in Data() }
         let enabled = await vm.setEnabled(id, true)
         XCTAssertEqual(enabled, .done)
+    }
+
+    // MARK: - Start form (spec §3.1)
+
+    /// A view model whose runs go through a launcher with `presenter` as its panel.
+    private func makeViewModel(presenter: StartFormPresenting) -> AutomationsViewModel {
+        let vm = makeViewModel()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        return vm
+    }
+
+    private func setForm(_ id: Int64) throws {
+        try pool.write { db in
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [StartFormSample.inputsJSON, id])
+        }
+    }
+
+    nonisolated private static let runJSON = #"{"run_id":9,"coalesced":false,"daemon_running":true}"#
+
+    /// Card Run now, the workbench ⚡ menu and the Inbox's Run Now all call
+    /// `runNow`: a recipe with a form opens it and sends its values.
+    func testRunNowWithInputsGoesThroughLauncher() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, name: "ACME report") }
+        try setForm(id)
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("WT", for: "project")
+            _ = await submit(model.payload())
+        }
+        let vm = makeViewModel(presenter: presenter)
+        vm.refresh()
+
+        let result = await vm.runNow(id)
+
+        XCTAssertEqual(result, .done)
+        XCTAssertEqual(presenter.presented.map(\.subject.name), ["ACME report"])
+        XCTAssertNil(presenter.presented.first?.rerunOf, "a new form opens with the defaults")
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "run", String(id), "--json", "--input", #"{"days":7,"project":"WT"}"#]])
+        XCTAssertNil(vm.busy[id])
+        XCTAssertNil(vm.lastError)
+    }
+
+    /// Cancel queues nothing and is not an error.
+    func testRunNowFormCancelledIsNotAFailure() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+
+        let result = await vm.runNow(id)
+
+        XCTAssertEqual(result, .done)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations, [])
+        XCTAssertNil(vm.lastError)
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// Rerun opens the form prefilled from that run's values and sends both flags (D8).
+    func testRerunPrefillsFromRun() async throws {
+        let (id, runID) = try await pool.write { db in
+            let id = try TestDatabase.insertAutomation(db)
+            let runID = try TestDatabase.insertAutomationRun(db, automationID: id, status: "failed")
+            try db.execute(sql: #"UPDATE automation_runs SET input_json = '{"days":30,"project":"OPS"}' WHERE id = ?"#,
+                           arguments: [runID])
+            return (id, runID)
+        }
+        try setForm(id)
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter.submittingAsIs()
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.rerun(id, runID: runID)
+
+        let model = try XCTUnwrap(presenter.presented.first)
+        XCTAssertEqual(model.rerunOf, runID, "the panel says Rerun: values from run #\(runID)")
+        XCTAssertEqual(model.values, ["days": .number(30), "project": .string("OPS")])
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--rerun-of", String(runID), "--json",
+                                             "--input", #"{"days":30,"project":"OPS"}"#]])
+        XCTAssertNil(vm.lastError)
+    }
+
+    func testDryRunWithInputsShowsForm() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        answerDryRun()
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+        }
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.dryRun(id)
+
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "dry-run", String(id), "--json", "--input", #"{"days":7,"project":"OPS"}"#]])
+        XCTAssertEqual(vm.dryRuns[id], .done(runID: 12, lines: Self.dryRunLines, tokens: 120, status: "succeeded"))
+        XCTAssertNil(vm.busy[id])
+
+        // Cancel leaves the card's last dry run as it was.
+        presenter.onPresent = { _, _ in }
+        await vm.dryRun(id)
+        XCTAssertEqual(runner.invocations.count, 1)
+        XCTAssertEqual(vm.dryRuns[id], .done(runID: 12, lines: Self.dryRunLines, tokens: 120, status: "succeeded"))
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// A recipe without a form: no panel, today's args (the existing args tests stay as they are).
+    func testRunNowWithoutInputsUnchanged() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.runNow(id)
+        await vm.rerun(id, runID: 4)
+
+        XCTAssertEqual(presenter.presented.count, 0)
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json"],
+                                            ["automations", "run", String(id), "--rerun-of", "4", "--json"]])
+    }
+
+    /// D15: a second run while a form is up brings that form forward, even
+    /// for the same automation (whose call is busy meanwhile).
+    func testRunNowWhileFormIsOpenBringsItForward() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        presenter.onPresent = { model, _ in
+            let second = await vm.runNow(id)
+            XCTAssertEqual(second, .done)
+            XCTAssertEqual(model.notice, StartFormModel.finishFirstNotice)
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations, [])
     }
 }

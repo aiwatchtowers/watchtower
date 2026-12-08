@@ -17,11 +17,12 @@ package enum WorkbenchAutomationButtonsModel {
     }
 
     /// An active run wins over the recipe's state: it is what the owner
-    /// wants to see, and a second click must not start another.
+    /// wants to see, and a second click must not start another. A start
+    /// form is a `confirm` recipe's confirmation: no dialog before it.
     package static func action(for button: AutomationHeaderButton) -> Action {
         if let runID = button.activeRunID { return .openRun(runID) }
         switch button.state {
-        case .runnable: return button.confirm ? .confirmThenRun(label: button.label) : .run
+        case .runnable: return button.confirm && !button.hasInputs ? .confirmThenRun(label: button.label) : .run
         case .needsConfirmation: return .openConfirmSheet
         case .disabled, .parseError: return .openCard
         }

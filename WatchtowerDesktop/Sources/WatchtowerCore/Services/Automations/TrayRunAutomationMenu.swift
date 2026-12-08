@@ -16,7 +16,8 @@ package enum TrayRunAutomationMenu {
     package struct Item: Identifiable, Equatable, Sendable {
         /// The automation id.
         package let id: Int64
-        /// The name, "…" appended when it asks before running, " (run now)" for a scheduled or event recipe.
+        /// The name, "…" appended when it asks before running or opens a
+        /// start form, " (run now)" for a scheduled or event recipe.
         package let title: String
         /// "✓ 2 d ago", "✗ 2 d ago", "● running", "— needs confirmation", "— disabled", "— can't be read" or "".
         package let status: String
@@ -49,7 +50,8 @@ package enum TrayRunAutomationMenu {
         var title = row.name
         if row.kind == .scheduledOrEvent {
             title += " (run now)"
-        } else if row.asksFirst {
+        } else if row.asksFirst || !row.inputs.isEmpty {
+            // It asks before it runs, or opens its start form first.
             title += "…"
         }
         let actionable = switch row.state {

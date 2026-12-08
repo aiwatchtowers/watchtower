@@ -197,6 +197,40 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
         XCTAssertEqual(runs, 0, "Swift writes no run; the CLI queues it")
     }
 
+    /// A `confirm: true` button with a start form: the form is the
+    /// confirmation (spec §3.1), so the click runs through it — no "Run …?"
+    /// dialog first, one form, its values sent.
+    func testConfirmRecipeWithInputsRunsThroughFormOnly() async throws {
+        let (p, id) = try await pool.write { db -> (Int64, Int64) in
+            let p = try TestDatabase.insertWorkbench(db)
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#,
+                                                       workbenchID: p)
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [StartFormSample.inputsJSON, id])
+            return (p, id)
+        }
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+        }
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let b = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        XCTAssertTrue(b.confirm)
+        XCTAssertTrue(b.hasInputs)
+        XCTAssertEqual(Model.action(for: b), .run, "no dialog before the form")
+
+        let ran = await Model.perform(Model.action(for: b), on: b, vm: vm) { _, _ in }
+
+        XCTAssertTrue(ran)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "run", String(id), "--json", "--input", #"{"days":7,"project":"OPS"}"#]])
+    }
+
     // MARK: - View model
 
     func testHeaderButtonsPerWorkbenchReloadOnRefresh() throws {

@@ -1354,10 +1354,10 @@ final class AppState {
         vm.onInboxOutputCountChanged = { [weak self] in
             Task { await self?.sidebarCountsViewModel?.refresh() }
         }
+        vm.launcher = AutomationRunLauncher(cli: cli, presenter: AutomationStartFormPanel())
         vm.start()
         automationsViewModel = vm
-        let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, cli: cli,
-                                      notifier: notifier)
+        let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, notifier: notifier)
         quickRun.showAutomationsTab = { [weak self] in self?.navigateToAutomations() }
         quickRunCenter = quickRun
         let editorCenter = AutomationEditorCenter(
@@ -1366,7 +1366,7 @@ final class AppState {
             refresh: { [weak vm] id in
                 vm?.refresh()
                 await vm?.loadDetail(id)
-            }
+            }, launcher: vm.launcher // the one start-form gate, shared with quick run and the tab
         )
         // A new draft the editor holds is a list row, cached draft rows or not.
         vm.openNewDrafts = { [weak editorCenter] in editorCenter?.openNewDraftNames ?? [:] }

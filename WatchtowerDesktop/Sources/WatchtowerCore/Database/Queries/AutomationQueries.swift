@@ -448,7 +448,7 @@ package enum AutomationQueries {
         let label = spec?.button?.label.flatMap { $0.isEmpty ? nil : $0 } ?? (a.name.isEmpty ? a.slug : a.name)
         return AutomationHeaderButton(
             automationID: a.id, slug: a.slug, label: label, confirm: spec?.button?.confirm ?? false,
-            state: AutomationHeaderButton.state(of: a), activeRunID: activeRunID
+            state: AutomationHeaderButton.state(of: a), activeRunID: activeRunID, hasInputs: !a.inputs.isEmpty
         )
     }
 }

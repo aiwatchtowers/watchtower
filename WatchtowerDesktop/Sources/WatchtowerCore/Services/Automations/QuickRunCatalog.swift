@@ -33,6 +33,10 @@ package struct QuickRunRow: Identifiable, Equatable, Sendable {
     package let lastRun: AutomationRun?
     /// The recipe description's first paragraph, for the "Run “<name>”?" sheet.
     package let descriptionLead: String
+    /// The start form a run opens first (spec §3.1); `[]` runs without one.
+    package let inputs: [StartFormField]
+    /// The recipe has a form this build cannot read: it is never run without it.
+    package let formUnreadable: Bool
 
     package init(
         id: Int64,
@@ -42,7 +46,9 @@ package struct QuickRunRow: Identifiable, Equatable, Sendable {
         asksFirst: Bool,
         state: State,
         lastRun: AutomationRun?,
-        descriptionLead: String = ""
+        descriptionLead: String = "",
+        inputs: [StartFormField] = [],
+        formUnreadable: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -52,6 +58,14 @@ package struct QuickRunRow: Identifiable, Equatable, Sendable {
         self.state = state
         self.lastRun = lastRun
         self.descriptionLead = descriptionLead
+        self.inputs = inputs
+        self.formUnreadable = formUnreadable
+    }
+
+    /// What the launcher runs: this row's name, lead and form.
+    package var startFormSubject: StartFormSubject {
+        StartFormSubject(id: id, name: name, lead: descriptionLead, inputs: inputs, mode: .run,
+                         formUnreadable: formUnreadable)
     }
 
     /// Why a dimmed row does not run; nil for a runnable or running row.
@@ -168,6 +182,8 @@ package enum QuickRunCatalog {
         } else {
             .personal
         }
+        // A built-in or a watch recipe takes no start form (the subject's rule).
+        let form = StartFormSubject(automation: a)
         return QuickRunRow(
             id: a.id,
             name: a.name.isEmpty ? a.slug : a.name,
@@ -176,7 +192,9 @@ package enum QuickRunCatalog {
             asksFirst: asksFirst,
             state: state(item),
             lastRun: item.lastRun,
-            descriptionLead: descriptionLead(a.recipeText)
+            descriptionLead: form.lead,
+            inputs: form.inputs,
+            formUnreadable: form.formUnreadable
         )
     }
 

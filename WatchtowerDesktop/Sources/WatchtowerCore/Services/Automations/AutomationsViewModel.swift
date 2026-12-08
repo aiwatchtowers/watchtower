@@ -160,6 +160,10 @@ package final class AutomationsViewModel {
     /// Quick run's finish watch (`QuickRunCenter` registers itself): each
     /// poll tick checks it, and the poll stays fast while it watches a run.
     @ObservationIgnored package weak var runWatcher: QuickRunCenter?
+    /// The one gate of every manual run (spec §3.1): a recipe with a start
+    /// form shows it first. `AppState` sets the one with the floating panel,
+    /// shared with quick run; without a panel a recipe with a form is refused.
+    @ObservationIgnored package var launcher: AutomationRunLauncher
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let cli: AutomationsCLI
@@ -199,6 +203,7 @@ package final class AutomationsViewModel {
         self.isOwnerLooking = isOwnerLooking
         self.now = now
         self.sleep = sleep
+        launcher = AutomationRunLauncher(cli: cli, presenter: nil)
     }
 
     /// Built-in `automation`'s card, made on first use and kept after; its
@@ -795,45 +800,91 @@ package final class AutomationsViewModel {
     // MARK: - CLI operations
 
     /// `.failed` when the call failed (`lastError` says why too), `.busy`
-    /// when another call on `id` is in flight (nothing sent).
+    /// when another call on `id` is in flight (nothing sent). A recipe with
+    /// a start form shows it first (`launcher`): the card's Run now, the
+    /// workbench ⚡ menu and the Inbox's Run Now all come here. A form
+    /// closed without Run is `.done` with nothing queued.
     @discardableResult
     package func runNow(_ id: Int64) async -> AutomationCallResult {
-        await perform(.running, on: id) { cli in _ = try await cli.run(id) }
+        await launchRun(id, rerunOf: nil)
     }
 
-    /// Repeats a failed (or interrupted) run: `automations run <id> --rerun-of <run>`.
+    /// Repeats a failed (or interrupted) run: `automations run <id> --rerun-of <run>`;
+    /// a recipe with a start form opens it prefilled from that run's values (D8).
     package func rerun(_ id: Int64, runID: Int64) async {
-        await perform(.running, on: id) { cli in _ = try await cli.run(id, rerunOf: runID) }
+        await launchRun(id, rerunOf: runID)
+    }
+
+    private func launchRun(_ id: Int64, rerunOf: Int64?) async -> AutomationCallResult {
+        // A form already up comes forward instead ("Finish this form first",
+        // D15), even when it is this automation's, whose call is busy.
+        if launcher.formIsOpen {
+            return await call { _ in _ = try await self.launch(id, mode: .run, rerunOf: rerunOf) }
+        }
+        return await perform(.running, on: id) { _ in _ = try await self.launch(id, mode: .run, rerunOf: rerunOf) }
     }
 
     /// Runs `automations dry-run` (the owner's click; it works for an
-    /// unconfirmed recipe too) and renders the returned run's steps.
+    /// unconfirmed recipe too), after its start form when it has one, and
+    /// renders the returned run's steps. A form closed without Run leaves
+    /// the card's last dry run as it was.
     package func dryRun(_ id: Int64) async {
+        if launcher.formIsOpen {
+            await call { _ in _ = try await self.launch(id, mode: .dryRun) } // brings it forward (D15)
+            return
+        }
         guard busy[id] == nil else { return }
         busy[id] = .dryRunning
+        let previous = dryRuns[id]
         dryRuns[id] = .running
         do {
-            let result = try await cli.dryRun(id)
-            // The run already happened (and spent its tokens): a failed read
-            // of its steps says so, so the owner does not pay for a retry.
-            do {
-                let runSteps = try await dbPool.read { db in try AutomationQueries.fetchSteps(db, runID: result.runID) }
-                dryRuns[id] = .done(
-                    runID: result.runID,
-                    lines: DryRunPresentation.lines(steps: runSteps),
-                    tokens: result.inputTokens + result.outputTokens,
-                    status: result.status
-                )
-            } catch {
-                dryRuns[id] = .failed(Self.stepsUnreadable(status: result.status,
-                                                           tokens: result.inputTokens + result.outputTokens,
-                                                           error: error))
+            if case let .dryRan(result) = try await launch(id, mode: .dryRun) {
+                await showDryRun(result, of: id)
+            } else {
+                dryRuns[id] = previous
             }
         } catch {
             dryRuns[id] = .failed(Self.message(for: error))
         }
         busy[id] = nil
         afterCLICall()
+    }
+
+    /// The run already happened (and spent its tokens): a failed read of
+    /// its steps says so, so the owner does not pay for a retry.
+    private func showDryRun(_ result: AutomationsCLI.DryRunResult, of id: Int64) async {
+        do {
+            let runSteps = try await dbPool.read { db in try AutomationQueries.fetchSteps(db, runID: result.runID) }
+            dryRuns[id] = .done(
+                runID: result.runID,
+                lines: DryRunPresentation.lines(steps: runSteps),
+                tokens: result.inputTokens + result.outputTokens,
+                status: result.status
+            )
+        } catch {
+            dryRuns[id] = .failed(Self.stepsUnreadable(status: result.status,
+                                                       tokens: result.inputTokens + result.outputTokens,
+                                                       error: error))
+        }
+    }
+
+    /// Runs `id` in `mode` through the launcher: its start form first when
+    /// the recipe has one (read now, never from a stale list), a rerun's
+    /// form prefilled from run `rerunOf`'s values. An id the database does
+    /// not know runs without a form, and the CLI answers for it as before.
+    private func launch(
+        _ id: Int64,
+        mode: StartFormSubject.Mode,
+        rerunOf: Int64? = nil
+    ) async throws -> AutomationRunLauncher.Outcome {
+        let automation = try await dbPool.read { db in try AutomationQueries.fetchAutomation(db, id: id) }
+        let subject = automation.map { StartFormSubject(automation: $0, mode: mode) }
+            ?? StartFormSubject(id: id, name: "", lead: "", inputs: [], mode: mode)
+        var remembered: [String: StartFormValue]?
+        if let rerunOf, !subject.inputs.isEmpty {
+            remembered = try await dbPool.read { db in try AutomationQueries.fetchRuns(db, ids: [rerunOf]) }.first?.input
+        }
+        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered)
     }
 
     @discardableResult
