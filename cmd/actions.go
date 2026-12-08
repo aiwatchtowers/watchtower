@@ -518,11 +518,14 @@ func refuseUnderAgent(verb string) error {
 
 // decide records the owner's decision through the registry: an approval
 // merges --patch and checks the tool is ready to run; a rejection is
-// Registry.Reject, pending → rejected, or failed → rejected for a row that
-// waits on a Retry (the only other decision).
+// Registry.RejectPending, or Registry.Reject once the owner confirmed
+// closing a failed row that waits on a Retry (the only other decision).
 func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, error) {
 	if to != "approved" {
-		return reg.Reject(id)
+		if actionsRejectFailed {
+			return reg.Reject(id)
+		}
+		return reg.RejectPending(id)
 	}
 	var ok bool
 	var err error
@@ -590,8 +593,45 @@ func checkAlwaysRule(idArg string) error {
 	return nil
 }
 
+// runActionsReject declines a pending row — open under an AI agent, as it
+// only reduces activity — or closes a failed one that waits on a Retry
+// (board #1237), which is an owner gesture like `actions dismiss` (AGENT-07):
+// refused under an agent, and otherwise run only on the owner's Confirm.
 func runActionsReject(cmd *cobra.Command, args []string) error {
+	actionsRejectFailed = false
+	if id, err := parseActionID(args[0]); err == nil {
+		if failed, err := actionIsFailed(id); err != nil {
+			return err
+		} else if failed {
+			if err := refuseUnderAgent("close a failed action"); err != nil {
+				return err
+			}
+			if err := confirmWithOwner("close a failed action", actionConfirmDetail(args[0])); err != nil {
+				return err
+			}
+			actionsRejectFailed = true
+		}
+	}
 	return decideAndMaybeApply(cmd, args[0], "rejected", false)
+}
+
+// actionsRejectFailed is set by runActionsReject once the owner confirmed
+// closing a failed row: only then does decide take failed → rejected.
+var actionsRejectFailed bool
+
+// actionIsFailed reports whether action id is failed (false when it is
+// gone: the usual path reports that).
+func actionIsFailed(id int64) (bool, error) {
+	database, err := openDBFromConfig()
+	if err != nil {
+		return false, err
+	}
+	defer database.Close()
+	row, err := database.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	return row != nil && row.Status == "failed", nil
 }
 
 // runActionsDismiss acknowledges a claude.ai connector call whose session

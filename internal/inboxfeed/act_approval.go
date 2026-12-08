@@ -68,7 +68,7 @@ func (a actor) approval(ctx context.Context, id int64) (api.ActResult, error) {
 		}
 		return a.retry(ctx, reg, id, hub)
 	case api.ApprovalReject:
-		return a.reject(reg, id)
+		return a.reject(ctx, reg, id)
 	case api.ApprovalDismiss:
 		return a.dismissCall(reg, id)
 	}
@@ -373,12 +373,26 @@ func actionStatus(row *db.AgentAction) string {
 	return statusApplying
 }
 
-func (a actor) reject(reg *tools.Registry, id int64) (api.ActResult, error) {
-	ok, err := reg.Reject(id)
+// reject declines a pending row; closing a failed one (board #1237) is an
+// owner gesture (AGENT-07), as Dismiss is: only the signed Desktop or the
+// hub's phone press, else RejectPending, which a failed row does not match.
+func (a actor) reject(ctx context.Context, reg *tools.Registry, id int64) (api.ActResult, error) {
+	row, err := a.row(id)
+	if err != nil {
+		return api.ActResult{}, err
+	}
+	rejectFn := reg.RejectPending
+	if row.Status == "failed" {
+		if err := a.ownerGesture(ctx); err != nil {
+			return api.ActResult{}, err
+		}
+		rejectFn = reg.Reject
+	}
+	ok, err := rejectFn(id)
 	if err != nil || ok {
 		return api.ActResult{}, err
 	}
-	row, err := a.row(id)
+	row, err = a.row(id)
 	if err != nil {
 		return api.ActResult{}, err
 	}

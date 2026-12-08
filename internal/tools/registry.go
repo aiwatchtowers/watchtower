@@ -810,14 +810,16 @@ func (r *Registry) revisedArgs(ctx context.Context, row *db.AgentAction, t *Tool
 	return args, nil
 }
 
-// Reject is the owner's decline (`watchtower actions reject`, the
-// Desktop's and the phone's Reject): pending → rejected, and failed →
-// rejected for a row that waits on a Retry (board #1237: the owner's way to
-// close a failure they will not retry; its error is kept) — in one guarded
-// update. A failed row of a NoRetry or session-applied tool is not Reject's
-// (Dismiss, or its session, settles it), nor a dismissed one. False (no
-// error) means the row was in no such state — another decision, or the
-// chat's gate, got there first.
+// Reject is the owner's decline (the Desktop's and the phone's Reject,
+// `watchtower actions reject` on the owner's Confirm): pending → rejected,
+// and failed → rejected for a row that waits on a Retry (board #1237: the
+// owner's way to close a failure they will not retry; its error is kept) —
+// in one guarded update. A failed row of a NoRetry or session-applied tool
+// is not Reject's (Dismiss, or its session, settles it), nor a dismissed
+// one. Closing a failed row is an owner gesture (AGENT-07): a caller that
+// is not the owner's own press uses RejectPending. False (no error) means
+// the row was in no such state — another decision, or the chat's gate, got
+// there first.
 func (r *Registry) Reject(id int64) (bool, error) {
 	from := []string{"pending"}
 	row, err := r.db.GetAgentAction(id)
@@ -828,6 +830,13 @@ func (r *Registry) Reject(id int64) (bool, error) {
 		from = append(from, "failed")
 	}
 	return r.db.RejectAgentAction(id, from)
+}
+
+// RejectPending is Reject of a pending row only: the decline that stays
+// open under an AI agent's markers (AGENT-07). False (no error) means the
+// row was not pending.
+func (r *Registry) RejectPending(id int64) (bool, error) {
+	return r.db.RejectAgentAction(id, []string{"pending"})
 }
 
 // failureAwaitsRetry is whether a failed row of tool waits on the owner's
