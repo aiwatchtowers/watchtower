@@ -126,6 +126,50 @@ package enum WatchmanEditSlot: Hashable, Sendable {
     case limits
 }
 
+/// Why a Goal Save wrote nothing (#2727 §6). Each keeps the typed text.
+package enum WatchmanGoalRefusal: Equatable, Sendable {
+    /// The goal changed since the field loaded it: Reload shows the saved one.
+    case changed
+    /// The workbench was merged or deleted: there is nothing to reload.
+    case benchGone
+    /// The text is over the 64 KiB Go's `watchman instruct` takes.
+    case tooLarge
+    /// The text holds a NUL character, which Go's `watchman instruct` refuses.
+    case containsNUL
+
+    package var message: String {
+        switch self {
+        case .changed: WatchmanSettingsCopy.goalChanged
+        case .benchGone: WatchmanSettingsCopy.goalBenchGone
+        case .tooLarge: WatchmanSettingsCopy.goalTooLarge
+        case .containsNUL: WatchmanSettingsCopy.goalContainsNUL
+        }
+    }
+
+    package var offersReload: Bool { self == .changed }
+}
+
+/// What the center's Goal Save did: the field resets on `.saved`, keeps its
+/// text under the refusal's banner on `.refused` (the banner lives with that
+/// field, #2727 §6), and keeps it under the goal's error line on `.failed`.
+package enum WatchmanGoalSaveResult: Equatable, Sendable {
+    case saved
+    case refused(WatchmanGoalRefusal)
+    case failed
+}
+
+/// A Goal Save: the workbench the field was opened for, the stored goal it
+/// loaded (the compare-and-set base, "" for none) and the field's text.
+package struct WatchmanGoalSave: Equatable, Sendable {
+    package let workbench: Int64
+    package let loaded: String
+    package let text: String
+
+    package init(workbench: Int64, loaded: String, text: String) {
+        (self.workbench, self.loaded, self.text) = (workbench, loaded, text)
+    }
+}
+
 /// What Settings → Watchman shows beside the status: each learned
 /// workbench's profile and goal, the limits, and the lines of failed reads
 /// and edits.
@@ -141,7 +185,7 @@ package struct WatchmanEditingData: Equatable, Sendable {
     package var limits: WatchmanLimits?
     package var limitsReadError: String?
     package var errors: [WatchmanEditSlot: String] = [:]
-    /// Edits the CLI runs now; their controls are disabled.
+    /// Edits (and goal Reloads) running now; their controls are disabled.
     package var saving: Set<WatchmanEditSlot> = []
 
     /// The workbench's first profile read is still in flight.
