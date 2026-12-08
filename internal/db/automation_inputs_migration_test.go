@@ -13,12 +13,12 @@ const automationInputsPrevVersion = 220
 const queuedTriggerIndex = "index:idx_automation_runs_queued_trigger"
 
 // automationRunObjectsAtPrev returns automation_runs' indexes and trigger as
-// they are before 00221.
+// they are before 00221, from a fresh database migrated up through 00220
+// only — never through 00221's Down, the code under test.
 func automationRunObjectsAtPrev(t *testing.T) map[string]string {
 	t.Helper()
-	d := openTestDB(t)
-	require.NoError(t, gooseDownTo(d.DB, "migrations", automationInputsPrevVersion))
-	return automationRunObjects(t, d)
+	raw := openRawDBAtVersion(t, automationInputsPrevVersion)
+	return automationRunObjects(t, &DB{DB: raw})
 }
 
 // wantObjectsAfter00221 is the 00220 set with only the queued-trigger
@@ -36,10 +36,10 @@ func wantObjectsAfter00221(t *testing.T, before map[string]string) map[string]st
 }
 
 func TestMigration00221_AutomationInputs(t *testing.T) {
+	before := automationRunObjectsAtPrev(t)
+	require.Len(t, before, 7, "six indexes and the replay cleanup trigger")
 	d := openTestDB(t)
 	require.NoError(t, gooseDownTo(d.DB, "migrations", automationInputsPrevVersion))
-	before := automationRunObjects(t, d)
-	require.Len(t, before, 7, "six indexes and the replay cleanup trigger")
 
 	a := seedOldSchemaAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
 	_, err := d.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, status, rerun_of, resume_pending) VALUES
@@ -100,7 +100,7 @@ func TestMigration00221_AutomationInputs(t *testing.T) {
 func TestMigration00221_RerunAfterUnrecordedCommit(t *testing.T) {
 	d := openTestDB(t)
 	require.NoError(t, gooseDownTo(d.DB, "migrations", automationInputsPrevVersion))
-	before := automationRunObjects(t, d)
+	before := automationRunObjectsAtPrev(t)
 	a := seedOldSchemaAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
 	_, err := d.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, ?, 'manual', 'queued')`, a)
 	require.NoError(t, err)
