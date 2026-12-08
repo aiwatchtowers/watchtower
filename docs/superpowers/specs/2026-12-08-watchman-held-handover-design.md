@@ -309,6 +309,7 @@ The workbench.md merge paragraph (PROJ-24 area, "A merge moves the other bench's
 - **§3 the model input stays byte-identical, so there is no prompt version bump:** agent.
 - **§5(b) reword the line instead of locking:** agent. The window cannot be closed across a terminal
   write.
-- **One PR into main with no umbrella:** agent. One target and no plan tasks across lanes. The owner's
+- **One PR into main, through the umbrella branch `feature/2727-watchman-held-handover` with
+  per-task lanes merged locally:** agent (the plan has four tasks, the owner's procedure on #2727). The owner's
   rule for merging a PR on green CI and converged review applies (`merge-own-prs`, owner procedure on
   #2727).

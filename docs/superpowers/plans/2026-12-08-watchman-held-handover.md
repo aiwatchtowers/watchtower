@@ -1,7 +1,10 @@
 # Plan: no held handover stands still, and the #2705 tails
 
 **Spec:** `docs/superpowers/specs/2026-12-08-watchman-held-handover-design.md` (approved, ask #2222)
-**Target:** #2727. **Umbrella branch:** `feature/2727-watchman-held-handover` (off main). Each task gets
+**Target:** #2727. **Umbrella branch:** `feature/2727-watchman-held-handover` (off main). This replaces the spec's
+"one PR into main with no umbrella": the plan has four tasks in parallel lanes, and the owner's
+procedure on #2727 runs such work through an umbrella. There is still exactly one PR into main. Each
+task gets
 its own worktree and branch off the umbrella. It is merged into the umbrella locally after its gate,
 with no PR per task. There is one PR from the umbrella into main.
 
@@ -58,20 +61,33 @@ with no PR per task. There is one PR from the umbrella into main.
   - the Goal Save in `WatchtowerDesktop/Sources/WatchtowerCore/Database/Queries/WatchmanInstructionQueries.swift`
     does a compare-and-set on the loaded text, inserts only while there is no row, and writes only
     for an existing project;
-  - `WatchmanCenter` / `WatchmanGoalDraft` surface the two errors in a `WriteErrorBanner` with Reload,
-    and keep the typed text;
-  - tests in `Tests/Core`.
+  - `WatchmanCenter` / `WatchmanGoalDraft` surface the two errors in a `WriteErrorBanner` above the field, as in the mockup
+    `docs/design/mockups/watchman-goal/goal-section.html` (section "Save refused"): "goal changed
+    since you opened it" with a Reload button, "merged or deleted" with no Reload (there is nothing to
+    load). Both keep the typed text;
+    - tests in `Tests/Core`;
+  - `WorkbenchCLI+Folders.swift`: `WorkbenchRefusalCode` gains `case goalTooLong = "goal_too_long"`,
+    and `WorkbenchCLIFolderTests.swift` pins the list with the new case (an addition, no assertion
+    relaxed); the merge offer shows it like `sessions_running`;
+  - the Save wiring: the draft saves to the workbench id it was opened for, even after the selection
+    changes (spec §6), tested here.
+- `internal/workbenchfolders/merge_test.go`: `TestMergeCoversEveryWorkbenchKeyedTable`'s list gets a
+  comment naming `moveWatchmanGoal` (`watchman_instructions` is keyed by `scope`/`ref_id`, not
+  `workbench_id`).
+- `internal/db/watchman_instructions_test.go`: goals of several workbenches (spec §6). A session in A
+  never reads B's goal. This lives here so only Task 2 touches this file.
 
 **Tests (spec §2):**
 - Go: moved, appended (exact text), neither has a goal, `goal_too_long` moves nothing, the CLI refuses
-  a missing bench.
+  a missing bench, several benches' goals.
 - Swift: a deleted bench writes nothing; a stale loaded text (same second) writes nothing; the current
-  text writes; an insert raced by another insert writes nothing.
+  text writes; an insert raced by another insert writes nothing; the Save wiring keeps its workbench id;
+  `goal_too_long` parses to `.goalTooLong`.
 - A desktop shot of the Goal section with the banner (`make desktop-shots`).
 
 **Guards to run:**
 - `go test ./internal/workbenchfolders ./internal/db ./cmd -run 'Merge|Watchman|Instruct'`;
-- `make test-swift FILTER='WatchmanInstruction|WatchmanGoal|WatchmanCenter'`;
+- `make test-swift FILTER='WatchmanInstruction|WatchmanGoal|WatchmanCenter|WorkbenchCLIFolder'`;
 - `make lint-swift`.
 
 ## Task 3 — The twin tails: fact out of the categoriser, park re-checks the loop, codex residuals, test gaps (spec §3–§6)
@@ -94,10 +110,9 @@ with no PR per task. There is one PR from the umbrella into main.
   - a `review_doc` park re-reads the spec review and releases the item when its loop is reopened;
   - the new `tellReviewPark` line text.
 - `internal/watchmanact/protected.go`: `\s+` → `[ \t]+` in the contract patterns.
-- Tests: `internal/watchman/decide_test.go`, `internal/watchmanact/*_test.go`, and
-  `internal/db/watchman_instructions_test.go` (goals of several workbenches).
-- Swift: the Save wiring test (the workbench id it was opened for). If Task 2 already covers it, this
-  is skipped and the ledger says so.
+- Tests: `internal/watchman/decide_test.go` and `internal/watchmanact/*_test.go`.
+- No Swift and no `internal/db` files: the several-benches goal test and the Save wiring test are
+  Task 2's.
 
 **Tests (spec §3–§6):**
 - the labelled text has no fact;
@@ -107,12 +122,12 @@ with no PR per task. There is one PR from the umbrella into main.
 - `Owner`/`owner` is accepted; `Yes`/`yes` + `YES` is refused; multi-question `Q1: owner` →
   `Owner`, parked with `reasonGoalLeavesToOwner`;
 - `finishParked` on the last attempt tells and records;
-- "behavior\ncontract" → false;
+- "behavior\ncontract" across two fields → false; "behavior contract" in one field → true;
 - the new line text;
 - several benches' goals.
 
 **Guards to run:**
-- `go test ./internal/watchman ./internal/watchmanact ./internal/db`;
+- `go test ./internal/watchman ./internal/watchmanact`;
 - `TestWATCHMAN01_TwinDecidesContractChange` must stay green with no assertion weakened.
 
 ## Task 4 — Docs and inventory (spec "Docs and inventory")
