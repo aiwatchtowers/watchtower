@@ -381,7 +381,7 @@ type Deps struct {
 func OrphansIn(procs []Proc, roots []string, self int) (orphans, blockers []Proc) {
 	uid := os.Getuid()
 	for _, p := range procs {
-		if isLanguageServer(p) || isXcodeHelper(p) {
+		if isLanguageServer(p) || isXcodeHelper(p, roots) {
 			continue // spec §5, #2693: neither keeps a worktree nor is signalled
 		}
 		if !procInside(p, roots) && (p.UID != uid || !ProcUnknown(p)) {
@@ -412,21 +412,28 @@ func isLanguageServer(p Proc) bool {
 	return p.Exe != "" && languageServers[filepath.Base(p.Exe)]
 }
 
-// xcodeHelpers are Xcode's helper daemons that xcodebuild leaves behind,
-// reparented to launchd with their cwd in the worktree it ran in, and that
-// do not exit on their own (#2693). A helper's cwd is all it holds of the
-// worktree, so it neither keeps one nor is signalled (it ignores SIGTERM).
-var xcodeHelpers = map[string]bool{"DTServiceHub": true}
+// xcodeHelperTail is where Xcode keeps DTServiceHub, the helper daemon
+// xcodebuild leaves behind reparented to launchd with its cwd in the
+// worktree it ran in; it never exits on its own and ignores SIGTERM
+// (#2693). Its cwd is all it holds of the worktree, so it neither keeps
+// one nor is signalled.
+const xcodeHelperTail = ".app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"
 
-// isXcodeHelper: p's executable is one of xcodeHelpers inside an Xcode app
-// bundle (/Applications/Xcode*.app/Contents/…); the same name anywhere
-// else, or from argv alone, is not.
-func isXcodeHelper(p Proc) bool {
-	if p.Exe == "" || !xcodeHelpers[filepath.Base(p.Exe)] {
+// isXcodeHelper: p is a leftover DTServiceHub — reparented to launchd, its
+// executable at xcodeHelperTail inside an Xcode*.app bundle that is not
+// inside any of roots. One with a live parent, one built or unpacked in
+// the worktree, a look-alike path or an argv name alone is not.
+func isXcodeHelper(p Proc, roots []string) bool {
+	app, ok := strings.CutSuffix(p.Exe, xcodeHelperTail)
+	if p.PPID != 1 || !ok || !filepath.IsAbs(app) || !strings.HasPrefix(filepath.Base(app), "Xcode") {
 		return false
 	}
-	app, _, ok := strings.Cut(p.Exe, ".app/Contents/")
-	return ok && strings.HasPrefix(filepath.Base(app), "Xcode")
+	for _, r := range roots {
+		if pathWithin(p.Exe, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // ProcUnknown reports whether the scan could not see p's cwd.

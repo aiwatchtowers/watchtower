@@ -406,6 +406,13 @@ func TestProj18_XcodeHelperDoesNotKeepTheWorktree(t *testing.T) {
 		{PID: 710, PPID: 77, UID: uid, Exe: filepath.Join(root, "bin", "DTServiceHub"), Cwd: root},
 		{PID: 711, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild", Cwd: root},
 		{PID: 712, PPID: 1, UID: uid, Name: "DTServiceHub", Cwd: root},
+		// a live parent: not left behind
+		{PID: 713, PPID: 77, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+		// another app's bundle, or a look-alike path in an Xcode bundle
+		{PID: 714, PPID: 1, UID: uid, Exe: "/Applications/Acme.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+		{PID: 715, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/MacOS/DTServiceHub", Cwd: root},
+		// an Xcode bundle inside the worktree (with a parent, so a blocker, not an orphan)
+		{PID: 716, PPID: 77, UID: uid, Exe: filepath.Join(root, "Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"), Cwd: root},
 	} {
 		f.procs.list = []Proc{p}
 		wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonProcessRunning)
@@ -421,6 +428,31 @@ func TestProj18_XcodeHelperIsNeverAnOrphanToSignal(t *testing.T) {
 	}, []string{root}, 99)
 	if len(orphans) != 0 || len(blockers) != 0 {
 		t.Fatalf("orphans %v blockers %v; want neither", orphans, blockers)
+	}
+	// Built or unpacked inside the worktree it is that worktree's own orphan.
+	inside := Proc{PID: 3, PPID: 1, UID: uid, Exe: filepath.Join(root, "Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"), Cwd: root}
+	if orphans, _ := OrphansIn([]Proc{inside}, []string{root}, 99); len(orphans) != 1 {
+		t.Fatalf("orphans %v; want the in-worktree helper", orphans)
+	}
+}
+
+// The automatic apply (NoTerminate) removes the worktree with the helper
+// still alive in it and signals nothing.
+func TestProj18_XcodeHelperDoesNotHoldTheAutomaticApply(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.pushedWork("wt", "feat/x")
+	f.record(root, "feat/x")
+	helper := Proc{PID: 720, PPID: 1, UID: os.Getuid(), Start: "Mon Dec  7 23:31:51 2026",
+		Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root}
+	f.procs.list = []Proc{helper}
+	res := f.apply(Request{NoTerminate: true}, nil, nil)
+	wantResultItem(t, res, "worktree:"+root, ActionRemove, "", true)
+	if exists(root) {
+		t.Fatal("the worktree stays")
+	}
+	if len(f.procs.terminated) != 0 {
+		t.Fatalf("the apply signalled %v", f.procs.terminated)
 	}
 }
 
