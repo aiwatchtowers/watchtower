@@ -47,6 +47,9 @@ struct ChatFollowingScroll: View {
         let settle: Duration
         private(set) var repairs = 0
         private var clearSince: ContinuousClock.Instant?
+        /// Since when rows have been on screen (not merely "nothing to repair": a pane collapsed below the checked
+        /// height is clear with no row shown) — what gives the rebuilds back.
+        private var rowsSince: ContinuousClock.Instant?
 
         init(cap: Int = ChatFollowingScroll.maxBlankRepairs, settle: Duration = ChatFollowingScroll.blankSpellSettle) {
             self.cap = cap
@@ -55,24 +58,29 @@ struct ChatFollowingScroll: View {
 
         var canRepair: Bool { repairs < cap }
 
-        /// One check of the feed: blank (a following feed showing none of its rows) or clear.
-        mutating func observe(blank: Bool, at now: ContinuousClock.Instant) {
+        /// One check of the feed: blank (a following feed showing none of its rows) or clear, and whether rows are
+        /// actually on screen.
+        mutating func observe(blank: Bool, rowsShown: Bool = true, at now: ContinuousClock.Instant) {
             guard blank else {
                 if clearSince == nil { clearSince = now }
-                creditSettledClear(at: now)
+                if rowsShown {
+                    if rowsSince == nil { rowsSince = now }
+                    creditSettledRows(at: now)
+                } else {
+                    rowsSince = nil
+                }
                 return
             }
-            if let clearSince, now - clearSince >= settle {
-                repairs = 0
-                rebuilds = 0
-            }
+            if let clearSince, now - clearSince >= settle { repairs = 0 }
+            creditSettledRows(at: now)
             clearSince = nil
+            rowsSince = nil
         }
 
         /// Rows that have stayed on screen past `settle` give the rebuilds back, whether the next event is a blank,
         /// another clear check or a restart (which forgets how long they stayed).
-        private mutating func creditSettledClear(at now: ContinuousClock.Instant) {
-            if let clearSince, now - clearSince >= settle { rebuilds = 0 }
+        private mutating func creditSettledRows(at now: ContinuousClock.Instant) {
+            if let rowsSince, now - rowsSince >= settle { rebuilds = 0 }
         }
 
         mutating func repaired() {
@@ -99,9 +107,10 @@ struct ChatFollowingScroll: View {
         /// Another conversation, the pane shown again or the app coming back: a new spell whatever came before. Rows
         /// that had stayed past `settle` by now still give the rebuilds back.
         mutating func restart(at now: ContinuousClock.Instant = .now) {
-            creditSettledClear(at: now)
+            creditSettledRows(at: now)
             repairs = 0
             clearSince = nil
+            rowsSince = nil
         }
     }
 
@@ -321,7 +330,8 @@ struct ChatFollowingScroll: View {
     /// spell (`BlankRepairBudget`), and logs each jump (`event=repaired`).
     private func scheduleBlankCheck(proxy: ScrollViewProxy) {
         let blank = isBlankWhileFollowing
-        box.blankBudget.observe(blank: blank, at: .now)
+        let rowsShown = !box.items.isEmpty && !ChatFeedBlankProbe.isBlank(viewport: box.viewport, items: box.items)
+        box.blankBudget.observe(blank: blank, rowsShown: rowsShown, at: .now)
         guard blank else {
             box.blankCheck?.cancel()
             box.blankCheck = nil

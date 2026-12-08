@@ -150,6 +150,12 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         budget.observe(blank: false, at: at(2000))
         budget.restart(at: at(2100))
         XCTAssertFalse(budget.canRebuild, "rows showed only briefly before the restart")
+
+        // Clear with no row on screen (a pane collapsed below the checked height) gives nothing back.
+        budget.observe(blank: false, rowsShown: false, at: at(3000))
+        budget.observe(blank: false, rowsShown: false, at: at(3400))
+        budget.observe(blank: true, at: at(3500))
+        XCTAssertFalse(budget.canRebuild, "nothing was shown while the pane was collapsed")
     }
 
     func testTheLineNamesWhereTheItemsSit() {
