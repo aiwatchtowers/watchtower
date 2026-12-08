@@ -45,7 +45,7 @@ struct SpecReviewFindingCard: View {
                     .textSelection(.enabled)
             }
             // A finished author loop takes Fix and Discuss (or Comment)
-            // only: the sides are picked on Decide (spec 2026-10-28 §4).
+            // only: the sides are picked on Answer (spec 2026-10-28 §4).
             SpecReviewMarkControls(
                 model: model,
                 key: finding.key,
@@ -356,7 +356,7 @@ struct SpecReviewMarkControls: View {
                 switch model.marks[key]?.state {
                 case .ok:
                     HStack(spacing: Spacing.regular) {
-                        // In a loop the mark comes from Decide's Author is right / Skip.
+                        // In a loop the mark comes from the Answer step's Author is right / Skip.
                         Label(SpecReviewPresentation.okLabel(kind), systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Tone.success)

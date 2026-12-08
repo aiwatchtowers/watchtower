@@ -454,7 +454,7 @@ final class SpecReviewModel {
     /// spec), so Meaning shows the list for a spec only.
     var showsDecisions: Bool { ask.docType != "plan" }
 
-    /// The ask's questions, answered on Meaning beside the findings.
+    /// The ask's questions, answered on Summary beside the findings.
     var hasQuestions: Bool { !ask.payload.questions.isEmpty }
 
     /// The reviewed document's file name, for the screen's title.
@@ -533,8 +533,8 @@ final class SpecReviewModel {
     }
 
     /// Why Send and Approve are off, in the owner's words: the ask's
-    /// questions are not all answered (they sit on Meaning), or the note is
-    /// too long. Nil when the answer can go. Read on every Wrap-up body
+    /// questions are not all answered (they sit on Summary), or the note is
+    /// too long. Nil when the answer can go. Read on every Answer body
     /// evaluation, so it checks the draft alone: the marks' comments always
     /// carry their finding's text, never a blank body, so they add no
     /// problem, and they are placed only when the answer is written.
@@ -543,7 +543,7 @@ final class SpecReviewModel {
         answer.verdict = .approved
         guard let problem = answer.problem(kind: ask.kind, payload: ask.payload) else { return nil }
         switch problem {
-        case .questionUnanswered, .emptyQuestionAnswer: return "Answer the ask's questions on Meaning first"
+        case .questionUnanswered, .emptyQuestionAnswer: return "Answer the ask's questions on Summary first"
         case .noteTooLong: return "Shorten the note to \(OwnerAskAnswerProblem.maxNoteRunes) characters"
         default: return "This answer cannot be sent: \(problem.message)"
         }
