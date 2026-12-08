@@ -48,7 +48,7 @@ type session struct {
 	signal    func(pgid int, sig syscall.Signal) error // Stop's group signal
 	// afterFunc starts Stop's kill timer: time.AfterFunc, or a test's.
 	afterFunc func(time.Duration, func()) *time.Timer
-	afterReap func() // test hook: between reap and drain
+	afterReap func()                           // test hook: between reap and drain
 	logf      func(format string, args ...any) // Options.Logf; nil logs nothing
 	// ringWritten is closed by the next output written to the ring; nil
 	// until a waiter (a test) asks for it. Guarded by mu.
