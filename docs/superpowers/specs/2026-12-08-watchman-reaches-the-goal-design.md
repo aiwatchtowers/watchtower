@@ -10,7 +10,7 @@ On the night of 2026-12-08 three handed sessions stopped and stayed stopped unti
 - PR #1197 (session 370): the same, a guard test's body in the diff.
 - Plan ask #2188 (session 371): the twin decided **approve**, `ProtectedDoc` parked it because the plan's last task is "Docs, inventory, user guide" (the string `docs/inventory`).
 
-The owner's rule (ask #2196): a session handed to Watchman is Watchman's to finish. The owner states the goal for the project or for one session; Watchman reaches it. Of 14 twin reviews, 6 approvals were parked by the inventory check; in this repository every feature edits the inventory, so the check parks almost every approval.
+The owner's rule (ask #2196): a session handed to Watchman is Watchman's to finish. The owner states the goal for the project or for one session; Watchman reaches it. Most twin approvals on contract-touching work were parked by the inventory check; in this repository every feature edits the inventory, so the check parks almost every approval.
 
 ## Decisions
 
@@ -53,7 +53,7 @@ Failure modes: the CLI write fails → the section shows the error under the fie
 - **A held handover never mutes the stall watch on its own.** `WatchmanSessionItemsPending` never counts a held handover on its own, whatever its ask's state (also the branch where the twin already answered the ask as a question, the state of session 374); the finish review it waits for is pending by itself while `queued` or `deciding`. Once the finish review is done (approved, changes, parked), the stall watch treats a stopped session as stopped: it pings (the ping tells the agent to call `finish_session`), and after `StallMaxPings` it restarts or parks a `stall` card under WAITING FOR YOU, as today.
 - The shared SQL cases in `internal/db/testdata` get the deadlock rows from sessions 374 and 370.
 
-Failure modes: the daemon restarts between the park and the line — the line is lost, the stall watch pings within `StallAfter`. The agent finishes between the park and the line — the line reaches a finished session and is dropped (`DeliveryNoSession`).
+Failure modes: the daemon restarts between the park and the line — the line is lost. The stall watch pings within `StallAfter` only when the session's held handover ask (if any) is already answered and delivered; when that ask is still open, the session reads as waiting for the owner (the open ask is the owner's card) and the stall watch does not ping. The agent finishes between the park and the line — a session with `finished_at` set is skipped before delivery (`finished`); one that ends without it gets `DeliveryNoSession`.
 
 Writers of `watchman_items`: the twin (lease, finish), `finish_session` (queue, promote handover), upkeep (supersede) — unchanged; the pending read is a read.
 
