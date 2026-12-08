@@ -1926,6 +1926,36 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 			t.Fatalf("situation = %q, want the fact from the changes", got.Situation)
 		}
 	})
+	t.Run("the focus and the raw option fields are read", func(t *testing.T) {
+		for name, c := range map[string]struct{ payload, want string }{
+			"a contract only in the focus": {`{"focus":[{"text":"Remove the PROJ-18 requirement"}],"questions":[{"id":"a","question":"Proceed?"}]}`,
+				"names a behavior contract"},
+			"a recommended option keeping a contract": {`{"questions":[{"id":"a","question":"Which way?","options":[{"label":"Keep PROJ-12 unchanged","recommended":true},{"label":"Drop the export"}]}]}`,
+				""},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := newTwinEnv(t)
+				wb, err := e.db.GetWorkbench(e.wb)
+				e.must(err)
+				inv := filepath.Join(wb.FolderPath, "docs", "inventory")
+				e.must(os.MkdirAll(inv, 0o755))
+				e.must(os.WriteFile(filepath.Join(inv, "workbench.md"), []byte("## PROJ-12 — Delivery\n\n## PROJ-18 — Finish\n"), 0o600))
+				_, itemID := e.fileAsk(asks.KindQuestion, "Next step", c.payload, "ask")
+				e.decideFn = func(_ context.Context, it watchman.Item) (watchman.Decision, error) {
+					if len(it.Options) > 0 {
+						return decision(it.Options[0]), nil
+					}
+					return decision("Yes"), nil
+				}
+				e.run()
+				wantOutcome(t, e.item(itemID), OutcomeAnswered)
+				got := e.decided[0].Situation
+				if c.want == "" && strings.Contains(got, contractFactHead) || c.want != "" && !(strings.HasPrefix(got, contractFactHead) && strings.Contains(got, c.want)) {
+					t.Fatalf("situation = %q, want fact %q", got, c.want)
+				}
+			})
+		}
+	})
 	t.Run("contract ids of the session folder's inventory and Swift guard names", func(t *testing.T) {
 		for text, want := range map[string]string{
 			"Merge the PR that edits PROJ-18?":     "names a behavior contract",

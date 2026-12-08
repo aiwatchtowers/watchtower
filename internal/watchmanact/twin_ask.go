@@ -247,6 +247,26 @@ func (j *job) checkText(p asks.Payload) string {
 	return strings.Join(parts, "\n")
 }
 
+// factText is what the contract detector reads of an ask: its raw fields,
+// one line each — title, summary, changes, each question, option label and
+// option description, each focus text. Wider than checkText (options and
+// changes are read: a contract they name is still a fact), and never the
+// display text (AskSituation's " (recommended)" and ": " would read as
+// clause breaks to ProtectedDoc's no-change rule).
+func (j *job) factText(p asks.Payload) string {
+	lines := []string{j.ask.Title, j.ask.Summary, j.ask.Changes}
+	for _, q := range p.Questions {
+		lines = append(lines, q.Question)
+		for _, o := range q.Options {
+			lines = append(lines, o.Label, o.Description)
+		}
+	}
+	for _, f := range p.Focus {
+		lines = append(lines, f.Text)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // decideQuestion is a question ask: parked by the Go table or the label
 // before the model, decided, parked by either after it, then answered. An
 // ask naming a behavior contract or a guard test carries the contract fact
@@ -260,9 +280,7 @@ func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
 		j.fail(ctx, err)
 		return
 	}
-	// The fact reads the whole ask, options and changes included (the Go
-	// table's checkText leaves them out: they are not a decision yet).
-	fact := askFact(dir, !unresolved, watchman.AskSituation(j.ask.Title, j.ask.Summary, j.ask.Changes, p.Questions))
+	fact := askFact(dir, !unresolved, j.factText(p))
 	if !j.decide(ctx, p, watchman.Item{Options: withOwner(questionOptions(p), fact)}, fact) {
 		return
 	}

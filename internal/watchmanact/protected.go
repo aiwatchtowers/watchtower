@@ -145,8 +145,10 @@ func ProtectedChange(paths []string, diff string) (string, bool) {
 }
 
 // guardNameRe is a guard test's name anywhere in a document (Go's
-// Test<Module>NN_, Swift's test<Module>NN_).
-var guardNameRe = regexp.MustCompile(`\b[Tt]est[A-Z][A-Za-z]*[0-9]{2}_`)
+// Test<Module>NN_, Swift's test<Module>NN_), as group 1. Its left boundary
+// is any non-alphanumeric, so Markdown emphasis (_Test…_, *test…*) still
+// counts and latestProj11_ does not.
+var guardNameRe = regexp.MustCompile(`(?:^|[^A-Za-z0-9])([Tt]est[A-Z][A-Za-z]*[0-9]{2}_)`)
 
 // contractHeadingRe is an inventory contract's heading: "## <ID> — <title>".
 var contractHeadingRe = regexp.MustCompile(`(?m)^##\s+([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*)-([0-9]+)\s+[—–-]\s`)
@@ -170,8 +172,8 @@ func ProtectedDoc(inventoryDir, snapshot string) (string, bool) {
 	if strings.Contains(snapshot, inventoryName) {
 		return "the document names " + inventoryName, true
 	}
-	if m := guardNameRe.FindString(snapshot); m != "" {
-		return "the document names guard test " + m, true
+	if m := guardNameRe.FindStringSubmatch(snapshot); m != nil {
+		return "the document names guard test " + m[1], true
 	}
 	prefixes, err := contractPrefixes(inventoryDir)
 	if err != nil {

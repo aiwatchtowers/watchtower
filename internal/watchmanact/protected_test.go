@@ -83,6 +83,8 @@ func TestProtectedDoc(t *testing.T) {
 		{"guard test name", "Rename TestWATCHMAN01_X later.", true},
 		{"Swift guard test name", "Rename testProj11_Panel later.", true},
 		{"a word ending in test is no guard name", "The latestProj11_ build.", false},
+		{"guard name in underscore emphasis", "Rename _TestProj14_FinishGate_ later.", true},
+		{"guard name in star emphasis", "Rename *testProj11_Panel* later.", true},
 		{"inventory path", "Edit docs/inventory/x.md.", true},
 		{"no contract ids", "# Plan\n\n- Task 1: add the export button\n- Task 2: tests", false},
 		{"unknown prefix", "See ACME-12 and FOO-0x.", false},
