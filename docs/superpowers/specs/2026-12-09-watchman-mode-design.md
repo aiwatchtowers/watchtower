@@ -329,7 +329,7 @@ Grep done for every file and function this spec changes.
 | `TestWATCHMAN06_NoActingImports` (watchman/guard_test.go:166) | no — the new code is in `internal/watchmangoal` | — |
 | `TestWATCHMAN03_SourcesAreOwnerOnly` | no — decision lines in chat do not feed precedents; OK still writes `watchman_items.feedback` | extend to assert a chat OK lands in the journal row |
 | `TestWATCHMAN01_*` | no — hard limits unchanged; goal reached never merges, it only reads the merge state | — |
-| `cmd/watchman_arming_test.go` tests that arm a session or target without a goal | yes — `arm` without a goal is now refused | the fixtures set a goal first (`watchmangoal.Set`) or use `--hand-over-file`; the refusal gets its own test |
+| `cmd/watchman_arming_test.go`, `cmd/watchman_test.go`, `cmd/watchman_instruct_test.go` tests that arm a session or target without a goal | yes — `arm` without a goal is now refused | the fixtures set a goal first (`watchmangoal.Set`) or use `--hand-over-file`; the refusal gets its own test |
 | `TestWatchmanArm_JSONKeysPinned` (cmd) | yes, if the arm JSON gains `goal` | update the pinned keys with the new key (additive) |
 | `TestWatchmanInstruct_RefusedUnderAgent` and arm/disarm refusals | no | add the same for `goal set` |
 | `TestProj14_*` (sessionreport) | no — `Progress` lives outside `sessionreport` and only reads | — |
