@@ -57,6 +57,9 @@ const (
 	ErrKindExpired     = "expired"
 	ErrKindCancelled   = "cancelled"
 	ErrKindBackend     = "backend"
+	// ErrKindInput ends a run whose start-form values are missing or no
+	// longer fit the recipe's form, before its script starts (00221).
+	ErrKindInput = "input"
 )
 
 var (
@@ -127,6 +130,9 @@ type AutomationRun struct {
 	ResumePending bool
 	NotResumable  bool
 	RandomSeed    int64
+	// InputJSON is the start-form values the run was queued with, a JSON
+	// object (00221); nil = no values were given.
+	InputJSON *string
 }
 
 // AutomationEventPayload is the event_json shape of a trigger='event' run
@@ -153,7 +159,7 @@ func (p AutomationEventPayload) MarshalJSON() ([]byte, error) {
 const automationRunCols = `id, automation_id, trigger, scheduled_for, event_cycle, event_json, rerun_of, status,
 	waiting_reason, recipe_hash, recipe_snapshot, budget_tokens, budget_minutes, input_tokens, output_tokens,
 	tokens_estimated, reported_cost_usd, active_ms, error, error_kind, summary, queued_at, started_at, finished_at,
-	resume_pending, not_resumable, random_seed`
+	resume_pending, not_resumable, random_seed, input_json`
 
 func scanAutomationRun(row interface{ Scan(...any) error }) (*AutomationRun, error) {
 	var (
@@ -163,16 +169,20 @@ func scanAutomationRun(row interface{ Scan(...any) error }) (*AutomationRun, err
 		rerun                        sql.NullInt64
 		cost                         sql.NullFloat64
 		queued                       string
+		input                        sql.NullString
 	)
 	if err := row.Scan(&r.ID, &r.AutomationID, &r.Trigger, &scheduled, &cycle, &r.EventJSON, &rerun, &r.Status,
 		&r.WaitingReason, &r.RecipeHash, &r.RecipeSnapshot, &r.BudgetTokens, &r.BudgetMinutes, &r.InputTokens,
 		&r.OutputTokens, &r.TokensEstimated, &cost, &r.ActiveMS, &r.Error, &r.ErrorKind, &r.Summary, &queued,
-		&started, &finished, &r.ResumePending, &r.NotResumable, &r.RandomSeed); err != nil {
+		&started, &finished, &r.ResumePending, &r.NotResumable, &r.RandomSeed, &input); err != nil {
 		return nil, err
 	}
 	r.EventCycle, r.RerunOf = cycle.String, rerun.Int64
 	if cost.Valid {
 		r.ReportedCostUSD = &cost.Float64
+	}
+	if input.Valid {
+		r.InputJSON = &input.String
 	}
 	var err error
 	if r.ScheduledFor, err = parseAutomationTime(scheduled, "scheduled_for"); err != nil {
@@ -238,15 +248,22 @@ type EnqueueRequest struct {
 	// the caller read (nil = NULL); a row that no longer has it fails the whole
 	// request with ErrScheduleChanged.
 	ExpectLastScheduledFor *time.Time
-	Now                    time.Time
+	// InputJSON is the run's start-form values, a JSON object the caller
+	// already validated; nil stores NULL. A request with input is never
+	// coalesced (D5).
+	InputJSON *string
+	Now       time.Time
 }
 
 // EnqueueAutomationRun queues a run in one transaction. Checks, in order:
 // (1) a run of the automation already carrying EventCycle — in event_cycle or
-// in event_json's cycles array — is returned with coalesced=true; (2) a queued
-// run of (automation, trigger) is returned with coalesced=true and nothing is
-// inserted (P4 merges the new cycle's events into it); else a queued row is
-// inserted with queued_at = Now. When AdvanceScheduleTo is set,
+// in event_json's cycles array — is returned with coalesced=true; (2) for a
+// request without InputJSON that is not a reply, a queued run of (automation,
+// trigger) that has no input either is returned with coalesced=true and
+// nothing is inserted (P4 merges the new cycle's events into it) — reply runs
+// and runs with InputJSON never coalesce, and a run without input never
+// coalesces onto one with input; else a queued row is inserted with
+// queued_at = Now. When AdvanceScheduleTo is set,
 // last_scheduled_for/next_run_at advance in the same tx whether or not a row
 // was inserted — compare-and-set against ExpectLastScheduledFor: when the
 // row's last_scheduled_for moved since the caller read it, the transaction
@@ -310,8 +327,12 @@ func enqueueRunTx(tx *sql.Tx, r EnqueueRequest) (int64, bool, error) {
 		}
 	}
 	var id int64
-	if r.Trigger != TriggerReply { // one press = one run
-		err := tx.QueryRow(`SELECT id FROM automation_runs WHERE automation_id = ? AND trigger = ? AND status = 'queued'`,
+	// One press = one run, and a run with input carries its own values:
+	// neither is coalesced, and a run without input coalesces only onto
+	// another queued run without input.
+	if r.Trigger != TriggerReply && r.InputJSON == nil {
+		err := tx.QueryRow(`SELECT id FROM automation_runs WHERE automation_id = ? AND trigger = ? AND status = 'queued'
+			AND input_json IS NULL`,
 			r.AutomationID, r.Trigger).Scan(&id)
 		if err == nil {
 			return id, true, nil
@@ -321,10 +342,10 @@ func enqueueRunTx(tx *sql.Tx, r EnqueueRequest) (int64, bool, error) {
 		}
 	}
 	err := tx.QueryRow(`INSERT INTO automation_runs
-		(automation_id, trigger, scheduled_for, event_cycle, event_json, rerun_of, status, queued_at)
-		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?) RETURNING id`,
+		(automation_id, trigger, scheduled_for, event_cycle, event_json, rerun_of, status, queued_at, input_json)
+		VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?) RETURNING id`,
 		r.AutomationID, r.Trigger, nullAutomationTime(r.ScheduledFor), nullRunText(r.EventCycle), r.EventJSON,
-		nullRunInt(r.RerunOf), formatAutomationTime(r.Now)).Scan(&id)
+		nullRunInt(r.RerunOf), formatAutomationTime(r.Now), r.InputJSON).Scan(&id)
 	if err != nil {
 		return 0, false, fmt.Errorf("inserting a %s run of automation %d: %w", r.Trigger, r.AutomationID, err)
 	}

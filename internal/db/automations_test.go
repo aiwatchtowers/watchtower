@@ -24,6 +24,24 @@ func seedAutomationRow(t *testing.T, d *DB, slug, path, approval string) int64 {
 	return id
 }
 
+// seedOldSchemaAutomationRow is seedAutomationRow in plain SQL over the
+// columns 00113 created, for migration tests that seed a schema older than
+// the current UpsertAutomationIndex.
+func seedOldSchemaAutomationRow(t *testing.T, d *DB, slug, path, approval string) int64 {
+	t.Helper()
+	var id int64
+	err := d.QueryRow(`INSERT INTO automations (slug, scope, path, name, trigger_kind, trigger_spec, missed_policy,
+		concurrency, budget_tokens, budget_minutes, pause_timeout_hours, permissions_json, outputs_json,
+		recipe_text, content_hash, approval_hash)
+		VALUES (?, 'personal', ?, ?, 'manual', '{"manual":true}', 'run_once', 1, 50000, 5, 72, '["llm"]', '["inbox"]',
+		?, ?, ?) RETURNING id`,
+		slug, path, "Acme "+slug, "---\nname: x\n---\n", "c-"+approval, approval).Scan(&id)
+	if err != nil {
+		t.Fatalf("seeding automation %s: %v", path, err)
+	}
+	return id
+}
+
 func mustGetAutomation(t *testing.T, d *DB, id int64) *Automation {
 	t.Helper()
 	a, err := d.GetAutomation(id)
