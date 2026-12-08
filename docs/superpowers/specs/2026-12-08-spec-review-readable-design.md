@@ -18,6 +18,12 @@ The owner's five complaints about the findings screen (conversation, 2026-12-08,
 - D2. The five complaints above are the scope — conversation (the owner's message of 2026-12-08).
 - D3. The chat on a chapter and on the whole document is a **Discuss thread** (the 2026-11-08 machinery: it reads the reviewer's folder, can ask the author, can propose a finding with **Add to review**), not the ask "Not clear?" chat, which only knows questions and check steps — decided alone by the agent, for the owner's review.
 - D4. Margin comments made in a chapter and under **Read the spec** are the same comments (one draft per ask) — decided alone by the agent, for the owner's review.
+- D5. One small Go change (`findThreadItem` takes two new keys), although the first diagnosis in the conversation said "Swift only": D3 needs it — decided alone by the agent, for the owner's review.
+- D6. The screens are approved in their own review ask, on rendered mockups, before any logic is wired (Task 1 gates Tasks 2–6); the target is done only when both this spec and the mockups are approved — decided alone by the agent, as in `spec-review-discuss` (screens approved in ask #602 after its spec).
+
+## Specs and plans
+
+The screen is the same for a spec and a plan review (`doc_type` `spec` or `plan`), and so is everything here. A plan's chapters are its `## ` headings, usually one per task; the chapter text, comments, short cards, step names and **Discuss** on a chapter work on them unchanged. The word "spec" in a label ("Read the spec", "Discuss the document") follows today's rule: the drawer already names the document by its type.
 
 ## Goals
 
@@ -62,12 +68,12 @@ On the Chapters step the chapter text sits above the cards, so the owner reads, 
 
 - **Head:** severity chip, kind chip, the finding's text.
 - **One quote:** the document's words (the anchor) when present, else the source quote. The second quote is shown only when it differs from the first: the source of a **Differs** card, which is the point of that card, stays.
-- **Reviewer note:** hidden when it adds nothing: when it is only a reference id (`D4`, `D4.`, `ask #12`, one token matching `^(D\d+|ask #\d+|#\d+)\.?$`) or when its text is contained in the card's title or one of its quotes. A hidden id becomes a small reference label on the source quote ("Decisions · D4").
+- **Reviewer note:** hidden only when it is nothing but a reference id (`D4`, `D4.`, `ask #12`: the whole trimmed note matches `^(D\d+|ask #\d+|#\d+)\.?$`). A hidden id becomes a small reference label on the source quote ("Decisions · D4"). Any note with more words stays, even when it repeats the title: a note that adds one word may be the reason the finding matters (anti-goal).
 - **As agreed** collapses to one row: the chip, the text, **Discuss** and **Not useful**, with a disclosure for the quotes. It never shows **Fix** (the 2026-11-08 spec §2 already says As agreed takes Discuss and Not useful; the screenshot shows **Fix** on an As agreed card in a finished loop, where `commentOnly` gives Fix to every card: that branch stops giving Fix to As agreed).
 
 All of this lives in `SpecReviewPresentation` (pure functions, tested): `cardQuotes(for:)`, `reviewerNote(for:)`, `isCompact(_:)`.
 
-**Failure.** Pure presentation over the stored result; a result missing a field shows the card without that line. Test per rule in `SpecReviewViewTests`: an id-only note is hidden and becomes the label; a note that says more stays; a Differs card keeps both quotes; an As agreed card in a finished loop has no Fix.
+**Failure.** Pure presentation over the stored result; a result missing a field shows the card without that line. Test per rule in `SpecReviewViewTests`: an id-only note is hidden and becomes the label; a note that says more stays, also when it repeats the title; a Differs card keeps both quotes; an As agreed card in a finished loop has no Fix.
 
 ### 3. The steps say where they go (complaint 3)
 
@@ -79,7 +85,7 @@ The step names become what the owner does there:
 | Chapters | **Read by chapter** |
 | Wrap-up / Decide | **Answer** (what you marked, the note, Approve or Request changes) |
 
-The step picker shows on both flows (today only a finished loop shows it), numbered by the flow's order: a plain review 1 Summary · 2 Read by chapter · 3 Answer; a finished loop 1 Answer · 2 Summary · 3 Read by chapter. The bottom button reads "Next: Read by chapter →", "Next: Answer →", and in a loop "Back to Answer →". `ReviewPhase` keeps its cases (`meaning`, `chapters`, `wrapup`), so nothing stored changes.
+The step picker shows on both flows (today only a finished loop shows it), numbered by the flow's order: a plain review 1 Summary · 2 Read by chapter · 3 Answer; a finished loop 1 Answer · 2 Summary · 3 Read by chapter. Both orders are today's (`loopPhases`, spec 2026-10-28 §4: a finished loop opens on its disputes); only the names change. The bottom button reads "Next: Read by chapter →", "Next: Answer →", and in a loop "Back to Answer →". `ReviewPhase` keeps its cases (`meaning`, `chapters`, `wrapup`), so nothing stored changes.
 
 **Failure.** None beyond presentation. Test: `nextStep` titles and `phases(loop:)` order in `SpecReviewViewTests`.
 
@@ -92,7 +98,7 @@ New item keys:
 - `hd:` + the first 12 hex digits of SHA-256 of the chapter's normalised heading (trimmed, spaces collapsed, lowercased). Keyed by heading, not by `ch:<n>`: a re-run that inserts a chapter shifts the numbers, and the thread would then talk about another chapter (anti-goal). The same heading continues the same thread.
 - `doc` — the whole document.
 
-Go: `findThreadItem` (`internal/specreview/thread.go`) resolves `hd:…` to the current result's chapter with that heading hash (kind `chapter`, the item JSON holds the heading and the chapter's text) and `doc` to kind `document` (the item holds the document's path and headings; the snapshot itself is already the `document` block). A `hd:` key with no chapter of that heading in the current result is `ErrNoSuchItem`, as a finding a re-run dropped. `thread-context`, `question` and `add-finding` all go through `findThreadItem` or the context id, so they take the new keys with no further change. The shared key fixture `internal/specreview/testdata/thread_keys.json` gains a `hd:` and a `doc` case, read by both Go and Swift.
+Go: `findThreadItem` (`internal/specreview/thread.go`) checks `doc` first, before it reads `row.Result`, so **Discuss the document** works while the reviewer has no result yet (queued, running, failed). It then resolves `hd:…` to the current result's chapter with that heading hash (kind `chapter`, the item JSON holds the heading and the chapter's text) and `doc` to kind `document` (the item holds the document's path and headings; the snapshot itself is already the `document` block). A `hd:` key with no chapter of that heading in the current result is `ErrNoSuchItem`, as a finding a re-run dropped. `thread-context`, `question` and `add-finding` all go through `findThreadItem` or the context id, so they take the new keys with no further change. The shared key fixture `internal/specreview/testdata/thread_keys.json` gains a `hd:` and a `doc` case, read by both Go and Swift.
 
 Swift: `SpecReviewThreadKey.chapterKey(heading:)` computes the same hash (fixture-tested). The thread's system prompt (`SpecReviewThreadSurface`) says, for kind `chapter` or `document`, that the item is a part of the document, not a reviewer's finding: explain it, check it against the conversation and the code, and use **Add to review** when the owner finds something wrong. For a finding it stays as today.
 
@@ -101,6 +107,7 @@ Swift: `SpecReviewThreadKey.chapterKey(heading:)` computes the same hash (fixtur
 **Failure.**
 - The app quits mid-turn: as for any thread, the turn is lost and the thread shows what was stored (existing behaviour, `SpecReviewThreadCenterTests`). No new test: same code path.
 - A re-run renames a chapter: its old thread is not found (`ErrNoSuchItem`); the chapter shows a fresh **Discuss**. The old conversation stays in the database, unreachable from the screen, as a dropped finding's does. Test: `TestThreadContext_ChapterKeyFollowsHeading` (renamed heading gives `ErrNoSuchItem`; an inserted chapter before it keeps the same key resolving to the same heading).
+- No result yet (reviewer queued, running or failed): `doc` resolves; `hd:` keys are `ErrNoSuchItem` (there are no chapters to show). Test: `TestThreadContext_DocKeyWithoutResult`.
 - Two chapters with the same heading: the key resolves to the first; both chapters open the same thread. Acceptable (rare, and the thread holds the whole document anyway). Test: the duplicate resolves to the first and does not error.
 - An older CLI with a newer Desktop cannot happen: the app ships its own CLI.
 
@@ -123,11 +130,11 @@ Every promise maps to a task and a test:
 
 | Promise | Task | Test |
 |---|---|---|
-| Mockups for owner review (§5) | 1 | owner review ask |
+| Mockups for owner review (§5, D6) | 1 | owner review ask on the rendered screens; Tasks 2–6 wait for its approval |
 | Rendered chapter + comments in a chapter (§1) | 2 | `SpecReviewChapterCommentTests` (draft, answer, empty slice, cross-chapter anchor) |
 | Short cards (§2) | 3 | `SpecReviewViewTests` card rules |
 | Step names and picker (§3) | 4 | `SpecReviewViewTests` `nextStep`/`phases` |
-| `hd:`/`doc` keys in Go (§4) | 5 | `TestThreadContext_ChapterKeyFollowsHeading`, duplicate heading, fixture |
+| `hd:`/`doc` keys in Go (§4) | 5 | `TestThreadContext_ChapterKeyFollowsHeading`, `TestThreadContext_DocKeyWithoutResult`, duplicate heading, fixture |
 | Chapter/document Discuss in Swift (§4) | 6 | `SpecReviewThreadKey` fixture test, prompt kind test |
 | Guide pages + feature note | 7 | `go test ./docs/guide` |
 
