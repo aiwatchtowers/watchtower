@@ -153,3 +153,20 @@ func TestChatRequestWithoutAWatchLogsItsLastOpen(t *testing.T) {
 		t.Fatalf("no registry logged %q", got)
 	}
 }
+
+// A request for a session outside the published window is refused as
+// before, and the last open it carried is still logged once.
+func TestChatRequestForAnUnknownSessionLogsItsLastOpen(t *testing.T) {
+	logged := captureLog(t)
+	r := newReqEnv(t)
+	got := r.chat(9, map[string]any{"last_open": map[string]any{"tap_to_record_ms": 640, "source": "kept"}}, 0)
+	wantOutcome(t, got, wire.StatusFailed, reasonNotFound)
+	wantMessage(t, got, "unknown_session")
+	if n := len(r.watches.Active(r.now)); n != 0 {
+		t.Fatalf("the refusal opened %d watches", n)
+	}
+	want := LastOpenLine + " last_open_tap_to_record_ms=640 last_open_source=kept\n"
+	if l := logged(); l != want {
+		t.Fatalf("logged %q, want %q", l, want)
+	}
+}

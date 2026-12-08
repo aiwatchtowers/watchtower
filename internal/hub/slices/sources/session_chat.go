@@ -450,9 +450,12 @@ type dueRun struct {
 
 // takeDue drops the runs of expired watches and stamps the due ones as
 // attempted now, by session then agent id. A run holding a full payload
-// after its tail is due at once with it (the run keeps it until a store
-// commits it, so a pass cut before the store leaves it for the next); its
-// read cadence (last) stays the tail read's.
+// after its tail is due with it once the publisher saved the tail, or a
+// Wake after the tail was stored (the save never came): an earlier pass —
+// a tick, another chat's wake — leaves it, so the phone gets the small tail
+// first. The run keeps it until a store commits it, so a pass cut before
+// the store leaves it for the next; its read cadence (last) stays the tail
+// read's.
 func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
@@ -466,7 +469,9 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	for k := range active {
 		r := s.runs[k]
 		if r.full != nil {
-			due = append(due, dueRun{key: k, watchAt: r.watchAt, full: r.full})
+			if r.tailSaved || now.Sub(r.storedAt) >= s.o.Timing.Wake {
+				due = append(due, dueRun{key: k, watchAt: r.watchAt, full: r.full})
+			}
 			continue
 		}
 		_, isLive := live[k.session]
@@ -701,9 +706,11 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, 
 func (s *SessionChatSource) dropAll() {
 	var ended []string
 	defer logLines(&ended) // after the unlock below
-	s.w.DropAll()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Lock order s.mu, then the registry (syncLocked): a pass between the
+	// registry's drop and s.mu could sync a run the drop already ended.
+	s.w.DropAll()
 	ended = s.prune(nil)
 	s.generation++
 }
@@ -729,11 +736,15 @@ type chatEntry struct {
 }
 
 type chatPayload struct {
-	SessionID   int64       `json:"session_id"`
-	AgentID     *string     `json:"agent_id,omitempty"`
-	Live        bool        `json:"live"`
-	EntriesMore int         `json:"entries_more"`
-	Entries     []chatEntry `json:"entries"`
+	SessionID   int64   `json:"session_id"`
+	AgentID     *string `json:"agent_id,omitempty"`
+	Live        bool    `json:"live"`
+	EntriesMore int     `json:"entries_more"`
+	// Partial marks a cold open's tail: the full payload of the same read
+	// follows (absent on the full payload and on a chat short enough to
+	// need no tail).
+	Partial bool        `json:"partial,omitempty"`
+	Entries []chatEntry `json:"entries"`
 }
 
 // encodeChat is SessionChatPayload.encode: the FEED-02 kinds only, cut to
@@ -758,7 +769,8 @@ func phoneEntryCount(feed []sessionfeed.Entry) int {
 }
 
 // encodeChatCut is encodeChat cut to the newest limit entries (a cold
-// open's tail: ChatTailEntries; entries_more counts the cut).
+// open's tail: ChatTailEntries; entries_more counts the cut, and a cut
+// below MaxChatEntries is marked partial).
 func encodeChatCut(feed []sessionfeed.Entry, sessionID int64, agentID string, live bool, limit int) ([]byte, error) {
 	known := make([]sessionfeed.Entry, 0, len(feed))
 	for _, e := range feed {
@@ -767,6 +779,7 @@ func encodeChatCut(feed []sessionfeed.Entry, sessionID int64, agentID string, li
 		}
 	}
 	more := max(len(known)-limit, 0)
+	partial := limit < MaxChatEntries && more > 0
 	tail := known[more:]
 	entries := make([]chatEntry, len(tail))
 	sizes := make([]int, len(tail))
@@ -782,7 +795,9 @@ func encodeChatCut(feed []sessionfeed.Entry, sessionID int64, agentID string, li
 	if agentID != "" {
 		agent = &agentID
 	}
-	envelope, err := wire.Marshal(chatPayload{SessionID: sessionID, AgentID: agent, Live: live, EntriesMore: len(known), Entries: []chatEntry{}})
+	envelope, err := wire.Marshal(chatPayload{
+		SessionID: sessionID, AgentID: agent, Live: live, EntriesMore: len(known), Partial: partial, Entries: []chatEntry{},
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -803,7 +818,7 @@ func encodeChatCut(feed []sessionfeed.Entry, sessionID int64, agentID string, li
 	}
 	return wire.Marshal(chatPayload{
 		SessionID: sessionID, AgentID: agent, Live: live,
-		EntriesMore: more + dropped, Entries: entries[dropped:],
+		EntriesMore: more + dropped, Partial: partial, Entries: entries[dropped:],
 	})
 }
 

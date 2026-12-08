@@ -111,8 +111,9 @@ func TestSessionChatWarmWatchSkipsTheTail(t *testing.T) {
 	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(n) })
 	r.live[7] = time.Now()
 	r.watch(7, "", "")
-	s.RunDue(ctx)
-	s.RunDue(ctx) // tail, then full
+	s.RunDue(ctx) // tail
+	r.clock.advance(StandardChatTiming.Wake)
+	s.RunDue(ctx) // full
 	r.clock.advance(time.Minute)
 	r.watch(7, "", "") // the phone's repeat
 	n = 360
@@ -146,6 +147,7 @@ func TestSessionChatTailThenFullParsesOnce(t *testing.T) {
 	r, s := tailRig(t, func() []sessionfeed.Entry { return feed })
 	r.watch(7, "", "")
 	s.RunDue(ctx)
+	r.clock.advance(StandardChatTiming.Wake)
 	s.RunDue(ctx)
 	want, err := encodeChat(feed, 7, "", false)
 	if err != nil {
@@ -174,6 +176,7 @@ func TestSessionChatTailThenFullParsesOnce(t *testing.T) {
 	r2.watch(7, "", "")
 	gen, due := s2.takeDue()
 	s2.run(ctx, due[0], gen) // the tail of 101
+	r2.clock.advance(StandardChatTiming.Wake)
 	_, held2 := s2.takeDue()
 	s2.run(ctx, dueRun{key: held2[0].key, watchAt: held2[0].watchAt}, gen) // a newer read of 102
 	s2.run(ctx, held2[0], gen)
@@ -231,12 +234,12 @@ func TestSessionChatOpenLineDescribesTheFirstSavedPayload(t *testing.T) {
 	r.watch(7, "", "")
 	s.RunDue(ctx)
 	tail, _ := s.Items(ctx)
-	r.clock.advance(30 * time.Millisecond)
-	s.RunDue(ctx) // the full payload lands before the tail's save
+	r.clock.advance(StandardChatTiming.Wake)
+	s.RunDue(ctx) // the full payload lands a Wake later, before the tail's save
 	r.clock.advance(10 * time.Millisecond)
 	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
 	full, _ := s.Items(ctx)
-	want := "payload_bytes=" + itoa(len(tail[0].Payload)) + " saved=ok stored_to_saved_ms=40 first=tail full_bytes=" + itoa(len(full[0].Payload))
+	want := "payload_bytes=" + itoa(len(tail[0].Payload)) + " saved=ok stored_to_saved_ms=2010 first=tail full_bytes=" + itoa(len(full[0].Payload))
 	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], want) {
 		t.Fatalf("lines %v, want the tail's numbers: ...%s", got, want)
 	}
@@ -244,7 +247,7 @@ func TestSessionChatOpenLineDescribesTheFirstSavedPayload(t *testing.T) {
 	r2, s2 := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
 	r2.watch(8, "", "")
 	s2.RunDue(ctx)
-	r2.clock.advance(30 * time.Millisecond)
+	r2.clock.advance(StandardChatTiming.Wake)
 	s2.RunDue(ctx) // the full payload is stored before any publisher cycle
 	full2, _ := s2.Items(ctx)
 	r2.clock.advance(10 * time.Millisecond)
@@ -330,6 +333,7 @@ func TestSessionChatTailIsStoredBeforeTheFullEncode(t *testing.T) {
 		if len(atFull) != 2 || atFull[0] != ChatTailEntries || atFull[1] != 1 {
 			t.Fatalf("failFull=%v: at the full encode %v, want the tail stored and nudged", failFull, atFull)
 		}
+		r.clock.advance(StandardChatTiming.Wake)
 		s.RunDue(ctx)
 		_, _, n := entryIDs(t, stored(t, s, "7"))
 		if want := map[bool]int{false: 100, true: ChatTailEntries}[failFull]; n != want || r.callCount() != 1 {
@@ -357,6 +361,7 @@ func TestSessionChatCutPassKeepsTheHeldFullPayload(t *testing.T) {
 	if _, _, n := entryIDs(t, stored(t, s, "7")); n != ChatTailEntries {
 		t.Fatalf("the cut pass stored %d entries", n)
 	}
+	r.clock.advance(StandardChatTiming.Wake)
 	s.RunDue(context.Background())
 	if _, _, n := entryIDs(t, stored(t, s, "7")); n != 100 || r.callCount() != 1 {
 		t.Fatalf("after the cut pass: %d entries, %d reads; want the held full payload, no read", n, r.callCount())
@@ -374,6 +379,7 @@ func TestSessionChatOpenLineTakesTheOfferedPayload(t *testing.T) {
 	r.watch(7, "", "")
 	s.RunDue(ctx)
 	full, _ := encodeChat(longFeed(100), 7, "", true)
+	r.clock.advance(StandardChatTiming.Wake)
 	s.RunDue(ctx) // the held full payload
 	n = 150
 	r.clock.advance(3 * time.Second)
@@ -534,4 +540,107 @@ func TestSessionChatKeptSaveKeepsItsOffer(t *testing.T) {
 	if got := lines(); len(got) != 1 || !strings.Contains(got[0], want) {
 		t.Fatalf("lines %v, want ...%s", got, want)
 	}
+}
+
+// A held full payload is due only once the tail is saved or a Wake after
+// the tail's store: a tick or another chat's wake inside that window leaves
+// the tail for the publisher to take first.
+func TestSessionChatHeldFullWaitsForTheSaveOrAWake(t *testing.T) {
+	ctx := context.Background()
+	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
+	r.watch(7, "", "")
+	r.watch(8, "", "")
+	s.RunDue(ctx) // both tails
+	for _, step := range []time.Duration{0, StandardChatTiming.Wake / 2, StandardChatTiming.Wake/2 - time.Millisecond} {
+		r.clock.advance(step)
+		s.RunDue(ctx) // a tick, or another chat's wake
+		for _, id := range []string{"7", "8"} {
+			if _, _, n := entryIDs(t, stored(t, s, id)); n != ChatTailEntries {
+				t.Fatalf("+%v: chat %s has %d entries before its tail's save or a Wake", step, id, n)
+			}
+		}
+	}
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "8", r.clock.Now(), false)
+	s.RunDue(ctx) // 8's tail is saved: its full payload goes at once
+	if _, _, n := entryIDs(t, stored(t, s, "8")); n != 100 {
+		t.Fatalf("after the tail's save: %d entries", n)
+	}
+	if _, _, n := entryIDs(t, stored(t, s, "7")); n != ChatTailEntries {
+		t.Fatalf("another chat's save promoted 7: %d entries", n)
+	}
+	r.clock.advance(time.Millisecond) // a Wake since 7's tail was stored
+	s.RunDue(ctx)
+	if _, _, n := entryIDs(t, stored(t, s, "7")); n != 100 || r.callCount() != 2 {
+		t.Fatalf("a Wake after the tail: %d entries, %d reads", n, r.callCount())
+	}
+}
+
+// The tail's save lands before holdFull attaches the full payload: Saved
+// has nothing to wake for, so holdFull wakes the loop itself, and the
+// woken pass stores the full payload at once.
+func TestSessionChatEarlyTailSaveHoldFullWakes(t *testing.T) {
+	ctx := context.Background()
+	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
+	wokeOnSave := true
+	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+		if limit == MaxChatEntries {
+			offer(t, s)
+			s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+			select {
+			case <-s.wake:
+			default:
+				wokeOnSave = false
+			}
+		}
+		return encodeChatCut(feed, id, agent, live, limit)
+	}
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	if wokeOnSave {
+		t.Fatal("the save woke the loop before a full payload was held")
+	}
+	select {
+	case <-s.wake:
+	default:
+		t.Fatal("holdFull did not wake the loop for the saved tail's full payload")
+	}
+	s.RunDue(ctx)
+	if _, _, n := entryIDs(t, stored(t, s, "7")); n != 100 || r.callCount() != 1 {
+		t.Fatalf("the woken pass: %d entries, %d reads", n, r.callCount())
+	}
+}
+
+// dropAll takes the source's lock before the registry's (lock order s.mu,
+// then the registry): no pass can sync between the two drops.
+func TestSessionChatDropAllHoldsTheSourceLockOverTheRegistryDrop(t *testing.T) {
+	r := newChatRig(t)
+	var s *SessionChatSource
+	heldDuringDrop := false
+	w := dropProbe{ChatWatches: r.watches, onDrop: func() {
+		if s.mu.TryLock() {
+			s.mu.Unlock()
+			return
+		}
+		heldDuringDrop = true
+	}}
+	s = SessionChat(w, nil, SessionChatOptions{Now: r.clock.Now})
+	r.watch(7, "", "")
+	s.dropAll()
+	if !heldDuringDrop {
+		t.Fatal("the registry was dropped outside the source's lock")
+	}
+	if len(r.watches.Active(r.clock.Now())) != 0 {
+		t.Fatal("the registry kept its watches")
+	}
+}
+
+type dropProbe struct {
+	handlers.ChatWatches
+	onDrop func()
+}
+
+func (p dropProbe) DropAll() {
+	p.onDrop()
+	p.ChatWatches.DropAll()
 }

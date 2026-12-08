@@ -234,9 +234,31 @@ func TestFeed05_UnlinkedPhoneDropsPayloadsForGood(t *testing.T) {
 func TestFeed05_MatchesKitFixtureKeys(t *testing.T) {
 	fixture := kitFixture(t, "workbench/session_chat.json")
 	_, main := encodeChatJSON(t, []sessionfeed.Entry{feedEntry(0, "hi")}, "")
-	assertWireShape(t, main, fixture, "agent_id")
+	assertWireShape(t, main, fixture, "agent_id", "partial")
 	if _, ok := main["agent_id"]; ok {
 		t.Fatal("the main feed carries agent_id")
+	}
+	// partial marks a cold open's tail only: absent on a short chat and on
+	// the full payload of a long one.
+	if _, ok := main["partial"]; ok {
+		t.Fatal("a short chat is marked partial")
+	}
+	longChat := longFeed(ChatTailEntries + 10)
+	tailBytes, err := encodeChatCut(longChat, 7, "", false, ChatTailEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := decode(t, tailBytes)
+	assertWireShape(t, tail, fixture, "agent_id")
+	if tail["partial"] != true || len(chatEntries(t, tail)) != ChatTailEntries {
+		t.Fatalf("tail partial %v, %d entries", tail["partial"], len(chatEntries(t, tail)))
+	}
+	fullBytes, err := encodeChat(longChat, 7, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decode(t, fullBytes)["partial"]; ok {
+		t.Fatal("the full payload is marked partial")
 	}
 	sub := kitFixture(t, "workbench/session_chat_subagent.json")
 	_, subPayload := encodeChatJSON(t, []sessionfeed.Entry{feedEntry(0, "hi")}, "a1b2")
@@ -382,9 +404,9 @@ func TestSessionChatCadence(t *testing.T) {
 		t.Fatalf("a finished session ran %d times, want 3", r.callCount())
 	}
 
-	// A cold open of a long feed: the tail read, the full payload on the
-	// next pass without a read, and the read cadence still counts from the
-	// tail's read.
+	// A cold open of a long feed: the tail read, the full payload a Wake
+	// later without a read (the tail's save never came), and the read
+	// cadence still counts from the tail's read.
 	lr := newChatRig(t)
 	lr.live[7] = time.Now()
 	ls := lr.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
@@ -395,14 +417,14 @@ func TestSessionChatCadence(t *testing.T) {
 	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != ChatTailEntries || lr.callCount() != 1 {
 		t.Fatalf("cold open stored %d entries after %d reads, want the tail after one", n, lr.callCount())
 	}
+	ls.RunDue(ctx) // another wake at once: the tail stays
+	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != ChatTailEntries {
+		t.Fatalf("a pass before the tail's save or a Wake stored %d entries", n)
+	}
+	lr.clock.advance(StandardChatTiming.Wake)
 	ls.RunDue(ctx)
 	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != 100 || lr.callCount() != 1 {
-		t.Fatalf("the next pass stored %d entries after %d reads, want the full one, no read", n, lr.callCount())
-	}
-	lr.clock.advance(2 * time.Second)
-	ls.RunDue(ctx)
-	if lr.callCount() != 1 {
-		t.Fatal("a live session ran before 3 s")
+		t.Fatalf("a Wake later: %d entries after %d reads, want the full one, no read", n, lr.callCount())
 	}
 	lr.clock.advance(time.Second)
 	ls.RunDue(ctx)
@@ -644,12 +666,13 @@ func TestSessionChatAChangedFeedNudges(t *testing.T) {
 	if lr.nudgeCount() != 1 {
 		t.Fatalf("the tail nudged %d times, want 1", lr.nudgeCount())
 	}
+	lr.clock.advance(StandardChatTiming.Wake)
 	ls.RunDue(ctx)
 	if lr.nudgeCount() != 2 {
 		t.Fatalf("the full payload: %d nudges, want 2", lr.nudgeCount())
 	}
 	n = 101
-	lr.clock.advance(3 * time.Second)
+	lr.clock.advance(time.Second)
 	ls.RunDue(ctx)
 	if lr.nudgeCount() != 3 {
 		t.Fatalf("a changed long feed: %d nudges, want 3", lr.nudgeCount())

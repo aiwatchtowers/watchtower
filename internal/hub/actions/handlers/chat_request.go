@@ -273,6 +273,10 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 		}
 	}
 	if !known {
+		// No watch, so no open line: the phone sent these numbers once.
+		if lastOpen != nil {
+			log.Print(LastOpenLine + lastOpen.Fields())
+		}
 		return failed(reasonNotFound, chatUnknownSession)
 	}
 	// The watch counts from when the phone asked, not from when the relay
