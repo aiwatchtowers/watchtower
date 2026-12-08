@@ -222,6 +222,10 @@ type CardAutomation struct {
 	Name      string `json:"name"`
 	BuiltinID string `json:"builtin_id"`
 	RunID     int64  `json:"run_id"`
+	// Inputs is the recipe's start form (automations.inputs_json, the
+	// array of fields, #2683): Run Now opens it and sends the values as
+	// ActParams.Input. Absent for a recipe without a form.
+	Inputs json.RawMessage `json:"inputs,omitempty"`
 }
 
 // ActionState is how a card's button draws.
@@ -602,6 +606,10 @@ type ActParams struct {
 	// (Registry.ApproveSeenAlways). Refused on any other verb and on a row
 	// whose card offers no rule.
 	Always bool `json:"always,omitempty"`
+	// Input is a run_now's start form values (a JSON object, #2683),
+	// checked as `automations run --input` checks them. Absent: the form's
+	// defaults, or refused when a required field has none (D12).
+	Input json.RawMessage `json:"input,omitempty"`
 }
 
 // ActResult answers inbox.act.

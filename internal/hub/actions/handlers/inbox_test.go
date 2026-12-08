@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -461,6 +462,52 @@ func TestInboxAct_AnUnreadableResultIsUnknown(t *testing.T) {
 	out := e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRead, api.ActParams{}))
 	wantOutcome(t, out, wire.StatusFailed, reasonOutcomeUnknown)
 	wantMessage(t, out, inboxUnknownMsg)
+}
+
+// #2683: a Run Now that carries start form values needs automation_run's
+// grants (typing and starting sessions); one without values needs none
+// (TestInboxAct_OtherVerbsNeedNoGrant).
+func TestInboxAct_RunNowWithInputNeedsTheStartGrant(t *testing.T) {
+	input := api.ActParams{Input: json.RawMessage(`{"project":"OPS"}`)}
+	f := &fakeAct{}
+	e := newInboxEnv(t, f.register)
+	e.linkGrants(true, true)
+	out := e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRunNow, input))
+	wantOutcome(t, out, wire.StatusFailed, reasonDeviceNotAllowed)
+	wantMessage(t, out, automationNotAllowedLead+macStartAllowStep)
+	if len(f.taken()) != 0 {
+		t.Fatalf("%d writer calls, want none", len(f.taken()))
+	}
+
+	f = &fakeAct{}
+	e = newInboxEnv(t, f.register)
+	e.linkDevice(true, true, true)
+	wantOutcome(t, e.h.inboxAct(context.Background(), e.actRequest("o1", api.ActRunNow, input)), wire.StatusApplied, "")
+	if calls := f.taken(); len(calls) != 1 || string(calls[0].req.Params.Input) != `{"project":"OPS"}` {
+		t.Fatalf("writer calls %+v, want the run with its input", calls)
+	}
+}
+
+// #2683: the phone's start form values reach the tower as sent — 3,000 &
+// in a textarea stay 3,000 bytes, never HTML-escaped to 18,000 (over the
+// 16 KiB values limit).
+func TestInboxAct_RunNowInputIsNotHTMLEscaped(t *testing.T) {
+	f := &fakeAct{}
+	e := newInboxEnv(t, f.register)
+	e.linkDevice(true, true, true)
+	input := `{"note":"` + strings.Repeat("&", 3000) + `<>"}`
+	r := e.request(inboxActKind, nil, map[string]any{})
+	r.Action.Params = map[string]json.RawMessage{
+		"request_id": json.RawMessage(fmt.Sprintf(`"00000000-0000-4000-8000-%012d"`, inboxRequestSeq.Add(1))),
+		"target":     json.RawMessage(`"o1"`),
+		"verb":       json.RawMessage(`"run_now"`),
+		"params":     json.RawMessage(`{"input":` + input + `}`),
+	}
+	wantOutcome(t, e.h.inboxAct(context.Background(), r), wire.StatusApplied, "")
+	calls := f.taken()
+	if len(calls) != 1 || string(calls[0].req.Params.Input) != input {
+		t.Fatalf("the tower got %d calls; want the %d bytes sent", len(calls), len(input))
+	}
 }
 
 // #2570: a tower refusal without a sentence is a plain refusal, not "update it".
