@@ -156,6 +156,19 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         budget.observe(blank: false, rowsShown: false, at: at(3400))
         budget.observe(blank: true, at: at(3500))
         XCTAssertFalse(budget.canRebuild, "nothing was shown while the pane was collapsed")
+
+        // Rows that stayed, then the pane collapsed: what they stayed still counts.
+        budget.observe(blank: false, at: at(4000))
+        budget.observe(blank: false, rowsShown: false, at: at(4300))
+        budget.observe(blank: true, at: at(4400))
+        XCTAssertTrue(budget.canRebuild, "rows had stayed before the pane collapsed")
+
+        // Rows that flashed, then the pane left for a while: the hidden time is not rows on screen.
+        for _ in 0..<3 { budget.rebuilt() }
+        budget.observe(blank: false, at: at(5000))
+        budget.paneHidRows(at: at(5010))
+        budget.restart(at: at(6000))
+        XCTAssertFalse(budget.canRebuild, "the pane was hidden, not showing rows")
     }
 
     func testTheLineNamesWhereTheItemsSit() {
@@ -495,7 +508,15 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
         let rebuilds = { reports.filter { $0.event == .rebuilt }.count }
         let cap = ChatFollowingScroll.maxBlankRepairs
-        drain(view, for: 10) { rebuilds() >= cap }
+        // Every scroll view the feed shows on the way (held, so no address is reused): a rebuild replaces it.
+        var scrolls: [NSScrollView] = []
+        drain(view, for: 10) {
+            if let scroll = Self.scrollView(in: view), !scrolls.contains(where: { $0 === scroll }) {
+                scrolls.append(scroll)
+            }
+            return rebuilds() >= cap
+        }
+        XCTAssertGreaterThan(scrolls.count, 1, "a rebuild replaces the scroll view")
         let settled = { () -> Int in
             let before = reports.count
             self.drain(view, for: 0.3)

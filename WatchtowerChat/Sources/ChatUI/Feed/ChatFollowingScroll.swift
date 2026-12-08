@@ -67,7 +67,7 @@ struct ChatFollowingScroll: View {
                     if rowsSince == nil { rowsSince = now }
                     creditSettledRows(at: now)
                 } else {
-                    rowsSince = nil
+                    paneHidRows(at: now)
                 }
                 return
             }
@@ -81,6 +81,12 @@ struct ChatFollowingScroll: View {
         /// another clear check or a restart (which forgets how long they stayed).
         private mutating func creditSettledRows(at now: ContinuousClock.Instant) {
             if let rowsSince, now - rowsSince >= settle { rebuilds = 0 }
+        }
+
+        /// The rows went out of sight (the pane collapsed or left): what they stayed counts, the time after it not.
+        mutating func paneHidRows(at now: ContinuousClock.Instant = .now) {
+            creditSettledRows(at: now)
+            rowsSince = nil
         }
 
         mutating func repaired() {
@@ -182,6 +188,7 @@ struct ChatFollowingScroll: View {
                 .onDisappear {
                     box.blankCheck?.cancel()
                     box.blankCheck = nil
+                    box.blankBudget.paneHidRows()
                     endReflow()
                 }
                 .defaultScrollAnchor(follow.anchorsBottom ? .bottom : nil)
@@ -321,6 +328,9 @@ struct ChatFollowingScroll: View {
             && ChatFeedBlankProbe.isBlank(viewport: viewport, items: items)
     }
 
+    /// Nothing laid out and a rebuild left.
+    private var canRebuild: Bool { box.items.isEmpty && box.blankBudget.canRebuild }
+
     private func restartBlankSpell(proxy: ScrollViewProxy) {
         box.blankBudget.restart()
         scheduleBlankCheck(proxy: proxy)
@@ -337,7 +347,7 @@ struct ChatFollowingScroll: View {
             box.blankCheck = nil
             return
         }
-        guard box.blankCheck == nil, box.blankBudget.canRepair else { return }
+        guard box.blankCheck == nil, box.blankBudget.canRepair || canRebuild else { return }
         let hooks = blankHooks
         box.blankCheck = Task { @MainActor in
             try? await Task.sleep(for: hooks?.delay ?? Self.blankRepairDelay)
@@ -345,10 +355,12 @@ struct ChatFollowingScroll: View {
             guard !Task.isCancelled else { return }
             box.blankCheck = nil
             guard isBlankWhileFollowing else { return }
-            box.blankBudget.repaired()
             // Nothing laid out at all: a jump into the lazy stack lays out nothing either (seen live: three jumps,
-            // `items=0` after each). Building the scroll again lays it out at its bottom anchor.
-            let rebuild = box.items.isEmpty && box.blankBudget.canRebuild
+            // `items=0` after each). Building the scroll again lays it out at its bottom anchor. Rebuilds and jumps
+            // have budgets of their own: once the rebuilds are spent, the jumps are still there.
+            let rebuild = canRebuild
+            guard rebuild || box.blankBudget.canRepair else { return }
+            if !rebuild { box.blankBudget.repaired() }
             let report = ChatFeedBlankProbe.Report(
                 event: rebuild ? .rebuilt : .repaired, messageCount: box.messageCount, follows: true,
                 anchorsBottom: follow.anchorsBottom, compact: context.compact, viewport: box.viewport, items: box.items
