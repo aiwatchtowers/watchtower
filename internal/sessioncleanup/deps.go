@@ -412,20 +412,31 @@ func isLanguageServer(p Proc) bool {
 	return p.Exe != "" && languageServers[filepath.Base(p.Exe)]
 }
 
-// xcodeHelperTail is where Xcode keeps DTServiceHub, the helper daemon
-// xcodebuild leaves behind reparented to launchd with its cwd in the
-// worktree it ran in; it never exits on its own and ignores SIGTERM
-// (#2693). Its cwd is all it holds of the worktree, so it neither keeps
-// one nor is signalled.
-const xcodeHelperTail = ".app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"
+// xcodeHelperFramework holds DTServiceHub, the helper daemon xcodebuild
+// leaves behind reparented to launchd with its cwd in the worktree it ran
+// in; it never exits on its own and ignores SIGTERM (#2693). Its cwd is
+// all it holds of the worktree, so it neither keeps one nor is signalled.
+const xcodeHelperFramework = ".app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/"
 
 // isXcodeHelper: p is a leftover DTServiceHub — reparented to launchd, its
-// executable at xcodeHelperTail inside an Xcode*.app bundle that is not
+// executable at <Xcode*.app>/…/DVTInstrumentsFoundation.framework/
+// Resources/DTServiceHub or, as lsof reports it through the framework's
+// symlink, …/Versions/<v>/Resources/DTServiceHub, in a bundle that is not
 // inside any of roots. One with a live parent, one built or unpacked in
 // the worktree, a look-alike path or an argv name alone is not.
 func isXcodeHelper(p Proc, roots []string) bool {
-	app, ok := strings.CutSuffix(p.Exe, xcodeHelperTail)
+	app, rest, ok := strings.Cut(p.Exe, xcodeHelperFramework)
 	if p.PPID != 1 || !ok || !filepath.IsAbs(app) || !strings.HasPrefix(filepath.Base(app), "Xcode") {
+		return false
+	}
+	if v, ok := strings.CutPrefix(rest, "Versions/"); ok {
+		ver, tail, _ := strings.Cut(v, "/")
+		if ver == "" || ver == "." || ver == ".." {
+			return false
+		}
+		rest = tail
+	}
+	if rest != "Resources/DTServiceHub" {
 		return false
 	}
 	for _, r := range roots {

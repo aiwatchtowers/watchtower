@@ -371,6 +371,13 @@ func TestProj18_LanguageServerIsNeverAnOrphanToSignal(t *testing.T) {
 	}
 }
 
+// dtHub is DTServiceHub as ps spells it; dtHubLsof as the production scan
+// (lsof txt) reports it, through the framework's Versions symlink.
+const (
+	dtHub     = "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"
+	dtHubLsof = "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/Resources/DTServiceHub"
+)
+
 // #2693: an Xcode helper daemon left behind by xcodebuild (DTServiceHub,
 // reparented to launchd with its cwd in the worktree) neither keeps the
 // worktree nor is signalled; the same name outside Xcode's bundle still
@@ -382,7 +389,8 @@ func TestProj18_XcodeHelperDoesNotKeepTheWorktree(t *testing.T) {
 	f.record(root, "feat/x")
 	uid := os.Getuid()
 	helpers := []Proc{
-		{PID: 701, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+		{PID: 701, PPID: 1, UID: uid, Exe: dtHub, Cwd: root},
+		{PID: 703, PPID: 1, UID: uid, Exe: dtHubLsof, Cwd: root},
 		{PID: 702, PPID: 1, UID: uid, Exe: "/Applications/Xcode-beta.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
 	}
 	for _, p := range helpers {
@@ -401,16 +409,19 @@ func TestProj18_XcodeHelperDoesNotKeepTheWorktree(t *testing.T) {
 		t.Fatalf("a plan signalled %v", f.procs.terminated)
 	}
 
-	// Outside an Xcode bundle, or known by its name alone, it keeps the worktree.
+	// Any other DTServiceHub follows the ordinary process rules: here each
+	// is a blocker, so it keeps the worktree.
 	for _, p := range []Proc{
 		{PID: 710, PPID: 77, UID: uid, Exe: filepath.Join(root, "bin", "DTServiceHub"), Cwd: root},
 		{PID: 711, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild", Cwd: root},
 		{PID: 712, PPID: 1, UID: uid, Name: "DTServiceHub", Cwd: root},
 		// a live parent: not left behind
-		{PID: 713, PPID: 77, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+		{PID: 713, PPID: 77, UID: uid, Exe: dtHubLsof, Cwd: root},
 		// another app's bundle, or a look-alike path in an Xcode bundle
 		{PID: 714, PPID: 1, UID: uid, Exe: "/Applications/Acme.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
 		{PID: 715, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/MacOS/DTServiceHub", Cwd: root},
+		{PID: 717, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/B/Resources/DTServiceHub", Cwd: root},
+		{PID: 718, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/../Resources/DTServiceHub", Cwd: root},
 		// an Xcode bundle inside the worktree (with a parent, so a blocker, not an orphan)
 		{PID: 716, PPID: 77, UID: uid, Exe: filepath.Join(root, "Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"), Cwd: root},
 	} {
@@ -424,7 +435,8 @@ func TestProj18_XcodeHelperIsNeverAnOrphanToSignal(t *testing.T) {
 	root := t.TempDir()
 	uid := os.Getuid()
 	orphans, blockers := OrphansIn([]Proc{
-		{PID: 2, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+		{PID: 2, PPID: 1, UID: uid, Exe: dtHub, Cwd: root},
+		{PID: 4, PPID: 1, UID: uid, Exe: dtHubLsof, Cwd: root},
 	}, []string{root}, 99)
 	if len(orphans) != 0 || len(blockers) != 0 {
 		t.Fatalf("orphans %v blockers %v; want neither", orphans, blockers)
@@ -444,7 +456,7 @@ func TestProj18_XcodeHelperDoesNotHoldTheAutomaticApply(t *testing.T) {
 	root := f.pushedWork("wt", "feat/x")
 	f.record(root, "feat/x")
 	helper := Proc{PID: 720, PPID: 1, UID: os.Getuid(), Start: "Mon Dec  7 23:31:51 2026",
-		Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root}
+		Exe: dtHubLsof, Cwd: root}
 	f.procs.list = []Proc{helper}
 	res := f.apply(Request{NoTerminate: true}, nil, nil)
 	wantResultItem(t, res, "worktree:"+root, ActionRemove, "", true)
