@@ -257,10 +257,13 @@ type EnqueueRequest struct {
 
 // EnqueueAutomationRun queues a run in one transaction. Checks, in order:
 // (1) a run of the automation already carrying EventCycle — in event_cycle or
-// in event_json's cycles array — is returned with coalesced=true; (2) a queued
-// run of (automation, trigger) is returned with coalesced=true and nothing is
-// inserted (P4 merges the new cycle's events into it); else a queued row is
-// inserted with queued_at = Now. When AdvanceScheduleTo is set,
+// in event_json's cycles array — is returned with coalesced=true; (2) for a
+// request without InputJSON that is not a reply, a queued run of (automation,
+// trigger) that has no input either is returned with coalesced=true and
+// nothing is inserted (P4 merges the new cycle's events into it) — reply runs
+// and runs with InputJSON never coalesce, and a run without input never
+// coalesces onto one with input; else a queued row is inserted with
+// queued_at = Now. When AdvanceScheduleTo is set,
 // last_scheduled_for/next_run_at advance in the same tx whether or not a row
 // was inserted — compare-and-set against ExpectLastScheduledFor: when the
 // row's last_scheduled_for moved since the caller read it, the transaction

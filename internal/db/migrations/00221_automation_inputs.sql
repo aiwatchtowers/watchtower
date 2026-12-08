@@ -3,15 +3,19 @@
 -- Automation start form (spec docs/superpowers/specs/2026-12-08-automation-hotkeys-and-start-form-design.md §2,
 -- plan docs/superpowers/plans/2026-12-08-automation-hotkeys-and-start-form.md Task 1).
 --
--- 1. automations.inputs_json: the recipe's parsed start form (a JSON array of
---    fields, '[]' when the recipe has none), written by the indexer.
--- 2. automation_runs.input_json: the values one manual run was started with
+-- 1. automation_runs.input_json: the values one manual run was started with
 --    (a JSON object, NULL = no values were given).
--- 3. automation_runs.error_kind gains 'input' (a run whose values are missing
+-- 2. automation_runs.error_kind gains 'input' (a run whose values are missing
 --    or no longer fit the form ends failed before its script starts).
--- 4. idx_automation_runs_queued_trigger gains AND input_json IS NULL: a run
+-- 3. idx_automation_runs_queued_trigger gains AND input_json IS NULL: a run
 --    with input is never coalesced, a run without input still coalesces only
 --    with another queued run without input.
+-- automations.inputs_json is 00222, an ordinary transactional migration.
+--
+-- Rerun-safe: should the process die after COMMIT but before goose records
+-- this version, the next open runs it again over the already rebuilt table —
+-- the copy names its columns, so it works, and input_json is still NULL in
+-- every row then (nothing writes it before the migrations finish).
 --
 -- SQLite cannot change a CHECK or an index predicate in place, so
 -- automation_runs is rebuilt with every row, its id and its AUTOINCREMENT
@@ -27,8 +31,6 @@
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
 BEGIN IMMEDIATE;
-
-ALTER TABLE automations ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '[]';
 
 CREATE TABLE automation_runs_new (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -105,7 +107,7 @@ PRAGMA foreign_keys = ON;
 -- input failure reads as not_runnable, and of the queued runs of one
 -- (automation, trigger) other than reply runs only the oldest stays queued
 -- (the old index allows one, whatever its input), the others end cancelled.
--- input_json and inputs_json are dropped. As in Up, one explicit transaction
+-- input_json is dropped. As in Up, one explicit transaction
 -- inside the foreign_keys pragmas.
 PRAGMA foreign_keys = OFF;
 -- +goose StatementBegin
@@ -186,8 +188,6 @@ BEGIN
     DELETE FROM automation_run_replay WHERE run_id = NEW.id;
     UPDATE automation_runs SET resume_pending = 0 WHERE id = NEW.id AND resume_pending = 1;
 END;
-
-ALTER TABLE automations DROP COLUMN inputs_json;
 
 COMMIT;
 -- +goose StatementEnd

@@ -3164,7 +3164,7 @@ CREATE TABLE IF NOT EXISTS automations (
     builtin_id          TEXT,                                -- the built-in's id; NULL for an owner row
     overridden          INTEGER NOT NULL DEFAULT 0 CHECK (overridden IN (0,1)), -- 1 = the owner's copy of a built-in
     builtin_base_hash   TEXT NOT NULL DEFAULT '',            -- content hash of the shipped text an owner copy was made from
-    inputs_json         TEXT NOT NULL DEFAULT '[]',          -- the recipe's parsed start form, a JSON array of fields (00221)
+    inputs_json         TEXT NOT NULL DEFAULT '[]',          -- the recipe's parsed start form, a JSON array of fields (00222)
     CHECK ((scope = 'workbench') = (project_id IS NOT NULL)),
     CHECK ((origin = 'builtin') = (builtin_id IS NOT NULL)),
     CHECK (origin = 'owner' OR scope = 'personal')
