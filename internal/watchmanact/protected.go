@@ -8,16 +8,84 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"watchtower/internal/watchman"
 )
 
-// Behavior contracts and guard tests are the owner's (spec
-// 2026-11-16-watchman-design §5, D46, WATCHMAN-01): before any twin Approve
-// Go — never the model — checks whether the reviewed change or document
-// touches one, and parks when it does or when that cannot be told (fail
-// closed).
+// Behavior contracts and guard tests in a handed session are the twin's to
+// decide (spec 2026-12-08-watchman-reaches-the-goal §1, ask #2196,
+// WATCHMAN-01): Go — never the model — detects a reviewed change, document
+// or ask that touches one and gives the item a fact line and the owner
+// choice; it no longer parks it.
 
-// ProtectedReason is the park reason when either check says protected.
-const ProtectedReason = "approving a change to a behavior contract or a guard test is yours"
+// ChoiceOwner is the extra choice of an item carrying the contract fact
+// line: the goal keeps such changes for the owner (D5).
+const ChoiceOwner = "owner"
+
+// reasonGoalLeavesToOwner is the park reason of the owner choice.
+const reasonGoalLeavesToOwner = "the goal leaves this to the owner"
+
+// The contract fact line: contractFactHead + ": <why>" + contractFactTail, or
+// inventoryUnreadableFact when the inventory cannot be read.
+const (
+	contractFactHead        = "This change edits a behavior contract or a guard test"
+	contractFactTail        = ". CLAUDE.md asks to keep guard tests strong; approve only what serves the goal."
+	inventoryUnreadableFact = "This change may edit a behavior contract (inventory unreadable)"
+)
+
+// factLine is the contract fact line for why.
+func factLine(why string) string { return contractFactHead + ": " + why + contractFactTail }
+
+// contractFact is the fact line of a diff review (ProtectedChange, then the
+// guard edit found by reading the test files), "" when it touches neither.
+func contractFact(place ReviewPlace) string {
+	if why, ok := ProtectedChange(place.Paths, place.Diff); ok {
+		return factLine(why)
+	}
+	if place.GuardEdit != "" {
+		return factLine(place.GuardEdit)
+	}
+	return ""
+}
+
+// docFact is the fact line of a spec or plan review: ProtectedDoc over the
+// snapshot and the inventory at dir; an inventory that cannot be read (its
+// folder unresolved, readable false) gives the unreadable line.
+func docFact(dir string, readable bool, snapshot string) string {
+	if !readable {
+		return inventoryUnreadableFact + contractFactTail
+	}
+	why, ok := ProtectedDoc(dir, snapshot)
+	switch {
+	case !ok:
+		return ""
+	case why == inventoryUnreadable:
+		return inventoryUnreadableFact + contractFactTail
+	}
+	return factLine(why)
+}
+
+// askFact is the fact line of an agent's ask whose text names a behavior
+// contract or a guard test (watchman.MentionsContract).
+func askFact(text string) string {
+	if !watchman.MentionsContract(text) {
+		return ""
+	}
+	return factLine("the ask names one")
+}
+
+// withOwner is opts with ChoiceOwner appended when the item carries the
+// contract fact (once; a free-text item, no opts, answers "owner" exactly).
+func withOwner(opts []string, fact string) []string {
+	if fact == "" || len(opts) == 0 || slices.Contains(opts, ChoiceOwner) {
+		return opts
+	}
+	return append(slices.Clone(opts), ChoiceOwner)
+}
+
+// inventoryUnreadable is ProtectedDoc's reason when the inventory cannot be
+// read.
+const inventoryUnreadable = "inventory unreadable"
 
 // inventoryPath is where the behavior inventory lives in a repository.
 const inventoryPath = "docs/inventory/"
@@ -77,8 +145,9 @@ var noChangeRe = regexp.MustCompile(`(?i)\b(unchanged|not changed|no change|does
 // ";", ".", ":", ",", "—", "–", "(", "but", "and", "except" or "other than"
 // on it but a closing mark). A
 // "PROJ-12/21" shorthand is two ids; a wildcard is never exactly one. An inventoryDir that exists but cannot be
-// read, or holds files with no contract heading, parks ("inventory
-// unreadable"); an absent one gives no ids.
+// read, or holds files with no contract heading, reports inventoryUnreadable
+// (fail closed: the review gets the unreadable fact line); an absent one
+// gives no ids.
 func ProtectedDoc(inventoryDir, snapshot string) (string, bool) {
 	if strings.Contains(snapshot, inventoryName) {
 		return "the document names " + inventoryName, true
@@ -88,7 +157,7 @@ func ProtectedDoc(inventoryDir, snapshot string) (string, bool) {
 	}
 	prefixes, err := contractPrefixes(inventoryDir)
 	if err != nil {
-		return "inventory unreadable", true
+		return inventoryUnreadable, true
 	}
 	if len(prefixes) == 0 {
 		return "", false

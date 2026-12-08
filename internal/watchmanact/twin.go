@@ -625,7 +625,7 @@ func sessionInstructions(target, session string) string {
 const watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
 
 // labelParkReason is the park reason when the label call finds a hard limit.
-const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release, a message outside the workbench or an inventory contract)"
+const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release or a message outside the workbench)"
 
 // LabelParked is TwinDeps.Parked over the light-tier label call: the text is
 // one item; its parked flag true, or missing (a reply that could not be

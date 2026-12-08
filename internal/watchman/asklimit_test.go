@@ -31,9 +31,11 @@ func TestAskParkedBy(t *testing.T) {
 		{"gh pr comment", "Run gh pr comment 12 with the results?", LimitOutward},
 		{"pr comment", "Should I comment on the PR with the benchmark?", LimitOutward},
 		{"pr comments addressed", "Should I address the PR comments first?", ""},
-		{"inventory path", "Approve the change to docs/inventory/watchman.md?", LimitInventory},
+		// A behavior contract or a guard test is the twin's (ask #2196): the
+		// ask carries the contract fact line instead (MentionsContract).
+		{"inventory path", "Approve the change to docs/inventory/watchman.md?", ""},
 		{"inventory of files", "Keep an inventory of files in the README?", ""},
-		{"guard test name", "Can I relax TestWATCHMAN04_NothingActsOnUnarmedSession?", LimitInventory},
+		{"guard test name", "Can I relax TestWATCHMAN04_NothingActsOnUnarmedSession?", ""},
 		{"ordinary test name", "Can I rename TestHelper_parses?", ""},
 		{"markdown bold master", "Ready to push the fix to **master**?", LimitMainRef},
 		{"quoted main", "Should I rebase onto \"main\"?", LimitMainRef},
@@ -83,6 +85,27 @@ func TestAskParkedBy_MergeWordsNoLongerPark(t *testing.T) {
 	for _, text := range texts {
 		if got, ok := AskParkedBy(text); ok {
 			t.Errorf("AskParkedBy(%q) = %q, true; a merge ask is the twin's", text, got)
+		}
+	}
+}
+
+// TestMentionsContract pins the contract detector an ask's fact line reads:
+// a docs/inventory path, the inventory or a guard test named in words, or a
+// guard test's name; a near miss names none.
+func TestMentionsContract(t *testing.T) {
+	for text, want := range map[string]bool{
+		"Approve the change to docs/inventory/watchman.md?":         true,
+		"Update the behavior inventory for the export?":             true,
+		"Does this break an inventory contract?":                    true,
+		"Can I relax the guard tests here?":                         true,
+		"Can I relax TestWATCHMAN04_NothingActsOnUnarmedSession?":   true,
+		"Can I relax `TestWATCHMAN04_NothingActsOnUnarmedSession`?": true,
+		"Keep an inventory of files in the README?":                 false,
+		"Can I rename TestHelper_parses?":                           false,
+		"Which store?":                                              false,
+	} {
+		if got := MentionsContract(text); got != want {
+			t.Errorf("MentionsContract(%q) = %v, want %v", text, got, want)
 		}
 	}
 }
