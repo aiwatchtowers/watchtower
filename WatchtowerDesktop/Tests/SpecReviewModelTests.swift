@@ -975,6 +975,7 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertFalse(model.isOrphanedItem(SpecReviewThreadKey.documentKey), "the document needs no result")
         let threads = try XCTUnwrap(model.threads)
         threads.open(key)
+        model.threadShown(key) // drawn on screen
         await waitUntil { model.threadStates[key]?.context != nil }
         let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
         XCTAssertFalse(runner.invocations.contains(fetch), "an orphan fetches nothing")
@@ -998,6 +999,7 @@ final class SpecReviewModelTests: XCTestCase {
         let model = try await makeThreadModel(ScriptedAIService())
         await model.load()
         try XCTUnwrap(model.threads).open(key)
+        model.threadShown(key) // drawn on screen
         await waitUntil { model.threadStates[key]?.context != nil }
         let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
         XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
@@ -1023,6 +1025,7 @@ final class SpecReviewModelTests: XCTestCase {
         let model = try await makeThreadModel(ScriptedAIService())
         await model.load()
         try XCTUnwrap(model.threads).open(key)
+        model.threadShown(key) // drawn on screen
         await waitUntil { model.threadStates[key]?.context != nil }
         let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
         XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
@@ -1046,6 +1049,7 @@ final class SpecReviewModelTests: XCTestCase {
         await model.load()
         let threads = try XCTUnwrap(model.threads)
         threads.open(key)
+        model.threadShown(key) // drawn on screen
         await waitUntil { model.threadEngine(key) != nil }
         XCTAssertTrue(threads.send(key, "Does it cover a full disk?"))
         await waitUntil { ai.calls.count == 1 }
@@ -1059,6 +1063,58 @@ final class SpecReviewModelTests: XCTestCase {
         await waitUntil {
             model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
         }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
+    }
+
+    /// A thread not on screen is not woken by a re-run's new result: it
+    /// reads again when it is opened.
+    func testFoldedThreadIsReadAgainOnlyWhenOpened() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "done", result: resultJSON())
+        let key = SpecReviewThreadKey.documentKey
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        await waitUntil { model.threadStates[key]?.context != nil }
+        threads.hide(key) // folded, not drawn
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        XCTAssertNotNil(model.threadStates[key]?.context, "left as it was")
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1, "not woken")
+
+        threads.open(key)
+        await waitUntil {
+            model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
+        }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again on opening")
+    }
+
+    /// The turn ends (Stop) before the after-turn wait starts: the wait does
+    /// not park for a next turn, the thread is still refreshed.
+    func testTurnEndedBeforeTheWaitStillRefreshes() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.documentKey
+        let ai = ScriptedAIService()
+        let model = try await makeThreadModel(ai)
+        await model.load()
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        model.threadShown(key)
+        await waitUntil { model.threadEngine(key) != nil }
+        XCTAssertTrue(threads.send(key, "Does it cover a full disk?"))
+        await waitUntil { ai.calls.count == 1 }
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load() // busy: the wait is scheduled, not started yet
+        threads.stop(key) // the turn ends first
+        await waitUntil {
+            model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
+        }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
         XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
     }
 

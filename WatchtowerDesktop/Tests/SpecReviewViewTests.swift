@@ -282,21 +282,24 @@ final class SpecReviewViewTests: XCTestCase {
 
     /// Each keystroke reaches the screen's copy through the field's binding,
     /// and a sent message clears it at once.
-    func testComposerWritesThroughAndClearsOnSend() {
-        var kept: [String] = []
+    func testComposerWritesThroughAndClearsOnSend() async throws {
+        let model = try await makeThreadedModel(status: "running")
+        let key = SpecReviewThreadKey.documentKey
         var sent: [String] = []
         let view = SpecReviewThreadView(
             content: SpecReviewThreadContent(isOpen: true),
             onSend: { sent.append($0); return true },
             onAddToReview: { _ in },
             onHide: {},
-            onDraftChange: { kept.append($0) }
+            onDraftChange: { model.setThreadDraft(key, $0) }
         )
-        view.composerText.wrappedValue = "Does it cover"
-        XCTAssertEqual(kept, ["Does it cover"])
-        view.submit("Does it cover a full disk?")
-        XCTAssertEqual(sent, ["Does it cover a full disk?"])
-        XCTAssertEqual(kept.last, "", "the kept draft is cleared with the send")
+        let typed = "Does it cover a full disk?"
+        view.composerText.wrappedValue = typed
+        XCTAssertEqual(model.threadDrafts[key], typed, "each keystroke reaches the screen")
+        // Send submits what the field holds: the words typed through it.
+        view.submit(try XCTUnwrap(model.threadDrafts[key]))
+        XCTAssertEqual(sent, [typed])
+        XCTAssertNil(model.threadDrafts[key], "the screen's copy is cleared with the send")
     }
 
     private func makeModel(status: String, result: String) async throws -> SpecReviewModel {

@@ -703,6 +703,8 @@ extension SpecReviewModel {
     /// `embeddedChatVisibility` rule): its chat is marked shown in the
     /// center, now or once the thread has opened.
     func threadShown(_ key: String) {
+        // Read with another result while it was not drawn: read again.
+        refreshIfStale(key)
         threadStates[key, default: SpecReviewThreadState()].shownViews += 1
         guard let chatKey = threadStates[key]?.chatKey else { return }
         // Drawn again after the sweep let it go (a card scrolled back).
@@ -764,8 +766,10 @@ extension SpecReviewModel {
         if needsPreparing {
             Task { await prepareThread(key) }
         } else if state.context != nil {
+            // Read with another result while it was not on screen.
+            refreshIfStale(key)
             // The idle sweep let a hidden thread's chat go: back in the center.
-            makeThreadEngine(key)
+            if threadStates[key]?.context != nil { makeThreadEngine(key) }
         }
     }
 
@@ -791,39 +795,54 @@ extension SpecReviewModel {
         state.preparedOrphaned ? !isOrphanedItem(key) : state.fetchedFor != row?.resultFingerprint
     }
 
-    /// Opens a stale thread again (`isStale`): `thread-context` is fetched
-    /// anew; the conversation is found again, never replaced. A thread
-    /// replying now is refreshed once its turn ends, whatever the outcome
-    /// (a plain reply, Stop or a failure reads nothing else, and the poll
-    /// may have stopped).
+    /// Refreshes the stale threads on screen now; one not drawn, or whose
+    /// chat the idle sweep let go, stays as it is (never woken) and is
+    /// refreshed when it is opened or drawn again.
     private func refreshStaleThreads() {
-        for (key, state) in threadStates where state.context != nil && !state.isOpening && isStale(state, key: key) {
-            if let engine = threadEngine(key), engine.isBusy {
-                refreshAfterTurn(key, engine)
-                continue
-            }
-            // The views drawing it mark the reopened chat shown again.
-            if let chatKey = state.chatKey {
-                for _ in 0..<state.shownViews { chats?.markHidden(chatKey) }
-            }
-            threadStates[key]?.context = nil
-            threadStates[key]?.preparedOrphaned = false
-            threadStates[key]?.fetchedFor = nil
-            threadStates[key]?.isOpening = true
-            threadStates[key]?.loadError = nil
-            Task { await prepareThread(key) }
+        for key in threadStates.keys { refreshIfStale(key, onlyShown: true) }
+    }
+
+    /// Opens `key`'s thread again when stale (`isStale`): `thread-context`
+    /// is fetched anew; the conversation is found again, never replaced. A
+    /// thread replying now is refreshed once its turn ends, whatever the
+    /// outcome (a plain reply, Stop or a failure reads nothing else, and the
+    /// poll may have stopped).
+    private func refreshIfStale(_ key: String, onlyShown: Bool = false) {
+        guard let state = threadStates[key], state.context != nil, !state.isOpening, isStale(state, key: key) else { return }
+        let engine = threadEngine(key)
+        // A drawn thread's chat is never swept, so drawn means live (or
+        // an orphan with no conversation yet).
+        if onlyShown, state.shownViews == 0 { return }
+        if engine?.isBusy == true {
+            refreshAfterTurn(key)
+            return
         }
+        // The views drawing it mark the reopened chat shown again.
+        if let chatKey = state.chatKey {
+            for _ in 0..<state.shownViews { chats?.markHidden(chatKey) }
+        }
+        threadStates[key]?.context = nil
+        threadStates[key]?.preparedOrphaned = false
+        threadStates[key]?.fetchedFor = nil
+        threadStates[key]?.isOpening = true
+        threadStates[key]?.loadError = nil
+        Task { await prepareThread(key) }
     }
 
     /// One wait per thread for its running turn to end, then the refresh.
-    private func refreshAfterTurn(_ key: String, _ engine: EmbeddedChatEngine) {
+    /// Busy is checked and the waiter installed in one main-actor step, so
+    /// a turn that ended before this ran is not waited for; the engine is
+    /// looked up, never held, so one the center let go ends the wait.
+    private func refreshAfterTurn(_ key: String) {
         guard threadStates[key]?.refreshAfterTurn == false else { return }
         threadStates[key]?.refreshAfterTurn = true
         Task { [weak self] in
-            _ = await Self.nextOutcome(of: engine)
-            await engine.finished()
+            if let engine = self?.threadEngine(key), engine.isBusy {
+                _ = await Self.nextOutcome(of: engine)
+            }
+            await self?.threadEngine(key)?.finished()
             self?.threadStates[key]?.refreshAfterTurn = false
-            self?.refreshStaleThreads()
+            self?.refreshIfStale(key, onlyShown: true)
         }
     }
 
