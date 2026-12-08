@@ -445,6 +445,14 @@ func TestSandbox_TriggerIsReadOnly(t *testing.T) {
 	if got != "2,WT,7" {
 		t.Fatalf("input: got %q", got)
 	}
+	// trigger.input has no prototype: an omitted optional field named like an
+	// Object.prototype member reads undefined, and the values still stringify.
+	got = mustRun(t, `return [typeof trigger.input.constructor, typeof trigger.input.toString,
+		Object.getPrototypeOf(trigger.input) === null, JSON.stringify(trigger.input)].join(",")`,
+		sbOpts{trigger: TriggerInfo{Kind: "manual", Input: map[string]any{"days": float64(7)}}})
+	if got != `undefined,undefined,true,{"days":7}` {
+		t.Fatalf("null prototype: got %q", got)
+	}
 	if got = mustRun(t, `return typeof trigger.input`, sbOpts{trigger: TriggerInfo{Kind: "manual"}}); got != "undefined" {
 		t.Fatalf("no form: typeof trigger.input = %q", got)
 	}

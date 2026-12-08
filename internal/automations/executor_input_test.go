@@ -2,6 +2,7 @@ package automations_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -79,12 +80,25 @@ func TestExecutor_InputCheckedAgainstSnapshot(t *testing.T) {
 	a := f.seedText(t, "report", exRecipeText(`return llm("x")`, formLines("[WT, OPS]", "WT")), false)
 	id := f.enqueueReq(t, db.EnqueueRequest{AutomationID: a.ID, Trigger: db.TriggerManual, InputJSON: strPtr(`{"project":"OPS"}`)})
 	f.seedText(t, "report", exRecipeText(`return llm("x")`, formLines("[WT]", "WT")), false)
-	f.step(t, 1)
-	r := f.wantRun(t, id, db.RunFailed, db.ErrKindInput)
-	if r.Error != "the start form changed after this run was queued; run it again" {
-		t.Fatalf("error = %q", r.Error)
+	// The form removed: values queued for it fit no form any more.
+	gone := f.seedText(t, "gone", exRecipeText(`return llm("x")`, formLines("[WT, OPS]", "WT")), false)
+	goneID := f.enqueueReq(t, db.EnqueueRequest{AutomationID: gone.ID, Trigger: db.TriggerManual, InputJSON: strPtr(`{"project":"OPS"}`)})
+	f.seedText(t, "gone", exRecipeText(`return llm("x")`, ""), false)
+	// Stored values that are not an object (never written by a caller that
+	// validates) end the same way, without a panic.
+	nullID := f.enqueueReq(t, db.EnqueueRequest{AutomationID: f.seedText(t, "nullv", exRecipeText(`return llm("x")`, formLines("[WT]", "WT")), false).ID,
+		Trigger: db.TriggerManual, InputJSON: strPtr("null")})
+	emptyID := f.enqueueReq(t, db.EnqueueRequest{AutomationID: f.seed(t, "emptyv", `return llm("x")`, false).ID,
+		Trigger: db.TriggerManual, InputJSON: strPtr("")})
+	f.step(t, 2) // the executor's default bound starts two at a time
+	f.step(t, 2)
+	for _, runID := range []int64{id, goneID, nullID, emptyID} {
+		r := f.wantRun(t, runID, db.RunFailed, db.ErrKindInput)
+		if r.Error != "the start form changed after this run was queued; run it again" {
+			t.Fatalf("run %d error = %q", runID, r.Error)
+		}
+		f.wantNothingSpent(t, runID)
 	}
-	f.wantNothingSpent(t, id)
 }
 
 // TestExecutor_NullInputMissingRequiredFails: a run without values (a reply
@@ -142,18 +156,41 @@ func TestDryRunInMemory_InputDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		input map[string]any
+		input json.RawMessage
 		want  string
 	}{
 		{nil, `{"days":7,"dry":true}`},
-		{map[string]any{"project": "OPS"}, `{"project":"OPS"}`},
+		{json.RawMessage(`{"project":"OPS"}`), `{"days":7,"dry":true,"project":"OPS"}`},
 	} {
 		rep, err := automations.DryRunInMemory(context.Background(), b, r, automations.DryRunOptions{Input: tc.input})
 		if err != nil || rep.Status != db.RunSucceeded || len(rep.Outputs) != 1 {
-			t.Fatalf("DryRunInMemory(%v) = %+v, %v", tc.input, rep, err)
+			t.Fatalf("DryRunInMemory(%s) = %+v, %v", tc.input, rep, err)
 		}
 		if got := rep.Outputs[0].Body; got != tc.want {
-			t.Errorf("input %v: trigger.input = %s; want %s", tc.input, got, tc.want)
+			t.Errorf("input %s: trigger.input = %s; want %s", tc.input, got, tc.want)
 		}
+	}
+	// Given values go through the validator: a refusal is the call's error.
+	for raw, want := range map[string]string{
+		`{"project":"XX"}`: "Project must be one of WT, OPS",
+		`{"note":"x"}`:     "needs its start form: Project",
+	} {
+		if _, err := automations.DryRunInMemory(context.Background(), b, r, automations.DryRunOptions{Input: json.RawMessage(raw)}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("input %s: err = %v; want %q", raw, err, want)
+		}
+	}
+	// A recipe without a form takes no values, and gets no trigger.input.
+	plain, err := automations.ParseRecipe("plain", []byte(exRecipeText(`output.inbox({title: "t", body: typeof trigger.input})`, "")),
+		automations.Scope{Kind: automations.ScopePersonal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := automations.DryRunInMemory(context.Background(), b, plain, automations.DryRunOptions{Input: json.RawMessage(`{}`)}); err == nil ||
+		!strings.Contains(err.Error(), "this automation has no start form") {
+		t.Errorf("no form with values: err = %v", err)
+	}
+	rep, err := automations.DryRunInMemory(context.Background(), b, plain, automations.DryRunOptions{})
+	if err != nil || len(rep.Outputs) != 1 || rep.Outputs[0].Body != "undefined" {
+		t.Fatalf("no form: %+v, %v; want trigger.input undefined", rep, err)
 	}
 }

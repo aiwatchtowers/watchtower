@@ -2,6 +2,7 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -26,9 +27,12 @@ type DryRunOptions struct {
 	// ConversationID is the chat conversation the dry run serves; its reads
 	// spend that conversation's read budget (Env.ConversationID).
 	ConversationID int64
-	// Input is trigger.input as given; nil = the start form's defaults
-	// (no required check: a draft's dry run is not a run).
-	Input map[string]any
+	// Input is the start form's values as JSON (the CLI's --input): checked
+	// by ValidateInput against the recipe's form, defaults filled in, a
+	// refusal the call's error (values for a recipe without a form
+	// included). nil = the form's defaults, with no required check (a
+	// draft's dry run is not a run).
+	Input json.RawMessage
 }
 
 // ModelCallStop is why a StopAtModelCalls dry run stopped: the recipe makes
@@ -76,7 +80,8 @@ type DryRunReport struct {
 // wait-capable call answers dry_run before it would wait) and a commit buffer
 // that starts empty and is never committed. Backends.DB is touched only by
 // AllowTool's read-only lookups. The error is for an unusable request (no
-// recipe, a manifest that does not parse); how the script ended is in the
+// recipe, a manifest that does not parse, start-form values the form
+// refuses); how the script ended is in the
 // report.
 func DryRunInMemory(ctx context.Context, b Backends, r *Recipe, opts DryRunOptions) (*DryRunReport, error) {
 	if r == nil {
@@ -94,9 +99,11 @@ func DryRunInMemory(ctx context.Context, b Backends, r *Recipe, opts DryRunOptio
 	if modules == nil {
 		modules = DefaultModules
 	}
-	input := opts.Input
-	if input == nil {
-		input = inputDefaults(r.Inputs)
+	input := inputDefaults(r.Inputs)
+	if opts.Input != nil {
+		if input, err = ValidateInput(r.Inputs, opts.Input); err != nil {
+			return nil, fmt.Errorf("dry run in memory: %w", err)
+		}
 	}
 	env := &Env{
 		Ctx: ctx, Run: &db.AutomationRun{ID: 0, Trigger: db.TriggerDryRun}, Recipe: r, Manifest: m, DryRun: true,

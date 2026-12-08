@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,14 +60,16 @@ type validateJSON struct {
 }
 
 // validateFieldsJSON is the approval hash's non-manifest fields (trigger,
-// missed, budget, concurrency, artifacts; the manifest, scope and script have their own
-// keys or are the text itself). Empty values are omitted.
+// missed, budget, concurrency, artifacts, inputs; the manifest, scope and script have their own
+// keys or are the text itself). Empty values are omitted: inputs, the start
+// form as automations.InputsJSON writes it, only when the recipe has one.
 type validateFieldsJSON struct {
 	Trigger     string              `json:"trigger,omitempty"`
 	Missed      string              `json:"missed,omitempty"`
 	Concurrency string              `json:"concurrency,omitempty"`
 	Artifacts   string              `json:"artifacts,omitempty"` // "feed" or "living"
 	Budget      *validateBudgetJSON `json:"budget,omitempty"`
+	Inputs      json.RawMessage     `json:"inputs,omitempty"`
 }
 
 type validateBudgetJSON struct {
@@ -129,6 +132,9 @@ func validateRecipe(slug string, data []byte, contentHash string, scope automati
 	v.OK, v.Name, v.ApprovalHash = true, r.Name, automations.ApprovalHash(r)
 	v.Fields = validateFieldsJSON{Trigger: triggerLine(r.Trigger), Missed: string(r.Missed),
 		Concurrency: strconv.Itoa(r.Concurrency), Artifacts: string(r.Artifacts), Budget: &validateBudgetJSON{Tokens: r.Budget.Tokens, Minutes: r.Budget.Minutes}}
+	if len(r.Inputs) > 0 {
+		v.Fields.Inputs = json.RawMessage(automations.InputsJSON(r.Inputs))
+	}
 	v.Permissions = append(v.Permissions, m.Normalized()...)
 	v.Outputs = append(v.Outputs, slices.Compact(slices.Sorted(slices.Values(r.Outputs)))...)
 	var baseline []string

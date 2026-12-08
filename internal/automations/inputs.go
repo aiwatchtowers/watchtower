@@ -137,7 +137,19 @@ func ValidateInput(schema []InputField, raw []byte) (map[string]any, error) {
 			return nil, &MissingInputError{Label: f.Label}
 		}
 	}
+	// Defaults can take a small raw object over the limit the stored row
+	// keeps; measure what is stored.
+	if n := len(InputValuesJSON(out)); n > MaxInputJSONBytes {
+		return nil, fmt.Errorf("the start form values are %d bytes; the limit is %d", n, MaxInputJSONBytes)
+	}
 	return out, nil
+}
+
+// InputValuesJSON is the stored form of ValidateInput's values
+// (automation_runs.input_json): a JSON object, keys sorted, no HTML
+// escaping. values holds only strings, bools and finite numbers.
+func InputValuesJSON(values map[string]any) string {
+	return canonicalText(values)
 }
 
 // emptyInput reports whether a required field's value counts as missing:
@@ -294,6 +306,10 @@ func applyInputs(n *yaml.Node, r *Recipe) error {
 		}
 		fields = append(fields, f)
 	}
+	// A run without a form stores the defaults: they must fit the row.
+	if size := len(InputValuesJSON(inputDefaults(fields))); size > MaxInputJSONBytes {
+		return &ParseError{Line: fileLine(n), Msg: fmt.Sprintf("inputs: the defaults alone are %d bytes as values; the limit is %d", size, MaxInputJSONBytes)}
+	}
 	if len(fields) > 0 {
 		r.Inputs = fields
 	}
@@ -323,6 +339,9 @@ func parseInputField(item *yaml.Node, prefix string) (InputField, error) {
 	if f.Label = strings.TrimSpace(f.Label); utf8.RuneCountInString(f.Label) < 1 || utf8.RuneCountInString(f.Label) > maxInputLabelRunes {
 		return f, &ParseError{Line: fileLine(m["label"]), Msg: fmt.Sprintf("%slabel must be 1-%d characters", prefix, maxInputLabelRunes)}
 	}
+	if strings.ContainsAny(f.Label, "\r\n") {
+		return f, &ParseError{Line: fileLine(m["label"]), Msg: prefix + "label must be one line"}
+	}
 	typ, err := inputScalar(m["type"], item, prefix+"type")
 	if err != nil {
 		return f, err
@@ -341,6 +360,9 @@ func parseInputField(item *yaml.Node, prefix string) (InputField, error) {
 		return f, err
 	}
 	if v := m["required"]; v != nil {
+		if v.Kind != yaml.ScalarNode || v.ShortTag() != "!!bool" {
+			return f, &ParseError{Line: fileLine(v), Msg: prefix + "required must be true or false"}
+		}
 		if err := decodeField(v, prefix+"required", "true or false", &f.Required); err != nil {
 			return f, err
 		}
@@ -356,8 +378,15 @@ func inputScalar(n, item *yaml.Node, name string) (string, error) {
 	if n == nil {
 		return "", &ParseError{Line: fileLine(item), Msg: name + " is required"}
 	}
+	return inputString(n, name)
+}
+
+// inputString decodes a string scalar as written: yaml.v3 would turn a bool,
+// a number, a null or !!binary into a string, and the form takes none of
+// them (quote the value to mean the text).
+func inputString(n *yaml.Node, name string) (string, error) {
 	var s string
-	if n.Kind != yaml.ScalarNode {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!str" {
 		return "", &ParseError{Line: fileLine(n), Msg: name + " must be a string"}
 	}
 	return s, decodeField(n, name, "a string", &s)
@@ -378,12 +407,9 @@ func parseInputOptions(m map[string]*yaml.Node, item *yaml.Node, prefix string, 
 		return &ParseError{Line: fileLine(n), Msg: fmt.Sprintf("%soptions must have 1-%d entries", prefix, maxInputOptions)}
 	}
 	for i, o := range n.Content {
-		var s string
 		name := fmt.Sprintf("%soptions[%d]", prefix, i)
-		if o.Kind != yaml.ScalarNode {
-			return &ParseError{Line: fileLine(o), Msg: name + " must be a string"}
-		}
-		if err := decodeField(o, name, "a string", &s); err != nil {
+		s, err := inputString(o, name)
+		if err != nil {
 			return err
 		}
 		if c := utf8.RuneCountInString(s); c < 1 || c > maxInputOptionRunes || strings.ContainsAny(s, "\r\n") {
@@ -437,10 +463,11 @@ func inputNumber(n *yaml.Node, name string) (float64, error) {
 }
 
 // parseInputDefault decodes `default` by the field's type and checks it
-// meets the rule a value would; a toggle without one defaults to false.
+// meets the rule a value would; `default: ~` (null) is no default, and a
+// toggle without one defaults to false.
 func parseInputDefault(n *yaml.Node, prefix string, f *InputField) error {
 	name := prefix + "default"
-	if n == nil {
+	if n == nil || (n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null") {
 		if f.Type == InputToggle {
 			f.Default = false
 		}
@@ -469,8 +496,8 @@ func parseInputDefault(n *yaml.Node, prefix string, f *InputField) error {
 		}
 		f.Default = x
 	default:
-		var s string
-		if err := decodeField(n, name, "a string", &s); err != nil {
+		s, err := inputString(n, name)
+		if err != nil {
 			return err
 		}
 		if err := checkInputDefaultString(f, s, name); err != nil {

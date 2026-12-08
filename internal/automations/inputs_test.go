@@ -86,6 +86,35 @@ func TestRecipe_InputsParse(t *testing.T) {
 	}
 }
 
+// TestRecipe_InputsNullDefaultIsNone: `default: ~` (or null) is no default,
+// so an optional field stays absent from the values, never "".
+func TestRecipe_InputsNullDefaultIsNone(t *testing.T) {
+	r := mustParse(t, inputsRecipe(manualTrigger, "inputs:\n  - {key: note, label: Note, type: text, default: ~}\n"+
+		"  - {key: body, label: Body, type: textarea, default: null}\n  - {key: p, label: P, type: select, options: [A], default: ~}\n"),
+		Scope{Kind: ScopePersonal})
+	for _, f := range r.Inputs {
+		if f.Default != nil {
+			t.Fatalf("%s default = %#v; want none", f.Key, f.Default)
+		}
+	}
+	got, err := ValidateInput(r.Inputs, nil)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("values = %#v, %v; want none", got, err)
+	}
+	if mustParse(t, inputsRecipe(manualTrigger, "inputs:\n  - {key: send, label: Send, type: toggle, default: ~}\n"), Scope{Kind: ScopePersonal}).Inputs[0].Default != false {
+		t.Fatal("a toggle with default ~ must default to false")
+	}
+}
+
+// bigDefaults is n textarea fields f0…, each with a 4096-byte default.
+func bigDefaults(n int) string {
+	s := "inputs:\n"
+	for i := range n {
+		s += fmt.Sprintf("  - {key: f%d, label: F, type: textarea, default: %s}\n", i, strings.Repeat("a", MaxInputStringBytes))
+	}
+	return s
+}
+
 func TestRecipe_InputsRefused(t *testing.T) {
 	field := func(lines string) string { return "inputs:\n  - key: f\n    label: F\n" + lines }
 	many := "inputs:\n"
@@ -124,6 +153,17 @@ func TestRecipe_InputsRefused(t *testing.T) {
 		{"required text with an empty default", manualTrigger, field("    type: text\n    required: true\n    default: \"\"\n"), "inputs[0].default of a required field cannot be empty", 10},
 		{"schedule", "  schedule: \"0 9 * * *\"\n", "inputs:\n  - {key: project, label: Project, type: text, required: true}\n", "a scheduled run has no one to fill project; give it a default", 6},
 		{"event", "  event:\n    type: slack.new_messages\n", "inputs:\n  - {key: project, label: Project, type: text, required: true}\n", "a scheduled run has no one to fill project; give it a default", 7},
+		// yaml.v3 would coerce these; the start form takes the written type only.
+		{"label not a string", manualTrigger, "inputs:\n  - {key: f, label: 123, type: text}\n", "inputs[0].label must be a string", 6},
+		{"type not a string", manualTrigger, "inputs:\n  - {key: f, label: F, type: !!binary dGV4dA==}\n", "inputs[0].type must be a string", 6},
+		{"required null", manualTrigger, field("    type: text\n    required: null\n"), "inputs[0].required must be true or false", 9},
+		{"required as text", manualTrigger, field("    type: text\n    required: \"true\"\n"), "inputs[0].required must be true or false", 9},
+		{"text default false", manualTrigger, field("    type: text\n    default: false\n"), "inputs[0].default must be a string", 9},
+		{"select default a number", manualTrigger, field("    type: select\n    options: [\"7\"]\n    default: 7\n"), "inputs[0].default must be a string", 10},
+		{"binary option", manualTrigger, field("    type: select\n    options: [!!binary V1Q=]\n"), "inputs[0].options[0] must be a string", 9},
+		{"number option", manualTrigger, field("    type: select\n    options: [7, 14]\n"), "inputs[0].options[0] must be a string", 9},
+		{"label with a newline", manualTrigger, "inputs:\n  - {key: f, label: \"a\\nb\", type: text}\n", "inputs[0].label must be one line", 6},
+		{"defaults over 16 KiB", manualTrigger, bigDefaults(4), "inputs: the defaults alone are 16417 bytes as values; the limit is 16384", 6},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -215,6 +255,20 @@ func TestValidateInput(t *testing.T) {
 	var me *MissingInputError
 	if _, err := ValidateInput(required, []byte(`{"who":""}`)); !errors.As(err, &me) || me.Label != "Who" {
 		t.Fatalf("empty required text: err = %v; want *MissingInputError{Who}", err)
+	}
+	// Three 4-KiB defaults parse (under 16 KiB together); a fourth 4-KiB
+	// value given in a small raw object takes the stored values over the
+	// limit, measured as InputValuesJSON writes them.
+	big := mustParse(t, inputsRecipe(manualTrigger, bigDefaults(3)+"  - {key: f3, label: G, type: textarea}\n"), Scope{Kind: ScopePersonal}).Inputs
+	raw := []byte(`{"f3":"` + strings.Repeat("a", MaxInputStringBytes) + `"}`)
+	if _, err := ValidateInput(big, raw); err == nil || err.Error() != "the start form values are 16417 bytes; the limit is 16384" {
+		t.Fatalf("normalised over the limit: err = %v", err)
+	}
+	if got, err := ValidateInput(big, nil); err != nil || len(InputValuesJSON(got)) > MaxInputJSONBytes {
+		t.Fatalf("defaults only: %v", err)
+	}
+	if got := InputValuesJSON(map[string]any{"b": "<&>", "a": float64(7), "c": true}); got != `{"a":7,"b":"<&>","c":true}` {
+		t.Fatalf("InputValuesJSON = %s", got)
 	}
 	if got, err := ValidateInput(nil, nil); got != nil || err != nil {
 		t.Fatalf("empty schema, nil raw = %#v, %v; want nil, nil", got, err)

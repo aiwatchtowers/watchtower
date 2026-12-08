@@ -22,7 +22,7 @@ func ContentHash(data []byte) string {
 //
 //	{"permissions":[sorted normalised],"outputs":[sorted],"scope":"<scope>","script":"<js>",
 //	 "trigger":<trigger>,"missed":"<policy>","budget":{"tokens":N,"minutes":M},"concurrency":N
-//	 [,"artifacts":"living"][,"inputs":[<InputsJSON>]]}
+//	 [,"artifacts":"living"][,"inputs":<InputsJSON>]}
 //
 // with the keys in that order (artifacts written only when living and inputs
 // only when the recipe has a start form, so a recipe without either hashes
@@ -159,8 +159,9 @@ func sortedCopy(in []string) []string {
 
 // writeCanonical appends v as JSON without HTML escaping and without the
 // encoder's trailing newline. v is only ever a string, a []string, an int, a
-// plain struct of those (map keys sorted) or a parsed []InputField (whose
-// numbers the parser keeps finite), which json cannot fail to encode.
+// plain struct of those (map keys sorted), a parsed []InputField or
+// ValidateInput's values map (strings, bools and numbers the parser and
+// the validator keep finite), which json cannot fail to encode.
 func writeCanonical(buf *bytes.Buffer, v any) {
 	var tmp bytes.Buffer
 	enc := json.NewEncoder(&tmp)

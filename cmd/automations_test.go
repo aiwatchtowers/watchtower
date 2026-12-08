@@ -1222,6 +1222,17 @@ func TestAutomationsCLI_ValidateJSONFields(t *testing.T) {
 	lv := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme", living))
 	require.Equal(t, true, lv["ok"], "%v", lv["errors"])
 	assert.Equal(t, "living", lv["fields"].(map[string]any)["artifacts"])
+	// A start form is a hashed field too (AUTO-06): fields.inputs is the
+	// normalised schema, as automations.InputsJSON writes it; a recipe
+	// without a form has no inputs key (the cases above pin the exact map).
+	form := "---\nname: Acme\ntrigger:\n  manual: true\ninputs:\n  - {key: project, label: Project, type: select, options: [ACME, OPS], default: ACME}\n" +
+		"  - {key: days, label: Days back, type: number, min: 1, default: 7}\n---\n```js\nreturn 1\n```\n"
+	fv := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme", form))
+	require.Equal(t, true, fv["ok"], "%v", fv["errors"])
+	assert.Equal(t, []any{
+		map[string]any{"key": "project", "label": "Project", "type": "select", "options": []any{"ACME", "OPS"}, "default": "ACME"},
+		map[string]any{"key": "days", "label": "Days back", "type": "number", "default": float64(7), "min": float64(1)},
+	}, fv["fields"].(map[string]any)["inputs"])
 	bad := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme", "broken"))
 	assert.Equal(t, map[string]any{}, bad["fields"])
 }

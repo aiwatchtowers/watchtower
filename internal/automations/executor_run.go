@@ -244,13 +244,14 @@ func pauseTimeout(r *Recipe) time.Duration {
 // slot automation (RunsAtSlot) carries its input instead, {"builtin": …}.
 // A recipe with a start form gets trigger.input first, from the run's
 // input_json checked against the snapshot's form (runInput); values that do
-// not fit are an *inputError.
+// not fit, values queued for a form the snapshot no longer has included,
+// are an *inputError.
 func triggerInfo(run *db.AutomationRun, a *db.Automation, r *Recipe) (TriggerInfo, error) {
 	t := TriggerInfo{
 		Kind: run.Trigger, RunID: run.ID, ScheduledFor: run.ScheduledFor,
 		CatchUp: run.Trigger == db.TriggerCatchUp, DryRun: run.Trigger == db.TriggerDryRun,
 	}
-	if len(r.Inputs) > 0 {
+	if len(r.Inputs) > 0 || run.InputJSON != nil {
 		in, err := runInput(run, a, r)
 		if err != nil {
 			return t, err
@@ -299,15 +300,17 @@ type inputError struct{ msg string }
 
 func (e *inputError) Error() string { return e.msg }
 
-// runInput is trigger.input for a run of a recipe with a start form: the
-// row's values validated against the snapshot's form, or its defaults when
-// the row has none (a schedule, event, sync or reply run). A NULL row whose
-// required field has no default gets "<name> needs its start form: <label>"
-// (D12); stored values that no longer fit get inputChangedMsg.
+// runInput is trigger.input for a run of a recipe with a start form, or of
+// a row that carries values: the row's values validated against the
+// snapshot's form, or its defaults when the row has none (a schedule,
+// event, sync or reply run). A NULL row whose required field has no default
+// gets "<name> needs its start form: <label>" (D12); stored values that no
+// longer fit, or that a snapshot without a form cannot take, get
+// inputChangedMsg. A snapshot without a form and a NULL row is nil, nil.
 func runInput(run *db.AutomationRun, a *db.Automation, r *Recipe) (map[string]any, error) {
 	var raw []byte
 	if run.InputJSON != nil {
-		raw = []byte(*run.InputJSON)
+		raw = append([]byte{}, *run.InputJSON...) // non-nil even for "": stored, so not "no values"
 	}
 	in, err := ValidateInput(r.Inputs, raw)
 	switch {
