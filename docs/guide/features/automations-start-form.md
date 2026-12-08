@@ -55,7 +55,7 @@ The workbench **Automations** tab and Inbox cards open the same form as a sheet.
 ## When it's empty or wrong
 - **"Use ⌘, ⌃ or ⌥ with a key".** A leader needs one of those modifiers.
 - **"Used by macOS" or "Used by Watchtower".** That combination is taken by the system or the app; pick another.
-- **"Taken by another app — record another".** In Settings, another app holds your leader (some assistants use ⌥Space). Record a different one. Until you do, each card's Keys row says "<your leader> is taken by another app — change the leader in Settings".
+- **"Taken by another app — record another".** In Settings, another app holds your leader (some assistants use ⌥Space). Record a different one. Until you do, each card's Keys row says "*your leader* is taken by another app — change the leader in Settings".
 - **"The leader key is off".** Turn it on in **Settings**.
 - **"Already starts <name>".** Another automation has that sequence.
 - **"Use letter and digit keys".** Only letters and digits can be recorded.
