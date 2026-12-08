@@ -252,7 +252,17 @@ func (j *job) checkText(p asks.Payload) string {
 // ask naming a behavior contract or a guard test carries the contract fact
 // line and the owner choice.
 func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
-	fact := askFact(j.checkText(p))
+	dir, err := j.t.sessionInventoryDir(ctx, j.it)
+	unresolved := errors.Is(err, errDocFolderUnresolved)
+	if unresolved {
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	} else if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	// The fact reads the whole ask, options and changes included (the Go
+	// table's checkText leaves them out: they are not a decision yet).
+	fact := askFact(dir, !unresolved, watchman.AskSituation(j.ask.Title, j.ask.Summary, j.ask.Changes, p.Questions))
 	if !j.decide(ctx, p, watchman.Item{Options: withOwner(questionOptions(p), fact)}, fact) {
 		return
 	}
@@ -314,7 +324,7 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 	}
 	it.WorkbenchID, it.Situation, it.DecidedBefore = j.it.WorkbenchID, situation, j.now()
 	if fact != "" {
-		it.Situation = fact + "\n\n" + situation
+		it.Situation, it.Contract = fact+"\n\n"+situation, true
 	}
 	it.ItemID, it.SessionID = j.it.ID, j.it.SessionID
 	dec, err := j.t.d.Decide(ctx, it)
@@ -323,7 +333,7 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact
 		return false
 	}
 	j.dec = &dec
-	if fact != "" && dec.Choice == ChoiceOwner {
+	if fact != "" && isOwner(dec.Choice) {
 		j.park(ctx, reasonGoalLeavesToOwner)
 		return false
 	}

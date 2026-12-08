@@ -779,6 +779,20 @@ func TestWATCHMAN01_TwinDecidesContractChange(t *testing.T) {
 		}
 		wantFact(t, e.decided[0], "docs/inventory")
 	})
+	t.Run("review_doc naming a guard test", func(t *testing.T) {
+		e := newTwinEnv(t)
+		askID, itemID := e.reviewAsk(planDoc + "\n## Task 3\n\nRename TestProj14_FinishGate to read better.\n")
+		e.specReview(askID, "done", "", specResult(t))
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			return docDecision(ReviewApprove), nil
+		}
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		if status, ans := e.askAnswer(askID); status != "answered" || ans.Verdict != asks.VerdictApproved {
+			t.Fatalf("ask = %s %+v, want approved", status, ans)
+		}
+		wantFact(t, e.decided[0], "TestProj14_")
+	})
 	t.Run("review_doc naming a contract of the workbench inventory", func(t *testing.T) {
 		e := newTwinEnv(t)
 		wb, err := e.db.GetWorkbench(e.wb)

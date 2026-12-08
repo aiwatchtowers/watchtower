@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -1902,6 +1904,75 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		if _, ans := e.askAnswer(askID); ans.Answers[0].Other != ChoiceOwner {
 			t.Fatalf("answer = %+v", ans)
 		}
+	})
+	t.Run("an option or the changes naming a contract give the fact", func(t *testing.T) {
+		e := newTwinEnv(t)
+		payload := `{"questions":[{"id":"a","question":"Which fix?","options":[{"label":"Relax the guard tests"},{"label":"Fix the code"}]}]}`
+		_, itemID := e.fileAsk(asks.KindQuestion, "Which fix?", payload, "ask")
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Fix the code"), nil }
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		if got := e.decided[0]; strings.Join(got.Options, "|") != "Relax the guard tests|Fix the code|owner" || !strings.HasPrefix(got.Situation, contractFactHead) {
+			t.Fatalf("Decide item = %+v, want the fact from the option", got)
+		}
+
+		e2 := newTwinEnv(t)
+		askID, itemID := e2.fileAsk(asks.KindQuestion, "Which store?", oneQuestion, "ask")
+		_, err := e2.db.Exec(`UPDATE owner_asks SET changes = 'edits docs/inventory/workbench.md' WHERE id = ?`, askID)
+		e2.must(err)
+		e2.run()
+		wantOutcome(t, e2.item(itemID), OutcomeAnswered)
+		if got := e2.decided[0]; !strings.HasPrefix(got.Situation, contractFactHead) {
+			t.Fatalf("situation = %q, want the fact from the changes", got.Situation)
+		}
+	})
+	t.Run("contract ids of the session folder's inventory and Swift guard names", func(t *testing.T) {
+		for text, want := range map[string]string{
+			"Merge the PR that edits PROJ-18?":     "names a behavior contract",
+			"Can I relax testProj11_Panel?":        "testProj11_",
+			"PROJ-12 unchanged":                    "",
+			"Should the export keep its CSV name?": "",
+		} {
+			e := newTwinEnv(t)
+			wb, err := e.db.GetWorkbench(e.wb)
+			e.must(err)
+			inv := filepath.Join(wb.FolderPath, "docs", "inventory")
+			e.must(os.MkdirAll(inv, 0o755))
+			e.must(os.WriteFile(filepath.Join(inv, "workbench.md"), []byte("## PROJ-12 — Delivery\n\n## PROJ-18 — Finish\n"), 0o600))
+			payload := fmt.Sprintf(`{"questions":[{"id":"a","question":%q}]}`, text)
+			_, itemID := e.fileAsk(asks.KindQuestion, "Next step", payload, "ask")
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Yes"), nil }
+			e.run()
+			wantOutcome(t, e.item(itemID), OutcomeAnswered)
+			got := e.decided[0].Situation
+			if want == "" && strings.Contains(got, contractFactHead) || want != "" && !(strings.HasPrefix(got, contractFactHead) && strings.Contains(got, want)) {
+				t.Fatalf("%q: situation = %q, want fact %q", text, got, want)
+			}
+		}
+	})
+	t.Run("an unresolved session folder gives the unreadable fact, no park", func(t *testing.T) {
+		e := newTwinEnv(t)
+		res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+			VALUES (?, ?, 1, 'owner', 'gone')`, e.wb, filepath.Join(t.TempDir(), "unmounted"))
+		e.must(err)
+		folder, err := res.LastInsertId()
+		e.must(err)
+		_, err = e.db.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, folder, e.session)
+		e.must(err)
+		_, itemID := e.question("Which store?")
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		if got := e.decided[0]; !strings.HasPrefix(got.Situation, inventoryUnreadableFact) || strings.Join(got.Options, "|") != "SQLite|Files|owner" {
+			t.Fatalf("Decide item = %+v, want the unreadable fact and owner", got)
+		}
+	})
+	t.Run("a free-text owner reply is read in any case", func(t *testing.T) {
+		e := newTwinEnv(t)
+		payload := `{"questions":[{"id":"a","question":"How should I relax the guard tests?"}]}`
+		askID, itemID := e.fileAsk(asks.KindQuestion, "Guard tests", payload, "ask")
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision(" Owner "), nil }
+		e.run()
+		e.wantParked(askID, itemID, reasonGoalLeavesToOwner)
 	})
 	t.Run("a handover keeps its options", func(t *testing.T) {
 		e := newTwinEnv(t)

@@ -276,6 +276,27 @@ func (t *Twin) inventoryDir(ctx context.Context, workbenchID int64, docFolder sq
 	return filepath.Join(f.FolderPath, filepath.FromSlash(inventoryName)), nil
 }
 
+// sessionInventoryDir is the behavior inventory of the folder the item's
+// session was started for (db.SessionFolderPath; the home folder for an
+// item with no session); errDocFolderUnresolved when the session is gone,
+// its folder left the bench or is not on disk.
+func (t *Twin) sessionInventoryDir(ctx context.Context, it db.WatchmanItem) (string, error) {
+	if it.SessionID == 0 {
+		return t.inventoryDir(ctx, it.WorkbenchID, sql.NullInt64{})
+	}
+	path, removed, err := t.d.DB.SessionFolderPath(ctx, it.SessionID)
+	if errors.Is(err, db.ErrTerminalSessionNotFound) {
+		return "", fmt.Errorf("%w: session %d", errDocFolderUnresolved, it.SessionID)
+	}
+	if err != nil {
+		return "", err
+	}
+	if st, err := os.Stat(path); removed || err != nil || !st.IsDir() {
+		return "", fmt.Errorf("%w: session %d's folder %s is gone", errDocFolderUnresolved, it.SessionID, path)
+	}
+	return filepath.Join(path, filepath.FromSlash(inventoryName)), nil
+}
+
 // errDocFolderUnresolved: the ask's recorded document folder is gone, not on
 // disk or not of its workbench, so its inventory cannot be read — the review
 // gets the "inventory unreadable" fact line.
@@ -334,7 +355,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	fact := contractFact(place)
 	dec, err := t.d.Decide(ctx, watchman.Item{
 		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode,
-		Options:   withOwner(ReviewOptions, fact),
+		Options: withOwner(ReviewOptions, fact), Contract: fact != "",
 		Situation: watchman.Redact(reviewSituation(it.Question, place, fact)), DecidedBefore: j.now(),
 	})
 	if err != nil {
@@ -343,7 +364,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	}
 	j.dec = &dec
 	switch {
-	case fact != "" && dec.Choice == ChoiceOwner:
+	case fact != "" && isOwner(dec.Choice):
 		j.parkReview(ctx, round, place, reasonGoalLeavesToOwner)
 	case dec.Handoff == watchman.HandoffOwnerOnly:
 		reason := reasonReviewHandedBack

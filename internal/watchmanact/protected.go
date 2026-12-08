@@ -65,17 +65,27 @@ func docFact(dir string, readable bool, snapshot string) string {
 	return factLine(why)
 }
 
-// askFact is the fact line of an agent's ask whose text names a behavior
-// contract or a guard test (watchman.MentionsContract).
-func askFact(text string) string {
-	if !watchman.MentionsContract(text) {
-		return ""
+// askFact is the fact line of an agent's ask: what docFact finds in its
+// whole text (title, summary, changes, questions with their options) with
+// the session folder's inventory, else watchman.MentionsContract's words.
+func askFact(dir string, readable bool, text string) string {
+	if fact := docFact(dir, readable, text); fact != "" {
+		return fact
 	}
-	return factLine("the ask names one")
+	if watchman.MentionsContract(text) {
+		return factLine("the ask names one")
+	}
+	return ""
 }
 
+// isOwner reports the owner choice: trimmed, in any case (a free-text reply
+// is the model's own words).
+func isOwner(choice string) bool { return strings.EqualFold(strings.TrimSpace(choice), ChoiceOwner) }
+
 // withOwner is opts with ChoiceOwner appended when the item carries the
-// contract fact (once; a free-text item, no opts, answers "owner" exactly).
+// contract fact (once; a free-text item, no opts, answers "owner"). The
+// choice is reserved: an agent's own option labelled "owner" (any case)
+// collides with it, and choosing it parks the item like the owner choice.
 func withOwner(opts []string, fact string) []string {
 	if fact == "" || len(opts) == 0 || slices.Contains(opts, ChoiceOwner) {
 		return opts
@@ -127,8 +137,9 @@ func ProtectedChange(paths []string, diff string) (string, bool) {
 	return "", false
 }
 
-// guardNameRe is a guard test's name anywhere in a document.
-var guardNameRe = regexp.MustCompile(`Test[A-Z][A-Za-z]*[0-9]{2}_`)
+// guardNameRe is a guard test's name anywhere in a document (Go's
+// Test<Module>NN_, Swift's test<Module>NN_).
+var guardNameRe = regexp.MustCompile(`\b[Tt]est[A-Z][A-Za-z]*[0-9]{2}_`)
 
 // contractHeadingRe is an inventory contract's heading: "## <ID> — <title>".
 var contractHeadingRe = regexp.MustCompile(`(?m)^##\s+([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)*)-([0-9]+)\s+[—–-]\s`)
