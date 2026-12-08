@@ -35,6 +35,9 @@ struct SpecReviewReadableMock {
         case chapterThread
         /// Discuss the document on Summary.
         case documentThread
+        /// The synthetic Other chapter (findings outside any chapter): its
+        /// cards and no Section text.
+        case other
     }
 
     enum Step: Hashable { case summary, chapters, answer }
@@ -91,10 +94,18 @@ struct SpecReviewReadableMock {
         Chapter(heading: "Intro", viewed: true),
         Chapter(heading: "Goal", viewed: true),
         Chapter(heading: "Decisions", viewed: true),
-        Chapter(heading: "1. The export button", badges: [("1 Differs", Tone.status("gray"))]),
-        Chapter(heading: "2. The file", badges: [("1 Major", Tone.warning), ("1 Differs", Tone.status("gray")), ("2 As agreed", Tone.success)]),
-        Chapter(heading: "3. Out of scope")
+        Chapter(heading: exportHeading, badges: [("1 Minor", Tone.status("gray")), ("1 Decided alone", Tone.status("gray"))]),
+        Chapter(heading: fileHeading, badges: [
+            ("1 Major", Tone.warning), ("1 Differs", Tone.status("gray")), ("2 As agreed", Tone.success)
+        ]),
+        Chapter(heading: "3. Out of scope"),
+        // The synthetic chapter for findings outside any chapter.
+        Chapter(heading: otherHeading, badges: [("1 Missing", Tone.status("gray")), ("1 Blind spot", Tone.status("gray"))])
     ]
+
+    static let exportHeading = "1. The export button"
+    static let fileHeading = "2. The file"
+    static let otherHeading = "Other"
 
     /// The chapter text as Markdown, block by block.
     enum Block {
@@ -103,18 +114,42 @@ struct SpecReviewReadableMock {
         case bullets([String])
     }
 
+    /// Chapter 1's text, open on the chapter shots.
     static let exportChapter: [Block] = [
         .heading("1.1 Where it sits"),
         .paragraph("**Target:** the toolbar of the **Orders** list. The button reads `Export` and opens the save panel; "
             + "the owner picks the folder."),
         .bullets([
-            "The file is **CSV**, one row per order.",
-            "Its name is `orders-<date>.csv`, the date of the export.",
-            "Nothing is sent to `example.com`: the file stays on the Mac."
+            "The button is greyed out while the list is empty.",
+            "`⌘E` runs it too, from anywhere in the Orders window.",
+            "It exports the orders the list shows, filters applied."
         ]),
         .heading("1.2 While it runs"),
         .paragraph("A large list shows a progress bar in the toolbar; **Cancel** stops it and removes the partial file.")
     ]
+
+    /// Chapter 2's text, folded on the card shots: the anchors of its
+    /// findings are in it.
+    static let fileChapter: [Block] = [
+        .heading("2.1 The format"),
+        .bullets([
+            "The file is **CSV**, one row per order.",
+            "Its name is `orders-<date>.csv`, the date of the export.",
+            "Nothing is sent to `example.com`: the file stays on the Mac."
+        ]),
+        .paragraph("Columns follow the list's order; hidden columns are left out.")
+    ]
+
+    /// The fold label's word count.
+    static func words(_ blocks: [Block]) -> Int {
+        blocks.reduce(0) { count, block in
+            let text = switch block {
+            case let .heading(text), let .paragraph(text): text
+            case let .bullets(items): items.joined(separator: " ")
+            }
+            return count + text.split(whereSeparator: \.isWhitespace).count
+        }
+    }
 
     static let commentedPassage = "the owner picks the folder"
     static let selectedPassage = "removes the partial file"
@@ -141,18 +176,44 @@ struct SpecReviewReadableMock {
     /// A Differs card: the decision's words and the document's, both kept
     /// (that is the point of the card); its note was only "D4.", so it
     /// became the label "Decisions · D4".
-    static func differs(in heading: String) -> Finding {
-        Finding(
-            severity: ("Minor", Tone.status("gray")),
-            kind: "Differs",
-            title: "The export writes CSV only; the decision allows XLSX too",
-            quotes: [
-                Quote(label: "Decisions · D4", text: "Export writes CSV and XLSX; the owner picks the format in the save panel."),
-                Quote(label: "The document says · \(heading)", text: "The file is **CSV**, one row per order.")
-            ],
-            buttons: ["Fix", "Skip", "Discuss", "Not useful"]
-        )
-    }
+    static let differs = Finding(
+        severity: ("Minor", Tone.status("gray")),
+        kind: "Differs",
+        title: "The export writes CSV only; the decision allows XLSX too",
+        quotes: [
+            Quote(label: "Decisions · D4", text: "Export writes CSV and XLSX; the owner picks the format in the save panel."),
+            Quote(label: "The document says · \(fileHeading)", text: "The file is **CSV**, one row per order.")
+        ],
+        buttons: ["Fix", "Skip", "Discuss", "Not useful"]
+    )
+
+    /// Chapter 1's own finding: its quote is in chapter 1's text.
+    static let decidedAlone = Finding(
+        severity: ("Minor", Tone.status("gray")),
+        kind: "Decided alone",
+        title: "The ⌘E shortcut was added without a decision",
+        quotes: [
+            Quote(label: "The document says · \(exportHeading)", text: "`⌘E` runs it too, from anywhere in the Orders window.")
+        ],
+        note: "The decisions name only the toolbar button. ⌘E already edits an order in the detail pane, so the two clash there.",
+        buttons: ["Fix", "Skip", "Discuss", "Not useful"]
+    )
+
+    /// Other: a decision no chapter covers, and a gap in no chapter.
+    static let missing = Finding(
+        severity: ("Minor", Tone.status("gray")),
+        kind: "Missing",
+        title: "Decision D5, a sound when a long export ends, is in no chapter",
+        quotes: [Quote(label: "Decisions · D5", text: "A short sound when an export of more than a minute finishes.")],
+        buttons: ["Fix", "Skip", "Discuss", "Not useful"]
+    )
+    static let otherBlindSpot = Finding(
+        severity: ("Major", Tone.warning),
+        kind: "Blind spot",
+        title: "The document never says who may export: every user, or admins only",
+        note: "Orders hold customer addresses; an export by any user takes them off the app with no trace.",
+        buttons: ["Fix", "Skip", "Discuss", "Not useful"]
+    )
 
     /// The owner's screenshot case: a long Russian title in a narrow pane.
     static let blindSpot = Finding(
@@ -161,7 +222,7 @@ struct SpecReviewReadableMock {
         title: "Имя файла строится из локальной даты, и при часовом поясе UTC−5 заказы последнего часа "
             + "попадут в завтрашний файл",
         quotes: [
-            Quote(label: "The document says · 2. The file", text: "Its name is `orders-<date>.csv`, the date of the export.")
+            Quote(label: "The document says · \(fileHeading)", text: "Its name is `orders-<date>.csv`, the date of the export.")
         ],
         note: "Дата в имени берётся из часов Mac, а заказы хранятся в UTC. Брать дату в UTC, как уже делает "
             + "`OrdersQuery`, и добавить на это тест.",
@@ -175,8 +236,8 @@ struct SpecReviewReadableMock {
     }
 
     static let agreedFolded = Agreed(
-        title: "The button sits in the Orders toolbar, not in a menu",
-        quote: Quote(label: "Decisions · D2", text: "One Export button in the Orders toolbar.")
+        title: "One row per order, no totals row",
+        quote: Quote(label: "Decisions · D3", text: "One row per order; totals stay in the app.")
     )
     static let agreedOpen = Agreed(
         title: "Nothing leaves the Mac: no upload to example.com",
@@ -193,13 +254,19 @@ struct SpecReviewReadableMock {
         ("Risk", "exclamationmark.triangle", ["A large list blocks the window while it writes"])
     ]
 
-    static let ownerQuestion = "Why is the date in the file name a problem at all?"
-    static let chapterReply = "Orders are stored in UTC, but the name takes the Mac's local date. West of UTC, "
-        + "an order placed late in the evening is already tomorrow in UTC, so it lands in a file named for the "
-        + "wrong day. The chapter does not say which clock the name uses."
+    static let ownerQuestion = "Where does the save panel open the first time: Downloads, or the last folder?"
+    static let chapterReply = "The chapter does not say. **1.1** says the button opens the save panel and the owner "
+        + "picks the folder, nothing about where the panel starts. macOS opens it in the folder the app used last, "
+        + "and in Documents the very first time; if you expect Downloads, the chapter should say so."
     static let documentQuestion = "Does the document cover what happens when the disk is full?"
     static let documentReply = "No. **2. The file** says what is written and where, and **1.2 While it runs** "
-        + "covers Cancel, but no chapter says what the owner sees when the write fails. I can add it as a finding."
+        + "covers Cancel, but no chapter says what the owner sees when the write fails. I propose it as a finding."
+    static let documentProposal = SpecReviewProposedFinding(
+        kind: "blind_spot", severity: .major, title: "No chapter says what the owner sees when the disk is full",
+        text: "The write can fail half-way; nothing says whether the partial file is removed or what the error reads.",
+        quote: .init(source: "thread", text: "what happens when the disk is full"),
+        anchor: nil
+    )
 }
 
 @MainActor
@@ -214,7 +281,8 @@ enum SpecReviewReadableMockShotFixtures {
         shot("steps-plain", .stepsPlain),
         shot("steps-loop", .stepsLoop, height: 600),
         shot("chapter-thread", .chapterThread, height: 760),
-        shot("document-thread", .documentThread, height: 760)
+        shot("document-thread", .documentThread, height: 860),
+        shot("other", .other)
     ]
 
     private static func shot(
@@ -259,16 +327,17 @@ struct SpecReviewReadableMockShot: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             VStack(alignment: .leading, spacing: Spacing.tight) {
-                Text("Spec review · \(Mock.docName)").font(.headline)
+                Text("Spec review · \(Mock.docName)").font(.headline).lineLimit(1).truncationMode(.middle)
                 Text(mock.isLoop ? "Round 2 · the author answered" : "Reviewer finished")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .layoutPriority(-1)
             Spacer(minLength: Spacing.regular)
             if !mock.isLoop {
-                Button("Re-run reviewer") {}.buttonStyle(.kitQuiet).controlSize(.small)
+                Button("Re-run reviewer") {}.buttonStyle(.kitQuiet).controlSize(.small).fixedSize()
             }
-            Button("Read the spec") {}.buttonStyle(.kitSecondary).controlSize(.small)
+            Button("Read the spec") {}.buttonStyle(.kitSecondary).controlSize(.small).fixedSize()
         }
     }
 
@@ -312,7 +381,7 @@ struct SpecReviewReadableMockShot: View {
                 }
                 if mock.screen == .documentThread {
                     thread(question: Mock.documentQuestion, reply: Mock.documentReply,
-                           placeholder: Mock.documentPlaceholder)
+                           proposal: Mock.documentProposal, placeholder: Mock.documentPlaceholder)
                 }
                 Text(MarkdownView.inlineLabel(Mock.brief)).fixedSize(horizontal: false, vertical: true)
                 ForEach(Mock.theses, id: \.group) { group in
@@ -399,8 +468,9 @@ struct SpecReviewReadableMockShot: View {
     private var currentHeading: String {
         switch mock.screen {
         case .chapterEmpty: Mock.chapters[5].heading
-        case .cards, .cardsLoop: Mock.chapters[4].heading
-        default: Mock.chapters[3].heading
+        case .cards, .cardsLoop: Mock.fileHeading
+        case .other: Mock.otherHeading
+        default: Mock.exportHeading
         }
     }
 
@@ -421,7 +491,8 @@ struct SpecReviewReadableMockShot: View {
                         thread(question: Mock.ownerQuestion, reply: Mock.chapterReply,
                                placeholder: Mock.chapterPlaceholder)
                     }
-                    chapterText
+                    // Other is no part of the document: no text to fold.
+                    if mock.screen != .other { chapterText }
                     chapterFindings
                     if !mock.isLoop {
                         Button {} label: { Label("Viewed", systemImage: "circle") }
@@ -455,15 +526,23 @@ struct SpecReviewReadableMockShot: View {
         .kitRow(isSelected: current)
     }
 
-    /// The heading with its own Discuss (spec §4).
+    /// The heading with its own Discuss (spec §4). Other has no heading in
+    /// the document, so no chapter thread: its cards keep their own Discuss.
     private var chapterHead: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-            Text(currentHeading).font(.headline)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                Text(currentHeading).font(.headline)
+                if mock.screen == .other {
+                    Text("Findings that belong to no chapter").font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Spacer(minLength: Spacing.regular)
-            Button {} label: { Label("Discuss", systemImage: "bubble.left.and.bubble.right") }
-                .buttonStyle(.kitSecondary)
-                .controlSize(.small)
-                .help("Ask the assistant about this chapter")
+            if mock.screen != .other {
+                Button {} label: { Label("Discuss", systemImage: "bubble.left.and.bubble.right") }
+                    .buttonStyle(.kitSecondary)
+                    .controlSize(.small)
+                    .help("Ask the assistant about this chapter")
+            }
         }
     }
 
@@ -478,11 +557,12 @@ struct SpecReviewReadableMockShot: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: IconSize.chevron)
-                Text(empty ? "Section text" : "Section text · \(currentHeading == Mock.chapters[4].heading ? 96 : 84) words")
+                Text(empty ? "Section text" : "Section text · \(Mock.words(chapterBlocks)) words")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
             }
-            if !empty, !mock.isLoop {
+            // A loop's round-2 ask is open too: comments are still taken.
+            if !empty {
                 Label(Mock.commentHint, systemImage: "text.bubble")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -515,6 +595,10 @@ struct SpecReviewReadableMockShot: View {
                 }
             }
         }
+    }
+
+    private var chapterBlocks: [Mock.Block] {
+        currentHeading == Mock.fileHeading ? Mock.fileChapter : Mock.exportChapter
     }
 
     // MARK: - The rendered chapter
@@ -612,19 +696,22 @@ struct SpecReviewReadableMockShot: View {
     private var chapterFindings: some View {
         switch mock.screen {
         case .chapterRendered, .chapterComment, .chapterThread, .chapterRendering:
-            FindingCardMock(finding: Mock.differs(in: currentHeading))
+            FindingCardMock(finding: Mock.decidedAlone)
         case .chapterEmpty:
             Text("The reviewer found nothing to raise in this chapter.").foregroundStyle(.secondary)
         case .cards:
             FindingCardMock(finding: Mock.blindSpot)
-            FindingCardMock(finding: Mock.differs(in: currentHeading))
+            FindingCardMock(finding: Mock.differs)
             AgreedRowMock(agreed: Mock.agreedFolded, open: false)
             AgreedRowMock(agreed: Mock.agreedOpen, open: true)
         case .cardsLoop:
             FindingCardMock(finding: loopCard(Mock.blindSpot))
-            FindingCardMock(finding: loopCard(Mock.differs(in: currentHeading)))
+            FindingCardMock(finding: loopCard(Mock.differs))
             AgreedRowMock(agreed: Mock.agreedFolded, open: false)
             AgreedRowMock(agreed: Mock.agreedOpen, open: false)
+        case .other:
+            FindingCardMock(finding: Mock.otherBlindSpot)
+            FindingCardMock(finding: Mock.missing)
         case .stepsPlain, .stepsLoop, .documentThread:
             EmptyView()
         }
@@ -639,12 +726,18 @@ struct SpecReviewReadableMockShot: View {
 
     // MARK: - Discuss threads
 
-    private func thread(question: String, reply: String, placeholder: String) -> some View {
-        SpecReviewThreadView(
-            content: SpecReviewThreadContent(
-                entries: [.owner(id: "q", text: question), .assistant(id: "a", text: reply)],
-                isOpen: true
-            ),
+    /// The app's own thread view on static rows; a proposal shows its
+    /// **Add to review** under the assistant's offer.
+    private func thread(
+        question: String,
+        reply: String,
+        proposal: SpecReviewProposedFinding? = nil,
+        placeholder: String
+    ) -> some View {
+        var entries: [SpecReviewThreadEntry] = [.owner(id: "q", text: question), .assistant(id: "a", text: reply)]
+        if let proposal { entries.append(.finding(id: "f", proposal)) }
+        return SpecReviewThreadView(
+            content: SpecReviewThreadContent(entries: entries, isOpen: true),
             placeholder: placeholder,
             onSend: { _ in true },
             onAddToReview: { _ in },
