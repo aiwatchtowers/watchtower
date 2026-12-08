@@ -65,14 +65,23 @@ struct SpecReviewChaptersView: View {
         .accessibilityAddTraits(.isButton)
     }
 
+    /// Each chapter's range of the ask's full render, taken once per
+    /// rendered ask; empty until the render is done.
+    private var chapterRanges: [String: NSRange] {
+        guard let chapters = model.row?.result?.chapters else { return [:] }
+        let level = SpecReviewChapterText.chapterLevel(docType: model.ask.docType)
+        return model.asks.reviewDocuments.chapterRanges(chapters, askID: model.ask.id, level: level) ?? [:]
+    }
+
     @ViewBuilder
     private func detail(_ chapter: SpecReviewChapterVM?) -> some View {
         if let chapter {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
                     Text(chapter.heading.isEmpty ? "Untitled" : chapter.heading).font(.headline)
-                    if !chapter.excerpt.isEmpty {
-                        SpecReviewExcerpt(text: String(chapter.excerpt))
+                    // Other holds findings outside every chapter: no text.
+                    if chapter.key != SpecReviewChapterVM.otherKey {
+                        SpecReviewChapterDocument(asks: model.asks, ask: model.ask, chapter: chapter, range: chapterRanges[chapter.key])
                     }
                     if chapter.findings.isEmpty {
                         Text("The reviewer found nothing to raise in this chapter.")
@@ -116,30 +125,6 @@ struct SpecReviewChaptersView: View {
         .buttonStyle(.kitSecondary)
         .controlSize(.small)
         .help(chapter.viewed ? "Viewed — click to unmark" : "Mark this chapter Viewed")
-    }
-}
-
-/// The chapter's text, folded until the owner opens it.
-private struct SpecReviewExcerpt: View {
-    let text: String
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Text(text)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Spacing.regular)
-                .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.control))
-        } label: {
-            Text(expanded ? "Section text" : firstLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-    }
-
-    private var firstLine: String {
-        let line = text.split(separator: "\n").dropFirst().first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        return line.map { "Section text — \($0)" } ?? "Section text"
     }
 }
 

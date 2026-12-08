@@ -53,6 +53,9 @@ struct SpecReviewChapterVM: Equatable, Identifiable {
     let findings: [SpecReviewChapterFinding]
     let checks: [SpecReviewResult.Check]
     let viewed: Bool
+    /// The reviewer's byte range of the snapshot (Go's `Chapter`); 0 for Other.
+    var start = 0
+    var end = 0
 
     var id: String { key }
 }
@@ -98,7 +101,9 @@ final class SpecReviewModel {
     @ObservationIgnored let dbPool: DatabasePool
     @ObservationIgnored private let chatWrites: ChatWrites
     @ObservationIgnored let cli: WorkbenchCLI
-    @ObservationIgnored private let asks: OwnerAsksViewModel
+    /// The ask's draft and rendered snapshot; the chapter text writes its
+    /// margin comments there, as **Read the spec** does.
+    @ObservationIgnored let asks: OwnerAsksViewModel
     /// The app's embedded chats; nil: this screen has no Discuss threads.
     @ObservationIgnored let chats: EmbeddedChatCenter?
     /// The threads' app-lifetime half: open threads, questions to the
@@ -348,7 +353,9 @@ final class SpecReviewModel {
                 excerpt: Self.excerpt(of: ask.docSnapshot, chapter),
                 findings: findings { $0 == chapter.key },
                 checks: result.checks.filter { $0.chapter == chapter.key },
-                viewed: marks[chapter.key]?.state == .viewed
+                viewed: marks[chapter.key]?.state == .viewed,
+                start: chapter.start,
+                end: chapter.end
             )
         }
         let rest = findings { !inChapter($0) }
@@ -454,7 +461,11 @@ final class SpecReviewModel {
     /// the question answers and the note, which go with the marks.
     private var draft: OwnerAskDraft { asks.drafts.askDraft(for: ask.id) }
 
-    private var draftCommentCount: Int { draft.answer(for: ask).comments.count }
+    /// The draft's margin comments as the answer sends them — made in a
+    /// chapter or under **Read the spec** — for the Answer step's list.
+    var marginComments: [OwnerAskAnswer.Comment] { draft.answer(for: ask).comments }
+
+    private var draftCommentCount: Int { marginComments.count }
 
     /// N of **Request changes (N)**: every `comment` mark (Fix, Reviewer is
     /// right, Reopen, Comment) and every margin comment under Read the spec.
