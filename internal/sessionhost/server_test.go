@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -652,5 +653,57 @@ func TestServer_HostedChildKeepsDefaultSighup(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "survived") {
 		t.Fatalf("child survived SIGHUP: %q", out.String())
+	}
+}
+
+// headlessProbe asks what Claude Code asks at startup, then writes the first
+// n bytes it reads back, made visible by cat -v, to out (stdout when empty).
+func headlessProbe(n int, out string) string {
+	redirect := ""
+	if out != "" {
+		redirect = " > '" + out + "'"
+	}
+	return `stty raw -echo; printf '\033[?u\033[c'; ` +
+		`r=$(dd bs=1 count=` + strconv.Itoa(n) + ` 2>/dev/null | cat -v); printf 'GOT:%s:END\r\n' "$r"` + redirect + `; exec sleep 60`
+}
+
+func TestServer_DetachedSessionGetsTheTerminalQueryAnswers(t *testing.T) {
+	path := startServer(t, Options{})
+	// The probe reports through a FIFO: attaching a viewer to read its output
+	// would bind one, and a bound viewer answers for itself.
+	fifo := filepath.Join(t.TempDir(), "probe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, path)
+	want := "\x1b[?0u" + primaryDAReply
+	c.send(Launch, LaunchReq{
+		Row: 1, Run: "r1", Executable: "/bin/sh", Args: []string{"-c", headlessProbe(len(want), fifo)},
+		Cwd: os.TempDir(), Cols: 80, Rows: 24, Detach: true,
+	})
+	var info SessionInfo
+	if err := json.Unmarshal(c.expect(Launched), &info); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reap(t, path, info) })
+
+	got, err := os.ReadFile(fifo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "GOT:^[[?0u^[[?65;4;1;2;6;21;22;17;28c:END") {
+		t.Fatalf("probe read %q, want the host's answers to the queries", got)
+	}
+}
+
+func TestServer_BoundViewerAnswersItself(t *testing.T) {
+	path := startServer(t, Options{})
+	c := dial(t, path)
+	c.launch(1, headlessProbe(1, ""))
+	c.outputUntil(func(s string) bool { return strings.Contains(s, "\x1b[c") })
+	c.send(Input, []byte("X"))
+	got := c.outputUntil(func(s string) bool { return strings.Contains(s, ":END") })
+	if !strings.Contains(got, "GOT:X:END") {
+		t.Fatalf("output = %q, want the viewer's byte first: the host must not answer for a bound viewer", got)
 	}
 }

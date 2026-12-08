@@ -243,3 +243,52 @@ func TestModeTracker_ReplayKeepsOpenTitleLast(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestModeTracker_AnswersTheQueriesClaudeCodeWaitsFor(t *testing.T) {
+	var m ModeTracker
+	// Claude Code's startup probe: XTVERSION, kitty keyboard query, its own
+	// OSC, primary device attributes.
+	m.Observe([]byte("\x1b[>0q\x1b[?u\x1b]7501;?\x07\x1b[c"))
+	if got, want := string(m.TakeAnswers()), "\x1b[?0u"+primaryDAReply; got != want {
+		t.Fatalf("answers = %q, want %q", got, want)
+	}
+	if got := m.TakeAnswers(); got != nil {
+		t.Fatalf("second take = %q, want nothing", got)
+	}
+}
+
+func TestModeTracker_KeyboardQueryAnswersTheCurrentFlags(t *testing.T) {
+	var m ModeTracker
+	m.Observe([]byte("\x1b[>5u\x1b[?u\x1b[<u\x1b[?u"))
+	if got, want := string(m.TakeAnswers()), "\x1b[?5u\x1b[?0u"; got != want {
+		t.Fatalf("answers = %q, want %q", got, want)
+	}
+}
+
+func TestModeTracker_QueriesSplitAcrossReads(t *testing.T) {
+	var m ModeTracker
+	for _, p := range []string{"\x1b[", "?", "u\x1b[0", "c"} {
+		m.Observe([]byte(p))
+	}
+	if got, want := string(m.TakeAnswers()), "\x1b[?0u"+primaryDAReply; got != want {
+		t.Fatalf("answers = %q, want %q", got, want)
+	}
+}
+
+func TestModeTracker_NoAnswerForOtherSequences(t *testing.T) {
+	var m ModeTracker
+	// SGR reset, DA1 with a nonzero parameter, DA2, a DEC mode, a CSI u
+	// without a prefix and RIS: the host answers none of them.
+	m.Observe([]byte("\x1b[0m\x1b[1c\x1b[>c\x1b[?2004h\x1b[25u\x1bc"))
+	if got := m.TakeAnswers(); got != nil {
+		t.Fatalf("answers = %q, want none", got)
+	}
+}
+
+func TestModeTracker_AnswersAreBounded(t *testing.T) {
+	var m ModeTracker
+	m.Observe([]byte(strings.Repeat("\x1b[c", 1000)))
+	if got := len(m.TakeAnswers()); got > maxAnswers || got == 0 {
+		t.Fatalf("answers = %d bytes, want 1..%d", got, maxAnswers)
+	}
+}

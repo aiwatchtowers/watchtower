@@ -40,6 +40,7 @@ type ModeTracker struct {
 	pending  []byte
 	keyboard [2]keyboardMode // [0] the normal screen, [1] the alternate one
 	alt      bool            // the alternate screen is active
+	answers  []byte          // replies to queries not taken yet (TakeAnswers)
 }
 
 // Observe feeds output bytes to the tracker.
@@ -96,10 +97,17 @@ func (m *ModeTracker) parse(s []byte) (int, bool) {
 			m.keyboardSequence(s[2], pars)
 		}
 		return n, complete
+	case 'c', '0':
+		return m.primaryDA(s)
 	default:
 		return 2, true
 	}
 	n, pars, final, complete := csiParams(s)
+	if complete && final == 'u' {
+		// Kitty keyboard query: SwiftTerm answers the current flags.
+		m.answer("\x1b[?" + strconv.Itoa(m.keyboard[m.screen()].flags) + "u")
+		return n, true
+	}
 	if !complete || final != 'h' && final != 'l' {
 		return n, complete
 	}
@@ -117,6 +125,52 @@ func (m *ModeTracker) parse(s []byte) (int, bool) {
 		m.state[p] = on
 	}
 	return n, true
+}
+
+// primaryDA reads CSI c and CSI 0 c (s[2] is 'c' or '0'): the primary device
+// attributes request, which SwiftTerm answers. Any other sequence that starts
+// with 0 is skipped past its CSI, as before.
+func (m *ModeTracker) primaryDA(s []byte) (int, bool) {
+	if s[2] == 'c' {
+		m.answer(primaryDAReply)
+		return 3, true
+	}
+	if len(s) < 4 {
+		return 0, false
+	}
+	if s[3] == 'c' {
+		m.answer(primaryDAReply)
+		return 4, true
+	}
+	return 2, true
+}
+
+// primaryDAReply is SwiftTerm's answer to the primary device attributes
+// request under the app's terminal options (termName xterm-256color, sixel
+// reported): a VT525 with sixel, 132 columns, printer, DECSERA, horizontal
+// scrolling, ANSI color, state interrogation and rectangular editing.
+const primaryDAReply = "\x1b[?65;4;1;2;6;21;22;17;28c"
+
+// maxAnswers bounds the replies one Observe call collects, so output that
+// repeats a query cannot make the host write without bound.
+const maxAnswers = 4 << 10
+
+// answer records the terminal's reply to a query in the output.
+func (m *ModeTracker) answer(reply string) {
+	if len(m.answers)+len(reply) <= maxAnswers {
+		m.answers = append(m.answers, reply...)
+	}
+}
+
+// TakeAnswers returns, and forgets, the replies a terminal would have sent to
+// the queries observed since the last call, in stream order: the kitty
+// keyboard query (CSI ? u) and the primary device attributes (CSI c), the two
+// Claude Code waits for before it switches the keyboard protocol on. The host
+// sends them only while no viewer is bound, since a bound viewer answers itself.
+func (m *ModeTracker) TakeAnswers() []byte {
+	a := m.answers
+	m.answers = nil
+	return a
 }
 
 // csiParams reads a CSI sequence with a one-byte prefix (s[2]): its length,
