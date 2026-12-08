@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -114,8 +115,8 @@ func sessionInstructionsOf(t *testing.T, e *twinEnv) string {
 	return got
 }
 
-// The instruction cannot be read: the item is decided without it, one log
-// line names the item, nothing parks.
+// The instructions cannot be read: the item is decided without them, a log
+// line per failed read names the item, nothing parks.
 func TestLiveDecide_InstructionReadFailsDecidesWithout(t *testing.T) {
 	e := newTwinEnv(t)
 	gen := &replyGenerator{reply: sqliteReply}
@@ -131,8 +132,15 @@ func TestLiveDecide_InstructionReadFailsDecidesWithout(t *testing.T) {
 	if got := string(decidePayload(t, gen.users[0])["session_instructions"]); got != strconv.Quote(mergeFact) {
 		t.Fatalf("session_instructions = %s, want only the merge fact", got)
 	}
-	if len(*logs) != 1 || !strings.Contains((*logs)[0], fmt.Sprintf("item %d", itemID)) {
-		t.Fatalf("logs = %q, want one line naming item %d", *logs, itemID)
+	// The table is gone, so the project goal's read fails too: one line each.
+	if len(*logs) != 2 || !strings.Contains((*logs)[0], "session instruction") ||
+		!strings.Contains((*logs)[1], "project goal") {
+		t.Fatalf("logs = %q, want the session instruction line and the project goal line", *logs)
+	}
+	for _, line := range *logs {
+		if !strings.Contains(line, fmt.Sprintf("item %d", itemID)) {
+			t.Fatalf("log %q does not name item %d", line, itemID)
+		}
 	}
 }
 
@@ -150,6 +158,83 @@ func TestLiveDecide_InstructionReadFailsContractItemRetried(t *testing.T) {
 	it := e.item(itemID)
 	if it.State != "queued" || it.Attempts != 1 || !strings.Contains(it.Error, "instruction") {
 		t.Fatalf("item = %s attempts %d error %q, want a failed attempt naming the instruction", it.State, it.Attempts, it.Error)
+	}
+	if len(gen.users) != 0 {
+		t.Fatalf("model calls = %d, want none", len(gen.users))
+	}
+	if status, _ := e.askAnswer(askID); status != "open" {
+		t.Fatalf("ask = %s, want open", status)
+	}
+}
+
+// The project goal opens the block, before the target's and the session's
+// texts; alone, it is the only line before the merge fact.
+func TestLiveContext_ProjectGoalFirst(t *testing.T) {
+	e := newTwinEnv(t)
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "target", RefID: e.target, ArmedAt: time.Now(), ArmedBy: "cli"}))
+	e.must(e.db.SetWatchmanInstruction("workbench", e.wb, "finish the ticket: green CI, merged PR"))
+	e.must(e.db.SetWatchmanInstruction("target", e.target, "ship task 3 only"))
+	e.must(e.db.SetWatchmanInstruction("session", e.session, "ask me before touching the schema"))
+	want := "Project: finish the ticket: green CI, merged PR\nTarget: ship task 3 only\n" +
+		"Session: ask me before touching the schema\n" + mergeFact
+	if got := sessionInstructionsOf(t, e); got != want {
+		t.Fatalf("session_instructions = %q, want %q", got, want)
+	}
+
+	// The project goal only.
+	_, err := e.db.DeleteWatchmanArming("target", e.target)
+	e.must(err)
+	e.must(e.db.SetWatchmanInstruction("session", e.session, ""))
+	if got := sessionInstructionsOf(t, e); got != "Project: finish the ticket: green CI, merged PR\n"+mergeFact {
+		t.Fatalf("session_instructions = %q", got)
+	}
+}
+
+// breakProjectRead makes only the project goal's read fail; the target and
+// session texts stay readable.
+func breakProjectRead(t *testing.T, _ *twinEnv) {
+	t.Helper()
+	prev := readProjectGoal
+	readProjectGoal = func(*db.DB, int64) (string, error) { return "", errors.New("acme: injected read failure") }
+	t.Cleanup(func() { readProjectGoal = prev })
+}
+
+// The project goal cannot be read: the item is decided with the target and
+// session texts, and one log line says it went without its project goal.
+func TestLiveDecide_ProjectReadFailsKeepsTheOthers(t *testing.T) {
+	e := newTwinEnv(t)
+	e.must(e.db.SetWatchmanInstruction("session", e.session, "ask me before touching the schema"))
+	gen := &replyGenerator{reply: sqliteReply}
+	logs := e.liveDecide(gen)
+	_, itemID := e.question("Which store?")
+	breakProjectRead(t, e)
+	e.run()
+	wantOutcome(t, e.item(itemID), OutcomeAnswered)
+	if len(gen.users) != 1 {
+		t.Fatalf("model calls = %d, want 1", len(gen.users))
+	}
+	want := "Session: ask me before touching the schema\n" + mergeFact
+	if got := string(decidePayload(t, gen.users[0])["session_instructions"]); got != strconv.Quote(want) {
+		t.Fatalf("session_instructions = %s, want %q", got, want)
+	}
+	if len(*logs) != 1 || !strings.Contains((*logs)[0], "decided without its project goal") ||
+		!strings.Contains((*logs)[0], fmt.Sprintf("item %d", itemID)) {
+		t.Fatalf("logs = %q, want one project-goal line naming item %d", *logs, itemID)
+	}
+}
+
+// A contract item is never decided without its project goal: a failed
+// read fails the attempt and the model is not called.
+func TestLiveDecide_ProjectReadFailsContractItemRetried(t *testing.T) {
+	e := newTwinEnv(t)
+	gen := &replyGenerator{reply: sqliteReply}
+	e.liveDecide(gen)
+	askID, itemID := e.question("Which store for docs/inventory/workbench.md?")
+	breakProjectRead(t, e)
+	e.run()
+	it := e.item(itemID)
+	if it.State != "queued" || it.Attempts != 1 || !strings.Contains(it.Error, "project goal") {
+		t.Fatalf("item = %s attempts %d error %q, want a failed attempt naming the project goal", it.State, it.Attempts, it.Error)
 	}
 	if len(gen.users) != 0 {
 		t.Fatalf("model calls = %d, want none", len(gen.users))
