@@ -1074,6 +1074,8 @@ func TestAnswerFromDecision(t *testing.T) {
 		{"two fold-equal options", yesQ, "YES", nil},
 		{"two fold-equal options, one question of several", yesTwo, "Ship?: YES\nQ2: later", nil},
 		{"two fold-equal options in a multi-choice part", yesMulti, "YES, No", nil},
+		{"a fold-equal part beside free text", yesMulti, "YES, but only in staging", []asks.QuestionAnswer{
+			{ID: "ym", Labels: []string{}, Other: "YES, but only in staging"}}},
 		{"an exact option beside a fold-equal one", yesTwo, "Ship?: yes\nQ2: later", []asks.QuestionAnswer{
 			{ID: "y", Labels: []string{"yes"}}, {ID: "q2", Labels: []string{}, Other: "later"}}},
 		{"multi labels in another case", multi, "csv, Json", []asks.QuestionAnswer{{ID: "m", Labels: []string{"CSV", "JSON"}}}},

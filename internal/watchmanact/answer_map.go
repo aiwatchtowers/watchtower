@@ -110,8 +110,10 @@ func optionLabel(q asks.Question, text string) (string, bool) {
 // foldAmbiguous reports an answer that names no option of q exactly but
 // folds equal to several (spec 2026-12-08-watchman-held-handover §5a): a bad
 // reply, refused rather than stored as "Other". On a multi-choice question
-// each comma-separated part is checked the same way. textAnswer never asks:
-// its park or hand-back text is never a short option label.
+// a comma-separated list is refused when every part names an option and one
+// of them is ambiguous; a part that names no option makes the reply free
+// text, as before. textAnswer never asks: its park or hand-back text is never
+// a short option label.
 func foldAmbiguous(q asks.Question, text string) bool {
 	if _, ok := optionLabel(q, text); ok {
 		return false
@@ -119,14 +121,20 @@ func foldAmbiguous(q asks.Question, text string) bool {
 	if foldsToSeveral(q, text) {
 		return true
 	}
-	if q.Multi {
-		for _, part := range strings.Split(text, ",") {
-			if _, ok := optionLabel(q, part); !ok && foldsToSeveral(q, part) {
-				return true
-			}
-		}
+	if !q.Multi {
+		return false
 	}
-	return false
+	ambiguous := false
+	for _, part := range strings.Split(text, ",") {
+		if _, ok := optionLabel(q, part); ok {
+			continue
+		}
+		if !foldsToSeveral(q, part) {
+			return false
+		}
+		ambiguous = true
+	}
+	return ambiguous
 }
 
 // foldsToSeveral reports text equal, case folded, to two or more of q's
