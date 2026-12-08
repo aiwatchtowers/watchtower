@@ -201,7 +201,8 @@ final class SessionChatViewModel {
     private(set) var chat: SessionChat?
     /// When the hub wrote the shown chat, while it is the kept copy; nil for the record itself.
     private(set) var keptAt: Date?
-    /// 60 s went by with no record: the Mac may be asleep.
+    /// 60 s went by with no record: the Mac may be asleep. With a kept copy
+    /// shown the screen keeps it and adds the hint beside its "as of" line.
     private(set) var waitingTooLong = false
     private(set) var waitingForKeys = false
     /// Lines this phone sent whose outbox row is gone (the Mac applied
@@ -302,8 +303,11 @@ final class SessionChatViewModel {
         patience?.cancel()
         patience = nil
         waitingTooLong = false
-        if chat == nil { startPatience() }
+        if !hasRecord { startPatience() }
     }
+
+    /// The tower's record is on screen (not nothing, not the kept copy).
+    private var hasRecord: Bool { chat != nil && keptAt == nil }
 
     /// The screen went away: stop asking.
     func disappeared() {
@@ -323,8 +327,9 @@ final class SessionChatViewModel {
         patience = Task { [weak self] in
             await sleep(limit)
             guard !Task.isCancelled else { return }
-            self?.waitingTooLong = self?.chat == nil
-            if self?.waitingTooLong == true { self?.logWaitingTooLong() }
+            guard let self else { return }
+            waitingTooLong = !hasRecord
+            if waitingTooLong { logWaitingTooLong() }
         }
     }
 
@@ -333,11 +338,14 @@ final class SessionChatViewModel {
     /// the open finishes when the record arrives.
     func newestBubbleAppeared() {
         guard open.start != nil, !open.finished else { return }
-        if open.tapToRecordMs != nil {
-            finishOpen(firstFrameMs: open.keptFrameMs ?? elapsedMs(), abandonedMs: nil)
-        } else if keptAt != nil, open.keptFrameMs == nil {
+        // The source is what is on screen: a record that arrived and went away
+        // before its bubble was drawn leaves the kept copy's frame.
+        if keptAt != nil, open.keptFrameMs == nil {
             open.keptFrameMs = elapsedMs()
             timingSource = .kept
+        }
+        if open.tapToRecordMs != nil {
+            finishOpen(firstFrameMs: open.keptFrameMs ?? elapsedMs(), abandonedMs: nil)
         }
     }
 
@@ -395,9 +403,9 @@ final class SessionChatViewModel {
         firstFrameFromLocalRow()
     }
 
-    /// The kept copy is on screen before the record: its own rows may be its first frame.
+    /// The kept copy is on screen, before the record or after it went away: its own rows may be its first frame.
     private func keptArrived(_ kept: SessionChat) {
-        guard open.start != nil, !open.finished, open.tapToRecordMs == nil, open.keptFrameMs == nil else { return }
+        guard open.start != nil, !open.finished, open.keptFrameMs == nil else { return }
         feedEntriesEmpty = !kept.entries.contains(where: WorkchatAgents.isDialog)
         firstFrameFromLocalRow()
     }
@@ -503,30 +511,33 @@ final class SessionChatViewModel {
                 .removeDuplicates()
             },
             onWaitingForKeys: { [weak self] in self?.waitingForKeys = true },
-            onChange: { [weak self] shown in
-                if let stamp = shown.unopenable { self?.dropKept(recordName: recordName, stamp) }
-                self?.chat = shown.chat
-                self?.keptAt = shown.keptAt
-                if let value = shown.chat {
-                    if shown.keptAt == nil { self?.recordArrived(value) } else { self?.keptArrived(value) }
-                    self?.waitingTooLong = false
-                    self?.patience?.cancel()
-                    self?.patience = nil
-                    self?.dropShownSent()
-                } else if self?.shown == true, self?.patience == nil {
-                    // The record went away under an open screen, with no kept copy.
-                    self?.startPatience()
+            onChange: { [weak self] read in
+                guard let self else { return }
+                if let stamp = read.unopenable { dropKept(recordName: recordName, stamp) }
+                chat = read.chat
+                keptAt = read.keptAt
+                if let record = read.chat, read.keptAt == nil {
+                    recordArrived(record)
+                    waitingTooLong = false
+                    patience?.cancel()
+                    patience = nil
+                } else {
+                    if let kept = read.chat { keptArrived(kept) }
+                    // No record (none yet, or it went away under an open screen): its wait runs,
+                    // whether or not a kept copy is shown.
+                    if shown, patience == nil { startPatience() }
                 }
-                self?.waitingForKeys = false
+                dropShownSent()
+                waitingForKeys = false
             }
         )
     }
 
     /// Drops a kept copy that no longer opens, outside the observation (its
     /// read is read-only); the observation then reads none.
-    private func dropKept(recordName: String, _ stamp: Shown.Stamp) {
+    private func dropKept(recordName: String, _ stamp: KeptChatStamp) {
         let store = store
-        Task.detached {
+        Task.detached(priority: .utility) {
             do {
                 try store.dropKeptChat(recordName: recordName, epoch: stamp.epoch, seq: stamp.seq)
             } catch {
@@ -536,48 +547,49 @@ final class SessionChatViewModel {
     }
 
     /// What the screen shows: the record, else its kept copy.
-    struct Shown: Equatable, Sendable {
-        struct Stamp: Equatable, Sendable {
-            let epoch: UInt32
-            let seq: Int64
-        }
-
+    struct ShownChat: Equatable, Sendable {
         var chat: SessionChat?
         /// Set when `chat` is the kept copy.
         var keptAt: Date?
         /// A kept copy that no longer opens (keys rotated): the screen drops it.
-        var unopenable: Stamp?
+        var unopenable: KeptChatStamp?
+    }
+
+    /// The decode cache's key of a kept copy (beside the record's own key); its version is the stamp's seq.
+    nonisolated static func keptCacheKey(recordName: String, epoch: UInt32) -> String {
+        "\(recordName)#kept-\(epoch)"
     }
 
     /// The record when there is one (the record always wins), else the kept
-    /// copy, from an already-open database inside the observation. A locked
-    /// keychain throws, as for the record: nothing is dropped.
+    /// copy, from an already-open database inside the observation. The kept
+    /// envelope is opened only on a cache miss for its stamp, so a write of
+    /// another kind costs one row read. A locked keychain throws, as for the
+    /// record: nothing is dropped, nothing cached.
     nonisolated static func readShown(
         recordName: String,
         from db: Database,
         store: ReplicaStore,
         cache: ReplicaDecodeCache = ReplicaDecodeCache(),
         probe: DecodeProbe? = nil
-    ) throws -> Shown {
+    ) throws -> ShownChat {
         if let chat = try read(recordName: recordName, from: db, store: store, cache: cache, probe: probe) {
-            return Shown(chat: chat)
+            return ShownChat(chat: chat)
         }
-        switch try store.keptChat(recordName: recordName, from: db) {
-        case .none:
-            return Shown()
-        case let .unopenable(epoch, seq):
-            return Shown(unopenable: Shown.Stamp(epoch: epoch, seq: seq))
-        case let .kept(kept):
-            // Its own cache entry, keyed by the kept envelope's (epoch, seq).
-            let chat: SessionChat? = cache.value("\(recordName)#kept-\(kept.epoch)", version: kept.seq) {
+        guard let stamp = try store.keptChatStamp(recordName: recordName, from: db) else { return ShownChat() }
+        return try cache.value(keptCacheKey(recordName: recordName, epoch: stamp.epoch), version: stamp.seq) {
+            switch try store.keptChat(recordName: recordName, from: db) {
+            case .none:
+                return ShownChat()
+            case let .unopenable(epoch, seq):
+                return ShownChat(unopenable: KeptChatStamp(epoch: epoch, seq: seq))
+            case let .kept(kept):
                 do {
-                    return try SessionChat.decode(payload: kept.payload)
+                    return ShownChat(chat: try SessionChat.decode(payload: kept.payload), keptAt: kept.keptAt)
                 } catch {
                     logger.warning("undecodable kept \(recordName, privacy: .public) skipped")
-                    return nil
+                    return ShownChat()
                 }
             }
-            return Shown(chat: chat, keptAt: chat == nil ? nil : kept.keptAt)
         }
     }
 

@@ -308,7 +308,7 @@ struct WorkchatView: View {
         }
         // The phone's kept copy until the tower's fresh one replaces it in place.
         if let keptAt = chat.keptAt {
-            KeptChatCaption(keptAt: keptAt)
+            KeptChatCaption(keptAt: keptAt, waitingTooLong: chat.waitingTooLong)
         }
     }
 

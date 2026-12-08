@@ -313,6 +313,43 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
+    func testARecordGoneBeforeItsBubbleLeavesTheKeptFrame() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, record arrived, kept bubble drawn.
+        let model = model(demo.store, script: [100, 100.02, 100.5], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+        // The record goes away before its bubble was drawn: the kept copy is what is on screen.
+        try await demo.deleteChat("session_chat-11")
+        try await pollBounded({ model.keptAt != nil }, "no fall back to the kept copy")
+        model.newestBubbleAppeared()
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .kept, "the source is what was drawn")
+        XCTAssertEqual(timing.tapToRecordMs, 20, "still the record's arrival")
+        XCTAssertEqual(timing.decodeMs, 7)
+        XCTAssertEqual(timing.firstFrameMs, 500)
+        sleeps.releaseAll()
+    }
+
+    func testTheWaitLineIsLoggedForAnOpenOnAKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(demo.store, script: [100, 100.05, 160], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        try await pollBounded({ sleeps.registrations >= 1 }, "no wait for the record")
+        sleeps.releaseAll()
+        try await pollBounded({ model.waitingTooLong }, "never waited too long")
+        XCTAssertEqual(model.waitingTooLongLogs, 1, "the tower not answering is logged under a kept copy too")
+        XCTAssertNil(timings.last, "the open still waits for the record")
+        model.disappeared()
+    }
+
     func testTheNextRequestCarriesTheNumbersOnce() async throws {
         let store = try makePoolStore()
         let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)

@@ -281,10 +281,80 @@ final class SessionChatWiringTests: XCTestCase {
         try await demo.deleteChat("session_chat-11")
         try await poll({ model.keptAt != nil }, "the screen did not fall back to the kept copy")
         XCTAssertEqual(model.chat?.entries.map(\.id), ["e1", "e2", "e3", "e4", "e5"], "not blanked")
-        XCTAssertEqual(releases.count, waitsBefore, "no wait for a screen that still shows the chat")
+        try await poll({ releases.count > waitsBefore }, "the wait for the record did not restart")
         XCTAssertFalse(model.waitingTooLong)
         model.disappeared()
         releases.forEach { $0.resume() }
+    }
+
+    func testTheWaitForTheRecordRunsUnderAKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await poll({ model.keptAt != nil && !releases.isEmpty }, "no kept copy, or no wait for the record")
+        releases.forEach { $0.resume() }
+        releases = []
+        try await poll({ model.waitingTooLong }, "a kept copy hid that the tower is not answering")
+        XCTAssertNotNil(model.keptAt, "the kept chat stays on screen beside the hint")
+        XCTAssertEqual(model.chat?.entries.count, 5)
+
+        try await demo.resendChat(now: now)
+        try await poll({ model.keptAt == nil }, "the record never arrived")
+        XCTAssertFalse(model.waitingTooLong, "the record clears the hint")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testAKeptCopyThatNoLongerOpensIsDroppedAndTheScreenWaits() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        // Keys rotated: the kept envelope no longer opens.
+        let writer = try XCTUnwrap(demo.store.reader as? any DatabaseWriter)
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE kept_chats SET envelope = X'00' || substr(envelope, 2) WHERE record_name = 'session_chat-11'")
+        }
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        let store = demo.store
+        let keptRows: () -> Int? = {
+            try? store.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM kept_chats WHERE record_name = 'session_chat-11'") }
+        }
+        try await pollBounded({ keptRows() == 0 }, "the unopenable kept row was not dropped")
+        XCTAssertNil(model.chat, "nothing to show")
+        XCTAssertNil(model.keptAt)
+        try await poll({ !releases.isEmpty }, "no wait for the record")
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    func testAWriteOfAnotherRecordDoesNotOpenTheKeptEnvelopeAgain() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let name = "session_chat-11"
+        let cache = ReplicaDecodeCache()
+        func shown() async throws -> SessionChatViewModel.ShownChat {
+            try await demo.store.reader.read { try SessionChatViewModel.readShown(recordName: name, from: $0, store: demo.store, cache: cache) }
+        }
+        let first = try await shown()
+        XCTAssertNotNil(first.keptAt)
+        let stamp = try await demo.store.reader.read { try demo.store.keptChatStamp(recordName: name, from: $0) }
+        let key = SessionChatViewModel.keptCacheKey(recordName: name, epoch: try XCTUnwrap(stamp).epoch)
+        XCTAssertEqual(cache.decodes(key), 1)
+        // Another chat's record changes the kind's stamp; the kept copy of this one is unchanged.
+        try await demo.hub.save([DemoSeed.record(kind: .sessionChat, id: 10, json: DemoSeed.workingChatPayload(now: now), modifiedAt: now)])
+        try await demo.sync()
+        let second = try await shown()
+        XCTAssertEqual(second, first)
+        XCTAssertEqual(cache.decodes(key), 1, "the kept envelope was opened again")
     }
 
     func testKeptCaptionReadsAsOf() {

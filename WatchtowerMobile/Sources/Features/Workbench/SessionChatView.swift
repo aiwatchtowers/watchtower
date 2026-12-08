@@ -102,7 +102,7 @@ struct SessionChatView: View {
                         .onAppear { if entry.id == entries.last?.id { viewModel.newestBubbleAppeared() } }
                 }
                 if let keptAt = viewModel.keptAt {
-                    KeptChatCaption(keptAt: keptAt)
+                    KeptChatCaption(keptAt: keptAt, waitingTooLong: viewModel.waitingTooLong)
                 }
             }
             .padding(.horizontal, Spacing.large)
@@ -124,16 +124,24 @@ enum SessionChatText {
 }
 
 /// The "as of" line under the phone's kept copy of a chat, shown until the
-/// tower's fresh one replaces it.
+/// tower's fresh one replaces it; past the wait limit with no fresh one, the
+/// "Is it awake?" hint under it (the kept chat stays).
 struct KeptChatCaption: View {
     let keptAt: Date
+    let waitingTooLong: Bool
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
-            Text(SessionChatText.keptAsOf(keptAt, now: context.date))
+        VStack(spacing: Spacing.compact) {
+            TimelineView(.everyMinute) { context in
+                Text(SessionChatText.keptAsOf(keptAt, now: context.date))
+            }
+            if waitingTooLong {
+                Text(SessionChatText.tooLong)
+            }
         }
         .font(TypeScale.meta)
         .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
     }
 }
