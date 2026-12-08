@@ -124,7 +124,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(stale.stage, .sent)
         XCTAssertEqual(stale.current, "Sent to your tower")
         XCTAssertEqual(stale.waitingLine, "Waiting for your tower")
-        XCTAssertEqual(stale.steps.map(\.state), [.current, .todo, .todo])
+        XCTAssertEqual(stale.steps.map(\.state), [.current, .todo])
         XCTAssertNil(stale.openSessionID)
 
         let fresh = try XCTUnwrap(try form(400, try snapshot(fixture.store), fixture.starter).progress)
@@ -134,15 +134,19 @@ final class StartSheetWiringTests: XCTestCase {
 
     /// The stages follow the echoes: received → picked up, applied with a
     /// session id → starting, the record live with a reported state → Open
-    /// session.
+    /// session. Picked up and starting are one step, "Starting <agent>":
+    /// applied and the live record arrive together, so a step of its own
+    /// between them never shows (#2724).
     func testTheStagesFollowTheMacsEchoes() async throws {
         let fixture = try await makeFixture()
         try await fixture.starter.start(targetID: 400, params: try startParams(400))
 
         try await echo(fixture, .received)
         let picked = try XCTUnwrap(try form(400, try snapshot(fixture.store), fixture.starter).progress)
-        XCTAssertEqual(picked.current, "Tower picked it up")
-        XCTAssertEqual(picked.steps.map(\.state), [.done, .current, .todo])
+        XCTAssertEqual(picked.stage, .pickedUp)
+        XCTAssertEqual(picked.current, "Starting Claude Code", "the tower took it: the launch step is the one in progress")
+        XCTAssertEqual(picked.steps.map(\.title), ["Sent to your tower", "Starting Claude Code"])
+        XCTAssertEqual(picked.steps.map(\.state), [.done, .current])
 
         try await echo(fixture, .applied, result: ["session_id": .integer(90), "stage": .string("starting")])
         try await poll({ fixture.starter.attempts[400]?.applied == true }, "the applied observer reached the starter")
@@ -150,6 +154,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertTrue(replica.pending.isEmpty, "applied removed the row")
         XCTAssertEqual(try form(400, replica, fixture.starter).progress?.stage, .starting(sessionID: 90))
         XCTAssertEqual(try form(400, replica, fixture.starter).progress?.current, "Starting Claude Code")
+        XCTAssertEqual(try form(400, replica, fixture.starter).progress?.steps.map(\.state), [.done, .current])
 
         replica.sessions.append(try session(90, target: 400, ["state_kind": "not_started", "live": true]))
         XCTAssertEqual(try form(400, replica, fixture.starter).progress?.stage, .starting(sessionID: 90), "not_started is not open yet")
@@ -159,7 +164,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(open.stage, .open(sessionID: 90))
         XCTAssertEqual(open.openSessionID, 90)
         XCTAssertEqual(open.current, "Open session")
-        XCTAssertEqual(open.steps.map(\.state), [.done, .done, .done])
+        XCTAssertEqual(open.steps.map(\.state), [.done, .done])
 
         // Open session ends the start: the target's sheet starts fresh.
         try fixture.starter.clear(targetID: 400)
@@ -347,11 +352,11 @@ final class StartSheetWiringTests: XCTestCase {
         let fixture = try await makeFixture()
         try await fixture.starter.start(targetID: 400, params: try startParams(400))
         try await echo(fixture, .received)
-        XCTAssertEqual(try form(400, try snapshot(fixture.store), fixture.starter).progress?.current, "Tower picked it up")
-        XCTAssertEqual(try form(400, try snapshot(fixture.store), fixture.starter).progress?.current, "Tower picked it up")
+        XCTAssertEqual(try form(400, try snapshot(fixture.store), fixture.starter).progress?.stage, .pickedUp)
+        XCTAssertEqual(try form(400, try snapshot(fixture.store), fixture.starter).progress?.stage, .pickedUp)
 
         let relaunched = SessionStarter.sending(through: fixture.outbox, store: fixture.store)
-        XCTAssertEqual(try form(400, try snapshot(fixture.store), relaunched).progress?.current, "Tower picked it up")
+        XCTAssertEqual(try form(400, try snapshot(fixture.store), relaunched).progress?.stage, .pickedUp)
 
         let applied = try XCTUnwrap(fixture.store.pendingActions().first).action
         var echo = applied
@@ -614,7 +619,7 @@ final class StartSheetWiringTests: XCTestCase {
         let failed = try XCTUnwrap(try form(400, try snapshot(fixture.store), fixture.starter).progress)
         XCTAssertEqual(failed.failure, "Claude Code was not found on the tower")
         XCTAssertEqual(failed.caption, "Claude Code was not found on the tower")
-        XCTAssertEqual(failed.steps.map(\.state), [.todo, .todo, .todo])
+        XCTAssertEqual(failed.steps.map(\.state), [.todo, .todo])
         XCTAssertEqual(try fixture.store.pendingActions().count, 1, "nothing retried on its own")
 
         let row = try XCTUnwrap(failed.failedRow)
@@ -983,7 +988,7 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertNil(progress.openSessionID, "no record to open yet")
         XCTAssertEqual(progress.notice, SessionStartText.checkOnTower)
         XCTAssertEqual(progress.caption, SessionStartText.checkOnTower)
-        XCTAssertEqual(progress.steps.map(\.state), [.done, .done, .waiting], "nothing shows as in progress")
+        XCTAssertEqual(progress.steps.map(\.state), [.done, .waiting], "nothing shows as in progress")
         XCTAssertFalse(progress.toneUses.contains { $0.element.hasPrefix("start step Starting") })
 
         var late = replica
