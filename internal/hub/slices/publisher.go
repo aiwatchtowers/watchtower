@@ -135,10 +135,12 @@ type Config struct {
 	// publisher's cycle and must not wait on a push.
 	OnAlertSaved func(key string, fields secure.WorkAlertFields, savedAt time.Time)
 	// OnSaved (nil = none) is called for every record a cycle saved, after
-	// its state write, with its kind, item id and the save's time (the
-	// session chat's open timing line). It runs on the publisher's cycle and
-	// must not block.
-	OnSaved func(kind Kind, id string, at time.Time)
+	// its state commit, with its kind, item id and the save's time; and with
+	// unchanged true for every record the cycle read that was already
+	// published as it is (no write). It is the session chat's open timing
+	// line. It runs on the publisher's cycle, under cycleMu, so it must not
+	// block nor call back into the publisher.
+	OnSaved func(kind Kind, id string, at time.Time, unchanged bool)
 	// Away is the work-alert policy's owner-away input Resignal re-checks
 	// (nil = always away; an error reads as away).
 	Away platform.Away
@@ -1042,6 +1044,9 @@ func (p *Publisher) diffItems(k Kind, items []Item, known map[string]state.Slice
 		hash := itemHash(it)
 		resig := resignal[it.ID]
 		if prev, ok := known[name]; ok && prev.Hash == hash && !resig {
+			if p.c.OnSaved != nil {
+				p.c.OnSaved(k, it.ID, p.clock(), true)
+			}
 			continue
 		}
 		rec, err := p.seal(k, name, it)
@@ -1139,7 +1144,7 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 	p.alertsSaved(done, at)
 	if p.c.OnSaved != nil {
 		for _, d := range done {
-			p.c.OnSaved(k, d.id, at)
+			p.c.OnSaved(k, d.id, at, false)
 		}
 	}
 	return true, nil

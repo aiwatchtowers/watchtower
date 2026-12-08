@@ -2,6 +2,8 @@ package slices
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -278,7 +280,10 @@ func TestOnSavedSeesEachSavedRecordAfterItsStateWrite(t *testing.T) {
 	src.set(alertItem(t, "ask-7", "Deploy?"))
 	var got []string
 	var at time.Time
-	p := r.publisherWith(Config{OnSaved: func(k Kind, id string, when time.Time) {
+	p := r.publisherWith(Config{OnSaved: func(k Kind, id string, when time.Time, unchanged bool) {
+		if unchanged {
+			return
+		}
 		if known, _ := r.st.SliceHashes(string(k)); known["ask_alert-"+id].Hash == "" {
 			t.Error("OnSaved before the state write")
 		}
@@ -289,5 +294,25 @@ func TestOnSavedSeesEachSavedRecordAfterItsStateWrite(t *testing.T) {
 	r.cycle(p, KindAskAlert) // unchanged: nothing saved
 	if len(got) != 1 || got[0] != "ask_alert/ask-7" || !at.Equal(r.clock()) {
 		t.Fatalf("OnSaved calls %v at %v", got, at)
+	}
+}
+
+// A record the cycle read that is already published as it is reaches
+// OnSaved as unchanged, through the real diff, with no write.
+func TestOnSavedReportsAnUnchangedRecord(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: KindAskAlert}
+	src.set(alertItem(t, "ask-7", "Deploy?"))
+	var got []string
+	p := r.publisherWith(Config{OnSaved: func(k Kind, id string, _ time.Time, unchanged bool) {
+		got = append(got, fmt.Sprintf("%s/%s/%t", k, id, unchanged))
+	}}, src)
+	r.cycle(p, KindAskAlert)
+	r.advance(RelaySpacing)
+	if rep := r.cycle(p, KindAskAlert); rep.Saved != 0 {
+		t.Fatalf("an unchanged record was written: %+v", rep)
+	}
+	if want := []string{"ask_alert/ask-7/false", "ask_alert/ask-7/true"}; !slices.Equal(got, want) {
+		t.Fatalf("OnSaved calls %v, want %v", got, want)
 	}
 }

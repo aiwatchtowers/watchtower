@@ -169,9 +169,15 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 	if age >= ChatWatchLength || h.d.ChatWatches == nil {
 		return applied(nil)
 	}
+	// The timing starts at the dispatcher's receipt, before this handler's
+	// own database work.
+	received := r.ReceivedAt
+	if received.IsZero() {
+		received = now
+	}
 	remaining := min(ChatWatchLength, ChatWatchLength-age)
 	h.d.ChatWatches.Watch(ChatWatch{SessionID: sessionID, AgentID: agentID, ToolUseID: toolUseID, Expires: now.Add(remaining),
-		RequestedAt: r.Action.CreatedAt.Time, ReceivedAt: now})
+		RequestedAt: r.Action.CreatedAt.Time, ReceivedAt: received})
 	return applied(nil)
 }
 

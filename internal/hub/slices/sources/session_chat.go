@@ -120,8 +120,13 @@ type chatRun struct {
 	last       time.Time
 	payload    []byte
 	storedLive bool
+	// watchAt is the ReceivedAt of the watch the run belongs to: another
+	// watch of the same key (the old one expired, a new request opened one)
+	// is another run.
+	watchAt time.Time
 	// open is the watch's one timing line, pending until the publisher
-	// saved the first payload (nil: logged, or none owed).
+	// saved or confirmed the first payload, or the run ends (nil: logged,
+	// or none owed).
 	open *chatOpen
 }
 
@@ -132,14 +137,32 @@ type chatOpen struct {
 	readMS       int64
 	entries      int
 	payloadBytes int
-	storedAt     time.Time
+	// storedAt is zero until the first read stored a payload; offered is
+	// set when Items handed that payload to the publisher, so only a save
+	// of this watch's payload closes the line.
+	storedAt time.Time
+	offered  bool
 }
 
-// chatOpenLine is the `session chat open` log line: numbers only, never
-// entry text or a title.
-func chatOpenLine(o chatOpen, savedMS int64) string {
-	return fmt.Sprintf("hub slices: session chat open: request_age_ms=%d read_ms=%d entries=%d payload_bytes=%d stored_to_saved_ms=%d",
-		o.requestAgeMS, o.readMS, o.entries, o.payloadBytes, savedMS)
+// How a watch's payload ended up on the relay, the line's saved= value.
+const (
+	chatSavedOK        = "ok"        // the publisher saved it (stored_to_saved_ms follows)
+	chatSavedUnchanged = "unchanged" // it was already published, nothing written
+	chatSavedNone      = "none"      // the watch ended before either
+)
+
+// chatOpenLine is the `session chat open` log line: numbers and enums only,
+// never entry text or a title. A watch that never read says read=none.
+func chatOpenLine(o chatOpen, saved string, savedMS int64) string {
+	line := fmt.Sprintf("hub slices: session chat open: request_age_ms=%d", o.requestAgeMS)
+	if o.storedAt.IsZero() {
+		return line + " read=none saved=" + saved
+	}
+	line += fmt.Sprintf(" read_ms=%d entries=%d payload_bytes=%d saved=%s", o.readMS, o.entries, o.payloadBytes, saved)
+	if saved == chatSavedOK {
+		line += fmt.Sprintf(" stored_to_saved_ms=%d", savedMS)
+	}
+	return line
 }
 
 // SessionChat builds the session_chat source over the phone's watches.
@@ -193,12 +216,17 @@ func (s *SessionChatSource) Items(context.Context) ([]hubslices.Item, error) {
 		return nil, nil
 	}
 	active := s.activeKeys()
+	var ended []string
+	defer logLines(&ended) // after the unlock below
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.prune(active)
+	ended = s.prune(active)
 	var items []hubslices.Item
 	for k, r := range s.runs {
 		if r.payload != nil {
+			if r.open != nil && !r.open.storedAt.IsZero() {
+				r.open.offered = true
+			}
 			// The publisher owns (and clears) what Items returns.
 			items = append(items, hubslices.Item{ID: k.id(), Payload: bytes.Clone(r.payload)})
 		}
@@ -279,12 +307,28 @@ func (s *SessionChatSource) activeKeys() map[chatKey]handlers.ChatWatch {
 	return out
 }
 
-// prune drops the runs of watches no longer open; s.mu held.
-func (s *SessionChatSource) prune(active map[chatKey]handlers.ChatWatch) {
-	for k := range s.runs {
-		if _, ok := active[k]; !ok {
-			delete(s.runs, k)
+// prune drops the runs of watches no longer open, or of another watch of
+// the same key (see chatRun.watchAt), and returns the open lines of those
+// that never closed theirs; s.mu held.
+func (s *SessionChatSource) prune(active map[chatKey]handlers.ChatWatch) []string {
+	var ended []string
+	for k, r := range s.runs {
+		w, ok := active[k]
+		if ok && (w.ReceivedAt.IsZero() || r.watchAt.IsZero() || r.watchAt.Equal(w.ReceivedAt)) {
+			continue
 		}
+		if r.open != nil {
+			ended = append(ended, chatOpenLine(*r.open, chatSavedNone, 0))
+		}
+		delete(s.runs, k)
+	}
+	return ended
+}
+
+// logLines logs what a pass collected under s.mu, once it is released.
+func logLines(lines *[]string) {
+	for _, l := range *lines {
+		log.Print(l)
 	}
 }
 
@@ -294,14 +338,16 @@ func (s *SessionChatSource) takeDue() (int, []chatKey) {
 	active := s.activeKeys()
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
+	var ended []string
+	defer logLines(&ended)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.prune(active)
+	ended = s.prune(active)
 	var due []chatKey
 	for k, w := range active {
 		r, ok := s.runs[k]
 		if !ok {
-			r = &chatRun{open: &chatOpen{requestAgeMS: max(w.ReceivedAt.Sub(w.RequestedAt).Milliseconds(), 0)}}
+			r = &chatRun{watchAt: w.ReceivedAt, open: &chatOpen{requestAgeMS: max(w.ReceivedAt.Sub(w.RequestedAt).Milliseconds(), 0)}}
 			if w.RequestedAt.IsZero() || w.ReceivedAt.IsZero() {
 				r.open.requestAgeMS = 0
 			}
@@ -382,10 +428,12 @@ func (s *SessionChatSource) openFailed(k chatKey, gen int, class string) {
 	}
 }
 
-// Saved is the publisher's save acknowledgement of a record (slices.Config.
-// OnSaved): the first one of a watch's payload closes its open line with
-// stored_to_saved_ms. Other kinds and records are ignored.
-func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time) {
+// Saved is the publisher's acknowledgement of a record (slices.Config.
+// OnSaved): saved, or unchanged since its last save. The first one after
+// Items handed a watch's payload to the publisher closes the watch's open
+// line; an earlier one (a save in flight when another watch of the key
+// ended) and other kinds and records are ignored.
+func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, unchanged bool) {
 	if kind != hubslices.KindSessionChat {
 		return
 	}
@@ -393,16 +441,21 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time) 
 	var o chatOpen
 	owed := false
 	for k, r := range s.runs {
-		if k.id() == id && r.open != nil && !r.open.storedAt.IsZero() {
+		if k.id() == id && r.open != nil && r.open.offered {
 			o, owed = *r.open, true
 			r.open = nil
 			break
 		}
 	}
 	s.mu.Unlock()
-	if owed {
-		log.Print(chatOpenLine(o, max(at.Sub(o.storedAt).Milliseconds(), 0)))
+	if !owed {
+		return
 	}
+	if unchanged {
+		log.Print(chatOpenLine(o, chatSavedUnchanged, 0))
+		return
+	}
+	log.Print(chatOpenLine(o, chatSavedOK, max(at.Sub(o.storedAt).Milliseconds(), 0)))
 }
 
 // dropAll forgets every watch and payload (no phone linked, or the hub
