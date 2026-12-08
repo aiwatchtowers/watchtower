@@ -93,6 +93,8 @@ final class HostedTerminalSessionTests: XCTestCase {
     private var transports: [FakeSessionHostTransport] = []
     /// The features every fake host lists in its HelloOK.
     private var hostFeatures: [String]?
+    /// Whether new fake transports answer requests (HelloOK included).
+    private var hostsAnswer = true
     /// Failures for the next opens, in order.
     private var openErrors: [(any Error)?] = []
     private var spawned: [(String, String)] = []
@@ -113,6 +115,7 @@ final class HostedTerminalSessionTests: XCTestCase {
         let client = SessionHostClient(socketPath: "/tmp/wt-test.sock", cliPath: { cli }, makeTransport: { [weak self] _ in
             let transport = FakeSessionHostTransport()
             transport.helloFeatures = self?.hostFeatures
+            transport.autoReply = self?.hostsAnswer ?? true
             if let self, !openErrors.isEmpty { transport.openError = openErrors.removeFirst() }
             self?.transports.append(transport)
             return transport
@@ -774,6 +777,36 @@ final class HostedTerminalSessionTests: XCTestCase {
         await waitUntil { !view.dropsTerminalReplies }
         transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
         XCTAssertEqual(transport.sent(.input).count, 1, "a live query is answered after the quiet period")
+    }
+
+    /// A connection that said `replay_end` is followed by one whose HelloOK
+    /// never comes: the earlier connection's word does not carry over, so
+    /// the quiet period ends the drop and the pane answers again.
+    func testANewConnectionWithoutHelloOKFallsBackToTheQuietPeriod() async throws {
+        hostFeatures = [SessionHostHello.replayEndFeature]
+        let session = HostedTerminalSession(client: await connectedClient())
+        var releases: [() -> Void] = []
+        session.sleep = { _ in await withCheckedContinuation { releases.append($0.resume) } }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let first = try XCTUnwrap(transports.last)
+        first.push(.json(.attached, info))
+        first.push(SessionHostFrame(type: .replayEnd, payload: []))
+        await waitUntil { releases.count == 1 }
+
+        hostsAnswer = false
+        session.attach(info)
+        await session.connecting?.value
+        let second = try XCTUnwrap(transports.last)
+        XCTAssertFalse(first === second)
+        second.push(.json(.attached, info))
+        await waitUntil { releases.count == 2 }
+        releases.forEach { $0() }
+        let view = try terminalView(session)
+        await waitUntil { !view.dropsTerminalReplies }
+        second.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertEqual(second.sent(.input).count, 1, "a live query is answered after the quiet period")
     }
 
     func testALaunchRefusedByTheHostEndsTheRun() async throws {

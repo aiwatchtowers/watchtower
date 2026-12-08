@@ -428,6 +428,7 @@ func (s *Server) launch(c *conn, bound *session, p []byte) *session {
 		sess.signal = s.opts.signalGroup
 	}
 	sess.afterReap = s.opts.afterReap
+	sess.logf = s.opts.Logf
 	s.launches[req.Row] = launch
 	s.sessions[key] = sess
 	if !req.Detach {

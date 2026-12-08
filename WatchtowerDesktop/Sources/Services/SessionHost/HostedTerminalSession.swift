@@ -381,6 +381,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
         exitRequested = false
         exited = false
         hangUpOnBind = false
+        // Each connection says it again in its own HelloOK; until then (or if
+        // none comes) the quiet-period timer ends the reply drop, so the pane
+        // is never left without answers.
+        hostSendsReplayEnd = false
         keepAlive = self
         let transport = client.makeSessionTransport()
         self.transport = transport

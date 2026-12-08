@@ -49,6 +49,7 @@ type session struct {
 	// afterFunc starts Stop's kill timer: time.AfterFunc, or a test's.
 	afterFunc func(time.Duration, func()) *time.Timer
 	afterReap func() // test hook: between reap and drain
+	logf      func(format string, args ...any) // Options.Logf; nil logs nothing
 	// ringWritten is closed by the next output written to the ring; nil
 	// until a waiter (a test) asks for it. Guarded by mu.
 	ringWritten chan struct{}
@@ -121,9 +122,9 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time) (*s
 // protocol on, so Shift+Return would stay a plain Return for the whole run.
 // A bound viewer answers itself; a viewer that attaches later gets the queries
 // in the replay and drops its replies to it up to the attach's ReplayEnd, so
-// with an app that knows ReplayEnd each query is answered once (an older app
-// drops its replies for a fixed quiet period instead, where a live query goes
-// unanswered).
+// a query is answered at most once. It goes unanswered when the reply queue
+// is full (queueReplies drops and logs) and under an older app, which drops
+// its replies for a fixed quiet period instead of up to ReplayEnd.
 func (s *session) readLoop() {
 	defer close(s.readDone)
 	replies := make(chan []byte, replyQueue)
@@ -148,10 +149,7 @@ func (s *session) readLoop() {
 			if s.conn != nil {
 				s.conn.send(Output, chunk)
 			} else if len(answers) > 0 {
-				select {
-				case replies <- answers:
-				default: // the writer is behind (a child not reading its input, a long delivery holding wmu): dropped
-				}
+				s.queueReplies(replies, answers)
 			}
 			s.mu.Unlock()
 		}
@@ -163,6 +161,24 @@ func (s *session) readLoop() {
 
 // replyQueue bounds the host's query replies waiting to be written.
 const replyQueue = 16
+
+// queueReplies hands answers to the writer without blocking the read loop.
+// When the writer is behind (a child that does not read its input, a long
+// delivery holding wmu) the queue is full and the answers are dropped: the
+// program that asked waits in vain (Claude Code then runs without the kitty
+// keyboard protocol), so the drop is logged. Reports whether they were queued.
+func (s *session) queueReplies(replies chan<- []byte, answers []byte) bool {
+	select {
+	case replies <- answers:
+		return true
+	default:
+		if s.logf != nil {
+			s.logf("session-host: session %d: dropped %d bytes of terminal query replies: the reply writer is behind",
+				s.key.row, len(answers))
+		}
+		return false
+	}
+}
 
 // writeReplies writes the host's query replies to the PTY in order, apart
 // from readLoop so a child that does not read its input never stalls the
