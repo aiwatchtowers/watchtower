@@ -340,11 +340,6 @@ enum SpecReviewPresentation {
         return ranked.map { ($0, counts[$0] ?? 0) }
     }
 
-    /// How a finding card's head is laid out: the chips on their own line,
-    /// the title below at the card's full width.
-    enum CardHeadLayout { case chipsAbove, chipsBeside }
-    static let cardHeadLayout = CardHeadLayout.chipsAbove
-
     /// A note that is only a reference ("D4.", "ask #12", "#7") says nothing
     /// the source quote's label cannot: it is hidden and its id returned.
     static func reviewerNote(_ note: String) -> (shown: String?, refLabel: String?) {
@@ -355,23 +350,28 @@ enum SpecReviewPresentation {
         return (nil, trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed)
     }
 
-    /// The quotes a card shows: the anchor's first, then the source's only
-    /// when its words differ; an agreement with no anchor shows the source
-    /// alone. An id-only reviewer note becomes a label on the first quote.
+    /// The quotes a card shows, source first, then the document's words (the
+    /// anchor's), the latter only when they differ. A source equal to the
+    /// anchor is dropped and its label goes on the kept quote; an agreement
+    /// with no anchor shows the source alone. An id-only reviewer note ("D4")
+    /// rides on the source's label, unless that label already carries it.
     static func cardQuotes(for finding: SpecReviewChapterFinding) -> [(label: String, quote: String)] {
-        var quotes: [(label: String, quote: String)] = []
-        var anchorQuote: String?
-        if let anchor = finding.anchor, !anchor.quote.isEmpty {
-            anchorQuote = anchor.quote
-            quotes.append((anchor.heading.isEmpty ? "The document says" : "The document says · \(anchor.heading)", anchor.quote))
+        let ref = reviewerNote(finding.reviewerNote).refLabel
+        func labelled(_ label: String) -> String {
+            guard let ref, !label.hasSuffix(ref) else { return label }
+            return "\(label) · \(ref)"
         }
-        if let source = finding.sourceQuote, !source.quote.isEmpty, source.quote != anchorQuote {
-            quotes.append(source)
+        var anchor: (label: String, quote: String)?
+        if let a = finding.anchor, !a.quote.isEmpty {
+            anchor = (a.heading.isEmpty ? "The document says" : "The document says · \(a.heading)", a.quote)
         }
-        if let ref = reviewerNote(finding.reviewerNote).refLabel, !quotes.isEmpty {
-            quotes[0].label += " · \(ref)"
+        if let source = finding.sourceQuote, !source.quote.isEmpty {
+            if let anchor, anchor.quote != source.quote {
+                return [(labelled(source.label), source.quote), anchor]
+            }
+            return [(labelled(source.label), anchor?.quote ?? source.quote)]
         }
-        return quotes
+        return anchor.map { [(labelled($0.label), $0.quote)] } ?? []
     }
 
     /// An As agreed finding is one row, not a card.

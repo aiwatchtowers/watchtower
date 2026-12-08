@@ -14,6 +14,7 @@ struct SpecReviewFindingCard: View {
     let finding: SpecReviewChapterFinding
     @State private var thread = SpecReviewThreadVisibility.auto
     @State private var quotesOpen = false
+    @State private var commenting = false
     @Environment(\.specReviewThreads) private var threads
 
     var body: some View {
@@ -30,9 +31,7 @@ struct SpecReviewFindingCard: View {
         return VStack(alignment: .leading, spacing: Spacing.regular) {
             chips(kind)
             Text(text).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-            ForEach(SpecReviewPresentation.cardQuotes(for: finding), id: \.label) {
-                SpecReviewQuote(label: $0.label, quote: $0.quote)
-            }
+            quotes
             if let reviewerNote {
                 SpecReviewQuote(label: "Reviewer", quote: reviewerNote, quoted: false)
             }
@@ -77,34 +76,36 @@ struct SpecReviewFindingCard: View {
                 }
                 .buttonStyle(.plain)
                 .help(quotesOpen ? "Hide the quotes" : "Show the quotes")
-                chips(.asAgreed)
+                .accessibilityLabel(quotesOpen ? "Hide the quotes" : "Show the quotes")
+                HStack(spacing: Spacing.small) { chipViews(.asAgreed) }
                 Text(text).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Spacing.small)
-                if unmarked {
-                    if threads != nil {
-                        Button("Discuss") { thread = .discussed }.buttonStyle(.kitQuiet).fixedSize()
+                if unmarked && !commenting {
+                    HStack(spacing: Spacing.compact) {
+                        ForEach(SpecReviewCardActions.buttons(for: .asAgreed, commentOnly: model.isLoop), id: \.self) {
+                            compactButton($0)
+                        }
                     }
-                    Button("Not useful") { Task { await model.mark(finding.key, .notUseful) } }
-                        .buttonStyle(.kitQuiet)
-                        .fixedSize()
+                    .controlSize(.small)
+                    .disabled(model.isAnswering)
                 }
             }
-            .controlSize(.small)
-            .disabled(model.isAnswering)
             if quotesOpen {
                 VStack(alignment: .leading, spacing: Spacing.regular) {
-                    ForEach(SpecReviewPresentation.cardQuotes(for: finding), id: \.label) {
-                        SpecReviewQuote(label: $0.label, quote: $0.quote)
+                    quotes
+                    if let note = SpecReviewPresentation.reviewerNote(finding.reviewerNote).shown {
+                        SpecReviewQuote(label: "Reviewer", quote: note, quoted: false)
                     }
                 }
                 .padding(.leading, IconSize.chevron + Spacing.compact)
             }
-            if !unmarked {
+            if !unmarked || commenting {
                 SpecReviewMarkControls(
                     model: model,
                     key: finding.key,
                     kind: .asAgreed,
                     commentOnly: model.isLoop,
+                    opensEditor: commenting,
                     onDiscuss: threads == nil ? nil : { thread = .discussed }
                 )
             }
@@ -116,14 +117,45 @@ struct SpecReviewFindingCard: View {
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
     }
 
-    private func chips(_ kind: SpecReviewCardKind) -> some View {
-        FlowLayout(spacing: Spacing.small) {
-            SpecReviewChips(
-                severity: finding.severity,
-                kind: SpecReviewPresentation.badge(for: finding),
-                origin: kind == .fromDiscussion ? SpecReviewPresentation.fromDiscussionBadge : nil
-            )
+    /// The card's quotes, source first; identified by position (two can share a label).
+    private var quotes: some View {
+        let all = SpecReviewPresentation.cardQuotes(for: finding)
+        return ForEach(Array(all.enumerated()), id: \.offset) {
+            SpecReviewQuote(label: $0.element.label, quote: $0.element.quote)
         }
+    }
+
+    /// One of the compact row's quiet buttons. Without threads, Discuss opens
+    /// the inline comment editor, as the card's controls do.
+    @ViewBuilder
+    private func compactButton(_ button: SpecReviewCardButton) -> some View {
+        switch button {
+        case .discuss:
+            Button("Discuss") {
+                if threads == nil { commenting = true } else { thread = .discussed }
+            }
+            .buttonStyle(.kitQuiet)
+            .fixedSize()
+        case .notUseful:
+            Button("Not useful") { Task { await model.mark(finding.key, .notUseful) } }
+                .buttonStyle(.kitQuiet)
+                .fixedSize()
+        default:
+            EmptyView()
+        }
+    }
+
+    /// The head's chips wrap onto lines of their own on a card.
+    private func chips(_ kind: SpecReviewCardKind) -> some View {
+        FlowLayout(spacing: Spacing.small) { chipViews(kind) }
+    }
+
+    private func chipViews(_ kind: SpecReviewCardKind) -> some View {
+        SpecReviewChips(
+            severity: finding.severity,
+            kind: SpecReviewPresentation.badge(for: finding),
+            origin: kind == .fromDiscussion ? SpecReviewPresentation.fromDiscussionBadge : nil
+        )
     }
 
     private var text: String {
@@ -305,6 +337,9 @@ struct SpecReviewMarkControls: View {
     var kind: SpecReviewCardKind = .actionable
     /// A finished author loop: **Fix** and **Discuss** (or **Comment**) only.
     var commentOnly = false
+    /// Starts with the comment editor open (a compact row's Discuss where
+    /// the screen has no threads).
+    var opensEditor = false
     /// Opens the card's thread; nil when the screen has no threads.
     var onDiscuss: (() -> Void)?
     @State private var editing = false
@@ -366,6 +401,7 @@ struct SpecReviewMarkControls: View {
         }
         .controlSize(.small)
         .disabled(model.isAnswering)
+        .onAppear { if opensEditor { startEditing() } }
     }
 
     /// One of the card's buttons. The loop's own picks (Reviewer is right,
