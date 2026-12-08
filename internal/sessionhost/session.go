@@ -120,8 +120,10 @@ func startSession(req LaunchReq, launch uint64, ringSize int, now time.Time) (*s
 // and Claude Code that gets no answer never switches the kitty keyboard
 // protocol on, so Shift+Return would stay a plain Return for the whole run.
 // A bound viewer answers itself; a viewer that attaches later gets the queries
-// in the replay and the app drops its replies to a replay, so each query is
-// answered once.
+// in the replay and drops its replies to it up to the attach's ReplayEnd, so
+// with an app that knows ReplayEnd each query is answered once (an older app
+// drops its replies for a fixed quiet period instead, where a live query goes
+// unanswered).
 func (s *session) readLoop() {
 	defer close(s.readDone)
 	replies := make(chan []byte, replyQueue)
@@ -148,7 +150,7 @@ func (s *session) readLoop() {
 			} else if len(answers) > 0 {
 				select {
 				case replies <- answers:
-				default: // the child is not reading its input; a terminal would drop these too
+				default: // the writer is behind (a child not reading its input, a long delivery holding wmu): dropped
 				}
 			}
 			s.mu.Unlock()

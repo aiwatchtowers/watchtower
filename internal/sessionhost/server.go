@@ -657,6 +657,7 @@ func (s *Server) attach(c *conn, bound *session, p []byte) *session {
 		c.send(Output, replay[:n])
 		replay = replay[n:]
 	}
+	c.send(ReplayEnd, nil)
 	if sess.exited {
 		c.send(Exit, encode(ExitMsg{Code: sess.code, Requested: sess.requested}))
 		sess.mu.Unlock()

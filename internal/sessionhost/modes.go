@@ -19,6 +19,10 @@ var trackedModes = map[int]bool{
 // bracketedPasteMode is DEC private mode 2004: bracketed paste.
 const bracketedPasteMode = 2004
 
+// knownKeyboardFlags masks the kitty keyboard flags a push or set keeps, as
+// SwiftTerm's KittyKeyboardFlags.knownMask does: the five defined flags.
+const knownKeyboardFlags = 0b11111
+
 // maxKeyboardStack bounds a screen's kitty keyboard flag stack; the oldest
 // entry goes first, as in SwiftTerm.
 const maxKeyboardStack = 16
@@ -104,8 +108,12 @@ func (m *ModeTracker) parse(s []byte) (int, bool) {
 	}
 	n, pars, final, complete := csiParams(s)
 	if complete && final == 'u' {
-		// Kitty keyboard query: SwiftTerm answers the current flags.
-		m.answer("\x1b[?" + strconv.Itoa(m.keyboard[m.screen()].flags) + "u")
+		// Kitty keyboard query, answered with the current flags as SwiftTerm
+		// does. Only the bare query: CSI ? Pm u with a parameter is a reply,
+		// so the host's own answer echoed back is never answered again.
+		if n == 4 {
+			m.answer("\x1b[?" + strconv.Itoa(m.keyboard[m.screen()].flags) + "u")
+		}
 		return n, true
 	}
 	if !complete || final != 'h' && final != 'l' {
@@ -151,8 +159,9 @@ func (m *ModeTracker) primaryDA(s []byte) (int, bool) {
 // scrolling, ANSI color, state interrogation and rectangular editing.
 const primaryDAReply = "\x1b[?65;4;1;2;6;21;22;17;28c"
 
-// maxAnswers bounds the replies one Observe call collects, so output that
-// repeats a query cannot make the host write without bound.
+// maxAnswers bounds the replies collected between two TakeAnswers calls
+// (readLoop takes them after every read), so output that repeats a query
+// cannot make the host write without bound.
 const maxAnswers = 4 << 10
 
 // answer records the terminal's reply to a query in the output.
@@ -220,7 +229,7 @@ func (m *ModeTracker) keyboardSequence(prefix byte, pars []int) {
 			k.stack = k.stack[1:]
 		}
 		k.stack = append(k.stack, k.flags)
-		k.flags = par(0, 0)
+		k.flags = par(0, 0) & knownKeyboardFlags
 	case '<':
 		n := max(par(0, 1), 1)
 		if n > len(k.stack) {
@@ -230,13 +239,14 @@ func (m *ModeTracker) keyboardSequence(prefix byte, pars []int) {
 		k.flags = k.stack[len(k.stack)-n]
 		k.stack = k.stack[:len(k.stack)-n]
 	case '=':
+		f := par(0, 0) & knownKeyboardFlags
 		switch par(1, 1) {
 		case 1:
-			k.flags = par(0, 0)
+			k.flags = f
 		case 2:
-			k.flags |= par(0, 0)
+			k.flags |= f
 		case 3:
-			k.flags &^= par(0, 0)
+			k.flags &^= f
 		}
 	}
 }

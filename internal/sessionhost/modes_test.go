@@ -292,3 +292,28 @@ func TestModeTracker_AnswersAreBounded(t *testing.T) {
 		t.Fatalf("answers = %d bytes, want 1..%d", got, maxAnswers)
 	}
 }
+
+func TestModeTracker_EchoedReplyIsNotAnswered(t *testing.T) {
+	var m ModeTracker
+	// A PTY that echoes control bytes raw hands the host its own answers.
+	m.Observe([]byte("\x1b[?0u\x1b[?5u" + primaryDAReply))
+	if got := m.TakeAnswers(); got != nil {
+		t.Fatalf("answers = %q, want none for replies", got)
+	}
+}
+
+func TestModeTracker_KeyboardFlagsAreMaskedAsInSwiftTerm(t *testing.T) {
+	var m ModeTracker
+	m.Observe([]byte("\x1b[>33u\x1b[?u\x1b[=255;1u\x1b[?u\x1b[=64;2u\x1b[?u"))
+	if got, want := string(m.TakeAnswers()), "\x1b[?1u\x1b[?31u\x1b[?31u"; got != want {
+		t.Fatalf("answers = %q, want %q", got, want)
+	}
+}
+
+func TestModeTracker_KeyboardQueryAnswersTheActiveScreen(t *testing.T) {
+	var m ModeTracker
+	m.Observe([]byte("\x1b[>3u\x1b[?1049h\x1b[>1u\x1b[?u\x1b[?1049l\x1b[?u"))
+	if got, want := string(m.TakeAnswers()), "\x1b[?1u\x1b[?3u"; got != want {
+		t.Fatalf("answers = %q, want %q", got, want)
+	}
+}

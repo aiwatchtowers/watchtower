@@ -198,7 +198,10 @@ final class HostedTerminalSession: TerminalSessionProcess {
     /// Attaches to a run the host already holds: the view is reset, the
     /// host replays the run's recent output, then streams it live; the
     /// pane's size goes to the host once it answers. The terminal's own
-    /// replies are dropped until `replayQuietPeriod` after Attached.
+    /// replies are dropped until the host's ReplayEnd (a live query after
+    /// it is the pane's to answer — Claude Code's startup query lands
+    /// there when the app adopts a run it just launched, #2684), or until
+    /// `replayQuietPeriod` after Attached from a host that sends none.
     func attach(_ info: SessionHostSessionInfo) {
         newRun()
         neverStarted = true
@@ -432,6 +435,8 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 let sizeLater = !info.exited && nudgeRedraw()
                 endReplayQuiet(after: transport, thenReportSize: sizeLater)
             }
+        case .replayEnd:
+            terminal.dropsTerminalReplies = false
         case .output:
             terminal.feedOutput(frame.payload[...])
         case .exit:

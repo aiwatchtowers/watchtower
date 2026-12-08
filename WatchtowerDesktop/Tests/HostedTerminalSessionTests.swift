@@ -696,6 +696,30 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertEqual(transport.sent(.input).count, 2, "a live query is answered")
     }
 
+    /// A host that marks the replay's end hands the terminal back at once:
+    /// a live query right after it (Claude Code's startup probe when the app
+    /// adopts a run it just launched, #2684) is answered, not lost in the
+    /// quiet period.
+    func testReplayEndLetsTheTerminalAnswerAtOnce() async throws {
+        let client = await connectedClient()
+        let session = HostedTerminalSession(client: client)
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } } // held: the quiet period does not end
+        defer { release?() }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let transport = try XCTUnwrap(transports.last)
+        transport.push(.json(.attached, info))
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertTrue(transport.sent(.input).isEmpty, "a replayed query is not answered")
+        transport.push(SessionHostFrame(type: .replayEnd, payload: []))
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[?u\u{1b}[c".utf8)))
+        let replies = transport.sent(.input).compactMap { String(bytes: $0.payload, encoding: .utf8) }.joined()
+        XCTAssertTrue(replies.hasPrefix("\u{1b}[?0u"), "the kitty query is answered: \(replies.debugDescription)")
+        XCTAssertTrue(replies.hasSuffix("c"), "the device attributes query is answered: \(replies.debugDescription)")
+    }
+
     func testALaunchRefusedByTheHostEndsTheRun() async throws {
         let (session, transport) = try await startedSession()
         var exits: [Int32?] = []

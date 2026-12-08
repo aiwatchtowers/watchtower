@@ -121,7 +121,7 @@ func (c *client) expect(want FrameType) []byte {
 		if ft == want {
 			return p
 		}
-		if ft != Output {
+		if ft != Output && ft != ReplayEnd {
 			c.t.Fatalf("got frame %#x (%s), want %#x", ft, p, want)
 		}
 	}
@@ -133,6 +133,9 @@ func (c *client) outputUntil(ok func(string) bool) string {
 	var sb strings.Builder
 	for !ok(sb.String()) {
 		ft, p := c.read()
+		if ft == ReplayEnd {
+			continue
+		}
 		if ft != Output {
 			c.t.Fatalf("got frame %#x (%s) while waiting for output %q", ft, p, sb.String())
 		}
@@ -687,9 +690,31 @@ func TestServer_DetachedSessionGetsTheTerminalQueryAnswers(t *testing.T) {
 	}
 	t.Cleanup(func() { reap(t, path, info) })
 
-	got, err := os.ReadFile(fifo)
-	if err != nil {
-		t.Fatal(err)
+	// Without the answers the probe waits in dd forever and never opens the
+	// FIFO: fail before the package timeout so the cleanup reaps the probe.
+	type result struct {
+		b   []byte
+		err error
+	}
+	read := make(chan result, 1)
+	go func() {
+		b, err := os.ReadFile(fifo)
+		read <- result{b, err}
+	}()
+	deadline, ok := t.Deadline()
+	if !ok {
+		deadline = time.Now().Add(time.Minute)
+	}
+	var got []byte
+	select {
+	case r := <-read:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		got = r.b
+	case <-time.After(time.Until(deadline) - 5*time.Second):
+		_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
+		t.Fatal("the probe never got its answers: the host did not answer the queries")
 	}
 	if !strings.Contains(string(got), "GOT:^[[?0u^[[?65;4;1;2;6;21;22;17;28c:END") {
 		t.Fatalf("probe read %q, want the host's answers to the queries", got)
@@ -706,4 +731,31 @@ func TestServer_BoundViewerAnswersItself(t *testing.T) {
 	if !strings.Contains(got, "GOT:X:END") {
 		t.Fatalf("output = %q, want the viewer's byte first: the host must not answer for a bound viewer", got)
 	}
+}
+
+func TestServer_AttachEndsTheReplayBeforeLiveOutput(t *testing.T) {
+	path := startServer(t, Options{})
+	c := dial(t, path)
+	c.launch(1, `printf 'before\r\n'; read x; printf 'live:%s\r\n' "$x"; exec sleep 60`)
+	c.outputUntil(func(s string) bool { return strings.Contains(s, "before") })
+
+	v := dial(t, path)
+	v.send(Attach, AttachReq{Row: 1, Run: "r1"})
+	v.expect(Attached)
+	var replay strings.Builder
+	for {
+		ft, p := v.read()
+		if ft == ReplayEnd {
+			break
+		}
+		if ft != Output {
+			t.Fatalf("got frame %#x (%s) before ReplayEnd", ft, p)
+		}
+		replay.Write(p)
+	}
+	if !strings.Contains(replay.String(), "before") {
+		t.Fatalf("replay = %q, want the earlier output", replay.String())
+	}
+	v.send(Input, []byte("go\r"))
+	v.outputUntil(func(s string) bool { return strings.Contains(s, "live:go") })
 }

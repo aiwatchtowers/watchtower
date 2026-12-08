@@ -29,6 +29,9 @@ package enum SessionHostFrameType: UInt8, Sendable {
     case deliveryEvent = 0x8B
     case stop = 0x0C
     case stopping = 0x8C
+    /// Follows an attach's replay, before any live output (Go
+    /// `sessionhost.ReplayEnd`); an older host sends none.
+    case replayEnd = 0x8E
     case error = 0x8F
 }
 

@@ -64,6 +64,14 @@ const (
 	PromptStateReply FrameType = 0x8D
 )
 
+// ReplayEnd follows an attach's replay, before any live output: the replay
+// re-runs the run's queries, which the viewer must not answer, while a query
+// in the live output after it is the viewer's to answer (the host answered
+// those read before the attach, readLoop). A client that knows the frame
+// answers again on it; an older one skips it and waits out its own quiet
+// period.
+const ReplayEnd FrameType = 0x8E
+
 // FeaturePromptState is the HelloOK feature of a host that answers
 // PromptStateReq.
 const FeaturePromptState = "prompt_state"
