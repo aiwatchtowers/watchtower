@@ -291,11 +291,8 @@ func TestThreadContext_ChapterKeyDuplicateHeading(t *testing.T) {
 func TestThreadContext_ChapterKeyWithoutResult(t *testing.T) {
 	f := newFixture(t)
 	a := f.ask(t, "spec", threadDoc)
-	item, err := chapterItem(t, f, a.ID, ChapterThreadKey("Storage"))
-	require.NoError(t, err)
-	assert.Contains(t, item, "The mute is stored per channel.")
-	_, err = chapterItem(t, f, a.ID, ChapterThreadKey("Nope"))
-	assert.ErrorIs(t, err, ErrNoSuchItem)
+	_, err := chapterItem(t, f, a.ID, ChapterThreadKey("Storage"))
+	assert.ErrorIs(t, err, ErrNoSuchItem, "no result, no chapters to show")
 }
 
 func TestThreadContext_DocKeyWithoutResult(t *testing.T) {

@@ -297,19 +297,17 @@ func marshalItem(kind string, v any) (string, string, error) {
 }
 
 // findChapter finds the chapter whose heading hashes to key: in the stored
-// result's chapters, or, while there is no result, in the snapshot's own cut.
-// The first of equal headings wins; none is ErrNoSuchItem.
+// result's chapters only; with no result there are none to show. The first of
+// equal headings wins; none is ErrNoSuchItem.
 func findChapter(ask *db.OwnerAsk, row *db.SpecReview, key string) (kind, item string, err error) {
-	var chapters []Chapter
-	if row.Result != "" {
-		var r Result
-		if err := json.Unmarshal([]byte(row.Result), &r); err != nil {
-			return "", "", fmt.Errorf("spec review %d result: %w", row.AskID, err)
-		}
-		chapters = r.Chapters
-	} else {
-		chapters = Chapters(ask.DocSnapshot, DocType(ask.DocType))
+	if row.Result == "" {
+		return "", "", ErrNoSuchItem
 	}
+	var r Result
+	if err := json.Unmarshal([]byte(row.Result), &r); err != nil {
+		return "", "", fmt.Errorf("spec review %d result: %w", row.AskID, err)
+	}
+	chapters := r.Chapters
 	doc := ask.DocSnapshot
 	for _, ch := range chapters {
 		if ChapterThreadKey(ch.Heading) != key {
