@@ -139,26 +139,15 @@ struct SpecReviewChapterDocument: View {
         }
     }
 
+    /// The margin's own card, listed under the box (there is no text to
+    /// lay it beside).
     private func emptyChapterComment(_ item: (anchor: CommentAnchor, body: String, id: String, draftID: UUID?)) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            Text(item.anchor.quote).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            if let draftID = item.draftID {
-                CommentTextEditor(text: Binding(get: { item.body }, set: { setBody(draftID, $0) }), placeholder: "Comment",
-                                  minHeight: CommentTextEditor.formMinHeight, maxHeight: CommentTextEditor.formMaxHeight,
-                                  leavesOnSubmit: true)
-                HStack {
-                    Spacer()
-                    Button("Remove") { remove(draftID) }
-                        .buttonStyle(.kitQuiet)
-                        .controlSize(.small)
-                }
-            } else {
-                Text(item.body).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(Spacing.regular)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+        OwnerAskMarginCommentCard(
+            comment: OwnerAskMarginComment(id: item.id, draftID: item.draftID, anchor: item.anchor, body: item.body, placed: true),
+            active: $activeComment,
+            setBody: setBody,
+            remove: remove
+        )
     }
 
     /// A closed ask's stored comments; else the draft's.

@@ -29,6 +29,11 @@ final class OwnerAskReviewDocuments {
     /// Unplaced chapters' own excerpts, rendered once opened.
     private var excerptRenders: [Int64: [ExcerptKey: RenderedDocument]] = [:]
     @ObservationIgnored private var renderingExcerpts: Set<ExcerptFlight> = []
+    /// Renders an unplaced chapter's excerpt off the main actor; tests hold
+    /// it open to order concurrent renders.
+    @ObservationIgnored var renderMarkdown: (String) async -> RenderedDocument = { markdown in
+        await Task.detached(priority: .userInitiated) { DocumentRendering.render(markdown) }.value
+    }
     @ObservationIgnored private var chapterHeights: [Int64: [ChapterHeightKey: CGFloat]] = [:]
 
     /// Renders `ask`'s snapshot unless it already is (or is being).
@@ -118,7 +123,7 @@ final class OwnerAskReviewDocuments {
         renderingExcerpts.insert(flight)
         defer { renderingExcerpts.remove(flight) }
         let body = String(SpecReviewChapterText.body(of: chapter.excerpt, key: chapter.key))
-        let doc = await Task.detached(priority: .userInitiated) { DocumentRendering.render(body) }.value
+        let doc = await renderMarkdown(body)
         guard rendered[askID] != nil else { return }
         excerptRenders[askID, default: [:]][key] = doc
     }

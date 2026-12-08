@@ -196,32 +196,93 @@ final class SpecReviewChapterCommentTests: XCTestCase {
                        "Muting lasts twenty-four hours.", "its own excerpt, heading dropped")
     }
 
-    /// Two asks with the same chapter (key and offsets) each get their own
-    /// excerpt render, even rendered at once; an ask no longer resident
-    /// keeps none.
-    func testExcerptRendersAreScopedToTheirAsk() async throws {
-        let model = try await makeModel()
-        let behaviour = try XCTUnwrap(model.chapters.first { $0.key == "ch:1" })
+    /// Excerpt renders held open until released, so a test orders them.
+    @MainActor
+    private final class RenderGate {
+        private(set) var started = 0
+        private var held: [CheckedContinuation<Void, Never>] = []
+
+        func render(_ markdown: String) async -> RenderedDocument {
+            started += 1
+            await withCheckedContinuation { held.append($0) }
+            return DocumentRendering.render(markdown)
+        }
+
+        func releaseAll() {
+            let waiting = held
+            held = []
+            waiting.forEach { $0.resume() }
+        }
+    }
+
+    /// Waits until `count` renders are held (or fails past a bounded number
+    /// of hops: a render that never starts, never a hang).
+    private func untilStarted(_ gate: RenderGate, _ count: Int) async {
+        for _ in 0..<1_000 where gate.started < count { await Task.yield() }
+        XCTAssertEqual(gate.started, count, "renders held")
+    }
+
+    /// More review asks with the same snapshot, loaded.
+    private func moreAsks(_ count: Int) async throws -> [OwnerAsk] {
         let snapshot = snapshot
         let projectID = projectID
-        let otherID = try await pool.write { d in
-            let id = try TestDatabase.insertOwnerAsk(d, projectID: projectID, kind: "review", docPath: "other.md")
-            try d.execute(sql: "UPDATE owner_asks SET doc_snapshot = ? WHERE id = ?", arguments: [snapshot, id])
-            return id
+        let ids = try await pool.write { d in
+            try (0..<count).map { index in
+                let id = try TestDatabase.insertOwnerAsk(d, projectID: projectID, kind: "review", docPath: "other-\(index).md")
+                try d.execute(sql: "UPDATE owner_asks SET doc_snapshot = ? WHERE id = ?", arguments: [snapshot, id])
+                return id
+            }
         }
         await asks.load(projectID: projectID)
-        let other = try XCTUnwrap(asks.openAsks[projectID]?.first { $0.id == otherID })
+        return try ids.map { id in try XCTUnwrap(asks.openAsks[projectID]?.first { $0.id == id }) }
+    }
+
+    /// Two asks with the same chapter (key and offsets): the second's render
+    /// starts while the first's is still held, and each gets its document.
+    func testExcerptRendersInFlightAreScopedToTheirAsk() async throws {
+        let model = try await makeModel()
+        let behaviour = try XCTUnwrap(model.chapters.first { $0.key == "ch:1" })
+        let others = try await moreAsks(1)
+        let other = try XCTUnwrap(others.first)
         let documents = asks.reviewDocuments
         await documents.renderSnapshot(model.ask)
         await documents.renderSnapshot(other)
+        let gate = RenderGate()
+        documents.renderMarkdown = { await gate.render($0) }
         let askID = askID
-        async let first: Void = documents.renderExcerpt(askID: askID, chapter: behaviour)
-        async let second: Void = documents.renderExcerpt(askID: otherID, chapter: behaviour)
-        _ = await (first, second)
+        let first = Task { await documents.renderExcerpt(askID: askID, chapter: behaviour) }
+        await untilStarted(gate, 1)
+        let second = Task { await documents.renderExcerpt(askID: other.id, chapter: behaviour) }
+        await untilStarted(gate, 2)
+        gate.releaseAll()
+        await first.value
+        await second.value
         XCTAssertNotNil(documents.excerptRender(askID: askID, chapter: behaviour))
-        XCTAssertNotNil(documents.excerptRender(askID: otherID, chapter: behaviour), "not skipped as the other ask's flight")
+        XCTAssertNotNil(documents.excerptRender(askID: other.id, chapter: behaviour), "not skipped as the other ask's flight")
+    }
 
-        await documents.renderExcerpt(askID: 999_999, chapter: behaviour)
+    /// An ask evicted while its excerpt renders keeps nothing; one never
+    /// resident neither.
+    func testExcerptRenderOfAnEvictedAskIsDropped() async throws {
+        let model = try await makeModel()
+        let behaviour = try XCTUnwrap(model.chapters.first { $0.key == "ch:1" })
+        let documents = asks.reviewDocuments
+        await documents.renderSnapshot(model.ask)
+        let gate = RenderGate()
+        documents.renderMarkdown = { await gate.render($0) }
+        let askID = askID
+        let held = Task { await documents.renderExcerpt(askID: askID, chapter: behaviour) }
+        await untilStarted(gate, 1)
+        for ask in try await moreAsks(OwnerAskReviewDocuments.limit) { await documents.renderSnapshot(ask) }
+        XCTAssertNil(documents.rendered[askID], "evicted while its excerpt renders")
+        gate.releaseAll()
+        await held.value
+        XCTAssertNil(documents.excerptRender(askID: askID, chapter: behaviour))
+
+        let never = Task { await documents.renderExcerpt(askID: 999_999, chapter: behaviour) }
+        await untilStarted(gate, 2)
+        gate.releaseAll()
+        await never.value
         XCTAssertNil(documents.excerptRender(askID: 999_999, chapter: behaviour), "an ask not resident keeps nothing")
     }
 
