@@ -426,7 +426,8 @@ const xcodeHelperFramework = ".app/Contents/SharedFrameworks/DVTInstrumentsFound
 // the worktree, a look-alike path or an argv name alone is not.
 func isXcodeHelper(p Proc, roots []string) bool {
 	app, rest, ok := strings.Cut(p.Exe, xcodeHelperFramework)
-	if p.PPID != 1 || !ok || !filepath.IsAbs(app) || !strings.HasPrefix(filepath.Base(app), "Xcode") {
+	if p.PPID != 1 || !ok || !filepath.IsAbs(app) || strings.HasSuffix(app, "/") ||
+		!strings.HasPrefix(filepath.Base(app), "Xcode") {
 		return false
 	}
 	if v, ok := strings.CutPrefix(rest, "Versions/"); ok {

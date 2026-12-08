@@ -422,6 +422,7 @@ func TestProj18_XcodeHelperDoesNotKeepTheWorktree(t *testing.T) {
 		{PID: 715, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/MacOS/DTServiceHub", Cwd: root},
 		{PID: 717, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/B/Resources/DTServiceHub", Cwd: root},
 		{PID: 718, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/../Resources/DTServiceHub", Cwd: root},
+		{PID: 719, PPID: 1, UID: uid, Exe: "/opt/Xcode/.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/Resources/DTServiceHub", Cwd: root},
 		// an Xcode bundle inside the worktree (with a parent, so a blocker, not an orphan)
 		{PID: 716, PPID: 77, UID: uid, Exe: filepath.Join(root, "Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"), Cwd: root},
 	} {
