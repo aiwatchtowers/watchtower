@@ -2,6 +2,7 @@ package automations
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -26,6 +27,12 @@ type DryRunOptions struct {
 	// ConversationID is the chat conversation the dry run serves; its reads
 	// spend that conversation's read budget (Env.ConversationID).
 	ConversationID int64
+	// Input is the start form's values as JSON (the CLI's --input): checked
+	// by ValidateInput against the recipe's form, defaults filled in, a
+	// refusal the call's error (values for a recipe without a form
+	// included). nil = the form's defaults, with no required check (a
+	// draft's dry run is not a run).
+	Input json.RawMessage
 }
 
 // ModelCallStop is why a StopAtModelCalls dry run stopped: the recipe makes
@@ -68,13 +75,23 @@ type DryRunReport struct {
 	Status, Error string
 }
 
+// InputError is DryRunInMemory's refusal of DryRunOptions.Input: Err is
+// ValidateInput's error, and the message is its own, worded as `automations
+// run` words the same refusal.
+type InputError struct{ Err error }
+
+func (e *InputError) Error() string { return e.Err.Error() }
+
+func (e *InputError) Unwrap() error { return e.Err }
+
 // DryRunInMemory dry-runs r without writing any row (P3's draft_automation,
 // AGENT-06): a memory journal, a synthetic run with ID 0, no Waiter (a
 // wait-capable call answers dry_run before it would wait) and a commit buffer
 // that starts empty and is never committed. Backends.DB is touched only by
 // AllowTool's read-only lookups. The error is for an unusable request (no
-// recipe, a manifest that does not parse); how the script ended is in the
-// report.
+// recipe, a manifest that does not parse, or start-form values the form
+// refuses — an *InputError carrying ValidateInput's message as is); how the
+// script ended is in the report.
 func DryRunInMemory(ctx context.Context, b Backends, r *Recipe, opts DryRunOptions) (*DryRunReport, error) {
 	if r == nil {
 		return nil, errors.New("dry run in memory: no recipe")
@@ -91,12 +108,18 @@ func DryRunInMemory(ctx context.Context, b Backends, r *Recipe, opts DryRunOptio
 	if modules == nil {
 		modules = DefaultModules
 	}
+	input := inputDefaults(r.Inputs)
+	if opts.Input != nil {
+		if input, err = ValidateInput(r.Inputs, opts.Input); err != nil {
+			return nil, &InputError{Err: err}
+		}
+	}
 	env := &Env{
 		Ctx: ctx, Run: &db.AutomationRun{ID: 0, Trigger: db.TriggerDryRun}, Recipe: r, Manifest: m, DryRun: true,
 		Journal:        NewMemoryJournal().UseClock(clock),
 		Meter:          NewMeter(dryRunBudget(opts.Budget, r.Budget), clock),
 		Buffer:         NewCommitBuffer(nil),
-		Trigger:        TriggerInfo{Kind: db.TriggerDryRun, DryRun: true},
+		Trigger:        TriggerInfo{Kind: db.TriggerDryRun, DryRun: true, Input: input},
 		ConversationID: opts.ConversationID,
 		capturePrompt:  opts.CapturePrompts, stopAtModelCalls: opts.StopAtModelCalls,
 	}

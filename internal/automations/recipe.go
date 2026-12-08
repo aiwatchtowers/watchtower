@@ -140,6 +140,7 @@ type Recipe struct {
 	Missed            MissedPolicy
 	Concurrency       int
 	Artifacts         ArtifactLifecycle // feed (default) or living
+	Inputs            []InputField      // the start form (`inputs:`); nil when none
 	Permissions       []string
 	Outputs           []string
 	Budget            Budget
@@ -307,7 +308,7 @@ func parseFrontmatter(src string, r *Recipe) error {
 	return applyFields(fields, r)
 }
 
-var topLevelKeys = []string{"name", "summary", "trigger", "missed", "concurrency", "artifacts", "permissions", "outputs", "budget", "pause_timeout_hours"}
+var topLevelKeys = []string{"name", "summary", "trigger", "missed", "concurrency", "artifacts", "permissions", "outputs", "budget", "pause_timeout_hours", "inputs"}
 
 // mappingFields indexes a mapping's values by key, refusing duplicate and
 // unknown keys (strict, spec §2.2) with the key's line.
@@ -356,6 +357,9 @@ func applyFields(f map[string]*yaml.Node, r *Recipe) error {
 		return err
 	}
 	if err := applyTrigger(f["trigger"], r); err != nil {
+		return err
+	}
+	if err := applyInputs(f["inputs"], r); err != nil {
 		return err
 	}
 	if err := applyMissed(f["missed"], r); err != nil {

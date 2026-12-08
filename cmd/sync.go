@@ -1476,7 +1476,7 @@ func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background f
 			if err != nil {
 				return 0, err
 			}
-			q, err := queueRun(cfg, database, a, "", 0)
+			q, err := queueRun(cfg, database, a, "", 0, nil)
 			if err != nil {
 				return 0, err
 			}

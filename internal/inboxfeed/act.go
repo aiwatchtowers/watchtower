@@ -50,9 +50,16 @@ type ActDeps struct {
 
 // CannotRunError is RunNow's refusal of an automation that cannot run now
 // (off, unconfirmed, no Run Now): nothing was queued.
-type CannotRunError struct{ Reason string }
+type CannotRunError struct {
+	Reason string
+	// Err is the refusal's cause when it has one, for errors.As (a
+	// *automations.MissingInputError: a start form nothing fills).
+	Err error
+}
 
 func (e *CannotRunError) Error() string { return e.Reason }
+
+func (e *CannotRunError) Unwrap() error { return e.Err }
 
 // manualResolveReason is the resolved_reason of the owner's Resolve, as
 // `watchtower inbox resolve` writes it.
