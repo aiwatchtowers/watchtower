@@ -1,14 +1,16 @@
 import SwiftUI
+import GRDB
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
+import WatchtowerInterface
 import WatchtowerTestSupport
 
 /// Home on fixed sample data (#717, H2): Waiting for you from the mockup's
 /// Inbox; Brief of the day from today's brief card (meetings, a conflict,
 /// what is urgent), or before it, the meeting in progress, later today, the
 /// targets due and tomorrow; two workbenches with sessions, an ask and the
-/// coach proposal; Watchman's night; today in numbers; the links line. The
+/// coach proposal; Watchman's night; Numbers for today or the week; the links line. The
 /// clock and the zone are fixed (Monday 2026-10-19 10:40 UTC), so the times
 /// never move.
 @MainActor
@@ -32,8 +34,16 @@ enum HomeShotFixtures {
         learn: LearnSelection? = nil,
         backgroundAI: HomeBackgroundAICard? = nil,
         inbox: HomeInbox = .mockup,
+        waitingView: HomeWaitingView = .new,
+        dismiss: HomeDismissState = HomeDismissState(),
+        workbenchHidden: Bool = false,
         brief: HomeBrief = .today,
-        watchmanOff: Bool = false
+        dayView: HomeDayView = .today,
+        dayShot: DayShot = .week,
+        numbersView: HomeNumbersView = .today,
+        numbers: NumbersShot = .sample,
+        workbenchFailed: Bool = false,
+        watchman: WatchmanShot = .night
     ) -> AnyView {
         var zone = gettingReady ? Self.gettingReady : .hidden
         if backgroundAI != nil, case let .shown(cards, rows) = zone {
@@ -41,11 +51,16 @@ enum HomeShotFixtures {
         }
         do {
             return AnyView(HomeContent(
-                snapshot: try snapshot(gettingReady: zone, brief: brief, watchmanOff: watchmanOff),
+                snapshot: try snapshot(
+                    gettingReady: zone, brief: brief, watchman: watchman, workbenchHidden: workbenchHidden,
+                    workbenchFailed: workbenchFailed, dayShot: dayShot, numbers: numbers),
                 today: now, calendar: calendar,
-                onLink: { _ in }, onHideGettingReady: {}, inbox: try inbox.state(), brief: try brief.state(),
+                onLink: { _ in }, onHideGettingReady: {},
+                switches: HomeSwitches(waiting: waitingView, day: dayView, numbers: numbersView),
+                inbox: try inbox.state(), dismiss: dismiss, brief: try brief.state(),
                 purges: purges, learn: learn,
-                aiSpend: HomeAISpend(value: "≥ $6.40", tooltip: LLMUsagePresentation.homeAISpendTooltip),
+                aiSpend: HomeAISpend(value: numbers == .zero ? "$0.00" : numbersView == .week ? "≥ $31.20" : "≥ $6.40",
+                                     tooltip: LLMUsagePresentation.homeAISpendTooltip),
                 backgroundAI: backgroundAI))
         } catch {
             XCTFail("home shot fixture failed: \(error)")
@@ -76,17 +91,48 @@ enum HomeShotFixtures {
         return .shown(cards: cards, sourceRows: [GettingReadySourceRow(source: .jira, features: [.jira])])
     }()
 
+    /// Watchman's block: last night's counts, a quiet night, off, or a failed read.
+    enum WatchmanShot { case night, quiet, off, failed }
+
+    /// Numbers' sample day, every count at zero, or the messages read failed
+    /// (mockup `state-numbers-zero-and-failed.png`).
+    enum NumbersShot { case sample, zero, messagesFailed }
+
+    /// Day's sample week; the morning before today's brief (an all-day
+    /// offsite, two meetings, one target due: `state-day-before-brief.png`);
+    /// a day without meetings (`state-day-no-meetings.png`); a failed
+    /// calendar read, which reads no events at all (`state-day-failed.png`).
+    enum DayShot { case week, beforeBrief, noMeetings, failed }
+
     private static func snapshot(
-        gettingReady: GettingReadyZone, brief: HomeBrief, watchmanOff: Bool
+        gettingReady: GettingReadyZone,
+        brief: HomeBrief,
+        watchman: WatchmanShot,
+        workbenchHidden: Bool = false,
+        workbenchFailed: Bool = false,
+        dayShot: DayShot = .week,
+        numbers numbersShot: NumbersShot = .sample
     ) throws -> HomeSnapshot {
         let asks = try TestDatabase.create().write { db in
             let acme = try TestDatabase.insertWorkbench(db, name: "acme", folder: "/tmp/acme")
             XCTAssertEqual(acme, 1, "the sessions' workbench")
             let api = try TestDatabase.insertWorkbench(db, name: "acme-api", folder: "/tmp/acme-api")
-            try TestDatabase.insertOwnerAsk(db, projectID: api, kind: "question", title: "Which date format for the export?")
+            try TestDatabase.insertOwnerAsk(
+                db, projectID: api, kind: "question", title: "Which date format for the export?",
+                createdAt: AutomationDates.format(now.addingTimeInterval(-3 * 3600)))
+            try TestDatabase.insertOwnerAsk(
+                db, projectID: acme, kind: "review", title: "Review the export spec", docPath: "docs/export.md",
+                createdAt: AutomationDates.format(now.addingTimeInterval(-9 * 24 * 3600)))
             return try OwnerAskQueries.openAsksAllWorkbenches(db)
         }
-        let sessions = [
+        var shownAsks = asks
+        if workbenchHidden || workbenchFailed {
+            shownAsks.rows = []
+            shownAsks.unreadableIDs = []
+        }
+        // A failed asks read (mockup `state-workbench-failed.png`): the live
+        // session ready to check still shows under the failure line.
+        let sessions = workbenchHidden ? [] : workbenchFailed ? [session(3, "Rate limiter for the API", .readyToCheck)] : [
             session(1, "Fix the login redirect", .working),
             session(2, "Export invoices to CSV", .needsApproval),
             session(3, "Rate limiter for the API", .readyToCheck)
@@ -96,19 +142,44 @@ enum HomeShotFixtures {
         numbers.messagesSent = 12
         numbers.meetings = 4
         numbers.meetingHours = 3.5
-        numbers.plan5h = 41
-        numbers.planWeek = 63
         numbers.workbenchCreated = 5
         numbers.workbenchDone = 3
         numbers.meetingsRecorded = 1
+        var week = HomeNumbers()
+        week.messagesToMe = 164
+        week.messagesSent = 71
+        week.meetings = 15
+        week.meetingHours = 12
+        week.workbenchCreated = 18
+        week.workbenchDone = 11
+        week.meetingsRecorded = 0
+        switch numbersShot {
+        case .sample: break
+        case .zero:
+            numbers = HomeNumbers()
+            numbers.messagesToMe = 0
+            numbers.messagesSent = 0
+            numbers.meetings = 0
+            numbers.meetingHours = 0
+            numbers.workbenchCreated = 0
+            numbers.workbenchDone = 0
+            numbers.meetingsRecorded = 0
+        case .messagesFailed:
+            numbers.messagesToMe = nil
+            numbers.messagesSent = nil
+            numbers.failed = ["messagesToMe", "messagesSent"]
+        }
         return HomeSnapshot(
-            gettingReady: gettingReady, firstSync: nil, feed: feed(failed: brief == .readFailed ? [.calendar] : []),
-            workbench: HomeWorkbenchBuilder.blocks(sessions: sessions, asks: asks),
-            coach: HomeCoachProposal(
+            gettingReady: gettingReady, firstSync: nil,
+            feed: feed(failed: brief == .readFailed ? [.calendar] : [], dayShot: dayShot),
+            day: day(dayShot),
+            workbenchSummary: HomeWorkbenchSummary.build(sessions: sessions, asks: shownAsks, now: now),
+            coach: workbenchHidden || workbenchFailed ? nil : HomeCoachProposal(
                 proposal: CoachProposalFixture.make(
                     id: 5, title: "Specs have no Non-goals section",
                     after: "Every spec has a Non-goals section: what the feature deliberately does not do."),
                 targetWorkbench: 1),
+            workbenchFailed: workbenchFailed,
             links: [
                 HomeLinkRow(kind: .briefing, title: "Briefing", status: "ready 08:12", highlighted: false,
                             link: .briefing(id: 7)),
@@ -118,9 +189,85 @@ enum HomeShotFixtures {
                 HomeLinkRow(kind: .digests, title: "Digests", status: nil, highlighted: false, link: .feature(.digests))
             ],
             numbers: numbers,
-            watchman: watchmanOff ? nil : WatchmanNightCounts(start: now.addingTimeInterval(-12 * 3600), decided: 4,
-                                                              unsure: 1, waiting: 0),
-            watchmanOff: watchmanOff)
+            numbersWeek: week,
+            watchman: watchman == .night
+                ? WatchmanNightCounts(start: now.addingTimeInterval(-12 * 3600), decided: 4, unsure: 1, waiting: 0)
+                : nil,
+            watchmanOff: watchman == .off,
+            watchmanFailed: watchman == .failed)
+    }
+
+    /// Day's sample week (the mockup's): today two overlapping meetings in
+    /// the afternoon, tomorrow two, three on Thursday, an all-day offsite on
+    /// Friday. `.beforeBrief` moves the offsite to today with two morning
+    /// meetings; `.noMeetings` clears today, the next meeting on Wednesday;
+    /// `.failed` has no event at all, as `HomeFeedQueries` reads none when
+    /// the calendar part fails.
+    static func day(_ shot: DayShot = .week) -> HomeDay {
+        func event(
+            _ id: String,
+            _ title: String,
+            day: Int,
+            _ hour: Int,
+            _ minute: Int = 0,
+            minutes: Double = 30,
+            allDay: Bool = false
+        ) -> CalendarEvent {
+            let midnight = calendar.startOfDay(for: now).addingTimeInterval(Double(day) * 86400)
+            let start = allDay ? midnight : midnight.addingTimeInterval(Double(hour * 3600 + minute * 60))
+            let iso = ISO8601DateFormatter()
+            return CalendarEvent(row: Row([
+                "id": id, "title": title, "start_time": iso.string(from: start),
+                "end_time": iso.string(from: start.addingTimeInterval(allDay ? 86400 : minutes * 60)),
+                "attendees": "[]", "is_all_day": allDay ? 1 : 0
+            ]))
+        }
+        var data = HomeFeedData()
+        data.events = [
+            event("sync", "acme 2.0 release sync", day: 0, 10),
+            event("one", "1:1 with Colleague A", day: 0, 13, 30),
+            event("contractor", "Contractor call", day: 0, 16, minutes: 60),
+            event("budget", "Budget review", day: 0, 16, 30, minutes: 60),
+            event("design", "Design review", day: 1, 9, minutes: 60),
+            event("oneC", "1:1 with Colleague C", day: 1, 11, 30),
+            event("release", "Release sync", day: 2, 9),
+            event("designThu", "Design review", day: 3, 10, minutes: 60),
+            event("vendor", "Vendor call", day: 3, 10, 30),
+            event("sprint", "Sprint planning", day: 3, 14, minutes: 60)
+        ]
+        data.allDayEvents = [event("offsite", "Company offsite", day: 4, 0, allDay: true)]
+        data.nextMeetingEvent = data.events.first { $0.id == "contractor" }
+        switch shot {
+        case .week: break
+        case .beforeBrief:
+            data.events = [
+                event("release", "Release sync", day: 0, 9, minutes: 60),
+                event("oneB", "1:1 with Colleague B", day: 0, 10, 30)
+            ] + data.events.filter { $0.startDate >= calendar.startOfDay(for: now).addingTimeInterval(86400) }
+            data.allDayEvents = [event("offsite", "Company offsite", day: 0, 0, allDay: true)]
+            data.nextMeetingEvent = data.events.first { $0.id == "oneB" }
+        case .noMeetings:
+            data.events = data.events.filter { $0.startDate >= calendar.startOfDay(for: now).addingTimeInterval(2 * 86400) }
+            data.nextMeetingEvent = data.events.first
+        case .failed:
+            data.events = []
+            data.allDayEvents = []
+            data.nextMeetingEvent = nil
+        }
+        return HomeDayBuilder.day(data, now: now, calendar: calendar)
+    }
+
+    /// The Day block alone on Week with Thursday expanded, at its content's height.
+    static func dayWeekExpanded() -> AnyView {
+        let day = Self.day()
+        let thursday = day.week.days[3].date
+        let ignore: (Date) -> Void = { _ in }
+        return AnyView(HomeDayContent(
+            day: day, feed: feed(failed: []), state: HomeBriefState(), view: .week, onView: { _ in },
+            onLink: { _ in }, onOpenBrief: { _ in }, onRetry: { _ in }, calendar: calendar, expandedDay: thursday,
+            onToggleDay: ignore)
+            .frame(width: 400)
+            .padding(Spacing.page))
     }
 
     private static func session(
@@ -131,7 +278,7 @@ enum HomeShotFixtures {
             state: SessionSwitcherPresentation.State(kind: kind, live: true), at: nil)
     }
 
-    private static func feed(failed: Set<FeedSource>) -> HomeFeed {
+    private static func feed(failed: Set<FeedSource>, dayShot: DayShot = .week) -> HomeFeed {
         func event(
             _ id: String,
             _ title: String,
@@ -147,15 +294,21 @@ enum HomeShotFixtures {
                              chip: chip, prepReady: prep, isNext: isNext, isOngoing: ongoing,
                              link: .calendarEvent(id: id))
         }
+        // A failed calendar read lists no event anywhere.
+        let noEvents = dayShot == .failed
         return HomeFeed(
-            ongoing: event("standup", "acme daily standup", minutes: -10, length: 25, chip: "until 10:55", ongoing: true),
-            laterToday: [
+            ongoing: noEvents ? nil
+                : event("standup", "acme daily standup", minutes: -10, length: 25, chip: "until 10:55", ongoing: true),
+            laterToday: noEvents ? [] : [
                 event("review", "Billing export review", minutes: 35, chip: "in 35 min", prep: true, isNext: true),
                 event("design", "Design critique", minutes: 200, length: 60)
             ],
-            due: [FeedDue(id: 4, title: "Q1 budget", overdue: false),
-                  FeedDue(id: 5, title: "Send the Q4 plan to Bob", overdue: true)],
-            nextDay: FeedDay(title: "Tomorrow", events: [
+            due: dayShot == .beforeBrief ? [FeedDue(id: 4, title: "Q1 budget", overdue: false)] : [
+                FeedDue(id: 4, title: "Q1 budget", overdue: false),
+                FeedDue(id: 5, title: "Send the Q4 plan to Bob", overdue: true)
+            ],
+            dueTomorrow: [FeedDue(id: 6, title: "Release notes", overdue: false)],
+            nextDay: noEvents ? nil : FeedDay(title: "Tomorrow", events: [
                 event("sync", "acme weekly sync", minutes: 1340, length: 60),
                 event("one", "1:1 with Bob", minutes: 1460)
             ]),
@@ -255,17 +408,60 @@ extension HomeShotFixtures {
     }
 }
 
-/// Home's Waiting for you states (mockup `final.html` §6).
+/// Home's Waiting for you states (Home switches mockup `weekday.png`,
+/// `switched.png`, `state-all-clear-with-older.png`).
 extension HomeShotFixtures {
     enum HomeInbox {
-        /// Six waiting rows: five shown, "1 more ›"; the first approval
-        /// with its record, so it offers Approve.
+        /// Six New rows: five shown, "1 more new ›"; the first approval with
+        /// its record, so it offers Approve; 120 older under Older.
         case mockup
+        /// Nothing New; 120 older.
         case allClear
+        /// Nothing waits at all (mockup `state-all-clear.png`).
+        case empty
         case readFailed
+        /// Twenty New rows: as many as Day's floor holds when Workbench hides (D15).
+        case manyNew
 
+        /// The mockup's six New rows, five older approvals listed (8 to 40
+        /// days old) and 120 older in all.
+        static func mockupFeed(new: Bool = true) throws -> Feed {
+            var cards = new ? try InboxListFeeds.mockup().cards : []
+            cards += try [8, 12, 21, 33, 40].enumerated().map { index, days in
+                var card = try InboxListFeeds.olderApproval("a\(20 + index)", title: "Create target “Old plan \(index + 1)”")
+                card.stamp = ISO8601DateFormatter().string(from: InboxListFeeds.now.addingTimeInterval(-Double(days) * 86400))
+                return card
+            }
+            return withOlder(InboxListFeeds.counted(InboxListFeeds.feed(cards: cards)), total: 120)
+        }
+
+        /// `feed` with its Needs approval folder counting `total` older rows.
+        private static func withOlder(_ feed: Feed, total: Int) -> Feed {
+            var feed = feed
+            feed.folders = feed.folders.map { folder in
+                var folder = folder
+                guard folder.kind == .approvals else { return folder }
+                let extra = total - folder.waitingOlder
+                folder.waiting += extra
+                folder.count += extra
+                folder.waitingOlder = total
+                return folder
+            }
+            return feed
+        }
+
+        @MainActor
         func state() throws -> HomeWaitingState {
             switch self {
+            case .manyNew:
+                let cards = try (1...20).map { index in
+                    var card = try InboxListFeeds.approval("a\(index)", title: "Create target “Follow-up \(index)”")
+                    card.stamp = ISO8601DateFormatter().string(from: InboxListFeeds.now.addingTimeInterval(-Double(index) * 900))
+                    return card
+                }
+                return HomeWaitingState(waiting: HomeWaitingModel(
+                    feed: InboxListFeeds.counted(InboxListFeeds.feed(cards: cards)), records: [:], now: InboxListFeeds.now,
+                    calendar: HomeShotFixtures.calendar))
             case .mockup:
                 // a1's record: a plain proposal the row may approve (§6).
                 // "Save “Weekly mail roundup”" is a `save_automation`, which
@@ -276,11 +472,15 @@ extension HomeShotFixtures {
                     return try AgentActionQueries.fetch(db, ids: [1])
                 }
                 return HomeWaitingState(waiting: HomeWaitingModel(
-                    feed: try InboxListFeeds.mockup(), records: Dictionary(records.map { ($0.id, $0) }) { first, _ in first },
-                    now: InboxListFeeds.now))
+                    feed: try Self.mockupFeed(), records: Dictionary(records.map { ($0.id, $0) }) { first, _ in first },
+                    now: InboxListFeeds.now, calendar: HomeShotFixtures.calendar))
             case .allClear:
-                return HomeWaitingState(
-                    waiting: HomeWaitingModel(feed: InboxListFeeds.feed(cards: []), records: [:], now: InboxListFeeds.now))
+                return HomeWaitingState(waiting: HomeWaitingModel(
+                    feed: try Self.mockupFeed(new: false), records: [:], now: InboxListFeeds.now, calendar: HomeShotFixtures.calendar))
+            case .empty:
+                return HomeWaitingState(waiting: HomeWaitingModel(
+                    feed: InboxListFeeds.counted(InboxListFeeds.feed(cards: [])), records: [:], now: InboxListFeeds.now,
+                    calendar: HomeShotFixtures.calendar))
             case .readFailed:
                 return HomeWaitingState(readFailed: true)
             }
@@ -313,9 +513,9 @@ extension HomeShotFixtures {
                 return HomeBriefState(brief: HomeBriefOfTheDay(
                     feed: InboxListFeeds.feed(cards: [card]), now: now, calendar: calendar))
             case .before:
-                return HomeBriefState(readiness: HomeBriefZoneView.readinessLine(.ready, briefingHour: 8))
+                return HomeBriefState(readiness: HomeDayZoneView.readinessLine(.ready, briefingHour: 8))
             case .readFailed:
-                return HomeBriefState(briefFailed: true, readiness: HomeBriefZoneView.readinessLine(.ready, briefingHour: 8))
+                return HomeBriefState(briefFailed: true, readiness: HomeDayZoneView.readinessLine(.ready, briefingHour: 8))
             }
         }
     }

@@ -17,10 +17,15 @@ package struct HomeFeedInboxRow: Equatable, Sendable {
 
 /// Brief of the day's local sources as one read (`HomeFeedQueries.read`) left them.
 package struct HomeFeedData: Equatable, Sendable {
-    /// Overdue or due today, never a workbench target (PROJ-01).
+    /// Overdue, due today or due tomorrow, never a workbench target (PROJ-01).
     package var targets: [Target] = []
-    /// Today and the next days, only the events `HomeFeedQueries.isShownEvent` accepts.
+    /// The current week and at least today and tomorrow (`HomeFeedQueries.window`),
+    /// only the events `HomeFeedQueries.isShownEvent` accepts.
     package var events: [CalendarEvent] = []
+    /// The same window's all-day events `HomeFeedQueries.isShownAllDay` accepts.
+    package var allDayEvents: [CalendarEvent] = []
+    /// The first shown timed event starting after now, within 14 days.
+    package var nextMeetingEvent: CalendarEvent?
     /// Events with a prep, for the ones still to start today and the next day's.
     package var prepEventIDs: Set<String> = []
     /// A source whose read threw (logged).
@@ -41,7 +46,6 @@ package enum HomeFeedQueries {
 
     /// Every source's row bound; the builder caps what shows.
     private static let rowLimit = 200
-    private static let calendarDays = 4
     private static let nextDayHorizon = 3
     /// The triggers of a Messages row; the Inbox's Messages list reads the same set.
     package static let feedTriggers = [
@@ -55,15 +59,19 @@ package enum HomeFeedQueries {
     /// mid-migration reads as that source having no content.
     package static func read(_ db: Database, now: Date, calendar: Calendar) -> HomeFeedData {
         var data = HomeFeedData()
-        let today = HomeFeedBuilder.dayString(now, calendar: calendar)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
+        let tomorrowDay = HomeFeedBuilder.dayString(tomorrow, calendar: calendar)
         data.targets = readSource(.targets, db, tables: ["targets"], failed: &data.failed) {
-            try dueTargets(db, today: today)
+            try dueTargets(db, tomorrow: tomorrowDay)
         } ?? []
         let calendarTables = ["calendar_events", "calendar_calendars", "google_accounts", "meeting_prep_cache"]
         if let value = readSource(.calendar, db, tables: calendarTables, failed: &data.failed, {
             try events(db, now: now, calendar: calendar)
         }) {
-            (data.events, data.prepEventIDs) = value
+            data.events = value.events
+            data.allDayEvents = value.allDay
+            data.prepEventIDs = value.prep
+            data.nextMeetingEvent = value.next
         }
         return data
     }
@@ -180,9 +188,9 @@ package enum HomeFeedQueries {
 
     // MARK: - Targets
 
-    /// The owner's open targets that are overdue or due today (a timed one
-    /// due later today too).
-    private static func dueTargets(_ db: Database, today: String) throws -> [Target] {
+    /// The owner's open targets that are overdue, due today or due tomorrow
+    /// (a timed one due later tomorrow too). `tomorrow` is "yyyy-MM-dd".
+    private static func dueTargets(_ db: Database, tomorrow: String) throws -> [Target] {
         // BEHAVIOR PROJ-01 — project targets live only on their board
         // (WorkbenchQueries.board); Home never sees one.
         try Target.fetchAll(db, sql: """
@@ -192,18 +200,34 @@ package enum HomeFeedQueries {
             AND (due_date != '' AND due_date < ?)
             ORDER BY due_date, id
             LIMIT ?
-            """, arguments: [today + "T24:00", rowLimit])
+            """, arguments: [tomorrow + "T24:00", rowLimit])
     }
 
     // MARK: - Calendar
 
-    private static func events(
-        _ db: Database, now: Date, calendar: Calendar
-    ) throws -> ([CalendarEvent], Set<String>) {
-        let startOfDay = calendar.startOfDay(for: now)
-        let end = calendar.date(byAdding: .day, value: calendarDays, to: startOfDay) ?? now
-        let events = try CalendarQueries.fetchEvents(db, from: startOfDay, to: end).filter(isShownEvent)
+    /// The calendar read: from the Monday of the current week (or today, if
+    /// earlier) to the later of the next Monday and the day after tomorrow.
+    package static func window(now: Date, calendar: Calendar) -> (start: Date, end: Date) {
+        let today = calendar.startOfDay(for: now)
+        let monday = HomeDayBuilder.weekStart(containing: now, calendar: calendar)
+        let nextMonday = calendar.date(byAdding: .day, value: 7, to: monday) ?? monday
+        let afterTomorrow = calendar.date(byAdding: .day, value: 2, to: today) ?? today
+        return (min(monday, today), max(nextMonday, afterTomorrow))
+    }
+
+    private struct CalendarRead {
+        var events: [CalendarEvent]
+        var allDay: [CalendarEvent]
+        var prep: Set<String>
+        var next: CalendarEvent?
+    }
+
+    private static func events(_ db: Database, now: Date, calendar: Calendar) throws -> CalendarRead {
+        let window = window(now: now, calendar: calendar)
+        let all = try CalendarQueries.fetchEvents(db, from: window.start, to: window.end)
+        let events = all.filter(isShownEvent)
         // Prep is read for the events still to start today and the next day's only.
+        let startOfDay = calendar.startOfDay(for: now)
         let nextDay = (1...nextDayHorizon).lazy
             .compactMap { calendar.date(byAdding: .day, value: $0, to: startOfDay) }
             .first { day in events.contains { calendar.isDate($0.startDate, inSameDayAs: day) } }
@@ -215,12 +239,29 @@ package enum HomeFeedQueries {
         for event in wanted where try CalendarQueries.hasPrep(db, eventID: event.id) {
             prep.insert(event.id)
         }
-        return (events, prep)
+        return CalendarRead(
+            events: events, allDay: all.filter(isShownAllDay), prep: prep,
+            next: try nextMeeting(db, now: now, calendar: calendar))
+    }
+
+    /// The first shown timed event starting after `now` and before the
+    /// look-ahead's end (`HomeDayBuilder.lookAheadDays`).
+    private static func nextMeeting(_ db: Database, now: Date, calendar: Calendar) throws -> CalendarEvent? {
+        let horizon = calendar.date(byAdding: .day, value: HomeDayBuilder.lookAheadDays, to: now) ?? now
+        return try CalendarQueries.fetchEvents(db, from: now, to: horizon)
+            .filter { isShownEvent($0) && $0.startDate > now && $0.startDate < horizon }
+            .min { ($0.startDate, $0.id) < ($1.startDate, $1.id) }
     }
 
     /// Whether Home shows an event: timed, not cancelled, not declined by the owner.
     package static func isShownEvent(_ event: CalendarEvent) -> Bool {
         !event.isAllDay && event.eventStatus != "cancelled" && !ownerDeclined(event)
+    }
+
+    /// Whether Day's all-day line shows an event: all-day, not cancelled,
+    /// not declined by the owner.
+    package static func isShownAllDay(_ event: CalendarEvent) -> Bool {
+        event.isAllDay && event.eventStatus != "cancelled" && !ownerDeclined(event)
     }
 
     /// The owner is the attendee whose email is the event's account email.

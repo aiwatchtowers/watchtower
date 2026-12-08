@@ -92,7 +92,19 @@ extension AppState {
         case .usageWatchtower: openUsageWatchtower()
         case .watchmanJournal: openInbox(InboxRoute(entry: .watchman))
         case .watchmanSettings: openWatchmanSettings()
+        case .calendar: selectedDestination = .calendar
+        case .workbenchWaiting(let projectID): openWorkbenchWaiting(projectID: projectID)
         }
+    }
+
+    /// The Workbench tab on `projectID`, with its Waiting for You shown
+    /// (`WorkbenchesViewModel.showWaitingForYou`); the plain tab before the
+    /// Workbench view model exists.
+    private func openWorkbenchWaiting(projectID: Int64) {
+        selectedDestination = .workbench
+        guard let vm = workbenchesViewModel else { return }
+        vm.selectedWorkbenchID = projectID
+        Task { await vm.showWaitingForYou(projectID: projectID) }
     }
 
     /// Settings → Profile scrolled to Watchman (Home's Watchman tile Turn On).

@@ -82,7 +82,8 @@ func (s *snapshot) approvalCards(folder int64) []api.Card {
 // native proposal or the native reminder. Every one is unread (the folder
 // row's rule), titled as the folder row names it, and waits on the owner
 // as one (waitingCounts counts each open approval once, whatever rows a
-// recipe's artifact holds).
+// recipe's artifact holds) — an older one when its stamp is before
+// olderThan (waitingOlderCounts counts it so).
 func (s *snapshot) approvalCard(a approval, folder int64) api.Card {
 	o := a.open
 	var c api.Card
@@ -103,8 +104,21 @@ func (s *snapshot) approvalCard(a approval, folder int64) api.Card {
 	default:
 		c = s.actionCard(actionRowOfOpen(o), folder)
 	}
-	c.Waiting = 1
+	c.Waiting, c.WaitingOlder = 1, 0
+	if isOlder(approvalStamp(o), s.olderThan) {
+		c.WaitingOlder = 1
+	}
 	return c
+}
+
+// approvalStamp is the time an open approval is aged by: a reminder's
+// remind_at, a proposal's created_at (a recipe-drawn one's too, never its
+// artifact's write).
+func approvalStamp(o db.OpenApproval) string {
+	if o.Kind == db.ApprovalKindReminder {
+		return o.RemindAt
+	}
+	return o.CreatedAt
 }
 
 // approvalTitle is the folder row's title (InboxFolderEntries.approvalTitle):
@@ -176,6 +190,7 @@ func (s *snapshot) approvalOf(a actionRow) *api.Approval {
 		Tool: a.Tool, Title: t.Title, Summary: strings.Join(t.Summary, "\n"),
 		ArgsSHA256: tools.ArgsSHA256(a.ArgsJSON), Status: a.Status, Error: a.Error,
 		Proposer: s.proposer(a), Reason: a.Reason, EditOnMac: t.EditOnMac && a.Status == "pending",
+		Recipient:  t.Recipient,
 		Disclosure: t.Disclosure, RecipeText: t.RecipeText, Diff: t.Diff, External: a.External,
 		NeedsWorkspace: a.Status == "pending" && tools.SlackSendNeedsWorkspace(a.Tool, a.ArgsJSON),
 	}
@@ -224,14 +239,16 @@ func (s *snapshot) proposer(a actionRow) string {
 
 // reminderCard is a due reminder's native card (r<id>): its note, the
 // "Reminder" source (the time is the due time, the card's stamp) and its
-// Slack message as the reminder ref's link.
+// Slack message as the reminder ref's link; the ref's stamp is the due
+// time too.
 func (s *snapshot) reminderCard(o db.OpenApproval, folder int64) api.Card {
+	stamp := stampOf(o.RemindAt)
 	return api.Card{
 		ID: ReminderCardID(o.ID), FolderID: folder, CardKind: api.CardReminder,
 		Title: reminderTitle(o.Note), SourceLine: "Reminder", Stamp: formatStamp(parseStamp(o.RemindAt)),
 		Unread: true, Priority: "medium", Actions: []api.CardAction{},
 		RefFacts: []api.RefFacts{{Kind: api.RefReminder, ID: o.ID, Open: true, Waits: true,
-			Link: slackMessageURL(o.MessageRef)}},
+			Link: slackMessageURL(o.MessageRef), Stamp: stamp, Older: isOlder(stamp, s.olderThan)}},
 	}
 }
 

@@ -168,11 +168,12 @@ final class InboxCenter {
         feed?.cards.first { InboxApprovalModel.target(of: $0) == "a\(actionID)" && !hidden.isHidden(card: $0) }
     }
 
-    /// The tab's badge: the shown folders' `waiting` (ask #1349), while the hub publishes the Inbox (`inbox` on);
-    /// records an organization's policy left behind count nothing.
+    /// The tab's badge: New only, the shown folders' `waiting − waitingOlder` (ask #1349, Home switches D12), while
+    /// the hub publishes the Inbox (`inbox` on); records an organization's policy left behind count nothing. An older
+    /// tower sends no `waitingOlder`, so its badge counts everything waiting, as before.
     func badge(capability: String?) -> Int {
         guard capability == InboxCapability.on else { return 0 }
-        return feed.map { InboxRootModel(feed: $0, platform: .phone).badge } ?? 0
+        return feed.map { InboxRootModel(feed: $0, platform: .phone).newBadge } ?? 0
     }
 
     /// The hub's first Inbox publish has arrived (the root folder is always in it).

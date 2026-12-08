@@ -11,15 +11,22 @@ extension ActionStripViewModel {
     /// without overwriting the owner's saved filter; then, after the answer
     /// of a read asked for after the press, the card's row selected by the
     /// owner and, for a Reply, that row's own inline composer open and
-    /// empty. The owner's next filter or row pick, or leaving the Inbox,
-    /// cancels what is still pending.
-    package func openFromHome(cardID: String?, replyTo: Int?) async {
+    /// empty (an older row opens the Older fold on itself). `openOlder`
+    /// (Older's "N more in Inbox ›") opens the Older fold. The owner's next
+    /// filter or row pick, or leaving the Inbox, cancels what is still pending.
+    package func openFromHome(cardID: String?, replyTo: Int?, openOlder: Bool = false) async {
         cancelHomeOpen()
         homeOpenRequest = feedLoader?.requested ?? 0
         homeShowsAll = true
+        // The fold opens first, so the selection below can land in it: with
+        // no New row its first row is the one selected (the flooded install).
+        let opensFold = openOlder && !olderOpen
+        if openOlder { olderOpen = true }
         // All on screen, not saved: the owner's pick stays for the next launch.
         if listFilter != .all {
             showFilter(.all)
+            autoSelect()
+        } else if opensFold {
             autoSelect()
         }
         guard let cardID else { return }

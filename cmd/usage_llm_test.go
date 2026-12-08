@@ -456,6 +456,23 @@ func TestUsageLLM_ReadOnlyCountsSpoolOnce(t *testing.T) {
 	assert.Equal(t, 1, n, "nothing imported")
 }
 
+// `--since week` starts at Monday 00:00 local of now's week, whatever the
+// weekday (Home's Numbers Week, C2): a Sunday belongs to the week that began
+// six days before.
+func TestUsageLLM_SinceWeekStartsMonday(t *testing.T) {
+	monday := time.Date(2026, 12, 7, 0, 0, 0, 0, time.Local)
+	for name, now := range map[string]time.Time{
+		"wednesday":       time.Date(2026, 12, 9, 15, 0, 0, 0, time.Local),
+		"monday just in":  time.Date(2026, 12, 7, 0, 30, 0, 0, time.Local),
+		"sunday late":     time.Date(2026, 12, 13, 23, 0, 0, 0, time.Local),
+		"monday midnight": monday,
+	} {
+		got, err := usageLLMSince("week", now)
+		require.NoError(t, err, name)
+		assert.True(t, got.Equal(monday), "%s: %v", name, got)
+	}
+}
+
 func TestUsageLLM_RejectsUnknownPeriod(t *testing.T) {
 	usageLLMEnv(t)
 	t.Cleanup(func() {
@@ -468,7 +485,7 @@ func TestUsageLLM_RejectsUnknownPeriod(t *testing.T) {
 	rootCmd.SetArgs([]string{"usage", "llm", "--since", "1y"})
 	err := rootCmd.Execute()
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "today, 7d or 30d")
+	assert.Contains(t, err.Error(), "today, week, 7d or 30d")
 }
 
 // An automation row carries the same token split as its section's total, so

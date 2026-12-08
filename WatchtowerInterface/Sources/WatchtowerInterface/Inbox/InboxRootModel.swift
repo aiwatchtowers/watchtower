@@ -11,6 +11,12 @@ public struct InboxRootModel: Equatable, Sendable {
     /// approvals and open rows that wait on the owner; ask #1349). A folder
     /// under a hidden one is not shown and counts nothing.
     public let badge: Int
+    /// The New-only badge (Home switches D7, D12): the shown folders'
+    /// `waiting − waitingOlder`, Go's New count. Go sums a folder before the
+    /// hub's limit cut, so the phone's equals the Mac's; an older tower sends
+    /// no `waitingOlder` and this equals `badge`. Swift never recomputes the
+    /// 7-day cutoff.
+    public let newBadge: Int
     /// The sum of the shown folders' `count` (`InboxFolderCounts.badge`).
     /// Kept only for the All ⌄ menu's secondary numbers; the Mac's sidebar
     /// badge moves to `badge` (Inbox redesign spec §2 "Sidebar").
@@ -21,6 +27,7 @@ public struct InboxRootModel: Equatable, Sendable {
         rootFolderID = tree.root?.id
         let shown = InboxFolderTree.shown(feed.folders)
         badge = shown.reduce(0) { $0 + $1.waiting }
+        newBadge = shown.reduce(0) { $0 + $1.waiting - $1.waitingOlder }
         countBadge = shown.reduce(0) { $0 + $1.count }
         rows = tree.children(of: tree.root?.id)
             .filter { platform == .mac || $0.kind != .approvals || tree.total($0.id).cards > 0 }

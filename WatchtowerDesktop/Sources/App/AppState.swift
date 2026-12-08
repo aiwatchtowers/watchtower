@@ -69,9 +69,9 @@ final class AppState {
     /// `homeEnvironmentOverride` and `homeDefaultsOverride`, set before first
     /// use, replace the live environment and `.standard` in tests.
     @ObservationIgnored private(set) lazy var homeCenter = HomeCenter(
-        readiness: readinessCenter,
-        environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
-        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard)
+        readiness: readinessCenter, environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
+        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard),
+        switchStore: HomeSwitchStore(defaults: homeDefaultsOverride ?? .standard)
     )
     @ObservationIgnored private(set) lazy var homeInbox = makeHomeInbox() // Waiting for you (`AppState+HomeInbox`)
 

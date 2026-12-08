@@ -158,6 +158,11 @@ enum InboxPhoneText {
         "\(isFolded ? "▸" : "▾") \(count) \(count == 1 ? "more thread" : "more threads")"
     }
 
+    /// The Older fold under All (Home switches §8): "▸ Older than 7 days · 234"; ▾ while open.
+    static func olderFold(_ count: Int, isOpen: Bool) -> String {
+        "\(isOpen ? "▾" : "▸") Older than 7 days · \(count)"
+    }
+
     /// The Earlier header's fold: "▸ 9"; ▾ while open.
     static func earlierFold(_ count: Int, isFolded: Bool) -> String {
         "\(isFolded ? "▸" : "▾") \(count)"
