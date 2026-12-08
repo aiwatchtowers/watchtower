@@ -69,16 +69,18 @@ package final class KeyLauncherModel {
     /// Bumped on each refused key, so the field shakes.
     package private(set) var shakes = 0
 
+    /// With `loadError` no row is listed: nothing a key, an arrow or ↩ could run.
     package init(rows: [KeyLauncherRow], loadError: String? = nil) {
-        visible = rows.sorted { $0.sequence < $1.sequence }
+        visible = loadError == nil ? rows.sorted { $0.sequence < $1.sequence } : []
         self.loadError = loadError
     }
 
     /// The rows read again after the panel came up (it shows the last read
     /// first, so it is key before any database read): what was typed stays
-    /// while some row still starts with it.
+    /// while some row still starts with it. A failed read lists no row (the
+    /// rows read before are not run on a stale read).
     package func update(rows: [KeyLauncherRow], loadError: String?) {
-        visible = rows.sorted { $0.sequence < $1.sequence }
+        visible = loadError == nil ? rows.sorted { $0.sequence < $1.sequence } : []
         self.loadError = loadError
         if !matches.isEmpty || typed.isEmpty {
             if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = matches.first?.id }

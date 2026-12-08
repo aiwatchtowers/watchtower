@@ -99,21 +99,29 @@ package final class QuickRunCenter {
 
     // MARK: - Rows
 
-    /// Re-reads the list and the workbench names (on opening the palette or the tray menu).
-    package func reload() {
+    /// Re-reads the list and the workbench names (on opening the palette or
+    /// the tray menu); this read's failure (either read), nil when both worked.
+    @discardableResult
+    package func reload() -> String? {
         viewModel.refresh()
-        rebuildRows()
+        let listFailure = viewModel.readError
+        let namesFailure = rebuildRows() // always rebuilt, the list read failed or not
+        return listFailure ?? namesFailure
     }
 
-    private func rebuildRows() {
+    /// The workbench names' read failure, also kept in `lastError`.
+    @discardableResult
+    private func rebuildRows() -> String? {
         do {
             let names = try dbPool.read { db in
                 Dictionary(try WorkbenchQueries.fetchAll(db).map { ($0.id, $0.name) }) { first, _ in first }
             }
             rows = QuickRunCatalog.rows(viewModel.items, workbenchNames: names)
+            return nil
         } catch {
             lastError = "Could not read workbenches: \(error.localizedDescription)"
             rows = QuickRunCatalog.rows(viewModel.items, workbenchNames: [:])
+            return lastError
         }
     }
 

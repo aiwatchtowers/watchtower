@@ -36,6 +36,8 @@ final class LeaderHotKeyController {
     /// Reads the rows again (the automations list); the error when the read failed.
     @ObservationIgnored var reloadLauncherRows: () -> String? = { nil }
     @ObservationIgnored var launcher: KeyLauncherPresenting?
+    /// The model the open launcher shows: a re-read updates it in place (what was typed kept).
+    @ObservationIgnored private var shownModel: KeyLauncherModel?
     /// D15: true when a start form is up — it comes forward with "Finish this
     /// form first" and the leader opens nothing (`AppState.bringStartFormForward`).
     @ObservationIgnored var startFormGate: () -> Bool = { false }
@@ -145,9 +147,11 @@ final class LeaderHotKeyController {
             // The panel is up (and key) with the last read first, so keys typed
             // right after the leader reach it; then the rows are read again.
             let model = KeyLauncherModel(rows: launcherRows())
+            shownModel = model
             launcher.show(model, leader: leader)
+            // The read may prune, which re-reads into this same model (`reshowLauncher`).
             let error = reloadLauncherRows()
-            guard launcher.isShown else { return }
+            guard launcher.isShown, shownModel === model else { return }
             model.update(rows: launcherRows(), loadError: error)
             launcher.rowsChanged()
         }
@@ -182,9 +186,9 @@ final class LeaderHotKeyController {
 
     /// An open launcher shows the rows as they are now.
     private func reshowLauncher() {
-        if let launcher, launcher.isShown, let leader = leaderStatus.combo {
-            launcher.show(KeyLauncherModel(rows: launcherRows()), leader: leader)
-        }
+        guard let launcher, launcher.isShown, let model = shownModel else { return }
+        model.update(rows: launcherRows(), loadError: model.loadError)
+        launcher.rowsChanged()
     }
 
     private func registerLeader() {

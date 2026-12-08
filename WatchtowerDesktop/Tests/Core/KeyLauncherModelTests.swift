@@ -101,6 +101,20 @@ final class KeyLauncherModelTests: XCTestCase {
         XCTAssertEqual(model.confirm(), .openAutomations, "↩ is the empty state's Open Automations")
     }
 
+    /// A failed refresh leaves nothing to activate: the rows shown before
+    /// (read earlier) are not run by a key, an arrow or ↩.
+    func testReadErrorActivatesNothing() {
+        let model = model()
+        _ = model.press(keyCode: code("d"))
+        model.update(rows: KeyLauncherRow.rows([release, stage], sequences: [1: "r", 2: "ds"]),
+                     loadError: "Could not read automations: locked")
+        XCTAssertNil(model.selection)
+        XCTAssertNotEqual(model.press(keyCode: code("r")), .activate(release), "a key runs nothing")
+        model.moveSelection(by: 1)
+        XCTAssertNil(model.selection, "↓ picks nothing")
+        XCTAssertNil(model.confirm(), "↩ runs nothing")
+    }
+
     /// The rows read after the panel came up replace the first ones: what was
     /// typed stays while a row still starts with it; a read error is kept.
     func testUpdateKeepsTypedKeys() {

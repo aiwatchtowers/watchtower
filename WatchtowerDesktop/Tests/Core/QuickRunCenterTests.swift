@@ -99,6 +99,18 @@ final class QuickRunCenterTests: XCTestCase {
         }
     }
 
+    /// `reload()` answers for this read only — the list and the workbench
+    /// names — not a failure left over from an earlier one.
+    func testReloadReportsThisReadsFailure() async throws {
+        let (center, _) = make(FakeCLIRunner())
+        XCTAssertNil(center.reload())
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE projects RENAME TO projects_gone") }
+        let failure = center.reload()
+        XCTAssertNotNil(failure, "a failed read is reported")
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE projects_gone RENAME TO projects") }
+        XCTAssertNil(center.reload(), "the next good read reports nothing")
+    }
+
     func testRunnableRowRunsWithCLIArgs() async throws {
         let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "notes", name: "Notes") }
         let runner = FakeCLIRunner(stdout: Self.runJSON(1))

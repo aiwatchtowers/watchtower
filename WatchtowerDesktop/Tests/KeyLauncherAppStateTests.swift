@@ -43,6 +43,7 @@ final class KeyLauncherAppStateTests: XCTestCase {
     /// hotkey center, so the leader controller exists (no window).
     private func withAppState(
         _ registrar: FakeRegistrar,
+        prepare: (UserDefaults) -> Void = { _ in },
         _ body: (AppState, DatabaseManager, LeaderHotKeyController) async throws -> Void
     ) async throws {
         let (manager, path) = try TestDatabase.createDatabaseManager()
@@ -50,8 +51,13 @@ final class KeyLauncherAppStateTests: XCTestCase {
         let suite = "KeyLauncherAppStateTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
+        prepare(defaults)
         AppState.hotKeyRegistrar = registrar
-        defer { AppState.hotKeyRegistrar = nil }
+        AppState.automationKeysDefaults = defaults
+        defer {
+            AppState.hotKeyRegistrar = nil
+            AppState.automationKeysDefaults = .standard
+        }
         let features = FeatureManagerService(runner: FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)))
         let appState = AppState(onboardingDefaults: defaults, featureManager: features)
         appState.wireAppDatabaseOverride = { _ in }
@@ -146,5 +152,43 @@ final class KeyLauncherAppStateTests: XCTestCase {
             XCTAssertEqual(runner.invocations, [], "nothing started")
             XCTAssertEqual(vm.selectedID, id, "the running run is opened")
         }
+    }
+
+    /// A completed sequence runs only on a fresh read: when the re-read
+    /// fails, the refusal names the read and nothing starts.
+    func testCompletedSequenceRefusedWhenTheReadFails() async throws {
+        let registrar = FakeRegistrar()
+        try await withAppState(registrar) { appState, manager, _ in
+            let id = try await manager.dbPool.write { db in
+                try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                  triggerSpec: #"{"button":{"label":"Report"}}"#)
+            }
+            let runner = FakeCLIRunner(stdout: Data())
+            let vm = try XCTUnwrap(appState.automationsViewModel)
+            vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: nil)
+            appState.quickRunCenter?.reload()
+            try await manager.dbPool.write { db in try db.execute(sql: "ALTER TABLE projects RENAME TO projects_gone") }
+            var refusals: [String] = []
+            let alerts = TrayAutomationAlerts(confirmRun: { _ in false }, showRefusal: { refusals.append($0) })
+
+            await appState.runAutomationFromTray(id, origin: .keys, alerts: alerts)
+
+            XCTAssertEqual(runner.invocations, [], "nothing started on a failed read")
+            XCTAssertEqual(refusals.count, 1)
+            XCTAssertTrue(refusals.first?.hasPrefix("Could not read") == true, refusals.first ?? "")
+            try await manager.dbPool.write { db in try db.execute(sql: "ALTER TABLE projects_gone RENAME TO projects") }
+        }
+    }
+
+    /// The leader and the sequences come from the defaults the App is given
+    /// (here the test's suite), never `.standard`.
+    func testKeysReadTheGivenDefaults() async throws {
+        let registrar = FakeRegistrar()
+        let prepare: (UserDefaults) -> Void = { $0.set("off", forKey: AutomationKeySequences.leaderKey) }
+        let check: (AppState, DatabaseManager, LeaderHotKeyController) async throws -> Void = { _, _, keys in
+            XCTAssertEqual(keys.leaderStatus, .off)
+            XCTAssertTrue(registrar.attempts.isEmpty)
+        }
+        try await withAppState(registrar, prepare: prepare, check)
     }
 }

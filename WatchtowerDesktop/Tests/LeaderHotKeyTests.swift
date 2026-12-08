@@ -72,7 +72,10 @@ final class FakeLauncher: KeyLauncherPresenting {
         isShown = true
     }
 
+    private(set) var rowsChanges = 0
+
     func rowsChanged() {
+        rowsChanges += 1
         log("rowsChanged")
     }
 
@@ -175,6 +178,31 @@ final class LeaderHotKeyTests: XCTestCase {
         registrar.press(.defaultLeader)
         XCTAssertEqual(calls, ["rows", "show", "reload", "rows", "rowsChanged"])
         XCTAssertEqual(launcher.shown.first?.visible.map(\.sequence), ["r"], "the shown model has the read rows")
+    }
+
+    /// The re-read on open may prune (a removed recipe restored), which asks
+    /// the open launcher to re-read too: the rows read then still reach the
+    /// model on screen, so the restored recipe appears on this open.
+    func testRestoredRecipeAppearsOnThisOpen() throws {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        let report = QuickRunRow(id: 5, name: "Report", group: .personal, kind: .button, asksFirst: false,
+                                 state: .runnable, lastRun: nil)
+        let sequences = keys.sequences
+        try sequences.set("dt", for: 5, names: [:])
+        sequences.prune(keeping: [5], listed: []) // removed: inactive
+        var cached: [QuickRunRow] = []
+        keys.launcherRows = { KeyLauncherRow.rows(cached, sequences: sequences.all()) }
+        keys.reloadLauncherRows = {
+            // The list read prunes first (restored), then quick run's rows are rebuilt.
+            sequences.prune(keeping: [5], listed: [5])
+            cached = [report]
+            return nil
+        }
+        registrar.press(.defaultLeader)
+        XCTAssertEqual(launcher.shown.last?.visible.map(\.sequence), ["dt"], "the model on screen has the restored row")
     }
 
     /// A failed read shows its error in the launcher, not "No key sequences yet".
@@ -451,8 +479,16 @@ final class LeaderHotKeyTests: XCTestCase {
         keys.leaderPressed()
         let revision = keys.revision
         XCTAssertEqual(launcher.shown.count, 1)
+        XCTAssertEqual(launcher.shown.first?.visible.map(\.sequence), [])
+        let changes = launcher.rowsChanges
+        keys.launcherRows = {
+            [KeyLauncherRow(row: QuickRunRow(id: 5, name: "Report", group: .personal, kind: .button, asksFirst: false,
+                                             state: .runnable, lastRun: nil), sequence: "dt")]
+        }
         keys.sequences.prune(keeping: [5], listed: [])
-        XCTAssertEqual(launcher.shown.count, 2, "shown again with the rows as they are now")
+        XCTAssertEqual(launcher.shown.count, 1, "the open model is updated in place")
+        XCTAssertEqual(launcher.shown.first?.visible.map(\.sequence), ["dt"])
+        XCTAssertEqual(launcher.rowsChanges, changes + 1)
         XCTAssertGreaterThan(keys.revision, revision)
     }
 

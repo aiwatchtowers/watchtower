@@ -180,8 +180,11 @@ extension AppState {
     ) async {
         guard let center = quickRunCenter else { return }
         // A key sequence may complete long after the launcher read its rows (a
-        // run may have started meanwhile): its row is read again first.
-        if origin == .keys { center.reload() }
+        // run may have started meanwhile): it runs only on a fresh read.
+        if origin == .keys, let failure = center.reload() {
+            (alerts ?? .live).showRefusal(failure)
+            return
+        }
         guard let row = center.rows.first(where: { $0.id == automationID }) else { return }
         let alerts = alerts ?? .live
         switch await center.activate(row, origin: origin) {
