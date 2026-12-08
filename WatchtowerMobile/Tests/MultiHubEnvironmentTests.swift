@@ -508,6 +508,32 @@ final class MultiHubEnvironmentTests: XCTestCase {
         XCTAssertEqual(counts, [0, 0])
     }
 
+    /// A chat row still waiting to be indexed at the freeze is opened later (a foreground, merged keys) but never
+    /// kept again: a frozen hub's index passes keep no chat.
+    func testAFrozenHubsIndexPassKeepsNoChat() async throws {
+        let base = try makeBase()
+        let transport = InMemoryCloudTransport()
+        let chat = try DemoSeed.record(
+            kind: .sessionChat, id: 7, json: ["session_id": 7, "live": false, "entries": []], modifiedAt: Date())
+        try await TestHub.hub(over: transport, TestHub.hubA).save([chat])
+        let hub = try makeSession(TestHub.hubA, base: base, transport: transport)
+        let env = try makeEnvironment([hub]) { _ in }
+        try await bootAll(env)
+        let writer = try XCTUnwrap(hub.store.reader as? any DatabaseWriter)
+        let count: (String) throws -> Int = { sql in try writer.read { try Int.fetchOne($0, sql: sql) ?? -1 } }
+        try await poll({ (try? count("SELECT COUNT(*) FROM kept_chats")) == 1 }, "the chat was never kept")
+        // The row waits for its index pass again, as one stored while the phone was locked.
+        try await writer.write { try $0.execute(sql: "UPDATE slice_records SET needs_index = 1 WHERE kind = 'session_chat'") }
+
+        await hub.freeze(as: device)
+        hub.setActive(false)
+        hub.setActive(true)
+        hub.indexStoredRows()
+
+        XCTAssertEqual(try count("SELECT COUNT(*) FROM slice_records WHERE needs_index = 1"), 0, "the row was indexed")
+        XCTAssertEqual(try count("SELECT COUNT(*) FROM kept_chats"), 0, "and not kept")
+    }
+
     /// A hub the Mac removed (frozen, writes off) cannot answer its asks:
     /// they leave the badge, and the chip's other-Macs count, at the freeze.
     func testAFrozenHubsAsksLeaveTheBadgeAndTheChip() async throws {

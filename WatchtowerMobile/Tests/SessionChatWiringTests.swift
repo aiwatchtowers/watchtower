@@ -512,6 +512,58 @@ final class SessionChatWiringTests: XCTestCase {
         releases.forEach { $0.resume() }
     }
 
+    /// The kept copy held behind a partial record ages out: the recheck shows the partial record, never the copy again.
+    func testAHeldKeptCopyAgesOutToThePartialRecord() async throws {
+        let clock = MutableClock()
+        let demo = try await DemoReplica.make(self, now: now) { clock.now }
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let chatRequester = requester(Spy())
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        try await demo.sendPartialChat(now: now)
+        try await pollBounded({ chatRequester.timings.last != nil }, "the tail never arrived")
+        XCTAssertEqual(model.chat?.entries.count, 5, "held over the tail")
+
+        clock.advance(KeptChats.maxAge + 1)
+        releases.forEach { $0.resume() }
+        releases = []
+        try await pollBounded({ model.keptAt == nil }, "the aged copy stayed held")
+        XCTAssertEqual(model.chat?.partial, true, "the partial record shows")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e5"])
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    /// The kept rows wiped (the hub frozen) while a copy is held behind a partial record: the copy leaves the screen.
+    func testAWipeReleasesTheHeldKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        let chatRequester = requester(Spy())
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: chatRequester,
+            sleep: { _ in await withCheckedContinuation { releases.append($0) } } // swiftlint:disable:this trailing_closure
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        try await demo.sendPartialChat(now: now)
+        try await pollBounded({ chatRequester.timings.last != nil }, "the tail never arrived")
+        XCTAssertEqual(model.chat?.entries.count, 5, "held over the tail")
+
+        try demo.store.dropAllKeptChats()
+        try await pollBounded({ model.keptAt == nil }, "the wipe left the kept dialog on screen")
+        XCTAssertEqual(model.chat?.entries.map(\.id), ["e5"])
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
     func testKeptCaptionReadsAsOf() {
         let now = Date()
         XCTAssertEqual(SessionChatText.keptAsOf(now.addingTimeInterval(-720), now: now), "as of 12 min ago")

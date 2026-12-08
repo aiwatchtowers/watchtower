@@ -367,9 +367,10 @@ final class SessionChatViewModel {
             let read = try store.reader.read { db in
                 try Self.readShown(recordName: recordName, from: db, store: store, cache: cache)
             }
-            // The aged copy is not held behind a partial record any more.
-            holdsKept = false
-            show(read, recordName: recordName)
+            // An aged copy is not held behind a partial record any more, nor held again.
+            let aged = keptAt.map { store.keptChatIsExpired(keptAt: $0) } ?? true
+            if aged { holdsKept = false }
+            show(read, recordName: recordName, mayHold: !aged)
         } catch {
             Self.logger.warning("kept chat recheck failed: \(String(describing: error), privacy: .public)")
         }
@@ -574,14 +575,17 @@ final class SessionChatViewModel {
     /// Puts one read on screen: the record, else the kept copy. A record that is a partial tail leaves a kept
     /// copy with more dialog on screen (with its "as of" line) until the full chat arrives; the open still
     /// counts the record's arrival.
-    private func show(_ read: ShownChat, recordName: String) {
+    /// `mayHold` false (the kept copy on screen aged out) shows the record even when it is partial.
+    private func show(_ read: ShownChat, recordName: String, mayHold: Bool = true) {
         if let stamp = read.unopenable { dropKept(recordName: recordName, stamp) }
         if let record = read.chat, read.keptAt == nil {
             recordArrived(record)
             waitingTooLong = false
             patience?.cancel()
             patience = nil
-            if record.partial, keptAt != nil, let kept = chat, Self.dialogCount(kept) > Self.dialogCount(record) {
+            // The kept row must still exist: a wipe (the hub frozen) or a drop releases the copy on screen.
+            if mayHold, record.partial, read.keptStamp != nil, keptAt != nil, let kept = chat,
+               Self.dialogCount(kept) > Self.dialogCount(record) {
                 holdsKept = true
             } else {
                 holdsKept = false
@@ -631,6 +635,9 @@ final class SessionChatViewModel {
         var keptAt: Date?
         /// A kept copy that no longer opens (keys rotated): the screen drops it.
         var unopenable: KeptChatStamp?
+        /// Beside a partial record: the kept row's stamp (nil when there is none), so the observation sees the
+        /// kept row go and a copy held on screen is released.
+        var keptStamp: KeptChatStamp?
     }
 
     /// The decode cache's key of a chat's kept copy, beside the record's own key: one entry per chat, which a
@@ -663,7 +670,8 @@ final class SessionChatViewModel {
     ) throws -> ShownChat {
         let kindVersion = try chatKindVersion(from: db, store: store)
         if let chat = try readRecord(recordName: recordName, kindVersion: kindVersion, from: db, store: store, cache: cache, probe: probe) {
-            return ShownChat(chat: chat)
+            guard chat.partial else { return ShownChat(chat: chat) }
+            return ShownChat(chat: chat, keptStamp: try store.keptChatStamp(recordName: recordName, from: db))
         }
         guard let stamp = try store.keptChatStamp(recordName: recordName, from: db) else { return ShownChat() }
         let version = KeptVersion(stamp: stamp, kindVersion: kindVersion)
