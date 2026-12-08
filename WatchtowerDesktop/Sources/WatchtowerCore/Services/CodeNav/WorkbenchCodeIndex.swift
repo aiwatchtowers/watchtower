@@ -412,7 +412,10 @@ package struct CodeIndexStore: Sendable {
 /// publishing each would copy the whole index per file (the main actor holds
 /// the last published one). So lines wait and go out together at most once
 /// per `publishInterval` — at once with a done line, and the rest by `flush`
-/// when the stream ends.
+/// when the stream ends. No timer runs: held lines go out with the next
+/// chunk, the done line or the end of the stream, so a CLI that is quiet for
+/// a while (one big file) holds the progress, and what Open Quickly finds,
+/// where they were until then.
 package actor CodeIndexFullRunBuilder {
     /// Applied lines: the whole index after them.
     package struct Batch: Sendable {
