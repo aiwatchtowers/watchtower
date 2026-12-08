@@ -73,6 +73,8 @@ final class StartFormSheetModel: Identifiable {
     /// one left empty, or values past the whole-form limit; nil when it can.
     /// Worked out once per edit.
     private(set) var blockingMessage: String?
+    /// A line over the fields: why this sheet replaced the one the owner filled (the automation changed).
+    var notice: String?
 
     @ObservationIgnored private let decimalSeparator: String
 

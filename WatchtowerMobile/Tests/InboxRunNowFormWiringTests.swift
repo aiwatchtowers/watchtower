@@ -53,6 +53,14 @@ final class InboxRunNowFormWiringTests: XCTestCase {
         var unread = inputs(startSessions: false)
         unread.grantProblem = GrantProblem.unreadable.text("")
         XCTAssertEqual(InboxRunNow.notAllowed(unread), GrantProblem.unreadable.text(""))
+        // Round 3: the inputs take that line from the replica only while this phone has no grant.
+        var replica = WorkbenchReplicaSnapshot()
+        XCTAssertNil(InboxInputs.grantProblem(grant: nil, in: replica), "no problem recorded")
+        replica.grantProblem = .unreadable
+        XCTAssertEqual(InboxInputs.grantProblem(grant: nil, in: replica), GrantProblem.unreadable.text(""))
+        let grant = DeviceGrant(deviceID: "device-a", hubID: "hub", name: "Phone", scope: .private, linked: true,
+                                typingAllowed: false, startSessionsAllowed: false)
+        XCTAssertNil(InboxInputs.grantProblem(grant: grant, in: replica), "a readable grant answers for itself")
         XCTAssertEqual(InboxRunNow.route(try detached(inputs: nil), inputs: inputs(startSessions: false)), .send,
                        "Run Now without a form is not gated, as before")
         XCTAssertTrue(AutomationRunText.notAllowed(.server(device: nil)).hasPrefix("Your tower has not allowed this phone"))

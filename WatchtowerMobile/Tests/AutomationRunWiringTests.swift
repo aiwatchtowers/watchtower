@@ -203,7 +203,7 @@ final class AutomationRunWiringTests: XCTestCase {
         let opened = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
         let newer = try ranRelease(at: now)
         snapshot.workbenches = snapshot.workbenches.map { $0.id == DemoSeed.acmeID ? newer : $0 }
-        let current = WorkbenchAutomationsModel.current(opened, workbenchID: DemoSeed.acmeID, in: snapshot)
+        let current = try XCTUnwrap(WorkbenchAutomationsModel.lookup(opened, workbenchID: DemoSeed.acmeID, in: snapshot))
         XCTAssertEqual(current.lastRunAt, newer.automations?.first?.lastRunAt)
         XCTAssertNotEqual(current.lastRunAt, opened.lastRunAt)
     }
@@ -278,10 +278,14 @@ final class AutomationRunWiringTests: XCTestCase {
         XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(state: .running, inputs: [])),
                        .refuse(StartFormText.changed))
         XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: nil), .refuse(StartFormText.changed))
+        // A form this build can no longer read says what helps (round 3), before the empty-form guard.
+        let unreadable = WorkbenchAutomation(id: presented.id, name: presented.name, kind: presented.kind, asksFirst: true,
+                                             state: .runnable, inputsUnreadable: true)
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: unreadable), .refuse(StartFormText.unreadable))
         // An option swapped for its NFD twin reads equal to Swift's String == but is another form to Go.
         let nfc = [StartFormField(key: "place", label: "Place", type: .select, options: ["Caf\u{E9}"])]
         let nfd = [StartFormField(key: "place", label: "Place", type: .select, options: ["Cafe\u{301}"])]
-        XCTAssertEqual(nfc, nfd, "Swift's == joins them")
+        XCTAssertNotEqual(nfc, nfd, "the fields compare bytes")
         XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: changed(inputs: nfc), current: changed(inputs: nfd)),
                        .reroute(changed(inputs: nfd)))
         XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(asksFirst: false, inputs: [Self.project])),
@@ -300,7 +304,7 @@ final class AutomationRunWiringTests: XCTestCase {
 
     /// Review round 2: the sheet's Run on an automation whose form changed must not present the new sheet while
     /// the old one is still closing (its dismissal would clear it): the re-route waits for the dismissal, then the
-    /// new sheet is up, with the "changed" line.
+    /// new sheet is up, saying the automation changed (round 3).
     func testRerouteFromTheSheetPresentsAfterTheDismissal() throws {
         let presented = try releaseWithForm(asksFirst: true)
         let newForm = [StartFormField(key: "region", label: "Region", type: .select, options: ["EU"], defaultValue: .string("EU"))]
@@ -321,9 +325,46 @@ final class AutomationRunWiringTests: XCTestCase {
         XCTAssertFalse(second === first)
         XCTAssertEqual(second.fields, newForm)
         XCTAssertEqual(flow.formAutomation, current)
-        XCTAssertEqual(flow.message, StartFormText.changed)
+        XCTAssertEqual(second.notice, StartFormText.changed, "the new sheet says why it replaced the old one")
+        XCTAssertNil(flow.message, "the sheet carries it, not the line under the rows")
+        XCTAssertNil(first.notice)
         XCTAssertNil(flow.pendingReroute)
         XCTAssertNil(flow.dismissed(notAllowed: "no"), "a second close presents nothing more")
+
+        // Its Run, the automation unchanged: sent, no "look at it again" left behind.
+        flow.message = StartFormText.changed
+        guard case let .sheet(sent, filled)? = flow.submit(current, current: current, sheet: second) else { return XCTFail("it sends") }
+        XCTAssertEqual(sent, current)
+        XCTAssertTrue(filled === second)
+        XCTAssertNil(flow.message)
+    }
+
+    /// Round 3: the send is checked again right before the writer, with the automation as the replica holds it
+    /// then: a newer record goes out as it is now; one that changed or left sends nothing and shows why.
+    func testTheSendIsRevalidatedBeforeTheWriter() throws {
+        let presented = try releaseWithForm(asksFirst: true)
+        let sheet = StartFormSheetModel(name: presented.name, fields: presented.inputs)
+        let newer = WorkbenchAutomation(id: presented.id, name: presented.name, kind: presented.kind, asksFirst: true,
+                                        state: .running, lastRunAt: now, inputs: presented.inputs)
+        var flow = AutomationRunFlow()
+        guard case let .sheet(fresh, same)? = flow.revalidate(.sheet(presented, sheet), current: newer) else { return XCTFail("it sends") }
+        XCTAssertEqual(fresh, newer)
+        XCTAssertTrue(same === sheet)
+
+        XCTAssertNil(flow.revalidate(.sheet(presented, sheet), current: nil), "gone")
+        XCTAssertEqual(flow.message, StartFormText.changed)
+        flow.message = nil
+        let changed = WorkbenchAutomation(id: presented.id, name: presented.name, kind: presented.kind, asksFirst: true,
+                                          state: .runnable, inputs: [StartFormField(key: "region", label: "Region", type: .text)])
+        XCTAssertNil(flow.revalidate(.sheet(presented, sheet), current: changed), "a changed form")
+        XCTAssertEqual(flow.message, StartFormText.changed)
+        XCTAssertNil(flow.form, "nothing presents from a send")
+
+        let plain = try XCTUnwrap(try demoSnapshot(now: now).workbench(DemoSeed.acmeID)?.automations?.first)
+        guard case let .run(again, confirmed: true)? = flow.revalidate(.run(plain, confirmed: true), current: plain) else {
+            return XCTFail("unchanged sends")
+        }
+        XCTAssertEqual(again, plain)
     }
 
     /// The dialog's Run on a recipe whose form appeared meanwhile: once the dialog has closed, the sheet is up; a
@@ -338,7 +379,8 @@ final class AutomationRunWiringTests: XCTestCase {
         flow.confirming = nil
         XCTAssertNil(flow.dismissed(notAllowed: "no"))
         XCTAssertEqual(flow.form?.fields, [Self.project])
-        XCTAssertEqual(flow.message, StartFormText.changed)
+        XCTAssertEqual(flow.form?.notice, StartFormText.changed)
+        XCTAssertNil(flow.message)
 
         var direct = AutomationRunFlow()
         _ = direct.tap(plain, notAllowed: "no")

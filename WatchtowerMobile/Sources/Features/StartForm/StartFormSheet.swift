@@ -16,6 +16,9 @@ struct StartFormSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let notice = model.notice {
+                    Section { Text(notice).font(.footnote).foregroundStyle(.secondary) }
+                }
                 ForEach(model.fields) { field in
                     Section {
                         row(field)

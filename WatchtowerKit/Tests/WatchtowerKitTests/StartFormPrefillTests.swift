@@ -34,6 +34,27 @@ final class StartFormPrefillTests: XCTestCase {
     }
 
     /// Keys may arrive in any order (the hub's encoder sorts them).
+    /// A form edit that swaps an option, a label or a default for its NFD twin is a change: Go compares bytes, and
+    /// a replica compares these values to decide whether to publish (#2683 review round 3).
+    func testFormsCompareByBytes() {
+        let nfc = "Caf\u{E9}", nfd = "Cafe\u{301}"
+        XCTAssertEqual(nfc, nfd, "Swift's String == joins them")
+        let field = { (label: String, option: String, value: String) in
+            StartFormField(key: "place", label: label, type: .select, options: [option], defaultValue: .string(value))
+        }
+        XCTAssertEqual(field(nfc, nfc, nfc), field(nfc, nfc, nfc))
+        XCTAssertNotEqual(field(nfc, nfc, nfc), field(nfd, nfc, nfc), "label")
+        XCTAssertNotEqual(field(nfc, nfc, nfc), field(nfc, nfd, nfc), "option")
+        XCTAssertNotEqual(field(nfc, nfc, nfc), field(nfc, nfc, nfd), "default")
+        XCTAssertNotEqual(StartFormValue.string(nfc), .string(nfd))
+        XCTAssertEqual(Set([field(nfc, nfc, nfc), field(nfc, nfd, nfc)]).count, 2)
+        let automation = { (option: String) in
+            WorkbenchAutomation(id: 1, name: "R", kind: .init(rawValue: "manual"), asksFirst: false, state: .runnable,
+                                inputs: [field(nfc, option, nfc)])
+        }
+        XCTAssertNotEqual(automation(nfc), automation(nfd), "the automation, and so the snapshot, sees the edit")
+    }
+
     func testFieldDecodingInAnyKeyOrder() throws {
         let json = #"[{"default":"WT","key":"project","label":"Project","options":["WT","OPS"],"required":true,"#
             + #""type":"select"},{"default":7,"key":"days","label":"Days back","max":90,"min":1,"type":"number"}]"#

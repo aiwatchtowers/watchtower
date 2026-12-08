@@ -80,18 +80,22 @@ struct WorkbenchAutomationsView: View {
         send(flow.dismissed(notAllowed: AutomationRunText.notAllowed(host)))
     }
 
-    /// Sends the run with the automation as the replica holds it now.
+    /// Sends the run with the automation as the replica holds it now, checked again right before the writer: one
+    /// that changed or left the workbench meanwhile sends nothing and shows why.
     private func send(_ send: AutomationRunFlow.Send?) {
         guard let send else { return }
         Task {
+            let presented = switch send {
+            case let .run(automation, _), let .sheet(automation, _): automation
+            }
+            let current = WorkbenchAutomationsModel.lookup(presented, workbenchID: workbenchID, in: replica.snapshot)
+            guard let fresh = flow.revalidate(send, current: current) else { return }
             do {
-                switch send {
+                switch fresh {
                 case let .run(automation, confirmed):
-                    let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
-                    try await writer.runAutomation(current, workbenchID: workbenchID, confirmed: confirmed)
+                    try await writer.runAutomation(automation, workbenchID: workbenchID, confirmed: confirmed)
                 case let .sheet(automation, sheet):
-                    let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
-                    try await writer.runAutomation(current, workbenchID: workbenchID, sheet: sheet)
+                    try await writer.runAutomation(automation, workbenchID: workbenchID, sheet: sheet)
                 }
             } catch {
                 flow.message = BoardWriteText.sendError(error)

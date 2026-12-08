@@ -22,6 +22,24 @@ public enum StartFormValue: Codable, Hashable, Sendable {
         }
     }
 
+    /// Byte for byte, as Go compares them: Swift's `==` on strings would join an NFC value and its NFD twin.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case let (.string(a), .string(b)): a.utf8.elementsEqual(b.utf8)
+        case let (.number(a), .number(b)): a == b
+        case let (.bool(a), .bool(b)): a == b
+        default: false
+        }
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case let .string(s): hasher.combine(0); hasher.combine(Data(s.utf8))
+        case let .number(n): hasher.combine(1); hasher.combine(n)
+        case let .bool(b): hasher.combine(2); hasher.combine(b)
+        }
+    }
+
     public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         switch self {
@@ -106,6 +124,26 @@ public struct StartFormField: Codable, Hashable, Sendable, Identifiable {
     public let max: Double?
 
     public var id: String { key }
+
+    /// Byte for byte (key, label, options as UTF-8), as Go compares a form: Swift's `==` on strings would take an
+    /// option and its NFD twin for the same, and a replica holding that edit would never publish it (#2683).
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key.utf8.elementsEqual(rhs.key.utf8) && lhs.label.utf8.elementsEqual(rhs.label.utf8) && lhs.type == rhs.type
+            && lhs.options.count == rhs.options.count
+            && zip(lhs.options, rhs.options).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+            && lhs.defaultValue == rhs.defaultValue && lhs.required == rhs.required && lhs.min == rhs.min && lhs.max == rhs.max
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(Data(key.utf8))
+        hasher.combine(Data(label.utf8))
+        hasher.combine(type)
+        for option in options { hasher.combine(Data(option.utf8)) }
+        hasher.combine(defaultValue)
+        hasher.combine(required)
+        hasher.combine(min)
+        hasher.combine(max)
+    }
 
     public init(
         key: String,

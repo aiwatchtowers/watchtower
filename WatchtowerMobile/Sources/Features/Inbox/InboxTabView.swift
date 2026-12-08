@@ -48,8 +48,14 @@ struct InboxInputs {
             host: TowerHost(heartbeat, device: grant?.deviceID),
             builtinAlways: heartbeat?.capabilities?.builtinAlwaysOn == true,
             startSessions: StartGrant(grant).startSessionsAllowed,
-            grantProblem: grant == nil ? snapshot.grantProblem?.text(heartbeat?.macName ?? "") : nil
+            grantProblem: grantProblem(grant: grant, in: snapshot)
         )
+    }
+
+    /// The line for a grant that did not read: only while this phone has no grant (a readable one answers for
+    /// itself), naming the hub as the workbench's Automations do.
+    static func grantProblem(grant: DeviceGrant?, in snapshot: WorkbenchReplicaSnapshot) -> String? {
+        grant == nil ? snapshot.grantProblem?.text(snapshot.heartbeat?.macName ?? "") : nil
     }
 }
 
