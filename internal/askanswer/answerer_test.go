@@ -544,6 +544,27 @@ func TestAnswerer_DeliverLineHeldInMemoryOnly(t *testing.T) {
 	}
 }
 
+// A one-shot line the session cannot take now (a permission prompt) comes
+// back held and is dropped: a later delivery pass sends nothing.
+func TestAnswerer_DeliverLineOnceNeverQueued(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	e.port.start(s.session)
+	e.hooksReport(s.session, "approval")
+
+	if got := e.a.DeliverLineOnce(context.Background(), s.session, "Review parked"); got != DeliveryHeld {
+		t.Fatalf("delivery = %q, want held", got)
+	}
+	e.hooksReport(s.session, "waiting")
+	e.a.DeliverHeld(context.Background())
+	if lines := e.port.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %+v, want nothing sent later", lines)
+	}
+	if got := e.a.DeliverLineOnce(context.Background(), s.session, "Review parked"); got != DeliverySubmitted {
+		t.Fatalf("delivery = %q, want submitted when the session can take it", got)
+	}
+}
+
 // The hub's hooks hear a submitted line and answer a no_paste_mode one.
 func TestAnswerer_HooksHearSubmitAndNoPasteMode(t *testing.T) {
 	e := newEnv(t)

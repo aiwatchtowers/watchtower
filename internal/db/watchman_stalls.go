@@ -335,16 +335,19 @@ func (db *DB) WatchmanSessionAskCount(sessionID int64) (int, error) {
 // WatchmanSessionItemsPending reports whether sessionID has a Watchman item
 // still queued or being decided that it waits on: its code review (or any
 // item not bound to an ask) always; an ask-bound one (a question, a check,
-// a review, a handover) only while its ask is open — a handover also while
-// held for the finish, or while its ask was answered by the twin as a
-// question. A stale item whose ask the owner answered or withdrew does not
-// keep the session off the stall watch.
+// a review, a released handover) only while its ask is open — a released
+// handover also while its ask was answered by the twin as a question. A
+// handover held for the finish never counts, whatever its ask's state: the
+// finish review it waits for counts by itself while queued or deciding, and
+// once that review is done the session is as stopped as it looks (spec
+// 2026-12-08 §3, the deadlock of session 374). A stale item whose ask the
+// owner answered or withdrew does not keep the session off the stall watch.
 func (db *DB) WatchmanSessionItemsPending(sessionID int64) (bool, error) {
 	var yes bool
 	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM watchman_items i
 		WHERE i.session_id = ? AND i.state IN ('queued','deciding')
+		  AND NOT (i.kind = 'handover' AND i.error = `+watchmanHeldSQL+`)
 		  AND (i.ref_kind != 'ask'
-		       OR (i.kind = 'handover' AND i.error = `+watchmanHeldSQL+`)
 		       OR EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = i.ref_id AND (a.status = 'open'
 		           OR (i.kind = 'handover' AND a.status IN ('answered','delivered') AND EXISTS (SELECT 1 FROM watchman_items t
 		               WHERE t.ref_kind = 'ask' AND t.ref_id = a.id AND t.kind != 'handover' AND t.state = 'done' AND t.outcome = 'answered'))))))`,

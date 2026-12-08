@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
@@ -121,7 +122,7 @@ func (e *reviewEnv) roundOf(itemID int64) int64 {
 	return id.Int64
 }
 
-func (e *reviewEnv) lines() []string {
+func (e *twinEnv) lines() []string {
 	e.port.mu.Lock()
 	defer e.port.mu.Unlock()
 	var out []string
@@ -143,9 +144,23 @@ func (e *reviewEnv) wantParkedReview(itemID int64, reason string) {
 			e.t.Fatalf("round %d approved by a parked review", r.ID)
 		}
 	}
-	if n := len(e.lines()); n != 0 {
-		e.t.Fatalf("%d lines delivered by a parked review", n)
+	if lines := e.lines(); len(lines) != 1 || lines[0] != codeParkLine(reason) {
+		e.t.Fatalf("lines = %q, want the park line %q", lines, codeParkLine(reason))
 	}
+	if it.Delivery != askanswer.DeliverySubmitted {
+		e.t.Fatalf("delivery = %q, want the park line's submitted", it.Delivery)
+	}
+}
+
+// codeParkLine and docParkLine are the lines a parked review tells its
+// session (spec 2026-12-08 §3), verbatim.
+func codeParkLine(reason string) string {
+	return "Watchman: the review of your changes waits for the owner (" + reason +
+		"). finish_session passes now — call it, with handover_ask_id for anything left."
+}
+
+func docParkLine(askID int64, reason string) string {
+	return fmt.Sprintf("Watchman: the review of ask #%d waits for the owner (%s). Keep working on what does not depend on it.", askID, reason)
 }
 
 func TestTwin_ReviewCodeApproveOnFeatureBase(t *testing.T) {
@@ -960,6 +975,9 @@ func TestTwin_ReviewCodeKeptMovingParks(t *testing.T) {
 	if it.ParkReason != reasonKeptMoving {
 		t.Fatalf("park reason = %q", it.ParkReason)
 	}
+	if lines := e.lines(); len(lines) != 1 || lines[0] != codeParkLine(reasonKeptMoving) {
+		t.Fatalf("lines = %q, want the park line once", lines)
+	}
 	for _, r := range e.rounds() {
 		if r.Outcome == db.ReviewOutcomeApproved {
 			t.Fatalf("round %d approved", r.ID)
@@ -1158,5 +1176,172 @@ func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
 		if status, _ := e.askAnswer(askID); status != "open" || len(e.marks(askID)) != 0 {
 			t.Fatalf("ask = %s with %d marks, want it left open for the owner", status, len(e.marks(askID)))
 		}
+		if lines := e.lines(); len(lines) != 1 || lines[0] != docParkLine(askID, reasonGoalLeavesToOwner) {
+			t.Fatalf("lines = %q, want the document park line", lines)
+		}
 	})
+}
+
+// A document review parked for any reason tells the session too: findings
+// it cannot read park it.
+func TestTwin_ReviewDocParkTellsSession(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAsk(planDoc)
+	e.specReview(askID, "done", "", "{not json")
+	e.run()
+	it := e.item(itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonFindingsUnread {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 1 || lines[0] != docParkLine(askID, reasonFindingsUnread) {
+		t.Fatalf("lines = %q, want the document park line", lines)
+	}
+	if status, _ := e.askAnswer(askID); status != "open" {
+		t.Fatalf("ask = %s, want it left open for the owner", status)
+	}
+}
+
+// A document review the owner answers while the twin decides is his: the
+// twin's park loses the race (owner_first) and nothing is told (WATCHMAN-02).
+func TestTwin_ReviewDocParkLosesToOwnerAnswer(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAsk(planDoc + "\nRename TestProj14_FinishGate.\n")
+	e.specReview(askID, "done", "", specResult(t))
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"verdict":"approved"}' WHERE id = ?`, askID)
+		e.must(err)
+		return docDecision(ChoiceOwner), nil
+	}
+	e.run()
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A round the owner sends while the twin decides is his: the twin's park
+// finishes owner_first and nothing is told (the finish gate keys off his
+// round now).
+func TestTwin_ReviewCodeParkLosesToOwnerRound(t *testing.T) {
+	e := newReviewEnv(t)
+	e.twin.d.PRBase = nil // the Approve parks: reasonPRBaseUnknown
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`UPDATE review_rounds SET status = 'sent' WHERE session_id = ? AND status = 'open'`, e.session)
+		e.must(err)
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	e.run()
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A kept-moving park whose session got the owner's round meanwhile is his:
+// owner_first, nothing told (the finish gate keys off his round now).
+func TestTwin_ReviewCodeKeptMovingLosesToOwnerRound(t *testing.T) {
+	e := newReviewEnv(t)
+	tree := 1
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.baseMu.Lock()
+		tree++
+		e.place.Round.TreeSHA = fmt.Sprintf("t%d", tree)
+		last := tree == MaxMoves+1
+		e.baseMu.Unlock()
+		if last { // the owner sends his round while the last move happens
+			_, err := e.db.Exec(`UPDATE review_rounds SET status = 'sent' WHERE session_id = ? AND status = 'open'`, e.session)
+			e.must(err)
+		}
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	for i := 1; i <= MaxMoves; i++ {
+		_, err := e.db.Exec(`UPDATE watchman_items SET not_before = NULL WHERE id = ?`, itemID)
+		e.must(err)
+		e.run()
+	}
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A park line the session cannot take now (a permission prompt) is dropped,
+// never typed by a later delivery pass.
+func TestTwin_ReviewParkLineNeverHeld(t *testing.T) {
+	e := newReviewEnv(t)
+	e.twin.d.PRBase = nil
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_state = 'approval', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+	itemID := e.queueReview()
+	e.run()
+	if it := e.item(itemID); it.Outcome != OutcomeParked || it.Delivery != askanswer.DeliveryHeld {
+		t.Fatalf("item = %s %q, want parked with delivery held", it.Outcome, it.Delivery)
+	}
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+	e.twin.d.Answerer.DeliverHeld(context.Background())
+	if n := e.port.delivered(); n != 0 {
+		t.Fatalf("%d lines typed later, want none", n)
+	}
+}
+
+// A park line that does not reach the session is recorded and never tried
+// again; the item stays parked, and the stall watch pings the stopped
+// session (spec 2026-12-08 §3: the line lost, the watch is the backstop) —
+// the state of session 374: a held handover of an ask the twin answered.
+func TestTwin_ReviewParkLineLostStallPings(t *testing.T) {
+	for _, c := range []struct {
+		name, port, outcome string // port: what the session-host answers
+		gone                bool
+	}{{"cannot type", askanswer.DeliverNoPasteMode, askanswer.DeliveryCannotType, false}, {"no session", "", askanswer.DeliveryNoSession, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.twin.d.PRBase = nil // the Approve parks: reasonPRBaseUnknown
+			askID, _ := e.fileAsk(asks.KindQuestion, "Left: the CSV import", oneQuestion, "ask")
+			_, err := e.db.Exec(`UPDATE owner_asks SET status = 'delivered', answer = '{"note":"ok"}' WHERE id = ?`, askID)
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered' WHERE ref_kind = 'ask' AND ref_id = ?`, askID)
+			e.must(err)
+			_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, error, created_at)
+				VALUES (?, ?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, e.wb, e.session, e.target, askID, db.WatchmanHandoverHeld,
+				time.Now().Format(time.RFC3339Nano))
+			e.must(err)
+			itemID := e.queueReview()
+			e.port.mu.Lock()
+			e.port.outcome = c.port
+			if c.gone {
+				e.port.live[e.session] = false
+			}
+			e.port.mu.Unlock()
+			e.run()
+			it := e.item(itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != reasonPRBaseUnknown || it.Delivery != c.outcome {
+				t.Fatalf("item = %+v, want parked %q with delivery %q", it, reasonPRBaseUnknown, c.outcome)
+			}
+			e.port.mu.Lock()
+			e.port.outcome, e.port.live[e.session] = "", true
+			sent := len(e.port.lines)
+			e.port.mu.Unlock()
+			e.run()
+			if n := e.port.delivered(); n != sent {
+				t.Fatalf("the park line was tried again (%d lines, want %d)", n, sent)
+			}
+			e.stallTwin().CheckStalls(context.Background())
+			if lines := e.lines(); len(lines) != sent+1 || lines[sent] != StallPing {
+				t.Fatalf("lines = %q, want the stall ping last", lines)
+			}
+		})
+	}
 }
