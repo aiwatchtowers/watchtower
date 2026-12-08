@@ -466,12 +466,15 @@ extension AutomationsCLI {
             /// feed.
             package let artifacts: String
             /// `inputs`: the draft's start form (hashed only when present,
-            /// AUTO-06); `[]` when the key is absent — no form.
+            /// AUTO-06); `[]` when the key is absent — no form — or unreadable.
             package let inputs: [StartFormField]
+            /// `inputs` is there but this build cannot read it: the column
+            /// cannot show the form, so nothing confirms (`isComplete`).
+            package let inputsUnreadable: Bool
 
             /// Every field present: what the column needs to show them all.
             package var isComplete: Bool {
-                !trigger.isEmpty && !missed.isEmpty && Int(concurrency) != nil && budget != nil
+                !trigger.isEmpty && !missed.isEmpty && Int(concurrency) != nil && budget != nil && !inputsUnreadable
             }
 
             package init(from decoder: Decoder) throws {
@@ -481,7 +484,14 @@ extension AutomationsCLI {
                 concurrency = try c.decodeIfPresent(String.self, forKey: .concurrency) ?? ""
                 budget = try c.decodeIfPresent(Budget.self, forKey: .budget)
                 artifacts = try c.decodeIfPresent(String.self, forKey: .artifacts) ?? ""
-                inputs = try c.decodeIfPresent([StartFormField].self, forKey: .inputs) ?? []
+                if c.contains(.inputs), (try? c.decodeNil(forKey: .inputs)) != true {
+                    let fields = try? c.decode([StartFormField].self, forKey: .inputs)
+                    inputs = fields ?? []
+                    inputsUnreadable = fields == nil
+                } else {
+                    inputs = []
+                    inputsUnreadable = false
+                }
             }
 
             private enum CodingKeys: String, CodingKey { case trigger, missed, concurrency, budget, artifacts, inputs }

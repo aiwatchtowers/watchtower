@@ -500,6 +500,48 @@
       "want": {
         "ticket": "ACME-12"
       }
+    },
+    {
+      "name": "a select value is compared by bytes: NFD does not match an NFC option",
+      "schema": [
+        {
+          "key": "place",
+          "label": "Place",
+          "type": "select",
+          "options": [
+            "Café",
+            "Office"
+          ],
+          "default": "Office"
+        }
+      ],
+      "remembered": {
+        "place": "Café"
+      },
+      "want": {
+        "place": "Office"
+      }
+    },
+    {
+      "name": "a select value with the option's exact bytes fits",
+      "schema": [
+        {
+          "key": "place",
+          "label": "Place",
+          "type": "select",
+          "options": [
+            "Café",
+            "Office"
+          ],
+          "default": "Office"
+        }
+      ],
+      "remembered": {
+        "place": "Café"
+      },
+      "want": {
+        "place": "Café"
+      }
     }
   ]
 }

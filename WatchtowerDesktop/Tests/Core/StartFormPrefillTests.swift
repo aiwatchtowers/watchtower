@@ -45,19 +45,73 @@ final class StartFormPrefillTests: XCTestCase {
                        "a toggle without a default is false; a field without one stays absent")
     }
 
-    /// The schema decodes as `automations.InputsJSON` writes it; an unknown
-    /// type renders as text.
+    /// The schema decodes as `automations.InputsJSON` writes it; a type this
+    /// build does not know becomes a text field with no default (its
+    /// `required` kept).
     func testFieldDecoding() throws {
         let json = #"[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT","#
             + #""required":true},{"key":"days","label":"Days back","type":"number","default":7,"min":1,"max":90},"#
-            + #"{"key":"when","label":"When","type":"date"}]"#
-        let fields = try JSONDecoder().decode([StartFormField].self, from: Data(json.utf8))
+            + #"{"key":"when","label":"When","type":"date","default":"2026-12-01","options":["x"],"required":true}]"#
+        let fields = try XCTUnwrap(StartFormField.decodeList(json))
         XCTAssertEqual(fields, [
             StartFormField(key: "project", label: "Project", type: .select, options: ["WT", "OPS"],
                            defaultValue: .string("WT"), required: true),
             StartFormField(key: "days", label: "Days back", type: .number, defaultValue: .number(7), min: 1, max: 90),
-            StartFormField(key: "when", label: "When", type: .text)
+            StartFormField(key: "when", label: "When", type: .text, required: true)
         ])
+        XCTAssertEqual(StartFormField.decodeList(nil), [])
+        XCTAssertEqual(StartFormField.decodeList(""), [])
+        XCTAssertEqual(StartFormField.decodeList("[]"), [])
+    }
+
+    /// A field whose shape is wrong for a known type, or that lacks its key
+    /// or label, makes the whole form unreadable (nil), never a silent
+    /// "no form".
+    func testUnreadableForms() {
+        for json in [
+            "{nope",
+            #"{"key":"a"}"#,
+            #"[{"key":"days","label":"Days","type":"number","default":"seven"}]"#,
+            #"[{"key":"dry","label":"Dry","type":"toggle","default":"yes"}]"#,
+            #"[{"key":"p","label":"P","type":"select","options":"WT"}]"#,
+            #"[{"key":"days","label":"Days","type":"number","min":"1"}]"#,
+            #"[{"label":"No key","type":"text"}]"#,
+            #"[{"key":"nolabel","type":"text"}]"#,
+            #"[{"key":"x","label":"X"}]"#
+        ] {
+            XCTAssertNil(StartFormField.decodeList(json), json)
+        }
+    }
+
+    /// AUTO-06: the confirmation names every hashed part of a field — label,
+    /// type, options, range, default, required.
+    func testSummaryNamesEveryHashedPart() {
+        XCTAssertEqual(StartFormField(key: "project", label: "Project", type: .select, options: ["WT", "OPS"],
+                                      defaultValue: .string("WT"), required: true).summary,
+                       "Project (select: WT, OPS; default “WT”; required)")
+        XCTAssertEqual(StartFormField(key: "days", label: "Days back", type: .number, defaultValue: .number(7),
+                                      min: 1, max: 1_000_000).summary,
+                       "Days back (number 1 to 1e+06; default 7)")
+        XCTAssertEqual(StartFormField(key: "n", label: "N", type: .number, min: 0.5).summary, "N (number from 0.5)")
+        XCTAssertEqual(StartFormField(key: "n", label: "N", type: .number, max: 3).summary, "N (number up to 3)")
+        XCTAssertEqual(StartFormField(key: "note", label: "Note", type: .textarea).summary, "Note (textarea)")
+        let on = StartFormField(key: "dry", label: "Dry", type: .toggle, defaultValue: .bool(true))
+        let off = StartFormField(key: "dry", label: "Dry", type: .toggle, defaultValue: .bool(false))
+        XCTAssertEqual(on.summary, "Dry (toggle; default on)")
+        XCTAssertNotEqual(on.summary, off.summary, "forms differing only in a toggle default read differently")
+        XCTAssertEqual(StartFormField.summary([on, StartFormField(key: "note", label: "Note", type: .textarea)]),
+                       "Dry (toggle; default on) · Note (textarea)")
+    }
+
+    /// Go's `formatInputNumber` (strconv 'g', -1): the range messages read
+    /// as the CLI's.
+    func testGoNumberText() {
+        let cases: [(Double, String)] = [
+            (7, "7"), (7.5, "7.5"), (90, "90"), (100_000, "100000"), (1_000_000, "1e+06"), (1_500_000, "1.5e+06"),
+            (0.0001, "0.0001"), (0.00001, "1e-05"), (1e21, "1e+21"), (-3, "-3"), (-0.25, "-0.25"), (0, "0"),
+            (123_456.5, "123456.5"), (1e100, "1e+100")
+        ]
+        for (n, want) in cases { XCTAssertEqual(StartFormValue.goNumberText(n), want, "\(n)") }
     }
 
     /// Values travel as one JSON object, keys sorted (the `--input` text).

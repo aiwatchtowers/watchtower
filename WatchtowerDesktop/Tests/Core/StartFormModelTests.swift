@@ -12,11 +12,12 @@ final class StartFormModelTests: XCTestCase {
     private func model(
         _ inputs: [StartFormField],
         initial: [String: StartFormValue]? = nil,
+        rerunOf: Int64? = nil,
         locale: Locale = Locale(identifier: "en_US")
     ) -> StartFormModel {
         let subject = StartFormSubject(id: 5, name: "ACME report", lead: "Weekly numbers.", inputs: inputs, mode: .run)
         return StartFormModel(subject: subject, initial: initial ?? StartFormPrefill.defaults(inputs),
-                              prefilled: false, locale: locale)
+                              rerunOf: rerunOf, locale: locale)
     }
 
     func testRunDisabledWhileRequiredEmpty() {
@@ -102,11 +103,43 @@ final class StartFormModelTests: XCTestCase {
         XCTAssertEqual(m.payload(), ["dry": .bool(false)])
     }
 
-    /// A rerun's prefilled values come in as given; a number shows as text.
+    /// A rerun's prefilled values come in as given; a number shows as text;
+    /// the source run is named for the panel's rerun note.
     func testInitialValuesShowInTheFields() {
-        let m = model([Self.project, Self.days], initial: ["project": .string("OPS"), "days": .number(30.5)])
+        let m = model([Self.project, Self.days], initial: ["project": .string("OPS"), "days": .number(30.5)],
+                      rerunOf: 41)
         XCTAssertEqual(m.values["project"], .string("OPS"))
         XCTAssertEqual(m.numberText["days"], "30.5")
         XCTAssertTrue(m.canRun)
+        XCTAssertEqual(m.rerunOf, 41)
+        XCTAssertTrue(m.prefilled)
+        XCTAssertFalse(model([Self.days]).prefilled)
+    }
+
+    /// Clearing a select takes the key out (an optional select back to no
+    /// choice; a remembered choice is clearable); a text keeps "".
+    func testClearedSelectDropsTheKeyTextKeepsEmpty() {
+        let m = model([StartFormField(key: "project", label: "Project", type: .select, options: ["WT", "OPS"]),
+                       StartFormField(key: "title", label: "Title", type: .text, defaultValue: .string("Weekly")),
+                       StartFormField(key: "note", label: "Note", type: .textarea)],
+                      initial: ["project": .string("OPS"), "title": .string("Weekly")])
+        m.setText("", for: "project")
+        m.setText("", for: "title")
+        m.setText("", for: "note")
+        XCTAssertEqual(m.payload(), ["title": .string(""), "note": .string("")])
+        XCTAssertTrue(m.canRun)
+        let required = model([Self.project], initial: ["project": .string("OPS")])
+        required.setText("", for: "project")
+        XCTAssertNil(required.values["project"])
+        XCTAssertEqual(required.blockingMessage, "Project is required")
+    }
+
+    /// The range messages read as the CLI's (Go's 'g' number text).
+    func testRangeMessageUsesGoNumberText() {
+        let m = model([StartFormField(key: "rows", label: "Rows", type: .number, min: 0.00001, max: 1_000_000)])
+        m.setNumberText("2000000", for: "rows")
+        XCTAssertEqual(m.fieldErrors["rows"], "Rows must be at most 1e+06")
+        m.setNumberText("0", for: "rows")
+        XCTAssertEqual(m.fieldErrors["rows"], "Rows must be at least 1e-05")
     }
 }

@@ -390,6 +390,9 @@ final class AutomationDraftColumnModelTests: XCTestCase {
         + #""inputs":[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT"},"#
         + #"{"key":"days","label":"Days back","type":"number","default":7}]}"#
 
+    /// `livingFields`' form as the pinned row words it: every hashed part.
+    private static let formLine = "Start form: Project (select: WT, OPS; default “WT”) · Days back (number; default 7)"
+
     /// One change of each hashed field as Go writes it.
     private static let oneChange: [AutomationHashedField: String] = [
         .script: #"{"field":"script","old":"","new":""}"#,
@@ -490,7 +493,7 @@ final class AutomationDraftColumnModelTests: XCTestCase {
                        [.scope, .permissions, .outputs, .script, .inputs])
         XCTAssertEqual(new.confirmationRow(on: .collects)?.items.compactMap(\.field),
                        [.scope, .trigger, .missed, .budget, .concurrency, .artifacts, .inputs])
-        XCTAssertEqual(look.items.last?.text, "Start form: Project, Days back")
+        XCTAssertEqual(look.items.last?.text, Self.formLine)
 
         let odd = model(validated: try validated(changes: #"[{"field":"retention","old":"1","new":"2"}]"#,
                                                  fields: Self.livingFields),
@@ -505,8 +508,22 @@ final class AutomationDraftColumnModelTests: XCTestCase {
         let withForm = model(validated: try validated(fields: Self.livingFields))
         for step in AutomationEditorStep.allCases {
             let row = try XCTUnwrap(withForm.confirmationRow(on: step), "\(step)")
-            XCTAssertEqual(row.items.filter { $0.field == .inputs }.map(\.text), ["Start form: Project, Days back"])
+            XCTAssertEqual(row.items.filter { $0.field == .inputs }.map(\.text), [Self.formLine])
         }
+        // Every hashed part is on screen: forms differing only in a toggle
+        // default read differently.
+        func formLine(_ toggleDefault: Bool) throws -> String? {
+            let fields = Self.livingFields.replacingOccurrences(
+                of: #""inputs":["#,
+                with: #""inputs":[{"key":"dry","label":"Dry","type":"toggle","default":\#(toggleDefault)},"#)
+            return model(validated: try validated(fields: fields)).confirmationRow(on: .look)?
+                .items.first { $0.field == .inputs }?.text
+        }
+        XCTAssertNotEqual(try formLine(true), try formLine(false))
+        // A form this build cannot read: the boxes cannot show every hashed
+        // field, so nothing confirms.
+        let unreadable = Self.livingFields.replacingOccurrences(of: #""inputs":["#, with: #""inputs":[{"key":"x"},"#)
+        XCTAssertFalse(model(validated: try validated(fields: unreadable)).showsAllFields)
         let noKey = Self.livingFields.replacingOccurrences(of: #","inputs":["#, with: #","nothing":["#)
         let empty = Self.livingFields.replacingOccurrences(
             of: #""inputs":[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT"},"#

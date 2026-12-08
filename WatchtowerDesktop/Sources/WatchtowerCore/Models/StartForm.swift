@@ -43,6 +43,40 @@ package enum StartFormValue: Codable, Equatable, Sendable {
         guard let text, !text.isEmpty else { return nil }
         return try? JSONDecoder().decode([String: Self].self, from: Data(text.utf8))
     }
+
+    /// Go's `formatInputNumber` (`strconv.FormatFloat(x, 'g', -1, 64)`): the
+    /// shortest digits, an exponent (`1e+06`, `1e-05`) below 1e-4 or from
+    /// 1e6, so the Mac's range messages read as the CLI's.
+    package static func goNumberText(_ x: Double) -> String {
+        guard x.isFinite else { return "\(x)" }
+        guard x != 0 else { return "0" }
+        let sign = x < 0 ? "-" : ""
+        // Swift's description is the shortest round-trip text, like Go's -1.
+        let text = "\(abs(x))"
+        let parts = text.lowercased().split(separator: "e", maxSplits: 1)
+        var exponent = parts.count == 2 ? Int(parts[1]) ?? 0 : 0
+        let mantissa = parts[0].split(separator: ".", maxSplits: 1)
+        let whole = String(mantissa[0])
+        let fraction = mantissa.count == 2 ? String(mantissa[1]) : ""
+        var digits = Array(whole + fraction)
+        var point = whole.count + exponent // digits before the decimal point
+        while digits.first == "0" {
+            digits.removeFirst()
+            point -= 1
+        }
+        while digits.last == "0" { digits.removeLast() }
+        exponent = point - 1
+        if exponent < -4 || exponent >= 6 {
+            let rest = digits.dropFirst()
+            let mantissaText = String(digits[0]) + (rest.isEmpty ? "" : "." + String(rest))
+            let expSign = exponent < 0 ? "-" : "+"
+            let expDigits = String(abs(exponent))
+            return sign + mantissaText + "e" + expSign + (expDigits.count < 2 ? "0" + expDigits : expDigits)
+        }
+        if point <= 0 { return sign + "0." + String(repeating: "0", count: -point) + String(digits) }
+        if point >= digits.count { return sign + String(digits) + String(repeating: "0", count: point - digits.count) }
+        return sign + String(digits[..<point]) + "." + String(digits[point...])
+    }
 }
 
 /// One start-form field as Go's `automations.InputField` writes it
@@ -50,7 +84,6 @@ package enum StartFormValue: Codable, Equatable, Sendable {
 /// `fields.inputs`): keys `key,label,type,options,default,required,min,max`,
 /// absent optional keys omitted.
 package struct StartFormField: Codable, Equatable, Sendable {
-    /// A type this build does not know decodes (and renders) as `text`.
     package enum Kind: String, Codable, Sendable {
         case text, textarea, select, toggle, number
     }
@@ -90,16 +123,33 @@ package struct StartFormField: Codable, Equatable, Sendable {
         case key, label, type, options, defaultValue = "default", required, min, max
     }
 
+    /// Strict for a known type: a value of the wrong shape throws (the form
+    /// is then unreadable, `decodeList`). A type this build does not know
+    /// becomes a one-line text field with no default, its `required` kept;
+    /// its other keys are not read.
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         key = try c.decode(String.self, forKey: .key)
         label = try c.decode(String.self, forKey: .label)
-        type = Kind(rawValue: try c.decodeIfPresent(String.self, forKey: .type) ?? "") ?? .text
-        options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
-        defaultValue = try c.decodeIfPresent(StartFormValue.self, forKey: .defaultValue)
+        let rawType = try c.decode(String.self, forKey: .type)
         required = try c.decodeIfPresent(Bool.self, forKey: .required) ?? false
+        guard let kind = Kind(rawValue: rawType) else {
+            type = .text
+            options = []
+            defaultValue = nil
+            min = nil
+            max = nil
+            return
+        }
+        type = kind
+        options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
         min = try c.decodeIfPresent(Double.self, forKey: .min)
         max = try c.decodeIfPresent(Double.self, forKey: .max)
+        defaultValue = try c.decodeIfPresent(StartFormValue.self, forKey: .defaultValue)
+        if let value = defaultValue, !Self.shapeFits(value, kind) {
+            throw DecodingError.dataCorruptedError(forKey: .defaultValue, in: c,
+                                                   debugDescription: "default does not fit \(rawType)")
+        }
     }
 
     package func encode(to encoder: Encoder) throws {
@@ -114,17 +164,56 @@ package struct StartFormField: Codable, Equatable, Sendable {
         try c.encodeIfPresent(max, forKey: .max)
     }
 
-    /// `automations.inputs_json`: `[]` when NULL, empty, `'[]'` or
-    /// undecodable (no form; the CLI still judges every run).
-    package static func decodeList(_ text: String?) -> [Self] {
+    private static func shapeFits(_ value: StartFormValue, _ kind: Kind) -> Bool {
+        switch (kind, value) {
+        case (.text, .string), (.textarea, .string), (.select, .string), (.toggle, .bool), (.number, .number): true
+        default: false
+        }
+    }
+
+    /// `automations.inputs_json` (or `show --json` `inputs`): `[]` when NULL,
+    /// empty or `'[]'`; nil when it cannot be read — not a JSON array, or a
+    /// field without its key, label or type, or of the wrong shape for its
+    /// type. nil is never "no form": the run is refused instead.
+    package static func decodeList(_ text: String?) -> [Self]? {
         guard let text, !text.isEmpty else { return [] }
-        return (try? JSONDecoder().decode([Self].self, from: Data(text.utf8))) ?? []
+        return try? JSONDecoder().decode([Self].self, from: Data(text.utf8))
+    }
+
+    /// Every hashed part of the field in words (AUTO-06: the confirmation
+    /// shows them all): `Project (select: WT, OPS; default “WT”; required)`,
+    /// `Days back (number 1 to 90; default 7)`, `Dry (toggle; default on)`.
+    package var summary: String {
+        var kind = type.rawValue
+        if !options.isEmpty { kind += ": " + options.joined(separator: ", ") }
+        switch (min, max) {
+        case let (lo?, hi?): kind += " \(StartFormValue.goNumberText(lo)) to \(StartFormValue.goNumberText(hi))"
+        case let (lo?, nil): kind += " from \(StartFormValue.goNumberText(lo))"
+        case let (nil, hi?): kind += " up to \(StartFormValue.goNumberText(hi))"
+        case (nil, nil): break
+        }
+        var parts = [kind]
+        switch defaultValue {
+        case let .string(s)?: parts.append("default “\(s)”")
+        case let .number(n)?: parts.append("default \(StartFormValue.goNumberText(n))")
+        case let .bool(b)?: parts.append(b ? "default on" : "default off")
+        case nil: break
+        }
+        if required { parts.append("required") }
+        return "\(label) (\(parts.joined(separator: "; ")))"
+    }
+
+    /// A whole form's `summary`, field by field.
+    package static func summary(_ fields: [Self]) -> String {
+        fields.map(\.summary).joined(separator: " · ")
     }
 }
 
 /// The start form's prefill rule (spec §2, D8/D10), one pure function on the
 /// Mac; the phone's Kit copy passes the same fixture
-/// (`WatchtowerKit/Tests/Fixtures/automations/start_form_prefill_cases.json`).
+/// (`WatchtowerKit/Tests/Fixtures/automations/start_form_prefill_cases.json`),
+/// which Go's `TestStartFormPrefillFixture_FitsMatchesValidateInput` pins
+/// against `ValidateInput`.
 package enum StartFormPrefill {
     /// Go's `MaxInputStringBytes`: text and textarea values, in UTF-8 bytes.
     package static let maxStringBytes = 4096
@@ -159,16 +248,17 @@ package enum StartFormPrefill {
     }
 
     /// Whether `value` passes Go's `ValidateInput` for `field`: its type, a
-    /// select value still among the options, a number inside min/max, a
-    /// string within 4096 bytes (one line for text); an empty string does
-    /// not fill a required field.
+    /// select value byte-equal to one of the options (as Go compares, not
+    /// Swift's canonical equality), a number inside min/max, a string within
+    /// 4096 bytes (one line for text); an empty string does not fill a
+    /// required field.
     package static func fits(_ value: StartFormValue, _ field: StartFormField) -> Bool {
         switch (field.type, value) {
         case let (.text, .string(s)), let (.textarea, .string(s)):
             guard s.utf8.count <= maxStringBytes, !(field.required && s.isEmpty) else { return false }
             return field.type == .textarea || !isMultiline(s)
         case let (.select, .string(s)):
-            return field.options.contains(s)
+            return isOption(s, of: field)
         case (.toggle, .bool):
             return true
         case let (.number, .number(n)):
@@ -176,6 +266,11 @@ package enum StartFormPrefill {
         default:
             return false
         }
+    }
+
+    /// Go's `slices.Contains(f.Options, s)`: the same UTF-8 bytes.
+    package static func isOption(_ s: String, of field: StartFormField) -> Bool {
+        field.options.contains { $0.utf8.elementsEqual(s.utf8) }
     }
 
     /// Go's `lineBreaks`: what breaks a one-line text field on screen — CR,

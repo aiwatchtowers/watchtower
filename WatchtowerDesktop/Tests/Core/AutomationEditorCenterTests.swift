@@ -1131,7 +1131,12 @@ final class AutomationEditorCenterTests: XCTestCase {
                                                 AutomationChange(field: "inputs", old: "[]", new: form),
                                                 AutomationChange(field: "inputs", old: form, new: "[]")],
                                                known: true, confirmedBefore: true),
-            ["Start form changed", "Start form added", "Start form removed"])
+            ["Start form changed: Days back (number; default 14)", "Start form added: Days back (number; default 7)",
+             "Start form removed"])
+        // A form this build cannot read is shown as Go wrote it, never hidden.
+        XCTAssertEqual(AutomationChangePresentation.line(AutomationChange(field: "inputs", old: "[]",
+                                                                          new: #"[{"key":"x"}]"#)),
+                       #"Start form added: [{"key":"x"}]"#)
     }
 
     func testConfirmSheetUnknownChangesSaysSo() {

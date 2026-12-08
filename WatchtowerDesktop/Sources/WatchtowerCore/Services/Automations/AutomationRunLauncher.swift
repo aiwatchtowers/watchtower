@@ -5,8 +5,12 @@ import Foundation
 package protocol StartFormPresenting: AnyObject {
     /// Puts `model` up and returns when the panel closes. Run calls `submit`
     /// with `model.payload()`: nil means the CLI took it (the panel closes),
-    /// else the message to show inline (the panel stays up). Cancel, Esc, a
-    /// click outside or quitting closes it without a submit.
+    /// else the message to show inline (`model.inlineError`; the panel stays
+    /// up). Cancel, Esc, a click outside or quitting closes it without a
+    /// submit — but not while `model.isSubmitting`: Run, Cancel and Esc are
+    /// off then, and the panel waits for the submit's answer. (The launcher
+    /// still waits for an in-flight submit if a panel closes anyway, so a
+    /// queued run is never reported cancelled.)
     func present(_ model: StartFormModel, submit: @escaping @MainActor ([String: StartFormValue]) async -> String?) async
     /// Brings the open panel forward (a second manual run while it is up).
     func bringForward()
@@ -33,7 +37,21 @@ package final class AutomationRunLauncher {
         package var errorDescription: String? { AutomationRunLauncher.noPresenterMessage }
     }
 
+    /// Thrown for a recipe whose form this build cannot read: it is never
+    /// run as if it had none.
+    package struct FormUnreadable: LocalizedError {
+        package var errorDescription: String? { AutomationRunLauncher.formUnreadableMessage }
+    }
+
     package static let noPresenterMessage = "This automation's start form cannot be shown here"
+    package static let formUnreadableMessage = "This automation's start form can't be read here — update Watchtower"
+
+    /// One open form's Run: the submit on its way and what it queued.
+    @MainActor
+    private final class Submission {
+        var inFlight: Task<String?, Never>?
+        var outcome = Outcome.cancelled
+    }
 
     private let cli: AutomationsCLI
     private let presenter: StartFormPresenting?
@@ -44,7 +62,7 @@ package final class AutomationRunLauncher {
         self.presenter = presenter
     }
 
-    /// A start form is up.
+    /// A start form is up, or its Run is still on its way.
     package var formIsOpen: Bool { openModel != nil }
 
     /// For a `confirm: true` recipe the form is the confirmation: no dialog
@@ -54,11 +72,13 @@ package final class AutomationRunLauncher {
     }
 
     /// Runs `subject` in its mode. With a form: a rerun (`remembered` = run
-    /// `rerunOf`'s values) opens prefilled by `StartFormPrefill.values`, a
-    /// new run with the defaults; the CLI's refusal of a Run stays in the
-    /// form; closing it is `.cancelled`. Without a form it throws the CLI's
-    /// refusal as before. While a form is up every run is `.cancelled` and
-    /// the open form comes forward with "Finish this form first".
+    /// `rerunOf`'s values) opens prefilled by `StartFormPrefill.values` and
+    /// names run `rerunOf`, a new run opens with the defaults; the CLI's
+    /// refusal of a Run stays in the form; closing it is `.cancelled`.
+    /// Without a form it throws the CLI's refusal as before. While a form is
+    /// up every run is `.cancelled` and the open form comes forward with
+    /// "Finish this form first". A form this build cannot read throws
+    /// `FormUnreadable`.
     package func run(
         _ subject: StartFormSubject,
         rerunOf: Int64? = nil,
@@ -69,6 +89,7 @@ package final class AutomationRunLauncher {
             presenter?.bringForward()
             return .cancelled
         }
+        if subject.formUnreadable { throw FormUnreadable() }
         guard !subject.inputs.isEmpty else {
             return try await perform(subject, rerunOf: rerunOf, input: nil)
         }
@@ -77,22 +98,43 @@ package final class AutomationRunLauncher {
             subject: subject,
             initial: remembered.map { StartFormPrefill.values(schema: subject.inputs, from: $0) }
                 ?? StartFormPrefill.defaults(subject.inputs),
-            prefilled: remembered != nil
+            rerunOf: remembered == nil ? nil : rerunOf
         )
         openModel = model
         defer { openModel = nil }
-        var outcome = Outcome.cancelled
+        let submission = Submission()
         await presenter.present(model) { [self] values in
-            if let message = model.blockingMessage {
-                model.inlineError = message
-                return message
+            await submit(values, model: model, submission: submission, subject: subject, rerunOf: rerunOf)
+        }
+        // A panel that closed mid-submit: the run may be queued; wait for it.
+        if let inFlight = submission.inFlight { _ = await inFlight.value }
+        return submission.outcome
+    }
+
+    /// One Run press. A press while one is on its way sends nothing and
+    /// gets that press's answer; a press after a queued run sends nothing.
+    private func submit(
+        _ values: [String: StartFormValue],
+        model: StartFormModel,
+        submission: Submission,
+        subject: StartFormSubject,
+        rerunOf: Int64?
+    ) async -> String? {
+        if let inFlight = submission.inFlight { return await inFlight.value }
+        guard submission.outcome == .cancelled else { return nil }
+        if let message = model.blockingMessage {
+            model.inlineError = message
+            return message
+        }
+        model.inlineError = nil
+        model.isSubmitting = true
+        let task = Task { [self] () -> String? in
+            defer {
+                model.isSubmitting = false
+                submission.inFlight = nil
             }
-            guard !model.isSubmitting else { return model.inlineError ?? Self.startingMessage }
-            model.isSubmitting = true
-            defer { model.isSubmitting = false }
             do {
-                outcome = try await perform(subject, rerunOf: rerunOf, input: values)
-                model.inlineError = nil
+                submission.outcome = try await perform(subject, rerunOf: rerunOf, input: values)
                 return nil
             } catch {
                 let message = AutomationsViewModel.message(for: error)
@@ -100,10 +142,9 @@ package final class AutomationRunLauncher {
                 return message
             }
         }
-        return outcome
+        submission.inFlight = task
+        return await task.value
     }
-
-    private static let startingMessage = "The run is starting"
 
     private func perform(
         _ subject: StartFormSubject,

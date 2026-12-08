@@ -19,22 +19,82 @@ package struct StartFormSubject: Equatable, Sendable {
     /// The description's first paragraph (`QuickRunCatalog.descriptionLead`),
     /// the text today's confirm dialog shows.
     package let lead: String
+    /// The form Run fills; `[]` runs without one (no `--input`).
     package let inputs: [StartFormField]
     package let mode: Mode
+    /// The recipe has a form this build cannot read: the launcher refuses
+    /// to run it rather than run it without its form.
+    package let formUnreadable: Bool
 
-    package init(id: Int64, name: String, lead: String, inputs: [StartFormField], mode: Mode) {
+    package init(
+        id: Int64,
+        name: String,
+        lead: String,
+        inputs: [StartFormField],
+        mode: Mode,
+        formUnreadable: Bool = false
+    ) {
         self.id = id
         self.name = name
         self.lead = lead
         self.inputs = inputs
         self.mode = mode
+        self.formUnreadable = formUnreadable
     }
 
-    /// A saved automation's subject: its name, lead and indexed form.
+    /// A saved automation's subject: its name, lead and indexed form. A
+    /// built-in or a watch recipe takes no start form values (the CLI
+    /// refuses `--input` for them): no form.
     package init(automation: Automation, mode: Mode = .run) {
+        let takesInput = !automation.isBuiltin && !automation.isWatchRecipe
         self.init(id: automation.id, name: automation.name,
                   lead: QuickRunCatalog.descriptionLead(automation.recipeText),
-                  inputs: automation.inputs, mode: mode)
+                  inputs: takesInput ? automation.inputs : [], mode: mode,
+                  formUnreadable: takesInput && automation.inputsUnreadable)
+    }
+
+    /// The editor's Dry run of draft `text` (`preview`): the form
+    /// `validate --json` read (`fields.inputs`), none for a built-in's copy
+    /// or a watch draft (a `sync` trigger), which take no values.
+    package static func preview(
+        text: String,
+        slug: String?,
+        workbench: Int64?,
+        builtin: String?,
+        name: String,
+        fields: AutomationsCLI.ValidateResult.Fields?
+    ) -> Self {
+        let takesInput = builtin == nil && !runsAtSlot(recipeText: text)
+        return Self(id: 0, name: name, lead: QuickRunCatalog.descriptionLead(text),
+                    inputs: takesInput ? fields?.inputs ?? [] : [],
+                    mode: .preview(text: text, slug: slug, workbench: workbench, builtin: builtin),
+                    formUnreadable: takesInput && fields?.inputsUnreadable == true)
+    }
+
+    /// Whether the frontmatter's `trigger:` is `sync` — `trigger: {sync: …}`
+    /// or a `sync:` key on the block under `trigger:`.
+    package static func runsAtSlot(recipeText: String) -> Bool {
+        guard let block = RecipeFrontmatter.block(in: recipeText) else { return false }
+        var underTrigger = false
+        for raw in block.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = raw.hasSuffix("\r") ? raw.dropLast() : raw
+            let content = line.drop { $0 == " " || $0 == "\t" }
+            let indented = content.count < line.count
+            if !indented {
+                underTrigger = false
+                guard content.hasPrefix("trigger:") else { continue }
+                let rest = content.dropFirst("trigger:".count).trimmingCharacters(in: .whitespaces)
+                if rest.isEmpty {
+                    underTrigger = true
+                } else if rest.hasPrefix("{") {
+                    let key = rest.dropFirst().drop { $0 == " " }
+                    if key.hasPrefix("sync:") || key.hasPrefix("\"sync\":") { return true }
+                }
+            } else if underTrigger, content.hasPrefix("sync:") || content.hasPrefix("\"sync\":") {
+                return true
+            }
+        }
+        return false
     }
 }
 
@@ -48,9 +108,10 @@ package final class StartFormModel {
     package static let finishFirstNotice = "Finish this form first"
 
     package let subject: StartFormSubject
-    /// A rerun's values from an earlier run (the panel's "Rerun: values
-    /// from run #R" note).
-    package let prefilled: Bool
+    /// The run whose values prefilled this form (a Rerun, D8): the panel's
+    /// "Rerun: values from run #R". nil for a new form.
+    package let rerunOf: Int64?
+    package var prefilled: Bool { rerunOf != nil }
     /// What Run sends, number fields included once their text parses and fits.
     package private(set) var values: [String: StartFormValue]
     /// Each number field's text as typed (the default or prefill shown first).
@@ -58,12 +119,13 @@ package final class StartFormModel {
     /// Each number field's message while its text cannot be sent.
     package private(set) var fieldErrors: [String: String] = [:]
     /// The CLI's refusal of the last Run (or why Run sent nothing), shown
-    /// under the form; nil after a Run the CLI took.
+    /// under the form; cleared when a Run starts.
     package var inlineError: String?
     /// Above the buttons: "Finish this form first" (a second manual run while
     /// this form is up, D15); the next edit clears it.
     package var notice: String?
-    /// A Run is on its way to the CLI.
+    /// A Run is on its way to the CLI: Run, Cancel and Esc are off
+    /// (`StartFormPresenting`).
     package var isSubmitting = false
 
     @ObservationIgnored private let decimalSeparator: String
@@ -71,11 +133,11 @@ package final class StartFormModel {
     package init(
         subject: StartFormSubject,
         initial: [String: StartFormValue],
-        prefilled: Bool,
+        rerunOf: Int64? = nil,
         locale: Locale = .current
     ) {
         self.subject = subject
-        self.prefilled = prefilled
+        self.rerunOf = rerunOf
         values = initial
         decimalSeparator = locale.decimalSeparator ?? "."
         var texts: [String: String] = [:]
@@ -102,10 +164,15 @@ package final class StartFormModel {
     package func payload() -> [String: StartFormValue] { values }
 
     /// A text, textarea or select value. A one-line text field takes a line
-    /// break as a space.
+    /// break as a space; a text keeps "" (sent as ""), a select cleared to ""
+    /// has no choice (the key is left out).
     package func setText(_ text: String, for key: String) {
         guard let field = field(key) else { return }
-        values[key] = .string(field.type == .text ? Self.oneLine(text) : text)
+        switch field.type {
+        case .select where text.isEmpty: values[key] = nil
+        case .text: values[key] = .string(Self.oneLine(text))
+        default: values[key] = .string(text)
+        }
         edited()
     }
 
@@ -169,14 +236,16 @@ package final class StartFormModel {
         "\(field.label) is required"
     }
 
-    /// Go's `checkInputRange` text.
+    /// Go's `checkInputRange` text, numbers as Go's `formatInputNumber`
+    /// writes them (`1e+06`).
     private static func rangeMessage(_ n: Double, _ field: StartFormField) -> String? {
-        if let min = field.min, n < min { return "\(field.label) must be at least \(format(min))" }
-        if let max = field.max, n > max { return "\(field.label) must be at most \(format(max))" }
+        if let min = field.min, n < min { return "\(field.label) must be at least \(StartFormValue.goNumberText(min))" }
+        if let max = field.max, n > max { return "\(field.label) must be at most \(StartFormValue.goNumberText(max))" }
         return nil
     }
 
-    /// 7 → "7", 7.5 → "7.5".
+    /// A number field's starting text: 7 → "7", 7.5 → "7.5" (no exponent,
+    /// for editing).
     static func format(_ n: Double) -> String {
         n == n.rounded() && abs(n) < 1e15 ? String(Int64(n)) : String(n)
     }

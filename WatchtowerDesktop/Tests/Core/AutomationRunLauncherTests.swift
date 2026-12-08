@@ -1,4 +1,5 @@
 import XCTest
+import GRDB
 @testable import WatchtowerCore
 import WatchtowerTestSupport
 
@@ -10,7 +11,7 @@ private final class FakeStartFormPresenter: StartFormPresenting {
 
     var presented: [StartFormModel] = []
     var broughtForward = 0
-    var onPresent: (StartFormModel, Submit) async -> Void = { _, _ in }
+    var onPresent: (StartFormModel, @escaping Submit) async -> Void = { _, _ in }
 
     func present(_ model: StartFormModel, submit: @escaping Submit) async {
         presented.append(model)
@@ -19,6 +20,23 @@ private final class FakeStartFormPresenter: StartFormPresenting {
 
     func bringForward() {
         broughtForward += 1
+    }
+}
+
+/// Holds the fake CLI's answer until the test opens it — no clock.
+private actor Gate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
     }
 }
 
@@ -137,6 +155,7 @@ final class AutomationRunLauncherTests: XCTestCase {
             XCTAssertEqual(model.values, StartFormPrefill.values(schema: Self.inputs, from: remembered))
             XCTAssertEqual(model.values, ["project": .string("OPS"), "days": .number(7)])
             XCTAssertTrue(model.prefilled)
+            XCTAssertEqual(model.rerunOf, 9, "the panel names the source run")
             _ = await submit(model.payload())
         }
         _ = try await launcher.run(subject(), rerunOf: 9, remembered: remembered)
@@ -221,5 +240,130 @@ final class AutomationRunLauncherTests: XCTestCase {
             XCTAssertEqual(AutomationsViewModel.message(for: error), AutomationRunLauncher.noPresenterMessage)
         }
         XCTAssertEqual(runner.invocations, [])
+    }
+
+    // MARK: - Review round 1
+
+    /// The panel closed (Esc, a click outside) while a Run was on its way:
+    /// the launcher waits for it, reports the queued run, and keeps the
+    /// form "open" until then, so a second form cannot queue another run.
+    func testCloseDuringSubmitWaitsForTheRun() async throws {
+        let (launcher, runner, presenter) = launcher()
+        let gate = Gate()
+        runner.onRun = { _ in await gate.wait() }
+        presenter?.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            Task { _ = await submit(model.payload()) }
+            await runner.untilInvocations(1)
+            XCTAssertTrue(model.isSubmitting)
+            XCTAssertFalse(model.canRun)
+        } // returns: the panel closed mid-submit
+        let running = Task { try await launcher.run(self.subject()) }
+        await runner.untilInvocations(1)
+        XCTAssertTrue(launcher.formIsOpen)
+        let second = try await launcher.run(subject())
+        XCTAssertEqual(second, .cancelled, "no second form while the first run is on its way")
+        await gate.open()
+        let outcome = try await running.value
+        guard case let .ran(result) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(result.runID, 12)
+        XCTAssertEqual(runner.invocations.count, 1)
+        XCTAssertFalse(launcher.formIsOpen)
+    }
+
+    /// A Run press clears the last refusal; a press while one is on its way
+    /// sends nothing and gets the same answer (no stale refusal, no status
+    /// text through the error channel).
+    func testPressWhileInFlightSendsNothingNew() async throws {
+        let (launcher, runner, presenter) = launcher()
+        let gate = Gate()
+        runner.onRun = { _ in await gate.wait() }
+        presenter?.onPresent = { model, submit in
+            model.inlineError = "Days back must be at most 90"
+            model.setText("OPS", for: "project")
+            let first = Task { await submit(model.payload()) }
+            await runner.untilInvocations(1)
+            XCTAssertNil(model.inlineError, "cleared when the submit starts")
+            let second = Task { await submit(model.payload()) }
+            await gate.open()
+            let answers = [await first.value, await second.value]
+            XCTAssertEqual(answers, [nil, nil])
+            XCTAssertNil(model.inlineError)
+        }
+        let outcome = try await launcher.run(subject())
+        guard case .ran = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(runner.invocations.count, 1)
+    }
+
+    /// A watch recipe (personal, `sync` trigger) and a built-in take no
+    /// start form values (the CLI refuses `--input`): they run as before.
+    func testWatchAndBuiltinRunWithoutAForm() async throws {
+        let form = #"[{"key":"days","label":"Days back","type":"number","default":7}]"#
+        let watch = Automation(id: 5, slug: "acme-watch", name: "ACME watch", triggerKind: "sync",
+                               triggerSpecJSON: #"{"sync":"custom_tracks"}"#,
+                               inputs: try XCTUnwrap(StartFormField.decodeList(form)))
+        XCTAssertEqual(StartFormSubject(automation: watch).inputs, [])
+        let builtin = Automation(id: 5, slug: "morning-brief", origin: .builtin, builtinID: "morning-brief",
+                                 inputs: try XCTUnwrap(StartFormField.decodeList(form)))
+        XCTAssertEqual(StartFormSubject(automation: builtin).inputs, [])
+        let plain = Automation(id: 5, slug: "acme", recipeText: "---\nname: acme\n---\nWeekly numbers.\n\nMore.\n",
+                               inputs: try XCTUnwrap(StartFormField.decodeList(form)))
+        XCTAssertEqual(StartFormSubject(automation: plain).inputs.map(\.key), ["days"])
+
+        let (launcher, runner, presenter) = launcher()
+        _ = try await launcher.run(StartFormSubject(automation: watch))
+        XCTAssertEqual(runner.invocations, [["automations", "run", "5", "--json"]])
+        XCTAssertEqual(presenter?.presented.count, 0)
+    }
+
+    /// The editor's Dry run of a draft: a watch draft (either trigger
+    /// spelling) or a built-in's copy has no form; another draft takes the
+    /// form `validate --json` read.
+    func testPreviewSubjectFromADraft() throws {
+        let fields = try JSONDecoder().decode(AutomationsCLI.ValidateResult.Fields.self, from: Data(
+            #"{"trigger":"manual","inputs":[{"key":"days","label":"Days back","type":"number","default":7}]}"#.utf8))
+        let block = "---\nname: acme\ntrigger:\n  sync: custom_tracks\npermissions: [track:scan]\n---\nWatch.\n"
+        let inline = "---\nname: acme\ntrigger: {sync: custom_tracks}\n---\nWatch.\n"
+        let manual = "---\nname: acme\ntrigger:\n  manual: true\nsummary: \"sync: later\"\n---\nWeekly numbers.\n"
+        for text in [block, inline] {
+            let s = StartFormSubject.preview(text: text, slug: "acme", workbench: nil, builtin: nil, name: "acme",
+                                             fields: fields)
+            XCTAssertEqual(s.inputs, [], text)
+        }
+        let copy = StartFormSubject.preview(text: manual, slug: nil, workbench: nil, builtin: "morning-brief",
+                                            name: "Morning brief", fields: fields)
+        XCTAssertEqual(copy.inputs, [])
+        let draft = StartFormSubject.preview(text: manual, slug: "acme", workbench: 3, builtin: nil, name: "acme",
+                                             fields: fields)
+        XCTAssertEqual(draft.inputs.map(\.key), ["days"])
+        XCTAssertEqual(draft.lead, "Weekly numbers.")
+        XCTAssertEqual(draft.mode, .preview(text: manual, slug: "acme", workbench: 3, builtin: nil))
+        XCTAssertFalse(draft.formUnreadable)
+    }
+
+    /// A form this build cannot read is never run as "no form": the launcher
+    /// refuses with a clear message and sends nothing.
+    func testUnreadableFormRefuses() async throws {
+        let queue = try TestDatabase.create()
+        let id = try await queue.write { db in
+            let id = try TestDatabase.insertAutomation(db, slug: "acme")
+            try db.execute(sql: "UPDATE automations SET inputs_json = '[{\"key\":\"x\"}]' WHERE id = ?", arguments: [id])
+            return id
+        }
+        let read = try await queue.read { db in try AutomationQueries.fetchAutomation(db, id: id) }
+        let automation = try XCTUnwrap(read)
+        XCTAssertTrue(automation.inputsUnreadable)
+        let subject = StartFormSubject(automation: automation)
+        XCTAssertTrue(subject.formUnreadable)
+        let (launcher, runner, presenter) = launcher()
+        do {
+            _ = try await launcher.run(subject)
+            XCTFail("expected a refusal")
+        } catch {
+            XCTAssertEqual(AutomationsViewModel.message(for: error),
+                           "This automation's start form can't be read here — update Watchtower")
+        }
+        XCTAssertEqual(runner.invocations, [])
+        XCTAssertEqual(presenter?.presented.count, 0)
     }
 }

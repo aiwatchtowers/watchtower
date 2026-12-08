@@ -38,8 +38,8 @@ final class AutomationQueriesTests: XCTestCase {
     }
 
     /// The start form as the indexer writes `inputs_json` (spec §1); `'[]'`
-    /// or an undecodable column is no form. A run's values are `input_json`
-    /// (NULL = none given).
+    /// is no form, an undecodable column is an unreadable one (not "no
+    /// form"). A run's values are `input_json` (NULL = none given).
     func testAutomationInputsDecoded() throws {
         let form = #"[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT","#
             + #""required":true},{"key":"note","label":"Note","type":"textarea"},"#
@@ -68,7 +68,10 @@ final class AutomationQueriesTests: XCTestCase {
             XCTAssertEqual(inputs[3].min, 1)
             XCTAssertEqual(inputs[3].max, 90)
             XCTAssertEqual(try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: none)).inputs, [])
-            XCTAssertEqual(try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: garbage)).inputs, [])
+            XCTAssertFalse(try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: none)).inputsUnreadable)
+            let unreadable = try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: garbage))
+            XCTAssertEqual(unreadable.inputs, [])
+            XCTAssertTrue(unreadable.inputsUnreadable, "garbage is not \"no form\"")
 
             let runs = Dictionary(uniqueKeysWithValues: try AutomationQueries.fetchRuns(db, ids: [runWith, runWithout])
                 .map { ($0.id, $0) })
