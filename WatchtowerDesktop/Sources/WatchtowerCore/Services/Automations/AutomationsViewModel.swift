@@ -176,6 +176,8 @@ package final class AutomationsViewModel {
     /// `lastError` came from the list's own read: the next read that works
     /// clears it (a CLI failure stays until dismissed).
     @ObservationIgnored private var lastErrorIsRead = false
+    /// The last list read's failure; nil when it worked (the key launcher shows it).
+    package var readError: String? { lastErrorIsRead ? lastError : nil }
     // MARK: Templates
 
     /// `automations templates --json`; empty while the CLI has none (or P6's
@@ -204,6 +206,10 @@ package final class AutomationsViewModel {
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let cli: AutomationsCLI
     @ObservationIgnored private let failureWatch: AutomationFailureWatch?
+    /// The key launcher's sequences (set with the leader), pruned on each read to the
+    /// automation rows: a deleted row loses its keys, a removed (`removed_at`) one keeps them inactive.
+    /// Attached before `start()`, so the first read already sets removed rows inactive.
+    @ObservationIgnored package var keySequences: AutomationKeySequences?
     @ObservationIgnored private let defaults: UserDefaults
     /// Scopes the per-workspace state in `defaults` (the database path).
     @ObservationIgnored private let workspace: String
@@ -317,9 +323,10 @@ package final class AutomationsViewModel {
             let expanded = expandedRuns
             let date = now()
             let failures = failureWatch != nil
+            let ids = keySequences != nil
             let snapshot = try dbPool.read { db in
                 try Snapshot.read(db, now: date, selected: selected, expanded: expanded, failures: failures,
-                                  drafts: drafts)
+                                  ids: ids, drafts: drafts)
             }
             apply(snapshot)
             if let conversations = snapshot.draftConversations {
@@ -344,9 +351,10 @@ package final class AutomationsViewModel {
         var attentionCount: Int
         var inboxOutputCount: Int
         var headerButtons: [Int64: [AutomationHeaderButton]]
-        /// `AutomationQueries.newestEndedRuns` and `allIDs`, read only with a failure watch.
+        /// `AutomationQueries.newestEndedRuns`, read only with a failure watch; `allIDs`
+        /// with a failure watch or key sequences (nil when not read).
         var endedRuns: [Int64: AutomationRun]
-        var allIDs: Set<Int64>
+        var allIDs: Set<Int64>?
         var card: Card?
         var steps: [Int64: [AutomationRunStep]]
         /// Read only with `drafts`, with each newest cached draft.
@@ -366,6 +374,7 @@ package final class AutomationsViewModel {
             selected: Int64?,
             expanded: Set<Int64>,
             failures: Bool,
+            ids: Bool,
             drafts: Bool
         ) throws -> Self {
             var card: Card?
@@ -389,7 +398,7 @@ package final class AutomationsViewModel {
                 inboxOutputCount: try AutomationQueries.inboxOutputCount(db),
                 headerButtons: AutomationQueries.headerButtonsByProject(items),
                 endedRuns: failures ? try AutomationQueries.newestEndedRuns(db) : [:],
-                allIDs: failures ? try AutomationQueries.allIDs(db) : [],
+                allIDs: failures || ids ? try AutomationQueries.allIDs(db) : nil,
                 card: card,
                 steps: steps,
                 draftConversations: drafts ? try AutomationDraftRows.conversations(db) : nil,
@@ -411,7 +420,8 @@ package final class AutomationsViewModel {
             onInboxOutputCountChanged?()
         }
         for (runID, runSteps) in snapshot.steps { steps[runID] = runSteps }
-        applyFailures(snapshot.endedRuns, existing: snapshot.allIDs)
+        applyFailures(snapshot.endedRuns, existing: snapshot.allIDs ?? [])
+        if let ids = snapshot.allIDs { keySequences?.prune(keeping: ids, listed: Set(items.map(\.id))) }
         // The selection may have moved while the read ran; keep only what matches it.
         if let card = snapshot.card, card.automationID == selectedID {
             runs[card.automationID] = card.runs

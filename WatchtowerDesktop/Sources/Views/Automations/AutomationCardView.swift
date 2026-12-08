@@ -63,6 +63,9 @@ struct AutomationCardView: View {
                     permissionsBox
                     limitsBox
                 }
+                if automation.removedAt == nil {
+                    AutomationKeysRow(automationID: automation.id)
+                }
                 reports
                 AutomationRunHistoryView(
                     runs: vm.runs[automation.id] ?? [],
