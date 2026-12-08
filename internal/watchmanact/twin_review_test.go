@@ -1243,6 +1243,37 @@ func TestTwin_ReviewCodeParkLosesToOwnerRound(t *testing.T) {
 	}
 }
 
+// A kept-moving park whose session got the owner's round meanwhile is his:
+// owner_first, nothing told (the finish gate keys off his round now).
+func TestTwin_ReviewCodeKeptMovingLosesToOwnerRound(t *testing.T) {
+	e := newReviewEnv(t)
+	tree := 1
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.baseMu.Lock()
+		tree++
+		e.place.Round.TreeSHA = fmt.Sprintf("t%d", tree)
+		last := tree == MaxMoves+1
+		e.baseMu.Unlock()
+		if last { // the owner sends his round while the last move happens
+			_, err := e.db.Exec(`UPDATE review_rounds SET status = 'sent' WHERE session_id = ? AND status = 'open'`, e.session)
+			e.must(err)
+		}
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	for i := 1; i <= MaxMoves; i++ {
+		_, err := e.db.Exec(`UPDATE watchman_items SET not_before = NULL WHERE id = ?`, itemID)
+		e.must(err)
+		e.run()
+	}
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
 // A park line the session cannot take now (a permission prompt) is dropped,
 // never typed by a later delivery pass.
 func TestTwin_ReviewParkLineNeverHeld(t *testing.T) {

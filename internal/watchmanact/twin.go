@@ -451,19 +451,28 @@ func (j *job) finishAlone(o db.WatchmanOutcome) bool {
 	return err == nil
 }
 
-// finishParked finishes the item with the park o without an answer and,
-// once finished, tells a review's session (tellReviewPark). A document
-// review is finished only while its ask is still open, in the finish's own
-// transaction: an ask the owner answered or withdrew meanwhile takes the
-// lost-race path (owner_first or superseded, nothing told; WATCHMAN-02).
+// finishParked finishes the item with the park o without an answer, in a
+// transaction that first checks the review is still the twin's
+// (parkStillOwnTx), and settles it (parkSettled): once finished, a review's
+// session is told (tellReviewPark).
 func (j *job) finishParked(ctx context.Context, o db.WatchmanOutcome) {
-	if j.it.Kind != "review_doc" {
-		if j.finishAlone(o) {
-			j.tellReviewPark(ctx, o.ParkReason)
-		}
-		return
-	}
 	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+		if err := j.parkStillOwnTx(tx); err != nil {
+			return err
+		}
+		return j.finishTx(tx, o)
+	})
+	j.parkSettled(ctx, err, o)
+}
+
+// parkStillOwnTx re-reads, inside a park's transaction, whether the review
+// is still the twin's to park: a document review's ask still open (else
+// errAskClosed), a code review's key still the session's last sent round
+// (else errReviewKeyMoved: the owner sent or approved a round meanwhile, and
+// the finish gate keys off his round now). Other kinds pass.
+func (j *job) parkStillOwnTx(tx *sql.Tx) error {
+	switch j.it.Kind {
+	case "review_doc":
 		open, err := j.t.d.DB.OwnerAskOpenTx(tx, j.it.RefID)
 		if err != nil {
 			return err
@@ -471,23 +480,45 @@ func (j *job) finishParked(ctx context.Context, o db.WatchmanOutcome) {
 		if !open {
 			return errAskClosed
 		}
-		return j.finishTx(tx, o)
-	})
+	case "review_code":
+		last, err := j.t.d.DB.LastSentReviewRoundTx(tx, j.it.WorkbenchID, j.it.SessionID)
+		if err != nil {
+			return err
+		}
+		if !j.refIs(last) {
+			return errReviewKeyMoved
+		}
+	}
+	return nil
+}
+
+// parkSettled settles a park's write: written → the session is told; the
+// owner first (an ask closed: the lost-race path, WATCHMAN-02; a review key
+// moved: owner_first) → nothing told; a kind changed → released; another
+// failure is logged (finishAlone's rule).
+func (j *job) parkSettled(ctx context.Context, err error, o db.WatchmanOutcome) {
 	switch {
+	case err == nil:
+		j.tellReviewPark(ctx, o.ParkReason)
 	case errors.Is(err, errAskClosed):
 		j.lostRace(o)
+	case errors.Is(err, errReviewKeyMoved):
+		j.finishAlone(j.outcome(OutcomeOwnerFirst))
 	case errors.Is(err, errKindChanged):
 		j.release()
-	case err != nil:
-		log.Printf("watchman twin: item %d: finishing: %v", j.it.ID, err)
 	default:
-		j.tellReviewPark(ctx, o.ParkReason)
+		log.Printf("watchman twin: item %d: finishing: %v", j.it.ID, err)
 	}
 }
 
-// errAskClosed: a document review's ask was answered or withdrawn before
-// its park was written.
-var errAskClosed = errors.New("the review's ask is no longer open")
+var (
+	// errAskClosed: a document review's ask was answered or withdrawn
+	// before its park was written.
+	errAskClosed = errors.New("the review's ask is no longer open")
+	// errReviewKeyMoved: the session sent a round after the one a code
+	// review's park was keyed to.
+	errReviewKeyMoved = errors.New("the review's key is no longer the session's last sent round")
+)
 
 // lostRace closes an item whose answer lost the compare-and-set: the owner
 // answered first (journalled, nothing delivered, a park's reason and text

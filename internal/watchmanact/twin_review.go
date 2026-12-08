@@ -433,10 +433,16 @@ func (j *job) reviewRefCurrent() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return j.refIs(last), nil
+}
+
+// refIs reports whether the item's ref is the key last (the session's last
+// sent round, nil before any) gives.
+func (j *job) refIs(last *db.ReviewRound) bool {
 	if j.it.RefKind == "round" {
-		return last != nil && last.ID == j.it.RefID, nil
+		return last != nil && last.ID == j.it.RefID
 	}
-	return last == nil, nil
+	return last == nil
 }
 
 // roundFor is the open round the twin reviews on place: the session's open
@@ -582,7 +588,8 @@ func (j *job) headIsTree(ctx context.Context, round *db.ReviewRound) (bool, erro
 // place or branch that moved, or a round repointed meanwhile, waits
 // reviewWait (deferMoved) instead of parking on a stale diff; a round the
 // owner sent or approved meanwhile is his (roundClosed: owner_first, the
-// session told nothing — the finish gate keys off his round now).
+// session told nothing — the finish gate keys off his round now;
+// parkStillOwnTx).
 func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place ReviewPlace, reason string) {
 	if !j.placeStill(ctx, round, place) {
 		return
@@ -594,28 +601,20 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 		if err := j.checkRoundTx(tx, round); err != nil {
 			return err
 		}
-		cur, err := j.t.d.DB.ReviewRoundTx(tx, round.ID)
-		if err != nil {
+		if err := j.parkStillOwnTx(tx); err != nil {
 			return err
-		}
-		if cur.Status != "open" {
-			return errRoundClosed
 		}
 		return j.finishTx(tx, o)
 	})
 	switch {
 	case errors.Is(err, errLeaseLost):
 		log.Printf("watchman twin: item %d: lease lost, nothing written", j.it.ID)
-	case errors.Is(err, errKindChanged):
-		j.release()
 	case errors.Is(err, errRoundMoved):
 		j.deferMoved(ctx)
-	case errors.Is(err, errRoundClosed):
-		j.roundClosed(ctx, round.ID)
-	case err != nil:
-		j.fail(ctx, err)
+	case err == nil || errors.Is(err, errReviewKeyMoved) || errors.Is(err, errKindChanged):
+		j.parkSettled(ctx, err, o)
 	default:
-		j.tellReviewPark(ctx, reason)
+		j.fail(ctx, err)
 	}
 }
 
