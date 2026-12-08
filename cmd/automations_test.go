@@ -456,7 +456,7 @@ func TestAutomationsCLI_ShowJSONKeys(t *testing.T) {
 		"disabled_reason", "disabled_at",
 		"runnable", "needs_confirmation", "parse_error", "content_hash", "approval_hash", "confirmed_hash", "widening", "grants",
 		"changes", "changes_known", "changed_by", "changed_at", "auto_tools", "llm_auto_writes", "feeds_sources_to_llm",
-		"builtin", "watch", "policy_blocked")
+		"builtin", "watch", "policy_blocked", "inputs")
 }
 
 func TestAutomationsCLI_ValidateJSONKeys(t *testing.T) {
@@ -572,7 +572,7 @@ func TestAutomationsCLI_RunsStepsOutputsJSONKeys(t *testing.T) {
 	wantKeys(t, rows[0], "id", "automation_id", "trigger", "scheduled_for", "event_cycle", "rerun_of", "status",
 		"waiting_reason", "recipe_hash", "budget_tokens", "budget_minutes", "input_tokens", "output_tokens",
 		"tokens_estimated", "reported_cost_usd", "active_ms", "error", "error_kind", "summary", "queued_at",
-		"started_at", "finished_at")
+		"started_at", "finished_at", "input")
 	steps := runAutomationsJSONList(t, "steps", idArg(runID))
 	require.NotEmpty(t, steps)
 	wantKeys(t, steps[0], "id", "run_id", "seq", "kind", "name", "args_json", "result_summary", "status", "auto",

@@ -37,6 +37,7 @@ type automationsFlags struct {
 	Against           int64
 	RerunOf           int64
 	Since             string // run --since (a watch recipe's Scan from)
+	Input             string // run, dry-run, preview --input (inputFlag: given or not)
 	Limit             int
 	Kind              string
 	Step              int64    // session-launched/-ended
@@ -54,6 +55,9 @@ type automationsFlags struct {
 }
 
 var autoFlags automationsFlags
+
+// inputFlagName is the start form's values flag of run, dry-run and preview.
+const inputFlagName = "input"
 
 // defaultAutomationsListLimit is how many runs `runs` and outputs `outputs`
 // show without --limit.
@@ -133,6 +137,10 @@ func init() {
 	auto.Flags().StringVar(&autoFlags.Hash, "hash", "", "the approval hash the grant binds to (required for on)")
 	run.Flags().Int64Var(&autoFlags.RerunOf, "rerun-of", 0, "the run this one reruns")
 	run.Flags().StringVar(&autoFlags.Since, "since", "", "a watch recipe's run: scan history from this RFC 3339 instant")
+	for _, c := range []*cobra.Command{run, dryRun, preview} {
+		c.Flags().StringVar(&autoFlags.Input, inputFlagName, "",
+			`the start form's values as a JSON object, e.g. '{"project":"OPS"}' (omitted fields take their defaults)`)
+	}
 	runs.Flags().IntVar(&autoFlags.Limit, "limit", 0, "how many runs (default 20)")
 	outputs.Flags().IntVar(&autoFlags.Limit, "limit", 0, "how many outputs (default 20)")
 	outputs.Flags().StringVar(&autoFlags.Kind, "kind", "", "only outputs of this kind (inbox, briefing, report)")
@@ -325,6 +333,9 @@ type automationJSON struct {
 	Watch *watchJSON `json:"watch"`
 	// PolicyBlocked is automationPolicyBlocked: "", "shell" or "mcp" (#608).
 	PolicyBlocked string `json:"policy_blocked"`
+	// Inputs is the recipe's start form, automations.inputs_json as the
+	// indexer wrote it (automations.InputsJSON): [] without one.
+	Inputs json.RawMessage `json:"inputs"`
 }
 
 // watchJSON is `show --json`'s block of a watch recipe: its bound track (0
@@ -449,6 +460,7 @@ func newAutomationJSON(database *db.DB, a *db.Automation, grants []db.Automation
 		ParseError: a.ParseError, ContentHash: a.ContentHash, ApprovalHash: a.ApprovalHash,
 		ConfirmedHash: a.ConfirmedHash, Widening: []string{}, Grants: newAutomationGrantsJSON(grants),
 		AutoTools: []automationAutoToolJSON{}, Changes: []automationChangeJSON{}, LLMAutoWrites: []string{},
+		Inputs: json.RawMessage(a.InputsJSON),
 	}
 	if j.ChangedBy, j.ChangedAt, err = automationAuthor(database, a); err != nil {
 		return automationJSON{}, err

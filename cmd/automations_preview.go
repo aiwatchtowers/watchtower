@@ -24,7 +24,7 @@ const previewOwnerHint = "only the owner can preview a recipe; use Dry run in th
 
 // previewUsage is the refusal of a preview without --stdin and --json, or
 // with nothing on stdin.
-const previewUsage = "usage: watchtower automations preview --stdin --json [--slug S] [--workbench N] [--builtin ID] < recipe.md"
+const previewUsage = "usage: watchtower automations preview --stdin --json [--slug S] [--workbench N] [--builtin ID] [--input JSON] < recipe.md"
 
 // previewSignalContext is the preview's signal context (a test seam): the
 // Desktop's Stop (SIGTERM) or an interrupt cancels it.
@@ -82,7 +82,7 @@ func runAutomationsPreview(cmd *cobra.Command, _ []string) error {
 	// tokens (as `dry-run` does).
 	ctx, stop := previewSignalContext(cmd.Context())
 	defer stop()
-	res, err := authoring.EvaluateDraft(ctx, deps, text, target)
+	res, err := authoring.EvaluateDraft(ctx, deps, text, target, inputFlag(cmd))
 	if err != nil {
 		return err
 	}
