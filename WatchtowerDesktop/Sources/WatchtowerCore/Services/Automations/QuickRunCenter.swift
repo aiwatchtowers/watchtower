@@ -103,7 +103,7 @@ package final class QuickRunCenter {
     /// the tray menu); this read's failure (either read), nil when both worked.
     @discardableResult
     package func reload() -> String? {
-        viewModel.refresh()
+        viewModel.refresh(drafts: false) // quick run never lists drafts
         let listFailure = viewModel.readError
         let namesFailure = rebuildRows() // always rebuilt, the list read failed or not
         return listFailure ?? namesFailure

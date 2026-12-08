@@ -154,6 +154,46 @@ final class KeyLauncherAppStateTests: XCTestCase {
         }
     }
 
+    /// D15 for ⌃⌘R: with a start form up the palette does not open and no
+    /// window comes forward; the form does, with "Finish this form first".
+    func testPaletteShortcutWhileFormOpenBringsTheFormForward() async throws {
+        let registrar = FakeRegistrar()
+        try await withAppState(registrar) { appState, _, _ in
+            let (presenter, run) = try await openForm(appState)
+            var activated = 0
+            var opened = 0
+            appState.openMainWindow = { opened += 1 }
+
+            appState.showRunAutomationPalette(windows: []) { activated += 1 }
+
+            XCTAssertFalse(appState.isRunAutomationPaletteShown, "no palette over the form")
+            XCTAssertEqual(opened, 0, "no main window is opened")
+            XCTAssertEqual(activated, 0, "the main window is not brought forward")
+            XCTAssertEqual(presenter.bringForwards, 1)
+            XCTAssertEqual(presenter.model?.notice, StartFormModel.finishFirstNotice)
+            presenter.dismiss()
+            await run.value
+        }
+    }
+
+    /// A sequence completed for an automation the fresh read no longer lists
+    /// says so; nothing starts.
+    func testCompletedSequenceForAGoneAutomationIsRefused() async throws {
+        let registrar = FakeRegistrar()
+        try await withAppState(registrar) { appState, _, _ in
+            let runner = FakeCLIRunner(stdout: Data())
+            let vm = try XCTUnwrap(appState.automationsViewModel)
+            vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: nil)
+            var refusals: [String] = []
+            let alerts = TrayAutomationAlerts(confirmRun: { _ in false }, showRefusal: { refusals.append($0) })
+
+            await appState.runAutomationFromTray(999, origin: .keys, alerts: alerts)
+
+            XCTAssertEqual(runner.invocations, [], "nothing started")
+            XCTAssertEqual(refusals, ["This automation no longer exists"])
+        }
+    }
+
     /// A completed sequence runs only on a fresh read: when the re-read
     /// fails, the refusal names the read and nothing starts.
     func testCompletedSequenceRefusedWhenTheReadFails() async throws {

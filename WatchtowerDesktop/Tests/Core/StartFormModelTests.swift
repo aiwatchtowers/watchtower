@@ -20,6 +20,21 @@ final class StartFormModelTests: XCTestCase {
                               rerunOf: rerunOf, locale: locale)
     }
 
+    /// Values and fields compare byte for byte, as Go does (and the Kit's
+    /// copy): an NFC value and its NFD twin are different.
+    func testNFCAndNFDDiffer() {
+        let nfc = "Caf\u{E9}", nfd = "Cafe\u{301}"
+        XCTAssertNotEqual(StartFormValue.string(nfc), .string(nfd))
+        XCTAssertEqual(StartFormValue.string(nfc), .string(nfc))
+        let field = { (s: String) in
+            StartFormField(key: s, label: s, type: .select, options: [s], defaultValue: .string(s))
+        }
+        XCTAssertNotEqual(field(nfc), field(nfd))
+        XCTAssertEqual(field(nfc), field(nfc))
+        XCTAssertNotEqual(StartFormField(key: "k", label: "L", type: .select, options: [nfc]),
+                          StartFormField(key: "k", label: "L", type: .select, options: [nfd]))
+    }
+
     func testRunDisabledWhileRequiredEmpty() {
         let m = model([Self.project, StartFormField(key: "ticket", label: "Ticket", type: .text, required: true)])
         XCTAssertFalse(m.canRun)

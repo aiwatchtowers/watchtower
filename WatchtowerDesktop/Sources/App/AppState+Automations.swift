@@ -83,13 +83,15 @@ extension AppState {
 
     /// "Run Automation…" (⌃⌘R): the same palette whatever tab is selected.
     /// With no main window visible (the Settings window is key, tray-only
-    /// mode) one is opened first. `windows` and `activate` are test seams.
+    /// mode) one is opened first. A start form already up comes forward with
+    /// "Finish this form first" instead (D15). `windows` and `activate` are test seams.
     func showRunAutomationPalette(
         windows: [NSWindow]? = nil,
         activate: () -> Void = ActivationPolicyDecision.becomeRegularAndActivate
     ) {
         guard RunAutomationCommand.target(hasCenter: quickRunCenter != nil,
-                                          selected: selectedDestination) == .runAutomationPalette else { return }
+                                          selected: selectedDestination) == .runAutomationPalette,
+              !bringStartFormForward() else { return }
         bringMainWindowForward(windows: windows, activate: activate)
         quickRunCenter?.lastError = nil
         quickRunCenter?.reload()
@@ -185,7 +187,11 @@ extension AppState {
             (alerts ?? .live).showRefusal(failure)
             return
         }
-        guard let row = center.rows.first(where: { $0.id == automationID }) else { return }
+        guard let row = center.rows.first(where: { $0.id == automationID }) else {
+            // Removed since the launcher read its rows: say so, not nothing.
+            if origin == .keys { (alerts ?? .live).showRefusal("This automation no longer exists") }
+            return
+        }
         let alerts = alerts ?? .live
         switch await center.activate(row, origin: origin) {
         case .started, .coalesced, .cancelled:

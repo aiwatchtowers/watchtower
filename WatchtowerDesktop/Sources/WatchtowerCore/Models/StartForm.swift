@@ -19,6 +19,17 @@ package enum StartFormValue: Codable, Equatable, Sendable {
         }
     }
 
+    /// Byte for byte, as Go compares them (and the Kit's copy): Swift's `==`
+    /// on strings would join an NFC value and its NFD twin.
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case let (.string(a), .string(b)): a.utf8.elementsEqual(b.utf8)
+        case let (.number(a), .number(b)): a == b
+        case let (.bool(a), .bool(b)): a == b
+        default: false
+        }
+    }
+
     package func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         switch self {
@@ -117,6 +128,17 @@ package struct StartFormField: Codable, Equatable, Sendable {
         self.required = required
         self.min = min
         self.max = max
+    }
+
+    /// Byte for byte (key, label, options as UTF-8), as Go and the Kit's copy
+    /// compare a form: Swift's `==` on strings would take an option and its
+    /// NFD twin for the same.
+    package static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.key.utf8.elementsEqual(rhs.key.utf8) && lhs.label.utf8.elementsEqual(rhs.label.utf8)
+            && lhs.type == rhs.type && lhs.options.count == rhs.options.count
+            && zip(lhs.options, rhs.options).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+            && lhs.defaultValue == rhs.defaultValue && lhs.required == rhs.required
+            && lhs.min == rhs.min && lhs.max == rhs.max
     }
 
     private enum CodingKeys: String, CodingKey {
