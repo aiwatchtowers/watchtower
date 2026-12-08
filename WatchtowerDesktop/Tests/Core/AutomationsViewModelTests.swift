@@ -1202,7 +1202,8 @@ extension AutomationsViewModelTests {
     }
 
     /// F2: while only the form is up the card is not busy and its dry run
-    /// is not running — its other actions stay on; Run marks both.
+    /// is not running — its other actions stay on; Run marks both until the
+    /// dry run's steps were read.
     func testCardBusyOnlyOnceRunIsPressed() async throws {
         let id = try seedDryRun()
         try setForm(id)
@@ -1239,8 +1240,8 @@ extension AutomationsViewModelTests {
         XCTAssertNotEqual(toggleWhileUp, .busy, "other actions stay on")
         XCTAssertEqual(busyAfterRun, .dryRunning, "busy while the CLI call is on its way")
         XCTAssertEqual(dryAfterRun, .running)
-        XCTAssertNil(busyAfterAnswer, "free again once the call answered")
-        XCTAssertNil(vm.busy[id])
+        XCTAssertEqual(busyAfterAnswer, .dryRunning, "still busy while the dry run's steps load")
+        XCTAssertNil(vm.busy[id], "free once the steps were read")
     }
 
     /// A dry run refused by the CLI and then closed (`.cancelled`) leaves
@@ -1294,6 +1295,33 @@ extension AutomationsViewModelTests {
         XCTAssertTrue(answer?.hasPrefix("Wait for") ?? false, "got \(String(describing: answer))")
         XCTAssertFalse(submitting, "Run works again")
         XCTAssertFalse(scripted.invocations.contains { $0[1] == "run" })
+    }
+
+    /// A second dry run pressed while the first's steps still load (its CLI
+    /// call answered, its form gone) neither opens a form nor touches the
+    /// card: the dry run is on its way until its steps were read, and the
+    /// card ends on the first's result, never back on "Dry run…" or empty.
+    func testDryRunPressedWhileStepsLoadLeavesTheFirstResult() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        answerDryRun()
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var second: Task<Void, Never>?
+        presenter.onPresent = { model, submit in
+            guard presenter.presented.count == 1 else { return } // a second form: closed without Run
+            model.setText("WT", for: "project")
+            _ = await submit(model.payload())
+            // Queued behind this form's close: it runs while the steps load.
+            second = Task { await vm.dryRun(id) }
+        }
+
+        await vm.dryRun(id)
+        await second?.value
+
+        XCTAssertEqual(presenter.presented.count, 1, "no second form while the first dry run is on its way")
+        XCTAssertEqual(vm.dryRuns[id], .done(runID: 12, lines: Self.dryRunLines, tokens: 120, status: "succeeded"))
+        XCTAssertNil(vm.busy[id])
     }
 
     /// The card holds the automation only while one Run's CLI call is on its

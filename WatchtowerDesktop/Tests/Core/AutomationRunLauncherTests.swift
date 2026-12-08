@@ -129,6 +129,25 @@ final class AutomationRunLauncherTests: XCTestCase {
         XCTAssertEqual(runner.invocations.count, 2)
     }
 
+    /// Without a form too, each CLI call is bracketed: `onSubmit` before it,
+    /// `onAttemptEnd` after it — queued or refused — so a caller's count of
+    /// calls on their way never leaks.
+    func testFormlessCallIsBracketedBySubmitAndEnd() async throws {
+        let (launcher, runner, _) = launcher()
+        var events: [String] = []
+        let start: @MainActor () -> String? = {
+            events.append("start")
+            return nil
+        }
+        let end: @MainActor (Bool) -> Void = { events.append("end queued=\($0)") }
+
+        _ = try await launcher.run(subject([]), onSubmit: start, onAttemptEnd: end)
+        runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "refused")
+        _ = try? await launcher.run(subject([]), onSubmit: start, onAttemptEnd: end)
+
+        XCTAssertEqual(events, ["start", "end queued=true", "start", "end queued=false"])
+    }
+
     /// Every refusal is a new scroll request, the same text twice included:
     /// the form brings each one into view.
     func testEachRefusalBumpsTheScrollToken() async throws {

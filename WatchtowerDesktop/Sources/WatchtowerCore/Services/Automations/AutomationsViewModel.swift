@@ -33,17 +33,6 @@ package final class AutomationsViewModel {
     /// The CLI call in flight for an automation; at most one at a time.
     package enum Operation: Equatable, Sendable {
         case running, dryRunning, enabling, deleting, cancelling
-
-        /// A change to the automation (turn on/off, delete, cancel): a manual
-        /// run waits for it. A run or dry run in flight holds nothing — a
-        /// run without a form coalesces in the CLI (AUTO-09), one with a
-        /// form queues its own (D5).
-        package var holdsRuns: Bool {
-            switch self {
-            case .enabling, .deleting, .cancelling: true
-            case .running, .dryRunning: false
-            }
-        }
     }
 
     /// How many runs the card's history shows.
@@ -146,10 +135,34 @@ package final class AutomationsViewModel {
     package private(set) var details: [Int64: AutomationDetail] = [:]
     /// Why the last `show --json` failed, keyed by automation id.
     package private(set) var detailErrors: [Int64: String] = [:]
+    /// Each card's dry run: "running" while any of its dry-run calls is on
+    /// its way (steps loading included), else the last one that ended.
     /// Keyed by automation id.
-    package private(set) var dryRuns: [Int64: DryRunState] = [:]
-    /// Keyed by automation id.
-    package private(set) var busy: [Int64: Operation] = [:]
+    package var dryRuns: [Int64: DryRunState] {
+        var out = dryRunResults
+        for (id, count) in dryRunCalls where count > 0 { out[id] = .running }
+        return out
+    }
+    /// The last ended dry run per automation (its result or failure).
+    private var dryRunResults: [Int64: DryRunState] = [:]
+    /// What the card is busy with: a change (exclusive), else a dry run or
+    /// a run while any such CLI call is on its way. Keyed by automation id.
+    package var busy: [Int64: Operation] {
+        var out: [Int64: Operation] = [:]
+        for (id, count) in runCalls where count > 0 { out[id] = .running }
+        for (id, count) in dryRunCalls where count > 0 { out[id] = .dryRunning }
+        out.merge(changes) { _, change in change }
+        return out
+    }
+    /// The change (turn on/off, delete, cancel) on its way per automation:
+    /// one at a time, never beside a run's call.
+    private var changes: [Int64: Operation] = [:]
+    /// How many run calls are on their way per automation (card, Inbox,
+    /// palette and tray alike); runs overlap and the CLI coalesces them.
+    private var runCalls: [Int64: Int] = [:]
+    /// How many dry-run calls are on their way per automation, each until
+    /// its steps are read.
+    private var dryRunCalls: [Int64: Int] = [:]
     /// The last failed CLI call's stderr, or a failed read.
     package var lastError: String?
     /// `lastError` came from the list's own read: the next read that works
@@ -839,28 +852,47 @@ package final class AutomationsViewModel {
     }
 
     /// Quick run's start (palette, tray) of `subject` through the launcher,
-    /// under the same per-automation rule as the card: while a change to it
-    /// is on its way (`Operation.holdsRuns`), a form says to wait and a run
-    /// without one throws `Held`; a run already on its way lets it through.
-    /// An idle automation is taken (`busy`) for each CLI call only: a
-    /// refused Run frees it, so the retry in the same form goes through.
+    /// counted like the card's (`callHooks`): a change on its way holds it
+    /// (a form says to wait, a run without one throws `Held`); a run on its
+    /// way does not — a run without a form coalesces in the CLI (AUTO-09),
+    /// one with a form queues its own (D5).
     package func quickRun(_ subject: StartFormSubject) async throws -> AutomationRunLauncher.Outcome {
-        let id = subject.id
-        var took = false
-        let letGo = { @MainActor [weak self] in
-            if took, self?.busy[id] == .running { self?.busy[id] = nil }
-            took = false
-        }
-        defer { letGo() }
-        return try await launcher.run(subject, onSubmit: { [weak self] in
+        let hooks = callHooks(subject.id, dry: false) // a quick run is a run (QuickRunCatalog)
+        return try await launcher.run(subject, onSubmit: hooks.start, onAttemptEnd: hooks.end)
+    }
+
+    /// One start's bookkeeping: `start` counts its CLI call (or answers the
+    /// wait message while a change is on its way), `end` uncounts it. A
+    /// dry run the CLI took stays counted until its steps are read
+    /// (`dryRun` lets it go).
+    private func callHooks(
+        _ id: Int64,
+        dry: Bool
+    ) -> (start: @MainActor () -> String?, end: @MainActor (Bool) -> Void) {
+        var counted = false
+        let start: @MainActor () -> String? = { [weak self] in
             guard let self else { return nil }
-            if let other = busy[id] {
-                return other.holdsRuns ? Self.waitMessage(other) : nil
-            }
-            busy[id] = .running
-            took = true
+            if let change = changes[id] { return Self.waitMessage(change) }
+            if dry { dryRunCalls[id, default: 0] += 1 } else { runCalls[id, default: 0] += 1 }
+            counted = true
             return nil
-        }, onAttemptEnd: letGo)
+        }
+        let end: @MainActor (Bool) -> Void = { [weak self] queued in
+            guard counted, !(dry && queued) else { return }
+            counted = false
+            self?.endCall(id, dry: dry)
+        }
+        return (start, end)
+    }
+
+    private func endCall(_ id: Int64, dry: Bool) {
+        if dry {
+            dryRunCalls[id] = max(0, (dryRunCalls[id] ?? 0) - 1)
+            if dryRunCalls[id] == 0 { dryRunCalls[id] = nil }
+        } else {
+            runCalls[id] = max(0, (runCalls[id] ?? 0) - 1)
+            if runCalls[id] == 0 { runCalls[id] = nil }
+        }
     }
 
     /// A start form's Run while `other` is on its way on the same automation.
@@ -880,39 +912,33 @@ package final class AutomationsViewModel {
         try await dbPool.read { db in try AutomationQueries.fetchAutomation(db, id: id) }
     }
 
+    /// `.busy` (nothing sent) while anything is on its way on `id`, as the
+    /// card's disabled buttons show; a quick run is the one that may join a
+    /// run on its way (the CLI coalesces).
     private func launchRun(_ id: Int64, snapshot: Automation?, rerunOf: Int64?) async -> AutomationCallResult {
         guard busy[id] == nil else { return .busy }
-        busy[id] = .running
-        let result = await call { _ in
-            _ = try await self.launch(id, snapshot: snapshot, mode: .run, rerunOf: rerunOf, operation: .running)
+        return await call { _ in
+            _ = try await self.launch(id, snapshot: snapshot, mode: .run, rerunOf: rerunOf)
         }
-        if busy[id] == .running { busy[id] = nil }
-        return result
     }
 
     /// Runs `automations dry-run` (the owner's click; it works for an
     /// unconfirmed recipe too), after its start form when it has one, and
-    /// renders the returned run's steps. The card shows the dry run only
-    /// once it is sent: a form closed without Run leaves the card as it was.
+    /// renders the returned run's steps. The card shows "Dry run…" only
+    /// while a dry-run call is on its way: a form closed without Run, or a
+    /// call that ends while another is still on its way, never leaves it
+    /// stuck or overwrites a newer result.
     package func dryRun(_ id: Int64) async {
         if launcher.bringOpenFormForward() { return }
         guard busy[id] == nil else { return }
-        busy[id] = .dryRunning
-        let previous = dryRuns[id]
-        dryRuns[id] = .running
         do {
-            let outcome = try await launch(id, snapshot: nil, mode: .dryRun, rerunOf: nil, operation: .dryRunning,
-                                           formUp: { self.dryRuns[id] = previous },
-                                           sent: { self.dryRuns[id] = .running })
-            if case let .dryRan(result) = outcome {
+            if case let .dryRan(result) = try await launch(id, snapshot: nil, mode: .dryRun, rerunOf: nil) {
                 await showDryRun(result, of: id)
-            } else {
-                dryRuns[id] = previous // closed (after a refusal too) or held back: as it was
+                endCall(id, dry: true) // counted until its steps were read
             }
         } catch {
-            dryRuns[id] = .failed(Self.message(for: error))
+            dryRunResults[id] = .failed(Self.message(for: error))
         }
-        if busy[id] == .dryRunning { busy[id] = nil }
         afterCLICall()
     }
 
@@ -921,34 +947,30 @@ package final class AutomationsViewModel {
     private func showDryRun(_ result: AutomationsCLI.DryRunResult, of id: Int64) async {
         do {
             let runSteps = try await dbPool.read { db in try AutomationQueries.fetchSteps(db, runID: result.runID) }
-            dryRuns[id] = .done(
+            dryRunResults[id] = .done(
                 runID: result.runID,
                 lines: DryRunPresentation.lines(steps: runSteps),
                 tokens: result.inputTokens + result.outputTokens,
                 status: result.status
             )
         } catch {
-            dryRuns[id] = .failed(Self.stepsUnreadable(status: result.status,
-                                                       tokens: result.inputTokens + result.outputTokens,
-                                                       error: error))
+            dryRunResults[id] = .failed(Self.stepsUnreadable(status: result.status,
+                                                             tokens: result.inputTokens + result.outputTokens,
+                                                             error: error))
         }
     }
 
-    /// Runs `id` in `mode` through the launcher, `busy[id]` already set to
-    /// `operation`: its start form first when the recipe has one
-    /// (`snapshot`, else read now, never from a stale list), a rerun's form
-    /// prefilled from run `rerunOf`'s values. While only the form is up the
-    /// card is not busy (`formUp`); it is again once Run sends it (`sent`).
-    /// An id the database does not know runs without a form, and the CLI
-    /// answers for it as before.
+    /// Runs `id` in `mode` through the launcher: its start form first when
+    /// the recipe has one (`snapshot`, else read now, never from a stale
+    /// list), a rerun's form prefilled from run `rerunOf`'s values. Each CLI
+    /// call is counted while on its way (`callHooks`), so the card is busy
+    /// only then, never while only the form is up. An id the database does
+    /// not know runs without a form, and the CLI answers for it as before.
     private func launch(
         _ id: Int64,
         snapshot: Automation?,
         mode: StartFormSubject.Mode,
-        rerunOf: Int64?,
-        operation: Operation,
-        formUp: @escaping @MainActor () -> Void = {},
-        sent: @escaping @MainActor () -> Void = {}
+        rerunOf: Int64?
     ) async throws -> AutomationRunLauncher.Outcome {
         let automation: Automation? = if let snapshot { snapshot } else { try await currentAutomation(id) }
         let subject = automation.map { StartFormSubject(automation: $0, mode: mode) }
@@ -957,26 +979,9 @@ package final class AutomationsViewModel {
         if let rerunOf, !subject.inputs.isEmpty {
             remembered = try await dbPool.read { db in try AutomationQueries.fetchRuns(db, ids: [rerunOf]) }.first?.input
         }
-        if !subject.inputs.isEmpty {
-            // Only the form is up: the card's other actions stay on.
-            if busy[id] == operation { busy[id] = nil }
-            formUp()
-        }
-        // Each Run takes the card for its CLI call only (a refusal frees it
-        // for the retry); a change on its way holds the form instead.
-        var took = false
-        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered, onSubmit: { [weak self] in
-            if let other = self?.busy[id], other != operation, other.holdsRuns { return Self.waitMessage(other) }
-            if self?.busy[id] == nil {
-                self?.busy[id] = operation
-                took = true
-            }
-            sent()
-            return nil
-        }, onAttemptEnd: { [weak self] in
-            if took, self?.busy[id] == operation { self?.busy[id] = nil }
-            took = false
-        })
+        let hooks = callHooks(id, dry: mode == .dryRun)
+        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered,
+                                      onSubmit: hooks.start, onAttemptEnd: hooks.end)
     }
 
     @discardableResult
@@ -998,7 +1003,7 @@ package final class AutomationsViewModel {
         grants[id] = nil
         details[id] = nil
         detailErrors[id] = nil
-        dryRuns[id] = nil
+        dryRunResults[id] = nil
         expandedAsNewest[id] = nil
         return result
     }
@@ -1013,16 +1018,17 @@ package final class AutomationsViewModel {
         await perform(.cancelling, on: owner) { cli in try await cli.cancel(runID: runID) }
     }
 
-    /// One CLI call marked busy on `id`; `.busy` (nothing sent) while
-    /// another call on `id` is in flight. A failure leaves the list as it
-    /// was and puts the CLI's stderr in `lastError` and in `.failed`.
+    /// One change (turn on/off, delete, cancel) on `id`, exclusive: `.busy`
+    /// (nothing sent) while another change or any run or dry-run call on
+    /// `id` is on its way. A failure leaves the list as it was and puts the
+    /// CLI's stderr in `lastError` and in `.failed`.
     @discardableResult
     private func perform(
         _ operation: Operation, on id: Int64, _ body: (AutomationsCLI) async throws -> Void
     ) async -> AutomationCallResult {
         guard busy[id] == nil else { return .busy }
-        busy[id] = operation
-        defer { busy[id] = nil }
+        changes[id] = operation
+        defer { changes[id] = nil }
         return await call(body)
     }
 

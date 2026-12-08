@@ -555,6 +555,69 @@ extension QuickRunCenterTests {
     }
 }
 
+extension QuickRunCenterTests {
+    /// A card run and a palette run of the same recipe overlap: the card is
+    /// busy until the last of the two calls ends, whichever ends first.
+    func testOverlappingRunsKeepTheCardBusyUntilTheLastEnds() async throws {
+        for cardEndsFirst in [true, false] {
+            let id = try await pool.write { db in
+                try TestDatabase.insertAutomation(db, slug: "digest-\(cardEndsFirst)", name: "Digest")
+            }
+            let runner = FakeCLIRunner(stdout: Self.runJSON(1, coalesced: true))
+            let gates = CallGates()
+            runner.onRun = { args in
+                if args.count > 1, args[1] == "run" { await gates.hold() }
+            }
+            let (center, vm) = make(runner)
+            let digest = try row(center, id)
+            let card = Task { await vm.runNow(id) }
+            await gates.untilHeld(1)
+            let palette = Task { await center.activate(digest, origin: .palette) }
+            await gates.untilHeld(2)
+            XCTAssertNotNil(vm.busy[id])
+
+            let (first, second): (Int, Int) = cardEndsFirst ? (0, 1) : (1, 0)
+            await gates.release(first)
+            if cardEndsFirst { _ = await card.value } else { _ = await palette.value }
+            XCTAssertNotNil(vm.busy[id], "one call still on its way (card ends first: \(cardEndsFirst))")
+            await gates.release(second)
+            if cardEndsFirst { _ = await palette.value } else { _ = await card.value }
+            XCTAssertNil(vm.busy[id], "both ended (card ends first: \(cardEndsFirst))")
+        }
+    }
+}
+
+/// Holds every call; `release(n)` lets the n-th (from 0) through, and
+/// `untilHeld(k)` returns once k calls wait — signals, no clock.
+private actor CallGates {
+    private var held: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var released: Set<Int> = []
+    private var count = 0
+    private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    func hold() async {
+        let index = count
+        count += 1
+        guard !released.contains(index) else { return }
+        await withCheckedContinuation { continuation in
+            held[index] = continuation
+            let ready = waiters.filter { count >= $0.0 }
+            waiters.removeAll { count >= $0.0 }
+            ready.forEach { $0.1.resume() }
+        }
+    }
+
+    func untilHeld(_ calls: Int) async {
+        guard held.count + released.count < calls else { return }
+        await withCheckedContinuation { waiters.append((calls, $0)) }
+    }
+
+    func release(_ index: Int) {
+        released.insert(index)
+        held.removeValue(forKey: index)?.resume()
+    }
+}
+
 /// One held CLI call: `hold()` waits until `release()`; `untilHeld()`
 /// returns once a call waits — signals, no clock.
 private actor HeldCall {

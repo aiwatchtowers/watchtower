@@ -123,20 +123,25 @@ package final class AutomationRunLauncher {
     /// way, so a card shows itself busy from there, not while the form is up.
     /// On Run it may answer a message instead (another change to the
     /// automation is on its way): nothing is sent and the form says so.
-    /// `onAttemptEnd` follows each Run's CLI call (refused or not), so a
-    /// caller holds the automation only while one is on its way.
+    /// `onAttemptEnd` follows every CLI call `onSubmit` let through, with
+    /// or without a form (`queued`: the CLI took it), so a caller counts the
+    /// calls on their way exactly.
     package func run(
         _ subject: StartFormSubject,
         rerunOf: Int64? = nil,
         remembered: [String: StartFormValue]? = nil,
         onSubmit: @escaping @MainActor () -> String? = { nil },
-        onAttemptEnd: @escaping @MainActor () -> Void = {}
+        onAttemptEnd: @escaping @MainActor (_ queued: Bool) -> Void = { _ in }
     ) async throws -> Outcome {
         if bringOpenFormForward() { return .cancelled }
         if subject.formUnreadable { throw FormUnreadable() }
         guard !subject.inputs.isEmpty else {
             if let wait = onSubmit() { throw Held(message: wait) }
-            return try await perform(subject, rerunOf: rerunOf, input: nil)
+            var queued = false
+            defer { onAttemptEnd(queued) }
+            let outcome = try await perform(subject, rerunOf: rerunOf, input: nil)
+            queued = true
+            return outcome
         }
         guard let presenter else { throw NoPresenter() }
         let model = StartFormModel(
@@ -170,7 +175,7 @@ package final class AutomationRunLauncher {
         subject: StartFormSubject,
         rerunOf: Int64?,
         onSubmit: @MainActor () -> String?,
-        onAttemptEnd: @escaping @MainActor () -> Void
+        onAttemptEnd: @escaping @MainActor (_ queued: Bool) -> Void
     ) async -> String? {
         if let inFlight = submission.inFlight { return await inFlight.value }
         guard submission.outcome == .cancelled else { return nil }
@@ -190,7 +195,7 @@ package final class AutomationRunLauncher {
             defer {
                 model.isSubmitting = false
                 submission.inFlight = nil
-                onAttemptEnd() // the caller lets go of the automation, refused or not
+                onAttemptEnd(submission.outcome != .cancelled) // refused or not
             }
             do {
                 submission.outcome = try await perform(subject, rerunOf: rerunOf, input: values)
