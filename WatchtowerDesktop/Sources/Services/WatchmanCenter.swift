@@ -113,6 +113,9 @@ final class WatchmanCenter {
     /// Bumped by every limits read, and per workbench by every profile read.
     @ObservationIgnored private var limitsToken = 0
     @ObservationIgnored private var profileTokens: [Int64: Int] = [:]
+    /// Per workbench, bumped by every goal read and every saved goal: a read
+    /// that a newer read or a save overtook publishes nothing.
+    @ObservationIgnored private var goalTokens: [Int64: Int] = [:]
     /// Learned workbenches whose profile read ended (read or failed) since
     /// the last `refresh()`; a cancelled read leaves its workbench out, so
     /// the next read retries it.
@@ -652,18 +655,24 @@ final class WatchmanCenter {
 
     /// Reads the goal of each workbench of the last status read. A failed
     /// read drops what was read before: its field hides behind the line, so
-    /// an empty field never clears a goal the owner did not see.
+    /// an empty field never clears a goal the owner did not see. A read that
+    /// a save or a newer read overtook publishes nothing.
     private func loadGoals() async {
         guard let readGoal else { return }
         for row in lastStatus?.workbenches ?? [] {
+            let workbench = row.workbench
+            let token = (goalTokens[workbench] ?? 0) + 1
+            goalTokens[workbench] = token
             do {
-                let text = try await readGoal(row.workbench)
-                editing.goals[row.workbench] = text
-                editing.goalReadErrors[row.workbench] = nil
+                let text = try await readGoal(workbench)
+                guard goalTokens[workbench] == token else { continue }
+                editing.goals[workbench] = text
+                editing.goalReadErrors[workbench] = nil
             } catch {
                 if error is CancellationError { return }
-                editing.goals[row.workbench] = nil
-                editing.goalReadErrors[row.workbench] = Self.message(error)
+                guard goalTokens[workbench] == token else { continue }
+                editing.goals[workbench] = nil
+                editing.goalReadErrors[workbench] = Self.message(error)
             }
         }
     }
@@ -685,6 +694,7 @@ final class WatchmanCenter {
             return false
         }
         let reply = try? JSONDecoder().decode(WatchmanInstructReply.self, from: outcome.stdout)
+        goalTokens[workbench, default: 0] += 1
         editing.goals[workbench] = reply?.instructions ?? Self.stored(text)
         editing.goalReadErrors[workbench] = nil
         editing.goalSavedAt[workbench] = Date()

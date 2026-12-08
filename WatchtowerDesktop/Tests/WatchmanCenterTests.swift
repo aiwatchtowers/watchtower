@@ -780,4 +780,60 @@ final class WatchmanCenterTests: XCTestCase {
         XCTAssertNil(center.editing.goalSavedAt[1])
         XCTAssertTrue(center.editing.saving.isEmpty)
     }
+
+    /// A goal over the cap is kept as Go stores it (trimmed, clipped to
+    /// 2000), also when the reply carries no text.
+    func testSaveGoalKeepsTheClippedGoal() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = await editingCenter(runner)
+        let long = String(repeating: "g", count: 2500)
+        let clipped = String(repeating: "g", count: 2000)
+        runner.setEditResult(CLICapturedResult(stdout: Data(
+            #"{"ok":true,"scope":"workbench","ref_id":1,"instructions":"\#(clipped)","error":""}"#.utf8), exitCode: 0))
+        let saved = await center.saveGoal(workbench: 1, text: long)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(center.editing.goals[1], clipped)
+
+        runner.setEditResult(CLICapturedResult(stdout: Data(), exitCode: 0))
+        _ = await center.saveGoal(workbench: 1, text: "  " + long + "\n")
+        XCTAssertEqual(center.editing.goals[1], clipped, "no reply text: clipped here as Go does")
+    }
+
+    /// A goal read that started before a save and ends after it writes
+    /// neither the old goal nor a read error over the saved one.
+    func testGoalReadStartedBeforeASaveDoesNotOverwriteIt() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        let entered = AsyncGate()
+        let gate = AsyncGate()
+        center.readGoal = { _ in
+            entered.release()
+            await gate.wait()
+            return "the old goal"
+        }
+        let refresh = Task { await center.refresh() }
+        await entered.wait()
+        let saved = await center.saveGoal(workbench: 1, text: "the new goal")
+        XCTAssertTrue(saved)
+        gate.release()
+        await refresh.value
+        XCTAssertEqual(center.editing.goals[1], "the new goal")
+        XCTAssertNil(center.editing.goalReadErrors[1])
+
+        // A stale failing read is dropped the same way.
+        let gate2 = AsyncGate()
+        let entered2 = AsyncGate()
+        center.readGoal = { _ in
+            entered2.release()
+            await gate2.wait()
+            throw CLIRunnerError.binaryNotFound
+        }
+        let refresh2 = Task { await center.refresh() }
+        await entered2.wait()
+        _ = await center.saveGoal(workbench: 1, text: "the newer goal")
+        gate2.release()
+        await refresh2.value
+        XCTAssertEqual(center.editing.goals[1], "the newer goal")
+        XCTAssertNil(center.editing.goalReadErrors[1])
+    }
 }
