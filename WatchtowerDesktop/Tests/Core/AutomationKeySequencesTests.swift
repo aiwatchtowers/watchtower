@@ -97,9 +97,24 @@ final class AutomationKeySequencesTests: XCTestCase {
         try keys.set("b", for: 6, names: [:])
         try other.set("c", for: 6, names: [:])
 
-        keys.prune(keeping: [5])
+        keys.prune(keeping: [5], listed: [5])
         XCTAssertEqual(keys.all(), [5: "a"])
         XCTAssertEqual(other.all(), [6: "c"], "another database's keys are untouched")
+    }
+
+    /// A removed row (`removed_at`, undone when its file comes back) keeps its
+    /// sequence stored but inactive: it neither runs nor blocks another's.
+    func testRemovedRowKeepsKeysInactive() throws {
+        let keys = store()
+        try keys.set("dt", for: 5, names: [:])
+        keys.prune(keeping: [5, 6], listed: [6])
+        XCTAssertEqual(keys.sequence(for: 5), "dt", "kept for a restore")
+        XCTAssertEqual(keys.all(), [:], "a removed recipe does not run")
+        try keys.set("d", for: 6, names: [:])
+        XCTAssertEqual(keys.all(), [6: "d"], "a removed row's sequence does not block another")
+
+        keys.prune(keeping: [5, 6], listed: [5, 6])
+        XCTAssertEqual(keys.sequence(for: 5), "dt", "restored with its keys")
     }
 
     func testLeaderDefaultsAndOff() throws {
@@ -132,6 +147,18 @@ final class AutomationKeySequencesTests: XCTestCase {
         }
         XCTAssertNil(keys.leader, "a refusal keeps the leader as it was")
 
+        for system in AutomationKeySequences.systemChords {
+            let combo = try XCTUnwrap(AutomationKeySequences.chords(system).first, system)
+            XCTAssertThrowsError(try keys.setLeader(combo), system) { error in
+                XCTAssertEqual(error as? KeySequenceError, .reservedBySystem)
+                XCTAssertEqual((error as? KeySequenceError)?.message, "Used by macOS")
+            }
+        }
+        let help = KeyCombo(keyCode: 44, modifiers: KeyCombo.command | KeyCombo.shift) // ⌘? = ⇧⌘/
+        XCTAssertThrowsError(try keys.setLeader(help)) { error in
+            XCTAssertEqual(error as? KeySequenceError, .reservedLeader)
+        }
+
         let copy = KeyCombo(keyCode: 8, modifiers: KeyCombo.command) // ⌘C, a standard menu equivalent
         XCTAssertThrowsError(try keys.setLeader(copy)) { error in
             XCTAssertEqual(error as? KeySequenceError, .reservedLeader)
@@ -146,6 +173,13 @@ final class AutomationKeySequencesTests: XCTestCase {
         XCTAssertEqual(keys.leader, custom)
         try keys.setLeader(.defaultLeader)
         XCTAssertEqual(keys.leader, .defaultLeader)
+    }
+
+    /// Every standard menu and system chord parses (an unparsed one would refuse nothing).
+    func testReservedChordListsParse() {
+        for chord in AutomationKeySequences.standardMenuChords + AutomationKeySequences.systemChords {
+            XCTAssertEqual(AutomationKeySequences.chords(chord).count, 1, chord)
+        }
     }
 
     /// A hand-edited stored leader the rules refuse reads as ⌥Space.
@@ -207,6 +241,14 @@ final class AutomationKeySequencesTests: XCTestCase {
         vm.keySequences = keys
         vm.refresh()
         XCTAssertEqual(keys.all(), [kept: "a"])
+        XCTAssertNil(keys.sequence(for: gone), "a deleted row loses its keys")
+        XCTAssertEqual(keys.sequence(for: removed), "c", "a removed row keeps them, inactive")
+
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE automations SET removed_at = NULL WHERE id = ?", arguments: [removed])
+        }
+        vm.refresh()
+        XCTAssertEqual(keys.all(), [kept: "a", removed: "c"], "the restored recipe runs by its keys again")
     }
 
     // MARK: - Recording
@@ -252,6 +294,33 @@ final class AutomationKeySequencesTests: XCTestCase {
         rec.press(keyCode: 2, isRepeat: true)
         rec.finish()
         XCTAssertEqual(store().sequence(for: 5), "d")
+    }
+
+    /// Only an unmodified ↩ saves and an unmodified Esc cancels; ⌃⌥↩ is a
+    /// refused chord (the partial sequence is not saved); repeats go first.
+    func testRecorderCommandsNeedNoModifiers() {
+        let rec = recorder(5, clock: ConnectTestClock())
+        rec.start()
+        rec.handle(keyCode: 17, modifiers: 0, isRepeat: false) // t
+        rec.handle(keyCode: 36, modifiers: KeyCombo.control | KeyCombo.option, isRepeat: false)
+        XCTAssertEqual(rec.error, .notLetterOrDigit)
+        XCTAssertFalse(rec.isRecording)
+        XCTAssertNil(store().sequence(for: 5), "the partial `t` is not saved")
+
+        rec.start()
+        rec.handle(keyCode: 17, modifiers: 0, isRepeat: false)
+        rec.handle(keyCode: 36, modifiers: 0, isRepeat: true)
+        XCTAssertTrue(rec.isRecording, "a repeated ↩ is ignored")
+        rec.handle(keyCode: 36, modifiers: 0, isRepeat: false)
+        XCTAssertEqual(store().sequence(for: 5), "t")
+
+        rec.start()
+        rec.handle(keyCode: 53, modifiers: KeyCombo.option, isRepeat: false) // ⌥Esc
+        XCTAssertEqual(rec.error, .notLetterOrDigit, "a modified Esc is a chord, not cancel")
+        rec.start()
+        rec.handle(keyCode: 53, modifiers: 0, isRepeat: false)
+        XCTAssertFalse(rec.isRecording)
+        XCTAssertNil(rec.error)
     }
 
     func testPauseEndsRecording() async {

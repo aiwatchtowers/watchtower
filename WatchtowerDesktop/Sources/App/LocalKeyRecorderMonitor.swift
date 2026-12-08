@@ -21,9 +21,20 @@ final class LocalKeyRecorderMonitor {
     private var resignObserver: NSObjectProtocol?
     private weak var keys: LeaderHotKeyController?
 
+    /// Released while recording (its view went away): the monitor is removed
+    /// and the hotkeys resume, as `stop()` would.
+    deinit {
+        MainActor.assumeIsolated {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+            if isRunning { keys?.endRecording() }
+        }
+    }
+
     /// Starts on `window` (the key window when the recorder's button was pressed).
+    /// Set `onKey` and `onInterrupt` first; a recording still running is ended (its callbacks kept).
     func start(window: NSWindow?, keys: LeaderHotKeyController?) {
-        stop()
+        release()
         begin(windowNumber: window?.windowNumber ?? 0, keys: keys)
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
@@ -58,7 +69,15 @@ final class LocalKeyRecorderMonitor {
         return true
     }
 
+    /// Ends the recording; the callbacks are dropped (they capture the recorder's view state).
     func stop() {
+        onKey = { _ in }
+        onInterrupt = {}
+        release()
+    }
+
+    /// Removes the monitor and observer and resumes the hotkeys, once.
+    private func release() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
@@ -68,10 +87,12 @@ final class LocalKeyRecorderMonitor {
         keys?.endRecording()
     }
 
+    /// Ended from outside: the interrupt callback is taken before `stop()` drops it, then called.
     private func interrupt() {
         guard isRunning else { return }
+        let notify = onInterrupt
         stop()
-        onInterrupt()
+        notify()
     }
 
     /// An event's ⌘ ⌥ ⌃ ⇧ as a Carbon mask.

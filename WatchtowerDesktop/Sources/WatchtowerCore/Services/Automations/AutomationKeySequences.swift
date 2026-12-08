@@ -58,6 +58,7 @@ package struct KeyCombo: Codable, Equatable, Hashable, Sendable {
         49: "Space", 36: "Return", 48: "Tab", 53: "Esc", 51: "⌫",
         44: "/", 43: ",", 47: ".", 33: "[", 30: "]", 41: ";", 39: "'", 42: "\\", 50: "`", 27: "-", 24: "=",
         123: "←", 124: "→", 125: "↓", 126: "↑",
+        117: "⌦", 115: "Home", 119: "End", 116: "Page Up", 121: "Page Down",
         122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6",
         98: "F7", 100: "F8", 101: "F9", 109: "F10", 103: "F11", 111: "F12"
     ]
@@ -91,6 +92,8 @@ package enum KeySequenceError: Error, Equatable, Sendable {
     /// `short` starts `long`, held by `name` (one of the two is the one being saved).
     case prefix(short: String, long: String, name: String)
     case reservedLeader
+    /// A chord macOS itself takes (app switcher, Spotlight, input sources).
+    case reservedBySystem
 
     package var message: String {
         switch self {
@@ -100,7 +103,13 @@ package enum KeySequenceError: Error, Equatable, Sendable {
         case let .duplicate(name): "Already starts \(name)"
         case let .prefix(short, long, name): "\(short) is the start of \(long) (\(name))"
         case .reservedLeader: "Used by Watchtower"
+        case .reservedBySystem: "Used by macOS"
         }
+    }
+
+    /// `message` inside a sentence ("⌥Space is used by Watchtower").
+    package var lowercasedMessage: String {
+        message.prefix(1).lowercased() + message.dropFirst()
     }
 }
 
@@ -133,19 +142,27 @@ package final class AutomationKeySequences {
     }()
 
     /// The standard macOS menu key equivalents (Edit, File, Window, app
-    /// menu): refused even when the menus are not read (`menuShortcuts`).
-    package static let standardMenuLeaders: Set<KeyCombo> = Set(
-        ["⌘C", "⌘V", "⌘X", "⌘A", "⌘Z", "⇧⌘Z", "⌘W", "⌥⌘W", "⌘Q", "⌥⌘Q", "⌘H", "⌥⌘H", "⌘M", "⌥⌘M",
-         "⌘N", "⇧⌘N", "⌘O", "⌘S", "⇧⌘S", "⌥⌘S", "⌘P", "⇧⌘P", "⌘F", "⌥⌘F", "⌃⌘F", "⌘G", "⇧⌘G", "⌘E",
-         "⌘,", "⌘Tab", "⇧⌘Tab", "⌘`", "⇧⌘`", "⌘T", "⌘R", "⌘B", "⌘I", "⌘U", "⌘L", "⌘D", "⌘K", "⌘/",
-         "⌘?", "⌘.", "⌘[", "⌘]", "⌘=", "⌘-", "⌘0", "⌘Space", "⌃Space", "⌃⌘Space", "⌥⌘Space", "⌘Return"]
-            .flatMap(chords)
-    )
+    /// menu, Help's ⌘? = ⇧⌘/): refused even when the menus are not read (`menuShortcuts`).
+    package static let standardMenuChords = [
+        "⌘C", "⌘V", "⌘X", "⌘A", "⌘Z", "⇧⌘Z", "⌘W", "⌥⌘W", "⌘Q", "⌥⌘Q", "⌘H", "⌥⌘H", "⌘M", "⌥⌘M",
+        "⌘N", "⇧⌘N", "⌘O", "⌘S", "⇧⌘S", "⌥⌘S", "⌘P", "⇧⌘P", "⌘F", "⌥⌘F", "⌃⌘F", "⌘G", "⇧⌘G", "⌘E",
+        "⌘,", "⌘`", "⇧⌘`", "⌘T", "⌘R", "⌘B", "⌘I", "⌘U", "⌘L", "⌘D", "⌘K", "⌘/", "⇧⌘/", "⌘.",
+        "⌘[", "⌘]", "⌘=", "⌘-", "⌘0", "⌘Return"
+    ]
+    package static let standardMenuLeaders: Set<KeyCombo> = Set(standardMenuChords.flatMap(chords))
+
+    /// Chords macOS takes before any app (the app switcher, Spotlight, input
+    /// sources): refused as "Used by macOS".
+    package static let systemChords = ["⌘Tab", "⇧⌘Tab", "⌘Space", "⌃Space", "⌃⌘Space", "⌥⌘Space"]
+    package static let systemLeaders: Set<KeyCombo> = Set(systemChords.flatMap(chords))
 
     private let defaults: UserDefaults
     private let prefix: String
     /// The app's menu key equivalents, read when a leader is checked (the App reads `NSApp.mainMenu`).
     private let menuShortcuts: () -> Set<KeyCombo>
+    /// Rows set aside (`removed_at`) at the last `prune`: their sequences stay
+    /// stored (a restored recipe gets them back) but neither run nor block another's.
+    private var removedIDs: Set<Int64> = []
 
     package init(defaults: UserDefaults, databasePath: String, menuShortcuts: @escaping () -> Set<KeyCombo> = { [] }) {
         self.defaults = defaults
@@ -164,7 +181,7 @@ package final class AutomationKeySequences {
     /// lowest automation id keeps its sequence.
     package func all() -> [Int64: String] {
         var active: [Int64: String] = [:]
-        for (id, seq) in stored().sorted(by: { $0.key < $1.key })
+        for (id, seq) in live().sorted(by: { $0.key < $1.key })
         where Self.clash(seq, with: active, names: [:]) == nil {
             active[id] = seq
         }
@@ -182,7 +199,7 @@ package final class AutomationKeySequences {
     /// Saves (or with nil clears) `id`'s sequence. Refused, nothing written:
     /// not 1–3 letters or digits, the sequence of another automation, or a
     /// prefix of one either way — checked against every stored sequence, a
-    /// hand-edited inactive one too. `names` names the holder in the message.
+    /// hand-edited inactive one too (not a removed row's). `names` names the holder in the message.
     package func set(_ seq: String?, for id: Int64, names: [Int64: String]) throws(KeySequenceError) {
         var map = rawMap()
         guard let seq else {
@@ -190,15 +207,19 @@ package final class AutomationKeySequences {
             return
         }
         let normal = try Self.normalized(seq)
-        var others = stored()
+        var others = live()
         others[id] = nil
         if let error = Self.clash(normal, with: others, names: names) { throw error }
         map[key(id)] = normal
         defaults.set(map, forKey: Self.sequencesKey)
     }
 
-    /// Drops the sequences of automations gone from this database; other databases' entries stay.
-    package func prune(keeping ids: Set<Int64>) {
+    /// Drops the sequences of automation rows gone from this database (`ids`:
+    /// every row, removed ones included — `removed_at` is undone when the
+    /// recipe file comes back); other databases' entries stay. Rows in `ids`
+    /// but not `listed` are removed: kept, but inactive.
+    package func prune(keeping ids: Set<Int64>, listed: Set<Int64>) {
+        removedIDs = ids.subtracting(listed)
         var map = rawMap()
         let gone = map.keys.filter { name in
             guard name.hasPrefix(prefix) else { return false }
@@ -229,6 +250,11 @@ package final class AutomationKeySequences {
     }
 
     private func key(_ id: Int64) -> String { prefix + String(id) }
+
+    /// The stored sequences that can run: a removed row's left out.
+    private func live() -> [Int64: String] {
+        stored().filter { !removedIDs.contains($0.key) }
+    }
 
     private func rawMap() -> [String: String] {
         (defaults.dictionary(forKey: Self.sequencesKey) ?? [:]).compactMapValues { $0 as? String }
@@ -269,6 +295,7 @@ package final class AutomationKeySequences {
     /// Refused as a leader: no ⌘/⌃/⌥, or a chord Watchtower or the standard menus use.
     package func validateLeader(_ combo: KeyCombo) throws(KeySequenceError) {
         guard combo.hasCommandControlOrOption else { throw .leaderNeedsModifier }
+        guard !Self.systemLeaders.contains(combo) else { throw .reservedBySystem }
         guard !Self.reservedLeaders.contains(combo), !menuShortcuts().contains(combo) else { throw .reservedLeader }
     }
 

@@ -89,10 +89,16 @@ final class LeaderHotKeyController {
         registrar.suspend()
     }
 
-    /// The recorder ended: the hotkeys are registered again, and the leader's status read anew.
+    /// The recorder ended: `resume()` registers the hotkeys again, and the
+    /// leader's status is read from that (a leader with no registration is retried).
     func endRecording() {
         registrar.resume()
-        if !registrar.isSuspended { registerLeader() }
+        guard !registrar.isSuspended else { return }
+        guard let registration, let combo = leaderStatus.combo else {
+            registerLeader()
+            return
+        }
+        leaderStatus = registration.isLive ? .active(combo) : .taken(combo)
     }
 
     /// Writes the leader with the defaults' observer muted: `setLeader` registers once itself.
@@ -137,6 +143,13 @@ final class LeaderHotKeyController {
             leaderStatus = .off
             return
         }
+        do throws(KeySequenceError) {
+            try sequences.validateLeader(combo) // the default too: a menu item may use ⌥Space
+        } catch {
+            launcher?.close()
+            leaderStatus = .refused(combo, error)
+            return
+        }
         registration = registrar.register(combo, exclusive: true) { [weak self] in self?.leaderPressed() }
         leaderStatus = registration == nil ? .taken(combo) : .active(combo)
     }
@@ -145,38 +158,5 @@ final class LeaderHotKeyController {
         Stored(leader: defaults.string(forKey: AutomationKeySequences.leaderKey),
                sequences: (defaults.dictionary(forKey: AutomationKeySequences.sequencesKey) ?? [:])
                    .compactMapValues { $0 as? String })
-    }
-}
-
-/// The app's menu key equivalents as combos, refused as a leader ("Used by Watchtower").
-@MainActor
-enum MenuKeyEquivalents {
-    static func combos(_ menu: NSMenu? = NSApp?.mainMenu) -> Set<KeyCombo> {
-        guard let menu else { return [] }
-        var combos: Set<KeyCombo> = []
-        for item in menu.items {
-            if let combo = combo(item) { combos.insert(combo) }
-            combos.formUnion(Self.combos(item.submenu))
-        }
-        return combos
-    }
-
-    /// An item's key equivalent; an upper-case letter implies ⇧ (AppKit's rule).
-    static func combo(_ item: NSMenuItem) -> KeyCombo? {
-        let key = item.keyEquivalent
-        guard !key.isEmpty else { return nil }
-        let flags = item.keyEquivalentModifierMask
-        let shifted = key.count == 1 && key.uppercased() == key && key.lowercased() != key
-        let name: String = switch key {
-        case " ": "Space"
-        case "\r": "Return"
-        case "\t": "Tab"
-        case "\u{1b}": "Esc"
-        default: key
-        }
-        guard let code = KeyCombo.keyCode(name: name) else { return nil }
-        return KeyCombo(keyCode: UInt32(code), modifiers: KeyCombo.modifiers(
-            command: flags.contains(.command), option: flags.contains(.option),
-            control: flags.contains(.control), shift: flags.contains(.shift) || shifted))
     }
 }

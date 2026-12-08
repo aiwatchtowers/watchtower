@@ -62,13 +62,8 @@ private struct AutomationKeysRecorderRow: View {
         guard let recorder else { return }
         recorder.start()
         monitor.onKey = { event in
-            switch event.keyCode {
-            case 53: recorder.cancel() // Esc
-            case 36, 76: recorder.finish() // Return, Enter
-            default:
-                recorder.press(keyCode: event.keyCode, modifiers: LocalKeyRecorderMonitor.modifiers(event),
-                               isRepeat: event.isARepeat)
-            }
+            recorder.handle(keyCode: event.keyCode, modifiers: LocalKeyRecorderMonitor.modifiers(event),
+                            isRepeat: event.isARepeat)
         }
         monitor.onInterrupt = { recorder.cancel() }
         monitor.start(window: NSApp.keyWindow, keys: keys)

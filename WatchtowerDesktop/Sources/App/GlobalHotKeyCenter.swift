@@ -2,9 +2,11 @@ import Carbon.HIToolbox
 import Foundation
 import WatchtowerCore
 
-/// A live global hotkey; `unregister()` releases it (idempotent).
+/// A global hotkey; `unregister()` releases it (idempotent).
 @MainActor
 protocol HotKeyRegistration: AnyObject {
+    /// Registered with the system now: false while suspended, or when `resume()` found it taken.
+    var isLive: Bool { get }
     func unregister()
 }
 
@@ -50,6 +52,8 @@ final class GlobalHotKeyCenter: HotKeyRegistering {
             self.center = center
         }
 
+        var isLive: Bool { center?.entries[id]?.ref != nil }
+
         func unregister() {
             center?.remove(id)
         }
@@ -91,9 +95,11 @@ final class GlobalHotKeyCenter: HotKeyRegistering {
         return Binding(id: id, center: self)
     }
 
-    /// Runs the handler of hotkey `id`; false for an id that is not registered.
+    /// Runs the handler of hotkey `id`; false for an id that is not registered
+    /// with Carbon now (unknown, suspended, or not re-registered on resume) —
+    /// so a press queued before a recorder started opens nothing.
     func dispatch(_ id: UInt32) -> Bool {
-        guard let entry = entries[id] else { return false }
+        guard let entry = entries[id], entry.ref != nil else { return false }
         entry.handler()
         return true
     }

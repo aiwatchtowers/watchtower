@@ -6,6 +6,9 @@ package enum LeaderStatus: Equatable, Sendable {
     case active(KeyCombo)
     /// `RegisterEventHotKey` failed: another app holds the combo.
     case taken(KeyCombo)
+    /// Not registered: Watchtower or macOS uses the combo (a menu item may
+    /// hold the default ⌥Space).
+    case refused(KeyCombo, KeySequenceError)
     case off
 
     /// The card Keys row's line when the launcher cannot be opened; nil while the leader works.
@@ -13,20 +16,24 @@ package enum LeaderStatus: Equatable, Sendable {
         switch self {
         case .active: nil
         case let .taken(combo): "\(combo.display) is taken by another app — change the leader in Settings"
+        case let .refused(combo, error): "\(combo.display) is \(error.lowercasedMessage) — change the leader in Settings"
         case .off: "The leader key is off — turn it on in Settings"
         }
     }
 
-    /// The Settings leader row's line; nil unless the combo is taken.
+    /// The Settings leader row's line; nil unless the combo is taken or refused.
     package var settingsNotice: String? {
-        if case .taken = self { return "Taken by another app — record another" }
-        return nil
+        switch self {
+        case .taken: "Taken by another app — record another"
+        case let .refused(_, error): "\(error.message) — record another"
+        case .active, .off: nil
+        }
     }
 
     /// The combo, set and on (registered or not); nil when off.
     package var combo: KeyCombo? {
         switch self {
-        case let .active(combo), let .taken(combo): combo
+        case let .active(combo), let .taken(combo), let .refused(combo, _): combo
         case .off: nil
         }
     }
@@ -76,6 +83,18 @@ package final class KeySequenceRecorder {
         keys = ""
         error = nil
         isRecording = true
+    }
+
+    /// A key event from the recorder's monitor: a repeat is ignored, an
+    /// unmodified Esc cancels, an unmodified ↩ (or Enter) finishes; anything
+    /// else is a press — a modified ↩ is refused like any chord, saving nothing.
+    package func handle(keyCode: UInt16, modifiers: UInt32, isRepeat: Bool) {
+        guard !isRepeat else { return }
+        switch (keyCode, modifiers) {
+        case (53, 0): cancel()
+        case (36, 0), (76, 0): finish()
+        default: press(keyCode: keyCode, modifiers: modifiers)
+        }
     }
 
     /// A key press while recording, by key code with its Carbon modifiers:

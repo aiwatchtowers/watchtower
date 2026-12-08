@@ -11,6 +11,7 @@ private final class FakeRegistrar: HotKeyRegistering {
         let exclusive: Bool
         let handler: () -> Void
         weak var owner: FakeRegistrar?
+        var isLive = true
 
         init(combo: KeyCombo, exclusive: Bool, handler: @escaping () -> Void, owner: FakeRegistrar) {
             self.combo = combo
@@ -38,8 +39,17 @@ private final class FakeRegistrar: HotKeyRegistering {
         return registration
     }
 
-    func suspend() { suspensions += 1 }
-    func resume() { suspensions = max(0, suspensions - 1) }
+    func suspend() {
+        suspensions += 1
+        live.forEach { $0.isLive = false }
+    }
+
+    /// Re-registers every hotkey; one in `refuse` by then is not live (another app took it meanwhile).
+    func resume() {
+        suspensions = max(0, suspensions - 1)
+        guard suspensions == 0 else { return }
+        live.forEach { $0.isLive = !refuse.contains($0.combo) }
+    }
 
     /// A Carbon press: nothing reaches a handler while suspended.
     func press(_ combo: KeyCombo) {
@@ -248,9 +258,76 @@ final class LeaderHotKeyTests: XCTestCase {
         let attempts = registrar.attempts.count
         monitor.stop()
         XCTAssertFalse(registrar.isSuspended)
-        XCTAssertEqual(registrar.attempts.count, attempts + 1, "the leader is registered again")
+        XCTAssertEqual(registrar.attempts.count, attempts, "resume() re-registers it; no second registration")
+        XCTAssertEqual(keys.leaderStatus, .active(.defaultLeader))
         registrar.press(.defaultLeader)
         XCTAssertEqual(launcher.shown.count, 1)
+    }
+
+    /// The leader's status after a recording comes from the re-registration
+    /// `resume()` made: taken meanwhile reads as taken, with no second attempt.
+    func testEndRecordingReadsResumeResult() {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        keys.beginRecording()
+        registrar.refuse = [.defaultLeader]
+        let attempts = registrar.attempts.count
+        keys.endRecording()
+        XCTAssertEqual(registrar.attempts.count, attempts)
+        XCTAssertEqual(keys.leaderStatus, .taken(.defaultLeader))
+    }
+
+    /// The default leader is checked like a recorded one: when a menu item
+    /// uses ⌥Space it is not registered and the conflict is shown.
+    func testDefaultLeaderUsedByMenuIsRefused() {
+        let registrar = FakeRegistrar()
+        let keys = LeaderHotKeyController(
+            registrar: registrar,
+            sequences: AutomationKeySequences(defaults: defaults, databasePath: "/tmp/acme/watchtower.db") {
+                [.defaultLeader]
+            },
+            defaults: defaults
+        )
+        keys.start()
+        defer { keys.stop() }
+        XCTAssertTrue(registrar.attempts.isEmpty, "not registered")
+        XCTAssertEqual(keys.leaderStatus, .refused(.defaultLeader, .reservedLeader))
+        XCTAssertEqual(keysRowNotice(keys), .warning("⌥Space is used by Watchtower — change the leader in Settings"))
+        XCTAssertEqual(keys.leaderStatus.settingsNotice, "Used by Watchtower — record another")
+        XCTAssertTrue(KeyboardShortcutsView.leaderAction(keys.leaderStatus).contains("used by Watchtower"))
+    }
+
+    /// A monitor released while recording (its view torn down) resumes the hotkeys.
+    func testReleasedMonitorResumes() {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        var monitor: LocalKeyRecorderMonitor? = LocalKeyRecorderMonitor()
+        monitor?.begin(windowNumber: 7, keys: keys)
+        XCTAssertTrue(registrar.isSuspended)
+        monitor = nil
+        XCTAssertFalse(registrar.isSuspended)
+    }
+
+    /// `stop()` drops the callbacks (they hold the recorder's view state);
+    /// an interrupt still reaches its callback first.
+    func testStopDropsCallbacks() throws {
+        final class Owner {}
+        let monitor = LocalKeyRecorderMonitor()
+        weak var held: Owner?
+        do {
+            let owner = Owner()
+            held = owner
+            monitor.onKey = { _ in _ = owner }
+            monitor.begin(windowNumber: 7, keys: nil)
+            monitor.stop()
+        }
+        XCTAssertNil(held, "released on stop")
+
+        var interrupted = 0
+        monitor.onInterrupt = { interrupted += 1 }
+        monitor.begin(windowNumber: 7, keys: nil)
+        XCTAssertFalse(monitor.handle(try Self.key(2, window: 8)))
+        XCTAssertEqual(interrupted, 1)
     }
 
     private static func key(_ code: UInt16, window: Int) throws -> NSEvent {
@@ -281,6 +358,11 @@ final class LeaderHotKeyTests: XCTestCase {
         XCTAssertFalse(monitor.handle(try Self.key(2, window: 7)), "ended")
     }
 
+    /// An AppKit key-equivalent character (`NSLeftArrowFunctionKey`…).
+    private static func char(_ code: Int) -> String {
+        String(utf16CodeUnits: [UInt16(code)], count: 1)
+    }
+
     func testMenuKeyEquivalents() {
         let menu = NSMenu()
         let copy = NSMenuItem(title: "Copy", action: nil, keyEquivalent: "c")
@@ -291,11 +373,38 @@ final class LeaderHotKeyTests: XCTestCase {
         column.keyEquivalentModifierMask = [.command, .option]
         sub.submenu?.addItem(column)
         [copy, redo, sub].forEach(menu.addItem)
-        XCTAssertEqual(MenuKeyEquivalents.combos(menu), [
+        let help = NSMenuItem(title: "Help", action: nil, keyEquivalent: "?")
+        let back = NSMenuItem(title: "Back", action: nil, keyEquivalent: Self.char(NSLeftArrowFunctionKey))
+        let delete = NSMenuItem(title: "Delete", action: nil, keyEquivalent: Self.char(NSBackspaceCharacter))
+        let pageDown = NSMenuItem(title: "Down", action: nil, keyEquivalent: Self.char(NSPageDownFunctionKey))
+        [help, back, delete, pageDown].forEach(menu.addItem)
+        XCTAssertEqual(MenuKeyEquivalents.combos(menu, layout: KeyboardLayoutMap([:])), [
             KeyCombo(keyCode: 8, modifiers: KeyCombo.command),
             KeyCombo(keyCode: 6, modifiers: KeyCombo.command | KeyCombo.shift),
-            KeyCombo(keyCode: 29, modifiers: KeyCombo.command | KeyCombo.option)
+            KeyCombo(keyCode: 29, modifiers: KeyCombo.command | KeyCombo.option),
+            KeyCombo(keyCode: 44, modifiers: KeyCombo.command | KeyCombo.shift), // ⌘? = ⇧⌘/ on US
+            KeyCombo(keyCode: 123, modifiers: KeyCombo.command), // ⌘←
+            KeyCombo(keyCode: 51, modifiers: KeyCombo.command), // ⌘⌫
+            KeyCombo(keyCode: 121, modifiers: KeyCombo.command) // ⌘Page Down
         ])
+    }
+
+    /// A menu character resolves on the active layout: on an AZERTY-like map
+    /// `a` sits on the US Q key and `?` is ⇧ on the US M key.
+    func testMenuKeyEquivalentsFollowTheLayout() throws {
+        let azerty = KeyboardLayoutMap([
+            "a": .init(keyCode: 12, shift: false),
+            "q": .init(keyCode: 0, shift: false),
+            "?": .init(keyCode: 46, shift: true)
+        ])
+        let all = NSMenuItem(title: "Select All", action: nil, keyEquivalent: "a")
+        let help = NSMenuItem(title: "Help", action: nil, keyEquivalent: "?")
+        XCTAssertEqual(MenuKeyEquivalents.combo(all, layout: azerty), KeyCombo(keyCode: 12, modifiers: KeyCombo.command))
+        XCTAssertEqual(MenuKeyEquivalents.combo(help, layout: azerty),
+                       KeyCombo(keyCode: 46, modifiers: KeyCombo.command | KeyCombo.shift))
+        let quit = NSMenuItem(title: "Quit", action: nil, keyEquivalent: "Q")
+        XCTAssertEqual(MenuKeyEquivalents.combo(quit, layout: azerty),
+                       KeyCombo(keyCode: 0, modifiers: KeyCombo.command | KeyCombo.shift), "upper case implies ⇧")
     }
 
     func testBuiltinCardShowsKeysWhenRunnableByHand() throws {
@@ -387,6 +496,30 @@ final class GlobalHotKeyCenterTests: XCTestCase {
         XCTAssertTrue(center.isSuspended, "nested")
         center.resume()
         XCTAssertEqual(Set(fake.registered.values), [.quickCapture, .defaultLeader])
+    }
+
+    /// A ⌃⌥D press Carbon queued before a recorder started opens nothing
+    /// while suspended, nor after a resume that found the combo taken.
+    func testDispatchRejectedWhileNotLive() throws {
+        let fake = FakeCarbon()
+        let center = GlobalHotKeyCenter(carbon: fake.carbon)
+        var captured = 0
+        let binding = try XCTUnwrap(center.register(.quickCapture, exclusive: false) { captured += 1 })
+        let id = try XCTUnwrap(fake.registered.first { $0.value == .quickCapture }?.key)
+        center.suspend()
+        XCTAssertFalse(binding.isLive)
+        XCTAssertEqual(fake.dispatch?(id), false)
+        fake.refuse = [.quickCapture]
+        center.resume()
+        XCTAssertFalse(binding.isLive, "taken meanwhile")
+        XCTAssertEqual(fake.dispatch?(id), false)
+        XCTAssertEqual(captured, 0)
+        fake.refuse = []
+        center.suspend()
+        center.resume()
+        XCTAssertTrue(binding.isLive)
+        XCTAssertEqual(fake.dispatch?(id), true)
+        XCTAssertEqual(captured, 1)
     }
 }
 
