@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -443,7 +444,9 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		}
 		confirmed := confirmedHash != "" && confirmedHash == approval
 		switch {
-		case parseError != "":
+		// A form the hub cannot read is a parse error too, as the run handler
+		// refuses it ("can't be read on your tower"); the marker stays.
+		case parseError != "" || bytes.Equal(r.a.Inputs, unreadableInputs):
 			r.a.State = "parse_error"
 		case active:
 			r.a.State = "running"

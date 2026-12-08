@@ -122,6 +122,27 @@ final class QuickRunCenterTests: XCTestCase {
         XCTAssertNil(center.reload(), "the next good read reports nothing")
     }
 
+    /// Quick run never lists drafts: its reload leaves them to the tab's read,
+    /// so a draft saved after that read does not appear on a reload.
+    func testReloadDoesNotReadDrafts() async throws {
+        let (center, vm) = make(FakeCLIRunner())
+        vm.refresh()
+        XCTAssertEqual(vm.draftRows, [])
+        try await pool.write { db in
+            try db.execute(sql: """
+                INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+                VALUES ('New automation', 'automation_draft', 'd1', 0, 0)
+                """)
+            try AutomationDraftCacheQueries.append(db, conversationID: db.lastInsertedRowID,
+                                                   entryJSON: #"{"recipe_text":"x","result":null,"error":"boom"}"# + "\n",
+                                                   at: Date())
+        }
+        XCTAssertNil(center.reload())
+        XCTAssertEqual(vm.draftRows, [], "the reload read no drafts")
+        vm.refresh()
+        XCTAssertEqual(vm.draftRows.count, 1, "the tab's read lists it")
+    }
+
     func testRunnableRowRunsWithCLIArgs() async throws {
         let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "notes", name: "Notes") }
         let runner = FakeCLIRunner(stdout: Self.runJSON(1))

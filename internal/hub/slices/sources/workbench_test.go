@@ -208,7 +208,8 @@ func TestWorkbenchStartFormsStayInsideTheRecord(t *testing.T) {
 
 // #2683: a stored start form the hub cannot read (not JSON, not an array of
 // fields) is published as the unreadable marker the phone keeps as
-// inputsUnreadable and never runs — not as "no form" and not form_on_mac;
+// inputsUnreadable and never runs, in the state parse_error (the run handler
+// refuses it as "can't be read") — not as "no form" and not form_on_mac;
 // null and [] are no form.
 func TestWorkbenchUnreadableFormIsMarked(t *testing.T) {
 	d := db.OpenTestDB(t)
@@ -238,8 +239,12 @@ func TestWorkbenchUnreadableFormIsMarked(t *testing.T) {
 		if !reflect.DeepEqual(row["inputs"], want[row["name"].(string)]) {
 			t.Errorf("%v: inputs = %#v, want %#v", row["name"], row["inputs"], want[row["name"].(string)])
 		}
-		if row["state"] == "form_on_mac" {
-			t.Errorf("%v: form_on_mac for a form that fits", row["name"])
+		wantState := "runnable"
+		if row["inputs"] == "unreadable" {
+			wantState = "parse_error" // as the run handler refuses it: "can't be read on your tower"
+		}
+		if row["state"] != wantState {
+			t.Errorf("%v: state %v, want %s", row["name"], row["state"], wantState)
 		}
 	}
 }

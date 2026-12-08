@@ -103,7 +103,10 @@ package final class QuickRunCenter {
     /// the tray menu); this read's failure (either read), nil when both worked.
     @discardableResult
     package func reload() -> String? {
-        viewModel.refresh(drafts: false) // quick run never lists drafts
+        // Quick run never lists drafts, so the leader path stays light. Accepted
+        // cost: this read supersedes a drafts poll still in flight, so a new
+        // draft row shows on the tab one poll later.
+        viewModel.refresh(drafts: false)
         let listFailure = viewModel.readError
         let namesFailure = rebuildRows() // always rebuilt, the list read failed or not
         return listFailure ?? namesFailure
