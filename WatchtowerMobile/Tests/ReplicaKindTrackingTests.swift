@@ -203,8 +203,8 @@ final class ReplicaKindTrackingTests: XCTestCase {
         func option() -> String? { workbench.snapshot.workbench(98)?.automations?.first?.inputs.first?.options.first }
         let nfc = "Caf\u{E9}", nfd = "Cafe\u{301}"
         try await write([try record(nfc, at: now)], to: seeded)
-        try await poll({ option().map { Array($0.utf8) } == Array(nfc.utf8) }, "the form never arrived")
+        try await pollBounded({ option().map { Array($0.utf8) } == Array(nfc.utf8) }, "the form never arrived")
         try await write([try record(nfd, at: now.addingTimeInterval(1))], to: seeded)
-        try await poll({ option().map { Array($0.utf8) } == Array(nfd.utf8) }, "the NFD edit never published")
+        try await pollBounded({ option().map { Array($0.utf8) } == Array(nfd.utf8) }, "the NFD edit never published")
     }
 }
