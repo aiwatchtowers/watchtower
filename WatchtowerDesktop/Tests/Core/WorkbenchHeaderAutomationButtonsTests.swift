@@ -261,7 +261,7 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
             try Self.setInputs(db, id, #"[{"key":"project","label":"Project","type":"text","default":"WT"}]"#)
         }
 
-        let clicked = await Model.click(stale, vm: vm)
+        let clicked = try await Model.click(stale, vm: vm)
         let click = try XCTUnwrap(clicked)
         XCTAssertEqual(click.action, .run, "the form is the confirmation")
         await Model.perform(click, vm: vm) { _, _ in }
@@ -282,7 +282,7 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
         XCTAssertEqual(Model.action(for: stale), .run)
         try await pool.write { db in try Self.setInputs(db, id, "[]") }
 
-        let clicked = await Model.click(stale, vm: vm)
+        let clicked = try await Model.click(stale, vm: vm)
         let click = try XCTUnwrap(clicked)
         XCTAssertEqual(click.action, .confirmThenRun(label: "Report"))
         XCTAssertEqual(runner.invocations, [], "the click itself runs nothing")
@@ -290,6 +290,26 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
 
         XCTAssertEqual(presenter.presented.count, 0)
         XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json"]])
+    }
+
+    /// A failed read at the click is the menu's error, never the action the
+    /// (stale) list showed.
+    func testClickReadErrorIsShownNotTheListedAction() async throws {
+        let (p, _) = try await insertConfirmButton(form: false)
+        let vm = makeViewModel()
+        vm.refresh()
+        let b = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE automations RENAME TO automations_away") }
+        var failed = false
+        do {
+            _ = try await Model.click(b, vm: vm)
+        } catch {
+            failed = true
+        }
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE automations_away RENAME TO automations") }
+
+        XCTAssertTrue(failed, "a failed read must not fall back to the listed action")
+        XCTAssertEqual(runner.invocations, [])
     }
 
     /// D15: a click while a form is up brings it forward and does nothing else.
@@ -303,7 +323,7 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
         var clickedWhileUp = false
         var second: Model.Click?
         presenter.onPresent = { _, _ in
-            second = await Model.click(b, vm: vm)
+            second = try? await Model.click(b, vm: vm)
             clickedWhileUp = true
         }
 

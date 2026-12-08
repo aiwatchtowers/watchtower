@@ -20,10 +20,21 @@ struct StartFormView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             header
+            // The fields and a refusal scroll together; header, notice and
+            // buttons stay in view on any screen.
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    ForEach(model.subject.inputs, id: \.key) { field in
-                        row(field)
+                    VStack(alignment: .leading, spacing: Spacing.medium) {
+                        ForEach(model.subject.inputs, id: \.key) { field in
+                            row(field)
+                        }
+                    }
+                    .disabled(model.isSubmitting)
+                    if let error = model.inlineError {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(Tone.error)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(Stroke.selection) // room for the focus ring
@@ -31,13 +42,6 @@ struct StartFormView: View {
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: maxFieldsHeight)
             .fixedSize(horizontal: false, vertical: true)
-            .disabled(model.isSubmitting)
-            if let error = model.inlineError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(Tone.error)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             if let notice = model.notice {
                 Text(notice)
                     .font(.caption.weight(.medium))

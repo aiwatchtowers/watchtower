@@ -1011,30 +1011,33 @@ package final class AutomationEditorCenter {
     /// ignored. The result — or the failure, never an empty state — is kept
     /// with the text it ran; a form closed without Run keeps the last one.
     /// While only the form is up the pane is not running (no Stop): it runs
-    /// once Run sends it, and a press meanwhile brings the form forward.
+    /// once Run sends it. Any start form up (this draft's or another
+    /// automation's) comes forward at the press, before any check (D15).
     package func runPreview(_ key: Int64) {
         guard let draft = drafts[key] else { return }
-        guard previewTasks[key] == nil else {
-            if !previewRunning.contains(key) { launcher.bringOpenFormForward() }
-            return
-        }
+        if launcher.bringOpenFormForward() { return }
+        guard previewTasks[key] == nil else { return }
         let generation = (previewGenerations[key] ?? 0) + 1
         previewGenerations[key] = generation
         previewRunning.insert(key)
         let target = Self.previewTarget(key, draft.detail)
         let launcher = launcher
-        previewTasks[key] = Task { [weak self] in
+        let task = Task { [weak self] in
+            // Stopped (or superseded) across an await: start nothing.
+            let current = { @MainActor in !Task.isCancelled && self?.previewGenerations[key] == generation }
             await draft.buffer.flush()
+            guard current() else { return }
             let text = draft.renderedText()
             var outcome: AutomationLookPreviewModel.Run.Outcome?
             do {
-                guard let subject = try await self?.previewSubject(key, draft: draft, text: text, target: target)
-                else { return }
+                guard let subject = try await self?.previewSubject(key, draft: draft, text: text, target: target),
+                      current() else { return }
                 self?.previewSubjects[key] = subject
                 if !subject.inputs.isEmpty { self?.previewRunning.remove(key) }
                 let ran = try await launcher.run(subject) { [weak self] in
-                    guard self?.previewGenerations[key] == generation else { return }
+                    guard self?.previewGenerations[key] == generation else { return nil }
                     self?.previewRunning.insert(key)
+                    return nil
                 }
                 if case let .previewed(result) = ran { outcome = .result(result) }
             } catch {
@@ -1048,7 +1051,13 @@ package final class AutomationEditorCenter {
             previewTasks[key] = nil
             previewSubjects[key] = nil
         }
+        previewTasks[key] = task
+        lastPreviewTask = task
     }
+
+    /// The newest Dry run's task, kept after a Stop (a test waits for a
+    /// stopped run to end).
+    @ObservationIgnored package private(set) var lastPreviewTask: Task<Void, Never>?
 
     /// What the Dry run of `text` starts: the draft's start form as
     /// `validate --json` read it (`fields.inputs`) — the check held for

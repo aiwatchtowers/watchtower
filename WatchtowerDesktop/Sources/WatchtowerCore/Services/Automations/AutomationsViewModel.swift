@@ -827,6 +827,18 @@ package final class AutomationsViewModel {
         await launchRun(id, snapshot: nil, rerunOf: runID)
     }
 
+    /// A start form's Run while `other` is on its way on the same automation.
+    nonisolated package static func waitMessage(_ other: Operation) -> String {
+        let what = switch other {
+        case .running: "run"
+        case .dryRunning: "dry run"
+        case .enabling: "turn on or off"
+        case .deleting: "delete"
+        case .cancelling: "cancel"
+        }
+        return "Wait for the \(what) to finish, then Run again."
+    }
+
     /// The automation as it is now; nil when the database does not know it.
     package func currentAutomation(_ id: Int64) async throws -> Automation? {
         try await dbPool.read { db in try AutomationQueries.fetchAutomation(db, id: id) }
@@ -856,7 +868,11 @@ package final class AutomationsViewModel {
             let outcome = try await launch(id, snapshot: nil, mode: .dryRun, rerunOf: nil, operation: .dryRunning,
                                            formUp: { self.dryRuns[id] = previous },
                                            sent: { self.dryRuns[id] = .running })
-            if case let .dryRan(result) = outcome { await showDryRun(result, of: id) }
+            if case let .dryRan(result) = outcome {
+                await showDryRun(result, of: id)
+            } else {
+                dryRuns[id] = previous // closed (after a refusal too) or held back: as it was
+            }
         } catch {
             dryRuns[id] = .failed(Self.message(for: error))
         }
@@ -911,8 +927,12 @@ package final class AutomationsViewModel {
             formUp()
         }
         return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered) { [weak self] in
-            if self?.busy[id] == nil { self?.busy[id] = operation }
+            // Run takes the card back; another change on its way holds the
+            // form instead (nothing sent, the owner retries).
+            if let other = self?.busy[id], other != operation { return Self.waitMessage(other) }
+            self?.busy[id] = operation
             sent()
+            return nil
         }
     }
 

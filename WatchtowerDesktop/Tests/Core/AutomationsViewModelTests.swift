@@ -1235,6 +1235,59 @@ extension AutomationsViewModelTests {
         XCTAssertNil(vm.busy[id])
     }
 
+    /// A dry run refused by the CLI and then closed (`.cancelled`) leaves
+    /// the card's dry run as it was, never stuck "running".
+    func testDryRunClosedAfterARefusalLeavesTheCardAsItWas() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        runner.on("dry-run") { _ in
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed; run it again")
+        }
+        let presenter = RecordingStartFormPresenter()
+        var refusal: String?
+        presenter.onPresent = { model, submit in
+            model.setText("WT", for: "project")
+            refusal = await submit(model.payload())
+        }
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.dryRun(id)
+
+        XCTAssertNotNil(refusal, "the refusal stayed in the form")
+        XCTAssertNil(vm.dryRuns[id], "closed after the refusal: the card as it was")
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// Run while another change to the same automation is on its way sends
+    /// nothing: the form stays up and says to wait, so the owner can retry.
+    func testRunWhileAnotherChangeIsBusyWaitsInTheForm() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        runner.on("disable") { _ in Data() }
+        let scripted = try XCTUnwrap(self.runner)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var answer: String?
+        var submitting = true
+        presenter.onPresent = { model, submit in
+            scripted.hold("disable")
+            let toggle = Task { await vm.setEnabled(id, false) }
+            await scripted.untilHolding()
+            model.setText("WT", for: "project")
+            answer = await submit(model.payload())
+            submitting = model.isSubmitting
+            scripted.release()
+            _ = await toggle.value
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertTrue(answer?.hasPrefix("Wait for") ?? false, "got \(String(describing: answer))")
+        XCTAssertFalse(submitting, "Run works again")
+        XCTAssertFalse(scripted.invocations.contains { $0[1] == "run" })
+    }
+
     /// D15 for a built-in (the card's and the Inbox's Run Now both use
     /// `builtinCard`): while a form is up it comes forward, nothing queued.
     func testBuiltinRunNowWhileFormIsUpBringsItForward() async throws {

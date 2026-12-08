@@ -197,6 +197,62 @@ final class AutomationStartFormPanelTests: XCTestCase {
                              "the sample is taller than the screen without the cap")
     }
 
+    /// An onboarded app state over a test database (no window).
+    private func withAppState(_ body: (AppState, DatabaseManager) async throws -> Void) async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let suite = "AutomationStartFormPanelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let features = FeatureManagerService(runner: FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)))
+        let appState = AppState(onboardingDefaults: defaults, featureManager: features)
+        appState.wireAppDatabaseOverride = { _ in }
+        appState.databaseManager = manager
+        appState.completeOnboarding()
+        defer {
+            appState.automationsViewModel?.stop()
+            appState.stopSidebarCounts()
+        }
+        try await body(appState, manager)
+    }
+
+    /// The tray's "Run …?" alert names the automation as it is at the click
+    /// (the row quick run re-read), not as the menu listed it.
+    func testTrayConfirmShowsTheCurrentRow() async throws {
+        try await withAppState { appState, manager in
+            let id = try await manager.dbPool.write { db in
+                try TestDatabase.insertAutomation(db, slug: "report", name: "Old name", triggerKind: "button",
+                                                  triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#)
+            }
+            appState.quickRunCenter?.reload()
+            try await manager.dbPool.write { db in
+                try db.execute(sql: "UPDATE automations SET name = 'New name' WHERE id = ?", arguments: [id])
+            }
+            var asked: [String] = []
+            let alerts = TrayAutomationAlerts(confirmRun: { row in
+                asked.append(row.name)
+                return false
+            }, showRefusal: { _ in })
+
+            await appState.runAutomationFromTray(id, alerts: alerts)
+
+            XCTAssertEqual(asked, ["New name"])
+        }
+    }
+
+    /// A refusal of several lines under a tall form: the fields and the
+    /// message scroll together, and the panel (Run and Cancel included)
+    /// still fits a 700 pt screen.
+    func testTallFormWithALongRefusalFitsTheScreen() {
+        let fields = (1...10).map { StartFormField(key: "note\($0)", label: "Note \($0)", type: .textarea) }
+        let subject = StartFormSubject(id: 5, name: "ACME report", lead: "", inputs: fields, mode: .run)
+        let form = StartFormModel(subject: subject, initial: StartFormPrefill.defaults(fields))
+        form.inlineError = (1...20).map { "Line \($0) of the CLI's refusal." }.joined(separator: "\n")
+        let view = StartFormView(model: form, maxFieldsHeight: StartFormView.maxFieldsHeight(screenHeight: 700),
+                                 run: {}, cancel: {})
+        XCTAssertLessThanOrEqual(NSHostingController(rootView: view).view.fittingSize.height, 700)
+    }
+
     /// A tray click on a recipe with a start form that ends `.cancelled`
     /// (the form closed without Run) shows no alert at all.
     func testTrayFormCancelledShowsNoAlert() async throws {

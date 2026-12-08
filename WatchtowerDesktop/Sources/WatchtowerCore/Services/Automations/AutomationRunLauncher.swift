@@ -111,19 +111,21 @@ package final class AutomationRunLauncher {
     /// Without a form it throws the CLI's refusal as before. While a form is
     /// up every run is `.cancelled` and the open form comes forward with
     /// "Finish this form first". A form this build cannot read throws
-    /// `FormUnreadable`. `onSubmit` is called once the CLI call starts (at
+    /// `FormUnreadable`. `onSubmit` is called just before the CLI call (at
     /// once without a form, on Run with one): only then is the run under
     /// way, so a card shows itself busy from there, not while the form is up.
+    /// On Run it may answer a message instead (another change to the
+    /// automation is on its way): nothing is sent and the form says so.
     package func run(
         _ subject: StartFormSubject,
         rerunOf: Int64? = nil,
         remembered: [String: StartFormValue]? = nil,
-        onSubmit: @escaping @MainActor () -> Void = {}
+        onSubmit: @escaping @MainActor () -> String? = { nil }
     ) async throws -> Outcome {
         if bringOpenFormForward() { return .cancelled }
         if subject.formUnreadable { throw FormUnreadable() }
         guard !subject.inputs.isEmpty else {
-            onSubmit()
+            _ = onSubmit() // the caller already holds the automation (no form, no wait)
             return try await perform(subject, rerunOf: rerunOf, input: nil)
         }
         guard let presenter else { throw NoPresenter() }
@@ -157,7 +159,7 @@ package final class AutomationRunLauncher {
         submission: Submission,
         subject: StartFormSubject,
         rerunOf: Int64?,
-        onSubmit: @MainActor () -> Void
+        onSubmit: @MainActor () -> String?
     ) async -> String? {
         if let inFlight = submission.inFlight { return await inFlight.value }
         guard submission.outcome == .cancelled else { return nil }
@@ -165,9 +167,14 @@ package final class AutomationRunLauncher {
             model.inlineError = message
             return message
         }
+        // The caller takes the automation now; a message means another
+        // change to it is on its way: nothing is sent, Run works again.
+        if let wait = onSubmit() {
+            model.inlineError = wait
+            return wait
+        }
         model.inlineError = nil
         model.isSubmitting = true
-        onSubmit()
         let task = Task { [self] () -> String? in
             defer {
                 model.isSubmitting = false

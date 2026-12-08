@@ -180,7 +180,8 @@ extension AppState {
             // A recipe with a start form ran (or not) through its panel: no alert.
             break
         case .askFirst:
-            guard alerts.confirmRun(row) else {
+            // The row as quick run re-read it at the click, not the menu's.
+            guard alerts.confirmRun(center.pendingConfirm ?? row) else {
                 center.cancelConfirm()
                 return
             }

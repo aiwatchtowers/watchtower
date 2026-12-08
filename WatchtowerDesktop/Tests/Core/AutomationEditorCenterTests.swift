@@ -165,7 +165,8 @@ final class AutomationEditorCenterTests: XCTestCase {
 
     private func makeCenter(
         draftCache: (any DatabaseWriter)? = nil,
-        presenter: StartFormPresenting? = nil
+        presenter: StartFormPresenting? = nil,
+        launcher: AutomationRunLauncher? = nil
     ) -> AutomationEditorCenter {
         let sleeper: TestSleeper = sleeper
         let sleep: (Duration) async -> Void = { await sleeper.sleep($0) }
@@ -176,7 +177,7 @@ final class AutomationEditorCenterTests: XCTestCase {
             refresh: { [weak self] id in self?.refreshed.append(id) },
             draftCache: draftCache,
             sleep: sleep,
-            launcher: AutomationRunLauncher(cli: cli, presenter: presenter)
+            launcher: launcher ?? AutomationRunLauncher(cli: cli, presenter: presenter)
         )
     }
 
@@ -1274,6 +1275,74 @@ final class AutomationEditorCenterTests: XCTestCase {
         XCTAssertFalse(center.isPreviewRunning(7))
         XCTAssertNil(center.previewResults[7])
         XCTAssertFalse(runner.invocations.contains { $0[1] == "preview" })
+    }
+
+    /// A built-in's copy takes no start form, so its Dry run checks nothing
+    /// first: no `validate` call.
+    func testBuiltinDraftDryRunCallsNoValidate() async throws {
+        var show = try XCTUnwrap(JSONSerialization.jsonObject(with: Fixtures.showJSON()) as? [String: Any])
+        show["builtin"] = try JSONSerialization.jsonObject(with: BuiltinAutomationDetailDecodingTests.golden())
+        let showData = try JSONSerialization.data(withJSONObject: show)
+        runner.on("show") { _ in showData }
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
+        runner.on("preview") { _ in Self.previewJSON(title: "Brief") }
+        let center = makeCenter()
+        await center.beginEdit(7, chatNewestText: nil)
+        XCTAssertNotNil(center.drafts[7]?.detail.builtin, "a built-in's draft")
+        let checks = runner.invocations.filter { $0[1] == "validate" }.count
+
+        center.runPreview(7)
+        await untilObserved { center.previewResults[7] != nil }
+
+        XCTAssertEqual(runner.invocations.filter { $0[1] == "validate" }.count, checks)
+        XCTAssertTrue(runner.invocations.contains { $0[1] == "preview" })
+    }
+
+    /// Stop while the draft is still being checked (no form yet): the
+    /// stopped run never opens its form later, and nothing runs.
+    func testStopBeforeTheFormOpensNothingLater() async throws {
+        let validated = try Self.validatedWithForm()
+        runner.on("validate") { _ in validated }
+        runner.on("preview") { _ in Self.previewJSON(title: "Never") }
+        let presenter = RecordingStartFormPresenter()
+        let center = makeCenter(presenter: presenter)
+        await center.beginEdit(7, chatNewestText: nil)
+        runner.hold("validate")
+
+        center.runPreview(7)
+        await runner.until { $0.isHolding }
+        center.cancelPreview(7)
+        runner.release()
+        await center.lastPreviewTask?.value
+
+        XCTAssertEqual(presenter.presented.count, 0, "a stopped Dry run opens no form")
+        XCTAssertFalse(runner.invocations.contains { $0[1] == "preview" })
+        XCTAssertFalse(center.isPreviewRunning(7))
+    }
+
+    /// Dry run while another start form is up brings that form forward at
+    /// once — no check, no run started behind it (D15).
+    func testDryRunWhileAnotherFormIsUpBringsItForwardAtOnce() async throws {
+        runner.on("validate") { _ in try Fixtures.validateJSON(approval: "h1") }
+        let presenter = RecordingStartFormPresenter.holdingUntilDismissed()
+        let launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        let center = makeCenter(launcher: launcher)
+        await center.beginEdit(7, chatNewestText: nil)
+        let other = StartFormSubject(id: 99, name: "Other", lead: "",
+                                     inputs: [StartFormField(key: "note", label: "Note", type: .text)], mode: .run)
+        var open: Task<Void, Never>?
+        await withCheckedContinuation { (up: CheckedContinuation<Void, Never>) in
+            presenter.onUp = { up.resume() }
+            open = Task { _ = try? await launcher.run(other) }
+        }
+
+        center.runPreview(7)
+
+        XCTAssertEqual(presenter.broughtForward, 1, "at once, before any check")
+        XCTAssertFalse(center.isPreviewRunning(7))
+        presenter.dismiss()
+        await open?.value
+        XCTAssertFalse(runner.invocations.contains { $0[1] == "validate" })
     }
 
     /// Stop after Run: the form closes and the `preview` call in flight is

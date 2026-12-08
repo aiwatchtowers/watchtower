@@ -81,7 +81,14 @@ struct WorkbenchAutomationsMenu: View {
     /// is at the click; the dialog's **Run** then runs that same snapshot.
     private func click(_ button: AutomationHeaderButton, vm: AutomationsViewModel) {
         Task {
-            guard let click = await WorkbenchAutomationButtonsModel.click(button, vm: vm) else { return }
+            let click: WorkbenchAutomationButtonsModel.Click
+            do {
+                guard let read = try await WorkbenchAutomationButtonsModel.click(button, vm: vm) else { return }
+                click = read
+            } catch {
+                failure = (button.label, "Could not read the automation: \(error.localizedDescription)")
+                return
+            }
             if case .confirmThenRun = click.action {
                 confirming = click
                 return

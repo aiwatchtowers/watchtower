@@ -81,14 +81,16 @@ package enum WorkbenchAutomationButtonsModel {
     }
 
     /// A click on `button`. Only a runnable one reads the automation again;
-    /// a start form already up comes forward first and nothing else happens (D15).
+    /// a start form already up comes forward first and nothing else happens
+    /// (D15). A failed read throws (the menu shows it) — never the stale
+    /// listed action; an automation gone since runs by id and the CLI answers.
     @MainActor
-    package static func click(_ button: AutomationHeaderButton, vm: AutomationsViewModel) async -> Click? {
+    package static func click(_ button: AutomationHeaderButton, vm: AutomationsViewModel) async throws -> Click? {
         let listed = action(for: button)
         switch listed {
         case .run, .confirmThenRun:
             if vm.launcher.bringOpenFormForward() { return nil }
-            guard let automation = try? await vm.currentAutomation(button.automationID) else {
+            guard let automation = try await vm.currentAutomation(button.automationID) else {
                 return Click(action: listed, button: button, automation: nil)
             }
             let now = AutomationQueries.headerButton(automation, activeRunID: button.activeRunID)
