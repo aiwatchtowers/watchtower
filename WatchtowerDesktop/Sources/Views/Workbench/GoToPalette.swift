@@ -42,19 +42,18 @@ struct GoToPaletteOverlay: View {
 /// palette's window, not a key-equivalent button: in a full-screen window
 /// AppKit took the first Esc to leave full screen before the button saw it,
 /// so the owner needed two. The monitor runs before the window dispatches
-/// the key and swallows the Esc it acts on. Removed when the palette goes
-/// away; should `onDisappear` not run, the closure holds this object weakly,
-/// so once the palette's state is gone it passes every key through instead
-/// of swallowing Esc.
+/// the key and swallows the Esc it acts on. The overlay's `onDisappear`
+/// removes it: the handler keeps `onEscape` (and through it this object)
+/// alive, so nothing else would.
 @MainActor
 final class GoToEscapeMonitor {
     private var monitor: Any?
 
     func start(window: NSWindow?, onEscape: @escaping () -> Void) {
         stop()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
             MainActor.assumeIsolated {
-                guard self != nil, let window, event.window === window, window.isKeyWindow else { return event }
+                guard let window, event.window === window, window.isKeyWindow else { return event }
                 let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
                 let composing = (window.firstResponder as? NSTextView)?.hasMarkedText() ?? false
                 guard GoToPaletteSelection.closes(
@@ -284,8 +283,6 @@ struct GoToPalette: View {
         switch outcome {
         case .ignored:
             break
-        case .close:
-            onClose()
         case let .open(item):
             onClose()
             Task { await vm.goTo(item) }

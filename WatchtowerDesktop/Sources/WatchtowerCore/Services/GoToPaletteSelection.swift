@@ -10,14 +10,11 @@ package struct GoToPaletteSelection: Equatable, Sendable {
         case open
         /// ⌘↵
         case openInSplit
-        /// esc
-        case close
     }
 
     package enum Outcome: Equatable, Sendable {
         /// The selection moved, or there is nothing to act on.
         case ignored
-        case close
         case open(GoToItem)
         /// A session of the workbench on screen, beside the focused pane.
         case openInSplit(TerminalSession)
@@ -61,8 +58,6 @@ package struct GoToPaletteSelection: Equatable, Sendable {
         case .down:
             move(by: 1, in: items)
             return .ignored
-        case .close:
-            return .close
         case .open:
             return selected(in: items).map(Outcome.open) ?? .ignored
         case .openInSplit:
