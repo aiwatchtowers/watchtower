@@ -50,9 +50,10 @@ public struct InboxCardModel: Equatable, Sendable {
     }
 
     /// The card's own verbs (`read` on open, Done, Dismiss, Run Now): each
-    /// guarded by the drawn version (`content_hash`).
-    public func request(_ verb: ActVerb, requestID: String) -> ActRequest {
-        ActRequest(requestID: requestID, target: id, verb: verb, params: ActParams(contentHash: card.contentHash))
+    /// guarded by the drawn version (`content_hash`). `input`: Run Now's start
+    /// form values (#2683), nil without a form.
+    public func request(_ verb: ActVerb, requestID: String, input: RawJSON? = nil) -> ActRequest {
+        ActRequest(requestID: requestID, target: id, verb: verb, params: ActParams(contentHash: card.contentHash, input: input))
     }
 
     /// A button press: it names the drawn button's kind (`action_kind`),

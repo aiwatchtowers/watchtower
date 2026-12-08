@@ -1,5 +1,6 @@
 import SwiftUI
 import WatchtowerKit
+import WatchtowerSync
 
 /// The Workbench tab's Automations segment (ask #692): the workbench's
 /// automations with Run. Running is all the phone does; a `confirm: true`
@@ -11,6 +12,9 @@ struct WorkbenchAutomationsView: View {
     let workbenchID: Int64
     let now: Date
     @State private var confirming: WorkbenchAutomation?
+    /// The start form open for a recipe with one (#2683), and its recipe.
+    @State private var form: StartFormSheetModel?
+    @State private var formAutomation: WorkbenchAutomation?
     @State private var sendError: String?
 
     var body: some View {
@@ -48,22 +52,31 @@ struct WorkbenchAutomationsView: View {
             Button(AutomationRunText.run) { send(automation, confirmed: true) }
             Button("Cancel", role: .cancel) {}
         }
-    }
-
-    private func tap(_ automation: WorkbenchAutomation) {
-        if automation.asksFirst {
-            confirming = automation
-        } else {
-            send(automation, confirmed: false)
+        .sheet(item: $form) { sheet in
+            StartFormSheet(model: sheet, host: TowerHost(replica.snapshot.heartbeat, device: env.linkedDevice?.deviceID)) { filled in
+                // The sheet is the confirmation of a `confirm: true` recipe.
+                if let automation = formAutomation { send(automation, confirmed: true, input: filled.input) }
+            }
         }
     }
 
-    private func send(_ automation: WorkbenchAutomation, confirmed: Bool) {
+    private func tap(_ automation: WorkbenchAutomation) {
+        switch StartFormRoute(automation) {
+        case .send: send(automation, confirmed: false)
+        case .confirm: confirming = automation
+        case let .form(fields):
+            formAutomation = automation
+            form = StartFormSheetModel(name: automation.name, fields: fields)
+        case .unreadable: sendError = StartFormText.unreadable
+        }
+    }
+
+    private func send(_ automation: WorkbenchAutomation, confirmed: Bool, input: [String: JSONValue]? = nil) {
         Task {
             do {
                 sendError = nil
                 let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
-                try await writer.runAutomation(current, workbenchID: workbenchID, confirmed: confirmed)
+                try await writer.runAutomation(current, workbenchID: workbenchID, confirmed: confirmed, input: input)
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }

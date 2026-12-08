@@ -1,6 +1,7 @@
 import SwiftUI
 import WatchtowerDesign
 import WatchtowerInterface
+import WatchtowerKit
 
 /// A card's screen (mockups §2, §4, §5): the header line, the blocks through `PhoneArtifactView` with each button's
 /// state and each ref row's native actions, or the text when there are no blocks (with the newer-version banner
@@ -20,6 +21,10 @@ struct InboxCardDetailView: View {
     @State private var showsMenu = false
     @State private var replying: InboxRefRowModel?
     @State private var markedRead = false
+    /// Run Now's start form (#2683), open while the owner fills it.
+    @State private var runForm: StartFormSheetModel?
+    /// Run Now on a form this build cannot read.
+    @State private var runNotice: String?
 
     var body: some View {
         if let card = center.card(cardID), !center.hidden.isHidden(card: card) {
@@ -93,6 +98,11 @@ struct InboxCardDetailView: View {
         .sheet(item: $replying) { row in
             InboxReplySheet(center: center, cardID: model.id, row: row)
         }
+        .sheet(item: $runForm) { form in
+            StartFormSheet(model: form, host: inputs.host) { filled in
+                Task { await InboxRunNow.send(model, form: filled, center: center) }
+            }
+        }
     }
 
     private func scrollContent(_ model: InboxCardModel, header: InboxCardHeader) -> some View {
@@ -100,6 +110,9 @@ struct InboxCardDetailView: View {
             // A decision card carries its own context line.
             if !InboxCardRowModel.isDecision(model.card) {
                 Text(header.line).font(TypeScale.meta).foregroundStyle(.secondary).padding(.horizontal, Spacing.large)
+            }
+            if let refusal = runNotice ?? Self.refusal(center.rowState(model.id)) {
+                Text(refusal).font(TypeScale.meta).foregroundStyle(.red).padding(.horizontal, Spacing.large)
             }
             if Self.showsUnconfirmedBanner(model.card, center.rowState(model.id)) {
                 InboxUnconfirmedCard(center: center, card: model).padding(.horizontal, Spacing.small)
@@ -113,6 +126,13 @@ struct InboxCardDetailView: View {
         .padding(.top, Spacing.compact)
         .padding(.bottom, Spacing.large)
         .opacity(showsMenu ? PhoneOpacity.disabled : 1)
+    }
+
+    /// The tower's refusal of the card's own press (Run Now with its form, Done, Dismiss), in red under the header,
+    /// as the list's row shows it.
+    static func refusal(_ state: InboxRowState?) -> String? {
+        if case let .refused(sentence, _)? = state { return sentence }
+        return nil
     }
 
     /// "Run … now · Didn't confirm" over a card whose own press (Run now) the hub could not confirm. Never over a
@@ -201,6 +221,16 @@ struct InboxCardDetailView: View {
         Task { await center.press { model.request(verb, requestID: $0) } }
     }
 
+    /// Run Now (D7): a recipe with a start form opens the sheet first; one without sends as before.
+    private func runNow(_ model: InboxCardModel) {
+        runNotice = nil
+        switch StartFormRoute(card: model.card) {
+        case let .form(fields): runForm = StartFormSheetModel(name: model.card.automation?.name ?? model.title, fields: fields)
+        case .unreadable: runNotice = StartFormText.unreadable
+        case .send, .confirm: cardVerb(.runNow, model)
+        }
+    }
+
     private func press(_ index: Int, _ model: InboxCardModel, _ document: ArtifactDocument) {
         guard let action = model.actions.first(where: { $0.index == index }), action.enabled else { return }
         if case let .refused(_, retry)? = center.rowState(InboxPress.buttonRow(model.id, index)), case .outbox = retry {
@@ -265,7 +295,7 @@ struct InboxCardDetailView: View {
             if model.card.automation != nil {
                 Button(InboxText.runNow) {
                     showsMenu = false
-                    cardVerb(.runNow, model)
+                    runNow(model)
                 }
                 .font(TypeScale.rowTitle)
                 .disabled(center.rowState(model.id) == .unknown || isBusy(model) || center.rowState(model.id)?.isUndelivered == true)
@@ -359,5 +389,15 @@ struct InboxCardHeader: Equatable {
     /// Waiting for me (pinned, with rows waiting), Track my threads and Idea finder take their title as the screen's.
     static func showsTitle(_ card: InboxCard) -> Bool {
         (card.pinned && card.refFacts.contains { $0.open && $0.waits }) || card.legacy?.kind == .tracks || card.legacy?.kind == .ideas
+    }
+}
+
+/// Run Now from a card (D7, #2683): `run_now` with the start form's values when the sheet was filled, as before
+/// without one.
+enum InboxRunNow {
+    @MainActor
+    static func send(_ model: InboxCardModel, form: StartFormSheetModel?, center: InboxCenter) async {
+        let input = form?.rawInput
+        await center.press { model.request(.runNow, requestID: $0, input: input) }
     }
 }

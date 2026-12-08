@@ -47,6 +47,41 @@ public enum StartFormValue: Codable, Hashable, Sendable {
     public static func jsonObject(_ values: [String: Self]) -> [String: JSONValue] {
         values.mapValues(\.jsonValue)
     }
+
+    /// Go's `formatInputNumber` (`strconv.FormatFloat(x, 'g', -1, 64)`), as
+    /// the Mac's copy writes it: the shortest digits, an exponent (`1e+06`,
+    /// `1e-05`) below 1e-4 or from 1e6, so range messages read the same on
+    /// every platform.
+    public static func goNumberText(_ x: Double) -> String {
+        guard x.isFinite else { return "\(x)" }
+        guard x != 0 else { return x.sign == .minus ? "-0" : "0" }
+        let sign = x < 0 ? "-" : ""
+        // Swift's description is the shortest round-trip text, like Go's -1.
+        let text = "\(abs(x))"
+        let parts = text.lowercased().split(separator: "e", maxSplits: 1)
+        var exponent = parts.count == 2 ? Int(parts[1]) ?? 0 : 0
+        let mantissa = parts[0].split(separator: ".", maxSplits: 1)
+        let whole = String(mantissa[0])
+        let fraction = mantissa.count == 2 ? String(mantissa[1]) : ""
+        var digits = Array(whole + fraction)
+        var point = whole.count + exponent // digits before the decimal point
+        while digits.first == "0" {
+            digits.removeFirst()
+            point -= 1
+        }
+        while digits.last == "0" { digits.removeLast() }
+        exponent = point - 1
+        if exponent < -4 || exponent >= 6 {
+            let rest = digits.dropFirst()
+            let mantissaText = String(digits[0]) + (rest.isEmpty ? "" : "." + String(rest))
+            let expSign = exponent < 0 ? "-" : "+"
+            let expDigits = String(abs(exponent))
+            return sign + mantissaText + "e" + expSign + (expDigits.count < 2 ? "0" + expDigits : expDigits)
+        }
+        if point <= 0 { return sign + "0." + String(repeating: "0", count: -point) + String(digits) }
+        if point >= digits.count { return sign + String(digits) + String(repeating: "0", count: point - digits.count) }
+        return sign + String(digits[..<point]) + "." + String(digits[point...])
+    }
 }
 
 /// One start-form field as Go's `automations.InputField` writes it (the

@@ -62,6 +62,16 @@ final class StartFormPrefillTests: XCTestCase {
         }
     }
 
+    /// Go's `formatInputNumber`: the same cases as the Mac's `testGoNumberText`.
+    func testGoNumberText() {
+        let cases: [(Double, String)] = [
+            (7, "7"), (7.5, "7.5"), (90, "90"), (100_000, "100000"), (1_000_000, "1e+06"), (1_500_000, "1.5e+06"),
+            (0.0001, "0.0001"), (0.00001, "1e-05"), (1e21, "1e+21"), (-3, "-3"), (-0.25, "-0.25"), (0, "0"),
+            (123_456.5, "123456.5"), (1e100, "1e+100"), (-0.0, "-0"), (-1_000_000, "-1e+06")
+        ]
+        for (n, want) in cases { XCTAssertEqual(StartFormValue.goNumberText(n), want, "\(n)") }
+    }
+
     /// On the wire a whole number is an integer, a fraction a double.
     func testWireValues() {
         XCTAssertEqual(StartFormValue.jsonObject(["p": .string("OPS"), "d": .number(7), "r": .number(7.5),

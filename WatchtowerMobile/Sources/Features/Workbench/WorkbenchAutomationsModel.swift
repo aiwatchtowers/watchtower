@@ -90,7 +90,7 @@ struct WorkbenchAutomationsModel: Equatable {
             } else if overlay != nil {
                 action = .running
             } else {
-                action = Self.action(automation.state, allowed: allowed)
+                action = Self.action(automation, allowed: allowed)
             }
             return Row(
                 automation: automation,
@@ -107,13 +107,16 @@ struct WorkbenchAutomationsModel: Equatable {
         snapshot.workbench(workbenchID)?.automations?.first { $0.id == automation.id } ?? automation
     }
 
-    private static func action(_ state: WorkbenchAutomation.State, allowed: Bool) -> Row.Action {
-        switch state {
+    /// A runnable recipe whose start form this build cannot read never runs without it (#2683).
+    private static func action(_ automation: WorkbenchAutomation, allowed: Bool) -> Row.Action {
+        switch automation.state {
         case .running: .running
+        case .runnable where automation.inputsUnreadable: .unavailable(StartFormText.unreadable)
         case .runnable: allowed ? .run : .unavailable("Not allowed")
         case .needsConfirmation: .unavailable("Confirm on the tower")
         case .disabled: .unavailable("Off")
         case .parseError: .unavailable("Can't be read")
+        case .formOnMac: .unavailable(StartFormText.formOnMac)
         default: .unavailable("Open on the tower")
         }
     }

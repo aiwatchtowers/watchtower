@@ -123,7 +123,7 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(WorkbenchAutomation.Kind.knownValues.map(\.rawValue), ["manual", "button", "scheduled"])
         XCTAssertEqual(
             WorkbenchAutomation.State.knownValues.map(\.rawValue),
-            ["runnable", "running", "needs_confirmation", "disabled", "parse_error"]
+            ["runnable", "running", "needs_confirmation", "disabled", "parse_error", "form_on_mac"]
         )
     }
 
@@ -145,9 +145,12 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             [
                 WorkbenchAutomation(
                     id: 3, name: "Release notes", kind: .button, asksFirst: true, state: .runnable,
-                    lastRunStatus: "succeeded", lastRunAt: t0
+                    lastRunStatus: "succeeded", lastRunAt: t0,
+                    inputs: [StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"],
+                                            defaultValue: .string("WT"), required: true)]
                 ),
-                WorkbenchAutomation(id: 4, name: "Nightly triage", kind: .scheduled, asksFirst: false, state: .needsConfirmation)
+                WorkbenchAutomation(id: 4, name: "Nightly triage", kind: .scheduled, asksFirst: false, state: .needsConfirmation),
+                WorkbenchAutomation(id: 5, name: "Quarterly review", kind: .manual, asksFirst: false, state: .formOnMac)
             ]
         )
         XCTAssertEqual(workbench.openAsks, 2)
@@ -175,6 +178,54 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         let workbench = try Workbench.decode(payload: try data(json))
         XCTAssertNil(workbench.boardColumns)
         XCTAssertEqual(workbench.id, 7)
+    }
+
+    /// #2683: an automation's start form arrives as `inputs` (`[]` without one).
+    func testAutomationInputsDecoded() throws {
+        let automations = try XCTUnwrap(try Workbench.decode(payload: try fixture("workbench")).automations)
+        XCTAssertEqual(automations.map(\.id), [3, 4, 5])
+        XCTAssertEqual(automations[0].inputs, [
+            StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"], defaultValue: .string("WT"), required: true)
+        ])
+        XCTAssertFalse(automations[0].inputsUnreadable)
+        XCTAssertEqual(automations[1].inputs, [])
+        // A form that did not fit the record: `inputs` null, run from the Mac.
+        XCTAssertEqual(automations[2].state, .formOnMac)
+        XCTAssertEqual(automations[2].inputs, [])
+        XCTAssertFalse(automations[2].inputsUnreadable)
+    }
+
+    /// A hub older than the start form sends no `inputs`: no form. A field type this build does not know makes
+    /// the form unreadable, never "no form", and the workbench still decodes.
+    func testAutomationWithoutInputsDecodes() throws {
+        var json = try object("workbench")
+        var automations = try XCTUnwrap(json["automations"] as? [[String: Any]])
+        automations[0]["inputs"] = nil
+        automations[1]["inputs"] = [["key": "when", "label": "When", "type": "date"]]
+        json["automations"] = automations
+        let decoded = try XCTUnwrap(try Workbench.decode(payload: try data(json)).automations)
+        XCTAssertEqual(decoded[0].inputs, [])
+        XCTAssertFalse(decoded[0].inputsUnreadable)
+        XCTAssertEqual(decoded[1].inputs, [])
+        XCTAssertTrue(decoded[1].inputsUnreadable)
+    }
+
+    /// The hub contract's `automation_run` case with `input` reads back as the phone's params, its value keys
+    /// verbatim (the coder's key strategy never rewrites dictionary keys).
+    func testAutomationRunContractCaseDecodes() throws {
+        let url = Self.kitTests.appendingPathComponent("Fixtures/link/hub_contract_cases.json")
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let cases = try XCTUnwrap(root["action"] as? [[String: Any]])
+        let run = try XCTUnwrap(cases.first { $0["name"] as? String == "automation_run_with_input" })
+        let payload = try RelayCoder.makeDecoder().decode(
+            ActionRequestPayload.self, from: JSONSerialization.data(withJSONObject: try XCTUnwrap(run["json"])))
+        XCTAssertEqual(
+            try AutomationRunParams(wireParams: payload.params),
+            AutomationRunParams(workbenchID: 7, confirmed: true, input: [
+                "project": .string("OPS"), "days_back": .integer(7), "ratio": .double(7.5), "dry": .bool(true),
+                "note": .string("line one\nline two")
+            ])
+        )
     }
 
     /// A hub older than Codex support sends no `default_agent` (board #399):
@@ -439,6 +490,11 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
             AutomationRunParams(workbenchID: 7, confirmed: true),
             entityID: "3",
             wire("automation_run", entity: "3", params: #"{"confirmed":true,"workbench_id":7}"#)
+        )
+        try assertParams(
+            AutomationRunParams(workbenchID: 7, confirmed: true, input: ["project": .string("OPS")]),
+            entityID: "3",
+            wire("automation_run", entity: "3", params: #"{"confirmed":true,"input":{"project":"OPS"},"workbench_id":7}"#)
         )
         try assertParams(
             SessionInterruptParams(),

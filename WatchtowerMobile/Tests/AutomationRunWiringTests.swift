@@ -208,6 +208,108 @@ final class AutomationRunWiringTests: XCTestCase {
         XCTAssertNotEqual(current.lastRunAt, opened.lastRunAt)
     }
 
+    // MARK: - Start form (#2683)
+
+    private static let project = StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"],
+                                                defaultValue: .string("WT"), required: true)
+
+    /// Release notes (asks first) as the slice sends it with a start form.
+    private func releaseWithForm(asksFirst: Bool = true) throws -> WorkbenchAutomation {
+        let release = try XCTUnwrap(try demoSnapshot(now: now).workbench(DemoSeed.acmeID)?.automations?.first)
+        return WorkbenchAutomation(id: release.id, name: release.name, kind: release.kind, asksFirst: asksFirst, state: release.state,
+                                   lastRunStatus: release.lastRunStatus, lastRunAt: release.lastRunAt, inputs: [Self.project])
+    }
+
+    private func sendingWriter() throws -> (BoardWriter, ReplicaStore, ActionOutbox) {
+        let store = try TestPhone.replica()
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        return (BoardWriter.sending(through: outbox, store: store), store, outbox)
+    }
+
+    /// A recipe with a form opens the sheet; Run sends the sheet's values as `input`.
+    func testInputsRecipeOpensSheetAndSendsInput() async throws {
+        let automation = try releaseWithForm(asksFirst: false)
+        XCTAssertEqual(StartFormRoute(automation), .form([Self.project]))
+        let sheet = StartFormSheetModel(name: automation.name, fields: automation.inputs)
+        XCTAssertEqual(sheet.input, ["project": .string("WT")], "a new sheet opens with the defaults (D10)")
+        sheet.setText("OPS", for: "project")
+
+        let (writer, store, _) = try sendingWriter()
+        try await writer.runAutomation(automation, workbenchID: DemoSeed.acmeID, confirmed: true, input: sheet.input)
+
+        let row = try XCTUnwrap(store.pendingActions().first)
+        XCTAssertEqual(row.action.kind, .automationRun)
+        XCTAssertEqual(row.action.params["input"], .object(["project": .string("OPS")]))
+        XCTAssertEqual(try AutomationRunParams(wireParams: row.action.params),
+                       AutomationRunParams(workbenchID: DemoSeed.acmeID, confirmed: true, input: ["project": .string("OPS")]))
+    }
+
+    /// A `confirm: true` recipe with a form asks nothing before the sheet: the sheet is the confirmation.
+    func testConfirmRecipeWithInputsSheetIsTheConfirmation() throws {
+        let automation = try releaseWithForm(asksFirst: true)
+        XCTAssertEqual(StartFormRoute(automation), .form([Self.project]), "no confirmation dialog")
+    }
+
+    /// A recipe without a form runs as before: the same route, the same params, no `input` key.
+    func testNoInputsRecipeUnchanged() async throws {
+        let release = try XCTUnwrap(try demoSnapshot(now: now).workbench(DemoSeed.acmeID)?.automations?.first)
+        XCTAssertTrue(release.inputs.isEmpty)
+        XCTAssertEqual(StartFormRoute(release), .confirm)
+        XCTAssertEqual(StartFormRoute(WorkbenchAutomation(id: 1, name: "A", kind: .manual, asksFirst: false, state: .runnable)), .send)
+
+        let (writer, store, _) = try sendingWriter()
+        try await writer.runAutomation(release, workbenchID: DemoSeed.acmeID, confirmed: true)
+        let row = try XCTUnwrap(store.pendingActions().first)
+        XCTAssertNil(row.action.params["input"])
+        XCTAssertEqual(row.action.params, try AutomationRunParams(workbenchID: DemoSeed.acmeID, confirmed: true).wireParams())
+    }
+
+    /// The hub refuses a run whose form changed meanwhile (offline, or an old phone): the row shows its message with
+    /// Dismiss, as every refusal does.
+    func testHubRefusalShownOnRow() async throws {
+        let refusals: [(ActionReason, String)] = [
+            (.conflict, "This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"),
+            (.invalidParams, "Project must be one of WT"),
+            (.conflict, "Update Watchtower on the iPhone to fill this automation's form")
+        ]
+        for (reason, message) in refusals {
+            let (writer, store, outbox) = try sendingWriter()
+            try await writer.runAutomation(try releaseWithForm(), workbenchID: DemoSeed.acmeID, confirmed: true,
+                                           input: ["project": .string("OPS")])
+            var echo = try XCTUnwrap(store.pendingActions().first).action
+            echo.status = .failed
+            echo.reason = reason
+            echo.errorMessage = message
+            try await outbox.applyEcho(echo)
+            var snapshot = try demoSnapshot(now: now)
+            snapshot.pending = try store.pendingActions()
+            let row = model(snapshot).rows[0]
+            XCTAssertEqual(row.failure?.message, message)
+            XCTAssertEqual(row.action, .run, "a refused run can be sent again")
+        }
+    }
+
+    /// A form that did not fit the hub's record runs from the Mac; a form this build cannot read never runs.
+    func testFormOnMacAndUnreadableFormsDoNotRun() throws {
+        var snapshot = try demoSnapshot(now: now)
+        snapshot.workbenches = try snapshot.workbenches.map { workbench in
+            guard workbench.id == DemoSeed.acmeID else { return workbench }
+            return try self.workbench(release: ["state": "form_on_mac", "inputs": NSNull()])
+        }
+        XCTAssertEqual(model(snapshot).rows[0].action, .unavailable(StartFormText.formOnMac))
+        XCTAssertEqual(StartFormText.formOnMac, "Run this automation from the Mac")
+
+        snapshot.workbenches = try snapshot.workbenches.map { workbench in
+            guard workbench.id == DemoSeed.acmeID else { return workbench }
+            return try self.workbench(release: ["inputs": [["key": "when", "label": "When", "type": "date"]]])
+        }
+        let release = try XCTUnwrap(snapshot.workbench(DemoSeed.acmeID)?.automations?.first)
+        XCTAssertTrue(release.inputsUnreadable)
+        XCTAssertEqual(StartFormRoute(release), .unreadable)
+        XCTAssertEqual(model(snapshot).rows[0].action, .unavailable(StartFormText.unreadable))
+        XCTAssertEqual(StartFormText.unreadable, "Update Watchtower to fill this form")
+    }
+
     /// The Release notes run's outbox row "r1".
     private func runRow(state: PendingAction.State = .pending, echoStatus: ActionStatus? = nil, answeredAt: Date? = nil) -> PendingAction {
         PendingAction(
