@@ -37,7 +37,7 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 | D11 | Following progress: a Progress screen (one row per plan task with its stage, what it does now, the session doing it) and a timeline of what moved the goal. | ask #2248 |
 | D12 | Goal reached → Watchman hands the session back to the owner with a final report; it does not close the session. | ask #2248 |
 | D13 | The phone gets the same mode: the Watchman chat with a status card, Progress, task, criterion, the ◈ menu, the hand-over sheet, goal reached. | ask #2248, #2250 |
-| D14 | The orchestrator (#2731) calls Go functions `GoalBoard`, `HandOver`, `TakeBack`, `Set`. Every writer of a goal passes the revision it read; a stale write is refused and the writer reloads — no write silently overwrites another. | conversation with #2731, revised after spec review round 1 |
+| D14 | The orchestrator (#2731) calls Go functions `GoalBoard`, `HandOver`, `TakeBack`, `Set`. Every writer of a goal passes the revision it read; a stale write is refused and the writer reloads — no write silently overwrites another. | conversation with #2731; revised after spec review round 1 and sent to #2731 the same day (orchestrator reads the revision from `GoalBoard`, `HandOver` on a goal-less target passes 0) |
 | D15 | A goal needs at least one criterion: Hand over stays disabled until the goal and one criterion are filled. | ask #2228 ("criteria for reaching it"), spec review round 1 |
 | D16 | The Watchman chat never acts by itself: a goal, instruction or agent-line change it suggests is an Approve card; only the owner's Approve writes. | spec review round 1 (AGENT-07) |
 
@@ -64,7 +64,8 @@ CREATE TABLE watchman_goals (
   judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
   judge_runs_day TEXT,                       -- local date of the counter below
   judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
-  judged_at      TEXT
+  judged_at      TEXT,
+  reached_at     TEXT                        -- set by goal reached (§5), cleared by any owner write of the goal
 );
 
 CREATE TABLE watchman_criteria (
@@ -175,7 +176,7 @@ the 30 s poll.
 the target (or via it) opens the same chat, and the goal-reached report lands
 there. The Go child (`watchmangoal.Compose`) builds the
 prompt each turn from the goal, criteria with verdicts, `Progress`, the
-session's last 20 Watchman items and the instructions. Tool access
+last 20 Watchman items of every session armed on the target (each tagged with its session id) and the instructions. Tool access
 `.actions(surface: "watchman")` with three proposal-only actions (D16): the model
 files an `agent_actions` row in `pending`, the feed draws it as the existing
 `AgentActionCard` (Approve / Reject), and only the owner's Approve executes it
@@ -188,8 +189,9 @@ Approve, so `refuseUnderAgent` stays the rule for the CLI and the chat adds no
 path around it. Composer placeholder "Message Watchman…".
 
 **Decision lines.** When the twin finishes a `watchman_items` row for an armed
-session with a decision (not `parked` without choice), it inserts one assistant
-message into the goal's Watchman conversation (the session's target) (creating it if absent) with
+session with a decision (not `parked` without choice) and the session's target
+has a goal, it inserts one assistant message into the goal's Watchman
+conversation (creating it if absent) with
 `metadata = {watchman_item_id}`. The feed draws such a message as a one-line
 event; a real choice (kind ask/review/permission/merge) gets OK / Correct…
 wired to `WatchmanFeedbackQueries` (WATCHMAN-03 unchanged: precedents still come
@@ -203,6 +205,19 @@ Correct… / In chat) · Plan (each task opens the task detail: stage, now,
 review rounds, criteria it serves, changes) · Merging (Project ›) · Journal ›
 (Inbox → Watchman filtered by session — a new `session` filter on
 `WatchmanJournalQueries.nights`) · Report ›.
+
+**A session armed without a goal.** Sessions armed before this feature, or with
+the old `watchman arm --session N` flags (kept for scripts), may have no goal
+and no target. For them: the strip button reads `◈ Watchman · since HH:MM ▾`;
+the pane shows the Watchman view with the panel's Goal row as "No goal yet ·
+Set goal…" and, instead of the chat, one card "Set a goal and criteria so
+Watchman knows when it is done" with Set goal… (the sheet's goal part; Save runs
+`HandOver` keeping the existing arming, creating the target when absent, D2a).
+Until a goal exists: no chat, no decision lines (the twin's items stay in the
+journal only), no judge, no goal reached — the session behaves as phase 2 does
+today. D15 binds only hand-overs that carry a goal; it does not refuse the old
+flags. Undo of a Take back re-arms the same session, whose target and goal are
+untouched, so Undo never makes a session goal-less.
 
 **Take back** (menu) → `TakeBack`; the strip and pane return; a toast
 "Session is yours · Undo" for 8 s; Undo runs `watchman arm --session N` with
@@ -239,8 +254,8 @@ finished, where finished depends on `auto_merge`:
 - `off` — the task is `done` or `dismissed`, or `in_review` with an open PR whose review converged (the owner merges it).
 A `blocked` or `snoozed` task is never finished: it keeps the goal open and the
 panel shows it. A plan with no tasks counts as finished; the criteria then decide. Then,
-in one transaction: delete the arming row (CAS on `armed_at`), write a
-`goal_reached` event, insert the final report message (criteria with evidence,
+in one transaction: delete the arming row (CAS on `armed_at`), set
+`watchman_goals.reached_at`, insert the final report message (criteria with evidence,
 what is left for the owner per `auto_merge`, "Finish session / New goal…")
 into the Watchman chat; then a push notification. The session is not closed
 (D12). The Mac pane stays on the Watchman chat with the strip back to
@@ -343,6 +358,8 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 | Unchanged criteria keep verdicts; changed ones reset | `TestGoalSet_KeepsVerdictOfUnchangedCriterion` |
 | Judge CAS on revision | `TestJudge_OwnerEditMidRunWins` |
 | Evidence refs are checked | `TestJudge_MissingEvidenceStaysOpen` |
+| A goal-less armed session: no chat, no decision lines, no judge; Set goal… creates the target and the goal | `TestDecisionLine_SkippedWithoutGoal`, `TestHandOver_GoalForArmedGoallessSession`, `WatchmanViewTests.testGoallessShowsSetGoalCard` |
+| `reached_at` set by goal reached, cleared by an owner write | `TestGoalReached_SetsReachedAt`, `TestGoalSet_ClearsReachedAt` |
 | Judge cap 12 a day; a success resets failures | `TestJudge_DailyCap`, `TestJudge_SuccessResetsFailures` |
 | Judge failure writes nothing, third shows the banner | `TestJudge_FailureWritesNothing`, `TestJudge_ThirdFailureFlags` |
 | Restart recovery re-queues judging | `TestJudge_DaemonStartRequeuesStaleGoals` |
