@@ -117,6 +117,23 @@ package enum WatchmanSettingsCopy {
         "Couldn't read what Watchman learned: \(message)"
     }
 
+    // MARK: Project goal (#2707)
+
+    package static let goalTitle = "Goal"
+    package static let goalCaption = "What Watchman works toward in every session you hand it in this workbench. "
+        + "A target's or a session's instruction refines it. An empty goal clears it."
+
+    package static func goalTitle(name: String, several: Bool) -> String {
+        several ? "\(goalTitle) · \(name)" : goalTitle
+    }
+
+    package static func goalReadFailed(_ message: String) -> String { "Couldn't read the goal: \(message)" }
+
+    /// "Saved 08:52" after a save in this app run.
+    package static func goalSaved(_ at: Date, timeZone: TimeZone = .current) -> String {
+        "Saved \(stamp(at, "HH:mm", timeZone))"
+    }
+
     // MARK: Hard limits
 
     package static let limitsTitle = "Your hard limits"

@@ -81,7 +81,6 @@ var limitReasons = map[watchman.HardLimit]string{
 	watchman.LimitTag:           "a tag",
 	watchman.LimitTestFlight:    "a TestFlight upload",
 	watchman.LimitOutward:       "a message outside the workbench",
-	watchman.LimitInventory:     "approving an inventory contract or a guard test",
 	watchman.LimitUnreadable:    "a command that cannot be read",
 	watchman.LimitSendPack:      "a git send-pack",
 	watchman.LimitForcePush:     "a force push",
@@ -250,10 +249,41 @@ func (j *job) checkText(p asks.Payload) string {
 	return strings.Join(parts, "\n")
 }
 
+// factText is what the contract detector reads of an ask: its raw fields,
+// one line each — title, summary, changes, each question, option label and
+// option description, each focus text. Wider than checkText (options and
+// changes are read: a contract they name is still a fact), and never the
+// display text (AskSituation's " (recommended)" and ": " would read as
+// clause breaks to ProtectedDoc's no-change rule).
+func (j *job) factText(p asks.Payload) string {
+	lines := []string{j.ask.Title, j.ask.Summary, j.ask.Changes}
+	for _, q := range p.Questions {
+		lines = append(lines, q.Question)
+		for _, o := range q.Options {
+			lines = append(lines, o.Label, o.Description)
+		}
+	}
+	for _, f := range p.Focus {
+		lines = append(lines, f.Text)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // decideQuestion is a question ask: parked by the Go table or the label
-// before the model, decided, parked by either after it, then answered.
+// before the model, decided, parked by either after it, then answered. An
+// ask naming a behavior contract or a guard test carries the contract fact
+// line and the owner choice.
 func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
-	if !j.decide(ctx, p, watchman.Item{Options: questionOptions(p)}) {
+	dir, err := j.t.sessionInventoryDir(ctx, j.it)
+	unresolved := errors.Is(err, errDocFolderUnresolved)
+	if unresolved {
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	} else if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	fact := askFact(dir, !unresolved, j.factText(p))
+	if !j.decide(ctx, p, watchman.Item{Options: withOwner(questionOptions(p), fact)}, fact) {
 		return
 	}
 	ans, err := answerFromDecision(p, *j.dec)
@@ -268,7 +298,7 @@ func (j *job) decideQuestion(ctx context.Context, p asks.Payload) {
 // decideHandover is a finish handover: continue in a new session on the
 // item's target, park it for the morning, or accept it as done.
 func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
-	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryFinish, Options: HandoverOptions}) {
+	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryFinish, Options: HandoverOptions}, "") {
 		return
 	}
 	switch j.dec.Choice {
@@ -298,10 +328,12 @@ func (j *job) decideHandover(ctx context.Context, p asks.Payload) {
 
 // decide runs the checks around the model: the Go table and the label call
 // on the question (either parks), the model, the same two on question +
-// choice, then a hand-back. It returns true with j.dec set when the caller
-// answers with the choice; false when the item was parked, handed, queued
-// again or lost.
-func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item) bool {
+// choice, then a hand-back. fact, the contract fact line ("" when none),
+// leads the model's situation (never the label call's text); with it the
+// owner choice parks the item before any mapping. It returns true with
+// j.dec set when the caller answers with the choice; false when the item
+// was parked, handed, queued again or lost.
+func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item, fact string) bool {
 	text, situation := j.checkText(p), j.situation(p)
 	if l, ok := watchman.AskParkedBy(text); ok {
 		j.park(ctx, askLimitReason(l))
@@ -311,6 +343,9 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item) bool
 		return false
 	}
 	it.WorkbenchID, it.Situation, it.DecidedBefore = j.it.WorkbenchID, situation, j.now()
+	if fact != "" {
+		it.Situation, it.Contract = fact+"\n\n"+situation, true
+	}
 	it.ItemID, it.SessionID = j.it.ID, j.it.SessionID
 	dec, err := j.t.d.Decide(ctx, it)
 	if err != nil {
@@ -318,6 +353,10 @@ func (j *job) decide(ctx context.Context, p asks.Payload, it watchman.Item) bool
 		return false
 	}
 	j.dec = &dec
+	if fact != "" && isOwner(dec.Choice) {
+		j.park(ctx, reasonGoalLeavesToOwner)
+		return false
+	}
 	if l, ok := watchman.AskParkedBy(text + "\n" + dec.Choice); ok {
 		j.park(ctx, askLimitReason(l))
 		return false
@@ -389,9 +428,10 @@ func providerRefused(f *providers.Failure) bool {
 }
 
 // park answers the ask "Parked for the owner: <reason>" (a permission
-// prompt: denies it, decided by watchman) and finishes the item parked; an
-// ask that takes no text answer (a review), or a diff review with no ask,
-// keeps waiting for the owner, the item finished parked all the same.
+// prompt: denies it, decided by watchman) and finishes the item parked; a
+// review — of a document (its ask takes no text answer) or of a diff (no
+// ask) — keeps waiting for the owner, the item finished parked all the same
+// and the session told (finishParked).
 func (j *job) park(ctx context.Context, reason string) {
 	o := j.outcome(OutcomeParked)
 	o.ParkReason = reason
@@ -400,8 +440,8 @@ func (j *job) park(ctx context.Context, reason string) {
 		j.closePermission(ctx, false, o)
 		return
 	}
-	if j.ask == nil { // a diff review: no ask to answer
-		j.finishAlone(o)
+	if j.ask == nil || j.it.Kind == "review_doc" {
+		j.finishParked(ctx, o)
 		return
 	}
 	var p asks.Payload

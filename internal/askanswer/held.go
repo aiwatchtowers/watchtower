@@ -38,6 +38,8 @@ type heldLine struct {
 	// stored: a launch started after it already lists the answer in its
 	// brief, so the line never goes into it.
 	notAfter time.Time
+	// once marks a line that is never kept for later (DeliverLineOnce).
+	once bool
 }
 
 // heldRecord is a held answer as Held keeps it.
@@ -49,6 +51,9 @@ type heldRecord struct {
 }
 
 func (a *Answerer) hold(line heldLine) {
+	if line.once {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.seq++

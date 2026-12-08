@@ -6,6 +6,7 @@ import WatchtowerCore
 /// the CLI. The view keeps only the open draft; the center keeps the lines.
 struct WatchmanEditActions {
     var saveProfile: @MainActor (_ workbench: Int64, _ key: String, _ text: String) async -> Bool = { _, _, _ in false }
+    var saveGoal: @MainActor (_ workbench: Int64, _ text: String) async -> Bool = { _, _ in false }
     var unpin: @MainActor (_ workbench: Int64, _ key: String) async -> Void = { _, _ in }
     var addLimit: @MainActor (WatchmanLimitKind, _ pattern: String) async -> Bool = { _, _ in false }
     var removeLimit: @MainActor (_ id: Int64) async -> Void = { _ in }
@@ -86,6 +87,82 @@ struct WatchmanErrorLine: View {
 
     var body: some View {
         Text(text).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - Project goal
+
+/// The Goal field's text: the stored goal until the owner types, then his
+/// draft — a goal read later never overwrites it. A successful save drops
+/// the draft, so the field shows the goal as Go stored it (trimmed,
+/// clipped); a failed save keeps it.
+struct WatchmanGoalDraft: Equatable {
+    private(set) var edited: String?
+
+    func text(stored: String?) -> String { edited ?? stored ?? "" }
+
+    /// The field's setter: only a real change becomes a draft.
+    mutating func edit(_ text: String, stored: String?) {
+        if text != self.text(stored: stored) { edited = text }
+    }
+
+    mutating func saved() { edited = nil }
+}
+
+/// One workbench's project goal (#2707): the field pre-filled from the
+/// database, **Save**, the saved-at line and a failed save's line.
+struct WatchmanGoalSection: View {
+    let row: WatchmanWorkbenchStatus
+    let several: Bool
+    let editing: WatchmanEditingData
+    let save: @MainActor (_ workbench: Int64, _ text: String) async -> Bool
+    @State private var draft = WatchmanGoalDraft()
+
+    private typealias Copy = WatchmanSettingsCopy
+
+    var body: some View {
+        let stored = editing.goals[row.workbench]
+        let readError = editing.goalReadErrors[row.workbench]
+        if stored != nil || readError != nil {
+            let slot = WatchmanEditSlot.goal(workbench: row.workbench)
+            let saving = editing.saving.contains(slot)
+            SettingsSection(title: Copy.goalTitle(name: row.name, several: several), caption: Copy.goalCaption) {
+                if let readError {
+                    Text(Copy.goalReadFailed(readError))
+                        .font(.caption)
+                        .foregroundStyle(Tone.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if stored != nil {
+                    TextEditor(text: Binding(get: { draft.text(stored: stored) },
+                                             set: { draft.edit($0, stored: stored) }))
+                        .disabled(saving)
+                        .font(.callout)
+                        .scrollContentBackground(.hidden)
+                        .padding(Spacing.small)
+                        .frame(minHeight: ListLayout.rowMinHeight * 3)
+                        .background(Surface.text, in: RoundedRectangle(cornerRadius: Radius.control))
+                    HStack(spacing: Spacing.regular) {
+                        if let savedAt = editing.goalSavedAt[row.workbench] {
+                            Text(Copy.goalSaved(savedAt)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: Spacing.regular)
+                        if saving { ProgressView().controlSize(.small) }
+                        Button(Copy.save) { saveDraft(stored) }
+                            .buttonStyle(.kitSecondary)
+                            .disabled(saving)
+                    }
+                    if let error = editing.errors[slot] { WatchmanErrorLine(text: error) }
+                }
+            }
+        }
+    }
+
+    private func saveDraft(_ stored: String?) {
+        let text = draft.text(stored: stored)
+        Task {
+            if await save(row.workbench, text) { draft.saved() }
+        }
     }
 }
 

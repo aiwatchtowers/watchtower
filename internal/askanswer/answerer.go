@@ -309,6 +309,15 @@ func (a *Answerer) DeliverLineUnsure(ctx context.Context, sessionID int64, line 
 	return a.deliverUnsure(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock()})
 }
 
+// DeliverLineOnce is DeliverLine that never keeps the line for later: with
+// the same gates (no live session or another launch → no_session; a failed
+// read of the host or of the state, or a permission prompt → held), but a
+// held line is dropped, never retried by DeliverHeld — a line whose news may
+// be stale by then (Watchman's park line; the stall watch is its backstop).
+func (a *Answerer) DeliverLineOnce(ctx context.Context, sessionID int64, line string) string {
+	return a.deliver(ctx, heldLine{sessionID: sessionID, line: line, notAfter: a.d.Clock(), once: true})
+}
+
 // deliver is SessionLineDelivery.deliver for an answer (PROJ-12): no live
 // session (or, for a held line, another launch) → no_session; a failed read
 // of the host or of the state, or a permission prompt → held; otherwise

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -365,17 +366,52 @@ func TestWatchmanSessionItemsPending(t *testing.T) {
 	assert.True(t, pending(), "a question queued while its ask is open")
 	markAskAnswered(t, d, ask)
 	assert.False(t, pending(), "the owner answered it: stale, not waited on")
-	// A handover held for the finish counts whatever its ask's status.
+	// A handover held for the finish never counts on its own, whatever its
+	// ask's status (spec 2026-12-08 §3): the finish review it waits for
+	// counts by itself.
 	_, err = d.Exec(`UPDATE watchman_items SET kind = 'handover', error = ? WHERE id = ?`, WatchmanHandoverHeld, item)
 	require.NoError(t, err)
-	assert.True(t, pending(), "a held handover")
+	assert.False(t, pending(), "a held handover alone")
 	_, err = d.Exec(`UPDATE watchman_items SET error = '' WHERE id = ?`, item)
 	require.NoError(t, err)
 	assert.False(t, pending(), "a released handover of an ask the owner answered")
 	_, err = d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
 		VALUES (?, ?, 'ask', 'ask', ?, 'done', 'answered', ?)`, wb, s, ask, wmTime(time.Now()))
 	require.NoError(t, err)
-	assert.True(t, pending(), "a handover of an ask the twin answered as a question")
+	assert.True(t, pending(), "a released handover of an ask the twin answered as a question")
+	_, err = d.Exec(`UPDATE watchman_items SET error = ? WHERE id = ?`, WatchmanHandoverHeld, item)
+	require.NoError(t, err)
+	assert.False(t, pending(), "the same handover held: not on its own")
+	insert(s, "review_code", "round", 10, "queued")
+	assert.True(t, pending(), "held, its finish review queued")
+}
+
+// watchmanPendingCase is one case of testdata/watchman_session_pending_cases.json:
+// the rows (watchmanLearningCase's shape and seed) and whether session_id
+// reads as waiting on Watchman (WatchmanSessionItemsPending).
+type watchmanPendingCase struct {
+	watchmanLearningCase
+	SessionID int64 `json:"session_id"`
+	Pending   bool  `json:"pending"`
+}
+
+// The shared cases: the held-handover deadlock rows of sessions 374 and 370
+// (spec 2026-12-08 §3) and their neighbours.
+func TestWatchmanSessionItemsPending_Cases(t *testing.T) {
+	raw, err := os.ReadFile("testdata/watchman_session_pending_cases.json")
+	require.NoError(t, err)
+	var cases []watchmanPendingCase
+	require.NoError(t, json.Unmarshal(raw, &cases))
+	require.NotEmpty(t, cases)
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			d := openTestDB(t)
+			c.seed(t, d)
+			got, err := d.WatchmanSessionItemsPending(c.SessionID)
+			require.NoError(t, err)
+			assert.Equal(t, c.Pending, got)
+		})
+	}
 }
 
 // Fix 8: a session ArmWatchmanSet newly arms — directly or under a target

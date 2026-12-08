@@ -98,6 +98,10 @@ final class WatchmanCenter {
     /// kept over Take back or a restart pre-fills it (D7). AppState wires
     /// the database; nil: only what this app saw.
     @ObservationIgnored var readInstruction: (@Sendable (WatchmanArmScope) async throws -> String)?
+    /// Reads a workbench's project goal from `watchman_instructions`
+    /// (`WatchmanInstructionQueries.workbenchText`) on each `refresh()`, for
+    /// the Settings Goal field. AppState wires the database; nil: no read.
+    @ObservationIgnored var readGoal: (@Sendable (Int64) async throws -> String)?
 
     @ObservationIgnored private let runner: any CLIRunnerProtocol
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
@@ -109,6 +113,9 @@ final class WatchmanCenter {
     /// Bumped by every limits read, and per workbench by every profile read.
     @ObservationIgnored private var limitsToken = 0
     @ObservationIgnored private var profileTokens: [Int64: Int] = [:]
+    /// Per workbench, bumped by every goal read and every saved goal: a read
+    /// that a newer read or a save overtook publishes nothing.
+    @ObservationIgnored private var goalTokens: [Int64: Int] = [:]
     /// Learned workbenches whose profile read ended (read or failed) since
     /// the last `refresh()`; a cancelled read leaves its workbench out, so
     /// the next read retries it.
@@ -194,6 +201,7 @@ final class WatchmanCenter {
         profileGeneration += 1
         await load()
         await loadLimits()
+        await loadGoals()
     }
 
     /// Replaces the section only when no status was read yet.
@@ -643,6 +651,69 @@ final class WatchmanCenter {
             guard token == limitsToken, !(error is CancellationError) else { return }
             editing.limitsReadError = Self.message(error)
         }
+    }
+
+    /// Reads the goal of each workbench of the last status read. A failed
+    /// read drops what was read before: its field hides behind the line, so
+    /// an empty field never clears a goal the owner did not see. A read that
+    /// a save or a newer read overtook publishes nothing. A cancelled refresh
+    /// (the view's task restarted) starts no read and publishes nothing,
+    /// leaving the generation as it found it, so its replacement's read
+    /// still counts.
+    private func loadGoals() async {
+        guard let readGoal else { return }
+        for row in lastStatus?.workbenches ?? [] {
+            if Task.isCancelled { return }
+            let workbench = row.workbench
+            let previous = goalTokens[workbench]
+            let token = (previous ?? 0) + 1
+            goalTokens[workbench] = token
+            let result: Result<String, Error>
+            do {
+                result = try .success(await readGoal(workbench))
+            } catch {
+                result = .failure(error)
+            }
+            var cancelled = Task.isCancelled
+            if case let .failure(error) = result, error is CancellationError { cancelled = true }
+            if cancelled {
+                if goalTokens[workbench] == token { goalTokens[workbench] = previous }
+                return
+            }
+            guard goalTokens[workbench] == token else { continue }
+            switch result {
+            case let .success(text):
+                editing.goals[workbench] = text
+                editing.goalReadErrors[workbench] = nil
+            case let .failure(error):
+                editing.goals[workbench] = nil
+                editing.goalReadErrors[workbench] = Self.message(error)
+            }
+        }
+    }
+
+    /// Saves a workbench's project goal: `watchman instruct --workbench N
+    /// --text-file - --json`, the text on stdin (empty clears it); the goal
+    /// as Go stored it (trimmed, clipped). True once saved; otherwise the
+    /// goal's line says why and the field keeps its text.
+    @discardableResult
+    func saveGoal(workbench: Int64, text: String) async -> Bool {
+        let slot = WatchmanEditSlot.goal(workbench: workbench)
+        guard editing.saving.insert(slot).inserted else { return false }
+        defer { editing.saving.remove(slot) }
+        editing.errors[slot] = nil
+        let args = ["watchman", "instruct", "--workbench", String(workbench), "--text-file", "-", "--json"]
+        let outcome = await call(args, stdin: Data(text.utf8), timeout: Self.editTimeout)
+        if let failure = outcome.failure {
+            editing.errors[slot] = WatchmanSettingsCopy.saveFailed(failure)
+            return false
+        }
+        let reply = try? JSONDecoder().decode(WatchmanInstructReply.self, from: outcome.stdout)
+        goalTokens[workbench, default: 0] += 1
+        editing.goals[workbench] = reply?.instructions ?? Self.stored(text)
+        editing.goalReadErrors[workbench] = nil
+        editing.goalSavedAt[workbench] = Date()
+        return true
     }
 
     /// True only when this read published its profile or its error; false
