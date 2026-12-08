@@ -6,6 +6,7 @@ import WatchtowerCore
 /// the CLI. The view keeps only the open draft; the center keeps the lines.
 struct WatchmanEditActions {
     var saveProfile: @MainActor (_ workbench: Int64, _ key: String, _ text: String) async -> Bool = { _, _, _ in false }
+    var saveGoal: @MainActor (_ workbench: Int64, _ text: String) async -> Bool = { _, _ in false }
     var unpin: @MainActor (_ workbench: Int64, _ key: String) async -> Void = { _, _ in }
     var addLimit: @MainActor (WatchmanLimitKind, _ pattern: String) async -> Bool = { _, _ in false }
     var removeLimit: @MainActor (_ id: Int64) async -> Void = { _ in }
@@ -86,6 +87,72 @@ struct WatchmanErrorLine: View {
 
     var body: some View {
         Text(text).font(.caption).foregroundStyle(Tone.error).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - Project goal
+
+/// One workbench's project goal (#2707): the field pre-filled from the
+/// database, **Save**, the saved-at line and a failed save's line. The field
+/// keeps the owner's text over a failed save; it follows the stored goal
+/// only while untouched.
+struct WatchmanGoalSection: View {
+    let row: WatchmanWorkbenchStatus
+    let several: Bool
+    let editing: WatchmanEditingData
+    let save: @MainActor (_ workbench: Int64, _ text: String) async -> Bool
+    @State private var text: String
+
+    private typealias Copy = WatchmanSettingsCopy
+
+    init(
+        row: WatchmanWorkbenchStatus,
+        several: Bool,
+        editing: WatchmanEditingData,
+        save: @escaping @MainActor (_ workbench: Int64, _ text: String) async -> Bool
+    ) {
+        (self.row, self.several, self.editing, self.save) = (row, several, editing, save)
+        _text = State(initialValue: editing.goals[row.workbench] ?? "")
+    }
+
+    var body: some View {
+        let stored = editing.goals[row.workbench]
+        let readError = editing.goalReadErrors[row.workbench]
+        if stored != nil || readError != nil {
+            let slot = WatchmanEditSlot.goal(workbench: row.workbench)
+            let saving = editing.saving.contains(slot)
+            SettingsSection(title: Copy.goalTitle(name: row.name, several: several), caption: Copy.goalCaption) {
+                if let readError {
+                    Text(Copy.goalReadFailed(readError))
+                        .font(.caption)
+                        .foregroundStyle(Tone.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if stored != nil {
+                    TextEditor(text: $text)
+                        .disabled(saving)
+                        .font(.callout)
+                        .scrollContentBackground(.hidden)
+                        .padding(Spacing.small)
+                        .frame(minHeight: ListLayout.rowMinHeight * 3)
+                        .background(Surface.text, in: RoundedRectangle(cornerRadius: Radius.control))
+                    HStack(spacing: Spacing.regular) {
+                        if let savedAt = editing.goalSavedAt[row.workbench] {
+                            Text(Copy.goalSaved(savedAt)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: Spacing.regular)
+                        if saving { ProgressView().controlSize(.small) }
+                        Button(Copy.save) { Task { _ = await save(row.workbench, text) } }
+                            .buttonStyle(.kitSecondary)
+                            .disabled(saving)
+                    }
+                    if let error = editing.errors[slot] { WatchmanErrorLine(text: error) }
+                }
+            }
+            .onChange(of: stored) { old, new in
+                if text == (old ?? "") { text = new ?? "" }
+            }
+        }
     }
 }
 

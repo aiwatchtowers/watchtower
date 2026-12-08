@@ -272,18 +272,10 @@ func TestMigration00218_DownDropsWorkbenchGoals(t *testing.T) {
 
 	// DownTo(217), not a bare Down: a later migration can move the tip past 00218.
 	require.NoError(t, gooseDownTo(d.DB, "migrations", 217))
-	rows, err := d.Query(`SELECT scope, ref_id, text FROM watchman_instructions ORDER BY scope`)
-	require.NoError(t, err)
-	var left []string
-	for rows.Next() {
-		var scope, text string
-		var id int64
-		require.NoError(t, rows.Scan(&scope, &id, &text))
-		left = append(left, fmt.Sprintf("%s/%d/%s", scope, id, text))
-	}
-	require.NoError(t, rows.Err())
-	require.NoError(t, rows.Close())
-	require.Equal(t, []string{"session/7/session text", "target/8/target text"}, left)
+	var left string
+	require.NoError(t, d.QueryRow(`SELECT group_concat(scope || '/' || ref_id || '/' || text, ', ')
+		FROM (SELECT * FROM watchman_instructions ORDER BY scope)`).Scan(&left))
+	require.Equal(t, "session/7/session text, target/8/target text", left)
 	require.Error(t, d.SetWatchmanInstruction("workbench", 9, "x"), "the old CHECK is back")
 
 	require.NoError(t, gooseUp(d.DB, "migrations"))

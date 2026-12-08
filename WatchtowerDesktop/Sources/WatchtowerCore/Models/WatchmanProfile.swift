@@ -118,17 +118,26 @@ package enum WatchmanLimitKind: String, CaseIterable, Equatable, Sendable {
 }
 
 /// Where an edit's error line shows: under a profile entry (the sleep
-/// window is the entry `sleep_window`) or under the limits list.
+/// window is the entry `sleep_window`), under a workbench's goal or under
+/// the limits list.
 package enum WatchmanEditSlot: Hashable, Sendable {
     case profile(workbench: Int64, key: String)
+    case goal(workbench: Int64)
     case limits
 }
 
 /// What Settings → Watchman shows beside the status: each learned
-/// workbench's profile, the limits, and the lines of failed reads and edits.
+/// workbench's profile and goal, the limits, and the lines of failed reads
+/// and edits.
 package struct WatchmanEditingData: Equatable, Sendable {
     package var profiles: [Int64: WatchmanProfile] = [:]
     package var profileReadErrors: [Int64: String] = [:]
+    /// Each workbench's stored project goal ("" = none) once read; a
+    /// workbench whose read failed has none here and its line instead.
+    package var goals: [Int64: String] = [:]
+    package var goalReadErrors: [Int64: String] = [:]
+    /// When this app last saved each workbench's goal.
+    package var goalSavedAt: [Int64: Date] = [:]
     package var limits: WatchmanLimits?
     package var limitsReadError: String?
     package var errors: [WatchmanEditSlot: String] = [:]
@@ -143,8 +152,11 @@ package struct WatchmanEditingData: Equatable, Sendable {
     package init(
         profiles: [Int64: WatchmanProfile] = [:],
         limits: WatchmanLimits? = nil,
-        errors: [WatchmanEditSlot: String] = [:]
+        errors: [WatchmanEditSlot: String] = [:],
+        goals: [Int64: String] = [:],
+        goalSavedAt: [Int64: Date] = [:]
     ) {
         (self.profiles, self.limits, self.errors) = (profiles, limits, errors)
+        (self.goals, self.goalSavedAt) = (goals, goalSavedAt)
     }
 }

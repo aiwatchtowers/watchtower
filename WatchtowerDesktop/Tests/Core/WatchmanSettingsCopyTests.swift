@@ -171,6 +171,17 @@ final class WatchmanSettingsCopyTests: XCTestCase {
         XCTAssertEqual(Copy.profileLearned("", timeZone: .gmt), "Learned")
     }
 
+    func testGoalCopy() {
+        XCTAssertEqual(Copy.goalTitle, "Goal")
+        XCTAssertEqual(Copy.goalTitle(name: "acme-web", several: true), "Goal · acme-web")
+        XCTAssertEqual(Copy.goalTitle(name: "acme-web", several: false), "Goal")
+        XCTAssertEqual(Copy.goalCaption, "What Watchman works toward in every session you hand it in this workbench. "
+            + "A target's or a session's instruction refines it. An empty goal clears it.")
+        XCTAssertEqual(Copy.goalReadFailed("x"), "Couldn't read the goal: x")
+        let saved = Date(timeIntervalSince1970: 1_765_184_520) // 2025-12-08T09:02:00Z
+        XCTAssertEqual(Copy.goalSaved(saved, timeZone: .gmt), "Saved 09:02")
+    }
+
     func testLimitsCopy() {
         XCTAssertEqual(Copy.limitsTitle, "Your hard limits")
         XCTAssertEqual(Copy.limitsCaption, "Watchman parks these for you in every mode. "

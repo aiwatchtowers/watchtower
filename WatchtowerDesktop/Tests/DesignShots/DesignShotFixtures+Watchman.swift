@@ -46,6 +46,8 @@ enum WatchmanShotFixtures {
         case journalMerge = "journal-merge"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
+        case settingsGoal = "settings-goal"
+        case settingsGoalError = "settings-goal-error"
 
         /// A zero height means "as tall as the content".
         var size: NSSize {
@@ -59,7 +61,7 @@ enum WatchmanShotFixtures {
             case .stripArmed, .stripUnarmed: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
             case .settingsResults, .settingsNeverRun, .settingsRunning, .settingsFailed, .settingsRelabelling,
-                 .settingsAddLimit, .settingsProfileEdit: NSSize(width: 640, height: 0)
+                 .settingsAddLimit, .settingsProfileEdit, .settingsGoal, .settingsGoalError: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
             case .targetPanelArmed, .targetPanelUnarmed: NSSize(width: 380, height: 0)
             case .settingsNotLearned: NSSize(width: 640, height: 0)
@@ -111,10 +113,22 @@ enum WatchmanShotFixtures {
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
             case .settingsNotLearned: WatchmanSettingsShot(json: WatchmanStatusFixtures.learning)
             case .settingsRelabelling: WatchmanSettingsShot(json: WatchmanStatusFixtures.relabelling, editing: WatchmanStatusFixtures.editing())
+            case .settingsGoal:
+                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
+                    goals: [1: WatchmanShotFixtures.goal], goalSavedAt: [1: WatchmanShotFixtures.goalSavedAt]))
+            case .settingsGoalError:
+                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
+                    errors: [.goal(workbench: 1): WatchmanSettingsCopy.saveFailed(WatchmanShotFixtures.goalSaveError)],
+                    goals: [1: WatchmanShotFixtures.goal]))
             }
         }
     }
 
+    /// The goal frames' stored project goal, its save time and a refused save.
+    static let goal = "Finish the ticket: green CI, merged PR, board done.\n"
+        + "Changes to behavior contracts are mine: choose owner for them."
+    static let goalSavedAt = Date(timeIntervalSince1970: 1_765_182_720)
+    static let goalSaveError = "refused under an AI agent (CLAUDECODE is set)"
     /// The add-limit frame's line: a tool name with blanks, refused before the CLI.
     static let addLimitError = WatchmanSettingsCopy.limitToolBlanks
     /// The profile-edit frame's draft: ux_text's learned lines and one more.
