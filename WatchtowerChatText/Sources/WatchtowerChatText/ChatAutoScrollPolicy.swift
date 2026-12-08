@@ -160,10 +160,15 @@ public struct ChatFollowTracker: Equatable, Sendable {
         reflowPulls = Self.maxReflowPulls
     }
 
-    /// The layout settled: moves are read by the usual rules again.
-    public mutating func reflowEnded() {
+    /// The layout settled: moves are read by the usual rules again. True when a following view settled off the
+    /// bottom (its pulls spent): the caller pulls it down once more.
+    @discardableResult
+    public mutating func reflowEnded() -> Bool {
+        let wasReflowing = reflowing
         reflowing = false
         reflowPulls = 0
+        guard wasReflowing, following, let last = lastMetrics else { return false }
+        return last.distanceFromBottom > ChatAutoScrollPolicy.scrollEpsilon
     }
 
     /// A send or "Jump to latest": follow again from wherever the view is.

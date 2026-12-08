@@ -146,9 +146,15 @@ struct ChatFollowingScroll: View {
                 // holds only the counter's binding, not this view's messages.
                 .onAppActivation { [activations = $activations] in activations.wrappedValue += 1 }
                 .onChange(of: activations) { restartBlankSpell(proxy: proxy) }
+                // A swap of rows that keeps the content's height changes no frame: catch it here too.
+                .onChange(of: FeedShape(rows: messages, width: viewport.size.width)) { _, shape in
+                    noteShape(shape, proxy: proxy)
+                }
                 .onDisappear {
                     box.blankCheck?.cancel()
                     box.blankCheck = nil
+                    // The rebuilt scroll may not have appeared on its own: the pane's next appearance is a new spell.
+                    box.rebuilt = false
                     endReflow()
                 }
                 .defaultScrollAnchor(follow.anchorsBottom ? .bottom : nil)
@@ -235,7 +241,7 @@ struct ChatFollowingScroll: View {
     /// Feeds one measurement to the tracker and pulls a following view down when the content grew under it.
     private func measure(_ current: ChatAutoScrollPolicy.Metrics, width: CGFloat, proxy: ScrollViewProxy) {
         guard current.viewportHeight > 0 else { return }
-        noteShape(FeedShape(rows: messages, width: width))
+        noteShape(FeedShape(rows: messages, width: width), proxy: proxy)
         let wasFollowing = box.tracker.following
         let pull = box.tracker.observeMeasurement(current)
         sync()
@@ -250,27 +256,28 @@ struct ChatFollowingScroll: View {
     /// Rows that came or went or another width move the content under a still scroll: for `reflowSettle` the
     /// tracker reads it as layout (`ChatFollowTracker.reflowStarted`). Checked on each measurement, before it is fed,
     /// so the first one after the change already counts.
-    private func noteShape(_ shape: FeedShape) {
+    private func noteShape(_ shape: FeedShape, proxy: ScrollViewProxy) {
         guard shape != box.shape else { return }
         let first = box.shape == nil
         box.shape = shape
-        guard !first else { return }
+        // A reflow under way is not stretched: rows arriving in a burst never hold off the reader past `reflowSettle`.
+        guard !first, box.reflowEnd == nil else { return }
         box.tracker.reflowStarted()
-        box.reflowEnd?.cancel()
         let settle = blankHooks?.reflowSettle ?? Self.reflowSettle
         box.reflowEnd = Task { @MainActor in
             try? await Task.sleep(for: settle)
-            // A cancelled wait has a successor that ends the reflow (or `onDisappear` ended it).
+            // Cancelled only by `onDisappear`, which ends the reflow itself.
             guard !Task.isCancelled else { return }
             box.reflowEnd = nil
-            box.tracker.reflowEnded()
+            // Settled off the bottom with its pulls spent: one more pull, so a following feed ends at the latest row.
+            if box.tracker.reflowEnded() { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         }
     }
 
     private func endReflow() {
         box.reflowEnd?.cancel()
         box.reflowEnd = nil
-        box.tracker.reflowEnded()
+        _ = box.tracker.reflowEnded()
     }
 
     private var isBlankWhileFollowing: Bool {

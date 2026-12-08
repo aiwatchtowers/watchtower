@@ -209,6 +209,21 @@ final class ChatAutoScrollPolicyTests: XCTestCase {
         }
         XCTAssertEqual(pulls, Array(repeating: true, count: ChatFollowTracker.maxReflowPulls) + [false, false])
         XCTAssertTrue(tracker.following)
+        XCTAssertTrue(tracker.reflowEnded(), "settled off the bottom: one more pull")
+        XCTAssertFalse(tracker.reflowEnded(), "no reflow left to end")
+    }
+
+    /// A reflow that settled at the bottom, or a view the reader left, needs no pull at its end.
+    func testAReflowEndingAtTheBottomPullsNothing() {
+        var tracker = tracker(seen: atBottom)
+        tracker.reflowStarted()
+        _ = tracker.observeMeasurement(Metrics(contentTop: -1200, contentHeight: 1700, viewportHeight: 500))
+        XCTAssertFalse(tracker.reflowEnded())
+
+        var left = self.tracker(seen: atBottom)
+        _ = left.observeMeasurement(Metrics(contentTop: -900, contentHeight: 2000, viewportHeight: 500))
+        left.reflowStarted()
+        XCTAssertFalse(left.reflowEnded())
     }
 
     /// A view the reader left stays where they left it: a reflow neither pulls nor repins it.
