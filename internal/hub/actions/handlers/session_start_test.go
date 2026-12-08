@@ -165,6 +165,30 @@ func TestAStartWithoutATargetRefusals(t *testing.T) {
 	wantStarts(t, le)
 }
 
+// #2720: a start without a target hands its session and brief (trimmed,
+// without the plan-first suffix) to NameSession; a target's start, a refused
+// start and a start the port fails name nothing.
+func TestAStartWithoutATargetIsNamedAfterItsBrief(t *testing.T) {
+	le := startEnv(t)
+	type named struct {
+		session int64
+		brief   string
+	}
+	var got []named
+	le.h.d.NameSession = func(session int64, brief string) { got = append(got, named{session, brief}) }
+	target := le.target(le.wb, 0, "Ship it")
+
+	wantOutcome(t, le.startOutcome(nil, startParams(le.wb, "new", true, "  Add a dark mode toggle  ")), wire.StatusApplied, "")
+	wantOutcome(t, le.startOutcome(&target, startParams(le.wb, "new", false, "Fix the login")), wire.StatusApplied, "")
+	wantOutcome(t, le.startOutcome(nil, startParams(le.wb, "new", false, "  ")), wire.StatusFailed, reasonInvalidParams)
+	le.lp.startErr = errors.New("launch refused")
+	wantOutcome(t, le.startOutcome(nil, startParams(le.wb, "new", false, "Fix it")), wire.StatusFailed, reasonWriteFailed)
+
+	if want := []named{{42, "Add a dark mode toggle"}}; !slices.Equal(got, want) {
+		t.Fatalf("named %v, want %v", got, want)
+	}
+}
+
 // #565: a start needs the owner's start grant, typing and the phone's own
 // toggle.
 func TestADeviceNotAllowedToStartSessionsFailsDeviceNotAllowed(t *testing.T) {
