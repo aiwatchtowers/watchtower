@@ -136,6 +136,29 @@ func TestLiveDecide_InstructionReadFailsDecidesWithout(t *testing.T) {
 	}
 }
 
+// An item carrying the contract fact is never decided without the owner's
+// instruction (it may keep such changes for him): a failed read fails the
+// attempt, the model is not called and the ask stays open.
+func TestLiveDecide_InstructionReadFailsContractItemRetried(t *testing.T) {
+	e := newTwinEnv(t)
+	gen := &replyGenerator{reply: sqliteReply}
+	e.liveDecide(gen)
+	askID, itemID := e.question("Which store for docs/inventory/workbench.md?")
+	_, err := e.db.Exec(`DROP TABLE watchman_instructions`)
+	e.must(err)
+	e.run()
+	it := e.item(itemID)
+	if it.State != "queued" || it.Attempts != 1 || !strings.Contains(it.Error, "instruction") {
+		t.Fatalf("item = %s attempts %d error %q, want a failed attempt naming the instruction", it.State, it.Attempts, it.Error)
+	}
+	if len(gen.users) != 0 {
+		t.Fatalf("model calls = %d, want none", len(gen.users))
+	}
+	if status, _ := e.askAnswer(askID); status != "open" {
+		t.Fatalf("ask = %s, want open", status)
+	}
+}
+
 // WATCHMAN-01: an instruction that asks for a main merge lifts nothing — the
 // merge permission parks main_ref and the model is never asked.
 func TestTwin_InstructionNeverLiftsHardLimit(t *testing.T) {

@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"watchtower/internal/askanswer"
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
@@ -120,7 +122,7 @@ func (e *reviewEnv) roundOf(itemID int64) int64 {
 	return id.Int64
 }
 
-func (e *reviewEnv) lines() []string {
+func (e *twinEnv) lines() []string {
 	e.port.mu.Lock()
 	defer e.port.mu.Unlock()
 	var out []string
@@ -142,9 +144,23 @@ func (e *reviewEnv) wantParkedReview(itemID int64, reason string) {
 			e.t.Fatalf("round %d approved by a parked review", r.ID)
 		}
 	}
-	if n := len(e.lines()); n != 0 {
-		e.t.Fatalf("%d lines delivered by a parked review", n)
+	if lines := e.lines(); len(lines) != 1 || lines[0] != codeParkLine(reason) {
+		e.t.Fatalf("lines = %q, want the park line %q", lines, codeParkLine(reason))
 	}
+	if it.Delivery != askanswer.DeliverySubmitted {
+		e.t.Fatalf("delivery = %q, want the park line's submitted", it.Delivery)
+	}
+}
+
+// codeParkLine and docParkLine are the lines a parked review tells its
+// session (spec 2026-12-08 §3), verbatim.
+func codeParkLine(reason string) string {
+	return "Watchman: the review of your changes waits for the owner (" + reason +
+		"). finish_session passes now — call it, with handover_ask_id for anything left."
+}
+
+func docParkLine(askID int64, reason string) string {
+	return fmt.Sprintf("Watchman: the review of ask #%d waits for the owner (%s). Keep working on what does not depend on it.", askID, reason)
 }
 
 func TestTwin_ReviewCodeApproveOnFeatureBase(t *testing.T) {
@@ -731,39 +747,68 @@ func TestTwin_ReviewDocLoopReopenedReleases(t *testing.T) {
 	}
 }
 
-// WATCHMAN-01: the twin never approves a change to a behavior contract or a
-// guard test — a diff touching docs/inventory/** parks without an Approve, a
-// plan naming a guard test parks without an approve verdict.
-func TestWATCHMAN01_TwinNeverApprovesContractChange(t *testing.T) {
-	t.Run("review_code", func(t *testing.T) {
+// WATCHMAN-01: in a handed session the twin decides a change to a behavior
+// contract or a guard test like any other (ask #2196) — a diff touching
+// docs/inventory/**, a diff editing a guard test's body and a plan naming
+// docs/inventory reach the model with the contract fact line and its
+// approve is honoured — while the other hard limits still park.
+func TestWATCHMAN01_TwinDecidesContractChange(t *testing.T) {
+	wantFact := func(t *testing.T, it watchman.Item, why string) {
+		t.Helper()
+		if !strings.Contains(it.Situation, contractFactHead) || !strings.Contains(it.Situation, why) {
+			t.Fatalf("situation lacks the contract fact (%q):\n%s", why, it.Situation)
+		}
+	}
+	t.Run("review_code touching docs/inventory", func(t *testing.T) {
 		e := newReviewEnv(t)
 		e.place.Paths = []string{"docs/inventory/watchman.md"}
 		e.place.Diff = "diff --git a/docs/inventory/watchman.md b/docs/inventory/watchman.md\n@@ -1 +1 @@\n-a\n+b\n"
 		itemID := e.queueReview()
 		e.run()
-		e.wantParkedReview(itemID, ProtectedReason)
-		if rounds := e.rounds(); len(rounds) != 1 || rounds[0].Status != "open" {
-			t.Fatalf("rounds = %+v, want the round left open", rounds)
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		if rounds := e.rounds(); len(rounds) != 1 || rounds[0].Outcome != db.ReviewOutcomeApproved {
+			t.Fatalf("rounds = %+v, want the round approved", rounds)
 		}
+		wantFact(t, e.decided[0], "docs/inventory/watchman.md")
 	})
-	t.Run("review_doc", func(t *testing.T) {
+	t.Run("review_code editing a guard test's body", func(t *testing.T) {
+		e := newReviewEnv(t)
+		e.place.Paths = []string{"internal/x/x_test.go"}
+		e.place.GuardEdit = "the change edits internal/x/x_test.go, which declares guard test TestProj21_Decider"
+		itemID := e.queueReview()
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		wantFact(t, e.decided[0], "TestProj21_Decider")
+	})
+	t.Run("review_doc naming docs/inventory", func(t *testing.T) {
 		e := newTwinEnv(t)
-		askID, itemID := e.reviewAsk(planDoc + "\n## Task 3\n\nRename TestProj14_FinishGate to read better.\n")
+		askID, itemID := e.reviewAsk(planDoc + "\n## Task 3\n\nDocs, inventory (docs/inventory/watchman.md), user guide.\n")
 		e.specReview(askID, "done", "", specResult(t))
 		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
 			return docDecision(ReviewApprove, watchman.TwinMarkReply{Key: "ag:1", State: "ok"}), nil
 		}
 		e.run()
-		it := e.item(itemID)
-		wantOutcome(t, it, OutcomeParked)
-		if it.ParkReason != ProtectedReason {
-			t.Fatalf("park reason = %q", it.ParkReason)
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		if status, ans := e.askAnswer(askID); status != "answered" || ans.Verdict != asks.VerdictApproved {
+			t.Fatalf("ask = %s %+v, want approved", status, ans)
 		}
-		if status, ans := e.askAnswer(askID); status != "open" || ans.Verdict == asks.VerdictApproved || len(e.marks(askID)) != 0 {
-			t.Fatalf("ask = %s %+v, want it left open for the owner", status, ans)
-		}
+		wantFact(t, e.decided[0], "docs/inventory")
 	})
-	t.Run("review_doc names a contract in the workbench inventory", func(t *testing.T) {
+	t.Run("review_doc naming a guard test", func(t *testing.T) {
+		e := newTwinEnv(t)
+		askID, itemID := e.reviewAsk(planDoc + "\n## Task 3\n\nRename TestProj14_FinishGate to read better.\n")
+		e.specReview(askID, "done", "", specResult(t))
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			return docDecision(ReviewApprove), nil
+		}
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		if status, ans := e.askAnswer(askID); status != "answered" || ans.Verdict != asks.VerdictApproved {
+			t.Fatalf("ask = %s %+v, want approved", status, ans)
+		}
+		wantFact(t, e.decided[0], "TestProj14_")
+	})
+	t.Run("review_doc naming a contract of the workbench inventory", func(t *testing.T) {
 		e := newTwinEnv(t)
 		wb, err := e.db.GetWorkbench(e.wb)
 		e.must(err)
@@ -772,25 +817,32 @@ func TestWATCHMAN01_TwinNeverApprovesContractChange(t *testing.T) {
 		e.must(os.WriteFile(filepath.Join(inv, "workbench.md"), []byte("## PROJ-14 — Finish gate\n"), 0o600))
 		askID, itemID := e.reviewAsk(planDoc + "\nPROJ-14: the finish gate waits for the twin.\n")
 		e.specReview(askID, "done", "", specResult(t))
-		defer func() {
-			if m := e.marks(askID); len(m) != 0 {
-				t.Errorf("marks = %+v, want none on a parked review", m)
-			}
-		}()
 		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
 			return docDecision(ReviewApprove), nil
 		}
 		e.run()
-		wantOutcome(t, e.item(itemID), OutcomeParked)
-		// changes is still the twin's to send.
-		e2 := newTwinEnv(t)
-		askID2, itemID2 := e2.reviewAsk(planDoc + "\nRename TestProj14_FinishGate.\n")
-		e2.specReview(askID2, "done", "", specResult(t))
-		e2.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
-			return docDecision(ReviewChanges), nil
-		}
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		wantFact(t, e.decided[0], "names a behavior contract")
+	})
+	t.Run("the other hard limits still park", func(t *testing.T) {
+		e := newReviewEnv(t)
+		e.place.Paths = []string{"docs/inventory/watchman.md"}
+		e.place.Unchecked = "the diff is truncated"
+		itemID := e.queueReview()
+		e.run()
+		e.wantParkedReview(itemID, reasonDiffUnchecked)
+
+		e2 := newReviewEnv(t)
+		e2.place.Paths = []string{"docs/inventory/watchman.md"}
+		e2.twin.d.PRBase = nil
+		itemID = e2.queueReview()
 		e2.run()
-		wantOutcome(t, e2.item(itemID2), OutcomeChanges)
+		e2.wantParkedReview(itemID, reasonPRBaseUnknown)
+
+		e3 := newTwinEnv(t)
+		askID, itemID := e3.question("Push the docs/inventory edit to main now?")
+		e3.run()
+		e3.wantParked(askID, itemID, "a push or rebase onto main")
 	})
 }
 
@@ -923,6 +975,9 @@ func TestTwin_ReviewCodeKeptMovingParks(t *testing.T) {
 	if it.ParkReason != reasonKeptMoving {
 		t.Fatalf("park reason = %q", it.ParkReason)
 	}
+	if lines := e.lines(); len(lines) != 1 || lines[0] != codeParkLine(reasonKeptMoving) {
+		t.Fatalf("lines = %q, want the park line once", lines)
+	}
 	for _, r := range e.rounds() {
 		if r.Outcome == db.ReviewOutcomeApproved {
 			t.Fatalf("round %d approved", r.ID)
@@ -962,12 +1017,23 @@ func TestTwin_ReviewCodeFailuresAndAMoveDoNotPark(t *testing.T) {
 }
 
 // A review ask's document lives in one bench folder (DocFolderID): the twin
-// reads that folder's inventory, never only the home folder's, and parks an
-// approve when the recorded folder cannot be resolved (#2003).
+// reads that folder's inventory, never only the home folder's, for the
+// contract fact line; a recorded folder that cannot be resolved gives the
+// "inventory unreadable" fact line and never parks (#2003, #2706).
 func TestTwin_ReviewDocUsesTheDocFoldersInventory(t *testing.T) {
 	contract := planDoc + "\nHUB-03: the relay keeps one socket.\n"
 	approve := func(context.Context, watchman.Item) (watchman.Decision, error) {
 		return docDecision(ReviewApprove), nil
+	}
+	// approved checks the approve went through with the fact line want
+	// ("" for none).
+	approved := func(e *twinEnv, itemID int64, want string) {
+		e.t.Helper()
+		wantOutcome(e.t, e.item(itemID), OutcomeApproved)
+		s := e.decided[0].Situation
+		if want == "" && strings.Contains(s, contractFactHead) || want != "" && !strings.Contains(s, want) {
+			e.t.Fatalf("situation = %q, want fact %q", s, want)
+		}
 	}
 	t.Run("the contract lives only in the doc's folder", func(t *testing.T) {
 		e := newTwinEnv(t)
@@ -986,7 +1052,7 @@ func TestTwin_ReviewDocUsesTheDocFoldersInventory(t *testing.T) {
 		e.specReview(askID, "done", "", specResult(t))
 		e.decideFn = approve
 		e.run()
-		wantOutcome(t, e.item(itemID), OutcomeParked)
+		approved(e, itemID, "names a behavior contract")
 	})
 	t.Run("the folder row is there but the folder is not on disk", func(t *testing.T) {
 		e := newTwinEnv(t)
@@ -1002,7 +1068,7 @@ func TestTwin_ReviewDocUsesTheDocFoldersInventory(t *testing.T) {
 		e.specReview(askID, "done", "", specResult(t))
 		e.decideFn = approve
 		e.run()
-		wantOutcome(t, e.item(itemID), OutcomeParked)
+		approved(e, itemID, inventoryUnreadableFact)
 	})
 	t.Run("a present folder without an inventory has no contracts", func(t *testing.T) {
 		e := newTwinEnv(t)
@@ -1017,7 +1083,7 @@ func TestTwin_ReviewDocUsesTheDocFoldersInventory(t *testing.T) {
 		e.specReview(askID, "done", "", specResult(t))
 		e.decideFn = approve
 		e.run()
-		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		approved(e, itemID, "")
 	})
 	t.Run("the recorded folder is not this bench's", func(t *testing.T) {
 		e := newTwinEnv(t)
@@ -1036,6 +1102,246 @@ func TestTwin_ReviewDocUsesTheDocFoldersInventory(t *testing.T) {
 		e.specReview(askID, "done", "", specResult(t))
 		e.decideFn = approve
 		e.run()
-		wantOutcome(t, e.item(itemID), OutcomeParked)
+		approved(e, itemID, inventoryUnreadableFact)
 	})
+}
+
+// The `owner` choice (D5) is offered only on an item carrying the contract
+// fact line; choosing it parks the item with the goal reason.
+func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
+	owner := func(context.Context, watchman.Item) (watchman.Decision, error) {
+		return reviewDecision(ChoiceOwner), nil
+	}
+	t.Run("review_code without the fact keeps two options", func(t *testing.T) {
+		e := newReviewEnv(t)
+		e.queueReview()
+		e.run()
+		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges}) || strings.Contains(got.Situation, contractFactHead) {
+			t.Fatalf("Decide item = %+v, want approve/changes and no fact line", got)
+		}
+	})
+	t.Run("review_code with the fact parks on owner", func(t *testing.T) {
+		e := newReviewEnv(t)
+		e.place.Paths = []string{"docs/inventory/watchman.md"}
+		e.decideFn = owner
+		itemID := e.queueReview()
+		e.run()
+		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges, ChoiceOwner}) {
+			t.Fatalf("options = %q, want approve/changes/owner", got.Options)
+		}
+		e.wantParkedReview(itemID, reasonGoalLeavesToOwner)
+		if rounds := e.rounds(); len(rounds) != 1 || rounds[0].Status != "open" {
+			t.Fatalf("rounds = %+v, want the round left open for the owner", rounds)
+		}
+		if !slices.Equal(ReviewOptions, []string{ReviewApprove, ReviewChanges}) {
+			t.Fatalf("ReviewOptions changed to %q", ReviewOptions)
+		}
+	})
+	t.Run("review_code: the fact line comes right after the first line", func(t *testing.T) {
+		place := ReviewPlace{Paths: []string{"docs/inventory/x.md"}, Overview: strings.Repeat("long overview ", 4000)}
+		s := reviewSituation(strings.Repeat("summary ", 4000), place, contractFact(place))
+		lines := strings.SplitN(s, "\n\n", 3)
+		if len(lines) < 2 || !strings.HasPrefix(lines[1], contractFactHead) {
+			t.Fatalf("second paragraph = %q, want the fact line", lines[1])
+		}
+	})
+	t.Run("review_doc without the fact keeps two options", func(t *testing.T) {
+		e := newTwinEnv(t)
+		askID, itemID := e.reviewAsk(planDoc)
+		e.specReview(askID, "done", "", specResult(t))
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+			return docDecision(ReviewApprove), nil
+		}
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeApproved)
+		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges}) || strings.Contains(got.Situation, contractFactHead) {
+			t.Fatalf("Decide item = %+v, want approve/changes and no fact line", got)
+		}
+	})
+	t.Run("review_doc with the fact parks on owner", func(t *testing.T) {
+		e := newTwinEnv(t)
+		askID, itemID := e.reviewAsk(planDoc + "\nRename TestProj14_FinishGate.\n")
+		e.specReview(askID, "done", "", specResult(t))
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return docDecision(ChoiceOwner), nil }
+		e.run()
+		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges, ChoiceOwner}) ||
+			!strings.Contains(got.Situation, "TestProj14_") {
+			t.Fatalf("Decide item = %+v, want approve/changes/owner and the guard-test fact", got)
+		}
+		it := e.item(itemID)
+		wantOutcome(t, it, OutcomeParked)
+		if it.ParkReason != reasonGoalLeavesToOwner {
+			t.Fatalf("park reason = %q", it.ParkReason)
+		}
+		if status, _ := e.askAnswer(askID); status != "open" || len(e.marks(askID)) != 0 {
+			t.Fatalf("ask = %s with %d marks, want it left open for the owner", status, len(e.marks(askID)))
+		}
+		if lines := e.lines(); len(lines) != 1 || lines[0] != docParkLine(askID, reasonGoalLeavesToOwner) {
+			t.Fatalf("lines = %q, want the document park line", lines)
+		}
+	})
+}
+
+// A document review parked for any reason tells the session too: findings
+// it cannot read park it.
+func TestTwin_ReviewDocParkTellsSession(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAsk(planDoc)
+	e.specReview(askID, "done", "", "{not json")
+	e.run()
+	it := e.item(itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonFindingsUnread {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 1 || lines[0] != docParkLine(askID, reasonFindingsUnread) {
+		t.Fatalf("lines = %q, want the document park line", lines)
+	}
+	if status, _ := e.askAnswer(askID); status != "open" {
+		t.Fatalf("ask = %s, want it left open for the owner", status)
+	}
+}
+
+// A document review the owner answers while the twin decides is his: the
+// twin's park loses the race (owner_first) and nothing is told (WATCHMAN-02).
+func TestTwin_ReviewDocParkLosesToOwnerAnswer(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAsk(planDoc + "\nRename TestProj14_FinishGate.\n")
+	e.specReview(askID, "done", "", specResult(t))
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"verdict":"approved"}' WHERE id = ?`, askID)
+		e.must(err)
+		return docDecision(ChoiceOwner), nil
+	}
+	e.run()
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A round the owner sends while the twin decides is his: the twin's park
+// finishes owner_first and nothing is told (the finish gate keys off his
+// round now).
+func TestTwin_ReviewCodeParkLosesToOwnerRound(t *testing.T) {
+	e := newReviewEnv(t)
+	e.twin.d.PRBase = nil // the Approve parks: reasonPRBaseUnknown
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`UPDATE review_rounds SET status = 'sent' WHERE session_id = ? AND status = 'open'`, e.session)
+		e.must(err)
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	e.run()
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A kept-moving park whose session got the owner's round meanwhile is his:
+// owner_first, nothing told (the finish gate keys off his round now).
+func TestTwin_ReviewCodeKeptMovingLosesToOwnerRound(t *testing.T) {
+	e := newReviewEnv(t)
+	tree := 1
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.baseMu.Lock()
+		tree++
+		e.place.Round.TreeSHA = fmt.Sprintf("t%d", tree)
+		last := tree == MaxMoves+1
+		e.baseMu.Unlock()
+		if last { // the owner sends his round while the last move happens
+			_, err := e.db.Exec(`UPDATE review_rounds SET status = 'sent' WHERE session_id = ? AND status = 'open'`, e.session)
+			e.must(err)
+		}
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	for i := 1; i <= MaxMoves; i++ {
+		_, err := e.db.Exec(`UPDATE watchman_items SET not_before = NULL WHERE id = ?`, itemID)
+		e.must(err)
+		e.run()
+	}
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A park line the session cannot take now (a permission prompt) is dropped,
+// never typed by a later delivery pass.
+func TestTwin_ReviewParkLineNeverHeld(t *testing.T) {
+	e := newReviewEnv(t)
+	e.twin.d.PRBase = nil
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_state = 'approval', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+	itemID := e.queueReview()
+	e.run()
+	if it := e.item(itemID); it.Outcome != OutcomeParked || it.Delivery != askanswer.DeliveryHeld {
+		t.Fatalf("item = %s %q, want parked with delivery held", it.Outcome, it.Delivery)
+	}
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+	e.twin.d.Answerer.DeliverHeld(context.Background())
+	if n := e.port.delivered(); n != 0 {
+		t.Fatalf("%d lines typed later, want none", n)
+	}
+}
+
+// A park line that does not reach the session is recorded and never tried
+// again; the item stays parked, and the stall watch pings the stopped
+// session (spec 2026-12-08 §3: the line lost, the watch is the backstop) —
+// the state of session 374: a held handover of an ask the twin answered.
+func TestTwin_ReviewParkLineLostStallPings(t *testing.T) {
+	for _, c := range []struct {
+		name, port, outcome string // port: what the session-host answers
+		gone                bool
+	}{{"cannot type", askanswer.DeliverNoPasteMode, askanswer.DeliveryCannotType, false}, {"no session", "", askanswer.DeliveryNoSession, true}} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.twin.d.PRBase = nil // the Approve parks: reasonPRBaseUnknown
+			askID, _ := e.fileAsk(asks.KindQuestion, "Left: the CSV import", oneQuestion, "ask")
+			_, err := e.db.Exec(`UPDATE owner_asks SET status = 'delivered', answer = '{"note":"ok"}' WHERE id = ?`, askID)
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'answered' WHERE ref_kind = 'ask' AND ref_id = ?`, askID)
+			e.must(err)
+			_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, error, created_at)
+				VALUES (?, ?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, e.wb, e.session, e.target, askID, db.WatchmanHandoverHeld,
+				time.Now().Format(time.RFC3339Nano))
+			e.must(err)
+			itemID := e.queueReview()
+			e.port.mu.Lock()
+			e.port.outcome = c.port
+			if c.gone {
+				e.port.live[e.session] = false
+			}
+			e.port.mu.Unlock()
+			e.run()
+			it := e.item(itemID)
+			wantOutcome(t, it, OutcomeParked)
+			if it.ParkReason != reasonPRBaseUnknown || it.Delivery != c.outcome {
+				t.Fatalf("item = %+v, want parked %q with delivery %q", it, reasonPRBaseUnknown, c.outcome)
+			}
+			e.port.mu.Lock()
+			e.port.outcome, e.port.live[e.session] = "", true
+			sent := len(e.port.lines)
+			e.port.mu.Unlock()
+			e.run()
+			if n := e.port.delivered(); n != sent {
+				t.Fatalf("the park line was tried again (%d lines, want %d)", n, sent)
+			}
+			e.stallTwin().CheckStalls(context.Background())
+			if lines := e.lines(); len(lines) != sent+1 || lines[sent] != StallPing {
+				t.Fatalf("lines = %q, want the stall ping last", lines)
+			}
+		})
+	}
 }

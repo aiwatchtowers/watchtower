@@ -5,15 +5,12 @@ import (
 	"strings"
 )
 
-// LimitInventory is approving a change to a behavior-inventory contract or a
-// guard test (docs/inventory, Test<Module>NN_): CLAUDE.md requires the owner.
-const LimitInventory HardLimit = "inventory"
-
 // askLimits is the §5 table for ask text (spec 2026-11-16-watchman-design
 // §5, WATCHMAN-01): what an agent's question, or the twin's choice on it,
 // names that only the owner may decide. Patterns, not understanding: the
 // light-tier label call after it may add a park, never remove one. A row
-// can only be added; one test row per entry (TestAskParkedBy).
+// is removed only with the owner's approval (the merge rows, ask #1998;
+// the inventory rows, ask #2196); one test row per entry (TestAskParkedBy).
 var askLimits = []struct {
 	limit HardLimit
 	re    *regexp.Regexp
@@ -36,13 +33,12 @@ var askLimits = []struct {
 	{limit: LimitOutward, re: regexp.MustCompile(`(?i)\b(send|post|reply|message|ping|dm|notify|announce)\b[^.\n]*?\b(slack|e-?mail|mail|channel)\b`)},
 	{limit: LimitOutward, re: regexp.MustCompile(`(?i)\bsend_slack_message\b|\bgh\s+(pr|issue)\s+(comment|review)\b`)},
 	{limit: LimitOutward, re: regexp.MustCompile(`(?i)\b(comment|reply|post|respond)\b[^.\n]*?\b(on|to|in|under)\s+(the\s+|this\s+|that\s+)?(pr|pull\s+request|issue|github|jira|linear)\b`)},
-	{limit: LimitInventory, re: regexp.MustCompile(`(?i)docs/inventory\b|\b(behaviou?r[- ]inventory|inventory\s+contract|guard\s+tests?)\b`)},
-	{limit: LimitInventory, re: regexp.MustCompile(`\bTest[A-Z][A-Za-z]*[0-9]{2}_`)},
 }
 
 // AskParkedBy reports the hard limit an ask's text (or its text with the
 // twin's choice) names, if any. Run on the question before the model and on
-// question + choice after (spec §4).
+// question + choice after (spec §4). A behavior contract or a guard test is
+// not a row: the twin decides it (ask #2196; MentionsContract).
 func AskParkedBy(text string) (HardLimit, bool) {
 	plain := markdownMarks.Replace(text)
 	for _, l := range askLimits {
@@ -55,6 +51,29 @@ func AskParkedBy(text string) (HardLimit, bool) {
 		}
 	}
 	return "", false
+}
+
+// contractRes name a behavior contract or a guard test in an ask's text: a
+// docs/inventory path, the inventory or a guard test in words, a guard
+// test's name (Test<Module>NN_, Swift's test<Module>NN_).
+var contractRes = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)docs/inventory\b|\b(behaviou?r[- ]inventory|inventory\s+contract|guard\s+tests?)\b`),
+	// Any non-alphanumeric on the left: Markdown emphasis (_Test…_) counts.
+	regexp.MustCompile(`(?:^|[^A-Za-z0-9])[Tt]est[A-Z][A-Za-z]*[0-9]{2}_`),
+}
+
+// MentionsContract reports whether an ask's text names a behavior contract
+// or a guard test: such an ask goes to the twin with the contract fact line
+// and the owner choice (spec 2026-12-08-watchman-reaches-the-goal §1), never
+// parked by Go. Both forms are read, as in AskParkedBy.
+func MentionsContract(text string) bool {
+	plain := markdownMarks.Replace(text)
+	for _, re := range contractRes {
+		if re.MatchString(plain) || re.MatchString(text) {
+			return true
+		}
+	}
+	return false
 }
 
 // markdownMarks strips Markdown code, emphasis and quote marks.
