@@ -1215,14 +1215,21 @@ extension AutomationsViewModelTests {
         var toggleWhileUp: AutomationCallResult?
         var busyAfterRun: AutomationsViewModel.Operation?
         var dryAfterRun: AutomationsViewModel.DryRunState?
+        let scripted = try XCTUnwrap(self.runner)
+        var busyAfterAnswer: AutomationsViewModel.Operation?
         presenter.onPresent = { model, submit in
             busyWhileUp = vm.busy[id]
             dryWhileUp = vm.dryRuns[id]
             toggleWhileUp = await vm.setEnabled(id, false)
             model.setText("WT", for: "project")
-            _ = await submit(model.payload())
+            scripted.hold("dry-run")
+            let attempt = Task { await submit(model.payload()) }
+            await scripted.untilHolding()
             busyAfterRun = vm.busy[id]
             dryAfterRun = vm.dryRuns[id]
+            scripted.release()
+            _ = await attempt.value
+            busyAfterAnswer = vm.busy[id]
         }
 
         await vm.dryRun(id)
@@ -1230,8 +1237,9 @@ extension AutomationsViewModelTests {
         XCTAssertNil(busyWhileUp)
         XCTAssertNil(dryWhileUp, "no running dry run behind the form")
         XCTAssertNotEqual(toggleWhileUp, .busy, "other actions stay on")
-        XCTAssertEqual(busyAfterRun, .dryRunning)
+        XCTAssertEqual(busyAfterRun, .dryRunning, "busy while the CLI call is on its way")
         XCTAssertEqual(dryAfterRun, .running)
+        XCTAssertNil(busyAfterAnswer, "free again once the call answered")
         XCTAssertNil(vm.busy[id])
     }
 
@@ -1286,6 +1294,33 @@ extension AutomationsViewModelTests {
         XCTAssertTrue(answer?.hasPrefix("Wait for") ?? false, "got \(String(describing: answer))")
         XCTAssertFalse(submitting, "Run works again")
         XCTAssertFalse(scripted.invocations.contains { $0[1] == "run" })
+    }
+
+    /// The card holds the automation only while one Run's CLI call is on its
+    /// way: after a refusal the card is free, and the retry runs.
+    func testRefusedFormRunFreesTheCardForTheRetry() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let scripted = try XCTUnwrap(self.runner)
+        scripted.on("run") { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed") }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var busyAfterRefusal: AutomationsViewModel.Operation?
+        var retry: String? = "not sent"
+        presenter.onPresent = { model, submit in
+            model.setText("WT", for: "project")
+            _ = await submit(model.payload())
+            busyAfterRefusal = vm.busy[id]
+            scripted.on("run") { _ in Self.json(Self.runJSON) }
+            retry = await submit(model.payload())
+        }
+
+        let result = await vm.runNow(id)
+
+        XCTAssertNil(busyAfterRefusal, "a refused attempt frees the card")
+        XCTAssertNil(retry)
+        XCTAssertEqual(result, .done)
+        XCTAssertNil(vm.busy[id])
     }
 
     /// D15 for a built-in (the card's and the Inbox's Run Now both use

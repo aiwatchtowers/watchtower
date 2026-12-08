@@ -33,6 +33,17 @@ package final class AutomationsViewModel {
     /// The CLI call in flight for an automation; at most one at a time.
     package enum Operation: Equatable, Sendable {
         case running, dryRunning, enabling, deleting, cancelling
+
+        /// A change to the automation (turn on/off, delete, cancel): a manual
+        /// run waits for it. A run or dry run in flight holds nothing — a
+        /// run without a form coalesces in the CLI (AUTO-09), one with a
+        /// form queues its own (D5).
+        package var holdsRuns: Bool {
+            switch self {
+            case .enabling, .deleting, .cancelling: true
+            case .running, .dryRunning: false
+            }
+        }
     }
 
     /// How many runs the card's history shows.
@@ -828,20 +839,28 @@ package final class AutomationsViewModel {
     }
 
     /// Quick run's start (palette, tray) of `subject` through the launcher,
-    /// under the same per-automation rule as the card: Run takes the
-    /// automation (`busy`) for its CLI call; while another change to it is
-    /// on its way, a form says to wait and a run without one throws `Held`.
+    /// under the same per-automation rule as the card: while a change to it
+    /// is on its way (`Operation.holdsRuns`), a form says to wait and a run
+    /// without one throws `Held`; a run already on its way lets it through.
+    /// An idle automation is taken (`busy`) for each CLI call only: a
+    /// refused Run frees it, so the retry in the same form goes through.
     package func quickRun(_ subject: StartFormSubject) async throws -> AutomationRunLauncher.Outcome {
         let id = subject.id
         var took = false
-        defer { if took, busy[id] == .running { busy[id] = nil } }
-        return try await launcher.run(subject) { [weak self] in
+        let letGo = { @MainActor [weak self] in
+            if took, self?.busy[id] == .running { self?.busy[id] = nil }
+            took = false
+        }
+        defer { letGo() }
+        return try await launcher.run(subject, onSubmit: { [weak self] in
             guard let self else { return nil }
-            if let other = busy[id] { return Self.waitMessage(other) }
+            if let other = busy[id] {
+                return other.holdsRuns ? Self.waitMessage(other) : nil
+            }
             busy[id] = .running
             took = true
             return nil
-        }
+        }, onAttemptEnd: letGo)
     }
 
     /// A start form's Run while `other` is on its way on the same automation.
@@ -943,14 +962,21 @@ package final class AutomationsViewModel {
             if busy[id] == operation { busy[id] = nil }
             formUp()
         }
-        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered) { [weak self] in
-            // Run takes the card back; another change on its way holds the
-            // form instead (nothing sent, the owner retries).
-            if let other = self?.busy[id], other != operation { return Self.waitMessage(other) }
-            self?.busy[id] = operation
+        // Each Run takes the card for its CLI call only (a refusal frees it
+        // for the retry); a change on its way holds the form instead.
+        var took = false
+        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered, onSubmit: { [weak self] in
+            if let other = self?.busy[id], other != operation, other.holdsRuns { return Self.waitMessage(other) }
+            if self?.busy[id] == nil {
+                self?.busy[id] = operation
+                took = true
+            }
             sent()
             return nil
-        }
+        }, onAttemptEnd: { [weak self] in
+            if took, self?.busy[id] == operation { self?.busy[id] = nil }
+            took = false
+        })
     }
 
     @discardableResult

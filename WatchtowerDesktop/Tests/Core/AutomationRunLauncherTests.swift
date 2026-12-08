@@ -129,6 +129,25 @@ final class AutomationRunLauncherTests: XCTestCase {
         XCTAssertEqual(runner.invocations.count, 2)
     }
 
+    /// Every refusal is a new scroll request, the same text twice included:
+    /// the form brings each one into view.
+    func testEachRefusalBumpsTheScrollToken() async throws {
+        let (launcher, runner, presenter) = launcher()
+        runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed; run it again")
+        var tokens: [Int] = []
+        presenter?.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+            tokens.append(model.refusals)
+            _ = await submit(model.payload())
+            tokens.append(model.refusals)
+        }
+
+        _ = try await launcher.run(subject())
+
+        XCTAssertEqual(tokens, [1, 2], "two identical refusals, two scroll requests")
+    }
+
     /// A press while the form cannot run (a required field empty, a number
     /// that does not parse) sends nothing: a bad number is never dropped and
     /// replaced by its default.

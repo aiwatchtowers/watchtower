@@ -41,8 +41,9 @@ struct StartFormView: View {
                     }
                     .padding(Stroke.selection) // room for the focus ring
                 }
-                .onChange(of: model.inlineError) { _, error in
-                    guard let target = Self.scrollTarget(inlineError: error) else { return }
+                // Each refusal (the same text again included) bumps the token.
+                .onChange(of: model.refusals) {
+                    guard let target = Self.scrollTarget(inlineError: model.inlineError) else { return }
                     withAnimation { proxy.scrollTo(target, anchor: .bottom) }
                 }
             }

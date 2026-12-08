@@ -500,12 +500,74 @@ final class QuickRunCenterTests: XCTestCase {
     }
 }
 
+extension QuickRunCenterTests {
+    /// The automation is held only while one Run's CLI call is on its way:
+    /// after a refusal the form stays up with the automation free, and the
+    /// corrected retry in the same form runs.
+    func testRefusedFormRunFreesTheAutomationForTheRetry() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed; run it again")
+        let presenter = RecordingStartFormPresenter()
+        let (center, vm) = make(runner, presenter: presenter)
+        let report = try row(center, id)
+        let runID = try queueRun(id)
+        var busyAfterRefusal: AutomationsViewModel.Operation?
+        var retry: String? = "not sent"
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+            busyAfterRefusal = vm.busy[id]
+            runner.shouldThrow = nil
+            retry = await submit(model.payload())
+        }
+
+        let outcome = await center.activate(report, origin: .palette)
+
+        XCTAssertNil(busyAfterRefusal, "a refused attempt frees the automation")
+        XCTAssertNil(retry, "the retry ran")
+        XCTAssertEqual(outcome, .started(runID: runID))
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// A run already on its way (the card's) does not hold a palette run of
+    /// a recipe without a form: it reaches the CLI, which coalesces it (AUTO-09).
+    func testRunInFlightLetsAFormlessQuickRunCoalesce() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "digest", name: "Digest") }
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1, coalesced: true))
+        let gate = HeldCall()
+        runner.onRun = { args in
+            if args.count > 1, args[1] == "run" { await gate.holdFirst() }
+        }
+        let (center, vm) = make(runner)
+        let digest = try row(center, id)
+        let card = Task { await vm.runNow(id) }
+        await gate.untilHeld()
+        XCTAssertEqual(vm.busy[id], .running)
+
+        let outcome = await center.activate(digest, origin: .palette)
+        await gate.release()
+        _ = await card.value
+
+        XCTAssertEqual(outcome, .coalesced(runID: 1))
+        XCTAssertEqual(runner.invocations.filter { $0.count > 1 && $0[1] == "run" }.count, 2)
+        XCTAssertNil(center.lastError)
+    }
+}
+
 /// One held CLI call: `hold()` waits until `release()`; `untilHeld()`
 /// returns once a call waits — signals, no clock.
 private actor HeldCall {
     private var held: CheckedContinuation<Void, Never>?
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var released = false
+    private var calls = 0
+
+    /// Holds only the first call; later ones go straight through.
+    func holdFirst() async {
+        calls += 1
+        if calls == 1 { await hold() }
+    }
 
     func hold() async {
         guard !released else { return }

@@ -96,6 +96,17 @@ package final class StartFormModel {
     /// The CLI's refusal of the last Run (or why Run sent nothing), shown
     /// under the form; cleared when a Run starts.
     package var inlineError: String?
+    /// Bumped on every refusal, the same text twice included: the form
+    /// scrolls the refusal into view on each change.
+    package private(set) var refusals = 0
+
+    /// Run was refused (by the CLI, or before sending): `message` shows
+    /// under the form and is scrolled into view.
+    package func refuse(_ message: String) {
+        inlineError = message
+        refusals += 1
+    }
+
     /// Above the buttons: "Finish this form first" (a second manual run while
     /// this form is up, D15); the next edit clears it.
     package var notice: String?
