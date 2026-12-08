@@ -341,6 +341,33 @@ func TestSendSlackMessage_DisabledAccountIsNotSentFrom(t *testing.T) {
 	assert.Equal(t, "failed", row.Status)
 	assert.Contains(t, row.Error, "disabled or removed")
 	assert.Empty(t, env.sender.posts)
+	// Board #1237: no Retry can send from a disabled workspace, so the row
+	// closes itself — settled, off the Inbox, never run again.
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.True(t, strings.HasPrefix(row.Error, SlackNotSentPrefix))
+}
+
+// TestSendSlackMessage_RemovedOrMissingWorkspaceSettles (board #1237): a
+// removed or no longer existing workspace settles the row the same way.
+func TestSendSlackMessage_RemovedOrMissingWorkspaceSettles(t *testing.T) {
+	env := newSlackSendEnv(t)
+	rc, err := env.propose(t, `{"channel":"#ops","text":"hi","reason":"r"}`)
+	require.NoError(t, err)
+	require.NoError(t, env.d.SetSlackAccountRemoved(env.acme))
+	row := approveAndApply(t, env, rc.ActionID)
+	assert.Equal(t, "failed", row.Status)
+	assert.NotEmpty(t, row.DismissedAt)
+
+	env2 := newSlackSendEnv(t)
+	rc, err = env2.propose(t, `{"channel":"#ops","text":"hi","reason":"r"}`)
+	require.NoError(t, err)
+	_, err = env2.d.Exec(`UPDATE agent_actions SET args_json = json_set(args_json, '$.target.account_id', 9999) WHERE id = ?`, rc.ActionID)
+	require.NoError(t, err)
+	row = approveAndApply(t, env2, rc.ActionID)
+	assert.Equal(t, "failed", row.Status)
+	assert.Contains(t, row.Error, "is gone")
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.Empty(t, env2.sender.posts)
 }
 
 // failOnce lands a row in `failed` the way a timed-out post would.

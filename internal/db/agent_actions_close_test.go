@@ -1,0 +1,271 @@
+package db
+
+import (
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const testTS = "2006-01-02T15:04:05Z"
+
+// ageAction backdates row id: created_at, and applied_at for a failed row.
+func ageAction(t *testing.T, d *DB, id int64, at time.Time) {
+	t.Helper()
+	ts := at.UTC().Format(testTS)
+	_, err := d.Exec(`UPDATE agent_actions SET created_at = ?,
+		applied_at = CASE WHEN status = 'failed' THEN ? ELSE applied_at END WHERE id = ?`, ts, ts, id)
+	require.NoError(t, err)
+}
+
+func insertAction(t *testing.T, d *DB, a AgentAction) int64 {
+	t.Helper()
+	if a.ArgsJSON == "" {
+		a.ArgsJSON = `{}`
+	}
+	id, err := d.InsertAgentAction(a)
+	require.NoError(t, err)
+	return id
+}
+
+func getAction(t *testing.T, d *DB, id int64) *AgentAction {
+	t.Helper()
+	row, err := d.GetAgentAction(id)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	return row
+}
+
+func countAwaiting(t *testing.T, d *DB, id int64) int {
+	t.Helper()
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+AwaitingOwnerClause, id).Scan(&n))
+	return n
+}
+
+// TestRejectAgentAction_KeepsAFailedRowsError: a failed row closed by the
+// owner lands rejected with its error kept; a pending one with none; a
+// dismissed failed row, an applied, approved or executing row never moves.
+func TestRejectAgentAction_KeepsAFailedRowsError(t *testing.T) {
+	d := openTestDB(t)
+	pending := insertAction(t, d, AgentAction{Tool: "x"})
+	failed := insertAction(t, d, AgentAction{Tool: "x", Status: "failed"})
+	_, err := d.Exec(`UPDATE agent_actions SET error = 'boom' WHERE id = ?`, failed)
+	require.NoError(t, err)
+
+	ok, err := d.RejectAgentAction(failed, []string{"pending", "failed"})
+	require.NoError(t, err)
+	assert.True(t, ok)
+	row := getAction(t, d, failed)
+	assert.Equal(t, "rejected", row.Status)
+	assert.Equal(t, "boom", row.Error, "the failure stays on the record")
+	assert.NotEmpty(t, row.DecidedAt)
+	assert.Zero(t, countAwaiting(t, d, failed))
+
+	ok, err = d.RejectAgentAction(pending, []string{"pending", "failed"})
+	require.NoError(t, err)
+	assert.True(t, ok)
+	row = getAction(t, d, pending)
+	assert.Equal(t, "rejected", row.Status)
+	assert.Empty(t, row.Error)
+
+	for _, status := range []string{"applied", "approved", "executing", "rejected"} {
+		id := insertAction(t, d, AgentAction{Tool: "x", Status: status})
+		ok, err := d.RejectAgentAction(id, []string{"pending", "failed"})
+		require.NoError(t, err)
+		assert.False(t, ok, status)
+		assert.Equal(t, status, getAction(t, d, id).Status)
+	}
+	dismissed := insertAction(t, d, AgentAction{Tool: "x", Status: "failed"})
+	_, err = d.DismissAgentAction(dismissed, "")
+	require.NoError(t, err)
+	ok, err = d.RejectAgentAction(dismissed, []string{"failed"})
+	require.NoError(t, err)
+	assert.False(t, ok, "a dismissed failed row is settled")
+	assert.Equal(t, "failed", getAction(t, d, dismissed).Status)
+}
+
+// TestSettleAgentAction_ClosesAsASettledFailure: the row lands failed with
+// the reason and dismissed_at stamped, so nothing waits on the owner.
+func TestSettleAgentAction_ClosesAsASettledFailure(t *testing.T) {
+	d := openTestDB(t)
+	id := insertAction(t, d, AgentAction{Tool: "x", Status: "executing"})
+	var refs []string
+	d.SetApprovalHook(func(ref string) { refs = append(refs, ref) })
+	ok, err := d.SettleAgentAction(id, []string{"executing"}, "gone for good")
+	require.NoError(t, err)
+	assert.True(t, ok)
+	row := getAction(t, d, id)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "gone for good", row.Error)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.NotEmpty(t, row.AppliedAt)
+	assert.Zero(t, countAwaiting(t, d, id))
+	assert.Equal(t, []string{ActionRef(id)}, refs)
+
+	ok, err = d.SettleAgentAction(id, []string{"executing"}, "again")
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+// TestCloseStaleAgentActions_ExpiresAfterMaxWait: a pending row older than
+// the wait, and a failed row whose failure is older, close as settled
+// failures; a row on the boundary's young side, and every row not waiting on
+// the owner, are untouched.
+func TestCloseStaleAgentActions_ExpiresAfterMaxWait(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	cutoff := now.Add(-ApprovalMaxWait)
+
+	oldPending := insertAction(t, d, AgentAction{Tool: "create_target"})
+	ageAction(t, d, oldPending, cutoff.Add(-time.Second))
+	youngPending := insertAction(t, d, AgentAction{Tool: "create_target"})
+	ageAction(t, d, youngPending, cutoff.Add(time.Second))
+	oldFailed := insertAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
+	_, err := d.Exec(`UPDATE agent_actions SET error = 'jira said no' WHERE id = ?`, oldFailed)
+	require.NoError(t, err)
+	ageAction(t, d, oldFailed, cutoff.Add(-time.Hour))
+	// Proposed long ago, failed yesterday: its wait starts at the failure.
+	recentFailure := insertAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
+	ageAction(t, d, recentFailure, cutoff.Add(-time.Hour))
+	_, err = d.Exec(`UPDATE agent_actions SET applied_at = ? WHERE id = ?`, now.Add(-24*time.Hour).Format(testTS), recentFailure)
+	require.NoError(t, err)
+
+	untouched := map[int64]string{}
+	for _, status := range []string{"approved", "executing", "applied", "rejected"} {
+		id := insertAction(t, d, AgentAction{Tool: "create_target", Status: status})
+		ageAction(t, d, id, cutoff.Add(-48*time.Hour))
+		untouched[id] = status
+	}
+
+	var refs []string
+	d.SetApprovalHook(func(ref string) { refs = append(refs, ref) })
+	closed, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{oldPending, oldFailed}, closed)
+	assert.ElementsMatch(t, []string{ActionRef(oldPending), ActionRef(oldFailed)}, refs, "each close notifies")
+
+	row := getAction(t, d, oldPending)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, ExpiredNoAnswer, row.Error)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.NotEmpty(t, row.AppliedAt)
+	assert.Zero(t, countAwaiting(t, d, oldPending))
+
+	row = getAction(t, d, oldFailed)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "jira said no ("+ExpiredNoAnswer+")", row.Error)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.Zero(t, countAwaiting(t, d, oldFailed))
+
+	assert.Equal(t, "pending", getAction(t, d, youngPending).Status)
+	assert.Equal(t, 1, countAwaiting(t, d, recentFailure))
+	for id, status := range untouched {
+		row := getAction(t, d, id)
+		assert.Equal(t, status, row.Status)
+		assert.Empty(t, row.DismissedAt)
+	}
+
+	again, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Empty(t, again, "a closed row is not closed twice")
+}
+
+// TestCloseStaleAgentActions_SlackSendToAGoneWorkspace: a send pinned to a
+// disabled, removed, purged or missing workspace closes now, whatever its
+// age; one pinned to a live workspace, or with no workspace chosen yet,
+// waits.
+func TestCloseStaleAgentActions_SlackSendToAGoneWorkspace(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now().UTC()
+	live, err := d.CreateSlackAccount(SlackAccount{})
+	require.NoError(t, err)
+	disabled, err := d.CreateSlackAccount(SlackAccount{})
+	require.NoError(t, err)
+	require.NoError(t, d.SetSlackAccountEnabled(disabled, false))
+	removed, err := d.CreateSlackAccount(SlackAccount{})
+	require.NoError(t, err)
+	require.NoError(t, d.SetSlackAccountRemoved(removed))
+	purged, err := d.CreateSlackAccount(SlackAccount{})
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE slack_accounts SET status = 'purged' WHERE id = ?`, purged)
+	require.NoError(t, err)
+
+	send := func(account int64, status string) int64 {
+		args := `{"text":"hi","target":{"account_id":` + strconv.FormatInt(account, 10) + `,"channel_id":"C1"}}`
+		return insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: args, Status: status})
+	}
+	gone := []int64{send(disabled, "pending"), send(removed, "pending"), send(purged, "failed"), send(9999, "pending")}
+	failedDisabled := send(disabled, "failed")
+	_, err = d.Exec(`UPDATE agent_actions SET error = 'nothing was sent: slack workspace w is disabled or removed' WHERE id = ?`, failedDisabled)
+	require.NoError(t, err)
+	gone = append(gone, failedDisabled)
+	waiting := []int64{
+		send(live, "pending"), send(live, "failed"),
+		insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","candidates":[{"account_id":2}]}`}),
+	}
+	decided := send(disabled, "applied")
+
+	closed, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, gone, closed)
+	for _, id := range gone {
+		row := getAction(t, d, id)
+		assert.Equal(t, "failed", row.Status, id)
+		assert.NotEmpty(t, row.DismissedAt, id)
+	}
+	assert.Equal(t, SlackWorkspaceGone, getAction(t, d, gone[0]).Error)
+	assert.Equal(t, "nothing was sent: slack workspace w is disabled or removed", getAction(t, d, failedDisabled).Error,
+		"a failed row keeps the error that already says why")
+	for _, id := range waiting {
+		assert.Equal(t, 1, countAwaiting(t, d, id), id)
+	}
+	assert.Equal(t, "applied", getAction(t, d, decided).Status)
+}
+
+// TestCloseStaleAgentActions_LeavesAWaitingAutomationRunsRow: a proposal an
+// unfinished automation run waits on is the run's to resolve (its own
+// pause_timeout_hours); once the run is over the row expires like any other.
+func TestCloseStaleAgentActions_LeavesAWaitingAutomationRunsRow(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now().UTC()
+	autoID, err := d.UpsertBuiltinAutomation(Automation{
+		BuiltinID: "b", Slug: "b", Name: "B", TriggerKind: "manual", TriggerSpec: `{}`, OutputsJSON: `[]`,
+		RecipeText: "---\nname: B\n---\n", ContentHash: "c", ApprovalHash: "h",
+	})
+	require.NoError(t, err)
+	runID, _, err := d.EnqueueAutomationRun(EnqueueRequest{AutomationID: autoID, Trigger: TriggerManual, Now: now})
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE automation_runs SET status = 'waiting' WHERE id = ?`, runID)
+	require.NoError(t, err)
+
+	row := insertAction(t, d, AgentAction{Tool: "create_target", ContextType: "automation_run",
+		ContextID: strconv.FormatInt(runID, 10)})
+	ageAction(t, d, row, now.Add(-ApprovalMaxWait-time.Hour))
+
+	closed, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Empty(t, closed)
+	assert.Equal(t, "pending", getAction(t, d, row).Status)
+
+	_, err = d.Exec(`UPDATE automation_runs SET status = 'expired' WHERE id = ?`, runID)
+	require.NoError(t, err)
+	closed, err = d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{row}, closed)
+}
+
+// TestCloseStaleAgentActions_NeverAWorkbenchAuditRow: a row that is no
+// approval (a workbench's direct-apply audit row) is not the sweep's.
+func TestCloseStaleAgentActions_NeverAWorkbenchAuditRow(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now().UTC()
+	id := insertAction(t, d, AgentAction{Tool: "create_target", ContextType: "project", ContextID: "1", Status: "failed"})
+	ageAction(t, d, id, now.Add(-ApprovalMaxWait-time.Hour))
+	closed, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Empty(t, closed)
+	assert.Empty(t, getAction(t, d, id).DismissedAt)
+}

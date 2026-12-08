@@ -59,7 +59,7 @@ CLI face for inspection and recovery.`,
 var actionsListCmd = &cobra.Command{Use: "list", Short: "List proposed actions", RunE: runActionsList}
 var actionsShowCmd = &cobra.Command{Use: "show <id>", Short: "Show one action", Args: cobra.ExactArgs(1), RunE: runActionsShow}
 var actionsApproveCmd = &cobra.Command{Use: "approve <id>", Short: "Approve a pending action and execute it", Args: cobra.ExactArgs(1), RunE: runActionsApprove}
-var actionsRejectCmd = &cobra.Command{Use: "reject <id>", Short: "Reject a pending action", Args: cobra.ExactArgs(1), RunE: runActionsReject}
+var actionsRejectCmd = &cobra.Command{Use: "reject <id>", Short: "Reject a pending action, or close a failed one instead of retrying it", Args: cobra.ExactArgs(1), RunE: runActionsReject}
 var actionsDismissCmd = &cobra.Command{Use: "dismiss <id>", Short: "Dismiss a chat-session call whose outcome is unknown, or a failed action that is never retried",
 	Args: cobra.ExactArgs(1), RunE: runActionsDismiss}
 var actionsApplyCmd = &cobra.Command{Use: "apply <id>", Short: "Retry an approved or failed action", Args: cobra.ExactArgs(1), RunE: runActionsApply}
@@ -368,8 +368,8 @@ func buttonStateExit(err error) error {
 	return err
 }
 
-// decideOrExplain moves a pending row to to; a row in another state is an
-// error naming its status.
+// decideOrExplain moves a pending row (or, for a reject, a failed one) to
+// to; a row in another state is an error naming its status.
 func decideOrExplain(reg *tools.Registry, database *db.DB, id int64, to string, warn io.Writer) error {
 	ok, err := decide(reg, id, to, warn)
 	if err != nil || ok {
@@ -518,7 +518,8 @@ func refuseUnderAgent(verb string) error {
 
 // decide records the owner's decision through the registry: an approval
 // merges --patch and checks the tool is ready to run; a rejection is
-// Registry.Reject, pending → rejected (the only other decision).
+// Registry.Reject, pending → rejected, or failed → rejected for a row that
+// waits on a Retry (the only other decision).
 func decide(reg *tools.Registry, id int64, to string, warn io.Writer) (bool, error) {
 	if to != "approved" {
 		return reg.Reject(id)

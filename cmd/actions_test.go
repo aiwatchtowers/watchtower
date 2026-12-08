@@ -188,6 +188,35 @@ func TestActions_RejectAndTerminalStates(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestActions_RejectClosesAFailedRow (board #1237): `actions reject` on a
+// failed row closes it (rejected, its error kept), so a failure the owner
+// will not retry leaves the Inbox; an applied row stays refused.
+func TestActions_RejectClosesAFailedRow(t *testing.T) {
+	database := writeActionsConfig(t)
+	// No Jira account connected → Execute fails at ResolveJiraAccount.
+	_, err := database.InsertAgentAction(db.AgentAction{Tool: "create_jira_issue", External: true,
+		ArgsJSON: `{"project_key":"ABC","issue_type":"Task","summary":"s","reason":"r"}`})
+	require.NoError(t, err)
+	out, err := runActions(t, "approve", "1", "--json")
+	require.NoError(t, err)
+	require.Contains(t, out, `"status": "failed"`)
+
+	out, err = runActions(t, "reject", "1", "--json")
+	require.NoError(t, err)
+	assert.Contains(t, out, `"status": "rejected"`)
+	row, err := database.GetAgentAction(1)
+	require.NoError(t, err)
+	assert.NotEmpty(t, row.Error, "the failure stays on the record")
+
+	_, err = runActions(t, "apply", "1", "--json")
+	assert.Error(t, err, "rejected is terminal")
+
+	_, err = database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{"text":"x","reason":"r"}`, Status: "applied"})
+	require.NoError(t, err)
+	_, err = runActions(t, "reject", "2", "--json")
+	assert.ErrorContains(t, err, "is applied, cannot reject it")
+}
+
 func TestActions_ApproveWithFailingToolExitsZeroWithAppliedFalse(t *testing.T) {
 	database := writeActionsConfig(t)
 	// No Jira account connected → Execute fails at ResolveJiraAccount.

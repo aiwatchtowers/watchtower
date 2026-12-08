@@ -72,6 +72,38 @@ func TestApprovalSweep_FiresAndWakesTheExecutor(t *testing.T) {
 	assert.Equal(t, int32(1), exec.wakes.Load())
 }
 
+// TestApprovalSweep_ClosesStaleProposalsThenRedrawsOnce (board #1237): the
+// sweep closes what waited past db.ApprovalMaxWait and redraws Needs approval
+// with one queued run, not one per closed row.
+func TestApprovalSweep_ClosesStaleProposalsThenRedrawsOnce(t *testing.T) {
+	d, database, _, logs, id := newApprovalTestDaemon(t)
+	old := time.Now().Add(-db.ApprovalMaxWait - time.Hour).UTC().Format("2006-01-02T15:04:05Z")
+	var ids []int64
+	for range 3 {
+		aid, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+		require.NoError(t, err)
+		_, err = database.Exec(`UPDATE agent_actions SET created_at = ? WHERE id = ?`, old, aid)
+		require.NoError(t, err)
+		ids = append(ids, aid)
+	}
+	fresh, err := database.InsertAgentAction(db.AgentAction{Tool: "create_target", ArgsJSON: `{}`})
+	require.NoError(t, err)
+
+	d.phaseApprovalSweep(context.Background())
+	for _, aid := range ids {
+		row, err := database.GetAgentAction(aid)
+		require.NoError(t, err)
+		assert.Equal(t, "failed", row.Status)
+		assert.Equal(t, db.ExpiredNoAnswer, row.Error)
+		assert.NotEmpty(t, row.DismissedAt)
+	}
+	row, err := database.GetAgentAction(fresh)
+	require.NoError(t, err)
+	assert.Equal(t, "pending", row.Status)
+	assert.Contains(t, logs.String(), "closed 3 proposal(s)")
+	assert.Equal(t, 1, queuedRuns(t, database, id), "one redraw")
+}
+
 func TestApprovalSweep_ReadErrorLoggedCycleContinues(t *testing.T) {
 	d, database, _, logs, id := newApprovalTestDaemon(t)
 	_, err := database.Exec(`DROP TABLE reminders`)

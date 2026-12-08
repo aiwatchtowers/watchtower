@@ -368,7 +368,28 @@ var (
 	// it outside its chat session (Apply, `actions apply`). Wrapped after the
 	// tool name: "claude_ai_connector_call runs only in …".
 	ErrSessionApplied = errors.New("runs only in the chat session that proposed it")
+	// ErrPermanentFailure marks an Execute error no Retry can fix (a Slack
+	// send pinned to a workspace that is disabled or removed): Apply lands
+	// such a row as a settled failure (failed and dismissed), so it never
+	// waits on the owner. Wrap the cause with Permanent.
+	ErrPermanentFailure = errors.New("a failure no retry can fix")
 )
+
+// permanentError is Permanent's wrapper: its text is the cause's own.
+type permanentError struct{ err error }
+
+func (e permanentError) Error() string        { return e.err.Error() }
+func (e permanentError) Unwrap() error        { return e.err }
+func (e permanentError) Is(target error) bool { return target == ErrPermanentFailure }
+
+// Permanent marks err as a failure no Retry can fix (ErrPermanentFailure),
+// keeping its text; nil stays nil.
+func Permanent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return permanentError{err: err}
+}
 
 // Registry holds the tools and the DB the proposal rows live in.
 type Registry struct {
@@ -789,12 +810,31 @@ func (r *Registry) revisedArgs(ctx context.Context, row *db.AgentAction, t *Tool
 	return args, nil
 }
 
-// Reject is the owner's decline of a pending row (`watchtower actions
-// reject`, the Desktop's and the phone's Reject): pending → rejected in one
-// guarded update. False (no error) means the row was not pending — another
-// decision, or the chat's gate, got there first.
+// Reject is the owner's decline (`watchtower actions reject`, the
+// Desktop's and the phone's Reject): pending → rejected, and failed →
+// rejected for a row that waits on a Retry (board #1237: the owner's way to
+// close a failure they will not retry; its error is kept) — in one guarded
+// update. A failed row of a NoRetry or session-applied tool is not Reject's
+// (Dismiss, or its session, settles it), nor a dismissed one. False (no
+// error) means the row was in no such state — another decision, or the
+// chat's gate, got there first.
 func (r *Registry) Reject(id int64) (bool, error) {
-	return r.db.TransitionAgentAction(id, []string{"pending"}, "rejected", "", "")
+	from := []string{"pending"}
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return false, fmt.Errorf("reading action #%d: %w", id, err)
+	}
+	if row != nil && row.Status == "failed" && r.failureAwaitsRetry(row.Tool) {
+		from = append(from, "failed")
+	}
+	return r.db.RejectAgentAction(id, from)
+}
+
+// failureAwaitsRetry is whether a failed row of tool waits on the owner's
+// Retry: not a NoRetry tool's, not a session-applied call's.
+func (r *Registry) failureAwaitsRetry(tool string) bool {
+	t, ok := r.Get(tool)
+	return !ok || (!t.NoRetry && !t.AppliedBySession)
 }
 
 // approveWithArgs lands the (possibly edited) args and the approval in one
@@ -1303,8 +1343,13 @@ func (r *Registry) apply(ctx context.Context, id int64, live Binding) (*db.Agent
 	return r.finishTransition(id, from, "applied", string(resultJSON), "")
 }
 
-// recordFailure lands a claimed row in `failed` with cause as its error.
+// recordFailure lands a claimed row in `failed` with cause as its error; a
+// permanent cause (ErrPermanentFailure) lands it settled — failed and
+// dismissed, so it never waits on the owner (board #1237).
 func (r *Registry) recordFailure(id int64, from []string, cause error) (*db.AgentAction, error) {
+	if errors.Is(cause, ErrPermanentFailure) {
+		return r.settleFailure(id, from, cause)
+	}
 	row, dbErr := r.finishTransition(id, from, "failed", "", cause.Error())
 	if dbErr != nil {
 		// finishTransition's own CAS can lose a race too (something else
@@ -1312,6 +1357,26 @@ func (r *Registry) recordFailure(id int64, from []string, cause error) (*db.Agen
 		// the caller must still learn what the tool itself failed on, not
 		// just that recording the failure didn't stick.
 		return nil, fmt.Errorf("recording failure %q: %w", cause, dbErr)
+	}
+	return row, nil
+}
+
+// settleFailure is recordFailure for a permanent cause: db.SettleAgentAction,
+// then the row re-read; a lost race is ErrBadTransition, as finishTransition's.
+func (r *Registry) settleFailure(id int64, from []string, cause error) (*db.AgentAction, error) {
+	ok, err := r.db.SettleAgentAction(id, from, cause.Error())
+	if err == nil && !ok {
+		err = fmt.Errorf("%w: #%d changed state before it could be marked failed", ErrBadTransition, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("recording failure %q: %w", cause, err)
+	}
+	row, err := r.db.GetAgentAction(id)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, ErrNotFound
 	}
 	return row, nil
 }
