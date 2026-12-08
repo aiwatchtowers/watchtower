@@ -242,13 +242,13 @@ struct WorkchatView: View {
                 dialog(model, hasOwnLines: !lines.isEmpty)
                 ForEach(chat.sentLines) { line in
                     ChatBubble(role: .owner, text: line.text, caption: env.sessionInputs.lineDeliveries[line.id]?.caption(for: session))
-                        .onAppear { chat.localRowAppeared(line.id) }
-                        .onDisappear { chat.localRowDisappeared(line.id) }
+                        .onAppear { chat.localRowAppeared(.sent(line.id)) }
+                        .onDisappear { chat.localRowDisappeared(.sent(line.id)) }
                 }
                 ForEach(lines) { row in
                     PendingLineView(row: row, onCancel: cancelLine, onDismiss: dismissLine)
-                        .onAppear { chat.localRowAppeared(row.id) }
-                        .onDisappear { chat.localRowDisappeared(row.id) }
+                        .onAppear { chat.localRowAppeared(.pending(row.id)) }
+                        .onDisappear { chat.localRowDisappeared(.pending(row.id)) }
                 }
                 ForEach(actions.stopRows + actions.interruptRows) { StopRowView(row: $0, onDismiss: dismissStop) }
                 ForEach(model.answerRows) { AnswerRowView(row: $0, onDismiss: dismissLine) }
@@ -269,12 +269,15 @@ struct WorkchatView: View {
         .defaultScrollAnchor(.bottom)
         // Without entries, the newest own row on screen is the newest bubble.
         .onChange(of: feedShape(model, lines: lines), initial: true) { _, shape in
-            chat.feedChanged(entriesEmpty: shape.entriesEmpty, newestLocalID: shape.newestLocalID)
+            chat.feedChanged(entriesEmpty: shape.entriesEmpty, newestLocalRow: shape.newestLocalRow)
         }
     }
 
     private func feedShape(_ model: WorkchatModel, lines: [SessionInputModel.LineRow]) -> FeedShape {
-        FeedShape(entriesEmpty: model.entries.isEmpty, newestLocalID: lines.last?.id ?? chat.sentLines.last?.id)
+        FeedShape(
+            entriesEmpty: model.entries.isEmpty,
+            newestLocalRow: lines.last.map { .pending($0.id) } ?? chat.sentLines.last.map { .sent($0.id) }
+        )
     }
 
     /// The chat's entries, or why there are none yet.
@@ -717,5 +720,5 @@ private struct TypingHintBar: View {
 /// What the first-frame measurement needs to know of the feed.
 private struct FeedShape: Equatable {
     let entriesEmpty: Bool
-    let newestLocalID: String?
+    let newestLocalRow: SessionChatViewModel.LocalRow?
 }

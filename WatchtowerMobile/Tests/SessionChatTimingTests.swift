@@ -41,6 +41,8 @@ final class SessionChatTimingTests: XCTestCase {
         private(set) var held: [(id: Int, continuation: CheckedContinuation<Void, Never>)] = []
         private var released = false
         private var next = 0
+        /// Sleeps begun so far: a monotonic count a test can wait on.
+        var registrations: Int { next }
 
         func sleep(_ seconds: TimeInterval) async {
             guard !released else { return }
@@ -99,7 +101,7 @@ final class SessionChatTimingTests: XCTestCase {
         // Reads: appeared, record arrived, newest bubble drawn, a later disappear (never recorded).
         let model = model(try await demoStore(), script: [100, 100.012, 100.9, 105], sleeps: sleeps, timings: timings)
         model.appeared()
-        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
         XCTAssertNil(timings.last, "not finished before the first frame")
         model.newestBubbleAppeared()
         let timing = try XCTUnwrap(timings.last)
@@ -131,7 +133,7 @@ final class SessionChatTimingTests: XCTestCase {
         let sleeps = HeldSleeps()
         let model = model(try await demoStore(), script: [100, 100.02, 101], sleeps: sleeps, timings: timings)
         model.appeared()
-        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
         model.disappeared()
         let timing = try XCTUnwrap(timings.last)
         XCTAssertEqual(timing.tapToRecordMs, 20)
@@ -145,7 +147,7 @@ final class SessionChatTimingTests: XCTestCase {
         let sleeps = HeldSleeps()
         let model = model(try await demoStore(), script: [100, 100.01, 100.5], sleeps: sleeps, timings: timings)
         model.appeared()
-        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
         model.newestBubbleAppeared()
         XCTAssertNotNil(timings.take()?.timing.firstFrameMs)
         model.disappeared()
@@ -156,16 +158,16 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
-    func testWithEntriesOnlyTheNewestEntryMeasuresTheFirstFrame() async throws {
+    func testARecordWithEntriesIgnoresAnOwnRowShownBeforeIt() async throws {
         let timings = SessionChatOpenTimings()
         let sleeps = HeldSleeps()
         let model = model(try await demoStore(), script: [100, 100.03, 100.4, 105], sleeps: sleeps, timings: timings)
         model.appeared()
-        model.feedChanged(entriesEmpty: false, newestLocalID: "p1")
-        model.localRowAppeared("p1")
-        try await poll({ model.chat != nil }, "the demo chat never arrived")
-        model.localRowAppeared("p1")
-        XCTAssertNil(timings.last, "a queued line does not stand for the entries")
+        // The view's real order: no record yet, so no entries; the own row is on screen.
+        model.feedChanged(entriesEmpty: true, newestLocalRow: .pending("p1"))
+        model.localRowAppeared(.pending("p1"))
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+        XCTAssertNil(timings.last, "the record has entries: the own row is not the first frame")
         model.newestBubbleAppeared()
         XCTAssertEqual(timings.last?.firstFrameMs, 400)
         sleeps.releaseAll()
@@ -174,13 +176,15 @@ final class SessionChatTimingTests: XCTestCase {
     func testWithoutEntriesTheNewestOwnRowMustBeOnScreen() async throws {
         let timings = SessionChatOpenTimings()
         let sleeps = HeldSleeps()
-        let model = model(try await demoStore(), script: [100, 100.03, 100.04, 105], sleeps: sleeps, timings: timings)
+        let model = model(try await demoStore(), session: 17, script: [100, 100.03, 100.04, 105], sleeps: sleeps, timings: timings)
+        // The chat of a session whose record has no dialog yet.
+        let empty = SessionChat(sessionID: 11, live: true, entries: [])
         model.appeared()
-        model.feedChanged(entriesEmpty: true, newestLocalID: "p2")
-        model.localRowAppeared("p1") // an older row is not the newest bubble
-        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        model.feedChanged(entriesEmpty: true, newestLocalRow: .pending("p2"))
+        model.localRowAppeared(.pending("p1")) // an older row is not the newest bubble
+        model.recordArrived(empty)
         XCTAssertNil(timings.last)
-        model.localRowAppeared("p2")
+        model.localRowAppeared(.pending("p2"))
         XCTAssertEqual(timings.last?.firstFrameMs, 40, "the newest row on screen with the record is the first frame")
         sleeps.releaseAll()
     }
@@ -188,15 +192,33 @@ final class SessionChatTimingTests: XCTestCase {
     func testANewestOwnRowScrolledOffIsNoFirstFrame() async throws {
         let timings = SessionChatOpenTimings()
         let sleeps = HeldSleeps()
-        let model = model(try await demoStore(), script: [100, 100.03, 100.5, 105], sleeps: sleeps, timings: timings)
+        let model = model(try await demoStore(), session: 17, script: [100, 100.03, 105], sleeps: sleeps, timings: timings)
+        let empty = SessionChat(sessionID: 11, live: true, entries: [])
         model.appeared()
-        model.feedChanged(entriesEmpty: true, newestLocalID: "p2")
-        model.localRowAppeared("p2")
-        model.localRowDisappeared("p2") // pushed off screen before the record
-        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        model.feedChanged(entriesEmpty: true, newestLocalRow: .pending("p2"))
+        model.localRowAppeared(.pending("p2"))
+        model.localRowDisappeared(.pending("p2")) // pushed off screen before the record
+        model.recordArrived(empty)
         XCTAssertNil(timings.last, "the record arrived while the newest row was off screen")
         model.disappeared()
-        XCTAssertEqual(timings.last?.abandonedMs, 500)
+        XCTAssertEqual(timings.last?.abandonedMs, 5000)
+        sleeps.releaseAll()
+    }
+
+    func testALineMovingFromQueuedToSentKeepsItsVisibility() async throws {
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), session: 17, script: [100, 100.03, 100.05, 105], sleeps: sleeps, timings: timings)
+        let empty = SessionChat(sessionID: 11, live: true, entries: [])
+        model.appeared()
+        model.feedChanged(entriesEmpty: true, newestLocalRow: .pending("x"))
+        model.localRowAppeared(.pending("x"))
+        // The line is applied: the sent bubble appears before the queued one goes.
+        model.feedChanged(entriesEmpty: true, newestLocalRow: .sent("x"))
+        model.localRowAppeared(.sent("x"))
+        model.localRowDisappeared(.pending("x"))
+        model.recordArrived(empty)
+        XCTAssertEqual(timings.last?.firstFrameMs, 50, "the sent row is still on screen")
         sleeps.releaseAll()
     }
 
@@ -206,9 +228,9 @@ final class SessionChatTimingTests: XCTestCase {
         let waiting = HeldSleeps()
         let silent = model(store, session: 17, script: [100, 160, 161], sleeps: waiting, timings: SessionChatOpenTimings())
         silent.appeared()
-        try await poll({ waiting.held.count == 1 }, "the wait never began")
+        try await pollBounded({ waiting.registrations == 1 }, "the wait never began")
         waiting.releaseAll()
-        try await poll({ silent.waitingTooLong }, "never waited too long")
+        try await pollBounded({ silent.waitingTooLong }, "never waited too long")
         XCTAssertEqual(silent.waitingTooLongLogs, 1)
         silent.disappeared()
 
@@ -216,17 +238,17 @@ final class SessionChatTimingTests: XCTestCase {
         let sleeps = HeldSleeps()
         let drawn = model(store, script: [100, 100.01, 100.5, 101], sleeps: sleeps, timings: SessionChatOpenTimings())
         drawn.appeared()
-        try await poll({ drawn.chat != nil }, "the demo chat never arrived")
+        try await pollBounded({ drawn.chat != nil }, "the demo chat never arrived")
         drawn.newestBubbleAppeared()
         let wireName = try await store.reader.read {
             try String.fetchOne($0, sql: "SELECT record_name FROM slice_records WHERE plain_name = 'session_chat-11'")
         }
-        let waitsBefore = sleeps.held.count
+        let waitsBefore = sleeps.registrations
         let batch = CloudChangeBatch(changed: [], deletedRecordNames: [try XCTUnwrap(wireName)], newToken: CloudChangeToken(value: Int.max / 2))
         XCTAssertTrue(try store.apply(batch))
-        try await poll({ drawn.chat == nil && sleeps.held.count > waitsBefore }, "no patience timer after the chat went away")
+        try await pollBounded({ drawn.chat == nil && sleeps.registrations > waitsBefore }, "no patience timer after the chat went away")
         sleeps.releaseAll()
-        try await poll({ drawn.waitingTooLong }, "never waited too long")
+        try await pollBounded({ drawn.waitingTooLong }, "never waited too long")
         XCTAssertEqual(drawn.waitingTooLongLogs, 0, "the screen's wait restarts; its open already logged a first frame")
         drawn.disappeared()
     }
@@ -239,7 +261,7 @@ final class SessionChatTimingTests: XCTestCase {
         requester.timings.record(timing)
         requester.start(sessionID: 11, agentID: nil)
         let key = "last_open"
-        try await poll({ (try? store.pendingActions(forEntity: SliceKind.terminalSession.recordName(id: "11")).count) == 1 }, "no request")
+        try await pollBounded({ (try? store.pendingActions(forEntity: SliceKind.terminalSession.recordName(id: "11")).count) == 1 }, "no request")
         let first = try XCTUnwrap(store.pendingActions(forEntity: SliceKind.terminalSession.recordName(id: "11")).first)
         XCTAssertEqual(
             try SessionChatRequestParams(wireParams: first.action.params).lastOpen, timing,
@@ -247,8 +269,9 @@ final class SessionChatTimingTests: XCTestCase {
         )
         XCTAssertNil(requester.timings.last, "cleared once taken")
         requester.start(sessionID: 12, agentID: nil)
-        try await poll({ (try? store.pendingActions(forEntity: SliceKind.terminalSession.recordName(id: "12")).count) == 1 }, "no second request")
-        let second = try XCTUnwrap(store.pendingActions(forEntity: SliceKind.terminalSession.recordName(id: "12")).first)
+        let twelve = SliceKind.terminalSession.recordName(id: "12")
+        try await pollBounded({ (try? store.pendingActions(forEntity: twelve).count) == 1 }, "no second request")
+        let second = try XCTUnwrap(store.pendingActions(forEntity: twelve).first)
         XCTAssertNil(try SessionChatRequestParams(wireParams: second.action.params).lastOpen, "carried once")
         requester.stop(sessionID: 12, agentID: nil)
     }

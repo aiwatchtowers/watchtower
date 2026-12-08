@@ -221,8 +221,8 @@ final class SessionChatViewModel {
     @ObservationIgnored var timingSource = SessionChatOpenTiming.Source.replica
     @ObservationIgnored private var open = OpenMeasurement()
     @ObservationIgnored private var feedEntriesEmpty = false
-    @ObservationIgnored private var newestLocalID: String?
-    @ObservationIgnored private var shownLocalRows: Set<String> = []
+    @ObservationIgnored private var newestLocalRow: LocalRow?
+    @ObservationIgnored private var shownLocalRows: Set<LocalRow> = []
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatViewModel")
     nonisolated private static let timingLogger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatTiming")
 
@@ -325,27 +325,34 @@ final class SessionChatViewModel {
         finishOpen(firstFrameMs: elapsedMs(), abandonedMs: nil)
     }
 
+    /// One of this phone's own rows in the feed: a queued line or a sent one.
+    /// The same line is one of each in turn, so the kind is part of the key.
+    enum LocalRow: Hashable {
+        case pending(String)
+        case sent(String)
+    }
+
     /// The feed's shape as the view lays it out: whether the transcript has
     /// entries yet, and the newest of this phone's own rows (a sent or queued
     /// line). With entries the newest entry's bubble decides the first frame;
     /// without, the newest own row does, once it is on screen.
-    func feedChanged(entriesEmpty: Bool, newestLocalID: String?) {
+    func feedChanged(entriesEmpty: Bool, newestLocalRow: LocalRow?) {
         feedEntriesEmpty = entriesEmpty
-        self.newestLocalID = newestLocalID
+        self.newestLocalRow = newestLocalRow
         firstFrameFromLocalRow()
     }
 
-    func localRowAppeared(_ id: String) {
-        shownLocalRows.insert(id)
+    func localRowAppeared(_ row: LocalRow) {
+        shownLocalRows.insert(row)
         firstFrameFromLocalRow()
     }
 
-    func localRowDisappeared(_ id: String) {
-        shownLocalRows.remove(id)
+    func localRowDisappeared(_ row: LocalRow) {
+        shownLocalRows.remove(row)
     }
 
     private func firstFrameFromLocalRow() {
-        guard feedEntriesEmpty, let newest = newestLocalID, shownLocalRows.contains(newest) else { return }
+        guard feedEntriesEmpty, let newest = newestLocalRow, shownLocalRows.contains(newest) else { return }
         newestBubbleAppeared()
     }
 
@@ -357,8 +364,10 @@ final class SessionChatViewModel {
         max(0, Int(((end - start) * 1000).rounded()))
     }
 
-    private func recordArrived() {
+    func recordArrived(_ record: SessionChat) {
         guard open.start != nil, !open.finished, open.tapToRecordMs == nil else { return }
+        // The arriving record decides, not the shape the view reported while there was none.
+        feedEntriesEmpty = WorkchatAgents.dialog(record.entries).isEmpty
         open.tapToRecordMs = elapsedMs()
         open.decodeMs = open.decoded.withLock { $0 }
         firstFrameFromLocalRow()
@@ -467,8 +476,8 @@ final class SessionChatViewModel {
             onWaitingForKeys: { [weak self] in self?.waitingForKeys = true },
             onChange: { [weak self] value in
                 self?.chat = value
-                if value != nil {
-                    self?.recordArrived()
+                if let value {
+                    self?.recordArrived(value)
                     self?.waitingTooLong = false
                     self?.patience?.cancel()
                     self?.patience = nil
