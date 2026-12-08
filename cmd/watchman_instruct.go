@@ -146,14 +146,19 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 		return err
 	}
 	if err := database.SetWatchmanInstruction(out.Scope, out.RefID, text); err != nil {
+		// A workbench is checked inside the write's transaction: one merged
+		// or deleted since is refused, never written (spec #2727 §2).
+		if errors.Is(err, db.ErrWorkbenchNotFound) {
+			return fmt.Errorf("there is no workbench %d", out.RefID)
+		}
 		return err
 	}
 	out.Instructions = text
 	return nil
 }
 
-// watchmanInstructRefExists refuses an instruction for a session, target or
-// workbench that is not there.
+// watchmanInstructRefExists refuses an instruction for a session or target
+// that is not there (a workbench: SetWatchmanInstruction).
 func watchmanInstructRefExists(database *db.DB, scope string, id int64) error {
 	var err error
 	switch scope {
@@ -165,10 +170,7 @@ func watchmanInstructRefExists(database *db.DB, scope string, id int64) error {
 		if _, err = database.WatchmanTargetWorkbench(id); errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("there is no target %d", id)
 		}
-	default:
-		if _, err = database.GetWorkbench(id); errors.Is(err, db.ErrWorkbenchNotFound) {
-			return fmt.Errorf("there is no workbench %d", id)
-		}
 	}
+	// A workbench is checked by the write itself, inside its transaction.
 	return err
 }

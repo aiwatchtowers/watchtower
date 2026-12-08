@@ -246,8 +246,11 @@ func TestWatchmanUpkeep_PrunesWorkbenchGoals(t *testing.T) {
 	wmTestWorkbench(t, d, 2)
 	require.NoError(t, d.SetWatchmanInstruction("workbench", 1, "keep"))
 	require.NoError(t, d.SetWatchmanInstruction("workbench", 2, "gone"))
-	require.NoError(t, d.SetWatchmanInstruction("workbench", 3, "never was"))
-	_, err := d.Exec(`DELETE FROM projects WHERE id = 2`)
+	// A goal row of a bench that never was (written before #2727, which
+	// refuses it now).
+	_, err := d.Exec(`INSERT INTO watchman_instructions (scope, ref_id, text, updated_at) VALUES ('workbench', 3, 'never was', '2026-11-01T00:00:00Z')`)
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM projects WHERE id = 2`)
 	require.NoError(t, err)
 
 	n, err := d.PruneWatchmanInstructions()
@@ -266,6 +269,7 @@ func TestMigration00221_DownDropsWorkbenchGoals(t *testing.T) {
 	d, err := Open(filepath.Join(t.TempDir(), "watchman-goal-cycle.db"))
 	require.NoError(t, err)
 	defer d.Close()
+	wmTestWorkbench(t, d, 9)
 	require.NoError(t, d.SetWatchmanInstruction("session", 7, "session text"))
 	require.NoError(t, d.SetWatchmanInstruction("target", 8, "target text"))
 	require.NoError(t, d.SetWatchmanInstruction("workbench", 9, "project goal"))
@@ -283,4 +287,52 @@ func TestMigration00221_DownDropsWorkbenchGoals(t *testing.T) {
 	got, err := d.WatchmanInstruction("session", 7)
 	require.NoError(t, err)
 	require.Equal(t, "session text", got)
+}
+
+// #2727 §2: a goal of a workbench that is not there (merged or deleted) is
+// refused inside the write's transaction, and nothing is written.
+func TestWatchmanInstruction_MissingWorkbenchRefused(t *testing.T) {
+	d := openTestDB(t)
+	err := d.SetWatchmanInstruction("workbench", 5, "ship it")
+	require.ErrorIs(t, err, ErrWorkbenchNotFound)
+	var n int
+	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM watchman_instructions`).Scan(&n))
+	require.Zero(t, n)
+
+	wmTestWorkbench(t, d, 5)
+	require.NoError(t, d.SetWatchmanInstruction("workbench", 5, "ship it"))
+	_, err = d.Exec(`DELETE FROM projects WHERE id = 5`)
+	require.NoError(t, err)
+	require.ErrorIs(t, d.SetWatchmanInstruction("workbench", 5, "too late"), ErrWorkbenchNotFound)
+	got, err := d.WatchmanInstruction("workbench", 5)
+	require.NoError(t, err)
+	require.Equal(t, "ship it", got, "the refused write changed nothing")
+}
+
+// #2727 §6: with several workbenches' goals, a session reads only its own
+// bench's goal — a session in A never reads B's, whether its bench comes
+// from its folder or its project.
+func TestWatchmanProjectInstruction_SeveralWorkbenches(t *testing.T) {
+	d := openTestDB(t)
+	wmTestWorkbench(t, d, 1)
+	wmTestWorkbench(t, d, 2)
+	wmTestWorkbench(t, d, 3)
+	wmFolder(t, d, 21, 1)
+	wmFolder(t, d, 22, 2)
+	wmSession(t, d, 10, 1, "claude", nil, false) // A, by its folder
+	wmSession(t, d, 11, 2, "claude", nil, false) // B, by its folder
+	wmSession(t, d, 12, 1, "claude", nil, false) // A, no folder
+	wmSession(t, d, 13, 3, "claude", nil, false) // C, no goal
+	_, err := d.Exec(`UPDATE terminal_sessions SET workbench_folder_id = 21 WHERE id = 10`)
+	require.NoError(t, err)
+	_, err = d.Exec(`UPDATE terminal_sessions SET workbench_folder_id = 22 WHERE id = 11`)
+	require.NoError(t, err)
+	require.NoError(t, d.SetWatchmanInstruction("workbench", 1, "goal of A"))
+	require.NoError(t, d.SetWatchmanInstruction("workbench", 2, "goal of B"))
+
+	for session, want := range map[int64]string{10: "goal of A", 11: "goal of B", 12: "goal of A", 13: ""} {
+		got, err := d.WatchmanProjectInstruction(session)
+		require.NoError(t, err)
+		require.Equal(t, want, got, "session %d", session)
+	}
 }

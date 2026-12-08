@@ -126,6 +126,35 @@ package enum WatchmanEditSlot: Hashable, Sendable {
     case limits
 }
 
+/// Why a Goal Save wrote nothing (#2727 §6). Both keep the typed text.
+package enum WatchmanGoalRefusal: Equatable, Sendable {
+    /// The goal changed since the field loaded it: Reload shows the saved one.
+    case changed
+    /// The workbench was merged or deleted: there is nothing to reload.
+    case benchGone
+
+    package var message: String {
+        switch self {
+        case .changed: WatchmanSettingsCopy.goalChanged
+        case .benchGone: WatchmanSettingsCopy.goalBenchGone
+        }
+    }
+
+    package var offersReload: Bool { self == .changed }
+}
+
+/// A Goal Save: the workbench the field was opened for, the stored goal it
+/// loaded (the compare-and-set base, "" for none) and the field's text.
+package struct WatchmanGoalSave: Equatable, Sendable {
+    package let workbench: Int64
+    package let loaded: String
+    package let text: String
+
+    package init(workbench: Int64, loaded: String, text: String) {
+        (self.workbench, self.loaded, self.text) = (workbench, loaded, text)
+    }
+}
+
 /// What Settings → Watchman shows beside the status: each learned
 /// workbench's profile and goal, the limits, and the lines of failed reads
 /// and edits.
@@ -138,6 +167,9 @@ package struct WatchmanEditingData: Equatable, Sendable {
     package var goalReadErrors: [Int64: String] = [:]
     /// When this app last saved each workbench's goal.
     package var goalSavedAt: [Int64: Date] = [:]
+    /// A Goal Save that wrote nothing (#2727 §6), until the next Save or
+    /// Reload of that workbench.
+    package var goalRefusals: [Int64: WatchmanGoalRefusal] = [:]
     package var limits: WatchmanLimits?
     package var limitsReadError: String?
     package var errors: [WatchmanEditSlot: String] = [:]

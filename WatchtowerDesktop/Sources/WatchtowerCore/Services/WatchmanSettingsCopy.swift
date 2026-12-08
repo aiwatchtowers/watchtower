@@ -134,6 +134,13 @@ package enum WatchmanSettingsCopy {
         "Saved \(stamp(at, "HH:mm", timeZone))"
     }
 
+    /// A Goal Save that wrote nothing (#2727 §6), in the banner above the
+    /// field; the typed text stays in the field.
+    package static let goalChanged = "The goal changed since you opened it (a workbench merge or another save). "
+        + "Your text is kept below — Reload shows the saved goal."
+    package static let goalBenchGone = "This workbench was merged or deleted — the goal was not saved"
+    package static let reload = "Reload"
+
     // MARK: Hard limits
 
     package static let limitsTitle = "Your hard limits"

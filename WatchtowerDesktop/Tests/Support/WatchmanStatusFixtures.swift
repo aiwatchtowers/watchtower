@@ -103,15 +103,20 @@ package enum WatchmanStatusFixtures {
     /// What the center holds after reading `profile` and `ownerLimits` for
     /// workbench 1, for the shots.
     package static func editing(
-        errors: [WatchmanEditSlot: String] = [:], goals: [Int64: String] = [:], goalSavedAt: [Int64: Date] = [:]
+        errors: [WatchmanEditSlot: String] = [:],
+        goals: [Int64: String] = [:],
+        goalSavedAt: [Int64: Date] = [:],
+        goalRefusals: [Int64: WatchmanGoalRefusal] = [:]
     ) -> WatchmanEditingData {
         let decoder = JSONDecoder()
         // swiftlint:disable force_try
         let profile = try! decoder.decode(WatchmanProfile.self, from: Data(profile.utf8))
         let limits = try! decoder.decode(WatchmanLimits.self, from: Data(ownerLimits.utf8))
         // swiftlint:enable force_try
-        return WatchmanEditingData(profiles: [1: profile], limits: limits, errors: errors, goals: goals,
-                                   goalSavedAt: goalSavedAt)
+        var editing = WatchmanEditingData(profiles: [1: profile], limits: limits, errors: errors, goals: goals,
+                                          goalSavedAt: goalSavedAt)
+        editing.goalRefusals = goalRefusals
+        return editing
     }
 
     // MARK: - Builders

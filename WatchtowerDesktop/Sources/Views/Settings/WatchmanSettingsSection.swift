@@ -20,7 +20,8 @@ struct WatchmanSettingsSection: View {
             editing: center.editing,
             actions: WatchmanEditActions(
                 saveProfile: { await center.saveProfile(workbench: $0, key: $1, text: $2) },
-                saveGoal: { await center.saveGoal(workbench: $0, text: $1) },
+                saveGoal: { await center.saveGoal($0) },
+                reloadGoal: { await center.reloadGoal(workbench: $0) },
                 unpin: { await center.unpin(workbench: $0, key: $1) },
                 addLimit: { await center.addLimit(kind: $0, pattern: $1) },
                 removeLimit: { await center.removeLimit(id: $0) },
@@ -94,7 +95,8 @@ struct WatchmanSettingsContent: View {
             }
         }
         ForEach(learned, id: \.workbench) { row in
-            WatchmanGoalSection(row: row, several: learned.count > 1, editing: editing, save: actions.saveGoal)
+            WatchmanGoalSection(row: row, several: learned.count > 1, editing: editing,
+                                save: actions.saveGoal, reload: actions.reloadGoal)
             sleepSection(row, several: learned.count > 1)
             backtestSection(row, several: learned.count > 1)
             if row.isLearned {

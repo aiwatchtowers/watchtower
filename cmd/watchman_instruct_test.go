@@ -282,3 +282,22 @@ func TestWatchmanInstruct_WorkbenchRefusedUnderAgent(t *testing.T) {
 	assert.Contains(t, err.Error(), agentEnvMarkers[0])
 	assert.Empty(t, storedInstruction(t, "workbench", wb))
 }
+
+// #2727 §2: a goal for a workbench merged or deleted since is refused by
+// the write's own transaction (no pre-check to race), with nothing written.
+func TestWatchmanInstruct_WorkbenchGoneRefused(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	var path string
+	d := openAgentsTestMain(t, &path)
+	other, err := d.CreateWorkbench("tools", t.TempDir())
+	require.NoError(t, err)
+	_, err = d.Exec(`DELETE FROM projects WHERE id = ?`, other)
+	require.NoError(t, err)
+
+	r, _, err := instructCLI(t, "--workbench", strconv.FormatInt(other, 10), "--text-file", instructionFile(t, "ship it"), "--json")
+	require.ErrorContains(t, err, fmt.Sprintf("there is no workbench %d", other))
+	assert.False(t, r.OK)
+	assert.Equal(t, fmt.Sprintf("there is no workbench %d", other), r.Error)
+	assert.Empty(t, storedInstruction(t, "workbench", other))
+	assert.Empty(t, storedInstruction(t, "workbench", wb))
+}

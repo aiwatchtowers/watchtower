@@ -1,3 +1,4 @@
+import GRDB
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -747,56 +748,130 @@ final class WatchmanCenterTests: XCTestCase {
         XCTAssertNotNil(failing.editing.goalReadErrors[1])
     }
 
-    /// Save runs `instruct --workbench N --text-file -` with the text on
-    /// stdin and keeps the text as Go stored it, with the time it was saved.
-    func testSaveGoalRunsInstructWithTheTextOnStdin() async throws {
+    /// A database with workbench 1 and its goal, wired as AppState wires
+    /// the Settings Goal: reads and the compare-and-set Save (#2727 §6).
+    private func goalStore(_ center: WatchmanCenter, goal: String?) throws -> DatabaseQueue {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            try db.execute(sql: "INSERT INTO projects (id, name, folder_path) VALUES (1, 'acme', '/tmp/acme')")
+            if let goal {
+                try db.execute(sql: """
+                    INSERT INTO watchman_instructions (scope, ref_id, text, updated_at)
+                    VALUES ('workbench', 1, ?, '2026-12-08T01:00:00Z')
+                    """, arguments: [goal])
+            }
+        }
+        center.readGoal = { id in try await queue.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: id) } }
+        center.writeGoal = { save in
+            try await queue.write {
+                try WatchmanInstructionQueries.saveWorkbenchText(
+                    $0, workbenchID: save.workbench, loaded: save.loaded, text: save.text, now: Date())
+            }
+        }
+        return queue
+    }
+
+    /// Save writes the goal through the database (no CLI) and keeps the
+    /// text as stored (trimmed), with the time it was saved.
+    func testSaveGoalStoresTheTrimmedText() async throws {
         let runner = ScriptedWatchmanRunner(status: Fixtures.results)
-        let center = await editingCenter(runner)
-        runner.setEditResult(CLICapturedResult(stdout: Data(#"""
-            {"ok":true,"scope":"workbench","ref_id":1,"instructions":"Finish the ticket.","error":""}
-            """#.utf8), exitCode: 0))
-        let saved = await center.saveGoal(workbench: 1, text: "  Finish the ticket.\n")
+        let center = WatchmanCenter(runner: runner)
+        let queue = try goalStore(center, goal: nil)
+        await center.refresh()
+        let invocations = runner.invocations
+        let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "  Finish the ticket.\n"))
         XCTAssertTrue(saved)
-        XCTAssertEqual(runner.invocations.last,
-                       ["watchman", "instruct", "--workbench", "1", "--text-file", "-", "--json"])
-        XCTAssertEqual(runner.textFileContents, ["  Finish the ticket.\n"])
+        XCTAssertEqual(runner.invocations, invocations, "the Save runs no CLI")
+        let stored = try await queue.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: 1) }
+        XCTAssertEqual(stored, "Finish the ticket.")
         XCTAssertEqual(center.editing.goals[1], "Finish the ticket.")
         XCTAssertNotNil(center.editing.goalSavedAt[1])
         XCTAssertNil(center.editing.errors[.goal(workbench: 1)])
+        XCTAssertNil(center.editing.goalRefusals[1])
         XCTAssertTrue(center.editing.saving.isEmpty)
     }
 
-    /// A refused save keeps its line and the stored goal as it was.
-    func testSaveGoalFailureShowsTheCLIError() async {
+    /// A failed write keeps its line and the stored goal as it was.
+    func testSaveGoalFailureShowsTheError() async {
         let runner = ScriptedWatchmanRunner(status: Fixtures.results)
         let center = WatchmanCenter(runner: runner)
         center.readGoal = { _ in "the stored goal" }
+        center.writeGoal = { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "database is locked") }
         await center.refresh()
-        runner.setEditResult(CLICapturedResult(stdout: Data(), exitCode: 1, stderr: "refused under an AI agent"))
-        let saved = await center.saveGoal(workbench: 1, text: "a new goal")
+        let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the stored goal", text: "a new goal"))
         XCTAssertFalse(saved)
-        XCTAssertEqual(center.editing.errors[.goal(workbench: 1)], Copy.saveFailed("refused under an AI agent"))
+        XCTAssertEqual(center.editing.errors[.goal(workbench: 1)], Copy.saveFailed("database is locked"))
         XCTAssertEqual(center.editing.goals[1], "the stored goal")
         XCTAssertNil(center.editing.goalSavedAt[1])
         XCTAssertTrue(center.editing.saving.isEmpty)
+
+        let unwired = WatchmanCenter(runner: runner)
+        let refused = await unwired.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "x"))
+        XCTAssertFalse(refused)
+        XCTAssertEqual(unwired.editing.errors[.goal(workbench: 1)], Copy.saveFailed(WatchmanCenter.goalStoreMissing))
     }
 
-    /// A goal over the cap is kept as Go stores it (trimmed, clipped to
-    /// 2000), also when the reply carries no text.
-    func testSaveGoalKeepsTheClippedGoal() async {
+    /// A goal over the cap is kept as stored: trimmed, clipped to 2000.
+    func testSaveGoalKeepsTheClippedGoal() async throws {
         let runner = ScriptedWatchmanRunner(status: Fixtures.results)
-        let center = await editingCenter(runner)
+        let center = WatchmanCenter(runner: runner)
+        _ = try goalStore(center, goal: nil)
+        await center.refresh()
         let long = String(repeating: "g", count: 2500)
         let clipped = String(repeating: "g", count: 2000)
-        runner.setEditResult(CLICapturedResult(stdout: Data(
-            #"{"ok":true,"scope":"workbench","ref_id":1,"instructions":"\#(clipped)","error":""}"#.utf8), exitCode: 0))
-        let saved = await center.saveGoal(workbench: 1, text: long)
+        let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "  " + long + "\n"))
         XCTAssertTrue(saved)
         XCTAssertEqual(center.editing.goals[1], clipped)
+    }
 
-        runner.setEditResult(CLICapturedResult(stdout: Data(), exitCode: 0))
-        _ = await center.saveGoal(workbench: 1, text: "  " + long + "\n")
-        XCTAssertEqual(center.editing.goals[1], clipped, "no reply text: clipped here as Go does")
+    /// #2727 §6: a goal changed since the field loaded it (a merge appended
+    /// to it) is not overwritten; the banner offers Reload, which shows the
+    /// saved goal. A Save then started from it writes.
+    func testSaveOverAChangedGoalShowsTheBannerAndReloadShowsTheGoal() async throws {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        let queue = try goalStore(center, goal: "the goal")
+        await center.refresh()
+        let merged = "the goal\n\nFrom workbench tools:\nthe tools goal"
+        try await queue.write { db in
+            try db.execute(sql: "UPDATE watchman_instructions SET text = ? WHERE scope = 'workbench' AND ref_id = 1",
+                           arguments: [merged])
+        }
+        let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the goal", text: "my edit"))
+        XCTAssertFalse(saved)
+        XCTAssertEqual(center.editing.goalRefusals[1], .changed)
+        XCTAssertNil(center.editing.errors[.goal(workbench: 1)])
+        XCTAssertNil(center.editing.goalSavedAt[1])
+        let kept = try await queue.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: 1) }
+        XCTAssertEqual(kept, merged)
+
+        let reloaded = await center.reloadGoal(workbench: 1)
+        XCTAssertTrue(reloaded)
+        XCTAssertEqual(center.editing.goals[1], merged)
+        XCTAssertNil(center.editing.goalRefusals[1])
+
+        let again = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: merged, text: "my edit"))
+        XCTAssertTrue(again)
+        XCTAssertEqual(center.editing.goals[1], "my edit")
+    }
+
+    /// #2727 §6: a Save for a workbench merged away writes nothing and shows
+    /// the "merged or deleted" banner, with no Reload.
+    func testSaveForAMergedWorkbenchShowsTheBanner() async throws {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        let queue = try goalStore(center, goal: "the goal")
+        await center.refresh()
+        try await queue.write { db in
+            try db.execute(sql: "DELETE FROM watchman_instructions")
+            try db.execute(sql: "DELETE FROM projects WHERE id = 1")
+        }
+        let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the goal", text: "my edit"))
+        XCTAssertFalse(saved)
+        XCTAssertEqual(center.editing.goalRefusals[1], .benchGone)
+        XCTAssertFalse(try XCTUnwrap(center.editing.goalRefusals[1]).offersReload)
+        let rows = try await queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM watchman_instructions") }
+        XCTAssertEqual(rows, 0)
     }
 
     /// A goal read that started before a save and ends after it writes
@@ -813,7 +888,8 @@ final class WatchmanCenterTests: XCTestCase {
         }
         let refresh = Task { await center.refresh() }
         await entered.wait()
-        let saved = await center.saveGoal(workbench: 1, text: "the new goal")
+        center.writeGoal = { .saved($0.text) }
+        let saved = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "", text: "the new goal"))
         XCTAssertTrue(saved)
         gate.release()
         await refresh.value
@@ -830,7 +906,7 @@ final class WatchmanCenterTests: XCTestCase {
         }
         let refresh2 = Task { await center.refresh() }
         await entered2.wait()
-        _ = await center.saveGoal(workbench: 1, text: "the newer goal")
+        _ = await center.saveGoal(WatchmanGoalSave(workbench: 1, loaded: "the new goal", text: "the newer goal"))
         gate2.release()
         await refresh2.value
         XCTAssertEqual(center.editing.goals[1], "the newer goal")
