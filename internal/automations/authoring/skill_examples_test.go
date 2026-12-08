@@ -131,6 +131,7 @@ func TestCreateAutomationSkill_StartFormMatchesParser(t *testing.T) {
 		fmt.Sprintf(automations.UnfilledScheduledFormat, "<key>"),
 		fmt.Sprintf(automations.UnfilledReplyFormat, "<key>"),
 		"inputs[<i>].default" + automations.EmptyRequiredDefaultSuffix,
+		fmt.Sprintf(automations.DefaultNotAnOptionFormat, "inputs[<i>].default", "<value>"),
 	} {
 		if !strings.Contains(section, want) {
 			t.Errorf("the Start form section lacks %q", want)
@@ -245,9 +246,11 @@ func skillExampleBackends(t *testing.T) automations.Backends {
 			"list_emails": map[string]any{"messages": []map[string]any{
 				{"id": "m1", "from": "colleague-a@example.com", "subject": "Launch plan", "date": fresh},
 			}},
-			"list_jira_issues": []map[string]any{{"key": "ACME-1", "summary": "Ship the launch"}},
-			"list_people":      []map[string]any{{"name": "Colleague A"}},
-			"list_messages":    []map[string]any{{"text": "Launch is on Friday"}},
+			// Shaped like list_jira_issues' rows (Go field names), updated 30 h ago.
+			"list_jira_issues": []map[string]any{{"Key": "ACME-1", "Summary": "Ship the launch", "Status": "In Progress",
+				"AssigneeDisplayName": "Colleague A", "UpdatedAt": recent, "RawJSON": "{}"}},
+			"list_people":   []map[string]any{{"name": "Colleague A"}},
+			"list_messages": []map[string]any{{"text": "Launch is on Friday"}},
 			"list_inbox": map[string]any{"items": []map[string]any{
 				{"id": 11, "trigger_type": "mention", "status": "pending", "snippet": "Can you review the acme launch plan?",
 					"why_matters": "Colleague A is waiting on your review", "permalink": "https://acme.slack.com/archives/C1/p1", "created_at": recent},
@@ -301,6 +304,68 @@ func TestCreateAutomationSkill_ExamplesDryRun(t *testing.T) {
 	}
 	if livingCards == 0 {
 		t.Error("no example writes a living card with blocks")
+	}
+}
+
+// TestCreateAutomationSkill_StartFormExampleDryRuns: the start form example
+// over sample Jira rows takes both paths with the briefing toggle on — a
+// window holding the row (projected onto key/title/status/assignee/updated,
+// capped, one llm() call) and an empty window (no llm() call) — and files
+// the report and the briefing on each (#2683).
+func TestCreateAutomationSkill_StartFormExampleDryRuns(t *testing.T) {
+	var example string
+	for _, block := range markdownBlocks(createAutomationBody(t)) {
+		if strings.Contains(block, "\ninputs:\n") {
+			example = block
+		}
+	}
+	r, err := automations.ParseRecipe("example", []byte(example), automations.Scope{Kind: automations.ScopePersonal})
+	if err != nil {
+		t.Fatalf("the start form example does not parse: %v", err)
+	}
+	for _, tc := range []struct {
+		name, input, wantReport string
+		llmCalls                int
+	}{
+		// The sample row was updated 30 hours ago.
+		{"populated window", `{"project":"ACME","days":7,"briefing":true}`, "- a summary line", 1},
+		{"empty window", `{"project":"ACME","days":1,"briefing":true}`, "No issue changed in the last 1 days.", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := skillExampleBackends(t)
+			gen := b.Generator.(*automationstest.FakeGenerator)
+			rep, err := automations.DryRunInMemory(context.Background(), b, r, automations.DryRunOptions{Input: []byte(tc.input)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Status != db.RunSucceeded {
+				t.Fatalf("dry run = %s: %s", rep.Status, rep.Error)
+			}
+			if len(gen.Calls) != tc.llmCalls {
+				t.Fatalf("llm calls = %d; want %d", len(gen.Calls), tc.llmCalls)
+			}
+			if tc.llmCalls > 0 {
+				msg := gen.Calls[0].UserMessage
+				for _, want := range []string{`"key":"ACME-1"`, `"title":"Ship the launch"`, `"assignee":"Colleague A"`} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("llm input lacks %s:\n%s", want, msg)
+					}
+				}
+				if strings.Contains(msg, "RawJSON") {
+					t.Errorf("llm input is not projected:\n%s", msg)
+				}
+			}
+			kinds := map[string]string{}
+			for _, o := range rep.Outputs {
+				kinds[o.Kind] = o.Body
+			}
+			if kinds["report"] != tc.wantReport {
+				t.Errorf("report = %q; want %q", kinds["report"], tc.wantReport)
+			}
+			if kinds["briefing"] != tc.wantReport {
+				t.Errorf("briefing = %q; want %q (outputs %v)", kinds["briefing"], tc.wantReport, kinds)
+			}
+		})
 	}
 }
 

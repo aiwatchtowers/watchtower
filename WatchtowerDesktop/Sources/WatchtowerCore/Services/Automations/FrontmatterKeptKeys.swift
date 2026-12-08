@@ -101,58 +101,92 @@ enum FrontmatterKeptKeys {
         }
     }
 
-    /// Flow-collection depth and an open quoted string, carried across lines.
+    /// Flow-collection depth, an open quoted string and whether a node starts
+    /// next, carried across lines. A quote or a bracket opens something only
+    /// where a node starts: at a line's start, after `key: ` or `- ` in block
+    /// context; after `[`, `{`, `,` or a value `:` inside a flow collection.
+    /// Inside a plain scalar (`Owner's`, `report, 'tis`, `a [b`) they are text.
     private struct FlowState {
         private var depth = 0
         private var quote: Character?
         private var escaped = false
+        private var atNodeStart = true
+        /// The last node was quoted or a closed collection, so a `:` right
+        /// after it is a value indicator even without a space (`{"k":"v"}`).
+        private var afterJSONNode = false
 
         var isOpen: Bool { depth > 0 || quote != nil }
 
-        /// Scans `line` and returns it without a trailing comment. A quote or
-        /// a bracket counts only where a value starts (after `: `, `- `, `[`,
-        /// `{`, `,` or at the line start), so `Owner's` or `a [b` in a plain
-        /// scalar open nothing.
+        /// Scans `line` and returns it without a trailing comment.
         mutating func scan(_ line: String) -> Substring {
-            var prev: Character?
-            var spaced = false
-            var index = line.startIndex
-            while index < line.endIndex {
-                let ch = line[index]
-                index = line.index(after: index)
-                if let open = quote {
-                    if escaped {
-                        escaped = false
-                    } else if open == "\"", ch == "\\" {
-                        escaped = true
-                    } else if ch == open {
-                        if open == "'", index < line.endIndex, line[index] == "'" {
-                            index = line.index(after: index)
-                        } else {
-                            quote = nil
-                            prev = ch
-                            spaced = false
-                        }
-                    }
+            if !isOpen { atNodeStart = true }
+            let chars = Array(line)
+            var spaced = true
+            var index = 0
+            while index < chars.count {
+                let ch = chars[index]
+                let next: Character? = index + 1 < chars.count ? chars[index + 1] : nil
+                index += 1
+                if quote != nil {
+                    index += scanQuoted(ch, next: next)
+                    spaced = false
                     continue
                 }
                 if ch.isWhitespace {
                     spaced = true
                     continue
                 }
-                if ch == "#", spaced || prev == nil { return line[..<line.index(before: index)] }
-                let startsValue = prev.map { "[{,".contains($0) || (":-?".contains($0) && spaced) } ?? true
-                if ch == "\"" || ch == "'", startsValue {
-                    quote = ch
-                } else if ch == "[" || ch == "{", depth > 0 || startsValue {
-                    depth += 1
-                } else if ch == "]" || ch == "}", depth > 0 {
-                    depth -= 1
-                }
-                prev = ch
+                if ch == "#", spaced { return line.prefix(index - 1) }
                 spaced = false
+                scanNode(ch, next: next)
             }
             return line[...]
+        }
+
+        /// One character inside a quoted scalar; returns how many more
+        /// characters it consumed (a `''` escape).
+        private mutating func scanQuoted(_ ch: Character, next: Character?) -> Int {
+            if escaped {
+                escaped = false
+            } else if quote == "\"", ch == "\\" {
+                escaped = true
+            } else if ch == quote {
+                if quote == "'", next == "'" { return 1 }
+                quote = nil
+                atNodeStart = false
+                afterJSONNode = true
+            }
+            return 0
+        }
+
+        /// One non-blank character outside a quoted scalar.
+        private mutating func scanNode(_ ch: Character, next: Character?) {
+            let nextEndsPlain = next.map { $0.isWhitespace || (depth > 0 && ",[]{}".contains($0)) } ?? true
+            if ch == ":", nextEndsPlain || (depth > 0 && afterJSONNode) {
+                atNodeStart = true
+                afterJSONNode = false
+                return
+            }
+            if depth > 0, ch == "," {
+                atNodeStart = true
+                afterJSONNode = false
+                return
+            }
+            if depth > 0, ch == "]" || ch == "}" {
+                depth -= 1
+                atNodeStart = false
+                afterJSONNode = true
+                return
+            }
+            // A `- ` or `? ` indicator: the node starts after it.
+            guard atNodeStart, !((ch == "-" || ch == "?") && (next?.isWhitespace ?? true)) else { return }
+            if ch == "[" || ch == "{" {
+                depth += 1
+                return
+            }
+            if ch == "\"" || ch == "'" { quote = ch }
+            atNodeStart = false
+            afterJSONNode = false
         }
     }
 }

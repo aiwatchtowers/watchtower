@@ -1,0 +1,87 @@
+[
+  {
+    "name": "artifacts and inputs with comments and a blank line",
+    "frontmatter": "---\nartifacts: living\nname: Old\ninputs:\n  # the project the report is about\n  - key: project\n    label: \"Project\"\n    type: select\n    options: [\"ACME\", \"Globex\"]\n    default: \"ACME\"\n\n  - key: note\n    label: Note\n    type: textarea\n# a comment above the next key\ntrigger:\n  manual: true\n---\n",
+    "kept": "artifacts: living\ninputs:\n  # the project the report is about\n  - key: project\n    label: \"Project\"\n    type: select\n    options: [\"ACME\", \"Globex\"]\n    default: \"ACME\"\n\n  - key: note\n    label: Note\n    type: textarea\n"
+  },
+  {
+    "name": "list items at column 0",
+    "frontmatter": "---\nname: Old\ninputs:\n- key: days\n  label: Days\n  type: number\n  min: 1\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs:\n- key: days\n  label: Days\n  type: number\n  min: 1\n"
+  },
+  {
+    "name": "double-quoted key",
+    "frontmatter": "---\nname: Old\n\"inputs\":\n  - {key: a, label: A, type: text}\ntrigger:\n  manual: true\n---\n",
+    "kept": "\"inputs\":\n  - {key: a, label: A, type: text}\n"
+  },
+  {
+    "name": "single-quoted key",
+    "frontmatter": "---\nname: Old\n'inputs':\n  - {key: a, label: A, type: text}\ntrigger:\n  manual: true\n---\n",
+    "kept": "'inputs':\n  - {key: a, label: A, type: text}\n"
+  },
+  {
+    "name": "spaced keys",
+    "frontmatter": "---\nname: Old\ninputs :\n  - {key: a, label: A, type: text}\nartifacts : living\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs :\n  - {key: a, label: A, type: text}\nartifacts : living\n"
+  },
+  {
+    "name": "quoted and spaced artifacts",
+    "frontmatter": "---\nname: Old\n'artifacts' : living\ntrigger:\n  manual: true\n---\n",
+    "kept": "'artifacts' : living\n"
+  },
+  {
+    "name": "longer names are other keys",
+    "frontmatter": "---\nname: Old\ninputs_x:\n  - {key: a, label: A, type: text}\nartifacts_y: living\ntrigger:\n  manual: true\n---\n",
+    "kept": ""
+  },
+  {
+    "name": "flow list continued at column 0",
+    "frontmatter": "---\nname: Old\ninputs: [\n{key: a, label: \"A [x]\", type: text},\n{key: b, label: 'B''s', type: toggle}\n]\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs: [\n{key: a, label: \"A [x]\", type: text},\n{key: b, label: 'B''s', type: toggle}\n]\n"
+  },
+  {
+    "name": "flow mapping split at column 0",
+    "frontmatter": "---\nname: Old\ninputs: [{key: a,\nlabel: b, type: text}]\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs: [{key: a,\nlabel: b, type: text}]\n"
+  },
+  {
+    "name": "keep-chomping block scalar with trailing blank lines",
+    "frontmatter": "---\nname: Old\ninputs:\n  - key: note\n    label: Note\n    type: textarea\n    default: |+\n      line one\n\n      line two [\n\n\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs:\n  - key: note\n    label: Note\n    type: textarea\n    default: |+\n      line one\n\n      line two [\n\n\n"
+  },
+  {
+    "name": "folded artifacts",
+    "frontmatter": "---\nname: Old\nartifacts: >-\n  living\n\ntrigger:\n  manual: true\n---\n",
+    "kept": "artifacts: >-\n  living\n\n"
+  },
+  {
+    "name": "comment right before the closing fence",
+    "frontmatter": "---\nname: Old\ntrigger:\n  manual: true\ninputs:\n  - {key: a, label: A, type: text}\n# trailing note\n---\n",
+    "kept": "inputs:\n  - {key: a, label: A, type: text}\n"
+  },
+  {
+    "name": "an apostrophe after a comma in a plain scalar opens no quote",
+    "frontmatter": "---\nname: Weekly report, 'tis Monday\ninputs:\n  - {key: a, label: A, type: text}\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs:\n  - {key: a, label: A, type: text}\n"
+  },
+  {
+    "name": "a bracket in a plain scalar opens no flow",
+    "frontmatter": "---\nname: Notes [draft\ninputs:\n  - {key: a, label: Owner's note, type: text}\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs:\n  - {key: a, label: Owner's note, type: text}\n"
+  },
+  {
+    "name": "JSON-style flow with a hash in a quoted value",
+    "frontmatter": "---\nname: Old\ninputs: [{\"key\":\"t\",\"label\":\"Ticket #\",\"type\":\"text\"}]\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs: [{\"key\":\"t\",\"label\":\"Ticket #\",\"type\":\"text\"}]\n"
+  },
+  {
+    "name": "hash and bracket in a quoted block value",
+    "frontmatter": "---\nname: Old\ninputs:\n  - key: t\n    label: \"Ticket # [1\"\n    type: text\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs:\n  - key: t\n    label: \"Ticket # [1\"\n    type: text\n"
+  },
+  {
+    "name": "CRLF lines keep their CR",
+    "frontmatter": "---\r\nname: Old\r\nartifacts: living\r\ntrigger:\r\n  manual: true\r\n---\r\n",
+    "kept": "artifacts: living\r\n"
+  }
+]

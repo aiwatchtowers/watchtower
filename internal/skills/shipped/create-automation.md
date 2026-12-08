@@ -371,7 +371,7 @@ Each field is a map:
 | `type` | required; `text` (one line), `textarea` (keeps newlines), `select` (one of `options`), `toggle` (true or false), `number` |
 | `options` | `select` only, and required there: 1 to 20 options, each a quoted string of 1 to 80 characters on one line, no repeats. Quote numbers too: `options: [7, 14]` is refused, write `options: ["7", "14"]` |
 | `default` | optional; it must fit the type: a quoted string for `text`, `textarea` and `select` (for a select, one of `options`), `true` or `false` for a `toggle` (a toggle without one defaults to `false`), a number for a `number` (within `min`/`max`) |
-| `required` | optional, `true` or `false` (default `false`); the form will not start a run while a required field is empty, and an empty text counts as empty. So a required `text`, `textarea` or `select` cannot have an empty default: `default: ""` is refused with "inputs[<i>].default of a required field cannot be empty". A `toggle` always has a value: never mark it required |
+| `required` | optional, `true` or `false` (default `false`); the form will not start a run while a required field is empty, and an empty text counts as empty. So a required `text` or `textarea` cannot have an empty default: `default: ""` is refused with "inputs[<i>].default of a required field cannot be empty". A `select`'s default must be one of its `options`, else "inputs[<i>].default "<value>" is not one of the options". A `toggle` always has a value: never mark it required |
 | `min`, `max` | `number` only, optional bounds |
 
 Limits: at most 10 fields; a text value is at most 4 KiB (4096 bytes, so
@@ -455,19 +455,18 @@ let issues = tool("list_jira_issues", { project: project, limit: 200 })
     return { key: i.Key, title: clip(i.Summary, 160), status: i.Status,
       assignee: i.AssigneeDisplayName || "", updated: i.UpdatedAt };
   });
-if (issues.length === 0) {
-  output.report({ title: project + " report", body: "No issue changed in the last " + days + " days." });
-  return "nothing changed";
+let report = "No issue changed in the last " + days + " days.";
+if (issues.length > 0) {
+  // llm() takes at most 200 KiB of input: halve the rows until they fit.
+  while (issues.length > 1 && inputBytes(JSON.stringify(issues)) > 190 * 1024) {
+    issues = issues.slice(0, Math.floor(issues.length / 2));
+  }
+  report = llm(
+    "Write a short report on the last " + days + " days of this project from the issues that changed: what moved, what is blocked, what is at risk. Name issue keys." +
+      (focus ? " The owner asks you to focus on: " + focus : ""),
+    { input: issues, tier: "strong" }
+  );
 }
-// llm() takes at most 200 KiB of input: halve the rows until they fit.
-while (issues.length > 1 && inputBytes(JSON.stringify(issues)) > 190 * 1024) {
-  issues = issues.slice(0, Math.floor(issues.length / 2));
-}
-const report = llm(
-  "Write a short report on the last " + days + " days of this project from the issues that changed: what moved, what is blocked, what is at risk. Name issue keys." +
-    (focus ? " The owner asks you to focus on: " + focus : ""),
-  { input: issues, tier: "strong" }
-);
 output.report({ title: project + " report", body: report });
 if (trigger.input.briefing) {
   output.briefing({ title: project + " this week", body: report });

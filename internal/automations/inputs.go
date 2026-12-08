@@ -284,6 +284,9 @@ const (
 	UnfilledReplyFormat = "a Reply button run has no one to fill %s; give it a default"
 	// EmptyRequiredDefaultSuffix follows "inputs[<i>].default".
 	EmptyRequiredDefaultSuffix = " of a required field cannot be empty"
+	// DefaultNotAnOptionFormat: a select's default outside its options; the
+	// first %s is "inputs[<i>].default", %q the default.
+	DefaultNotAnOptionFormat = "%s %q is not one of the options"
 )
 
 // checkReplyInputs refuses a recipe that holds inbox:reply and a required
@@ -559,7 +562,7 @@ func multiline(s string) bool { return strings.ContainsAny(s, lineBreaks) }
 func checkInputDefaultString(f *InputField, s, name string) error {
 	switch {
 	case f.Type == InputSelect && !slices.Contains(f.Options, s):
-		return fmt.Errorf("%s %q is not one of the options", name, s)
+		return fmt.Errorf(DefaultNotAnOptionFormat, name, s)
 	case f.Required && s == "":
 		return errors.New(name + EmptyRequiredDefaultSuffix)
 	case len(s) > MaxInputStringBytes:
