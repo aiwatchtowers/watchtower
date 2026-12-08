@@ -11,7 +11,10 @@ final class UpdateService {
         case idle
         case checking
         case available(version: String, notes: String, downloadURL: URL)
-        case downloading(progress: Double)
+        /// `progress` is the whole bar (the download fills the first
+        /// `UpdateDownloadProgress.downloadShare`); `received`/`expected`
+        /// are the download's bytes, `expected` <= 0 when the size is unknown.
+        case downloading(progress: Double, received: Int64 = 0, expected: Int64 = -1)
         case readyToInstall(appPath: URL)
         case installing
         /// The new bundle is in place; the app is quitting to reopen it.
@@ -84,12 +87,16 @@ final class UpdateService {
     /// Settings uses this to swap the check button for an "out of band" note.
     var updatesSupported: Bool { channel != .disabled }
 
-    private static let cacheDir: URL = {
+    private static let defaultCacheDir: URL = {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
             return FileManager.default.temporaryDirectory.appendingPathComponent("com.watchtower.desktop/updates", isDirectory: true)
         }
         return caches.appendingPathComponent("com.watchtower.desktop/updates", isDirectory: true)
     }()
+
+    /// Where the download and its extraction land. Instance property so
+    /// tests never touch the real caches folder.
+    var cacheDir: URL = UpdateService.defaultCacheDir
 
     // MARK: - Check for Updates
 
@@ -118,6 +125,7 @@ final class UpdateService {
     /// manual "Check for Updates" still shows the error), and it keeps an
     /// already-found update visible while it runs.
     func checkForUpdates(background: Bool = false) async {
+        failedDownloadOffer = nil
         guard channel != .disabled else {
             state = .idle
             return
@@ -535,27 +543,58 @@ final class UpdateService {
 
     // MARK: - Download
 
+    /// Downloads `url` to `destination`, reporting progress. Nil = the real
+    /// network download (`UpdateDownloader`); tests inject one.
+    var fetchDownload: ((
+        _ url: URL,
+        _ destination: URL,
+        _ onProgress: @escaping @MainActor @Sendable (UpdateDownloadProgress) -> Void
+    ) async throws -> Void)?
+
+    /// The offer whose download failed, so Retry restarts that download
+    /// instead of only re-checking. Any check or new download drops it.
+    private var failedDownloadOffer: UpdateState?
+
+    /// Retry from `.error`: the failed download again when there was one
+    /// (back on `.available`, then `downloadUpdate`), otherwise a check.
+    func retryAfterError() async {
+        guard case .error = state else { return }
+        if let offer = failedDownloadOffer {
+            failedDownloadOffer = nil
+            state = offer
+            await downloadUpdate()
+        } else {
+            await checkForUpdates()
+        }
+    }
+
+    /// The error text a failed download shows.
+    nonisolated static func downloadErrorMessage(_ error: Error) -> String {
+        if error is UpdateDownloader.Stalled { return UpdateWindowCopy.downloadStalled }
+        if let urlError = error as? URLError, urlError.code == .timedOut { return UpdateWindowCopy.downloadStalled }
+        return "Download failed: \(error.localizedDescription)"
+    }
+
     func downloadUpdate() async {
         guard case .available(_, _, let downloadURL) = state else { return }
+        let offer = state
+        failedDownloadOffer = nil
 
         state = .downloading(progress: 0)
 
         do {
             let fm = FileManager.default
-            try fm.createDirectory(at: Self.cacheDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 
             // Clean previous downloads
-            let zipPath = Self.cacheDir.appendingPathComponent("update.zip")
-            let extractDir = Self.cacheDir.appendingPathComponent("extracted")
+            let zipPath = cacheDir.appendingPathComponent("update.zip")
+            let extractDir = cacheDir.appendingPathComponent("extracted")
             try? fm.removeItem(at: zipPath)
             try? fm.removeItem(at: extractDir)
 
-            // Download with progress
-            let (localURL, _) = try await downloadWithProgress(from: downloadURL)
-
-            try fm.moveItem(at: localURL, to: zipPath)
-
-            state = .downloading(progress: 0.9)
+            try await downloadWithProgress(from: downloadURL, to: zipPath)
+            let bytes = downloadedBytes
+            state = .downloading(progress: 0.9, received: bytes.received, expected: bytes.expected)
 
             // Extract using ditto (handles macOS resource forks correctly)
             try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
@@ -564,22 +603,34 @@ final class UpdateService {
                 arguments: ["-xk", zipPath.path, extractDir.path]
             )
             guard exitCode == 0 else {
-                state = .error("Failed to extract update (exit \(exitCode))")
+                failDownload("Failed to extract update (exit \(exitCode))", offer: offer)
                 return
             }
 
             // Find the .app inside extracted directory
             guard let appName = try fm.contentsOfDirectory(atPath: extractDir.path)
                 .first(where: { $0.hasSuffix(".app") }) else {
-                state = .error("No .app found in downloaded archive")
+                failDownload("No .app found in downloaded archive", offer: offer)
                 return
             }
 
             let appPath = extractDir.appendingPathComponent(appName)
             state = .readyToInstall(appPath: appPath)
         } catch {
-            state = .error("Download failed: \(error.localizedDescription)")
+            log("UpdateService: download failed: \(error)")
+            failDownload(Self.downloadErrorMessage(error), offer: offer)
         }
+    }
+
+    private func failDownload(_ message: String, offer: UpdateState) {
+        failedDownloadOffer = offer
+        state = .error(message)
+    }
+
+    /// The bytes the current `.downloading` state carries.
+    private var downloadedBytes: (received: Int64, expected: Int64) {
+        if case let .downloading(_, received, expected) = state { return (received, expected) }
+        return (0, -1)
     }
 
     // MARK: - Install
@@ -669,7 +720,7 @@ final class UpdateService {
             }
             return
         }
-        try? FileManager.default.removeItem(at: Self.cacheDir)
+        try? FileManager.default.removeItem(at: cacheDir)
         await relaunch()
     }
 
@@ -1083,12 +1134,32 @@ final class UpdateService {
         return try JSONDecoder().decode(GitHubRelease.self, from: data).body ?? ""
     }
 
-    private func downloadWithProgress(from url: URL) async throws -> (URL, URLResponse) {
-        var request = URLRequest(url: url)
-        request.setValue("Watchtower/\(Constants.appVersion)", forHTTPHeaderField: "User-Agent")
-        let (localURL, response) = try await URLSession.shared.download(for: request)
-        await MainActor.run { state = .downloading(progress: 0.8) }
-        return (localURL, response)
+    /// Downloads the zip to `destination`, publishing its bytes into
+    /// `.downloading` (0…`downloadShare` of the bar), then the full share.
+    private func downloadWithProgress(from url: URL, to destination: URL) async throws {
+        let onProgress: @MainActor @Sendable (UpdateDownloadProgress) -> Void = { [weak self] progress in
+            self?.publishDownload(progress)
+        }
+        if let fetchDownload {
+            try await fetchDownload(url, destination, onProgress)
+        } else {
+            var request = URLRequest(url: url)
+            request.setValue("Watchtower/\(Constants.appVersion)", forHTTPHeaderField: "User-Agent")
+            try await UpdateDownloader.download(request, to: destination, onProgress: onProgress)
+        }
+        let bytes = downloadedBytes
+        state = .downloading(progress: UpdateDownloadProgress.downloadShare,
+                             received: bytes.received, expected: bytes.expected)
+    }
+
+    /// One throttled progress report. Only while the download phase runs,
+    /// and never backwards: a report that lands late (after the download
+    /// finished, or behind a newer one) is dropped.
+    func publishDownload(_ progress: UpdateDownloadProgress) {
+        guard case let .downloading(current, received, _) = state,
+              current < UpdateDownloadProgress.downloadShare,
+              progress.received >= received else { return }
+        state = .downloading(progress: progress.barFraction, received: progress.received, expected: progress.expected)
     }
 
     nonisolated private func runProcess(path: String, arguments: [String]) async throws -> Int32 {

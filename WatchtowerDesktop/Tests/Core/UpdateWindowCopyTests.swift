@@ -54,4 +54,20 @@ final class UpdateWindowCopyTests: XCTestCase {
         XCTAssertEqual(Copy.checkAgain, "Check Again")
         XCTAssertEqual(Copy.quit, "Quit Watchtower")
     }
+
+    /// The byte count joins the label once bytes arrive; the size is left
+    /// out when the server sent none.
+    func testDownloadingLabelCarriesTheBytes() {
+        XCTAssertEqual(Copy.downloading(received: 0, expected: 120_300_000), "Downloading...")
+        XCTAssertEqual(Copy.downloading(received: 12_300_000, expected: 120_300_000),
+                       "Downloading... 12.3 / 120.3 MB")
+        XCTAssertEqual(Copy.downloading(received: 12_300_000, expected: -1), "Downloading... 12.3 MB")
+    }
+
+    /// Says what happened and what to do, and names the Retry button.
+    func testStalledMessageNamesTheConnectionAndRetry() {
+        XCTAssertTrue(Copy.downloadStalled.contains("stalled"))
+        XCTAssertTrue(Copy.downloadStalled.contains("connection"))
+        XCTAssertTrue(Copy.downloadStalled.contains(Copy.retry))
+    }
 }
