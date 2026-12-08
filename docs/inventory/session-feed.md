@@ -77,7 +77,7 @@
 
 **Status:** Enforced
 
-**Observable:** A `session_chat` record (kind `session_chat`, record `session_chat-<session id>` or `session_chat-<session id>-<agent id>`) exists in the owner's iCloud only for a session or subagent the phone asked for with `session_chat_request` in the last 5 minutes, and only while a phone is linked. It holds FEED-02 entries only (no tool call, tool output, thinking or hook text), at most 300 entries, 4000 characters per text and 600 000 bytes. With no watch the slice publishes nothing; when the watch expires the entries leave the window and the publisher deletes the record from the zone. The hub keeps the payload in memory only: not in `watchtower.db` (FEED-01) and not in the hub sidecar. Stopping the hub or unlinking the last phone drops it.
+**Observable:** A `session_chat` record (kind `session_chat`, record `session_chat-<session id>` or `session_chat-<session id>-<agent id>`) exists in the owner's iCloud only for a session or subagent the phone asked for with `session_chat_request` in the last 5 minutes, and only while a phone is linked. It holds FEED-02 entries only (no tool call, tool output, thinking or hook text), at most 300 entries, 4000 characters per text and 600 000 bytes. With no watch the slice publishes nothing; when the watch expires the entries leave the window and the publisher deletes the record from the zone. The hub keeps the payload in memory only: not in `watchtower.db` (FEED-01) and not in the hub sidecar. Stopping the hub or unlinking the last phone drops it. Amended 2026-12-08: this is the hub side and it is unchanged (payloads in memory only, dropped when the watch ends; a cold open stores a 40-entry tail first and the full chat right after, both inside the watch and both under these caps). What the phone does with a record it received is FEED-06.
 
 **Why locked:** The mobile POC's I-4 forbids publishing transcript text. The owner amended it (ask #379, 2026-10-18) for exactly this exception: dialog entries, on request, short-lived. Widening any of those (background publishing, tool output, longer lifetime) reopens the privacy decision.
 
@@ -86,7 +86,23 @@
 
 **Locked since:** 2026-10-18
 
+## FEED-06 — Kept chats stay on the phone
+
+**Status:** Enforced
+
+**Observable:** The phone keeps the last `session_chat` record it received for each session or subagent chat, so the next open shows it at once. The copy is the hub's sealed envelope exactly as the replica holds it (ciphertext at rest, never the opened payload), in the replica database of that hub (`kept_chats`), newest 20 chats and none older than 7 days (age counted from the hub's write time of the record). It is decoded only into memory, shown with its own "as of N min ago" line under the entries, and replaced in place when the fresh record arrives (the record always wins on read). A copy that no longer opens (its keys are gone) is dropped and the screen waits as for no chat; the 60 s "Is it awake?" wait still runs under a kept copy. Deleting the relay record (the watch ended) leaves the kept copy. It leaves the phone only with the hub's data (unlink, hub removed, sign-out) or by age and count. It is never written to the relay, iCloud, a backup of the clear text or the Mac, and the ask screen never reads it. An upgraded replica keeps nothing until a chat's next version arrives.
+
+**Why locked:** FEED-05 keeps the chat off every shared store past the 5-minute watch. The phone's own ciphertext copy is the one place a transcript outlives it; widening it (plaintext, more chats, longer, another store or kind) reopens the privacy decision.
+
+**Test guards:**
+- `WatchtowerKit/Tests/WatchtowerSyncTests/KeptChatsTests.swift::testTheKeptRowIsCiphertextAtRest`, `testPrunesToTheNewestTwenty`, `testPrunesPastSevenDaysOnTheNextApply`, `testAnExpiredRowIsNotServedWithoutAnyWrite`, `testOtherKindsAreNotKept`, `testTheKeptCopySurvivesTheRecordsDeletion`, `testANewerRecordReplacesTheKeptOne`, `testAKeptRowThatDoesNotOpenReadsUnopenableAndDropGoesWithIt`
+- `WatchtowerMobile/Tests/SessionChatWiringTests.swift::testKeptCopyShowsAtOnceTheReplicaRowReplacesIt`, `testRecordDeletedUnderAnOpenScreenKeepsTheKeptCopy`, `testTheWaitForTheRecordRunsUnderAKeptCopy`, `testAKeptCopyThatNoLongerOpensIsDroppedAndTheScreenWaits`, `testAKeptCopyWhoseKeysWereDroppedGoesAtTheNextChatWrite`
+
+**Locked since:** 2026-12-08
+
 ## Changelog
+
+- 2026-12-08 (board #2713, owner approval in conversation and ask #2208; spec `docs/superpowers/specs/2026-12-08-mobile-workchat-fast-open-design.md`): FEED-05 amended — the hub side is unchanged, and the phone now keeps ciphertext of the last chat it received. FEED-06 added for that copy. FEED-05 guards unchanged. Tail-first guards added in `internal/hub/slices/sources/session_chat_tail_test.go`: `TestSessionChatColdOpenPublishesTailThenFull`, `TestSessionChatWarmWatchSkipsTheTail`, `TestSessionChatTailThenFullParsesOnce`, `TestSessionChatStopBetweenTailAndFullDropsBoth`; timing lines: `TestSessionChatOpenLogsOneLinePerWatch`.
 
 - 2026-11-03 (go hub plan 3 Task 24, spec `docs/superpowers/specs/2026-10-31-go-hub-design.md` §13 "Ported guards", approved with the spec; asks #807, #812, #813, #814): the Swift hub is deleted, and FEED-05's five Swift guards go with it. Each keeps its same-meaning Go twin, already listed since phase 1: `testNoWatchPublishesNothing` → `TestFeed05_NoWatchPublishesNothing`, `testExpiredWatchLeavesWindow` → `TestFeed05_ExpiredWatchLeavesWindow`, `testUnlinkedPhoneDropsPayloadsForGood` → `TestFeed05_UnlinkedPhoneDropsPayloadsForGood`, `testMatchesKitFixtureKeys` → `TestFeed05_MatchesKitFixtureKeys`, `testOnlyFeedKindsPublished` → `TestFeed05_OnlyFeedKindsPublished` (all in `internal/hub/slices/sources/session_chat_test.go`). The module's phone path now names the Go files. Text unchanged.
 - 2026-10-31 (Go hub phase 1, board #1284, **ask #807**): strengthening, no guard relaxed. FEED-05's Go twins added for the Go hub's `session_chat` source (`internal/hub/slices/sources/session_chat.go`): the payload stays in the hub's memory (not in `watchtower.db`, not in the hub sidecar). Text unchanged. Note `docs/features/go-hub.md`.
