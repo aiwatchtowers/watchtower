@@ -9,11 +9,11 @@ Some automations need a detail per run: which project, a note, how many days bac
 <!-- learn
 id: automations-start-form
 title: Ask for values on every run
-text: Ask the chat that writes a recipe for a start form; **Run now** then opens it, and **Option-Space** lists your automations by keys.
+text: Ask the chat that writes a recipe for a start form; **Run now** then asks for the values.
 area: automations
 level: next
 kind: feature
-since: 0.31.0
+since: next
 -->
 
 A recipe gets a form from an `inputs:` block in its text. You don't write it yourself. Ask the chat that writes the recipe, for example "I need a start form with a project picker and a note", and the assistant adds the fields. A field is a one-line **text**, a multi-line **textarea**, a **select** (a pick from a list), a **toggle** or a **number** with an optional range. A form has up to 10 fields, and a text value is up to 4 KB.
@@ -55,7 +55,7 @@ The workbench **Automations** tab and Inbox cards open the same form as a sheet.
 ## When it's empty or wrong
 - **"Use ⌘, ⌃ or ⌥ with a key".** A leader needs one of those modifiers.
 - **"Used by macOS" or "Used by Watchtower".** That combination is taken by the system or the app; pick another.
-- **"Taken by another app — record another".** In Settings, another app holds your leader (some assistants use ⌥Space). Record a different one. Until you do, each card's Keys row says "⌥Space is taken by another app — change the leader in Settings".
+- **"Taken by another app — record another".** In Settings, another app holds your leader (some assistants use ⌥Space). Record a different one. Until you do, each card's Keys row says "<your leader> is taken by another app — change the leader in Settings".
 - **"The leader key is off".** Turn it on in **Settings**.
 - **"Already starts <name>".** Another automation has that sequence.
 - **"Use letter and digit keys".** Only letters and digits can be recorded.
