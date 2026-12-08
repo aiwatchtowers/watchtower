@@ -447,6 +447,34 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         )
     }
 
+    /// The wire `last_open` the Mac reads (the Go test decodes this same file).
+    func testSessionChatRequestLastOpenFixture() throws {
+        let timing = SessionChatOpenTiming(
+            tapToRecordMs: 640, decodeMs: 14, firstFrameMs: 930, abandonedMs: 2100, source: .replica
+        )
+        let params = SessionChatRequestParams(sessionID: 7, subagentID: "a1b2", toolUseID: "toolu_01a", lastOpen: timing)
+        let data = try fixture("session_chat_request_last_open")
+        let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let encoded = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(params.wireParams())) as? [String: Any]
+        XCTAssertEqual(NSDictionary(dictionary: try XCTUnwrap(encoded)), NSDictionary(dictionary: wire))
+        XCTAssertEqual(try RelayCoder.makeDecoder().decode(SessionChatRequestParams.self, from: data), params)
+
+        // Without `lastOpen` the key is absent, and a request without it decodes.
+        let withOpen = try params.wireParams()
+        XCTAssertNotNil(withOpen["last_open"])
+        let plain = try SessionChatRequestParams(sessionID: 7).wireParams()
+        XCTAssertNil(plain["last_open"])
+        XCTAssertEqual(try SessionChatRequestParams(wireParams: plain), SessionChatRequestParams(sessionID: 7))
+
+        // A partial timing keeps only the numbers that happened.
+        let partial = SessionChatRequestParams(sessionID: 7, lastOpen: SessionChatOpenTiming(abandonedMs: 50, source: .kept))
+        XCTAssertEqual(
+            try partial.wireParams()["last_open"],
+            .object(["abandoned_ms": .integer(50), "source": .string("kept")])
+        )
+        XCTAssertEqual(try SessionChatRequestParams(wireParams: partial.wireParams()), partial)
+    }
+
     func testOpenQuestionAskFixture() throws {
         let ask = try OwnerAsk.decode(payload: try fixture("owner_ask"))
         XCTAssertEqual(ask.id, 12)

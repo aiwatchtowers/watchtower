@@ -22,6 +22,38 @@ struct SessionChatRoute: Hashable {
     }
 }
 
+/// The last finished chat open's numbers, kept in memory until the next
+/// `session_chat_request` of any chat carries them to the Mac, once.
+@MainActor
+final class SessionChatOpenTimings {
+    /// Numbers taken for a send, with the generation they were recorded in.
+    struct Taken {
+        let timing: SessionChatOpenTiming
+        fileprivate let generation: Int
+    }
+
+    private(set) var last: SessionChatOpenTiming?
+    private var generation = 0
+
+    func record(_ timing: SessionChatOpenTiming) {
+        generation += 1
+        last = timing
+    }
+
+    /// The numbers to send now; they are cleared.
+    func take() -> Taken? {
+        guard let timing = last else { return nil }
+        last = nil
+        return Taken(timing: timing, generation: generation)
+    }
+
+    /// A send that did not go out gives the numbers back, unless a newer open
+    /// was recorded since (then these are stale, whether or not it was sent).
+    func putBack(_ taken: Taken) {
+        if last == nil, generation == taken.generation { last = taken.timing }
+    }
+}
+
 /// Asks the Mac to publish a session's chat (`session_chat_request`): at
 /// once on `start`, then every 60 s until `stop`. The Mac watches a chat for
 /// five minutes after each request and publishes it only while watched, so
@@ -33,6 +65,8 @@ final class SessionChatRequester {
     /// minute short of the Mac's five-minute watch.
     nonisolated static let queuedRequestFreshness: TimeInterval = 240
 
+    /// Where the screens leave their open's numbers for the next request.
+    let timings: SessionChatOpenTimings
     private let send: (SessionChatRoute) async throws -> Void
     private let ticks: () -> AsyncStream<Void>
     private var loop: Task<Void, Never>?
@@ -43,8 +77,10 @@ final class SessionChatRequester {
     /// yields, tests feed their own.
     init(
         ticks: @escaping () -> AsyncStream<Void> = SessionChatRequester.clockTicks,
+        timings: SessionChatOpenTimings? = nil,
         send: @escaping (SessionChatRoute) async throws -> Void
     ) {
+        self.timings = timings ?? SessionChatOpenTimings()
         self.ticks = ticks
         self.send = send
     }
@@ -58,21 +94,39 @@ final class SessionChatRequester {
         store: ReplicaStore,
         ticks: @escaping () -> AsyncStream<Void> = SessionChatRequester.clockTicks
     ) -> SessionChatRequester {
-        SessionChatRequester(ticks: ticks) { route in
+        let timings = SessionChatOpenTimings()
+        return SessionChatRequester(ticks: ticks, timings: timings) { route in
             let entity = SliceKind.terminalSession.recordName(id: String(route.sessionID))
-            let params = try SessionChatRequestParams(
-                sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID
-            ).wireParams()
+            let base = SessionChatRequestParams(sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID)
+            let params = try base.wireParams()
             // A queued request older than this would reach the Mac too late
             // to open a watch (it opens none past five minutes), so a fresh
             // one goes out beside it.
             let queued = try store.pendingActions(forEntity: entity).contains {
-                $0.state == .pending && $0.action.kind == SessionChatRequestParams.actionKind && $0.action.params == params
+                $0.state == .pending && $0.action.kind == SessionChatRequestParams.actionKind
+                    && Self.sameRoute($0.action.params, params)
                     && Date().timeIntervalSince($0.createdAt) < Self.queuedRequestFreshness
             }
             guard !queued else { return }
-            try await outbox.enqueue(kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: params)
+            // The last open's numbers ride on this request once; a request that
+            // did not go out gives them back.
+            let taken = timings.take()
+            do {
+                let sent = try SessionChatRequestParams(
+                    sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID, lastOpen: taken?.timing
+                ).wireParams()
+                try await outbox.enqueue(kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent)
+            } catch {
+                if let taken { timings.putBack(taken) }
+                throw error
+            }
         }
+    }
+
+    /// Whether two request params ask for the same chat: `last_open` rides on
+    /// one request and is not part of the route.
+    nonisolated static func sameRoute(_ lhs: [String: JSONValue], _ rhs: [String: JSONValue]) -> Bool {
+        ["session_id", "subagent_id", "tool_use_id"].allSatisfy { lhs[$0] == rhs[$0] }
     }
 
     nonisolated static func clockTicks() -> AsyncStream<Void> {
@@ -128,6 +182,12 @@ final class SessionChatRequester {
     }
 }
 
+/// Times a record's decode on the observation's reader thread.
+struct DecodeProbe: Sendable {
+    let clock: @Sendable () -> TimeInterval
+    let report: @Sendable (Int) -> Void
+}
+
 /// One open chat: observes its `session_chat` record and keeps the Mac
 /// asked while the screen is up. An undecodable record reads as absent.
 @MainActor
@@ -153,7 +213,27 @@ final class SessionChatViewModel {
     @ObservationIgnored private var tracked: [String: SentLine] = [:]
     @ObservationIgnored private var expiries: [String: Task<Void, Never>] = [:]
     @ObservationIgnored let decodeCache = ReplicaDecodeCache()
+    @ObservationIgnored private let clock: @Sendable () -> TimeInterval
+    @ObservationIgnored private let decodeClock: @Sendable () -> TimeInterval
+    /// How many times the wait limit was logged for an open still awaiting its record.
+    @ObservationIgnored private(set) var waitingTooLongLogs = 0
+    /// What the open drew from; the kept chat sets `.kept` (Part 3).
+    @ObservationIgnored var timingSource = SessionChatOpenTiming.Source.replica
+    @ObservationIgnored private var open = OpenMeasurement()
+    @ObservationIgnored private var feedEntriesEmpty = false
+    @ObservationIgnored private var newestLocalRow: LocalRow?
+    @ObservationIgnored private var shownLocalRows: Set<LocalRow> = []
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatViewModel")
+    nonisolated private static let timingLogger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatTiming")
+
+    /// One screen open's numbers while it is measured.
+    private struct OpenMeasurement {
+        var start: TimeInterval?
+        var finished = false
+        var tapToRecordMs: Int?
+        var decodeMs: Int?
+        let decoded = OSAllocatedUnfairLock<Int?>(initialState: nil)
+    }
 
     static let waitLimit: TimeInterval = 60
     /// How long a sent line keeps its bubble while the feed catches up.
@@ -182,8 +262,12 @@ final class SessionChatViewModel {
         toolUseID: String? = nil,
         store: ReplicaStore,
         requester: SessionChatRequester,
-        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
+        sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        decodeClock: (@Sendable () -> TimeInterval)? = nil
     ) {
+        self.clock = clock
+        self.decodeClock = decodeClock ?? clock
         self.sessionID = sessionID
         self.agentID = agentID
         self.toolUseID = toolUseID
@@ -203,6 +287,8 @@ final class SessionChatViewModel {
     /// The screen appeared: observe and ask the Mac for the chat.
     func appeared() {
         shown = true
+        // One measurement per screen: a return from a pushed subagent is not an open.
+        if open.start == nil { open.start = clock() }
         observe()
         requester.start(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
         patience?.cancel()
@@ -214,6 +300,9 @@ final class SessionChatViewModel {
     /// The screen went away: stop asking.
     func disappeared() {
         shown = false
+        if open.start != nil, !open.finished {
+            finishOpen(firstFrameMs: nil, abandonedMs: elapsedMs())
+        }
         requester.stop(sessionID: sessionID, agentID: agentID, toolUseID: toolUseID)
         patience?.cancel()
         patience = nil
@@ -226,7 +315,90 @@ final class SessionChatViewModel {
             await sleep(limit)
             guard !Task.isCancelled else { return }
             self?.waitingTooLong = self?.chat == nil
+            if self?.waitingTooLong == true { self?.logWaitingTooLong() }
         }
+    }
+
+    /// The newest bubble was drawn: the open's last number.
+    func newestBubbleAppeared() {
+        guard open.start != nil, !open.finished, open.tapToRecordMs != nil else { return }
+        finishOpen(firstFrameMs: elapsedMs(), abandonedMs: nil)
+    }
+
+    /// One of this phone's own rows in the feed: a queued line or a sent one.
+    /// The same line is one of each in turn, so the kind is part of the key.
+    enum LocalRow: Hashable {
+        case pending(String)
+        case sent(String)
+    }
+
+    /// The feed's shape as the view lays it out: whether the transcript has
+    /// entries yet, and the newest of this phone's own rows (a sent or queued
+    /// line). With entries the newest entry's bubble decides the first frame;
+    /// without, the newest own row does, once it is on screen.
+    func feedChanged(entriesEmpty: Bool, newestLocalRow: LocalRow?) {
+        feedEntriesEmpty = entriesEmpty
+        self.newestLocalRow = newestLocalRow
+        firstFrameFromLocalRow()
+    }
+
+    func localRowAppeared(_ row: LocalRow) {
+        shownLocalRows.insert(row)
+        firstFrameFromLocalRow()
+    }
+
+    func localRowDisappeared(_ row: LocalRow) {
+        shownLocalRows.remove(row)
+    }
+
+    private func firstFrameFromLocalRow() {
+        guard feedEntriesEmpty, let newest = newestLocalRow, shownLocalRows.contains(newest) else { return }
+        newestBubbleAppeared()
+    }
+
+    private func elapsedMs() -> Int {
+        Self.milliseconds(from: open.start ?? clock(), to: clock())
+    }
+
+    nonisolated static func milliseconds(from start: TimeInterval, to end: TimeInterval) -> Int {
+        max(0, Int(((end - start) * 1000).rounded()))
+    }
+
+    func recordArrived(_ record: SessionChat) {
+        guard open.start != nil, !open.finished, open.tapToRecordMs == nil else { return }
+        // The arriving record decides, not the shape the view reported while there was none.
+        feedEntriesEmpty = WorkchatAgents.dialog(record.entries).isEmpty
+        open.tapToRecordMs = elapsedMs()
+        open.decodeMs = open.decoded.withLock { $0 }
+        firstFrameFromLocalRow()
+    }
+
+    private func finishOpen(firstFrameMs: Int?, abandonedMs: Int?) {
+        open.finished = true
+        let timing = SessionChatOpenTiming(
+            tapToRecordMs: open.tapToRecordMs, decodeMs: open.decodeMs,
+            firstFrameMs: firstFrameMs, abandonedMs: abandonedMs, source: timingSource
+        )
+        Self.timingLogger.info("""
+        open tap_to_record_ms=\(Self.field(timing.tapToRecordMs), privacy: .public) \
+        decode_ms=\(Self.field(timing.decodeMs), privacy: .public) \
+        first_frame_ms=\(Self.field(timing.firstFrameMs), privacy: .public) \
+        abandoned_ms=\(Self.field(timing.abandonedMs), privacy: .public) \
+        source=\(timing.source.rawValue, privacy: .public)
+        """)
+        requester.timings.record(timing)
+    }
+
+    /// No record after the wait limit: the Mac may be asleep. The open stays measured.
+    private func logWaitingTooLong() {
+        // A record that went away after the first frame restarts the wait; that open is done.
+        guard open.start != nil, !open.finished, open.tapToRecordMs == nil else { return }
+        waitingTooLongLogs += 1
+        Self.timingLogger.info("open tap_to_record_ms=none waited_ms=\(self.elapsedMs(), privacy: .public)")
+    }
+
+    nonisolated private static func field(_ value: Int?) -> String {
+        value.map(String.init) ?? "none"
     }
 
     /// A line of the outbox the chat's session is told, as the screen sees it.
@@ -290,19 +462,22 @@ final class SessionChatViewModel {
         let recordName = SessionChat.recordName(sessionID: sessionID, agentID: agentID)
         let store = store
         let cache = decodeCache
+        let decoded = open.decoded
+        let probe = DecodeProbe(clock: decodeClock) { ms in decoded.withLock { $0 = $0 ?? ms } }
         cancellable = ResilientObservation(
             name: "session chat",
             reader: store.reader,
             observation: {
                 ValueObservation.tracking(regions: [ReplicaStore.kindVersionsRegion]) { db in
-                    try Self.read(recordName: recordName, from: db, store: store, cache: cache)
+                    try Self.read(recordName: recordName, from: db, store: store, cache: cache, probe: probe)
                 }
                 .removeDuplicates()
             },
             onWaitingForKeys: { [weak self] in self?.waitingForKeys = true },
             onChange: { [weak self] value in
                 self?.chat = value
-                if value != nil {
+                if let value {
+                    self?.recordArrived(value)
                     self?.waitingTooLong = false
                     self?.patience?.cancel()
                     self?.patience = nil
@@ -321,13 +496,17 @@ final class SessionChatViewModel {
         recordName: String,
         from db: Database,
         store: ReplicaStore,
-        cache: ReplicaDecodeCache = ReplicaDecodeCache()
+        cache: ReplicaDecodeCache = ReplicaDecodeCache(),
+        probe: DecodeProbe? = nil
     ) throws -> SessionChat? {
         let versions = try store.kindVersions([SessionChat.sliceKind], from: db)
         return try cache.value(recordName, version: versions[SessionChat.sliceKind] ?? 0) {
             guard let payload = try store.payload(forRecordName: recordName, from: db) else { return nil }
             do {
-                return try SessionChat.decode(payload: payload)
+                let began = probe?.clock()
+                let chat = try SessionChat.decode(payload: payload)
+                if let probe, let began { probe.report(milliseconds(from: began, to: probe.clock())) }
+                return chat
             } catch {
                 logger.warning("undecodable \(recordName, privacy: .public) skipped")
                 return nil
