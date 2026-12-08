@@ -167,15 +167,27 @@ extension AppState {
         return TrayRunAutomationMenu.sections(center.rows, now: now)
     }
 
-    /// A click on a tray item. A runnable row runs (a `confirm: true` one
+    /// A click on a tray item, or a key sequence in the key launcher
+    /// (`origin: .keys`, also windowless). A runnable row runs (a `confirm: true` one
     /// only after **Run** in an app-modal alert — the tray has no window,
     /// ruling R-P3-16 — or, with a start form, after **Run** in its floating
     /// panel, which is the confirmation); a row that opens something opens it in a main
     /// window brought forward; a refusal is shown in an alert.
-    func runAutomationFromTray(_ automationID: Int64, alerts: TrayAutomationAlerts? = nil) async {
-        guard let center = quickRunCenter, let row = center.rows.first(where: { $0.id == automationID }) else { return }
+    func runAutomationFromTray(
+        _ automationID: Int64,
+        origin: QuickRunCenter.Origin = .tray,
+        alerts: TrayAutomationAlerts? = nil
+    ) async {
+        guard let center = quickRunCenter else { return }
+        // A key sequence may complete long after the launcher read its rows (a
+        // run may have started meanwhile): it runs only on a fresh read.
+        if origin == .keys, let failure = center.reload() {
+            (alerts ?? .live).showRefusal(failure)
+            return
+        }
+        guard let row = center.rows.first(where: { $0.id == automationID }) else { return }
         let alerts = alerts ?? .live
-        switch await center.activate(row, origin: .tray) {
+        switch await center.activate(row, origin: origin) {
         case .started, .coalesced, .cancelled:
             // A recipe with a start form ran (or not) through its panel: no alert.
             break
@@ -201,8 +213,10 @@ extension AppState {
         }
     }
 
-    /// The start-form gate for starts outside the launcher (a watch track's
-    /// scan): while a form is up it comes forward and true is returned (D15).
+    /// The start-form gate for starts outside the run launcher — a watch
+    /// track's scan and the key launcher's leader
+    /// (`LeaderHotKeyController.startFormGate`): while a form is up it comes
+    /// forward ("Finish this form first") and true is returned (D15).
     func bringStartFormForward() -> Bool {
         automationsViewModel?.launcher.bringOpenFormForward() ?? false
     }

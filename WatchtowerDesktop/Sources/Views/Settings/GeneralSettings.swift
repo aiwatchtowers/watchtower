@@ -2,7 +2,7 @@ import SwiftUI
 import WatchtowerCore
 
 /// General tab — app-wide preferences that belong to no single feature:
-/// the assistant language (`digest.language`).
+/// the assistant language (`digest.language`) and the automation leader key.
 struct GeneralSettings: View {
     @Bindable var config: ConfigService
 
@@ -19,6 +19,7 @@ struct GeneralSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            AutomationLeaderKeySection()
         }
         .formStyle(.grouped)
         .padding(.horizontal)

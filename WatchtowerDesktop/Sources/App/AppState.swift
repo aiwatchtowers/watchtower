@@ -371,6 +371,7 @@ final class AppState {
     private(set) var automationSessionCenter: AutomationSessionCenter?
     /// The "Run Automation…" palette (⌃⌘R) is up.
     var isRunAutomationPaletteShown = false
+    private(set) var automationKeys: LeaderHotKeyController? // the leader + key sequences (spec §3.2); nil without hotkeys
     var reportProblemModel: ReportProblemModel? // Help → Report a Problem…'s sheet (#1527); nil when closed
     /// The main window's link gate (`AllowedURLSchemes` + screen links); one instance across re-renders.
     @ObservationIgnored private(set) lazy var mainWindowOpenURL = AllowedURLSchemes.openURLAction { [weak self] url in
@@ -1351,10 +1352,9 @@ final class AppState {
         let looking = { NSApp.isActive && NSApp.keyWindow?.isVisible == true }
         let vm = AutomationsViewModel(dbPool: dbPool, cli: cli, failureWatch: watch, isOwnerLooking: looking)
         // Daemon-written inbox outputs never fire the counts VM's observation; resolved at call time.
-        vm.onInboxOutputCountChanged = { [weak self] in
-            Task { await self?.sidebarCountsViewModel?.refresh() }
-        }
+        vm.onInboxOutputCountChanged = { [weak self] in Task { await self?.sidebarCountsViewModel?.refresh() } }
         vm.launcher = AutomationRunLauncher(cli: cli, presenter: AutomationStartFormPanel())
+        automationKeys = makeAutomationKeys(vm, dbPool: dbPool) // before start: its first read prunes
         vm.start()
         automationsViewModel = vm
         let quickRun = QuickRunCenter(dbPool: dbPool, viewModel: vm, notifier: notifier)
