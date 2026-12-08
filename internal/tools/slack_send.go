@@ -627,6 +627,13 @@ func executeSlackSend(ctx context.Context, d *db.DB, factory SlackSenderFactory,
 	}
 	notSent := func(err error) error {
 		if mayHaveLanded {
+			// An earlier attempt may have posted: whatever stops this one,
+			// the row stays retryable (never Permanent), so its Retry can
+			// still look for the landed message (board #1237 review).
+			var p permanentError
+			if errors.As(err, &p) {
+				return p.err
+			}
 			return err
 		}
 		return fmt.Errorf("%s%w", SlackNotSentPrefix, err)

@@ -198,14 +198,26 @@ func TestCloseStaleAgentActions_SlackSendToAGoneWorkspace(t *testing.T) {
 		args := `{"text":"hi","target":{"account_id":` + strconv.FormatInt(account, 10) + `,"channel_id":"C1"}}`
 		return insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: args, Status: status})
 	}
-	gone := []int64{send(disabled, "pending"), send(removed, "pending"), send(purged, "failed"), send(9999, "pending")}
-	failedDisabled := send(disabled, "failed")
-	_, err = d.Exec(`UPDATE agent_actions SET error = 'nothing was sent: slack workspace w is disabled or removed' WHERE id = ?`, failedDisabled)
-	require.NoError(t, err)
+	failedWith := func(account int64, msg string) int64 {
+		id := send(account, "failed")
+		_, err := d.Exec(`UPDATE agent_actions SET error = ? WHERE id = ?`, msg, id)
+		require.NoError(t, err)
+		return id
+	}
+	const disabledMsg = "nothing was sent: slack workspace w is disabled or removed; enable it and ask for the message again"
+	gone := []int64{send(disabled, "pending"), send(removed, "pending"), send(9999, "pending"),
+		failedWith(purged, disabledMsg),
+		failedWith(9999, "nothing was sent: slack workspace #9999 is gone; ask for the message again")}
+	failedDisabled := failedWith(disabled, disabledMsg)
 	gone = append(gone, failedDisabled)
 	waiting := []int64{
 		send(live, "pending"), send(live, "failed"),
 		insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","candidates":[{"account_id":2}]}`}),
+		// A failure that may have posted (or any other failure): its Retry
+		// looks for the landed message, so the workspace rule leaves it.
+		failedWith(disabled, "slack chat.postMessage: context deadline exceeded"),
+		failedWith(removed, "slack workspace w is disabled or removed; enable it and ask for the message again"),
+		send(disabled, "failed"),
 	}
 	decided := send(disabled, "applied")
 
@@ -218,7 +230,7 @@ func TestCloseStaleAgentActions_SlackSendToAGoneWorkspace(t *testing.T) {
 		assert.NotEmpty(t, row.DismissedAt, id)
 	}
 	assert.Equal(t, SlackWorkspaceGone, getAction(t, d, gone[0]).Error)
-	assert.Equal(t, "nothing was sent: slack workspace w is disabled or removed", getAction(t, d, failedDisabled).Error,
+	assert.Equal(t, disabledMsg, getAction(t, d, failedDisabled).Error,
 		"a failed row keeps the error that already says why")
 	for _, id := range waiting {
 		assert.Equal(t, 1, countAwaiting(t, d, id), id)

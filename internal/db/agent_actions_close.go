@@ -89,9 +89,19 @@ const staleAutomationWait = `NOT (context_type = 'automation_run' AND EXISTS (
 	SELECT 1 FROM automation_runs r WHERE r.id = CAST(agent_actions.context_id AS INTEGER)
 	AND r.status IN ('queued','running','waiting')))`
 
+// SlackWorkspaceGoneFailure matches the error of a failed Slack send that
+// stopped at its gone workspace before anything was posted (tools'
+// prepareSlackSend behind SlackNotSentPrefix). Only such a failed row is
+// closed for its workspace: any other failure may have posted, and its
+// Retry looks for the landed message first, so it waits (and expires).
+const SlackWorkspaceGoneFailure = `(error LIKE 'nothing was sent: slack workspace % is disabled or removed;%'
+	OR error LIKE 'nothing was sent: slack workspace #% is gone;%')`
+
 // slackWorkspaceGoneClause is a Slack send pinned to a workspace no send can
-// use again: disabled, removed, purged, or no longer there.
+// use again — disabled, removed, purged, or no longer there — still pending,
+// or failed at that workspace (SlackWorkspaceGoneFailure).
 const slackWorkspaceGoneClause = `tool = '` + SlackSendTool + `'
+	AND (status = 'pending' OR ` + SlackWorkspaceGoneFailure + `)
 	AND json_valid(args_json) AND json_extract(args_json, '$.target.account_id') IS NOT NULL
 	AND NOT EXISTS (SELECT 1 FROM slack_accounts s WHERE s.id = json_extract(agent_actions.args_json, '$.target.account_id')
 		AND s.enabled = 1 AND s.status NOT IN ('removed','purged'))`

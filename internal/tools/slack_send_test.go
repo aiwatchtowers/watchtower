@@ -582,3 +582,58 @@ func TestSendSlackMessage_SlackRefusalsSayWhatToDo(t *testing.T) {
 		assert.Contains(t, row.Error, code, "Slack's own code stays visible")
 	}
 }
+
+// TestSendSlackMessage_PossiblyLandedRetryToAGoneWorkspaceStaysRetryable
+// (review of #1237): after an attempt that may have posted, a Retry stopped
+// by a disabled workspace is no Permanent failure — the row stays failed and
+// undismissed, so a Retry once the workspace is back still looks for the
+// landed message first; and the sweep's workspace rule leaves it.
+func TestSendSlackMessage_PossiblyLandedRetryToAGoneWorkspaceStaysRetryable(t *testing.T) {
+	env := newSlackSendEnv(t)
+	id := failOnce(t, env, `{"channel":"#ops","text":"hi","reason":"r"}`)
+	require.NoError(t, env.d.SetSlackAccountEnabled(env.acme, false))
+	row, err := env.reg.Apply(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Empty(t, row.DismissedAt, "it may have landed: no settle")
+	assert.False(t, strings.HasPrefix(row.Error, SlackNotSentPrefix))
+	assert.Contains(t, row.Error, "disabled or removed")
+
+	closed, err := env.d.CloseStaleAgentActions(time.Now())
+	require.NoError(t, err)
+	assert.NotContains(t, closed, id)
+
+	require.NoError(t, env.d.SetSlackAccountEnabled(env.acme, true))
+	env.sender.recent = []SlackPosted{{User: "UOWNER", Text: "hi", TS: "1800000000.000002"}}
+	row, err = env.reg.Apply(context.Background(), id)
+	require.NoError(t, err)
+	assert.Equal(t, "applied", row.Status, row.Error)
+	assert.Empty(t, env.sender.posts, "the landed message is reused, not posted twice")
+}
+
+// TestSendSlackMessage_GoneWorkspaceErrorsMatchTheSweep: the errors a send
+// stopped at its gone workspace records are the ones the sweep's
+// db.SlackWorkspaceGoneFailure recognises.
+func TestSendSlackMessage_GoneWorkspaceErrorsMatchTheSweep(t *testing.T) {
+	env := newSlackSendEnv(t)
+	rc, err := env.propose(t, `{"channel":"#ops","text":"hi","reason":"r"}`)
+	require.NoError(t, err)
+	require.NoError(t, env.d.SetSlackAccountEnabled(env.acme, false))
+	disabled := approveAndApply(t, env, rc.ActionID)
+
+	env2 := newSlackSendEnv(t)
+	rc2, err := env2.propose(t, `{"channel":"#ops","text":"hi","reason":"r"}`)
+	require.NoError(t, err)
+	_, err = env2.d.Exec(`UPDATE agent_actions SET args_json = json_set(args_json, '$.target.account_id', 9999) WHERE id = ?`, rc2.ActionID)
+	require.NoError(t, err)
+	missing := approveAndApply(t, env2, rc2.ActionID)
+
+	for _, c := range []struct {
+		d  *db.DB
+		id int64
+	}{{env.d, disabled.ID}, {env2.d, missing.ID}} {
+		var n int
+		require.NoError(t, c.d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE id = ? AND `+db.SlackWorkspaceGoneFailure, c.id).Scan(&n))
+		assert.Equal(t, 1, n, c.id)
+	}
+}
