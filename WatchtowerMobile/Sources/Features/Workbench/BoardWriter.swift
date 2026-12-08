@@ -156,11 +156,14 @@ final class BoardWriter {
     /// sends nothing (false); once queued, the screen shows the run as sending
     /// and offers no Run, and once applied as running until the slice shows the
     /// run (its overlay, #2576). Its older failed rows go once it is queued.
+    /// `input`: the start form's values (#2683), nil for a recipe without one.
     @discardableResult
-    func runAutomation(_ automation: WorkbenchAutomation, workbenchID: Int64, confirmed: Bool = false) async throws -> Bool {
+    func runAutomation(
+        _ automation: WorkbenchAutomation, workbenchID: Int64, confirmed: Bool = false, input: [String: JSONValue]? = nil
+    ) async throws -> Bool {
         let entity = Self.automationRecordName(automation.id)
         let stale = try failedRows(.automationRun, entity)
-        let params = try AutomationRunParams(workbenchID: workbenchID, confirmed: confirmed).wireParams()
+        let params = try AutomationRunParams(workbenchID: workbenchID, confirmed: confirmed, input: input).wireParams()
         let expected = PendingOverlay.Expected.automationRun(workbenchID: workbenchID, lastRunAt: automation.lastRunAt)
         guard try await send(.automationRun, entity, params, expected: expected, on: automation.id) else { return false }
         for id in stale {

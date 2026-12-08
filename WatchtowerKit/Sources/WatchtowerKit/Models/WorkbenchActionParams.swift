@@ -280,20 +280,24 @@ public struct SessionChatRequestParams: ActionParams {
 /// now (ask #692); the Mac refuses a recipe that is not on this workbench or
 /// cannot run. `confirmed` is true only after the owner pressed Run in the
 /// phone's "Run “X” on the Mac?": the Mac runs a `confirm: true` recipe only
-/// with it (AUTO-06).
+/// with it (AUTO-06). `input`: the start form's values (#2683), omitted for a
+/// recipe without a form; the sheet is then the confirmation.
 public struct AutomationRunParams: ActionParams {
     public static let actionKind = ActionKind.automationRun
 
     public let workbenchID: Int64
     public let confirmed: Bool
+    public let input: [String: JSONValue]?
 
-    public init(workbenchID: Int64, confirmed: Bool) {
+    public init(workbenchID: Int64, confirmed: Bool, input: [String: JSONValue]? = nil) {
         self.workbenchID = workbenchID
         self.confirmed = confirmed
+        self.input = input
     }
 
     enum CodingKeys: String, CodingKey {
         case workbenchID = "workbenchId"
         case confirmed
+        case input
     }
 }
