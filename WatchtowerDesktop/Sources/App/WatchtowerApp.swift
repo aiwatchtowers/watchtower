@@ -483,50 +483,8 @@ struct WatchtowerApp: App {
             // View → Back (⌘[) and Go to Item (⌘1…⌘9): the Workbench page's
             // and the Chats tab's, one set (spec 2026-10-26 §4, §5.4).
             ItemShortcutCommands()
-            // Only while a workbench window is key (spec §10, ruling R36):
-            // `keyWorkbench` is the workbench on screen while its window (or
-            // its Open Quickly panel) is key. Inside Monaco these chords reach
-            // the menu because the page drops its own.
-            CommandMenu("Navigate") {
-                let navigation = appState.codeNavigationCenter
-                let shown = appState.openQuicklyCenter.keyWorkbench
-                let shownRoot = appState.openQuicklyCenter.keyRoot
-                Button("Open Quickly…") { appState.openQuicklyCenter.present(scope: .all) }
-                    .keyboardShortcut("o", modifiers: [.command, .shift])
-                    .disabled(shown == nil)
-                Button("Find in Workbench…") { appState.openQuicklyCenter.present(scope: .text) }
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
-                    .disabled(shown == nil)
-                Divider()
-                Button("Go to Definition") {
-                    if let shownRoot { Task { await navigation.goToDefinitionAtCursor(root: shownRoot) } }
-                }
-                .keyboardShortcut("j", modifiers: [.control, .command])
-                .disabled(shown == nil)
-                Button("Show All Usages") {
-                    let usages = appState.codeUsagesCenter
-                    if let shownRoot { Task { await usages.showUsagesAtCursor(root: shownRoot) } }
-                }
-                .keyboardShortcut("u", modifiers: [.shift, .command])
-                .disabled(shown == nil)
-                // ⌘I typed in the editor never reaches here: the page
-                // consumes it and posts `askAI` itself.
-                Button("Ask AI") {
-                    let questions = appState.codeQuestionCenter
-                    if let shown { Task { await questions.askAIFromMenu(project: shown) } }
-                }
-                .keyboardShortcut("i", modifiers: .command)
-                .disabled(shown == nil)
-                Button("File Symbols…") { if let shownRoot { navigation.showFileSymbols(root: shownRoot) } }
-                    .keyboardShortcut("6", modifiers: .control)
-                    .disabled(shown == nil)
-                Button("Back") { if let shownRoot { navigation.goBack(root: shownRoot) } }
-                    .keyboardShortcut(.leftArrow, modifiers: [.control, .command])
-                    .disabled(!navigation.canGoBack(root: shownRoot))
-                Button("Forward") { if let shownRoot { navigation.goForward(root: shownRoot) } }
-                    .keyboardShortcut(.rightArrow, modifiers: [.control, .command])
-                    .disabled(!navigation.canGoForward(root: shownRoot))
-            }
+            // Code navigation, only while a workbench window is key.
+            NavigateCommands(appState: appState)
             HelpCommands(appState: appState)
         }
 
