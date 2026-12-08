@@ -340,7 +340,7 @@ final class ActionOutboxTests: XCTestCase {
         XCTAssertEqual(applied.first?.result, ["delivery": .string("submitted")])
     }
 
-    /// A start sheet's "Mac picked it up" stage reads the last non-terminal
+    /// A start sheet's "Starting <agent>" step reads the last non-terminal
     /// echo: `received` and `held` mark the still-pending row, and a later
     /// `applied` still removes it and tells the observer its result.
     func testReceivedEchoMarksThePendingRowAndAppliedStillRemovesIt() async throws {

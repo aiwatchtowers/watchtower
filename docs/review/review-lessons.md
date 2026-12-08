@@ -3690,4 +3690,12 @@ Entry format:
 - weak-dimension: 8. Two of the three real defects sit outside the diff's own files (main's migration numbers, the merge's table list).
 - rule-gap (candidate, dim 8): *a branch that adds a migration checks `git ls-tree origin/main internal/db/migrations/` for its number before the final review. A polymorphic key that newly names a workbench (`scope`+`ref_id`) is added to `workbenchfolders.mergeTables` by hand, because the coverage test reads only `project_id`/`workbench_id` columns.*
 - rule-gap (candidate, dim 6): *a spec's "backstop" failure-mode line is traced through every gate in front of the backstop. Here `sessionstate.Resolve` runs before the pending SQL, so an open ask hides the session from the stall watch.*
+
+## 2026-12-08 — fix/2724-start-steps (3f7beb456: iPhone start sheet draws two steps, "Sent to your tower" → "Starting <agent>" lit from the `received` echo, owner ask #2211; 4 files, mapping + tests + two feature notes; panel: prosecutor (4) + codex (1); pr-review-toolkit lanes unavailable; judge verified by reading, no runs) — verdict: approve
+
+- contested: codex's open_existing label ("Starting <workbench default agent>" for a resumed session of another agent) — real, but the same `agentName` drove the old step 3; this change only shows it earlier (from `received`). Settled as minor follow-up, not a regression blocker [6]
+- false-positive: none dismissed; the held-echo coverage gap (F3) held up only as minor — `held` and `received` share the `echoStatus != nil → .pickedUp` branch this change did not touch [7]
+- miss: stale prose outside the diff — the sheet's type doc, a Kit enum comment and a Kit test comment still name the retired "Mac picked it up" step; only the prosecutor's repo-wide grep found them, codex stayed on the diff [5]
+- weak-dimension: 5 (docs) — the PR rewrote one bullet of mobile-companion.md and left the same bullet self-contradictory ("Sent to your tower" first, "Sent to your Mac"/"Waiting for your Mac" two sentences later)
+- rule-gap: a change that removes or renames a user-visible stage string greps the repo (sources, Kit, tests, docs) for the old string and the old step count before review
 - outcome: TBD

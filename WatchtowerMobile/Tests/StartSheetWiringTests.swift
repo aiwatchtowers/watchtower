@@ -148,6 +148,12 @@ final class StartSheetWiringTests: XCTestCase {
         XCTAssertEqual(picked.steps.map(\.title), ["Sent to your tower", "Starting Claude Code"])
         XCTAssertEqual(picked.steps.map(\.state), [.done, .current])
 
+        // The hub's 30 s deadline answers a start still running `held` with no reason (#2572): it stays on Starting.
+        try await echo(fixture, .held)
+        let held = try XCTUnwrap(try form(400, try snapshot(fixture.store), fixture.starter).progress)
+        XCTAssertEqual(held.current, "Starting Claude Code")
+        XCTAssertEqual(held.steps.map(\.state), [.done, .current])
+
         try await echo(fixture, .applied, result: ["session_id": .integer(90), "stage": .string("starting")])
         try await poll({ fixture.starter.attempts[400]?.applied == true }, "the applied observer reached the starter")
         var replica = try snapshot(fixture.store)
