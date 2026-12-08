@@ -803,6 +803,7 @@ enum DesignShotCatalog {
             + SignInWaitShotFixtures.shots // Cancel for a waiting browser sign-in (#2132), design only.
             + SignInWaitBuiltShots.shots // the same, as built (#2132 T8).
             + CompanyInviteShots.shots // Invite colleagues on a stored company (#2184).
+            + StartFormShotFixtures.shots // The automation start form panel (#2683 T5), against its mockup.
     }
 }
 

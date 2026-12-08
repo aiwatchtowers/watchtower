@@ -196,6 +196,31 @@ final class BuiltinAutomationCardModelTests: XCTestCase {
         XCTAssertNil(card.loadError)
     }
 
+    /// D15: while a start form is up (the gate brings it forward) Run Now
+    /// queues nothing and is not an error.
+    func testRunNowWhileAFormIsUpQueuesNothing() async throws {
+        let runner = VerbRunner([
+            "run": .success(Data(#"{"run_id":9,"coalesced":false,"daemon_running":true}"#.utf8))
+        ])
+        var gated = 0
+        let automation = Automation(
+            id: 3, slug: "morning-brief", path: "builtin:morning-brief", name: "Morning brief",
+            triggerKind: "sync", triggerSpecJSON: #"{"sync":"morning_brief"}"#, recipeText: Self.ownCopy,
+            approvalHash: "h", confirmedHash: "h", enabled: true, origin: .builtin, builtinID: "morning-brief")
+        let card = BuiltinAutomationCardModel(automation: automation, cli: AutomationsCLI(runner: runner)) {
+            gated += 1
+            return true
+        }
+
+        let result = await card.runNow()
+
+        XCTAssertEqual(result, .done)
+        XCTAssertEqual(gated, 1)
+        XCTAssertEqual(runner.invocations, [])
+        XCTAssertFalse(card.runQueued)
+        XCTAssertNil(card.loadError)
+    }
+
     func testRunNowQueuesAManualRun() async throws {
         let runner = VerbRunner([
             "run": .success(Data(#"{"run_id":9,"coalesced":false,"daemon_running":true}"#.utf8))
