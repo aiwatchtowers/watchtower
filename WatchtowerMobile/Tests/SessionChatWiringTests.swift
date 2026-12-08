@@ -87,6 +87,45 @@ final class SessionChatWiringTests: XCTestCase {
         requester.stop(sessionID: 11, agentID: nil)
     }
 
+    func testARequestCarryingTheLastOpenStillCountsAsQueued() async throws {
+        let store = try makePoolStore()
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: DemoSeed.device.deviceID)
+        let ticks = PulledTicks()
+        let requester = SessionChatRequester.sending(through: outbox, store: store) { AsyncStream { await ticks.pull() } }
+        let timing = SessionChatOpenTiming(tapToRecordMs: 640, firstFrameMs: 930, source: .replica)
+        requester.timings.record(timing)
+        requester.start(sessionID: 11, agentID: nil)
+        try await poll({ ((try? store.pendingActions()) ?? []).count == 1 }, "no action queued")
+        XCTAssertEqual(
+            try SessionChatRequestParams(wireParams: XCTUnwrap(store.pendingActions().first).action.params).lastOpen, timing
+        )
+        // Another open finishes; the repeat finds the request (with its numbers) still waiting.
+        let newer = SessionChatOpenTiming(abandonedMs: 80, source: .replica)
+        requester.timings.record(newer)
+        await ticks.tick()
+        await ticks.tick()
+        await ticks.untilPulls(3)
+        XCTAssertEqual(try store.pendingActions().count, 1, "no second request for the same chat")
+        XCTAssertEqual(requester.timings.last, newer, "a skipped duplicate keeps the numbers for the next send")
+        requester.stop(sessionID: 11, agentID: nil)
+    }
+
+    func testAFailedEnqueueGivesTheNumbersBack() async throws {
+        let store = try makePoolStore()
+        // No device id: the outbox refuses to enqueue.
+        let outbox = ActionOutbox(transport: try TestPhone.transport(), store: store, deviceID: nil)
+        let ticks = PulledTicks()
+        let requester = SessionChatRequester.sending(through: outbox, store: store) { AsyncStream { await ticks.pull() } }
+        let timing = SessionChatOpenTiming(tapToRecordMs: 640, source: .replica)
+        requester.timings.record(timing)
+        requester.start(sessionID: 11, agentID: nil)
+        // The loop asks for its next tick only after the first request failed.
+        await ticks.untilPulls(1)
+        XCTAssertEqual(requester.timings.last, timing, "the numbers wait for the next send")
+        XCTAssertTrue(try store.pendingActions().isEmpty)
+        requester.stop(sessionID: 11, agentID: nil)
+    }
+
     func testAStaleStopDoesNotKillTheSuccessor() async throws {
         for (first, second) in [(nil, "b"), ("b", nil)] as [(String?, String?)] {
             let spy = Spy()
