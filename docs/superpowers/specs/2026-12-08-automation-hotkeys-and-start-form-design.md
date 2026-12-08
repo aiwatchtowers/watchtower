@@ -16,9 +16,12 @@
 - D4 The form schema lives in the recipe's frontmatter (`inputs:`), is part of `approval_hash`; the values are not — ask #2163.
 - D5 A run with input is never coalesced with another run — ask #2163.
 - D6 Schedule, event and sync runs use the fields' defaults; a `required` field without a `default` on such a recipe is a parse error — ask #2163.
-- D7 The Inbox card's Run Now on the iPhone runs with defaults and is refused when a required field has no default ("Open the automation to fill its form") — this spec, to keep the Inbox verb one tap. Owner may overturn in review.
-- D8 A rerun (`--rerun-of`) reuses the original run's input without a form — this spec.
-- D9 The editor's Dry run shows the same form when the recipe has inputs — this spec.
+- D7 The Inbox card's Run Now (Mac and iPhone) shows the same form — pending ask #2166 (recommended option written here; the alternative is "defaults, refused without one").
+- D8 A rerun shows the form prefilled with the original run's values — pending ask #2166 (alternative: rerun without a form).
+- D9 The editor's Dry run shows the same form when the recipe has inputs — follows from D1's "every manual run".
+- D10 A new form is prefilled with the newest run's values (read from `automation_runs.input_json`, so it survives a restart), falling back to defaults — pending ask #2166 (alternative: always defaults).
+- D11 A hotkey is any combo with at least one of ⌘ ⌃ ⌥ plus a non-modifier key; only combos the app itself uses are refused — pending ask #2166 (alternative: at least two modifiers).
+- D12 A run that reaches the daemon without input on a recipe whose required field has no default ends `failed`/`input` before the script; every manual entry point refuses it earlier — closes the gap D6 leaves for manual and reply runs.
 
 ## 1. The recipe: `inputs:`
 
@@ -45,7 +48,7 @@ inputs:
     default: 7
 ```
 
-- At most 10 fields. `text` is one line, `textarea` keeps newlines; both at most 4 KiB (UTF-8 bytes). `number` is a JSON number (int or float, finite). `toggle` is a boolean, its implicit default `false`.
+- At most 10 fields; built-in recipes declare none. `text` is one line, `textarea` keeps newlines; both at most 4 KiB (UTF-8 bytes). `number` is a JSON number (int or float, finite). `toggle` is a boolean, its implicit default `false`.
 - A `toggle` cannot be `required` (parse error: it always has a value).
 - Unknown keys inside a field are parse errors, as for every other frontmatter mapping (`mappingFields`).
 - D6: on a recipe whose trigger is `schedule`, `event` or `sync`, a `required` field without `default` is a parse error ("a scheduled run has no one to fill <key>; give it a default").
@@ -54,9 +57,13 @@ inputs:
 
 ## 2. The run: `input`
 
-- New column `automation_runs.input_json TEXT NULL` (migration 00218, with `automations.inputs_json TEXT NOT NULL DEFAULT '[]'`; mirrored in `schema.sql`, the schema golden and `TestDatabase+Schema.swift`).
+- New column `automation_runs.input_json TEXT NULL` (one migration, the next free number when the branch is cut and rechecked before the merge into main — 00218 today; with `automations.inputs_json TEXT NOT NULL DEFAULT '[]'`; mirrored in `schema.sql`, the schema golden and `TestDatabase+Schema.swift`).
 - `NULL` = no values were given (schedule, event, sync, reply, an old client). Otherwise a JSON object `{key: value}`, at most 16 KiB.
 - **One validator** in Go, `automations.ValidateInput(schema, raw) (normalised, error)`: refuses unknown keys, wrong types, a select value outside `options`, a number outside `min`/`max`, an over-long string, a missing `required` field; fills absent keys with their default. Callers: CLI `run --input`, CLI `dry-run --input`, the hub's `automation_run` handler, and the executor at claim time.
+- **Missing input (D12).** `NULL` input is completed with defaults; when a `required` field has no default, nothing can complete it:
+  - CLI `run` without `--input` on such a recipe runs the validator on `{}`, exits non-zero with "<name> needs its start form: <label>" and queues nothing (agent callers included).
+  - The hub handler and the tower's Inbox RunNow do the same before enqueueing.
+  - A reply run (`trigger='reply'`, queued by an Inbox Reply press without a form) and any `NULL` row that still reaches the executor end `failed` with error_kind `input` and the same message at claim, before the script and before any token is spent.
 - **Executor:** `triggerInfo` builds `trigger.input` from the run row: the validated values, or the defaults when `input_json` is `NULL`. `trigger.input` exists only when the recipe has inputs (`TestSandbox_TriggerIsReadOnly` gains the key, frozen like the rest). It validates against the **snapshot's** schema at claim: a mismatch (the recipe changed between queue and claim) ends the run `failed` with error_kind `input` and "the start form changed after this run was queued; run it again", before the script starts and before any token is spent.
 - **Enqueue (D5):** `EnqueueRequest` gains `InputJSON *string`. A request with input is never coalesced (the same exemption as `TriggerReply`); concurrency still caps how many run at once, the rest wait `queued`.
 - **Rerun (D8):** `run --rerun-of R` copies R's `input_json`; the claim-time check covers a recipe changed since.
@@ -67,16 +74,18 @@ inputs:
 
 ### 3.1 The start form panel
 
+- **Why a floating panel, not a `PanelSplit` side panel:** the style guide allows a sheet for a short blocking flow — a confirmation or a small form. The start form is that: it replaces today's confirm dialog and must appear over any app when a hotkey is pressed, where no Watchtower window exists to host a side panel. It holds at most 10 fields and nothing to browse.
+- **Mockup:** [`docs/design/mockups/automation-start-form/index.html`](../../design/mockups/automation-start-form/index.html) — the Mac panel (light and dark, with an inline error) and the iPhone sheet. Before merge the panel and the card's Hotkey row are registered in `DesignShotCatalog` on fixture data and their shots go to the owner as a review ask (T5, T6); the iPhone sheet's shots come from `make mobile-shots` (T9).
 - `AutomationStartFormPanel`: an `NSPanel` (`.nonactivatingPanel`, floating, centred on the active screen, Spotlight-like) holding a SwiftUI form built from `inputs_json`, design kit components only. Title = the automation's name; under it the description's first paragraph (the text today's confirm dialog shows). Buttons **Cancel** (Esc) and **Run** (↩; ⌘↩ inside a textarea). Run stays disabled while a required field is empty; the CLI validator is still the judge and its message is shown inline under the form.
 - **One gate for every manual path.** A new `AutomationRunLauncher` (WatchtowerCore + an App-side presenter) wraps `AutomationsCLI.run`. `QuickRunCenter.launch` (palette, tray, hotkey) and `AutomationsViewModel.runNow` (card Run now, workbench ⚡ menu, Inbox Run Now) call it instead of `cli.run`. For a recipe with inputs it shows the panel and runs `automations run <id> --input <json> --json` on Run; without inputs it behaves exactly as today (same args — the existing run-args tests stay as they are).
 - **Confirm:** for a `confirm: true` recipe with inputs, the form is the confirmation (one step, not a dialog then a form). Without inputs, today's dialog/alert stays.
 - **Editor Dry run (D9):** the same panel, then `dry-run --input`.
-- The panel is not remembered: Cancel or quitting the app drops the typed values. The last submitted values per automation are kept in memory for the app's lifetime and prefill the next form (not persisted — nothing to clean up, no stale secrets on disk).
+- Cancel or quitting the app drops the typed values; nothing is queued. Prefill follows D10 (the newest run's `input_json`, else defaults); a rerun follows D8.
 
 ### 3.2 Hotkeys
 
 - **Storage:** `UserDefaults` key `automations.hotkeys`, a map `<database path>|<automation id>` → `{keyCode, modifiers}` (the same keying as `AutomationFailureWatch`). Entries of automations whose row is gone are pruned on the next read of `AutomationQueries.allIDs` (same rule as the failure state).
-- **Recorder:** a "Hotkey" row on the automation card: **Record** captures the next key press through a *local* `NSEvent` monitor (no TCC), **Clear** removes it. A combo needs at least two of ⌘ ⌃ ⌥ ⇧ including one of ⌘ ⌃ ⌥, and a non-modifier key. Refused at record time with a message: a combo another automation holds ("Already runs <name>"), ⌃⌥D (Quick Capture), ⌃⌘R (Run Automation…), ⌥⌘0 and the app's other menu shortcuts (`KeyboardShortcutsView`'s list).
+- **Recorder:** a "Hotkey" row on the automation card: **Record** captures the next key press through a *local* `NSEvent` monitor (no TCC), **Clear** removes it. A combo follows D11. Refused at record time with a message: a combo another automation holds ("Already runs <name>"), ⌃⌥D (Quick Capture), ⌃⌘R (Run Automation…), ⌥⌘0 and the app's other menu shortcuts (`KeyboardShortcutsView`'s list).
 - **Registry:** `GlobalHotKey` becomes one shared Carbon dispatcher (`GlobalHotKeyCenter`): one application event handler, one signature, a distinct `EventHotKeyID.id` per binding, dispatch by id. Quick Capture's ⌃⌥D becomes one of its bindings (same behaviour). `AutomationHotKeys` keeps the bindings in step with the map and the database on every `AutomationsViewModel` read and on `UserDefaults` change.
 - **Press:** brings nothing forward by itself; it calls `QuickRunCenter.activate(row, origin: .hotkey)` — the palette's rules: a runnable row runs (through the form when it has inputs, which comes up over the current app), a dimmed one (unconfirmed, disabled, unreadable) opens its card in the main window, an active run opens the run. The finish notice fires as for palette runs.
 - **Taken by another app:** `RegisterEventHotKey` fails → the card's Hotkey row says "Taken by another app — pick another" and the binding stays stored but inactive; it is retried at the next launch.
@@ -87,7 +96,7 @@ inputs:
 - **Form:** `WorkbenchAutomationsView` opens a sheet built from `inputs` before sending `automation_run`; a recipe without inputs is unchanged (same action, same params — existing wiring tests stay). The sheet is the confirmation for a `confirm: true` recipe with inputs (sends `confirmed: true`).
 - **Wire:** `AutomationRunParams` gains `input` (object, omitted when absent). The hub handler `applyAutomationRun` validates it with `ValidateInput` and enqueues with it; for a recipe with inputs it does **not** return the already-active run (D5), it queues a new one. A recipe with inputs reached **without** `input` (an old phone) runs with defaults, or is refused when a required field has no default: "Update Watchtower on the iPhone to fill this automation's form".
 - **Offline:** the action waits in the phone's pending actions with its input, as every action does; it is validated when the hub applies it, so a recipe changed meanwhile is refused with the validator's message and the card shows it.
-- **Inbox Run Now (D7):** `inbox_act run_now` runs with defaults; with a required field lacking a default it is refused with "Open the automation to fill its form".
+- **Inbox Run Now (D7):** the Inbox card's slice entry carries the automation's `inputs` when its action is Run Now; the phone opens the same sheet and sends `inbox_act run_now` with `input`; the tower's `inbox.act` passes it to `queueRun`, which validates it. Without `input` (an old phone) the D12 rule applies: defaults, or refused with "Update Watchtower on the iPhone to fill this automation's form". On the Mac the Inbox menu's Run Now already goes through `AutomationsViewModel.runNow`, so it gets the panel.
 
 ## 5. Authoring
 
@@ -109,6 +118,10 @@ inputs:
 | Hotkey | Automation disabled / unconfirmed | Opens its card | `AutomationHotKeysTests.testDimmedRowOpensCard` (T6) |
 | Phone | Old phone, required field without default | Refused, "update" message | `TestAutomationRunWithoutInputNeedsDefaults` (T7) |
 | Phone | Offline, recipe changed before apply | Refused with validator message | `TestAutomationRunInputValidatedOnApply` (T7) |
+| CLI `run`, no `--input` | Required field without default | Non-zero exit, "needs its start form", no row | `TestAutomationsCLI_RunWithoutInputNeedsRequired` (T3) |
+| Reply / stray `NULL` row | Required field without default | `failed`/`input` at claim, 0 tokens | `TestExecutor_NullInputMissingRequiredFails` (T2) |
+| Inbox Run Now (tower) | Required field without default, no input | Refused with the update message | `TestInboxRunNowWithoutInputNeedsDefaults` (T7) |
+| Inbox Run Now (phone) | Form sent | Run queued with the input | `TestInboxRunNowCarriesInput` (T7), `InboxRunNowFormWiringTests` (T9) |
 | Editor | Form-segment save | `inputs`/`artifacts` kept | `RecipeFrontmatterTests.testSpliceKeepsInputsAndArtifacts` (T8) |
 
 ## 7. Writers and races
@@ -154,11 +167,11 @@ Two inventory texts change: AUTO-06 (inputs is a hashed field) and AUTO-09 (a ru
 - T2 Parser `inputs:` + validator + hash + indexer `inputs_json` + `trigger.input` + claim-time check + replay.
 - T3 CLI `run`/`dry-run --input`, `show`/`runs` keys, rerun copies input.
 - T4 Desktop model: `inputs_json` read, `AutomationRunLauncher` with the input path.
-- T5 Desktop start form panel wired into QuickRunCenter, runNow, editor Dry run.
-- T6 Hotkeys: `GlobalHotKeyCenter`, recorder on the card, registry, pruning.
-- T7 Hub: slice `inputs`, handler `input`, Inbox run_now defaults/refusal.
+- T5 Desktop start form panel wired into QuickRunCenter, runNow, editor Dry run, prefill/rerun; `DesignShotCatalog` entries + owner review ask with the shots.
+- T6 Hotkeys: `GlobalHotKeyCenter`, recorder on the card, registry, pruning; `DesignShotCatalog` entry for the Hotkey row.
+- T7 Hub: slice `inputs` (workbench automations and Inbox Run Now cards), handler `input`, `inbox.act run_now` input, D12 refusals.
 - T8 Authoring: skill section + example; `splice` keeps `inputs`/`artifacts`.
-- T9 iPhone: Kit model + params, the sheet, wiring tests.
+- T9 iPhone: Kit model + params, the sheet (automations list and Inbox Run Now), wiring tests, `make mobile-shots` of the sheet.
 - T10 Docs: feature note, inventory AUTO-06/AUTO-09, user guide page for automations.
 
 Depends: T2→T1; T3→T2; T4→T3; T5→T4; T6→T4; T7→T2; T9→T7; T8→T2; T10 last.
