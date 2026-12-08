@@ -119,6 +119,14 @@ answered ask, or another session's handover are not counted.
 - If A has one too, nothing is lost. A's row becomes A's text, then a blank line, then
   `From workbench <B's name>:`, then B's text. Both parts are the owner's own words, labelled; he sees
   them in A's Goal field and can edit them. B's row is deleted.
+- If that combined text is over the goal limit (2000 characters, the limit `SetWatchmanInstruction`
+  and the Goal field enforce), the merge is refused before anything is written, with the error
+  `goal_too_long`: "The Watchman goals of A and B together are longer than 2000 characters — shorten
+  one of them, then merge". Nothing is truncated. The merge step writes the row directly
+  (`UPDATE … SET text`) only after this check.
+
+The `goal_too_long` check runs inside the merge transaction, before the first write. The
+Desktop's merge offer shows the CLI's error like its other refusals (`sessions_running`).
 
 `MergeReport` gains `GoalMerged string`: `moved`, `appended`, or empty when B had no goal.
 `cmd/workbench merge` prints one line for it.
@@ -140,14 +148,32 @@ answered ask, or another session's handover are not counted.
   - `watchman instruct --workbench` checks the same thing in its transaction;
   - a write of zero rows shows "This workbench was merged or deleted — the goal was not saved", and
     the draft text stays in the field so the owner can copy it.
+- A Save of A's goal started from a draft opened before the merge does not overwrite the appended
+  text. The Desktop's Save is a compare-and-set on the `updated_at` it loaded the goal with:
+  - the row is written only `WHERE updated_at = <loaded>` (or inserted when it loaded none and there
+    is still none);
+  - otherwise the Save writes nothing and shows "The goal changed since you opened it (a workbench
+    merge or another save)", with a Reload button that loads the saved goal;
+  - the typed text stays in the field.
+
+  `watchman instruct` keeps last-writer-wins (an explicit CLI write).
+- Both refusals show in a `WriteErrorBanner` above the field (style guide), as in the mockup
+  `docs/design/mockups/watchman-goal/goal-section.html`, section "Save refused".
 - The Desktop editor of B closes with B, since the bench is gone from the list.
 
 **Tests (`internal/workbenchfolders/merge_test.go`):**
 - B's goal moves to A when A has none.
-- A keeps its goal and B's goes when both have one, with `GoalDropped`.
+- When both have one, A's row holds A's text, the `From workbench <B>:` label and B's text, with
+  `GoalMerged == "appended"`, and B's row is gone.
+- B moves into an A with no goal: `GoalMerged == "moved"`.
+- The combined text is over 2000 characters: the merge is refused with `goal_too_long`, and nothing
+  moves (targets, folders and both goals are as before).
 - Neither has a goal: no row.
 - Swift (`Tests/Core`): a Save for a deleted workbench writes nothing and returns the "merged or
   deleted" error.
+- Swift: a Save whose loaded `updated_at` is stale (the row was rewritten after the load) writes
+  nothing and returns the "changed since you opened it" error. A Save with the current `updated_at`
+  writes.
 - Go: `watchman instruct --workbench` on a missing bench is refused.
 - `TestMergeCoversEveryWorkbenchKeyedTable` stays green. `watchman_instructions` has no
   `workbench_id` column, so it is not in the table list; the step is named in a comment there.
@@ -252,6 +278,9 @@ The workbench.md merge paragraph (PROJ-24 area, "A merge moves the other bench's
   label, and moved when A has none. Dropping it would lose the owner's text (round-1 review).
 - **§2 a goal Save for a bench that no longer exists is refused with a message, not written and
   pruned:** agent.
+- **§2 a merge whose goals together exceed 2000 characters is refused, never truncated:** agent.
+- **§2 the Desktop Goal Save is compare-and-set on `updated_at`, and the CLI stays
+  last-writer-wins:** agent. A stale draft must not overwrite a merged goal.
 - **§1 a failed held-handover read falls back to today's behaviour (no ping), logged once:** agent.
   The open ask is the owner's card, so nothing is silent.
 - **§1 the session-374 path never merges:** agent. The merge step keeps needing the twin's own Approve
