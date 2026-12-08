@@ -274,6 +274,33 @@ func inputDefaults(schema []InputField) map[string]any {
 
 // ---- parsing `inputs:` ----
 
+// Refusals of a field no one is there to fill, and of an empty default on a
+// required field; the create-automation skill quotes them.
+const (
+	// UnfilledScheduledFormat: a schedule, event or sync run (D6); %s is the key.
+	UnfilledScheduledFormat = "a scheduled run has no one to fill %s; give it a default"
+	// UnfilledReplyFormat: a Reply button run (inbox:reply) carries no
+	// values either; %s is the key.
+	UnfilledReplyFormat = "a Reply button run has no one to fill %s; give it a default"
+	// EmptyRequiredDefaultSuffix follows "inputs[<i>].default".
+	EmptyRequiredDefaultSuffix = " of a required field cannot be empty"
+)
+
+// checkReplyInputs refuses a recipe that holds inbox:reply and a required
+// field without a default: its Reply button runs take the defaults, like a
+// scheduled run. n is the `inputs:` node; it runs once permissions are known.
+func checkReplyInputs(n *yaml.Node, r *Recipe, m *Manifest) error {
+	if n == nil || !m.has(entryInboxReply) {
+		return nil
+	}
+	for i, f := range r.Inputs {
+		if f.Required && f.Default == nil {
+			return &ParseError{Line: fileLine(n.Content[i]), Msg: fmt.Sprintf(UnfilledReplyFormat, f.Key)}
+		}
+	}
+	return nil
+}
+
 // applyInputs parses `inputs:` into r.Inputs (nil when absent). It runs
 // after the trigger is known: a schedule, event or sync run has no one to
 // fill a required field without a default (D6).
@@ -302,7 +329,7 @@ func applyInputs(n *yaml.Node, r *Recipe) error {
 			return &ParseError{Line: fileLine(item), Msg: fmt.Sprintf("inputs[%d].key %q is used twice", i, f.Key)}
 		}
 		if unattended && f.Required && f.Default == nil {
-			return &ParseError{Line: fileLine(item), Msg: fmt.Sprintf("a scheduled run has no one to fill %s; give it a default", f.Key)}
+			return &ParseError{Line: fileLine(item), Msg: fmt.Sprintf(UnfilledScheduledFormat, f.Key)}
 		}
 		fields = append(fields, f)
 	}
@@ -534,7 +561,7 @@ func checkInputDefaultString(f *InputField, s, name string) error {
 	case f.Type == InputSelect && !slices.Contains(f.Options, s):
 		return fmt.Errorf("%s %q is not one of the options", name, s)
 	case f.Required && s == "":
-		return errors.New(name + " of a required field cannot be empty")
+		return errors.New(name + EmptyRequiredDefaultSuffix)
 	case len(s) > MaxInputStringBytes:
 		return fmt.Errorf("%s is %d bytes; the limit is %d", name, len(s), MaxInputStringBytes)
 	case f.Type == InputText && multiline(s):

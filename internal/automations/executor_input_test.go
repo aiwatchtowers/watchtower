@@ -101,19 +101,17 @@ func TestExecutor_InputCheckedAgainstSnapshot(t *testing.T) {
 	}
 }
 
-// TestExecutor_NullInputMissingRequiredFails: a run without values (a reply
-// run, a stray manual row) of a recipe whose required field has no default
-// ends failed/input before its script (D12).
+// TestExecutor_NullInputMissingRequiredFails: a run without values (a stray
+// manual row) of a recipe whose required field has no default ends
+// failed/input before its script (D12). A reply run cannot reach this: a
+// recipe with inbox:reply and such a field does not parse
+// (TestRecipe_InputsRefused/reply_button).
 func TestExecutor_NullInputMissingRequiredFails(t *testing.T) {
 	f := newExFixture(t, exOpts{})
-	text := strings.Replace(exRecipeText(`return llm("x")`, formLines("[WT, OPS]", "")),
-		"  - tool:list_targets\n", "  - tool:list_targets\n  - inbox:reply\n", 1)
-	a := f.seedText(t, "report", text, false)
+	a := f.seedText(t, "report", exRecipeText(`return llm("x")`, formLines("[WT, OPS]", "")), false)
 	manual := f.enqueue(t, a, db.TriggerManual)
-	reply := f.enqueueReply(t, a)
 	f.step(t, 1)
-	f.step(t, 1)
-	for _, id := range []int64{manual, reply} {
+	for _, id := range []int64{manual} {
 		r := f.wantRun(t, id, db.RunFailed, db.ErrKindInput)
 		if r.Error != "Executor test needs its start form: Project" {
 			t.Fatalf("run %d error = %q", id, r.Error)

@@ -369,6 +369,9 @@ func applyFields(f map[string]*yaml.Node, r *Recipe) error {
 	if err != nil {
 		return err
 	}
+	if err = checkReplyInputs(f["inputs"], r, m); err != nil {
+		return err
+	}
 	if m.has(entryTrackScan) && (r.Trigger.Kind != TriggerSync || r.Trigger.Sync != slotCustomTracks) {
 		return &ParseError{Line: fileLine(f["trigger"]), Msg: entryTrackScan + " needs trigger: {sync: " + slotCustomTracks + "}"}
 	}

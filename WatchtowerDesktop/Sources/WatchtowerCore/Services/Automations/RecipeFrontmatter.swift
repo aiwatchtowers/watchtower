@@ -185,42 +185,10 @@ package struct RecipeFrontmatter: Equatable, Sendable {
         var f = f
         if f.summary == nil { f.summary = summary(in: recipeText) }
         guard let end = frontmatterEnd(recipeText) else { return render(f) + recipeText }
-        let kept = keptKeys(in: recipeText[..<end])
+        let kept = FrontmatterKeptKeys.text(in: recipeText[..<end])
         let rendered = render(f)
         guard !kept.isEmpty else { return rendered + recipeText[end...] }
         return String(rendered.dropLast("---\n".count)) + kept + "---\n" + recipeText[end...]
-    }
-
-    /// Top-level keys `splice` carries over from the old frontmatter.
-    private static let keptKeyNames = ["artifacts", "inputs"]
-
-    /// The `artifacts:`/`inputs:` key lines of a frontmatter block with their
-    /// continuation lines (indented, list items written at column 0, comments
-    /// and blank lines inside), each `\n`-terminated. Blank and column-0
-    /// comment lines after a key's last value line belong to the next key and
-    /// stay out.
-    private static func keptKeys(in block: Substring) -> String {
-        // Split on "\n" alone (a CRLF line keeps its "\r"): a Substring split
-        // would see "\r\n" as one Character and never split it.
-        var lines = block.components(separatedBy: "\n").dropFirst()
-        if lines.last?.isEmpty == true { lines = lines.dropLast() }
-        var out: [String] = []
-        var pending: [String] = []
-        var keeping = false
-        for line in lines.dropLast() {
-            let first = line.first
-            if line.allSatisfy(\.isWhitespace) || first == "#" {
-                if keeping { pending.append(line) }
-            } else if first == " " || first == "\t" || first == "-" {
-                if keeping { out += pending + [line] }
-                pending = []
-            } else {
-                pending = []
-                keeping = keptKeyNames.contains { line.hasPrefix($0 + ":") }
-                if keeping { out.append(line) }
-            }
-        }
-        return out.map { $0 + "\n" }.joined()
     }
 
     /// The top-level `summary:` of the recipe's frontmatter (double-quoted,

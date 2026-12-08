@@ -113,6 +113,58 @@ final class RecipeFrontmatterTests: XCTestCase {
         XCTAssertEqual(RecipeFrontmatter.splice(Self.sample, into: spliced), spliced)
     }
 
+    /// `splice(sample, into:)` of a frontmatter holding `old` (between
+    /// `name:` and `trigger:`, or `tail` before the closing `---`), compared
+    /// with the rendered sample plus `kept` before the closing `---`.
+    private func assertSpliceKeeps(
+        _ kept: String,
+        from old: String,
+        tail: String = "",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let original = "---\nname: Old\n" + old + "trigger:\n  manual: true\n" + tail + "---\n" + Self.body
+        let rendered = RecipeFrontmatter.render(Self.sample)
+        XCTAssertEqual(RecipeFrontmatter.splice(Self.sample, into: original),
+                       String(rendered.dropLast("---\n".count)) + kept + "---\n" + Self.body,
+                       file: file, line: line)
+    }
+
+    /// Go's parser reads a quoted or spaced key as the same key, so splice
+    /// does too; a longer name is another key.
+    func testSpliceKeepsQuotedAndSpacedKeys() {
+        let field = "  - {key: a, label: A, type: text}\n"
+        for block in ["\"inputs\":\n" + field, "'inputs':\n" + field, "inputs :\n" + field,
+                      "artifacts : living\n", "\"artifacts\": living\n", "'artifacts' : living\n"] {
+            assertSpliceKeeps(block, from: block)
+        }
+        assertSpliceKeeps("", from: "inputs_x:\n" + field + "artifacts_y: living\n")
+    }
+
+    /// A flow collection continued at column 0 is one value, kept whole.
+    func testSpliceKeepsFlowInputsContinuedAtColumnZero() {
+        let bracketed = "inputs: [\n{key: a, label: \"A [x]\", type: text},\n{key: b, label: 'B''s', type: toggle}\n]\n"
+        assertSpliceKeeps(bracketed, from: bracketed)
+        let split = "inputs: [{key: a,\nlabel: b, type: text}]\n"
+        assertSpliceKeeps(split, from: split)
+    }
+
+    /// A `|+` default keeps its trailing blank lines: they are its value.
+    func testSpliceKeepsBlockScalarWithTrailingBlankLines() {
+        let block = "inputs:\n  - key: note\n    label: Note\n    type: textarea\n    default: |+\n"
+            + "      line one\n\n      line two [\n\n\n"
+        assertSpliceKeeps(block, from: block)
+        let folded = "artifacts: >-\n  living\n\n"
+        assertSpliceKeeps(folded, from: folded)
+    }
+
+    /// A comment after the kept block's last value, right before the closing
+    /// `---`, belongs to no key and is dropped; the kept bytes stay whole.
+    func testSpliceDropsTrailingCommentBeforeClosingFence() {
+        let block = "inputs:\n  - {key: a, label: A, type: text}\n"
+        assertSpliceKeeps(block, from: "", tail: block + "# trailing note\n")
+    }
+
     func testQuotesSpecialCharacters() {
         var f = Self.sample
         f.name = "a: b # c"

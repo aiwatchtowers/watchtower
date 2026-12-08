@@ -218,7 +218,7 @@ error ("the script API is synchronous"). Use `log(...)` for notes.
 | `session({prompt, agent?, title?, wait?})` | `session:start`, workbench only | Starts a visible agent session. With `wait: "finish"` (default) it returns `{session_id, status, summary}` plus `error` when `status` is `error` and `reason` when `status` is `not_watched`; `status` is `finished`, `stopped`, `deleted`, `error` or `not_watched`. `not_watched` comes at once when the Mac cannot watch the session (its log is missing, unreadable, compressed or not permitted): the session keeps running and its outcome is unknown, so a recipe must handle it — report it with the `reason`, or try again later — and never read it as success. With `wait: "none"` it returns only `{session_id}`: there is no `status` or `summary` to read. A launch that fails throws `NotAvailable`. A dry run starts nothing and returns `{status: "dry_run"}`, so a branch on a session's summary is not exercised by a dry run; tell the owner |
 | `shell(cmd)` | `shell:"<cmd>"`, workbench only | Runs one exact command |
 | `log(...)` | none | A note in the run's steps |
-| `trigger` | none | Read-only: `{kind, run_id, scheduled_for?, button?, events?, reply?, dry_run}`; `reply` only when `kind === "reply"` |
+| `trigger` | none | Read-only: `{kind, run_id, scheduled_for?, button?, events?, reply?, input?, dry_run}`; `reply` only when `kind === "reply"`; `input` only in a recipe with a start form (see "Start form") |
 
 Waiting for a session, an ask or a proposal (`tool(..., {wait: true})`) does not count toward `minutes`: the meter pauses while the run waits. A wait is bounded by `pause_timeout_hours`.
 
@@ -371,7 +371,7 @@ Each field is a map:
 | `type` | required; `text` (one line), `textarea` (keeps newlines), `select` (one of `options`), `toggle` (true or false), `number` |
 | `options` | `select` only, and required there: 1 to 20 options, each a quoted string of 1 to 80 characters on one line, no repeats. Quote numbers too: `options: [7, 14]` is refused, write `options: ["7", "14"]` |
 | `default` | optional; it must fit the type: a quoted string for `text`, `textarea` and `select` (for a select, one of `options`), `true` or `false` for a `toggle` (a toggle without one defaults to `false`), a number for a `number` (within `min`/`max`) |
-| `required` | optional, `true` or `false` (default `false`); the form will not start a run while a required field is empty, and an empty text counts as empty. A `toggle` always has a value: never mark it required |
+| `required` | optional, `true` or `false` (default `false`); the form will not start a run while a required field is empty, and an empty text counts as empty. So a required `text`, `textarea` or `select` cannot have an empty default: `default: ""` is refused with "inputs[<i>].default of a required field cannot be empty". A `toggle` always has a value: never mark it required |
 | `min`, `max` | `number` only, optional bounds |
 
 Limits: at most 10 fields; a text value is at most 4 KiB (4096 bytes, so
@@ -385,11 +385,16 @@ optional field the owner left empty that has no default is absent, so read it
 with a fallback: `trigger.input.note ?? ""`. A recipe without `inputs:` has no
 `trigger.input` at all. A dry run (`draft_automation`) uses the defaults.
 
-A form also works with a `schedule`, `event` or `sync` trigger: Run now opens
-the form, and the triggered runs use the defaults, since no one is there to
-fill it. So on those triggers every required field needs a default; without
-one the parser refuses the recipe with "a scheduled run has no one to fill
-<key>; give it a default".
+Some runs have no one there to fill the form, and they use the defaults:
+
+- the runs of a `schedule` or `event` trigger (and of a watch recipe's
+  `sync` trigger). Run now still opens the form. On those triggers every
+  required field needs a default, or the parser refuses the recipe with "a
+  scheduled run has no one to fill <key>; give it a default".
+- the runs of an Inbox card's Reply buttons (a recipe with `inbox:reply`, see
+  "Buttons on an Inbox card"), on any trigger. Such a recipe also needs a
+  default for every required field, or the parser refuses it with "a Reply
+  button run has no one to fill <key>; give it a default".
 
 ````markdown
 ---
@@ -417,20 +422,49 @@ inputs:
     label: Also put a short version in the briefing
     type: toggle
 permissions:
-  - jira:read@*
+  - jira:read@ACME
+  - jira:read@WIDGET
   - llm:strong
 outputs: [report, briefing]
 budget: { tokens: 120000, minutes: 10 }
 ---
-Asks for a project, an optional focus and how many days back, then writes the
-project's report.
+Asks for a project, an optional focus and how many days back, then writes a
+report on the project's issues that changed in that window.
 
 ```js
 const project = trigger.input.project;
+const days = trigger.input.days;
 const focus = trigger.input.focus ?? "";
-const issues = tool("list_jira_issues", { project: project, limit: 200 });
+const since = Date.now() - days * 24 * 3600 * 1000;
+function clip(s, n) {
+  return s && s.length > n ? s.slice(0, n) + "…" : s || "";
+}
+// The bytes of the input as llm() sends it: <, > and & (and U+2028, U+2029)
+// as 6-byte escapes, other non-ASCII text as 3 bytes.
+function inputBytes(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    n += c === 0x3c || c === 0x3e || c === 0x26 || c === 0x2028 || c === 0x2029 ? 6 : c < 0x80 ? 1 : 3;
+  }
+  return n;
+}
+let issues = tool("list_jira_issues", { project: project, limit: 200 })
+  .filter(function (i) { return Date.parse(i.UpdatedAt) >= since; })
+  .map(function (i) {
+    return { key: i.Key, title: clip(i.Summary, 160), status: i.Status,
+      assignee: i.AssigneeDisplayName || "", updated: i.UpdatedAt };
+  });
+if (issues.length === 0) {
+  output.report({ title: project + " report", body: "No issue changed in the last " + days + " days." });
+  return "nothing changed";
+}
+// llm() takes at most 200 KiB of input: halve the rows until they fit.
+while (issues.length > 1 && inputBytes(JSON.stringify(issues)) > 190 * 1024) {
+  issues = issues.slice(0, Math.floor(issues.length / 2));
+}
 const report = llm(
-  "Write a short report on the last " + trigger.input.days + " days of this project: what moved, what is blocked, what is at risk. Name issue keys." +
+  "Write a short report on the last " + days + " days of this project from the issues that changed: what moved, what is blocked, what is at risk. Name issue keys." +
     (focus ? " The owner asks you to focus on: " + focus : ""),
   { input: issues, tier: "strong" }
 );

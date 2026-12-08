@@ -2,6 +2,7 @@ package authoring_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -110,6 +111,30 @@ func TestCreateAutomationSkill_StartFormExampleParses(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("the skill has no example recipe with inputs:")
+	}
+}
+
+// TestCreateAutomationSkill_StartFormMatchesParser: the Start form section
+// states the parser's own limits and quotes its own refusals, so a change to
+// either shows up here (#2683).
+func TestCreateAutomationSkill_StartFormMatchesParser(t *testing.T) {
+	_, section, ok := strings.Cut(createAutomationBody(t), "\n## Start form\n")
+	if !ok {
+		t.Fatal(`create-automation lacks "## Start form"`)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	section = strings.Join(strings.Fields(section), " ") // the text wraps lines
+	for _, want := range []string{
+		fmt.Sprintf("at most %d fields", automations.MaxInputFields),
+		fmt.Sprintf("at most %d KiB (%d bytes", automations.MaxInputStringBytes/1024, automations.MaxInputStringBytes),
+		fmt.Sprintf("at most %d KiB", automations.MaxInputJSONBytes/1024),
+		fmt.Sprintf(automations.UnfilledScheduledFormat, "<key>"),
+		fmt.Sprintf(automations.UnfilledReplyFormat, "<key>"),
+		"inputs[<i>].default" + automations.EmptyRequiredDefaultSuffix,
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the Start form section lacks %q", want)
+		}
 	}
 }
 
