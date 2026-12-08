@@ -3164,6 +3164,7 @@ CREATE TABLE IF NOT EXISTS automations (
     builtin_id          TEXT,                                -- the built-in's id; NULL for an owner row
     overridden          INTEGER NOT NULL DEFAULT 0 CHECK (overridden IN (0,1)), -- 1 = the owner's copy of a built-in
     builtin_base_hash   TEXT NOT NULL DEFAULT '',            -- content hash of the shipped text an owner copy was made from
+    inputs_json         TEXT NOT NULL DEFAULT '[]',          -- the recipe's parsed start form, a JSON array of fields (00221)
     CHECK ((scope = 'workbench') = (project_id IS NOT NULL)),
     CHECK ((origin = 'builtin') = (builtin_id IS NOT NULL)),
     CHECK (origin = 'owner' OR scope = 'personal')
@@ -3208,7 +3209,7 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     error             TEXT NOT NULL DEFAULT '',
     error_kind        TEXT NOT NULL DEFAULT ''
                       CHECK (error_kind IN ('','script','permission','budget','daily_cap','timeout','interrupted',
-                                            'not_runnable','expired','cancelled','backend')),
+                                            'not_runnable','expired','cancelled','backend','input')),
     summary           TEXT NOT NULL DEFAULT '',              -- clipped 1 KiB
     queued_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
     started_at        TEXT,
@@ -3216,15 +3217,17 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     resume_pending    INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)), -- 1 = a waiting run kept by the daemon start for a resume (00146)
     not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),  -- 1 = its replay log is incomplete; a restart ends it (00146)
     random_seed       INTEGER NOT NULL DEFAULT 0,                                    -- the run's Math.random seed, set at claim (00146)
-    live_slack        INTEGER NOT NULL DEFAULT 0                                     -- 1 = the run used Live Slack (00188)
+    live_slack        INTEGER NOT NULL DEFAULT 0,                                    -- 1 = the run used Live Slack (00188)
+    input_json        TEXT                                                           -- the start-form values, a JSON object <= 16 KiB; NULL = none given (00221)
 );
 CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_status ON automation_runs(automation_id, status);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_status_queued ON automation_runs(status, queued_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_event_cycle ON automation_runs(automation_id, event_cycle)
     WHERE event_cycle IS NOT NULL;
--- At most one queued run per (automation, trigger); reply runs are never coalesced (00149).
+-- At most one queued run without input per (automation, trigger); reply runs
+-- (00149) and runs with start-form input (00221) are never coalesced.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automation_runs(automation_id, trigger)
-    WHERE status = 'queued' AND trigger <> 'reply';
+    WHERE status = 'queued' AND trigger <> 'reply' AND input_json IS NULL;
 CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
 CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at); -- per-automation token stats window
 

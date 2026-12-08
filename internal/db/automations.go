@@ -55,17 +55,20 @@ type Automation struct {
 	PauseTimeoutHours int
 	PermissionsJSON   string
 	OutputsJSON       string
-	RecipeText        string
-	ContentHash       string
-	ApprovalHash      string
-	ConfirmedHash     string
-	ParseError        string
-	Enabled           bool
-	LastScheduledFor  *time.Time
-	NextRunAt         *time.Time
-	RemovedAt         *time.Time
-	CreatedAt         time.Time
-	UpdatedAt         time.Time
+	// InputsJSON is the recipe's parsed start form, a JSON array of fields
+	// ("[]" when it has none; 00221).
+	InputsJSON       string
+	RecipeText       string
+	ContentHash      string
+	ApprovalHash     string
+	ConfirmedHash    string
+	ParseError       string
+	Enabled          bool
+	LastScheduledFor *time.Time
+	NextRunAt        *time.Time
+	RemovedAt        *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 	// DisabledReason and DisabledAt say the daemon turned the automation off
 	// by itself (DisableRunawayAutomation); "" / nil otherwise.
 	DisabledReason string
@@ -117,7 +120,7 @@ const automationCols = `id, slug, scope, project_id, path, name, trigger_kind, t
 	concurrency, budget_tokens, budget_minutes, pause_timeout_hours, permissions_json, outputs_json,
 	recipe_text, content_hash, approval_hash, confirmed_hash, parse_error, enabled,
 	last_scheduled_for, next_run_at, removed_at, created_at, updated_at, disabled_reason, disabled_at,
-	origin, builtin_id, overridden, builtin_base_hash`
+	origin, builtin_id, overridden, builtin_base_hash, inputs_json`
 
 func scanAutomation(row interface{ Scan(...any) error }) (*Automation, error) {
 	var (
@@ -132,7 +135,7 @@ func scanAutomation(row interface{ Scan(...any) error }) (*Automation, error) {
 		&a.MissedPolicy, &a.Concurrency, &a.BudgetTokens, &a.BudgetMinutes, &a.PauseTimeoutHours,
 		&a.PermissionsJSON, &a.OutputsJSON, &a.RecipeText, &a.ContentHash, &a.ApprovalHash, &a.ConfirmedHash,
 		&a.ParseError, &a.Enabled, &last, &next, &removed, &createdAt, &updatedAt,
-		&a.DisabledReason, &disabledAt, &a.Origin, &builtinID, &a.Overridden, &a.BuiltinBaseHash); err != nil {
+		&a.DisabledReason, &disabledAt, &a.Origin, &builtinID, &a.Overridden, &a.BuiltinBaseHash, &a.InputsJSON); err != nil {
 		return nil, err
 	}
 	a.ProjectID, a.BuiltinID = projectID.Int64, builtinID.String
@@ -207,6 +210,9 @@ func withAutomationDefaults(a Automation) Automation {
 	if a.OutputsJSON == "" {
 		a.OutputsJSON = automationDefaultJSONList
 	}
+	if a.InputsJSON == "" {
+		a.InputsJSON = automationDefaultJSONList
+	}
 	return a
 }
 
@@ -227,8 +233,8 @@ func (db *DB) UpsertAutomationIndex(a Automation) (int64, error) {
 	err := db.QueryRow(`INSERT INTO automations
 		(slug, scope, project_id, path, name, trigger_kind, trigger_spec, missed_policy, concurrency,
 		 budget_tokens, budget_minutes, pause_timeout_hours, permissions_json, outputs_json,
-		 recipe_text, content_hash, approval_hash, parse_error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 recipe_text, content_hash, approval_hash, parse_error, inputs_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(path) DO UPDATE SET
 		 slug = excluded.slug, scope = excluded.scope, project_id = excluded.project_id,
 		 name = excluded.name, trigger_kind = excluded.trigger_kind, trigger_spec = excluded.trigger_spec,
@@ -237,12 +243,13 @@ func (db *DB) UpsertAutomationIndex(a Automation) (int64, error) {
 		 pause_timeout_hours = excluded.pause_timeout_hours, permissions_json = excluded.permissions_json,
 		 outputs_json = excluded.outputs_json, recipe_text = excluded.recipe_text,
 		 content_hash = excluded.content_hash, approval_hash = excluded.approval_hash,
-		 parse_error = excluded.parse_error, removed_at = NULL,
+		 parse_error = excluded.parse_error, inputs_json = excluded.inputs_json, removed_at = NULL,
 		 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ','now')
 		RETURNING id`,
 		a.Slug, a.Scope, nullProjectID(a.ProjectID), a.Path, a.Name, a.TriggerKind, a.TriggerSpec,
 		a.MissedPolicy, a.Concurrency, a.BudgetTokens, a.BudgetMinutes, a.PauseTimeoutHours,
 		a.PermissionsJSON, a.OutputsJSON, a.RecipeText, a.ContentHash, a.ApprovalHash, a.ParseError,
+		a.InputsJSON,
 	).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("indexing automation %s: %w", a.Path, err)
