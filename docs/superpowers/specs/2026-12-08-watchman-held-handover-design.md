@@ -123,7 +123,7 @@ answered ask, or another session's handover are not counted.
   and the Goal field enforce), the merge is refused before anything is written, with the error
   `goal_too_long`: "The Watchman goals of A and B together are longer than 2000 characters — shorten
   one of them, then merge". Nothing is truncated. The merge step writes the row directly
-  (`UPDATE … SET text`) only after this check.
+  (`UPDATE … SET text = ?, updated_at = <now>`) only after this check.
 
 The `goal_too_long` check runs inside the merge transaction, before the first write. The
 Desktop's merge offer shows the CLI's error like its other refusals (`sessions_running`).
@@ -149,14 +149,26 @@ Desktop's merge offer shows the CLI's error like its other refusals (`sessions_r
   - a write of zero rows shows "This workbench was merged or deleted — the goal was not saved", and
     the draft text stays in the field so the owner can copy it.
 - A Save of A's goal started from a draft opened before the merge does not overwrite the appended
-  text. The Desktop's Save is a compare-and-set on the `updated_at` it loaded the goal with:
-  - the row is written only `WHERE updated_at = <loaded>` (or inserted when it loaded none and there
-    is still none);
+  text. The Desktop's Save is a compare-and-set on the **text** it loaded, not on `updated_at`, which
+  has whole-second precision and would miss a write in the same second as the load:
+  - the row is written only `WHERE scope='workbench' AND ref_id=? AND text = <loaded text>`;
+  - when it loaded no goal, the row is inserted only while there is still none
+    (`INSERT … SELECT … WHERE NOT EXISTS`);
   - otherwise the Save writes nothing and shows "The goal changed since you opened it (a workbench
     merge or another save)", with a Reload button that loads the saved goal;
   - the typed text stays in the field.
 
   `watchman instruct` keeps last-writer-wins (an explicit CLI write).
+
+  **The three writers of one goal row, and who wins:**
+  - The Go merge (`moveWatchmanGoal`: re-key, or `UPDATE text, updated_at`) always changes the text
+    when it touches A's row: appending always adds the label and B's text.
+  - The Go CLI (`SetWatchmanInstruction`, last-writer-wins).
+  - The Swift Save (compare-and-set on the loaded text).
+
+  A Save loses to any write that changed the text after its load, whatever the clock says. A write
+  that left the text equal changes nothing the draft would overwrite. All three take the write lock
+  (`BEGIN IMMEDIATE` in Go, a GRDB write in Swift), so the compare and the write are one step.
 - Both refusals show in a `WriteErrorBanner` above the field (style guide), as in the mockup
   `docs/design/mockups/watchman-goal/goal-section.html`, section "Save refused".
 - The Desktop editor of B closes with B, since the bench is gone from the list.
@@ -171,9 +183,10 @@ Desktop's merge offer shows the CLI's error like its other refusals (`sessions_r
 - Neither has a goal: no row.
 - Swift (`Tests/Core`): a Save for a deleted workbench writes nothing and returns the "merged or
   deleted" error.
-- Swift: a Save whose loaded `updated_at` is stale (the row was rewritten after the load) writes
-  nothing and returns the "changed since you opened it" error. A Save with the current `updated_at`
-  writes.
+- Swift: a Save whose loaded text is stale (the row's text was rewritten after the load, also within
+  the same second) writes nothing and returns the "changed since you opened it" error. A Save whose
+  loaded text is current writes. A Save that loaded no goal while one was inserted meanwhile writes
+  nothing.
 - Go: `watchman instruct --workbench` on a missing bench is refused.
 - `TestMergeCoversEveryWorkbenchKeyedTable` stays green. `watchman_instructions` has no
   `workbench_id` column, so it is not in the table list; the step is named in a comment there.
@@ -279,8 +292,9 @@ The workbench.md merge paragraph (PROJ-24 area, "A merge moves the other bench's
 - **§2 a goal Save for a bench that no longer exists is refused with a message, not written and
   pruned:** agent.
 - **§2 a merge whose goals together exceed 2000 characters is refused, never truncated:** agent.
-- **§2 the Desktop Goal Save is compare-and-set on `updated_at`, and the CLI stays
-  last-writer-wins:** agent. A stale draft must not overwrite a merged goal.
+- **§2 the Desktop Goal Save is compare-and-set on the loaded text, and the CLI stays
+  last-writer-wins:** agent. A stale draft must not overwrite a merged goal, and `updated_at` has
+  whole seconds (round-3 review).
 - **§1 a failed held-handover read falls back to today's behaviour (no ping), logged once:** agent.
   The open ask is the owner's card, so nothing is silent.
 - **§1 the session-374 path never merges:** agent. The merge step keeps needing the twin's own Approve
