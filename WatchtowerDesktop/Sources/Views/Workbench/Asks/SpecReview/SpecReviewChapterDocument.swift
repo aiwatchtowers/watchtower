@@ -51,7 +51,7 @@ struct SpecReviewChapterDocument: View {
     private var editable: Bool { Self.isEditable(ask) && !asks.isAnswering(ask.id) }
 
     var body: some View {
-        let content = asks.reviewDocuments.chapterContent(askID: ask.id, key: chapter.key, range: range, excerpt: chapter.excerpt)
+        let content = asks.reviewDocuments.chapterContent(askID: ask.id, chapter: chapter, range: range)
         let words = content.words
         VStack(alignment: .leading, spacing: Spacing.small) {
             Button {
@@ -75,35 +75,45 @@ struct SpecReviewChapterDocument: View {
                     .padding(.leading, IconSize.chevron + Spacing.compact)
             }
             if expanded {
-                pane(content.pane ?? .loading, own: content.own)
+                pane(content.pane ?? .loading)
             }
         }
         .task(id: ask.id) { await asks.reviewDocuments.renderSnapshot(ask) }
     }
 
     @ViewBuilder
-    private func pane(_ state: SpecReviewChapterText.PaneState, own: RenderedDocument?) -> some View {
+    private func pane(_ state: SpecReviewChapterText.PaneState) -> some View {
         switch state {
         case .folded:
             EmptyView()
         case .loading:
-            HStack(spacing: Spacing.compact) {
-                ProgressView().controlSize(.small)
-                Text(Self.rendering).font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, minHeight: Self.unmeasuredHeight)
-            .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+            renderingBox
         case .empty:
             noTextBox
         case .unplaced:
-            if let own, !own.text.allSatisfy(\.isWhitespace) {
-                document(own, range: nil)
+            // Its own excerpt, rendered off the main actor once opened.
+            if let own = asks.reviewDocuments.excerptRender(askID: ask.id, chapter: chapter) {
+                if own.text.allSatisfy(\.isWhitespace) {
+                    noTextBox
+                } else {
+                    document(own, range: nil)
+                }
             } else {
-                noTextBox
+                renderingBox
+                    .task(id: chapter.key) { await asks.reviewDocuments.renderExcerpt(askID: ask.id, chapter: chapter) }
             }
         case let .text(slice, range):
             document(slice, range: range)
         }
+    }
+
+    private var renderingBox: some View {
+        HStack(spacing: Spacing.compact) {
+            ProgressView().controlSize(.small)
+            Text(Self.rendering).font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: Self.unmeasuredHeight)
+        .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
     }
 
     private var noTextBox: some View {
@@ -125,21 +135,26 @@ struct SpecReviewChapterDocument: View {
         return asks.drafts.askDraft(for: ask.id).comments.map { ($0.anchor, $0.body, $0.id.uuidString, editable ? $0.id : nil) }
     }
 
-    /// `doc` is the chapter's slice of the full render at `range`; with no
-    /// range it is the excerpt's own render, read-only, without comments.
+    /// `doc` is the shown part of the chapter: the full render at `range`
+    /// (the chapter without its heading line); with no range it is the
+    /// excerpt's own render, read-only, without comments.
     private func document(_ doc: RenderedDocument, range: NSRange?) -> some View {
         let askID = ask.id
-        // Only comments whose passage reaches into this chapter, at their
-        // place in the slice.
-        let placed: [(comment: OwnerAskMarginComment, local: NSRange)] = range.map { range in
-            comments.compactMap { item in
+        // Comments reaching into the whole chapter — its heading included —
+        // at their place in the shown slice.
+        let placed: [(comment: OwnerAskMarginComment, place: SpecReviewChapterText.MarginPlace)]
+        if let range, let chapterRange = self.range {
+            placed = comments.compactMap { item in
                 guard let place = asks.reviewDocuments.range(of: item.anchor, askID: askID),
-                      let local = SpecReviewChapterText.highlight(place, chapter: range) else { return nil }
+                      let margin = SpecReviewChapterText.marginPlace(place, chapter: chapterRange, shown: range) else { return nil }
                 return (OwnerAskMarginComment(id: item.id, draftID: item.draftID, anchor: item.anchor, body: item.body, placed: true),
-                        local)
+                        margin)
             }
-        } ?? []
-        let ranges = placed.map(\.local)
+        } else {
+            placed = []
+        }
+        let ranges = placed.map(\.place.track)
+        let tinted = placed.compactMap(\.place.highlight)
         let text = DocumentAttributedString.make(doc, highlights: [:], activeThreadID: nil, typography: ReviewTypography.style,
                                                  clickableLinks: true)
         let marginWidth = OwnerAskMarginLayout.width(total: width, comments: placed.count)
@@ -165,14 +180,15 @@ struct SpecReviewChapterDocument: View {
                 trackedRanges: ranges,
                 trackedRects: $rects,
                 textExtent: $extent,
-                highlightRanges: ranges,
+                highlightRanges: tinted,
                 fitsContent: true,
                 fittedHeight: fittedHeight,
                 onComment: commentHandler(range),
                 onOpenLink: { openURL($0) },
                 onClick: { location in
                     // A click on a highlight picks its comment.
-                    guard let index = ranges.firstIndex(where: { NSLocationInRange(location, $0) }) else { return }
+                    guard let index = placed.firstIndex(where: { $0.place.highlight.map { NSLocationInRange(location, $0) } ?? false })
+                    else { return }
                     activeComment = placed[index].comment.id
                 }
             )

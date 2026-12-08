@@ -127,25 +127,61 @@ final class DocumentTextViewScrollTests: XCTestCase {
         XCTAssertEqual(page.wheels, 1, "the page scrolls, not the text")
     }
 
-    /// The fitted height is the text view's own frame, reported once it
-    /// changes; nothing is laid out for it.
-    func testFittedHeightIsTheTextViewsFrame() async throws {
-        var reported: CGFloat?
-        let binding = Binding<CGFloat?>(get: { reported }, set: { reported = $0 })
-        let parent = DocumentTextView(text: NSAttributedString(), contentID: "", selection: .constant(DocumentSelectionCarry.none),
-                                      fitsContent: true, fittedHeight: binding) { _ in }
-        let coordinator = parent.makeCoordinator()
-        let scroll = DocumentTextView.makeScrollView(horizontalInset: 16, fitsContent: true)
-        scroll.frame = NSRect(x: 0, y: 0, width: 400, height: 50)
-        let textView = try XCTUnwrap(scroll.documentView as? NSTextView)
-        coordinator.apply(attributed(DocumentRendering.render(markdown)), contentID: "a", to: textView)
-        if let container = textView.textContainer { textView.layoutManager?.ensureLayout(for: container) }
-        textView.sizeToFit()
-        coordinator.reportFittedHeight(textView)
-        await Task.yield()
-        let height = try XCTUnwrap(reported)
-        XCTAssertEqual(height, ceil(textView.frame.height))
-        XCTAssertGreaterThan(height, 50, "the whole text, not the view's height")
+    /// A `fitsContent` view as the chapter pane drives it: the coordinator
+    /// observes its geometry, and every reported height lands in `heights`.
+    @MainActor
+    private final class Fitted {
+        var heights: [CGFloat] = []
+        let scroll: NSScrollView
+        let coordinator: DocumentTextView.Coordinator
+
+        init(_ text: NSAttributedString, width: CGFloat) throws {
+            scroll = DocumentTextView.makeScrollView(horizontalInset: 16, fitsContent: true)
+            coordinator = DocumentTextView(text: text, contentID: "a", selection: .constant(DocumentSelectionCarry.none),
+                                           fitsContent: true, fittedHeight: nil) { _ in }.makeCoordinator()
+            scroll.frame = NSRect(x: 0, y: 0, width: width, height: 95)
+            let binding = Binding<CGFloat?>(get: { [weak self] in self?.heights.last }, set: { [weak self] in
+                if let value = $0 { self?.heights.append(value) }
+            })
+            coordinator.parent = DocumentTextView(text: text, contentID: "a", selection: .constant(DocumentSelectionCarry.none),
+                                                  fitsContent: true, fittedHeight: binding) { _ in }
+            let textView = try XCTUnwrap(scroll.documentView as? NSTextView)
+            coordinator.apply(text, contentID: "a", to: textView)
+            coordinator.observeGeometry(of: scroll)
+            coordinator.reportFittedHeight(textView)
+        }
+    }
+
+    /// Hops past the coordinator's `DispatchQueue.main.async` report.
+    private func settle() async {
+        for _ in 0..<3 { await Task.yield() }
+    }
+
+    /// A short chapter reports its text's height, well under the box it
+    /// starts in — not the view's frame.
+    func testFittedHeightOfAShortChapterIsItsText() async throws {
+        let fitted = try Fitted(attributed(DocumentRendering.render("One short line.")), width: 400)
+        await settle()
+        let height = try XCTUnwrap(fitted.heights.last)
+        XCTAssertGreaterThan(height, 0)
+        XCTAssertLessThan(height, 95, "the text's own height, not the starting box")
+    }
+
+    /// Widening the view re-wraps the text into fewer lines: the reported
+    /// height shrinks with it (the frame alone would stay tall).
+    func testFittedHeightShrinksWhenWidened() async throws {
+        let paragraph = (1...12).map { "Sentence \($0) about the export button and its folder." }.joined(separator: " ")
+        let fitted = try Fitted(attributed(DocumentRendering.render(paragraph)), width: 220)
+        await settle()
+        let narrow = try XCTUnwrap(fitted.heights.last)
+        fitted.scroll.setFrameSize(NSSize(width: 900, height: narrow))
+        await settle()
+        let wide = try XCTUnwrap(fitted.heights.last)
+        XCTAssertLessThan(wide, narrow)
+        let textView = try XCTUnwrap(fitted.scroll.documentView as? NSTextView)
+        let layout = try XCTUnwrap(textView.layoutManager)
+        let container = try XCTUnwrap(textView.textContainer)
+        XCTAssertEqual(wide, ceil(layout.usedRect(for: container).height + textView.textContainerInset.height * 2))
     }
 }
 

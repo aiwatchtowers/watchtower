@@ -53,6 +53,9 @@ struct SpecReviewChapterVM: Equatable, Identifiable {
     let findings: [SpecReviewChapterFinding]
     let checks: [SpecReviewResult.Check]
     let viewed: Bool
+    /// The reviewer's byte range of the snapshot (Go's `Chapter`); 0 for Other.
+    var start = 0
+    var end = 0
 
     var id: String { key }
 }
@@ -350,7 +353,9 @@ final class SpecReviewModel {
                 excerpt: Self.excerpt(of: ask.docSnapshot, chapter),
                 findings: findings { $0 == chapter.key },
                 checks: result.checks.filter { $0.chapter == chapter.key },
-                viewed: marks[chapter.key]?.state == .viewed
+                viewed: marks[chapter.key]?.state == .viewed,
+                start: chapter.start,
+                end: chapter.end
             )
         }
         let rest = findings { !inChapter($0) }

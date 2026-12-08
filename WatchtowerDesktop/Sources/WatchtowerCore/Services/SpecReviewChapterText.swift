@@ -154,6 +154,26 @@ package enum SpecReviewChapterText {
         OwnerAskReviewText.anchor(selection: NSRange(location: selection.location + range.location, length: selection.length), in: full)
     }
 
+    /// Where a margin comment shows in a chapter's pane, in the shown
+    /// slice's offsets: `track` is what its card is laid beside, `highlight`
+    /// the tinted part (nil when the comment covers only the heading line,
+    /// which the pane does not repeat).
+    package struct MarginPlace: Equatable {
+        package let track: NSRange
+        package let highlight: NSRange?
+    }
+
+    /// A comment at `place` (full render) belongs to a chapter when it
+    /// reaches into the chapter's whole range — its heading included — so
+    /// one on the title stays with its chapter; its card then sits at the
+    /// top of `shown`, the part the pane shows. nil outside the chapter.
+    package static func marginPlace(_ place: NSRange, chapter: NSRange, shown: NSRange) -> MarginPlace? {
+        guard NSIntersectionRange(place, chapter).length > 0 else { return nil }
+        if let tinted = highlight(place, chapter: shown) { return MarginPlace(track: tinted, highlight: tinted) }
+        guard shown.length > 0 else { return nil }
+        return MarginPlace(track: NSRange(location: 0, length: 1), highlight: nil)
+    }
+
     /// A comment's place in the full render as a range of the chapter's
     /// slice: the part inside the chapter, nil when none is.
     package static func highlight(_ place: NSRange, chapter range: NSRange) -> NSRange? {

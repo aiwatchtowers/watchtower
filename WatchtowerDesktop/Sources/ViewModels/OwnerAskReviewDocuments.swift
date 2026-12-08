@@ -24,7 +24,11 @@ final class OwnerAskReviewDocuments {
     /// The spec review's chapters' ranges, per ask, for the chapters they
     /// were taken on (a re-run of the reviewer may cut new ones).
     @ObservationIgnored private var chapterRanges: [Int64: (chapters: [SpecReviewResult.Chapter], ranges: [String: NSRange])] = [:]
-    @ObservationIgnored private var chapterContents: [Int64: [ChapterKey: SpecReviewChapterContent]] = [:]
+    @ObservationIgnored private var chapterWords: [Int64: [ExcerptKey: Int]] = [:]
+    @ObservationIgnored private var chapterPanes: [Int64: [ChapterKey: SpecReviewChapterText.PaneState]] = [:]
+    /// Unplaced chapters' own excerpts, rendered once opened.
+    private var excerptRenders: [Int64: [ExcerptKey: RenderedDocument]] = [:]
+    @ObservationIgnored private var renderingExcerpts: Set<ExcerptKey> = []
     @ObservationIgnored private var chapterHeights: [Int64: [ChapterHeightKey: CGFloat]] = [:]
 
     /// Renders `ask`'s snapshot unless it already is (or is being).
@@ -75,23 +79,45 @@ final class OwnerAskReviewDocuments {
         return ranges
     }
 
-    /// A spec review chapter's text pane content: its word count, what the
-    /// opened pane shows and, for a chapter the render cannot place, its
-    /// own excerpt rendered. Taken once per rendered ask, chapter and
-    /// range, so a keystroke in a margin comment redoes none of it; before
-    /// the render only the word count, with `pane` nil.
-    func chapterContent(askID: Int64, key: String, range: NSRange?, excerpt: Substring) -> SpecReviewChapterContent {
-        let body = SpecReviewChapterText.body(of: excerpt, key: key)
-        guard let doc = rendered[askID] else {
-            return SpecReviewChapterContent(words: SpecReviewChapterText.wordCount(body), pane: nil, own: nil)
+    /// A spec review chapter's text pane content: its word count and what
+    /// the opened pane shows. Taken once per ask, chapter (its key and the
+    /// reviewer's byte range) and rendered range, so a keystroke in a
+    /// margin comment redoes none of it; before the render `pane` is nil.
+    /// An unplaced chapter's excerpt is rendered apart, only once opened
+    /// (`renderExcerpt`).
+    func chapterContent(askID: Int64, chapter: SpecReviewChapterVM, range: NSRange?) -> SpecReviewChapterContent {
+        let excerptKey = ExcerptKey(key: chapter.key, start: chapter.start, end: chapter.end)
+        let words: Int
+        if let known = chapterWords[askID]?[excerptKey] {
+            words = known
+        } else {
+            words = SpecReviewChapterText.wordCount(SpecReviewChapterText.body(of: chapter.excerpt, key: chapter.key))
+            chapterWords[askID, default: [:]][excerptKey] = words
         }
-        let cacheKey = ChapterKey(key: key, range: range, excerpt: String(excerpt))
-        if let known = chapterContents[askID]?[cacheKey] { return known }
-        let pane = SpecReviewChapterText.paneState(expanded: true, full: doc, range: range, key: key)
-        let own = pane == .unplaced ? DocumentRendering.render(String(body)) : nil
-        let content = SpecReviewChapterContent(words: SpecReviewChapterText.wordCount(body), pane: pane, own: own)
-        chapterContents[askID, default: [:]][cacheKey] = content
-        return content
+        guard let doc = rendered[askID] else { return SpecReviewChapterContent(words: words, pane: nil) }
+        let cacheKey = ChapterKey(excerpt: excerptKey, range: range)
+        if let known = chapterPanes[askID]?[cacheKey] { return SpecReviewChapterContent(words: words, pane: known) }
+        let pane = SpecReviewChapterText.paneState(expanded: true, full: doc, range: range, key: chapter.key)
+        chapterPanes[askID, default: [:]][cacheKey] = pane
+        return SpecReviewChapterContent(words: words, pane: pane)
+    }
+
+    /// An unplaced chapter's own excerpt (its heading line dropped),
+    /// rendered by `renderExcerpt`; nil until then.
+    func excerptRender(askID: Int64, chapter: SpecReviewChapterVM) -> RenderedDocument? {
+        excerptRenders[askID]?[ExcerptKey(key: chapter.key, start: chapter.start, end: chapter.end)]
+    }
+
+    /// Renders an unplaced chapter's excerpt off the main actor, as the
+    /// snapshot is, unless it already is (or is being).
+    func renderExcerpt(askID: Int64, chapter: SpecReviewChapterVM) async {
+        let key = ExcerptKey(key: chapter.key, start: chapter.start, end: chapter.end)
+        guard excerptRenders[askID]?[key] == nil, !renderingExcerpts.contains(key) else { return }
+        renderingExcerpts.insert(key)
+        defer { renderingExcerpts.remove(key) }
+        let body = String(SpecReviewChapterText.body(of: chapter.excerpt, key: chapter.key))
+        let doc = await Task.detached(priority: .userInitiated) { DocumentRendering.render(body) }.value
+        excerptRenders[askID, default: [:]][key] = doc
     }
 
     /// The chapter text's laid-out height at a width, as its text view last
@@ -104,10 +130,16 @@ final class OwnerAskReviewDocuments {
         chapterHeights[askID, default: [:]][ChapterHeightKey(key: key, range: range, width: Int(width.rounded()))] = height
     }
 
-    private struct ChapterKey: Hashable {
+    /// A chapter as the reviewer cut it: its key and byte range.
+    private struct ExcerptKey: Hashable {
         let key: String
+        let start: Int
+        let end: Int
+    }
+
+    private struct ChapterKey: Hashable {
+        let excerpt: ExcerptKey
         let range: NSRange?
-        let excerpt: String
     }
 
     private struct ChapterHeightKey: Hashable {
@@ -125,7 +157,9 @@ final class OwnerAskReviewDocuments {
             anchorRanges[evicted] = nil
             focusRanges[evicted] = nil
             chapterRanges[evicted] = nil
-            chapterContents[evicted] = nil
+            chapterWords[evicted] = nil
+            chapterPanes[evicted] = nil
+            excerptRenders[evicted] = nil
             chapterHeights[evicted] = nil
         }
     }
@@ -136,6 +170,4 @@ struct SpecReviewChapterContent {
     let words: Int
     /// The opened pane; nil until the snapshot is rendered.
     let pane: SpecReviewChapterText.PaneState?
-    /// An unplaced chapter's excerpt (its heading line dropped), rendered.
-    let own: RenderedDocument?
 }

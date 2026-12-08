@@ -118,7 +118,7 @@ final class SpecReviewChapterCommentTests: XCTestCase {
         let result = try XCTUnwrap(model.row?.result)
         let wrapUp = try SpecReviewWrapUpView(model: model, result: result).inspect()
         XCTAssertNoThrow(try wrapUp.find(text: "Say why ten"))
-        XCTAssertNoThrow(try wrapUp.find(text: SpecReviewWrapUpView.commentsTitle))
+        XCTAssertNoThrow(try wrapUp.find(text: SpecReviewMarginCommentList.title))
         XCTAssertNoThrow(try wrapUp.find(text: "The reviewer raised no findings."), "no findings, and still the comment")
         let sent = await model.send()
         guard case .delivered = sent else { return XCTFail("sent: \(sent)") }
@@ -173,24 +173,75 @@ final class SpecReviewChapterCommentTests: XCTestCase {
         XCTAssertEqual(Set(ranges.keys), ["ch:0", "ch:1", "ch:2"])
     }
 
-    /// The pane's content is taken once per rendered ask and range: the
-    /// word count before the render, the pane (and an unplaced chapter's
-    /// own render) after it.
+    /// The pane's content is taken once per ask, chapter and range: the
+    /// word count before the render, the pane after it. An unplaced
+    /// chapter's own excerpt is rendered only when asked, off the main actor.
     func testChapterContentBeforeAndAfterTheRender() async throws {
         let model = try await makeModel()
         let behaviour = try XCTUnwrap(model.chapters.first { $0.key == "ch:1" })
+        XCTAssertGreaterThan(behaviour.end, behaviour.start, "the reviewer's byte range is on the chapter")
         let documents = asks.reviewDocuments
-        let before = documents.chapterContent(askID: askID, key: "ch:1", range: nil, excerpt: behaviour.excerpt)
+        let before = documents.chapterContent(askID: askID, chapter: behaviour, range: nil)
         XCTAssertEqual(before.words, 4, "the heading line is not counted")
         XCTAssertNil(before.pane, "not rendered yet")
         let (_, ranges) = try await rendered(model)
-        let placed = documents.chapterContent(askID: askID, key: "ch:1", range: ranges["ch:1"], excerpt: behaviour.excerpt)
+        let placed = documents.chapterContent(askID: askID, chapter: behaviour, range: ranges["ch:1"])
         guard case let .text(slice, _) = placed.pane else { return XCTFail("Behaviour has text: \(String(describing: placed.pane))") }
         XCTAssertEqual(slice.text.trimmingCharacters(in: .whitespacesAndNewlines), "Muting lasts twenty-four hours.")
-        let unplaced = documents.chapterContent(askID: askID, key: "ch:1", range: nil, excerpt: behaviour.excerpt)
+        let unplaced = documents.chapterContent(askID: askID, chapter: behaviour, range: nil)
         XCTAssertEqual(unplaced.pane, .unplaced)
-        XCTAssertEqual(unplaced.own?.text.trimmingCharacters(in: .whitespacesAndNewlines), "Muting lasts twenty-four hours.",
-                       "its own excerpt, heading dropped")
+        XCTAssertNil(documents.excerptRender(askID: askID, chapter: behaviour), "not rendered while folded")
+        await documents.renderExcerpt(askID: askID, chapter: behaviour)
+        XCTAssertEqual(documents.excerptRender(askID: askID, chapter: behaviour)?.text.trimmingCharacters(in: .whitespacesAndNewlines),
+                       "Muting lasts twenty-four hours.", "its own excerpt, heading dropped")
+    }
+
+    /// A comment on the chapter's title stays with the chapter: its card
+    /// sits at the top of the shown text, nothing is tinted (the heading is
+    /// not repeated in the pane).
+    func testCommentOnTheHeadingStaysInItsChapter() async throws {
+        let model = try await makeModel()
+        let (full, ranges) = try await rendered(model)
+        let behaviour = try XCTUnwrap(ranges["ch:1"])
+        let title = (full.text as NSString).range(of: "Behaviour")
+        let anchor = try XCTUnwrap(OwnerAskReviewText.anchor(selection: title, in: full))
+        let place = try XCTUnwrap(OwnerAskReviewText.range(of: anchor, in: full))
+        guard case let .text(_, shown) = SpecReviewChapterText.paneState(expanded: true, full: full, range: behaviour, key: "ch:1") else {
+            return XCTFail("Behaviour has text")
+        }
+        let margin = try XCTUnwrap(SpecReviewChapterText.marginPlace(place, chapter: behaviour, shown: shown), "kept in its chapter")
+        XCTAssertNil(margin.highlight)
+        XCTAssertEqual(margin.track.location, 0)
+        // One running from the title into the text is tinted on its text part.
+        let span = NSRange(location: title.location, length: NSMaxRange((full.text as NSString).range(of: "Muting")) - title.location)
+        let both = try XCTUnwrap(SpecReviewChapterText.marginPlace(span, chapter: behaviour, shown: shown))
+        XCTAssertEqual(both.highlight, NSRange(location: 0, length: "Muting".utf16.count))
+        XCTAssertNil(SpecReviewChapterText.marginPlace(place, chapter: try XCTUnwrap(ranges["ch:2"]), shown: try XCTUnwrap(ranges["ch:2"])))
+    }
+
+    /// A finished loop's Answer step (`SpecReviewLoopView`, routed from
+    /// `.wrapup`) lists the margin comments too.
+    func testLoopAnswerStepListsTheComments() async throws {
+        let id = askID
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE spec_reviews SET loop = 'owner', round = 2, ledger = '[]', loop_end = 'settled' WHERE ask_id = ?",
+                          arguments: [id])
+        }
+        let model = try await makeModel()
+        XCTAssertTrue(model.isLoop)
+        XCTAssertEqual(model.phase, .wrapup)
+        let (full, ranges) = try await rendered(model)
+        let limits = try XCTUnwrap(ranges["ch:2"])
+        let local = (SpecReviewChapterText.slice(full, limits).text as NSString).range(of: "ten mutes")
+        XCTAssertTrue(SpecReviewChapterDocument.addComment("Loop note", selection: local, chapter: limits, full: full,
+                                                           askID: askID, asks: asks))
+        let screen = try SpecReviewView(model: model) {}.inspect()
+        XCTAssertNoThrow(try screen.find(SpecReviewLoopView.self).find(text: "Loop note"))
+        XCTAssertNoThrow(try screen.find(text: SpecReviewMarginCommentList.title))
+        let sent = await model.send()
+        guard case .delivered = sent else { return XCTFail("sent: \(sent)") }
+        let answer = try await storedAnswer()
+        XCTAssertEqual(answer.comments.filter { $0.body == "Loop note" }.count, 1)
     }
 
     /// "Select text to comment" shows before the render; hidden once the

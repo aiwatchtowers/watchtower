@@ -261,12 +261,16 @@ struct DocumentTextView: NSViewRepresentable {
             reportFittedHeight(observedTextView)
         }
 
-        /// A `fitsContent` view's text height, insets included: the text
-        /// view's own frame, which grows as background layout reaches more
-        /// text and re-wraps with the width — nothing is laid out here.
+        /// A `fitsContent` view's text height, insets included: the shown
+        /// view's own layout at its current width (its frame may stay
+        /// taller than the text after a widening). Laid out here, so only a
+        /// chapter-sized text opts in. Reported again on every frame change,
+        /// a new width included.
         func reportFittedHeight(_ textView: NSTextView) {
-            guard let binding = parent.fittedHeight else { return }
-            let height = ceil(textView.frame.height)
+            guard let binding = parent.fittedHeight, let layout = textView.layoutManager,
+                  let container = textView.textContainer else { return }
+            layout.ensureLayout(for: container)
+            let height = ceil(layout.usedRect(for: container).height + textView.textContainerInset.height * 2)
             guard height > 0, height != binding.wrappedValue else { return }
             DispatchQueue.main.async { binding.wrappedValue = height }
         }
