@@ -82,6 +82,9 @@ struct OwnerAskMarginCommentCard: View {
     @Binding var active: String?
     let setBody: (UUID, String) -> Void
     let remove: (UUID) -> Void
+    /// The "N / P" hint on the passage: only where N / P move between
+    /// comments (the review body); off elsewhere.
+    var stepHint = true
 
     var body: some View {
         let isActive = comment.id == active
@@ -90,7 +93,7 @@ struct OwnerAskMarginCommentCard: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
-                .help("N / P: next / previous comment, with no field focused")
+                .help(stepHint ? "N / P: next / previous comment, with no field focused" : "")
             if let draftID = comment.draftID {
                 // Labelled: which closure parameter it is reads at a glance.
                 // swiftlint:disable trailing_closure

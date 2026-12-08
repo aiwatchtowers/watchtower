@@ -146,7 +146,8 @@ struct SpecReviewChapterDocument: View {
             comment: OwnerAskMarginComment(id: item.id, draftID: item.draftID, anchor: item.anchor, body: item.body, placed: true),
             active: $activeComment,
             setBody: setBody,
-            remove: remove
+            remove: remove,
+            stepHint: false
         )
     }
 

@@ -197,29 +197,37 @@ final class SpecReviewChapterCommentTests: XCTestCase {
     }
 
     /// Excerpt renders held open until released, so a test orders them.
+    /// The release is sticky: a render arriving after `releaseAll` passes
+    /// straight through, so no render is ever left waiting. Each entry is
+    /// an event a test awaits (`untilStarted`), never a count it polls.
     @MainActor
     private final class RenderGate {
-        private(set) var started = 0
+        private var started = 0
+        private var released = false
         private var held: [CheckedContinuation<Void, Never>] = []
+        private var entryWaiters: [(count: Int, waiter: CheckedContinuation<Void, Never>)] = []
 
         func render(_ markdown: String) async -> RenderedDocument {
             started += 1
-            await withCheckedContinuation { held.append($0) }
+            let reached = entryWaiters.filter { $0.count <= started }
+            entryWaiters.removeAll { $0.count <= started }
+            reached.forEach { $0.waiter.resume() }
+            if !released { await withCheckedContinuation { held.append($0) } }
             return DocumentRendering.render(markdown)
         }
 
+        /// Returns once `count` renders have entered the gate.
+        func untilStarted(_ count: Int) async {
+            guard started < count else { return }
+            await withCheckedContinuation { entryWaiters.append((count, $0)) }
+        }
+
         func releaseAll() {
+            released = true
             let waiting = held
             held = []
             waiting.forEach { $0.resume() }
         }
-    }
-
-    /// Waits until `count` renders are held (or fails past a bounded number
-    /// of hops: a render that never starts, never a hang).
-    private func untilStarted(_ gate: RenderGate, _ count: Int) async {
-        for _ in 0..<1_000 where gate.started < count { await Task.yield() }
-        XCTAssertEqual(gate.started, count, "renders held")
     }
 
     /// More review asks with the same snapshot, loaded.
@@ -251,9 +259,9 @@ final class SpecReviewChapterCommentTests: XCTestCase {
         documents.renderMarkdown = { await gate.render($0) }
         let askID = askID
         let first = Task { await documents.renderExcerpt(askID: askID, chapter: behaviour) }
-        await untilStarted(gate, 1)
+        await gate.untilStarted(1)
         let second = Task { await documents.renderExcerpt(askID: other.id, chapter: behaviour) }
-        await untilStarted(gate, 2)
+        await gate.untilStarted(2)
         gate.releaseAll()
         await first.value
         await second.value
@@ -272,17 +280,16 @@ final class SpecReviewChapterCommentTests: XCTestCase {
         documents.renderMarkdown = { await gate.render($0) }
         let askID = askID
         let held = Task { await documents.renderExcerpt(askID: askID, chapter: behaviour) }
-        await untilStarted(gate, 1)
+        await gate.untilStarted(1)
         for ask in try await moreAsks(OwnerAskReviewDocuments.limit) { await documents.renderSnapshot(ask) }
         XCTAssertNil(documents.rendered[askID], "evicted while its excerpt renders")
         gate.releaseAll()
         await held.value
         XCTAssertNil(documents.excerptRender(askID: askID, chapter: behaviour))
 
-        let never = Task { await documents.renderExcerpt(askID: 999_999, chapter: behaviour) }
-        await untilStarted(gate, 2)
-        gate.releaseAll()
-        await never.value
+        // Ungated: only the outcome matters, not whether a render started.
+        documents.renderMarkdown = { DocumentRendering.render($0) }
+        await documents.renderExcerpt(askID: 999_999, chapter: behaviour)
         XCTAssertNil(documents.excerptRender(askID: 999_999, chapter: behaviour), "an ask not resident keeps nothing")
     }
 
