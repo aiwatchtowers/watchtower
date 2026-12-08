@@ -371,6 +371,59 @@ func TestProj18_LanguageServerIsNeverAnOrphanToSignal(t *testing.T) {
 	}
 }
 
+// #2693: an Xcode helper daemon left behind by xcodebuild (DTServiceHub,
+// reparented to launchd with its cwd in the worktree) neither keeps the
+// worktree nor is signalled; the same name outside Xcode's bundle still
+// keeps it.
+func TestProj18_XcodeHelperDoesNotKeepTheWorktree(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	root := f.pushedWork("wt", "feat/x")
+	f.record(root, "feat/x")
+	uid := os.Getuid()
+	helpers := []Proc{
+		{PID: 701, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+		{PID: 702, PPID: 1, UID: uid, Exe: "/Applications/Xcode-beta.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+	}
+	for _, p := range helpers {
+		f.procs.list = []Proc{p}
+		wantItem(t, f.plan(Request{}), "worktree:"+root, ActionRemove, "")
+		f.procs.list = []Proc{p}
+		wantItem(t, f.plan(Request{Sweep: true}), "worktree:"+root, ActionRemove, "")
+	}
+	f.procs.list = helpers
+	for _, it := range f.plan(Request{}).Items {
+		if it.Kind == KindProcess {
+			t.Fatalf("an Xcode helper is planned for a signal: %+v", it)
+		}
+	}
+	if len(f.procs.terminated) != 0 {
+		t.Fatalf("a plan signalled %v", f.procs.terminated)
+	}
+
+	// Outside an Xcode bundle, or known by its name alone, it keeps the worktree.
+	for _, p := range []Proc{
+		{PID: 710, PPID: 77, UID: uid, Exe: filepath.Join(root, "bin", "DTServiceHub"), Cwd: root},
+		{PID: 711, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild", Cwd: root},
+		{PID: 712, PPID: 1, UID: uid, Name: "DTServiceHub", Cwd: root},
+	} {
+		f.procs.list = []Proc{p}
+		wantItem(t, f.plan(Request{}), "worktree:"+root, ActionKeep, ReasonProcessRunning)
+	}
+}
+
+func TestProj18_XcodeHelperIsNeverAnOrphanToSignal(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	uid := os.Getuid()
+	orphans, blockers := OrphansIn([]Proc{
+		{PID: 2, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
+	}, []string{root}, 99)
+	if len(orphans) != 0 || len(blockers) != 0 {
+		t.Fatalf("orphans %v blockers %v; want neither", orphans, blockers)
+	}
+}
+
 func TestIdle_ExpiredBudgetOnATinyTreeIsNotIdle(t *testing.T) {
 	t.Parallel()
 	tr := newIdleTree(t)

@@ -381,8 +381,8 @@ type Deps struct {
 func OrphansIn(procs []Proc, roots []string, self int) (orphans, blockers []Proc) {
 	uid := os.Getuid()
 	for _, p := range procs {
-		if isLanguageServer(p) {
-			continue // spec §5: neither keeps a worktree nor is signalled
+		if isLanguageServer(p) || isXcodeHelper(p) {
+			continue // spec §5, #2693: neither keeps a worktree nor is signalled
 		}
 		if !procInside(p, roots) && (p.UID != uid || !ProcUnknown(p)) {
 			continue
@@ -410,6 +410,23 @@ var languageServers = map[string]bool{
 // languageServers; an unknown executable is not.
 func isLanguageServer(p Proc) bool {
 	return p.Exe != "" && languageServers[filepath.Base(p.Exe)]
+}
+
+// xcodeHelpers are Xcode's helper daemons that xcodebuild leaves behind,
+// reparented to launchd with their cwd in the worktree it ran in, and that
+// do not exit on their own (#2693). A helper's cwd is all it holds of the
+// worktree, so it neither keeps one nor is signalled (it ignores SIGTERM).
+var xcodeHelpers = map[string]bool{"DTServiceHub": true}
+
+// isXcodeHelper: p's executable is one of xcodeHelpers inside an Xcode app
+// bundle (/Applications/Xcode*.app/Contents/…); the same name anywhere
+// else, or from argv alone, is not.
+func isXcodeHelper(p Proc) bool {
+	if p.Exe == "" || !xcodeHelpers[filepath.Base(p.Exe)] {
+		return false
+	}
+	app, _, ok := strings.Cut(p.Exe, ".app/Contents/")
+	return ok && strings.HasPrefix(filepath.Base(app), "Xcode")
 }
 
 // ProcUnknown reports whether the scan could not see p's cwd.
