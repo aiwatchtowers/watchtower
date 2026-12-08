@@ -251,7 +251,11 @@ func evaluate(ctx context.Context, d Deps, a draftArgs, opts evalOptions) (*Draf
 		res.Errors = append(res.Errors, err.Error())
 		return res, nil
 	}
-	if opts.input != nil && len(r.Inputs) == 0 {
+	switch {
+	case opts.input == nil:
+	case scope.BuiltinID == "" && r.Trigger.Kind == automations.TriggerSync: // a watch (custom_tracks slot)
+		return nil, errors.New(automations.MsgWatchTakesNoInput)
+	case len(r.Inputs) == 0:
 		return nil, noStartForm(r.Name)
 	}
 	res.OK = true

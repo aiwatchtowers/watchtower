@@ -224,12 +224,36 @@ func TestAutomationsCLI_DryRunInputRefusals(t *testing.T) {
 	assert.Empty(t, *reqs, "the owner was not asked")
 	assert.Empty(t, c.runs(t, unconfirmed.ID))
 
+	// Under an agent marker the owner-only refusal comes first, whatever
+	// the input (AGENT-07, D16).
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			_, err := runAutomations(t, "dry-run", idArg(unconfirmed.ID), "--input", `{"project":"NOPE"}`)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), marker)
+			assert.Contains(t, err.Error(), dryRunUnconfirmedHint)
+			assert.Empty(t, *reqs)
+			assert.Empty(t, c.runs(t, unconfirmed.ID))
+		})
+	}
+
 	w := newC3CLI(t)
 	_, watch := w.watchedTrack(t, "watch the refund decision")
 	_, err = runAutomations(t, "dry-run", idArg(watch.ID), "--input", `{}`)
 	require.Error(t, err)
-	assert.Equal(t, msgWatchTakesNoInput, err.Error())
+	assert.Equal(t, automations.MsgWatchTakesNoInput, err.Error())
 	assert.Empty(t, w.runs(t, watch.ID))
+
+	// preview of a watch draft (a form with defaults, as a sync trigger
+	// needs) refuses --input with the same text, before any model call.
+	form := "inputs:\n  - key: days\n    label: Days back\n    type: number\n    default: 7\n"
+	draft := strings.Replace(watch.RecipeText, "\ntrigger:", "\n"+form+"trigger:", 1)
+	require.NotEqual(t, watch.RecipeText, draft)
+	_, err = runAutomationsWithStdin(t, draft, "preview", "--stdin", "--json", "--input", `{"days":3}`)
+	require.Error(t, err)
+	assert.Equal(t, automations.MsgWatchTakesNoInput, err.Error())
+	assert.Zero(t, w.gen.CallCount())
 }
 
 // TestAutomationsCLI_RunInputOnRecipeWithoutForm: --input on a recipe

@@ -130,7 +130,7 @@ func queueRun(cfg *config.Config, database *db.DB, a *db.Automation, since strin
 	}
 	if isWatchRecipe(a) {
 		if input != nil {
-			return queuedRun{}, cannotRun(errors.New(msgWatchTakesNoInput))
+			return queuedRun{}, cannotRun(errors.New(automations.MsgWatchTakesNoInput))
 		}
 		return queueWatchRun(cfg, database, a, since, rerunOf)
 	}
@@ -159,10 +159,6 @@ func queueRun(cfg *config.Config, database *db.DB, a *db.Automation, since strin
 
 // cannotRun marks err as queueRun's refusal: nothing was queued.
 func cannotRun(err error) error { return &inboxfeed.CannotRunError{Reason: err.Error(), Err: err} }
-
-// msgWatchTakesNoInput refuses `run --input` of a watch recipe: its slot
-// run fills the form from the defaults.
-const msgWatchTakesNoInput = "a watch run takes no start form values; its fields use their defaults"
 
 // noStartForm refuses start-form values for a, which has no form.
 func noStartForm(a *db.Automation) error { return fmt.Errorf("%s has no start form", a.Name) }
@@ -280,20 +276,24 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	// The values are checked first (a pure check): bad input never costs
-	// the owner a confirmation.
+	// Under an agent marker an unconfirmed recipe is refused first (D16);
+	// then the values are checked (a pure check), so bad input never
+	// costs the owner a confirmation.
+	unconfirmed := !automationConfirmed(a)
+	if unconfirmed {
+		if err := refuseUnderAgent("dry-run a recipe that is not confirmed yet"); err != nil {
+			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
+		}
+	}
 	input := inputFlag(cmd)
 	if input != nil && isWatchRecipe(a) {
-		return errors.New(msgWatchTakesNoInput)
+		return errors.New(automations.MsgWatchTakesNoInput)
 	}
 	inputJSON, err := runInput(a, input, nil)
 	if err != nil {
 		return err
 	}
-	if !automationConfirmed(a) {
-		if err := refuseUnderAgent("dry-run a recipe that is not confirmed yet"); err != nil {
-			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
-		}
+	if unconfirmed {
 		if err := confirmWithOwner("dry-run a recipe that is not confirmed yet", recipeConfirmDetail(a)); err != nil {
 			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
 		}

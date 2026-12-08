@@ -94,6 +94,11 @@ type MissingInputError struct{ Label string }
 
 func (e *MissingInputError) Error() string { return "needs its start form: " + e.Label }
 
+// MsgWatchTakesNoInput refuses start-form values for a watch recipe (a
+// personal recipe with a sync trigger): its slot run fills the form from the
+// defaults. `automations run`, `dry-run` and `preview` say the same.
+const MsgWatchTakesNoInput = "a watch run takes no start form values; its fields use their defaults"
+
 // errNoStartForm is ValidateInput's refusal of values for a recipe without a
 // start form.
 var errNoStartForm = errors.New("this automation has no start form")
