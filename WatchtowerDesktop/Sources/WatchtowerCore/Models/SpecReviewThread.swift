@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The conversation key of a spec review thread (Go
@@ -12,6 +13,29 @@ package enum SpecReviewThreadKey {
 
     package static func contextID(workbenchID: Int64, rootAskID: Int64, itemKey: String) -> String {
         "\(workbenchID):\(rootAskID):\(itemKey)"
+    }
+
+    /// The whole document's thread (Go `specreview.DocumentThreadKey`).
+    package static let documentKey = "doc"
+
+    /// A chapter's thread (Go `specreview.ChapterThreadKey`;
+    /// `internal/specreview/testdata/chapter_keys.json` is the shared
+    /// fixture): `hd:` + the first 12 hex digits of SHA-256 of the heading
+    /// trimmed, whitespace runs collapsed to one space, lowercased. Keyed by
+    /// heading, so a re-run that inserts a chapter keeps the thread.
+    package static func chapterKey(heading: String) -> String {
+        let normalized = heading
+            .split { $0.isWhitespace }
+            .joined(separator: " ")
+            .lowercased()
+        let digest = SHA256.hash(data: Data(normalized.utf8))
+        return "hd:" + digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The item is a part of the document (a chapter or the whole of it),
+    /// not a reviewer's finding or thesis.
+    package static func isDocumentPart(_ itemKey: String) -> Bool {
+        itemKey == documentKey || itemKey.hasPrefix("hd:")
     }
 }
 

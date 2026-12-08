@@ -134,6 +134,38 @@ struct SpecReviewCardThreadSection: View {
     }
 }
 
+/// A part of the document with its own Discuss thread (spec 2026-12-08
+/// §4): its heading with **Discuss** at the right, the thread under it. A
+/// chapter's key is `hd:…`, the whole document's `doc`. With no threads on
+/// the screen it is the heading alone.
+struct SpecReviewPartDiscussHeader<Heading: View>: View {
+    let key: String
+    var title = "Discuss"
+    let placeholder: String
+    let help: String
+    @ViewBuilder let heading: () -> Heading
+    @State private var visibility = SpecReviewThreadVisibility.auto
+    @Environment(\.specReviewThreads) private var threads
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.medium) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
+                heading()
+                Spacer(minLength: Spacing.regular)
+                if threads != nil {
+                    Button { visibility = .discussed } label: {
+                        Label(title, systemImage: "bubble.left.and.bubble.right")
+                    }
+                    .buttonStyle(.kitSecondary)
+                    .controlSize(.small)
+                    .help(help)
+                }
+            }
+            SpecReviewCardThreadSection(key: key, visibility: $visibility, placeholder: placeholder)
+        }
+    }
+}
+
 /// A folded thread: "thread · N", one click opens it.
 struct SpecReviewThreadFoldedLine: View {
     let count: Int

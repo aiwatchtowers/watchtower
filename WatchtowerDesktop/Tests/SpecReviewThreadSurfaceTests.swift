@@ -29,10 +29,11 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
 
     private func context(
         provider: AIProvider = .claude,
+        itemKey: String = "da:abc",
         orphaned: Bool = false,
         onReply: @escaping @MainActor (String?, SpecReviewProposedFinding?) -> Void = { _, _ in }
     ) -> SpecReviewThreadContext {
-        SpecReviewThreadContext(workbenchID: 3, rootAskID: 7, askID: 9, itemKey: "da:abc",
+        SpecReviewThreadContext(workbenchID: 3, rootAskID: 7, askID: 9, itemKey: itemKey,
                                 data: "```document\nMuting lasts a day.\n```",
                                 provider: provider, isOrphaned: { orphaned }, onReply: onReply)
     }
@@ -53,6 +54,21 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         let done = await eventually { !engine.isStreaming }
         XCTAssertTrue(done)
         await engine.finished()
+    }
+
+    /// A chapter (`hd:…`) or the whole document (`doc`) is a part of the
+    /// document, not a reviewer's finding (spec 2026-12-08 §4); a finding's
+    /// prompt stays as it was.
+    func testDocumentPartPromptSaysItIsNotAFinding() {
+        for key in ["hd:49a25f9feefa", SpecReviewThreadKey.documentKey] {
+            let prompt = SpecReviewThreadSurface.buildSystemPrompt(context: context(itemKey: key), capabilities: .none)
+            XCTAssertTrue(prompt.contains("part of the document"), key)
+            XCTAssertFalse(prompt.contains("the reviewer did"), key)
+            XCTAssertTrue(prompt.contains("Add to review"), key)
+        }
+        let finding = SpecReviewThreadSurface.buildSystemPrompt(context: context(itemKey: "ag:abc"), capabilities: .none)
+        XCTAssertTrue(finding.contains("the reviewer did"))
+        XCTAssertFalse(finding.contains("part of the document"))
     }
 
     func testDraftOnlyAndPurpose() async throws {

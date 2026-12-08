@@ -78,9 +78,17 @@ struct SpecReviewChaptersView: View {
         if let chapter {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    Text(chapter.heading.isEmpty ? "Untitled" : chapter.heading).font(.headline)
-                    // Other holds findings outside every chapter: no text.
-                    if chapter.key != SpecReviewChapterVM.otherKey {
+                    let heading = Text(chapter.heading.isEmpty ? "Untitled" : chapter.heading).font(.headline)
+                    // Other holds findings outside every chapter: no text,
+                    // no heading in the document, so no Discuss.
+                    if chapter.key == SpecReviewChapterVM.otherKey {
+                        heading
+                    } else {
+                        SpecReviewPartDiscussHeader(
+                            key: SpecReviewThreadKey.chapterKey(heading: chapter.heading),
+                            placeholder: "Ask about this chapter",
+                            help: "Ask the assistant about this chapter's text"
+                        ) { heading }
                         SpecReviewChapterDocument(asks: model.asks, ask: model.ask, chapter: chapter, range: chapterRanges[chapter.key])
                     }
                     if chapter.findings.isEmpty {

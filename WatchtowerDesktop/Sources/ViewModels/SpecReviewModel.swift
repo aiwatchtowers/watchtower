@@ -692,11 +692,15 @@ extension SpecReviewModel {
         SpecReviewThreadKey.contextID(workbenchID: ask.projectID, rootAskID: rootAskID, itemKey: itemKey)
     }
 
-    /// Every item a thread can be about: the result's findings and checks,
-    /// its theses, the loop's ledger and the findings added from a thread.
+    /// Every item a thread can be about: the whole document, the result's
+    /// chapters (by heading), findings and checks, its theses, the loop's
+    /// ledger and the findings added from a thread.
     var threadItemKeys: [String] {
-        var keys = threadFindings.map(\.key) + (row?.ledger.map(\.item.key) ?? [])
-        if let result = row?.result { keys += result.findings.map(\.key) + result.theses.map(\.key) }
+        var keys = [SpecReviewThreadKey.documentKey] + threadFindings.map(\.key) + (row?.ledger.map(\.item.key) ?? [])
+        if let result = row?.result {
+            keys += result.chapters.map { SpecReviewThreadKey.chapterKey(heading: $0.heading) }
+            keys += result.findings.map(\.key) + result.theses.map(\.key)
+        }
         return keys
     }
 
@@ -1167,6 +1171,10 @@ extension SpecReviewModel {
 
     /// The thread's conversation title: the item's own line.
     private func threadTitle(_ key: String) -> String {
+        if key == SpecReviewThreadKey.documentKey { return "The whole document" }
+        if let chapter = row?.result?.chapters.first(where: { SpecReviewThreadKey.chapterKey(heading: $0.heading) == key }) {
+            return chapter.heading
+        }
         if let finding = row?.result?.findings.first(where: { $0.key == key }) { return finding.text }
         if let thesis = row?.result?.theses.first(where: { $0.key == key }) { return thesis.text }
         if let entry = row?.ledger.first(where: { $0.item.key == key }) { return entry.item.text }

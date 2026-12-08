@@ -193,6 +193,37 @@ enum SpecReviewThreadSurface {
 
     // MARK: - System prompt
 
+    /// What the thread is about: a chapter or the whole document (`hd:…`,
+    /// `doc`: a part of the document, spec 2026-12-08 §4), or a reviewer's
+    /// finding or thesis.
+    private static func intro(itemKey: String) -> String {
+        guard SpecReviewThreadKey.isDocumentPart(itemKey) else {
+            return """
+            You are Watchtower's assistant in a Discuss thread on one item of a spec review: a finding an independent \
+            reviewer filed on a document (a spec or a plan), or a thesis of its summary. The owner asks you about it.
+
+            You did not write this item: the reviewer did. Your job is to explain it, check it against the document \
+            and the code, and say plainly when it does not hold. Never defend it for its own sake.
+
+            You have no write tools. You never change the document, the code or any file, and you never mark the \
+            item: the owner decides with the card's buttons (Fix, Skip, Not useful).
+            """
+        }
+        let part = itemKey == SpecReviewThreadKey.documentKey ? "the whole document" : "one chapter of it"
+        return """
+        You are Watchtower's assistant in a Discuss thread during a spec review of a document (a spec or a plan). \
+        The thread is about \(part): a part of the document itself, not a finding of the independent reviewer. \
+        The owner asks you about it.
+
+        Your job is to explain it, check it against the conversation the owner had with the author and against the \
+        code, and say plainly where it is unclear, contradicts itself or misses something. When the owner finds \
+        something wrong, propose it as a finding (below) so the owner can press Add to review.
+
+        You have no write tools. You never change the document, the code or any file, and you never decide the \
+        review: the owner does.
+        """
+    }
+
     /// `capabilities` words the folder section for how the row reads (file
     /// tools, a read-only shell sandbox) or says there is no folder.
     static func buildSystemPrompt(context: SpecReviewThreadContext, capabilities: ProviderCapabilities) -> String {
@@ -204,15 +235,9 @@ enum SpecReviewThreadSurface {
             : CodeQuestionSurface.readingInstructions(capabilities)
                 .replacingOccurrences(of: "workbench folder", with: "folder the reviewer read")
         return """
-        You are Watchtower's assistant in a Discuss thread on one item of a spec review: a finding an independent \
-        reviewer filed on a document (a spec or a plan), or a thesis of its summary. The owner asks you about it.
+        \(intro(itemKey: context.itemKey))
 
-        You did not write this item: the reviewer did. Your job is to explain it, check it against the document and \
-        the code, and say plainly when it does not hold. Never defend it for its own sake.
-
-        You have no write tools. You never change the document, the code or any file, and you never mark the item: \
-        the owner decides with the card's buttons (Fix, Skip, Not useful).
-
+        === READING THE FOLDER ===
         === READING THE FOLDER ===
         \(reading)
 

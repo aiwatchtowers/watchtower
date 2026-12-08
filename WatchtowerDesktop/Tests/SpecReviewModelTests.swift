@@ -935,6 +935,33 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertTrue(model.threadContent("bs:gone").isOrphaned)
     }
 
+    /// The whole document's thread and a current chapter's (keyed by its
+    /// heading) are live items; a chapter the re-run renamed leaves its
+    /// thread under "From the previous run" (spec 2026-12-08 §4).
+    func testDocumentAndChapterThreadsAreItems() async throws {
+        try setRow(status: "done", result: kindsResultJSON())
+        let current = SpecReviewThreadKey.chapterKey(heading: "Behaviour")
+        let renamed = SpecReviewThreadKey.chapterKey(heading: "Old behaviour")
+        for (key, title) in [(SpecReviewThreadKey.documentKey, "The whole document"), (current, "Behaviour"),
+                             (renamed, "Old behaviour")] {
+            let conversation = try await SpecReviewThreadSurface.conversationID(
+                workbenchID: projectID, rootAskID: askID, itemKey: key, title: title, dbPool: pool)
+            try await pool.write { d in
+                try d.execute(sql: """
+                    INSERT INTO chat_messages (conversation_id, role, text, created_at, status) VALUES (?, 'user', 'Why?', 0, 'complete')
+                    """, arguments: [conversation])
+            }
+        }
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        XCTAssertFalse(model.isOrphanedItem(SpecReviewThreadKey.documentKey))
+        XCTAssertFalse(model.isOrphanedItem(current))
+        XCTAssertTrue(model.isOrphanedItem(renamed))
+        XCTAssertEqual(model.orphanThreads, [SpecReviewOrphanThread(key: renamed, title: "Old behaviour")])
+        XCTAssertEqual(model.threadContent(SpecReviewThreadKey.documentKey).persistedMessageCount, 1)
+        XCTAssertEqual(model.threadContent(current).persistedMessageCount, 1)
+    }
+
     private func assertSentConclusion(verdict: OwnerAskAnswer.Verdict) async throws {
         let answer = try OwnerAskAnswer.decode(try await storedAnswer())
         XCTAssertEqual(answer.verdict, verdict)
