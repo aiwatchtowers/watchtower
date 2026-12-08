@@ -12,6 +12,8 @@ The owner's five complaints about the findings screen (conversation, 2026-12-08,
 4. The owner cannot see how to add their own edits. Margin comments exist, but only under **Read the spec**, a small button in the header. The chapter text, where the owner actually reads, takes no comments.
 5. Asks have a "Not clear?" chat. The review has **Discuss** on each card, but there is no chat about a chapter, or about the whole document.
 
+6. (added 2026-12-08, the owner: "максимально уебично", screenshot on #2685) A card's head squeezes its title into a column of two or three words beside the chips, and its four buttons wrap to two rows.
+
 ## Decisions
 
 - D1. Do all five as one target, with a spec and mockups first — ask #2172.
@@ -19,6 +21,7 @@ The owner's five complaints about the findings screen (conversation, 2026-12-08,
 - D3. The chat on a chapter and on the whole document is a **Discuss thread** (the 2026-11-08 machinery: it reads the reviewer's folder, can ask the author, can propose a finding with **Add to review**), not the ask "Not clear?" chat, which only knows questions and check steps — decided alone by the agent, for the owner's review.
 - D4. Margin comments made in a chapter and under **Read the spec** are the same comments (one draft per ask) — decided alone by the agent, for the owner's review.
 - D5. One small Go change (`findThreadItem` takes two new keys), although the first diagnosis in the conversation said "Swift only": D3 needs it — decided alone by the agent, for the owner's review.
+- D7. The card head fix (complaint 6) is in scope — conversation (the owner: "тоже обязательно фиксануть").
 - D6. The screens are approved in their own review ask, on rendered mockups, before any logic is wired (Task 1 gates Tasks 2–6); the target is done only when both this spec and the mockups are approved — decided alone by the agent, as in `spec-review-discuss` (screens approved in ask #602 after its spec).
 
 ## Specs and plans
@@ -67,6 +70,7 @@ On the Chapters step the chapter text sits above the cards, so the owner reads, 
 `SpecReviewFindingCard` becomes:
 
 - **Head:** severity chip, kind chip, the finding's text.
+- **Layout (complaint 6):** the chips sit on their own line above the title, and the title takes the card's full width. The buttons sit on one line when they fit and wrap as a whole row otherwise (a flow layout, never a two-by-two grid). The detail pane gets the width the chapter list does not need: the list keeps `PaneWidth.sideListMin`…`sideListIdeal` and the detail pane takes the rest.
 - **One quote:** the document's words (the anchor) when present, else the source quote. The second quote is shown only when it differs from the first: the source of a **Differs** card, which is the point of that card, stays.
 - **Reviewer note:** hidden only when it is nothing but a reference id (`D4`, `D4.`, `ask #12`: the whole trimmed note matches `^(D\d+|ask #\d+|#\d+)\.?$`). A hidden id becomes a small reference label on the source quote ("Decisions · D4"). Any note with more words stays, even when it repeats the title: a note that adds one word may be the reason the finding matters (anti-goal).
 - **As agreed** collapses to one row: the chip, the text, **Discuss** and **Not useful**, with a disclosure for the quotes. It never shows **Fix** (the 2026-11-08 spec §2 already says As agreed takes Discuss and Not useful; the screenshot shows **Fix** on an As agreed card in a finished loop, where `commentOnly` gives Fix to every card: that branch stops giving Fix to As agreed).

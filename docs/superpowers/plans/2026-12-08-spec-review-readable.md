@@ -49,7 +49,7 @@
 
 **Interfaces:** Produces nothing for later tasks; design-only, static sample data, no production view or model changed (pattern: `DesignShotFixtures+AskExplainItemsMock.swift`).
 
-- [ ] **Step 1:** Build `struct SpecReviewReadableMock: View` with `enum Screen { case chapterRendered, chapterComment, chapterRendering, chapterEmpty, cards, cardsLoop, stepsPlain, stepsLoop, chapterThread, documentThread }`, light and dark. Content: a sample spec "Acme: export button" with a Decisions section, a chapter with bold, code span and a list; cards: a Differs with source + anchor quotes, a Blocker blind spot, an As agreed as one row, an id-only note hidden as "Decisions · D4".
+- [ ] **Step 1:** Build `struct SpecReviewReadableMock: View` with `enum Screen { case chapterRendered, chapterComment, chapterRendering, chapterEmpty, cards, cardsLoop, stepsPlain, stepsLoop, chapterThread, documentThread }`, light and dark. Content: a sample spec "Acme: export button" with a Decisions section, a chapter with bold, code span and a list; cards: a Differs with source + anchor quotes, a Major blind spot with a long Russian title in a narrow pane (the owner's screenshot case: chips above, title full width, buttons in one row), an As agreed as one row, an id-only note hidden as "Decisions · D4".
 - [ ] **Step 2:** In the background: `make desktop-shots DESKTOP_SHOTS=build/desktop-shots > build/shots.log 2>&1; echo exit=$?`. Expected `exit=0` and 20 `spec-review-readable-*.png` files (10 screens × light/dark) in `build/desktop-shots`.
 - [ ] **Step 3:** Copy the PNGs to `docs/design/mockups/spec-review-readable/`, write README (one line per screen, which complaint it answers, link to the spec).
 - [ ] **Step 4:** `make lint-swift`; commit `docs(spec-review): readable screen mockups (#2685)`.
@@ -113,9 +113,10 @@
   - `testReviewerNoteWithWordsStays` — `"D4 says the values are not hashed"` → shown; a note equal to the card title → shown.
   - `testDiffersCardKeepsBothQuotes` — source quote ≠ anchor quote → 2 quotes, anchor first.
   - `testSameQuoteShownOnce` — source quote == anchor quote → 1; with an id-only note `"D4."` that one quote's label ends with `" · D4"`.
+  - `testCardHeadPutsChipsAboveTitle` — `SpecReviewPresentation.cardHeadLayout` (a static constant the card reads: `.chipsAbove`) is `.chipsAbove`; the shot in Task 1 is the visual check.
   - `testAsAgreedIsCompactAndHasNoFixInLoop` — `isCompact` true; `SpecReviewCardActions` (existing) for an As agreed card with `commentOnly: true` has no `.fix`.
 - [ ] **Step 2:** `make test-swift FILTER=SpecReviewViewTests` → FAIL.
-- [ ] **Step 3:** Implement the three functions; rebuild `SpecReviewFindingCard.body` on them: compact As agreed row (chips, text, Discuss, Not useful, a disclosure for its quotes); the loop's `commentOnly` branch no longer gives Fix to As agreed.
+- [ ] **Step 3:** Implement the three functions; rebuild `SpecReviewFindingCard.body` on them: chips on their own line, the title below at full width (`SpecReviewCheckCard` the same), the buttons in one flow row (`SpecReviewMarkControls`; the DesignKit flow layout if there is one, else SwiftUI `Layout`), the chapter list in `SpecReviewChaptersView` capped at `PaneWidth.sideListIdeal`; compact As agreed row (chips, text, Discuss, Not useful, a disclosure for its quotes); the loop's `commentOnly` branch no longer gives Fix to As agreed.
 - [ ] **Step 4:** Same command → PASS (existing `sourceLabel` and `nextStep` asserts unchanged); `make lint-swift`.
 - [ ] **Step 5:** Commit `feat(spec-review): cards state a finding once (#2685)`.
 
