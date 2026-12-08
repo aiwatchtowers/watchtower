@@ -61,9 +61,30 @@ approved), the handover is released, and the twin decides it.
 Only the stall watch changes. The Desktop and `list_sessions` still show the session as waiting for
 you, because the card is real.
 
+**What the twin may do after the ping.** Passing the finish check releases the handover. It does not
+approve the parked finish review. The twin then decides the handover ask with its usual options
+(continue in a new session, park for the morning, accept as done). Nothing on that path merges:
+
+- the merge step runs only after the twin's own Approve of the session's newest round
+  (`roundStillApproved`, WATCHMAN-01);
+- a parked round is not approved, so the PR stays open until the owner approves the parked review.
+
+So the session-374 shape ends with the handover decided and the PR waiting for the owner's Approve.
+It does not end with a merge.
+
+**Test** (`twin_test.go`, session-374 end to end): a held handover with an open ask, a parked finish
+review and a missed park line. The steps are: the stall ping, then `finish_session` passes, then the
+handover is decided. The checks:
+- no merge item is leased or run;
+- `gh pr merge` is never called (fake);
+- the parked review stays parked.
+
 **Failure modes:**
-- **The read fails:** log it and return, as on any other read failure in the tick. The count is kept
-  and nothing is pinged. Next tick retries.
+- **The read fails:** log it once per failing streak (the session memo, like `hostFailing`) and go on
+  as if no handover were held. The tick behaves exactly as before this change: the session reads as
+  `waiting_for_you` and is not pinged. It is never silent to the owner, because the open handover ask
+  is itself the owner's card under Waiting for you. A failing read only loses the extra ping, not the
+  owner's sight of the session.
 - **The host closes mid-tick:** there is no write before the ping. The ping row is written by the
   existing code.
 - **Restart:** the query is stateless.
@@ -95,11 +116,12 @@ answered ask, or another session's handover are not counted.
 `Merge(from=B, into=A)` gains a custom step, `moveWatchmanGoal`, in the same transaction:
 
 - If A has no goal (`scope='workbench' AND ref_id=A`), B's row is re-keyed to A.
-- If A has one, A's goal wins and B's row is deleted. The reason: A is the bench the owner keeps, and
-  merging two texts silently could build a goal nobody wrote.
+- If A has one too, nothing is lost. A's row becomes A's text, then a blank line, then
+  `From workbench <B's name>:`, then B's text. Both parts are the owner's own words, labelled; he sees
+  them in A's Goal field and can edit them. B's row is deleted.
 
-`MergeReport` gains `GoalDropped bool` when B's goal was dropped. `cmd/workbench merge` prints one line:
-"B's Watchman goal was dropped: A keeps its own".
+`MergeReport` gains `GoalMerged string`: `moved`, `appended`, or empty when B had no goal.
+`cmd/workbench merge` prints one line for it.
 
 **Failure modes:**
 - **The step fails:** the merge is all or nothing (`TestMergeIsAllOrNothing`).
@@ -112,14 +134,21 @@ answered ask, or another session's handover are not counted.
 
 **Who wins:**
 - The merge transaction holds the write lock (`BEGIN IMMEDIATE`). A Save of B's goal that runs before
-  it commits is merged. One that runs after it writes a row for a bench that no longer exists, and the
-  next prune removes it.
+  it commits is merged.
+- A Save that runs after the merge is refused instead of being lost:
+  - the Desktop's upsert writes only `WHERE EXISTS (SELECT 1 FROM projects WHERE id = ?)`;
+  - `watchman instruct --workbench` checks the same thing in its transaction;
+  - a write of zero rows shows "This workbench was merged or deleted — the goal was not saved", and
+    the draft text stays in the field so the owner can copy it.
 - The Desktop editor of B closes with B, since the bench is gone from the list.
 
 **Tests (`internal/workbenchfolders/merge_test.go`):**
 - B's goal moves to A when A has none.
 - A keeps its goal and B's goes when both have one, with `GoalDropped`.
 - Neither has a goal: no row.
+- Swift (`Tests/Core`): a Save for a deleted workbench writes nothing and returns the "merged or
+  deleted" error.
+- Go: `watchman instruct --workbench` on a missing bench is refused.
 - `TestMergeCoversEveryWorkbenchKeyedTable` stays green. `watchman_instructions` has no
   `workbench_id` column, so it is not in the table list; the step is named in a comment there.
 
@@ -131,8 +160,8 @@ plain situation, without the fact. The other places that read it:
 - **`watchman.Decide`:** searches precedents on `Situation` alone.
 - **`buildDecideUser`:** writes `situation: Fact + "\n\n" + Situation` when `Fact != ""`. The model sees
   what it sees today, so the `watchman.decide` prompt is unchanged and no version bump is needed.
-- **`Contract`:** now derived as `Fact != ""`. The `Contract` field is dropped, and every reader uses
-  `it.Fact != ""`.
+- **`Contract`:** stays as it is and is set together with `Fact`. Its readers in `LiveDecide` do not
+  change.
 
 The code-review path (`twin_review.go` `reviewSituation`) builds the fact into its situation and sets
 the category itself, with no label call. It moves to `Fact` too, for one rule.
@@ -195,14 +224,45 @@ released, not parked.
 | `TestProj09_MergeMovesEveryTargetWithItsTree`, `TestSDEC02_MergeRekeysSessionDecisions` | §2 adds a step; targets and decisions are not touched. Stays green. |
 | `TestProj11_SubSessionsWorkingWhileAChildIsLive` | `sessionstate` is not changed (§1 adjusts the row in `checkStall` only). Stays green. |
 
+## Docs and inventory
+
+No inventory contract changes or weakens; every guard above keeps its assertions. One changelog line
+goes to `docs/inventory/watchman.md`: additive, no guard relaxed. It says:
+- the stall watch no longer reads a held handover's open ask as the owner's wait;
+- a bench merge carries the project goal;
+- WATCHMAN-01's merge gate is unchanged, and the session-374 test is a supporting guard.
+
+The workbench.md merge paragraph (PROJ-24 area, "A merge moves the other bench's folders…") gains
+"and its Watchman goal (moved, or appended under A's)".
+
+`docs/features/watchman.md` is updated:
+- the stall-watch section (held handover);
+- the v1 limits line on a bench merge (precedents dedupe, cursors drop, the goal now moves);
+- the Goal section (a merged bench's goal).
+
+`docs/guide/features/watchman-finish.md` gains one sentence on the merge.
+
 ## Decisions
 
 - **Fix #2727 now, in this session:** owner, ask #2217 ("Делай сейчас").
 - **§1 pings the agent instead of releasing the held handover to the twin before `finish_session`:**
   agent. Releasing it would let the twin continue a session that has not passed its finish check. The
   ping uses the existing path and the existing text.
-- **§2 A's goal wins on a merge, and B's is dropped with a line in the report:** agent. A merged text is
-  a goal nobody wrote.
+- **§2 a merge keeps both goals:** agent. B's goal is appended under A's with a `From workbench B:`
+  label, and moved when A has none. Dropping it would lose the owner's text (round-1 review).
+- **§2 a goal Save for a bench that no longer exists is refused with a message, not written and
+  pruned:** agent.
+- **§1 a failed held-handover read falls back to today's behaviour (no ping), logged once:** agent.
+  The open ask is the owner's card, so nothing is silent.
+- **§1 the session-374 path never merges:** agent. The merge step keeps needing the twin's own Approve
+  (WATCHMAN-01). This is stated and tested.
+- **§3 `Item.Contract` is kept and `Fact` is added beside it:** agent. No refactor beyond the target.
+- **§4 a park that finds the author loop reopened releases the item and decides it again at the
+  loop's end:** agent. This is the same as `lostRace` for an answer. A failed read still parks
+  (fail closed).
+- **§5(a) the twin's choice is matched case-insensitively when exactly one option folds equal to it,
+  and stored in the option's spelling:** agent. Today the same choice fails every attempt and parks.
+  Two fold-equal options stay a bad reply.
 - **§3 the model input stays byte-identical, so there is no prompt version bump:** agent.
 - **§5(b) reword the line instead of locking:** agent. The window cannot be closed across a terminal
   write.
