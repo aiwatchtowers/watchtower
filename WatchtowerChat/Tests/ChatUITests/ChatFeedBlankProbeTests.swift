@@ -142,6 +142,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         @Published var footer: String?
         /// Draws every message as a zero-height system row: a populated feed with nothing to see.
         @Published var invisibleRows = false
+        /// Draws every message as nothing at all: a populated feed with nothing laid out.
+        @Published var emptyRows = false
         /// The feed's width: Workchat narrows while an ask's drawer stands beside it.
         @Published var width: CGFloat = 520
         @Published var footerHeight: CGFloat = 900
@@ -151,6 +153,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         @ObservedObject var feed: Feed
         let follows: Bool
         var onFollowingChange: ((Bool) -> Void)?
+        /// A reflow lasts the whole test unless a test ends it at once (`.zero`): pass counts, not the clock.
+        var reflowSettle: Duration = .seconds(3600)
         let sink: (ChatFeedBlankProbe.Report) -> Void
 
         var body: some View {
@@ -166,11 +170,14 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
             if feed.invisibleRows {
                 context.systemRow = { _ in AnyView(Color.clear.frame(height: 0)) }
             }
+            if feed.emptyRows {
+                context.systemRow = { _ in AnyView(EmptyView()) }
+            }
             if let footer = feed.footer {
                 context.footer = AnyView(Text(footer).frame(height: feed.footerHeight))
             }
             return ChatFeedView(messages: feed.messages, context: context)
-                .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero, sink: sink))
+                .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero, sink: sink, reflowSettle: reflowSettle))
                 .frame(width: feed.width, height: 420)
         }
     }
@@ -393,7 +400,8 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         feed.footerHeight = 160
         let view = host(Harness(feed: feed, follows: true, onFollowingChange: { following.append($0) },
                                 sink: { reports.append($0) }))
-        drain(view) { reports.count == 1 }
+        let active = { reports.first { $0.event == .active } }
+        drain(view) { !reports.isEmpty }
         drain(view, passes: 40)
         XCTAssertFalse(reports.first?.isBlank ?? true, reports.first?.line ?? "no report")
 
@@ -401,11 +409,64 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         feed.width = 860
         drain(view, passes: 200)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
-        drain(view) { reports.count == 2 }
+        drain(view) { active() != nil }
 
         XCTAssertFalse(following.contains(false), "the shrink read as a scroll away: \(following)")
-        XCTAssertEqual(reports.last?.event, .active)
-        XCTAssertFalse(reports.last?.isBlank ?? true, reports.last?.line ?? "no report")
+        XCTAssertFalse(reports.contains { $0.event == .unfollowed }, reports.map(\.line).joined(separator: "\n"))
+        XCTAssertFalse(active()?.isBlank ?? true, active()?.line ?? "no report")
+    }
+
+    /// The reader scrolling up lets the bottom go, and the feed logs it with what the scroll measured (#2543: the
+    /// next blank behind "Jump to latest" shows whether a reader scroll explains it).
+    func testLettingTheBottomGoIsLoggedWithTheScroll() throws {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        var following: [Bool] = []
+        let feed = Feed()
+        feed.messages = Self.messages(40)
+        let followingChanged: (Bool) -> Void = { following.append($0) }
+        let view = host(Harness(feed: feed, follows: true, onFollowingChange: followingChanged, reflowSettle: .zero) {
+            reports.append($0)
+        })
+        drain(view) { !reports.isEmpty }
+        drain(view, passes: 40)
+        let scroll = try XCTUnwrap(Self.scrollView(in: view))
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let unfollowed = { reports.first { $0.event == .unfollowed } }
+        drain(view) { unfollowed() != nil }
+
+        // SwiftUI may put a clip-view scroll back at its bottom anchor afterwards: the flip is what counts here.
+        XCTAssertTrue(following.contains(false), "\(following)")
+        let line = try XCTUnwrap(unfollowed()).line
+        XCTAssertTrue(line.contains("follows=true") && line.contains(" top=") && line.contains(" distance="), line)
+        XCTAssertTrue(try XCTUnwrap(unfollowed()).isNotice)
+    }
+
+    /// Seen live (#2543): a following feed with nothing laid out (`items=0`) stays blank after every jump to the
+    /// bottom. The repair builds the scroll again instead, within the same budget: the rebuilt scroll appearing does
+    /// not start a new spell, so a feed that stays empty stops after `maxBlankRepairs`.
+    func testAFeedWithNothingLaidOutIsBuiltAgainWithinTheBudget() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.emptyRows = true
+        feed.messages = Self.messages(20).map {
+            ChatUIFixtures.message($0.id, role: ChatMessageRow.systemRole, text: $0.text)
+        }
+        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        let rebuilds = { reports.filter { $0.event == .rebuilt }.count }
+        drain(view, for: 10) { rebuilds() >= ChatFollowingScroll.maxBlankRepairs }
+        drain(view, for: 0.3)
+        XCTAssertEqual(rebuilds(), ChatFollowingScroll.maxBlankRepairs, reports.map(\.line).joined(separator: "\n"))
+        XCTAssertEqual(reports.filter { $0.event == .repaired }.count, 0)
+        XCTAssertTrue(reports.filter { $0.event == .rebuilt }.allSatisfy { $0.items.isEmpty && $0.isNotice })
+    }
+
+    private static func scrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        for child in view.subviews {
+            if let found = scrollView(in: child) { return found }
+        }
+        return nil
     }
 }
 #endif

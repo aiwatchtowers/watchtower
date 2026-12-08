@@ -126,19 +126,13 @@ public struct ChatFollowTracker: Equatable, Sendable {
     /// `contentTop` at the last real move (or reset); small moves are
     /// measured against it, not against the previous sample.
     private var baselineTop: CGFloat?
-    /// Whether the reader moves the scroll now.
-    public enum ReaderScroll: Equatable, Sendable {
-        /// The platform cannot tell (before macOS 15 / iOS 18): every upward move counts as the reader's.
-        case unknown
-        /// A drag, the wheel, its momentum or a scroll animation.
-        case scrolling
-        /// The scroll is idle: an upward move is the content moving under it — a reflow when the pane widens, a card
-        /// above the bottom going away — and never stops following (#2543: an answered ask left Workchat blank behind
-        /// "Jump to latest", with the blank repair off because the feed no longer followed).
-        case still
-    }
+    /// Between `reflowStarted` and `reflowEnded`: content moves are layout, not the reader.
+    private var reflowing = false
+    /// Pulls left in the current reflow.
+    private var reflowPulls = 0
 
-    public var readerScroll = ReaderScroll.unknown
+    /// Most pulls one reflow makes (no `scrollTo` on every layout pass while a lazy stack re-measures).
+    public static let maxReflowPulls = 3
 
     public init(following: Bool = true) {
         self.following = following
@@ -149,8 +143,27 @@ public struct ChatFollowTracker: Equatable, Sendable {
     /// measurement starts a fresh baseline.
     public mutating func restartTracking(following: Bool) {
         self.following = following
+        reflowing = false
+        reflowPulls = 0
         lastMetrics = nil
         baselineTop = nil
+    }
+
+    /// The rows changed (Workchat's window drops its first entry as a new one arrives — the answer to an ask, say) or
+    /// the viewport changed width (the ask's drawer closed and the pane widened): the content moves under a still
+    /// scroll, which the rules below would read as the reader scrolling up (#2543: Workchat blank behind
+    /// "Jump to latest"). Until `reflowEnded` (the caller's settle time) a following view keeps following and a
+    /// measurement off the bottom pulls it down, at most `maxReflowPulls` times. A view the reader left is left alone.
+    public mutating func reflowStarted() {
+        guard following else { return }
+        reflowing = true
+        reflowPulls = Self.maxReflowPulls
+    }
+
+    /// The layout settled: moves are read by the usual rules again.
+    public mutating func reflowEnded() {
+        reflowing = false
+        reflowPulls = 0
     }
 
     /// A send or "Jump to latest": follow again from wherever the view is.
@@ -170,11 +183,14 @@ public struct ChatFollowTracker: Equatable, Sendable {
             if distance <= eps { following = true }
             return following && distance > eps
         }
-        let topMove = current.contentTop - baseline
-        if topMove > eps && distance > eps && readerScroll == .still {
-            // The content moved under a still scroll: a new baseline, the follow bit as it was.
+        if reflowing {
             baselineTop = current.contentTop
-        } else if topMove > eps && distance > eps {
+            guard distance > eps, reflowPulls > 0 else { return false }
+            reflowPulls -= 1
+            return true
+        }
+        let topMove = current.contentTop - baseline
+        if topMove > eps && distance > eps {
             // Scrolled up with the bottom below the viewport: a scroll away,
             // however small. An upward move ending in overscroll (the rubber
             // band at the bottom springing back) takes the next branch.

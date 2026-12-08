@@ -3657,3 +3657,14 @@ Entry format:
 - rule-gap (candidate, dim 3/4): *a doc comment that promises a bound ("up to N units", "stays linear") holds for the boundary-snapping code too. Snap a cut forward, inside the window, not backward past it, and the test asserts the documented bound, not the bound plus a fixture-specific slack.*
 - rule-gap (candidate, dim 7): *a test that stubs some seams of a service to keep it hermetic stubs all of the ones the regressed path writes through (here `defaults` as well as `fetchCheck`/`announce`), matching its siblings in the same change.*
 - outcome: TBD
+
+## 2026-12-08 — fix/2543-blank-after-ask (5775c858b: `ChatFollowTracker.readerScroll` from `onScrollPhaseChange`; an upward move while the scroll is idle no longer unpins a following feed; 5 files +105/−5; panel: prosecutor (8 + doc) + codex (3); pr-review-toolkit lanes not installed; judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: F1/C1 (the new "still" branch keeps `following` but returns no pull). Upheld as a blocker, raised by 2 lanes. The fix creates a new stuck state: following=true, ~600 pt above the bottom, Jump hidden, and the blank repair is off because rows show. Its unit test asserts no pull, so it encodes the defect as intent (Review-process rule). [6/7]
+- contested: whether a phase gate is the right signal at all. It is unproven: the hosted repro passes with and without the fix, and which reader scrolls macOS reports as `idle` (keyboard, scroller knob, VoiceOver) was never measured. Left under Needs human. The orchestrator's width-change `reflowing` redesign avoids the phase guessing, but it needs an exit bound, or a pull that never reaches the bottom latches it forever. [6]
+- false-positive: none dismissed outright. F7 (a slow drag's last step absorbed after idle) was kept as minor, but it interacts with the F1 fix: once the still branch pulls, an absorbed drag becomes a yank. [6]
+- miss: only codex saw C3. The repair writes `.repaired` reports into the same test sink, so a "count == 2, last is .active" wait can flake. [7]
+- weak-dimension: 6. The cause ("width reflow reads as a scroll away") was inferred and never reproduced, and the fix shipped without the one log line (why `following` flipped false) that would confirm it in the next live case.
+- rule-gap (candidate, dim 6): *a fix for a bug that does not reproduce in tests ships the diagnostic that would confirm its premise in the field (here a numbers-only notice when following flips false), not only the speculative gate.*
+- rule-gap (candidate, dim 6): *a new branch that keeps a "following/pinned" flag true while the view sits off its target must also return the corrective action (a pull), or document who brings it back; a flag true with no pull and no indicator is a hidden stuck state.*
+- outcome: TBD

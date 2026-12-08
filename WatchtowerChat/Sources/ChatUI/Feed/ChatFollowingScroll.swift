@@ -23,12 +23,18 @@ struct ChatFollowingScroll: View {
     @State private var earlierRowVisible = false
     @Environment(\.chatFeedBlankHooks) private var blankHooks
     @State private var activations = 0
+    /// Bumped by a blank repair that finds nothing laid out: the scroll is built again (#2543).
+    @State private var layoutEpoch = 0
     private static let bottomID = "chat-feed-bottom"
     private static let scrollSpace = "chat-feed-scroll"
     /// How long a following feed may show none of its rows before it jumps to the bottom again (#2543).
     static let blankRepairDelay: Duration = .milliseconds(250)
     /// Jumps per blank spell: a feed that stays blank after them is left alone (no scroll loop).
     static let maxBlankRepairs = 3
+    /// How long after its rows or its width change a following feed reads moves of its content as layout, not as
+    /// the reader scrolling away (#2543: Workchat's window sliding as an answer arrived, or the pane widening as an
+    /// ask's drawer closed, left the feed unfollowed behind "Jump to latest").
+    static let reflowSettle: Duration = .milliseconds(500)
     /// How long rows must stay on screen before a blank that follows is a new spell with a whole budget.
     static let blankSpellSettle: Duration = .milliseconds(250)
 
@@ -79,6 +85,11 @@ struct ChatFollowingScroll: View {
         var messageCount = 0
         var blankCheck: Task<Void, Never>?
         var blankBudget = BlankRepairBudget()
+        /// The rows and the width the last measurement saw; a change is a reflow (`noteShape`).
+        var shape: FeedShape?
+        var reflowEnd: Task<Void, Never>?
+        /// The scroll was just built again by a blank repair: its appearing is not a new blank spell.
+        var rebuilt = false
     }
 
     private var state: ChatAutoScrollPolicy.ThreadState {
@@ -105,7 +116,7 @@ struct ChatFollowingScroll: View {
                         }
                     )
                 }
-                .modifier(ReaderScrollPhase { [box] in box.tracker.readerScroll = $0 })
+                .id(layoutEpoch)
                 .coordinateSpace(name: Self.scrollSpace)
                 .environment(\.chatFeedMeasuresItems, true)
                 .onPreferenceChange(ChatFeedItemFramesKey.self) { frames in
@@ -123,7 +134,14 @@ struct ChatFollowingScroll: View {
                 // `following` is part of the blank rule: coming back to the bottom (Jump to latest) checks again.
                 .onChange(of: isFollowing) { scheduleBlankCheck(proxy: proxy) }
                 // A pane shown again (it may keep its box) or the app coming back starts a new blank spell.
-                .onAppear { restartBlankSpell(proxy: proxy) }
+                .onAppear {
+                    guard !box.rebuilt else {
+                        box.rebuilt = false
+                        scheduleBlankCheck(proxy: proxy)
+                        return
+                    }
+                    restartBlankSpell(proxy: proxy)
+                }
                 // A counter, as in the probe: the activation stream keeps its closure from the first render, so it
                 // holds only the counter's binding, not this view's messages.
                 .onAppActivation { [activations = $activations] in activations.wrappedValue += 1 }
@@ -131,18 +149,19 @@ struct ChatFollowingScroll: View {
                 .onDisappear {
                     box.blankCheck?.cancel()
                     box.blankCheck = nil
+                    endReflow()
                 }
                 .defaultScrollAnchor(follow.anchorsBottom ? .bottom : nil)
                 .onPreferenceChange(ContentFrameKey.self) { frame in
                     guard let frame else { return }
                     measure(.init(contentTop: frame.minY, contentHeight: frame.height,
-                                  viewportHeight: viewport.size.height), proxy: proxy)
+                                  viewportHeight: viewport.size.height), width: viewport.size.width, proxy: proxy)
                 }
                 // A height-only resize leaves the content frame unchanged in the scroll space.
                 .onChange(of: viewport.size.height) { _, height in
                     guard let last = box.tracker.lastMetrics else { return }
                     measure(.init(contentTop: last.contentTop, contentHeight: last.contentHeight, viewportHeight: height),
-                            proxy: proxy)
+                            width: viewport.size.width, proxy: proxy)
                 }
                 .overlay(alignment: .bottom) { jumpButton(proxy: proxy) }
                 // One handler for switch, focus, turn start and new row, whatever order separate ones would fire in.
@@ -214,8 +233,9 @@ struct ChatFollowingScroll: View {
     }
 
     /// Feeds one measurement to the tracker and pulls a following view down when the content grew under it.
-    private func measure(_ current: ChatAutoScrollPolicy.Metrics, proxy: ScrollViewProxy) {
+    private func measure(_ current: ChatAutoScrollPolicy.Metrics, width: CGFloat, proxy: ScrollViewProxy) {
         guard current.viewportHeight > 0 else { return }
+        noteShape(FeedShape(rows: messages, width: width))
         let wasFollowing = box.tracker.following
         let pull = box.tracker.observeMeasurement(current)
         sync()
@@ -225,6 +245,32 @@ struct ChatFollowingScroll: View {
         if (wasFollowing && !box.tracker.following && earlierRowVisible) || isShort(current) {
             context.rowActions.loadEarlier()
         }
+    }
+
+    /// Rows that came or went or another width move the content under a still scroll: for `reflowSettle` the
+    /// tracker reads it as layout (`ChatFollowTracker.reflowStarted`). Checked on each measurement, before it is fed,
+    /// so the first one after the change already counts.
+    private func noteShape(_ shape: FeedShape) {
+        guard shape != box.shape else { return }
+        let first = box.shape == nil
+        box.shape = shape
+        guard !first else { return }
+        box.tracker.reflowStarted()
+        box.reflowEnd?.cancel()
+        let settle = blankHooks?.reflowSettle ?? Self.reflowSettle
+        box.reflowEnd = Task { @MainActor in
+            try? await Task.sleep(for: settle)
+            // A cancelled wait has a successor that ends the reflow (or `onDisappear` ended it).
+            guard !Task.isCancelled else { return }
+            box.reflowEnd = nil
+            box.tracker.reflowEnded()
+        }
+    }
+
+    private func endReflow() {
+        box.reflowEnd?.cancel()
+        box.reflowEnd = nil
+        box.tracker.reflowEnded()
     }
 
     private var isBlankWhileFollowing: Bool {
@@ -264,11 +310,20 @@ struct ChatFollowingScroll: View {
             box.blankCheck = nil
             guard isBlankWhileFollowing else { return }
             box.blankBudget.repaired()
-            proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            // Nothing laid out at all: a jump into the lazy stack lays out nothing either (seen live: three jumps,
+            // `items=0` after each). Building the scroll again lays it out at its bottom anchor.
+            let rebuild = box.items.isEmpty
             let report = ChatFeedBlankProbe.Report(
-                event: .repaired, messageCount: box.messageCount, follows: true, anchorsBottom: follow.anchorsBottom,
-                compact: context.compact, viewport: box.viewport, items: box.items
+                event: rebuild ? .rebuilt : .repaired, messageCount: box.messageCount, follows: true,
+                anchorsBottom: follow.anchorsBottom, compact: context.compact, viewport: box.viewport, items: box.items
             )
+            if rebuild {
+                box.rebuilt = true
+                box.tracker.restartTracking(following: true)
+                layoutEpoch += 1
+            } else {
+                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+            }
             (hooks?.sink ?? ChatFeedBlankLog.write)(report)
             // A jump that lands blank again changes nothing the checks watch: look once more.
             scheduleBlankCheck(proxy: proxy)
@@ -278,7 +333,18 @@ struct ChatFollowingScroll: View {
     private func sync() {
         guard box.tracker.following != isFollowing else { return }
         isFollowing = box.tracker.following
+        if !isFollowing { logUnfollowed() }
         follow.onFollowingChange?(isFollowing)
+    }
+
+    /// Logs the feed letting the bottom go (`event=unfollowed`, numbers only), so a blank behind "Jump to latest"
+    /// that no reader scroll explains shows what the scroll measured (#2543).
+    private func logUnfollowed() {
+        let report = ChatFeedBlankProbe.Report(
+            event: .unfollowed, messageCount: box.messageCount, follows: true, anchorsBottom: follow.anchorsBottom,
+            compact: context.compact, viewport: box.viewport, items: box.items, scroll: box.tracker.lastMetrics
+        )
+        (blankHooks?.sink ?? ChatFeedBlankLog.write)(report)
     }
 
     /// Shown once the reader has scrolled away from the bottom; jumping follows again.
@@ -303,19 +369,18 @@ struct ChatFollowingScroll: View {
         }
     }
 
-    /// Tells the tracker whether the reader moves the scroll (any phase but idle), so content moving under a still
-    /// scroll never reads as a scroll away (#2543). Before macOS 15 / iOS 18 it stays unknown.
-    private struct ReaderScrollPhase: ViewModifier {
-        let changed: (ChatFollowTracker.ReaderScroll) -> Void
+    /// Which rows the feed holds, cheaply (their count and the ids at both ends), and how wide it is.
+    struct FeedShape: Equatable {
+        let count: Int
+        let first: Int64?
+        let last: Int64?
+        let width: CGFloat
 
-        func body(content: Content) -> some View {
-            if #available(macOS 15, iOS 18, *) {
-                content
-                    .onAppear { changed(.still) }
-                    .onScrollPhaseChange { _, phase in changed(phase == .idle ? .still : .scrolling) }
-            } else {
-                content
-            }
+        init(rows messages: [ChatFeed.Message], width: CGFloat) {
+            count = messages.count
+            first = messages.first?.id
+            last = messages.last?.id
+            self.width = width
         }
     }
 
