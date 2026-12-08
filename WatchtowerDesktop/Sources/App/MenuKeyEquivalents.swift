@@ -4,11 +4,13 @@ import WatchtowerCore
 
 /// The app's menu key equivalents as combos, refused as a leader ("Used by
 /// Watchtower"). A menu item names a character, which AppKit matches on the
-/// active keyboard layout, so the character is resolved to its physical key
-/// (and ⇧) on that layout: `⌘?` is ⇧⌘/ on a US layout, another key on
-/// AZERTY. Sequences stay layout-independent (D14); only this check reads
-/// the layout. Function-key characters (arrows, F1–F12, ⌫, ⌦, Home, End,
-/// Page Up/Down) map to their fixed key codes.
+/// active keyboard layout, so the character is resolved to every physical
+/// key (and ⇧) that types it on that layout — the layout's ⌘ layer for an
+/// item with ⌘ ("Dvorak – QWERTY ⌘"): `⌘?` is ⇧⌘/ on a US layout, another
+/// key on AZERTY; `⌘+` is both ⇧⌘= and keypad ⌘+. Sequences stay
+/// layout-independent (D14); only this check reads the layout. Function-key
+/// characters (arrows, F1–F12, ⌫, ⌦, Home, End, Page Up/Down) map to their
+/// fixed key codes.
 @MainActor
 enum MenuKeyEquivalents {
     static func combos(_ menu: NSMenu? = NSApp?.mainMenu, layout: KeyboardLayoutMap? = nil) -> Set<KeyCombo> {
@@ -19,30 +21,30 @@ enum MenuKeyEquivalents {
     private static func collect(_ menu: NSMenu, layout: KeyboardLayoutMap) -> Set<KeyCombo> {
         var combos: Set<KeyCombo> = []
         for item in menu.items {
-            if let combo = combo(item, layout: layout) { combos.insert(combo) }
+            combos.formUnion(Self.combos(item, layout: layout))
             if let submenu = item.submenu { combos.formUnion(collect(submenu, layout: layout)) }
         }
         return combos
     }
 
-    /// An item's key equivalent on `layout`; an upper-case letter implies ⇧ (AppKit's rule).
-    static func combo(_ item: NSMenuItem, layout: KeyboardLayoutMap) -> KeyCombo? {
+    /// Every chord that fires an item's key equivalent on `layout`; an
+    /// upper-case letter implies ⇧ (AppKit's rule). Empty without one.
+    static func combos(_ item: NSMenuItem, layout: KeyboardLayoutMap) -> Set<KeyCombo> {
         let key = item.keyEquivalent
-        guard key.count == 1, let char = key.first else { return nil }
+        guard key.count == 1, let char = key.first else { return [] }
         let flags = item.keyEquivalentModifierMask
-        var shift = flags.contains(.shift) || (char.isUppercase && char.isLetter)
-        let code: UInt16
+        let shift = flags.contains(.shift) || (char.isUppercase && char.isLetter)
+        let keys: [KeyboardLayoutMap.Key]
         if let scalar = key.unicodeScalars.first, let fixed = fixedKeys[scalar.value] {
-            code = fixed
-        } else if let found = layout.key(char.isLetter ? Character(char.lowercased()) : char) {
-            code = found.keyCode
-            shift = shift || found.shift
+            keys = [.init(keyCode: fixed, shift: false)]
         } else {
-            return nil
+            keys = layout.keys(char.isLetter ? Character(char.lowercased()) : char, command: flags.contains(.command))
         }
-        return KeyCombo(keyCode: UInt32(code), modifiers: KeyCombo.modifiers(
-            command: flags.contains(.command), option: flags.contains(.option),
-            control: flags.contains(.control), shift: shift))
+        return Set(keys.map { found in
+            KeyCombo(keyCode: UInt32(found.keyCode), modifiers: KeyCombo.modifiers(
+                command: flags.contains(.command), option: flags.contains(.option),
+                control: flags.contains(.control), shift: shift || found.shift))
+        })
     }
 
     /// Characters bound to a key whatever the layout: whitespace and control
@@ -56,25 +58,31 @@ enum MenuKeyEquivalents {
     ]
 }
 
-/// Which physical key (and whether ⇧) types a character on a keyboard
-/// layout. `current()` reads the active ASCII-capable layout (the one AppKit
-/// matches key equivalents on — US under a Russian input source, AZERTY on a
-/// French Mac) through `UCKeyTranslate`; tests build one from a map.
+/// Which physical keys (and whether ⇧) type a character on a keyboard
+/// layout, with and without ⌘ held. `current()` reads the active
+/// ASCII-capable layout (the one AppKit matches key equivalents on — US
+/// under a Russian input source, AZERTY on a French Mac) through
+/// `UCKeyTranslate`; tests build one from maps.
 struct KeyboardLayoutMap {
-    struct Key: Equatable {
+    struct Key: Hashable {
         let keyCode: UInt16
         let shift: Bool
     }
 
-    private let keys: [Character: Key]
+    private let plain: [Character: [Key]]
+    private let command: [Character: [Key]]
 
-    init(_ keys: [Character: Key]) {
-        self.keys = keys
+    /// `command`: the ⌘ layer, the plain one when the layout has none of its own.
+    init(_ plain: [Character: [Key]], command: [Character: [Key]]? = nil) {
+        self.plain = plain
+        self.command = command ?? plain
     }
 
-    /// The key typing `char`; a character the layout lacks (or an unreadable layout) falls back to the US key.
-    func key(_ char: Character) -> Key? {
-        keys[char] ?? Self.us(char)
+    /// Every key typing `char` (on the ⌘ layer with `command`); a character
+    /// the layout lacks (or an unreadable layout) falls back to the US key.
+    func keys(_ char: Character, command: Bool) -> [Key] {
+        let found = (command ? self.command : plain)[char] ?? []
+        return found.isEmpty ? Self.us(char).map { [$0] } ?? [] : found
     }
 
     /// The US layout: the letter, digit and punctuation keys `KeyCombo` names, and their ⇧ characters.
@@ -90,33 +98,47 @@ struct KeyboardLayoutMap {
         "~": "`"
     ]
 
-    /// The active layout, unshifted characters first (a character both ways keeps its plain key).
+    /// The active layout: every key code 0–127, with and without ⇧, on the plain and the ⌘ layer.
     static func current() -> Self {
         guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
               let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
             return Self([:])
         }
         let data = Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
-        var keys: [Character: Key] = [:]
+        var plain: [Character: [Key]] = [:]
+        var command: [Character: [Key]] = [:]
         data.withUnsafeBytes { buffer in
             guard let layout = buffer.baseAddress?.assumingMemoryBound(to: UCKeyboardLayout.self) else { return }
             for shift in [false, true] {
                 for code in UInt16(0)..<128 {
-                    guard let char = translate(layout, code: code, shift: shift), keys[char] == nil else { continue }
-                    keys[char] = Key(keyCode: code, shift: shift)
+                    let key = Key(keyCode: code, shift: shift)
+                    if let char = translate(layout, code: code, shift: shift, command: false) {
+                        plain[char, default: []].append(key)
+                    }
+                    if let char = translate(layout, code: code, shift: shift, command: true) {
+                        command[char, default: []].append(key)
+                    }
                 }
             }
         }
-        return Self(keys)
+        return Self(plain, command: command)
     }
 
-    private static func translate(_ layout: UnsafePointer<UCKeyboardLayout>, code: UInt16, shift: Bool) -> Character? {
+    private static func translate(
+        _ layout: UnsafePointer<UCKeyboardLayout>,
+        code: UInt16,
+        shift: Bool,
+        command: Bool
+    ) -> Character? {
+        var state: UInt32 = 0
+        if shift { state |= UInt32(shiftKey >> 8) & 0xFF }
+        if command { state |= UInt32(cmdKey >> 8) & 0xFF }
         var deadKeys: UInt32 = 0
         var length = 0
         var chars = [UniChar](repeating: 0, count: 4)
         let status = UCKeyTranslate(
-            layout, code, UInt16(kUCKeyActionDisplay), shift ? UInt32(shiftKey >> 8) & 0xFF : 0,
-            UInt32(LMGetKbdType()), OptionBits(kUCKeyTranslateNoDeadKeysBit), &deadKeys, chars.count, &length, &chars
+            layout, code, UInt16(kUCKeyActionDisplay), state, UInt32(LMGetKbdType()),
+            OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeys, chars.count, &length, &chars
         )
         guard status == noErr, length == 1 else { return nil }
         let text = String(utf16CodeUnits: chars, count: length)

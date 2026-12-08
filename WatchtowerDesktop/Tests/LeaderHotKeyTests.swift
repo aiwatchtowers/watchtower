@@ -308,6 +308,62 @@ final class LeaderHotKeyTests: XCTestCase {
         XCTAssertFalse(registrar.isSuspended)
     }
 
+    /// Released off the main thread, the monitor's cleanup is queued to it (no trap).
+    func testReleasedOffMainResumesOnMain() async {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let monitor = LocalKeyRecorderMonitor()
+        monitor.begin(windowNumber: 7, keys: keys)
+        XCTAssertTrue(registrar.isSuspended)
+        nonisolated(unsafe) var box: LocalKeyRecorderMonitor? = monitor
+        _ = consume monitor
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                box = nil
+                // FIFO: this runs after the cleanup the release queued.
+                DispatchQueue.main.async { done.resume() }
+            }
+        }
+        XCTAssertFalse(registrar.isSuspended)
+    }
+
+    /// A keyboard input-source change re-checks the leader: the menu
+    /// shortcuts now resolve to other keys.
+    func testInputSourceChangeRevalidatesLeader() {
+        let registrar = FakeRegistrar()
+        let center = NotificationCenter()
+        var menu: Set<KeyCombo> = []
+        let keys = LeaderHotKeyController(
+            registrar: registrar,
+            sequences: AutomationKeySequences(defaults: defaults, databasePath: "/tmp/acme/watchtower.db") { menu },
+            defaults: defaults,
+            inputSources: center
+        )
+        keys.start()
+        defer { keys.stop() }
+        XCTAssertEqual(keys.leaderStatus, .active(.defaultLeader))
+        menu = [.defaultLeader]
+        center.post(name: LeaderHotKeyController.inputSourceNotification, object: nil)
+        XCTAssertEqual(keys.leaderStatus, .refused(.defaultLeader, .reservedLeader))
+        XCTAssertTrue(registrar.live.isEmpty, "unregistered")
+    }
+
+    /// A prune that only changes which sequences are active (a recipe
+    /// removed) rebuilds an open launcher, as a defaults change does.
+    func testPruneRebuildsOpenLauncher() throws {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        try keys.sequences.set("dt", for: 5, names: [:])
+        keys.leaderPressed()
+        let revision = keys.revision
+        XCTAssertEqual(launcher.shown.count, 1)
+        keys.sequences.prune(keeping: [5], listed: [])
+        XCTAssertEqual(launcher.shown.count, 2, "shown again with the rows as they are now")
+        XCTAssertGreaterThan(keys.revision, revision)
+    }
+
     /// `stop()` drops the callbacks (they hold the recorder's view state);
     /// an interrupt still reaches its callback first.
     func testStopDropsCallbacks() throws {
@@ -393,18 +449,43 @@ final class LeaderHotKeyTests: XCTestCase {
     /// `a` sits on the US Q key and `?` is ⇧ on the US M key.
     func testMenuKeyEquivalentsFollowTheLayout() throws {
         let azerty = KeyboardLayoutMap([
-            "a": .init(keyCode: 12, shift: false),
-            "q": .init(keyCode: 0, shift: false),
-            "?": .init(keyCode: 46, shift: true)
+            "a": [.init(keyCode: 12, shift: false)],
+            "q": [.init(keyCode: 0, shift: false)],
+            "?": [.init(keyCode: 46, shift: true)]
         ])
         let all = NSMenuItem(title: "Select All", action: nil, keyEquivalent: "a")
         let help = NSMenuItem(title: "Help", action: nil, keyEquivalent: "?")
-        XCTAssertEqual(MenuKeyEquivalents.combo(all, layout: azerty), KeyCombo(keyCode: 12, modifiers: KeyCombo.command))
-        XCTAssertEqual(MenuKeyEquivalents.combo(help, layout: azerty),
-                       KeyCombo(keyCode: 46, modifiers: KeyCombo.command | KeyCombo.shift))
+        XCTAssertEqual(MenuKeyEquivalents.combos(all, layout: azerty), [KeyCombo(keyCode: 12, modifiers: KeyCombo.command)])
+        XCTAssertEqual(MenuKeyEquivalents.combos(help, layout: azerty),
+                       [KeyCombo(keyCode: 46, modifiers: KeyCombo.command | KeyCombo.shift)])
         let quit = NSMenuItem(title: "Quit", action: nil, keyEquivalent: "Q")
-        XCTAssertEqual(MenuKeyEquivalents.combo(quit, layout: azerty),
-                       KeyCombo(keyCode: 0, modifiers: KeyCombo.command | KeyCombo.shift), "upper case implies ⇧")
+        XCTAssertEqual(MenuKeyEquivalents.combos(quit, layout: azerty),
+                       [KeyCombo(keyCode: 0, modifiers: KeyCombo.command | KeyCombo.shift)], "upper case implies ⇧")
+    }
+
+    /// Every key typing the character is reserved: `+` is ⇧= and keypad +.
+    func testMenuCharacterWithTwoKeys() {
+        let layout = KeyboardLayoutMap(["+": [.init(keyCode: 24, shift: true), .init(keyCode: 69, shift: false)]])
+        let zoom = NSMenuItem(title: "Zoom In", action: nil, keyEquivalent: "+")
+        XCTAssertEqual(MenuKeyEquivalents.combos(zoom, layout: layout), [
+            KeyCombo(keyCode: 24, modifiers: KeyCombo.command | KeyCombo.shift),
+            KeyCombo(keyCode: 69, modifiers: KeyCombo.command)
+        ])
+    }
+
+    /// An item with ⌘ resolves on the layout's ⌘ layer (Dvorak – QWERTY ⌘
+    /// types `c` on the QWERTY C key with ⌘ held); one without ⌘ on the plain layer.
+    func testMenuKeyEquivalentsUseTheCommandLayer() {
+        let dvorakQwerty = KeyboardLayoutMap(
+            ["c": [.init(keyCode: 34, shift: false)]],
+            command: ["c": [.init(keyCode: 8, shift: false)]]
+        )
+        let copy = NSMenuItem(title: "Copy", action: nil, keyEquivalent: "c")
+        XCTAssertEqual(MenuKeyEquivalents.combos(copy, layout: dvorakQwerty), [KeyCombo(keyCode: 8, modifiers: KeyCombo.command)])
+        let plainC = NSMenuItem(title: "Center", action: nil, keyEquivalent: "c")
+        plainC.keyEquivalentModifierMask = [.control, .option]
+        XCTAssertEqual(MenuKeyEquivalents.combos(plainC, layout: dvorakQwerty),
+                       [KeyCombo(keyCode: 34, modifiers: KeyCombo.control | KeyCombo.option)])
     }
 
     func testBuiltinCardShowsKeysWhenRunnableByHand() throws {

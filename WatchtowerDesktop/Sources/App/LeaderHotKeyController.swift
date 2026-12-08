@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Observation
 import WatchtowerCore
 
@@ -38,16 +39,27 @@ final class LeaderHotKeyController {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var stored: Stored?
     @ObservationIgnored private var isSaving = false
+    /// Posts `inputSourceNotification` (the distributed center in the app).
+    @ObservationIgnored private let inputSources: NotificationCenter
+    @ObservationIgnored private var inputSourceObserver: NSObjectProtocol?
+
+    static let inputSourceNotification = Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String)
 
     private struct Stored: Equatable {
         let leader: String?
         let sequences: [String: String]
     }
 
-    init(registrar: HotKeyRegistering, sequences: AutomationKeySequences, defaults: UserDefaults) {
+    init(
+        registrar: HotKeyRegistering,
+        sequences: AutomationKeySequences,
+        defaults: UserDefaults,
+        inputSources: NotificationCenter = DistributedNotificationCenter.default()
+    ) {
         self.registrar = registrar
         self.sequences = sequences
         self.defaults = defaults
+        self.inputSources = inputSources
     }
 
     /// Registers the leader and follows the defaults' changes. Idempotent.
@@ -64,11 +76,20 @@ final class LeaderHotKeyController {
                 MainActor.assumeIsolated { self?.defaultsChanged() }
             }
         ]
+        inputSourceObserver = inputSources.addObserver(
+            forName: Self.inputSourceNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.inputSourceChanged() }
+        }
+        sequences.onActiveChange = { [weak self] in self?.activeSequencesChanged() }
     }
 
     func stop() {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
+        if let inputSourceObserver { inputSources.removeObserver(inputSourceObserver) }
+        inputSourceObserver = nil
+        sequences.onActiveChange = nil
         registration?.unregister()
         registration = nil
     }
@@ -129,8 +150,25 @@ final class LeaderHotKeyController {
         stored = now
         revision += 1
         if leaderMoved { registerLeader() }
-        // An open launcher shows the rows as they are now.
-        if sequencesMoved, let launcher, launcher.isShown, let leader = leaderStatus.combo {
+        if sequencesMoved { reshowLauncher() }
+    }
+
+    /// A prune changed which sequences are active (a recipe removed or
+    /// restored, no defaults write): the views re-read.
+    func activeSequencesChanged() {
+        revision += 1
+        reshowLauncher()
+    }
+
+    /// The keyboard input source changed: the menu shortcuts resolve to other
+    /// keys now, so the leader is checked and registered again.
+    func inputSourceChanged() {
+        registerLeader()
+    }
+
+    /// An open launcher shows the rows as they are now.
+    private func reshowLauncher() {
+        if let launcher, launcher.isShown, let leader = leaderStatus.combo {
             launcher.show(KeyLauncherModel(rows: launcherRows()), leader: leader)
         }
     }

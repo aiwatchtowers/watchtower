@@ -163,6 +163,9 @@ package final class AutomationKeySequences {
     /// Rows set aside (`removed_at`) at the last `prune`: their sequences stay
     /// stored (a restored recipe gets them back) but neither run nor block another's.
     private var removedIDs: Set<Int64> = []
+    /// Called when a `prune` changes which sequences are active without writing
+    /// the defaults (a recipe removed or restored), so an open launcher re-reads.
+    package var onActiveChange: (() -> Void)?
 
     package init(defaults: UserDefaults, databasePath: String, menuShortcuts: @escaping () -> Set<KeyCombo> = { [] }) {
         self.defaults = defaults
@@ -199,7 +202,9 @@ package final class AutomationKeySequences {
     /// Saves (or with nil clears) `id`'s sequence. Refused, nothing written:
     /// not 1–3 letters or digits, the sequence of another automation, or a
     /// prefix of one either way — checked against every stored sequence, a
-    /// hand-edited inactive one too (not a removed row's). `names` names the holder in the message.
+    /// hand-edited inactive one too. A removed row's sequence does not block
+    /// it: one that clashes is dropped (the newer choice wins over a recipe
+    /// that may come back). `names` names the holder in the message.
     package func set(_ seq: String?, for id: Int64, names: [Int64: String]) throws(KeySequenceError) {
         var map = rawMap()
         guard let seq else {
@@ -210,6 +215,10 @@ package final class AutomationKeySequences {
         var others = live()
         others[id] = nil
         if let error = Self.clash(normal, with: others, names: names) { throw error }
+        for (removed, held) in stored() where removed != id && removedIDs.contains(removed)
+            && Self.clash(normal, with: [removed: held], names: [:]) != nil {
+            map.removeValue(forKey: key(removed))
+        }
         map[key(id)] = normal
         defaults.set(map, forKey: Self.sequencesKey)
     }
@@ -219,7 +228,12 @@ package final class AutomationKeySequences {
     /// recipe file comes back); other databases' entries stay. Rows in `ids`
     /// but not `listed` are removed: kept, but inactive.
     package func prune(keeping ids: Set<Int64>, listed: Set<Int64>) {
-        removedIDs = ids.subtracting(listed)
+        let removed = ids.subtracting(listed)
+        if removed != removedIDs {
+            let before = all()
+            removedIDs = removed
+            if all() != before { onActiveChange?() }
+        }
         var map = rawMap()
         let gone = map.keys.filter { name in
             guard name.hasPrefix(prefix) else { return false }

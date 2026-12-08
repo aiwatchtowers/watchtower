@@ -15,19 +15,40 @@ final class LocalKeyRecorderMonitor {
     /// The recording was ended from outside (another window, the window resigned key).
     var onInterrupt: () -> Void = {}
 
-    private(set) var isRunning = false
+    var isRunning: Bool { teardown.isRunning }
     private var windowNumber = 0
-    private var monitor: Any?
-    private var resignObserver: NSObjectProtocol?
-    private weak var keys: LeaderHotKeyController?
+    private let teardown = Teardown()
+
+    /// What ending a recording undoes, held in its own object so the
+    /// nonisolated `deinit` can hand it to the main thread without `self`.
+    private final class Teardown: @unchecked Sendable {
+        var monitor: Any?
+        var resignObserver: NSObjectProtocol?
+        weak var keys: LeaderHotKeyController?
+        var isRunning = false
+
+        /// Removes the monitor and observer and resumes the hotkeys, once.
+        @MainActor
+        func run() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
+            resignObserver = nil
+            guard isRunning else { return }
+            isRunning = false
+            keys?.endRecording()
+        }
+    }
 
     /// Released while recording (its view went away): the monitor is removed
-    /// and the hotkeys resume, as `stop()` would.
+    /// and the hotkeys resume, as `stop()` would — on the main thread, at once
+    /// when released there, else queued to it (never asserted off it).
     deinit {
-        MainActor.assumeIsolated {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
-            if isRunning { keys?.endRecording() }
+        let teardown = teardown
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { teardown.run() }
+        } else {
+            DispatchQueue.main.async { teardown.run() }
         }
     }
 
@@ -36,12 +57,12 @@ final class LocalKeyRecorderMonitor {
     func start(window: NSWindow?, keys: LeaderHotKeyController?) {
         release()
         begin(windowNumber: window?.windowNumber ?? 0, keys: keys)
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        teardown.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
             return handle(event) ? nil : event
         }
         if let window {
-            resignObserver = NotificationCenter.default.addObserver(
+            teardown.resignObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: window, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.interrupt() }
@@ -52,8 +73,8 @@ final class LocalKeyRecorderMonitor {
     /// The bookkeeping of `start`, without the AppKit monitor (tests drive `handle`).
     func begin(windowNumber: Int, keys: LeaderHotKeyController?) {
         self.windowNumber = windowNumber
-        self.keys = keys
-        isRunning = true
+        teardown.keys = keys
+        teardown.isRunning = true
         keys?.beginRecording()
     }
 
@@ -76,15 +97,8 @@ final class LocalKeyRecorderMonitor {
         release()
     }
 
-    /// Removes the monitor and observer and resumes the hotkeys, once.
     private func release() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
-        resignObserver = nil
-        guard isRunning else { return }
-        isRunning = false
-        keys?.endRecording()
+        teardown.run()
     }
 
     /// Ended from outside: the interrupt callback is taken before `stop()` drops it, then called.

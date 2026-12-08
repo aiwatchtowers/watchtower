@@ -107,14 +107,31 @@ final class AutomationKeySequencesTests: XCTestCase {
     func testRemovedRowKeepsKeysInactive() throws {
         let keys = store()
         try keys.set("dt", for: 5, names: [:])
-        keys.prune(keeping: [5, 6], listed: [6])
-        XCTAssertEqual(keys.sequence(for: 5), "dt", "kept for a restore")
+        try keys.set("x", for: 7, names: [:])
+        var changes = 0
+        keys.onActiveChange = { changes += 1 }
+        keys.prune(keeping: [5, 6, 7], listed: [6])
+        XCTAssertEqual(changes, 1, "the active set changed without a defaults write")
+        keys.prune(keeping: [5, 6, 7], listed: [6])
+        XCTAssertEqual(changes, 1, "nothing changed")
+        XCTAssertEqual(keys.sequence(for: 7), "x", "kept for a restore")
         XCTAssertEqual(keys.all(), [:], "a removed recipe does not run")
-        try keys.set("d", for: 6, names: [:])
-        XCTAssertEqual(keys.all(), [6: "d"], "a removed row's sequence does not block another")
+        keys.prune(keeping: [5, 6, 7], listed: [6, 7])
+        XCTAssertEqual(keys.all(), [7: "x"], "restored with its keys")
+        XCTAssertEqual(changes, 2)
+    }
 
+    /// The owner's newer choice wins: saving `d` for 6 drops the clashing
+    /// `dt` a removed row (5) kept, so restoring 5 leaves 6 its `d`.
+    func testNewerChoiceDropsRemovedRowsClash() throws {
+        let keys = store()
+        try keys.set("dt", for: 5, names: [:])
+        keys.prune(keeping: [5, 6], listed: [6])
+        try keys.set("d", for: 6, names: [:])
+        XCTAssertNil(keys.sequence(for: 5), "the removed row's clashing keys are dropped")
         keys.prune(keeping: [5, 6], listed: [5, 6])
-        XCTAssertEqual(keys.sequence(for: 5), "dt", "restored with its keys")
+        XCTAssertEqual(keys.all(), [6: "d"])
+        XCTAssertNil(keys.sequence(for: 5))
     }
 
     func testLeaderDefaultsAndOff() throws {
@@ -238,9 +255,8 @@ final class AutomationKeySequencesTests: XCTestCase {
         let noSleep: (Duration) async -> Void = { _ in }
         let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       sleep: noSleep)
-        vm.keySequences = keys
-        vm.refresh()
-        XCTAssertEqual(keys.all(), [kept: "a"])
+        vm.keySequences = keys // reads at once: no refresh needed
+        XCTAssertEqual(keys.all(), [kept: "a"], "a removed row is inactive right after attach")
         XCTAssertNil(keys.sequence(for: gone), "a deleted row loses its keys")
         XCTAssertEqual(keys.sequence(for: removed), "c", "a removed row keeps them, inactive")
 
