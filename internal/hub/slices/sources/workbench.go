@@ -390,14 +390,15 @@ SELECT a.id, a.project_id, a.slug, a.name, a.trigger_kind,
        EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = a.id AND r.status IN ('queued','running','waiting')),
        l.status, l.finished_at, l.started_at, l.queued_at,
        CASE
-           WHEN a.origin = '`+db.OriginBuiltin+`' OR a.trigger_kind = '`+db.TriggerKindSync+`' OR NOT json_valid(a.inputs_json) THEN '[]'
+           WHEN a.origin = ? OR a.trigger_kind = ? OR NOT json_valid(a.inputs_json) THEN '[]'
            WHEN json_type(a.inputs_json) != 'array' THEN '[]'
            ELSE a.inputs_json END
 FROM automations a
 LEFT JOIN automation_runs l ON l.id = (
     SELECT MAX(r.id) FROM automation_runs r
     WHERE r.automation_id = a.id AND r.status NOT IN ('queued','running','waiting'))
-WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NULL`)
+WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NULL`,
+		db.OriginBuiltin, db.TriggerKindSync)
 	if err != nil {
 		return nil, fmt.Errorf("reading the automations: %w", err)
 	}
