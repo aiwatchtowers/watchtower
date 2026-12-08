@@ -3780,9 +3780,9 @@ ended_at TEXT NOT NULL
 )
 
 table	watchman_instructions
-CREATE TABLE watchman_instructions (
-scope TEXT NOT NULL CHECK (scope IN ('session','target')),
-ref_id INTEGER NOT NULL, -- session or target id
+CREATE TABLE "watchman_instructions" (
+scope TEXT NOT NULL CHECK (scope IN ('session','target','workbench')),
+ref_id INTEGER NOT NULL, -- session, target or workbench (projects.id) id
 text TEXT NOT NULL, -- trimmed, at most 2000 runes
 updated_at TEXT NOT NULL, -- RFC 3339 UTC
 PRIMARY KEY (scope, ref_id)

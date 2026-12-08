@@ -9,9 +9,10 @@ import (
 )
 
 // Watchman instructions (00211, tuning spec §2): the owner's own words for a
-// handed session or target, kept apart from watchman_arming so Take back
-// keeps them (D7). Written only by `watchman arm --instructions-file` and
-// `watchman instruct`; the last write wins. The twin reads them only for an
+// handed session or target, and since 00218 the project goal of a
+// workbench (scope 'workbench', ref_id = projects.id). Kept apart from
+// watchman_arming so Take back keeps them (D7). Written only by `watchman
+// arm --instructions-file` and `watchman instruct`; the last write wins. The twin reads them only for an
 // armed scope (WATCHMAN-04), and they never lift a hard limit (WATCHMAN-01).
 
 // WatchmanInstructionMaxRunes caps a stored instruction (after the trim).
@@ -19,7 +20,7 @@ const WatchmanInstructionMaxRunes = 2000
 
 // WatchmanInstruction is one stored instruction.
 type WatchmanInstruction struct {
-	Scope     string // session | target
+	Scope     string // session | target | workbench
 	RefID     int64
 	Text      string
 	UpdatedAt string // RFC 3339 UTC
@@ -121,14 +122,37 @@ func (db *DB) WatchmanSessionInstructions(sessionID int64) (target, session stri
 	return target, session, nil
 }
 
-// PruneWatchmanInstructions removes the instructions whose session or
-// target is gone (a session being deleted counts as gone); n is how many
-// went. A finished session keeps its text until its row goes.
+// WatchmanProjectInstruction is the project goal of sessionID: the
+// workbench text of the workbench its folder belongs to, else (a session
+// with no folder) of the session row's project; "" when there is none, and
+// for a session being deleted (PROJ-17). A read apart from
+// WatchmanSessionInstructions, so its failure never loses the target and
+// session texts.
+func (db *DB) WatchmanProjectInstruction(sessionID int64) (string, error) {
+	var text string
+	err := db.QueryRow(`
+		SELECT i.text FROM terminal_sessions ts
+		LEFT JOIN workbench_folders wf ON wf.id = ts.workbench_folder_id
+		JOIN watchman_instructions i ON i.scope = 'workbench' AND i.ref_id = COALESCE(wf.workbench_id, ts.project_id)
+		WHERE ts.id = ? AND ts.`+NotDeletingSQL, sessionID).Scan(&text)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the watchman project goal of session %d: %w", sessionID, err)
+	}
+	return text, nil
+}
+
+// PruneWatchmanInstructions removes the instructions whose session, target
+// or workbench is gone (a session being deleted counts as gone); n is how
+// many went. A finished session keeps its text until its row goes.
 func (db *DB) PruneWatchmanInstructions() (n int64, err error) {
 	res, err := db.Exec(`DELETE FROM watchman_instructions WHERE
 		(scope = 'session' AND NOT EXISTS (SELECT 1 FROM terminal_sessions ts
 			WHERE ts.id = watchman_instructions.ref_id AND ts.` + NotDeletingSQL + `))
-		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_instructions.ref_id))`)
+		OR (scope = 'target' AND NOT EXISTS (SELECT 1 FROM targets t WHERE t.id = watchman_instructions.ref_id))
+		OR (scope = 'workbench' AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = watchman_instructions.ref_id))`)
 	if err != nil {
 		return 0, fmt.Errorf("pruning watchman instructions: %w", err)
 	}
