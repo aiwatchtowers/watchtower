@@ -109,7 +109,10 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
         public static let needsConfirmation = Self(rawValue: "needs_confirmation")
         public static let disabled = Self(rawValue: "disabled")
         public static let parseError = Self(rawValue: "parse_error")
-        public static let knownValues: [Self] = [.runnable, .running, .needsConfirmation, .disabled, .parseError]
+        /// The recipe's start form did not fit the record (`inputs` null):
+        /// it runs from the Mac only.
+        public static let formOnMac = Self(rawValue: "form_on_mac")
+        public static let knownValues: [Self] = [.runnable, .running, .needsConfirmation, .disabled, .parseError, .formOnMac]
     }
 
     public let id: Int64
@@ -125,6 +128,13 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
     /// `failed`, …); absent before the first run.
     public let lastRunStatus: String?
     public let lastRunAt: Date?
+    /// The recipe's start form (#2683): `[]` without one — also when an older
+    /// hub sends no key, or when the form did not fit the record (`null`,
+    /// state `form_on_mac`).
+    public let inputs: [StartFormField]
+    /// A form arrived that this build cannot read (a field type it does not
+    /// know): the phone never runs the recipe without it.
+    public let inputsUnreadable: Bool
 
     public init(
         id: Int64,
@@ -134,7 +144,9 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
         asksFirst: Bool,
         state: State,
         lastRunStatus: String? = nil,
-        lastRunAt: Date? = nil
+        lastRunAt: Date? = nil,
+        inputs: [StartFormField] = [],
+        inputsUnreadable: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -144,5 +156,44 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
         self.state = state
         self.lastRunStatus = lastRunStatus
         self.lastRunAt = lastRunAt
+        self.inputs = inputs
+        self.inputsUnreadable = inputsUnreadable
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, nameClipped, kind, asksFirst, state, lastRunStatus, lastRunAt, inputs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int64.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        nameClipped = try c.decodeIfPresent(Bool.self, forKey: .nameClipped)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        asksFirst = try c.decode(Bool.self, forKey: .asksFirst)
+        state = try c.decode(State.self, forKey: .state)
+        lastRunStatus = try c.decodeIfPresent(String.self, forKey: .lastRunStatus)
+        lastRunAt = try c.decodeIfPresent(Date.self, forKey: .lastRunAt)
+        // An unreadable form neither fails the workbench nor reads as "no form".
+        do {
+            inputs = try c.decodeIfPresent([StartFormField].self, forKey: .inputs) ?? []
+            inputsUnreadable = false
+        } catch {
+            inputs = []
+            inputsUnreadable = true
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(nameClipped, forKey: .nameClipped)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(asksFirst, forKey: .asksFirst)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(lastRunStatus, forKey: .lastRunStatus)
+        try c.encodeIfPresent(lastRunAt, forKey: .lastRunAt)
+        if !inputsUnreadable { try c.encode(inputs, forKey: .inputs) }
     }
 }
