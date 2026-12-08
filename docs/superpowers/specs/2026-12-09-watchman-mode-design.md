@@ -25,7 +25,7 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 |---|---|---|
 | D1 | Opening the Watchman view = handing the session over; leaving it = Take back. | ask #2228 |
 | D2 | The goal and the criteria live on the target, not the session: they survive restarts and new sessions. | ask #2228 |
-| D2a | A session without a target gets a new target from the goal at hand-over (proposal, put to the owner in the spec review). | this spec, ask #2256 |
+| D2a | A session without a target gets a new target from the goal at hand-over | spec approved, ask #2264 |
 | D3 | Only Watchman (the twin) judges a criterion, with evidence. The owner edits criteria, never verdicts. | ask #2228 |
 | D4 | No project default criteria: Watchman drafts the goal and criteria from the target for each hand-over; the owner edits them in the sheet. | ask #2241, conversation |
 | D5 | Who merges is the project setting `auto_merge` (off / umbrella / all) owned by #2730. The sheet asks it on the first hand-over on a project (its `Source` is not `project`) and shows it read-only after that, with a link to the project settings. | ask #2235, conversation with #2730 |
@@ -300,11 +300,8 @@ its sub-targets) and `target_status_history`:
   back to `in_progress` is "sent back" (red). `blocked` keeps the last stage
   with a "Blocked" mark (amber); `snoozed` shows Plan with "Snoozed until …";
   `dismissed` leaves the plan list (and the totals).
-- **Gate**: the approved mockup has a Gate segment between Review and Merged.
-  No stored state says a gate is running or passed today. Proposal put to the
-  owner in this review: drop the segment (the gate run counts as Review). The
-  alternative is an extra task: the session agent records gate start/finish
-  with `record_decision`-style marks and Progress reads them.
+- **Gate**: the mockup's Gate segment is dropped — no stored state says a gate
+  is running or passed; the gate run counts as Review (spec approved, ask #2264).
 - **Now**: the task's session's current activity from the session report's
   `Now`, with the time since the last status change.
 - **Session** doing it: the session bound to the sub-target.
