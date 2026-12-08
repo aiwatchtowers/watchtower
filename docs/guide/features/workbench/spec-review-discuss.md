@@ -69,6 +69,16 @@ action: nav:projects
 4. Press **Save**, or just send your answer: text left in an open comment field goes with it, and an empty field sends the finding as it is. Closing the drawer or opening another ask keeps the text until you quit the app. If a comment cannot be saved, nothing is sent and your text stays in the field.
 
 ### Discuss a chapter or the document
+<!-- learn
+id: spec-review-discuss-chapter
+title: Ask about a chapter or the document
+text: Press **Discuss** by a chapter heading, or **Discuss the document** on Summary, to ask about the whole text.
+area: development
+level: next
+kind: feature
+since: next
+action: nav:projects
+-->
 
 Press **Discuss** next to a chapter heading (**Ask about this chapter**), or **Discuss the document** on **Summary** (**Ask about the document**), to ask about more than one finding. The thread works like a finding's: the assistant can propose a finding and **Add to review** puts it in its chapter. The document thread works even when the reviewer produced no result; a chapter thread needs one.
 
