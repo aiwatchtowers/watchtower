@@ -583,7 +583,13 @@ final class WorkbenchesViewModel {
     var sessionTargetError: String?
     /// Each workbench's board tree for the row menu's **Session Target ▸**,
     /// read when its session rows come on screen.
-    var sessionTargetRoots: [Int64: [WorkbenchBoardNode]] = [:]
+    var sessionTargetRoots: [Int64: [WorkbenchBoardNode]] = [:] {
+        didSet { sessionTargetIndex = sessionTargetRoots.mapValues(SessionTargetBranch.index) }
+    }
+    /// `sessionTargetRoots` indexed by target id (`SessionTargetBranch.index`),
+    /// built when the tree is read rather than on every render of the place
+    /// lines. Observed: the place lines re-render on a new tree through it.
+    private(set) var sessionTargetIndex: [Int64: [Int64: SessionTargetBranch.Entry]] = [:]
     /// Each workbench's session work links and lane worktrees on disk
     /// (board #987), read with its session list; the row's place line.
     var sessionWork: [Int64: SessionWorkSnapshot] = [:]

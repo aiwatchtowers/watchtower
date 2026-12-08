@@ -322,8 +322,6 @@ struct WatchtowerApp: App {
     /// never mounts one), and a singleton is what makes "the SwiftUI-managed
     /// state" and "the state the delegate initialized" provably identical.
     @State private var appState = AppState.shared
-    /// Settings → Claude plan toggle for the menu bar text; absent = on.
-    @AppStorage(PlanUsageCenter.menuBarKey) private var showPlanUsageInMenuBar = true
     /// Read here — not inside `TrayMenuView`, which has its own copy for the
     /// tray button — so the global hotkey's plain C callback (no SwiftUI
     /// environment of its own) has something to call through `AppState`.
@@ -444,19 +442,6 @@ struct WatchtowerApp: App {
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
 
-    /// Template (auto-tinted) tray icon — the app-icon tower glyph, rendered
-    /// monochrome by scripts/generate-menubar-icon.swift. Falls back to the
-    /// old SF Symbol when the processed resource is missing.
-    private static let trayIcon: NSImage = {
-        if let url = AppBundle.resources.url(forResource: "menubar-icon", withExtension: "png"),
-           let img = NSImage(contentsOf: url) {
-            img.isTemplate = true
-            img.size = NSSize(width: 18, height: 18)
-            return img
-        }
-        return NSImage(systemSymbolName: "binoculars", accessibilityDescription: "Watchtower") ?? NSImage()
-    }()
-
     var body: some Scene {
         WindowGroup(id: TrayAppDelegate.mainWindowSceneID) {
             // A duplicate is headless for its grace window: no UI to flash, and no
@@ -498,50 +483,8 @@ struct WatchtowerApp: App {
             // View → Back (⌘[) and Go to Item (⌘1…⌘9): the Workbench page's
             // and the Chats tab's, one set (spec 2026-10-26 §4, §5.4).
             ItemShortcutCommands()
-            // Only while a workbench window is key (spec §10, ruling R36):
-            // `keyWorkbench` is the workbench on screen while its window (or
-            // its Open Quickly panel) is key. Inside Monaco these chords reach
-            // the menu because the page drops its own.
-            CommandMenu("Navigate") {
-                let navigation = appState.codeNavigationCenter
-                let shown = appState.openQuicklyCenter.keyWorkbench
-                let shownRoot = appState.openQuicklyCenter.keyRoot
-                Button("Open Quickly…") { appState.openQuicklyCenter.present(scope: .all) }
-                    .keyboardShortcut("o", modifiers: [.command, .shift])
-                    .disabled(shown == nil)
-                Button("Find in Workbench…") { appState.openQuicklyCenter.present(scope: .text) }
-                    .keyboardShortcut("f", modifiers: [.command, .shift])
-                    .disabled(shown == nil)
-                Divider()
-                Button("Go to Definition") {
-                    if let shownRoot { Task { await navigation.goToDefinitionAtCursor(root: shownRoot) } }
-                }
-                .keyboardShortcut("j", modifiers: [.control, .command])
-                .disabled(shown == nil)
-                Button("Show All Usages") {
-                    let usages = appState.codeUsagesCenter
-                    if let shownRoot { Task { await usages.showUsagesAtCursor(root: shownRoot) } }
-                }
-                .keyboardShortcut("u", modifiers: [.shift, .command])
-                .disabled(shown == nil)
-                // ⌘I typed in the editor never reaches here: the page
-                // consumes it and posts `askAI` itself.
-                Button("Ask AI") {
-                    let questions = appState.codeQuestionCenter
-                    if let shown { Task { await questions.askAIFromMenu(project: shown) } }
-                }
-                .keyboardShortcut("i", modifiers: .command)
-                .disabled(shown == nil)
-                Button("File Symbols…") { if let shownRoot { navigation.showFileSymbols(root: shownRoot) } }
-                    .keyboardShortcut("6", modifiers: .control)
-                    .disabled(shown == nil)
-                Button("Back") { if let shownRoot { navigation.goBack(root: shownRoot) } }
-                    .keyboardShortcut(.leftArrow, modifiers: [.control, .command])
-                    .disabled(!navigation.canGoBack(root: shownRoot))
-                Button("Forward") { if let shownRoot { navigation.goForward(root: shownRoot) } }
-                    .keyboardShortcut(.rightArrow, modifiers: [.control, .command])
-                    .disabled(!navigation.canGoForward(root: shownRoot))
-            }
+            // Code navigation, only while a workbench window is key.
+            NavigateCommands(appState: appState)
             HelpCommands(appState: appState)
         }
 
@@ -595,14 +538,9 @@ struct WatchtowerApp: App {
                 .environment(appState)
                 .environment(\.dictationCenter, appState.dictationCenter)
         } label: {
-            let usageText = appState.planUsageCenter?.menuBarLabel(showText: showPlanUsageInMenuBar)
-            HStack(spacing: 4) {
-                Image(nsImage: Self.trayIcon)
-                if let usageText {
-                    Text(usageText).monospacedDigit()
-                }
-            }
-            .accessibilityLabel(usageText.map { "Watchtower, \($0)" } ?? "Watchtower")
+            // Its own view: what it reads must not be read in this body
+            // (see `TrayStatusLabel`).
+            TrayStatusLabel(appState: appState)
             // The tray label is always mounted — window-independent — so
             // a login launch that never mounts `rootContent` still wires
             // the ⌃⌥D hotkey / tray "New Voice Idea" opener. Idempotent

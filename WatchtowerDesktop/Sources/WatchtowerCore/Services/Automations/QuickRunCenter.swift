@@ -231,6 +231,9 @@ package final class QuickRunCenter {
                 }
                 return (runs, automations)
             }
+        } catch is CancellationError {
+            // The poll was restarted mid-check: no result, not a read failure.
+            return
         } catch {
             lastError = "Could not read automation runs: \(error.localizedDescription)"
             return

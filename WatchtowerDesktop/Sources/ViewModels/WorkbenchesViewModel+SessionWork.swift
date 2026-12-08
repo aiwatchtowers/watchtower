@@ -13,12 +13,30 @@ struct SessionWorkSnapshot: Equatable {
     var resolvedWorkbenchFolder: String?
     /// Ledger roots (`SessionLanes.normalized`) that existed at the read.
     let existingRoots: Set<String>
+    /// Each session's ledger roots of its current run
+    /// (`SessionLanes.runRoots`), worked out once here: the row's place
+    /// line reads them on every render, and the run stamps are parsed only
+    /// at the read.
+    let runRoots: [Int64: [String]]
+
+    init(
+        links: [Int64: SessionWorkLinks],
+        workbenchFolder: String,
+        resolvedWorkbenchFolder: String? = nil,
+        existingRoots: Set<String>
+    ) {
+        self.links = links
+        self.workbenchFolder = workbenchFolder
+        self.resolvedWorkbenchFolder = resolvedWorkbenchFolder
+        self.existingRoots = existingRoots
+        runRoots = links.mapValues { SessionLanes.runRoots($0.worktrees, runStart: $0.runStart) }
+    }
 
     /// Session `sessionID`'s lane worktrees beside its agent's own `place`.
     func lanes(of sessionID: Int64, place: SessionPlace) -> [String] {
-        guard let links = links[sessionID] else { return [] }
+        guard let runRoots = runRoots[sessionID] else { return [] }
         return SessionLanes.roots(
-            links.worktrees, runStart: links.runStart, workbenchFolder: workbenchFolder,
+            runRoots: runRoots, workbenchFolder: workbenchFolder,
             resolvedWorkbenchFolder: resolvedWorkbenchFolder, place: place, exists: existingRoots.contains
         )
     }

@@ -220,6 +220,13 @@ package final class AutomationsViewModel {
     @ObservationIgnored private let sleep: (Duration) async -> Void
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var tabVisible = false
+    /// Bumped by every read and by `stop()`: the poll's off-main read applies
+    /// only while it is still the newest, so a slower older read never
+    /// overwrites a newer one, and nothing lands after `stop()`.
+    @ObservationIgnored private var readGeneration = 0
+    /// Test seam: runs after the poll's off-main read returns and before its
+    /// result is applied (or dropped as stale).
+    @ObservationIgnored package var pollReadFinished: (@MainActor () async -> Void)?
     /// The run last opened as the newest, per automation id: it opens once.
     @ObservationIgnored private var expandedAsNewest: [Int64: Int64] = [:]
     /// The built-ins' cards by automation id, kept with this AppState-owned
@@ -272,6 +279,7 @@ package final class AutomationsViewModel {
     package func stop() {
         pollTask?.cancel()
         pollTask = nil
+        readGeneration += 1
     }
 
     /// The tab appeared or disappeared: the poll's cadence follows (10 s
@@ -307,7 +315,11 @@ package final class AutomationsViewModel {
                 await sleep(interval)
                 guard !Task.isCancelled, let self else { return }
                 // A hidden tab's tick is for the badge: the draft rows wait.
-                self.refresh(drafts: self.tabVisible)
+                await self.refreshOffMain(drafts: self.tabVisible)
+                // The read suspends: a loop restarted meanwhile ends here,
+                // before a watched-runs read that would only throw its
+                // own cancellation.
+                guard !Task.isCancelled else { return }
                 await self.runWatcher?.checkWatched()
             }
         }
@@ -318,16 +330,49 @@ package final class AutomationsViewModel {
     /// Re-reads the list, the badge and the open card, and with `drafts`
     /// the draft rows (with their newest cached draft, in the same read).
     package func refresh(drafts: Bool = true) {
+        readGeneration += 1
+        let request = snapshotRequest(drafts: drafts)
+        finishRead(Result { try dbPool.read(request) })
+    }
+
+    /// The poll's read: the same snapshot as `refresh(drafts:)`, read on a
+    /// GRDB reader off the main actor (the daemon's writes make it a disk
+    /// read) and applied back here — unless a newer read or `stop()` came
+    /// meanwhile. A read that finished is applied even when its task was
+    /// cancelled since (hiding the tab restarts the poll without reading);
+    /// only a read the cancellation itself ended is no result.
+    package func refreshOffMain(drafts: Bool) async {
+        readGeneration += 1
+        let generation = readGeneration
+        let request = snapshotRequest(drafts: drafts)
+        let result: Result<Snapshot, Error>
         do {
-            let selected = selectedID
-            let expanded = expandedRuns
-            let date = now()
-            let failures = failureWatch != nil
-            let ids = keySequences != nil
-            let snapshot = try dbPool.read { db in
-                try Snapshot.read(db, now: date, selected: selected, expanded: expanded, failures: failures,
-                                  ids: ids, drafts: drafts)
-            }
+            result = .success(try await dbPool.read(request))
+        } catch {
+            result = .failure(error)
+        }
+        await pollReadFinished?()
+        guard generation == readGeneration else { return }
+        if case .failure(let error) = result, error is CancellationError { return }
+        finishRead(result)
+    }
+
+    /// One snapshot read with the state it depends on captured now, on the main actor.
+    private func snapshotRequest(drafts: Bool) -> @Sendable (Database) throws -> Snapshot {
+        let selected = selectedID
+        let expanded = expandedRuns
+        let date = now()
+        let failures = failureWatch != nil
+        let ids = keySequences != nil
+        return { db in
+            try Snapshot.read(db, now: date, selected: selected, expanded: expanded, failures: failures,
+                              ids: ids, drafts: drafts)
+        }
+    }
+
+    private func finishRead(_ result: Result<Snapshot, Error>) {
+        do {
+            let snapshot = try result.get()
             apply(snapshot)
             if let conversations = snapshot.draftConversations {
                 let rows = AutomationDraftRows.rows(conversations,
@@ -346,7 +391,7 @@ package final class AutomationsViewModel {
         }
     }
 
-    private struct Snapshot {
+    private struct Snapshot: Sendable {
         var items: [AutomationListItem]
         var attentionCount: Int
         var inboxOutputCount: Int
@@ -361,7 +406,7 @@ package final class AutomationsViewModel {
         var draftConversations: [AutomationDraftRows.Conversation]?
         var workbenchIDs: Set<Int64>
 
-        struct Card {
+        struct Card: Sendable {
             let automationID: Int64
             let runs: [AutomationRun]
             let reports: [AutomationOutput]
@@ -586,6 +631,9 @@ package final class AutomationsViewModel {
         pressRoutes[contextID] = nil
         guard let row = draftRows.first(where: { $0.contextID == contextID }) else { return }
         draftRows.removeAll { $0.contextID == contextID }
+        // A poll read in flight took its snapshot before the delete: it
+        // would put the row back until the next tick.
+        readGeneration += 1
         do {
             try await dbPool.write { try AutomationDraftCacheQueries.delete($0, conversationID: row.conversationID) }
         } catch {

@@ -202,6 +202,11 @@ type Options struct {
 	// (inbox.feed) and writes (inbox.act, as the hub) go through it. nil =
 	// no Inbox on the phone and no inbox capability in the heartbeat.
 	Tower *tower.Tower
+	// SessionTitle names a session the phone started without a target after
+	// its brief (the daemon's `terminal title` code, #2720): only over the
+	// provisional title, an owner call. nil = the hub names none (the Mac's
+	// title poll does once the session is opened there).
+	SessionTitle func(ctx context.Context, sessionID int64, brief string) error
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)

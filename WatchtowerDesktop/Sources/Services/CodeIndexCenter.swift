@@ -47,6 +47,9 @@ final class CodeIndexCenter {
     private let rulesFile: URL
     private let pinsRulesFile: Bool
     private let rulesDebounce: Duration
+    /// A full run's lines reach the index at most this often (and at once
+    /// with its done line).
+    private let fullRunPublishInterval: Duration
     private var rulesWatcher: CodeRulesFileWatcher?
     /// The rules folder could not be created: said once, not on every show.
     private var rulesFolderFailureLogged = false
@@ -71,7 +74,8 @@ final class CodeIndexCenter {
         hiddenNames: Set<String> = CodeFileTree.hiddenNames,
         expansionCap: Int = 2000,
         rulesFile: URL? = nil,
-        rulesDebounce: Duration = .milliseconds(500)
+        rulesDebounce: Duration = .milliseconds(500),
+        fullRunPublishInterval: Duration = .milliseconds(100)
     ) {
         self.resolveExecutable = resolveExecutable
         self.environment = environment
@@ -86,6 +90,7 @@ final class CodeIndexCenter {
         self.rulesFile = rulesFile ?? Self.defaultRulesFile
         pinsRulesFile = rulesFile != nil
         self.rulesDebounce = rulesDebounce
+        self.fullRunPublishInterval = fullRunPublishInterval
     }
 
     /// The root's index — empty and `.idle` until a view shows the root
@@ -297,15 +302,20 @@ final class CodeIndexCenter {
         }
         let runID = session.beginRun(.full(process))
         let total = index.files.count
-        index.beginFullRun()
         index.state = .indexing(done: 0, total: total)
-        process.streamDecodedLines(as: CodeIndexLine.self) { [weak session] lines in
+        // The upserts, the prune at the done line and the corpus compaction
+        // run in the stream task; the main actor only swaps each result in.
+        let builder = index.makeFullRunBuilder(publishInterval: fullRunPublishInterval)
+        process.streamDecodedLines(as: CodeIndexLine.self) { lines in
+            await builder.apply(lines)
+        } flush: {
+            await builder.flush()
+        } onBatch: { [weak session] batch in
             guard let session, session.isCurrent(runID) else { return }
-            index.applyIndexLines(lines, from: .fullRun)
-            session.fullRunLines += lines.count
-            if lines.contains(where: \.isDone) {
+            index.publish(batch)
+            session.fullRunLines += batch.lineCount
+            if batch.finished {
                 session.fullRunFinished = true
-                index.finishFullRun()
                 index.state = .ready
             } else {
                 index.state = .indexing(done: session.fullRunLines, total: total)

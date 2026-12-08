@@ -3667,3 +3667,15 @@ Entry format:
 - rule-gap (candidate, dim 7, 2nd recurrence of the 2026-12-06 candidate): *when a behaviour change moves a test's expectation to 0 / empty / false, the test must also assert a non-degenerate quantity on the same fixture (here `badge == 3` beside `newBadge == 0`), or reseed it so the expected value differs from what a no-op implementation returns.*
 - rule-gap (candidate, process): *an in-run "out of scope" ruling that cites the spec quotes the spec's line; the judge re-reads that line before accepting the deferral.*
 - outcome: TBD
+
+## 2026-12-08 — perf/chat-scroll-main-thread (umbrella final vs origin/main: code index full run off the main actor with coalesced publishes, automations poll read off-main with a read generation, tray label and Navigate menu out of the App body, sessions panel stamps/board index once; 22 files +1030/−265; panel: prosecutor (10) + codex (1) + code-reviewer (0) + silent-failure (7) + pr-test-analyzer (9, none ≥8); judge verified by reading plus the GRDB checkout, no runs) — verdict: changes-needed
+
+- contested: discardDraft vs an in-flight poll read — codex major, prosecutor minor; settled as fix-now (one line, two-lane agreement) with minor impact [8]
+- contested: "poll wiring is covered" (pr-test-analyzer) vs "reverting to the sync refresh stays green" (prosecutor) — both true; a test that exercises a loop does not pin which read the loop uses [7]
+- false-positive: none dismissed as wrong; LOW-2 (seenInFullRun in a superseded store) dismissed as a no-defect invariant note [8]
+- miss: only silent-failure-hunter saw that a sync call turned into an await between a cancellation guard and the next await lets the cancelled loop run on into a GRDB read that throws CancellationError, shown as a DB error; prosecutor, codex and code-reviewer all cleared the cancellation path [9]
+- miss: nobody could confirm that a `Commands` body re-runs on an `@Observable` change; the lane shipped it on source-grep tests alone [6/7]
+- weak-dimension: 7 — a perf branch whose contracts ("written only on a change", "mirrored only when changed") have no observation test, though the repo has the withObservationTracking pattern
+- rule-gap: when a synchronous call inside a Task loop becomes `await`, re-check every statement after it for running in a cancelled task, and treat CancellationError as "no result" in any catch that sets a user-facing error
+- rule-gap: moving observable reads out of the App body into a `Commands` needs runtime evidence (manual check in the PR or a hosted test), not a source scan
+- outcome: TBD
