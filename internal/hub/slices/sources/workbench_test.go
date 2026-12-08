@@ -130,7 +130,7 @@ VALUES (?, 'button', 'succeeded', '2026-10-01T09:00:00Z', '2026-10-01T09:00:01Z'
 // inputs null and the state form_on_mac — not runnable, so a phone of any
 // version opens it on the Mac — and the record stays inside its envelope
 // with the rest of the workbench. A stored value that is not a JSON array
-// publishes [].
+// publishes the unreadable marker (TestWorkbenchUnreadableFormIsMarked).
 func TestWorkbenchStartFormsStayInsideTheRecord(t *testing.T) {
 	for _, fill := range []string{"a", "/"} {
 		t.Run(fmt.Sprintf("fill %q", fill), func(t *testing.T) {
@@ -165,9 +165,13 @@ func TestWorkbenchStartFormsStayInsideTheRecord(t *testing.T) {
 			for _, a := range p["automations"].([]any) {
 				row := a.(map[string]any)
 				switch inputs := row["inputs"].(type) {
+				case string:
+					if row["name"] != "Odd" || inputs != "unreadable" {
+						t.Errorf("%v: inputs %q", row["name"], inputs)
+					}
 				case []any:
-					if row["name"] == "Odd" && len(inputs) != 0 {
-						t.Errorf("a non-array form published %v", inputs)
+					if row["name"] == "Odd" {
+						t.Errorf("a non-array form published %v, want the unreadable marker", inputs)
 					}
 					if len(inputs) == 10 {
 						published++
@@ -199,6 +203,44 @@ func TestWorkbenchStartFormsStayInsideTheRecord(t *testing.T) {
 				t.Errorf("published forms are %d wire bytes, over %d", wireBytes, maxWorkbenchFormBytes)
 			}
 		})
+	}
+}
+
+// #2683: a stored start form the hub cannot read (not JSON, not an array of
+// fields) is published as the unreadable marker the phone keeps as
+// inputsUnreadable and never runs — not as "no form" and not form_on_mac;
+// null and [] are no form.
+func TestWorkbenchUnreadableFormIsMarked(t *testing.T) {
+	d := db.OpenTestDB(t)
+	acme := insertWorkbench(t, d, "Acme", home+"/Projects/acme")
+	want := map[string]any{}
+	for i, c := range []struct {
+		stored string
+		want   any
+	}{
+		{"not json", "unreadable"},
+		{`{"key":"f"}`, "unreadable"},
+		{`[1,2]`, "unreadable"},
+		{"null", []any{}},
+		{"[]", []any{}},
+	} {
+		name := fmt.Sprintf("Recipe %d", i)
+		id := insertAutomation(t, d, fmt.Sprintf("r%d", i), name, "manual", `{"manual":true}`, &acme, nil)
+		exec(t, d, `UPDATE automations SET inputs_json = ? WHERE id = ?`, c.stored, id)
+		want[name] = c.want
+	}
+	list, _ := payloads(t, workbenchSrc(d, nil))[acme]["automations"].([]any)
+	if len(list) != len(want) {
+		t.Fatalf("automations = %v", list)
+	}
+	for _, a := range list {
+		row := a.(map[string]any)
+		if !reflect.DeepEqual(row["inputs"], want[row["name"].(string)]) {
+			t.Errorf("%v: inputs = %#v, want %#v", row["name"], row["inputs"], want[row["name"].(string)])
+		}
+		if row["state"] == "form_on_mac" {
+			t.Errorf("%v: form_on_mac for a form that fits", row["name"])
+		}
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/text/language"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
@@ -108,7 +109,8 @@ type workbenchAutomation struct {
 	LastRunAt     *wire.Time `json:"last_run_at,omitempty"`
 	// Inputs is the recipe's start form, automations.inputs_json as is
 	// (#2683): [] for none; null once the record's form budget is spent (a
-	// runnable row then reads stateFormOnMac).
+	// runnable row then reads stateFormOnMac); unreadableInputs for a form
+	// the hub cannot read.
 	Inputs json.RawMessage `json:"inputs"`
 }
 
@@ -390,8 +392,7 @@ SELECT a.id, a.project_id, a.slug, a.name, a.trigger_kind,
        EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = a.id AND r.status IN ('queued','running','waiting')),
        l.status, l.finished_at, l.started_at, l.queued_at,
        CASE
-           WHEN a.origin = ? OR a.trigger_kind = ? OR NOT json_valid(a.inputs_json) THEN '[]'
-           WHEN json_type(a.inputs_json) != 'array' THEN '[]'
+           WHEN a.origin = ? OR a.trigger_kind = ? THEN '[]'
            ELSE a.inputs_json END
 FROM automations a
 LEFT JOIN automation_runs l ON l.id = (
@@ -430,7 +431,7 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		}
 		r.name = name
 		r.a.Name, r.a.NameClipped = clipText(name, maxWorkbenchTxt)
-		r.a.Inputs = json.RawMessage(inputs)
+		r.a.Inputs = publishedInputs(inputs)
 		switch trigger {
 		case "schedule", "event":
 			r.a.Kind, r.scheduled = "scheduled", true
@@ -503,6 +504,26 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		out[r.project] = append(out[r.project], r.a)
 	}
 	return out, nil
+}
+
+// unreadableInputs is the start form the hub cannot read (the automation_run
+// handler refuses it as "can't be read"): the phone decodes no form from a
+// string, so it keeps the row as inputsUnreadable and never runs it.
+var unreadableInputs = json.RawMessage(`"unreadable"`)
+
+// publishedInputs is automations.inputs_json as the record carries it: []
+// for no form (also null), the stored array when it reads as a form, else
+// unreadableInputs.
+func publishedInputs(stored string) json.RawMessage {
+	fields, err := automations.ParseInputsJSON(stored)
+	switch {
+	case err != nil:
+		return unreadableInputs
+	case len(fields) == 0:
+		return json.RawMessage("[]")
+	default:
+		return json.RawMessage(stored)
+	}
 }
 
 // isTrue reads a JSON true as SQLite's json_extract returns it (1).
