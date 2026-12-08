@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26 (goose migration, cobra CLI, hub handlers, tower interface), SwiftUI/AppKit (WatchtowerCore + App), WatchtowerKit, WatchtowerInterface (generated), WatchtowerMobile (xcodegen).
 
-**Spec:** `docs/superpowers/specs/2026-12-08-automation-hotkeys-and-start-form-design.md` (approved, asks #2163, #2166, #2168; §3.2 from ask #2170, re-review ask #2174). Board #2683. Mockup: `docs/design/mockups/automation-start-form/index.html`.
+**Spec:** `docs/superpowers/specs/2026-12-08-automation-hotkeys-and-start-form-design.md` (approved, asks #2163, #2166, #2168, #2170, #2183, #2185). Board #2683. Mockup: `docs/design/mockups/automation-start-form/index.html`.
 
 ## Global Constraints
 
@@ -197,7 +197,7 @@ Depends on: Task 3
     - `testValidatorMessageKeepsFormUp` — runner throws the CLI message → `submit` returns it (inline), the presenter is still open, a second submit succeeds.
     - `testRerunOpensPrefilledFormAndSendsBothFlags` — `remembered` from run R → the model's initial values equal `StartFormPrefill.values(…)`, `prefilled == true`, args carry `--rerun-of R --input J`.
     - `testNewFormUsesDefaults` — no `remembered` → initial values equal `StartFormPrefill.defaults`, even when the subject's earlier run had other values.
-    - `testSecondFormWhileOneIsOpenIsRefused` — a second `run` while `formIsOpen` → `bringForward()` called, `.cancelled`, one CLI call in total.
+    - `testSecondFormWhileOneIsOpenIsRefused` — a second `run` while `formIsOpen` → `bringForward()` called, the open model's `notice == "Finish this form first"`, `.cancelled`, one CLI call in total.
     - `testDryRunAndPreviewModes` — modes route to `dryRun(_:input:)` / `preview(…input:)`.
   - `AutomationProposalDraftTests.testInputsChangeLine` (the file that pins `AutomationSavePlan`'s Changed lines): an `"inputs"` change reads `Start form changed`.
 
