@@ -12,6 +12,26 @@ public enum ActionSummaryLines {
         return ["Workbench: \(workbenchName?(id) ?? "#\(id)")"] + lines
     }
 
+    /// The lines a card or row draws: `summaryLines` with a `remind_me` time as a short local date-time
+    /// (`ActionDates.short`, "Remind at: Mon 7 Dec 10:00") rather than its raw ISO value. `summaryLines` itself keeps the
+    /// raw value: it is the text Go's Inbox feed pins (`internal/inboxfeed/testdata/approval_text_cases.json`).
+    public static func displayLines(
+        for action: ChatAgentAction,
+        workbenchName: ((Int64) -> String?)? = nil,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        locale: Locale = .current
+    ) -> [String] {
+        var lines = summaryLines(for: action, workbenchName: workbenchName)
+        if action.tool == "remind_me", !action.argsClipped, let at = action.argString("remind_at"), !at.isEmpty,
+           lines.first == remindAtPrefix + at {
+            lines[0] = remindAtPrefix + ActionDates.short(at, now: now, calendar: calendar, locale: locale)
+        }
+        return lines
+    }
+
+    static let remindAtPrefix = "Remind at: "
+
     /// The `workbench_id` a proposal's args pin; nil when none.
     public static func workbenchID(of action: ChatAgentAction) -> Int64? {
         (action.args["workbench_id"] as? NSNumber)?.int64Value
@@ -169,7 +189,7 @@ public enum ActionSummaryLines {
             if let t = action.argString("title"), !t.isEmpty { lines.insert(t, at: 0) }
             return lines
         case "remind_me":
-            var lines = ["Remind at: \(action.argString("remind_at") ?? "?")"]
+            var lines = [remindAtPrefix + (action.argString("remind_at") ?? "?")]
             if let n = action.argString("note"), !n.isEmpty { lines.append(n) }
             return lines
         case "brief_context":

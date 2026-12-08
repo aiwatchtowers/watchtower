@@ -45,6 +45,9 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     public let fields: [Field]
     /// The gate's reason for the card ("runs a command", "not one plain command…").
     public let reason: String
+    /// The agent's own words for the call (a Bash input's `description`): the feed's headline for it
+    /// (`ActionHeadline`), so it is not one of `fields`. "" when the input carries none.
+    public let description: String
 
     public init(
         tool: String,
@@ -54,7 +57,8 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         touchesCredentials: Bool = false,
         diff: EditDiff? = nil,
         fields: [Field] = [],
-        reason: String = ""
+        reason: String = "",
+        description: String = ""
     ) {
         self.tool = tool
         self.summary = summary
@@ -64,6 +68,7 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         self.diff = diff
         self.fields = fields
         self.reason = reason
+        self.description = description
     }
 
     /// The call of a `builtin_tool_call` row; nil for any other tool and for args this device cannot read (clipped on
@@ -83,7 +88,8 @@ public struct BuiltinCallProposal: Equatable, Sendable {
             touchesCredentials: credentials,
             diff: EditDiff.of(tool: tool, input: input),
             fields: Self.fields(tool: tool, input: input),
-            reason: args["reason"] as? String ?? action.reason
+            reason: args["reason"] as? String ?? action.reason,
+            description: Self.description(input)
         )
     }
 
@@ -137,6 +143,8 @@ public struct BuiltinCallProposal: Equatable, Sendable {
     public static let denyLabel = "Deny"
     public static let showDiffLabel = "Show diff ▸"
     public static let hideDiffLabel = "Hide diff ▾"
+    public static let showAllLabel = "Show all ▸"
+    public static let showLessLabel = "Show less"
     public static let expiredTimeoutLine = "Expired — no answer in 15 min"
     public static let expiredSessionLine = "Expired — the chat ended before an answer"
     public static let stoppedLine = "Stopped — the chat stopped before an answer"
@@ -401,8 +409,19 @@ public struct BuiltinCallProposal: Equatable, Sendable {
         }
     }
 
-    /// The input keys the summary, the diff and the labelled fields cover; every other key is listed by its name.
+    /// The input's `description` when it is a non-empty string (the agent's explanation); "" otherwise.
+    static func description(_ input: [String: Any]) -> String {
+        ((input["description"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The input keys the summary, the diff, the labelled fields and the headline (`description`) cover; every other
+    /// key is listed by its name.
     static func coveredKeys(_ tool: String, input: [String: Any]) -> Set<String> {
+        let keys = toolKeys(tool, input: input)
+        return description(input).isEmpty ? keys : keys.union(["description"])
+    }
+
+    private static func toolKeys(_ tool: String, input: [String: Any]) -> Set<String> {
         switch tool {
         case "Bash": ["command"]
         case "Read", "LS": ["file_path", "path"]

@@ -54,6 +54,15 @@ final class MacWorkbenchNameRowTests: XCTestCase {
         XCTAssertTrue(MacAgentActionCard.rowSummary(for: comment) { _ in nil }.hasPrefix("Workbench: #3 · "))
     }
 
+    /// The Inbox row shows a reminder's time as a short local date, never the raw ISO value (spec 2026-12-06 goal 4).
+    func testReminderRowShowsTheShortDate() {
+        let remind = AgentAction(id: 11, tool: "remind_me", argsJSON: #"{"remind_at":"2026-12-07T10:00:00+01:00","note":"Call back"}"#)
+        let summary = MacAgentActionCard.rowSummary(for: remind)
+        XCTAssertTrue(summary.hasPrefix("Remind at: "), summary)
+        XCTAssertFalse(summary.contains("2026-12-07T"), summary)
+        XCTAssertTrue(summary.hasSuffix(" · Call back"), summary)
+    }
+
     func testOtherArgsAreUnchanged() {
         let plain = AgentAction(id: 10, tool: "add_comment", argsJSON: #"{"body":"Looks good"}"#)
         XCTAssertFalse(MacAgentActionCard.rowSummary(for: plain) { _ in "acme" }.contains("Workbench"))

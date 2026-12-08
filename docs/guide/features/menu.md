@@ -14,7 +14,7 @@ The menu lists Home, Inbox, Targets, Workbench, Automations and Calendar, then t
 - **FOCUS**: Catch Up (briefings, plans, tracks and ideas live in the Inbox's root).
 - **INSIGHTS**: Digests, People, Memory, Statistics.
 
-Chats and the TOOLS (Connections, with a badge for services that need you, Usage, MCP Server) sit at the bottom. FOCUS starts open, the others folded; your folds are remembered.
+Chats and the TOOLS (Connections, with a badge for services that need you, Usage, MCP Server) sit at the bottom. FOCUS starts open, INSIGHTS folded; your folds are remembered.
 
 ### What the badges count
 <!-- learn: none -->

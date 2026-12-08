@@ -3639,6 +3639,24 @@ Entry format:
 - rule-gap (candidate, dim 8): *a behaviour change on a surface whose prompt contract describes the old behaviour (`ArtifactsContract`: "no external links") files the prompt follow-up on the board in the same change.*
 - outcome: TBD
 
+## 2026-12-06 — feature/chat-tool-cards (compact action rows: settled approval cards fold into the reply's "Worked" disclosure, `ActionHeadline`, `ActionDates`, Show all clip; 27 files +1084/−57; panel: prosecutor (12) + codex (2) + code-reviewer (1+5) + silent-failure (6) + pr-test-analyzer (11, none ≥8); judge verified by reading, no runs) — verdict: changes-needed
+
+- contested: whether a hidden tail of a multi-line Bash `description` on a pending card breaks AGENT-07's "nothing Allow approves is unviewable". The description is not executed, but the args digest covers it. Kept as major together with the row-truncation finding (3 lanes), because the fix is cheap; the anti-goal wording is left to the owner. [6]
+- false-positive: two lanes raised "offset-less remind_at shows a shifted time on the phone". `ActionDates` parses and formats in the same `calendar.timeZone`, so the wall clock is preserved and only the zone label is missing. Before charging a zone mismatch, check whether the value is converted or only re-rendered. [6/8]
+- miss: only codex caught that removing parts from a list rendered by `ForEach(..., id: \.offset)` moves later views' `@State` (here, a pending card's unsent drafts) onto other identities. The prosecutor and four specialists read `fold` as a pure function and never followed its output into the view-identity scheme. [8]
+- weak-dimension: 8. A pure layout transform was reviewed for its outputs, not for what its consumer keys state on.
+- rule-gap (candidate, Swift): *a change that adds, removes or reorders elements of a list drawn by `ForEach(Array(x.enumerated()), id: \.offset)` whose rows hold `@State` must switch to a stable id (the element's own id) in the same change.*
+- outcome: TBD
+
+## 2026-12-07 — fix/chat-highlights-followups (code ref after a `[PR](url)` / `[ask](url)` link reads as the phrase via a bounded `textBefore` lookback; #1170 workbench skill v26; #1181 UpdateService tests trap the live feed and notifications; 12 files +309/−30; panel: prosecutor (4) + codex (none, static) + code-reviewer + silent-failure + pr-test-analyzer; judge verified by reading, no runs) — verdict: approve
+
+- contested: whether reading "any run text" before inline code (link text, and now also a preceding code span's text) is a regression. Settled as an intended widening that fails safe: colour only, never a wrong click. It was undocumented and unpinned, so it is minor and needs a doc line plus a test. Four lanes raised it independently. [6]
+- false-positive: silent-failure M2 (the real `presentUpdateWindow` is reachable from a test). The seam is an optional that is nil by default, and every call site guards it with `guard let`. Check a seam's declared type before calling it a live surface. [7]
+- miss: none that only one lane caught. The prosecutor alone found the same bug class left open on the plain path (a plain `[PR](url) #7` is still a clickable ref). That one needs a follow-up, not a blocker, because the docs claim only the inline-code form. [6]
+- weak-dimension: none. Codex's static-only pass added nothing on a small Swift text-scanning change.
+- rule-gap (candidate, dim 3/4): *a doc comment that promises a bound ("up to N units", "stays linear") holds for the boundary-snapping code too. Snap a cut forward, inside the window, not backward past it, and the test asserts the documented bound, not the bound plus a fixture-specific slack.*
+- rule-gap (candidate, dim 7): *a test that stubs some seams of a service to keep it hermetic stubs all of the ones the regressed path writes through (here `defaults` as well as `fetchCheck`/`announce`), matching its siblings in the same change.*
+
 ## 2026-12-07 — feature/1198-home-redesign (PR #1194, full run round 1: Home with switches — Go 7-day `WaitingOlder` split, New/Older Waiting, Dismiss older than 30 days, New-only tower badge, Day/Numbers switches, phone Older fold; panel: prosecutor (6) + codex (3) + pr-test-analyzer + silent-failure + code-reviewer; judge verified by reading, no runs) — verdict: changes-needed
 
 - contested: the recipe-drawn reminder stamp (remind_at vs artifact write) had been ruled out of scope mid-run as #1224, on the grounds that "spec §1 names approvals only". Overturned: §1 lists "a reminder's `remind_at`" on its own line with no qualifier, Go already ages the card by `remind_at`, and the PR introduced the Swift `stamp` field, so the PR itself creates the mismatch. Held as a blocker, and the owner's reading is flagged under Needs human. [6]

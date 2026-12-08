@@ -57,9 +57,15 @@ struct PhoneChatStyle: ChatUIStyle {
 
 extension PhoneChatStyle {
     /// The approval card's header on every phone surface (the chat and the Inbox, mobile Inbox spec §12.5): the
-    /// status beside the title while both fit on one line, under it otherwise, so a long title is never cut.
+    /// status beside the title while both fit on one line, under it otherwise, so a long title is never cut. In the chat
+    /// the kind's title sits over the action's headline as a small label.
     func approvalHeader(_ header: ChatApprovalHeader) -> AnyView {
-        let title = Text(header.title).font(.callout.weight(.semibold))
+        let title = VStack(alignment: .leading, spacing: Spacing.tight) {
+            if let label = header.label {
+                Text(label).font(.caption).foregroundStyle(PhoneTone.secondary.color)
+            }
+            Text(header.title).font(.callout.weight(.semibold))
+        }
         let status = Text(header.status)
             .font(.caption)
             .foregroundStyle(Self.headerTone(header.kind))
@@ -86,6 +92,9 @@ extension PhoneChatStyle {
         case .neutral: PhoneTone.secondary.color
         }
     }
+
+    /// An answered action's row in a reply's "Worked" list: the header's tones.
+    func approvalRowTone(_ kind: ChatApprovalHeader.Kind) -> Color { Self.headerTone(kind) }
 
     /// A failed proposal's retry note: secondary, never orange (orange means only "waiting for you" on the phone).
     func approvalRetryNote(_ text: String) -> AnyView {

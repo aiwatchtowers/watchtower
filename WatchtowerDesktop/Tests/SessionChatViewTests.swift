@@ -284,6 +284,11 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertEqual(got2, .copy("67a59755a"))
         let got3 = await action("make test", .command)
         XCTAssertEqual(got3, .copy("make test"))
+        for (text, kind) in [("ask #990", AgentTextHighlights.Kind.ask(990)), ("PR #12", .pullRequest(12)),
+                             ("2026-11-16", .time)] {
+            let got = await action(text, kind)
+            XCTAssertEqual(got, .nothing, "colour-only \(text) opens nothing")
+        }
         let got4 = await action("a/b.go", .path)
         XCTAssertEqual(got4, .nothing, "not looked up yet")
 
