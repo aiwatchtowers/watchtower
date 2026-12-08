@@ -162,9 +162,10 @@ final class InboxRowActionsTests: XCTestCase {
     func testActionDrawsApproveOrRetryByStatus() async throws {
         let pending = try await actionButtons()
         XCTAssertEqual(pending, [.approve, .reject, .edit])
-        // A failed apply: Retry only, as the card (Go refuses `actions dismiss` on it).
+        // A failed apply: Retry, and Reject to close it without retrying (board #1237), as the card (Go refuses
+        // `actions dismiss` on it).
         let failed = try await actionButtons(.failed)
-        XCTAssertEqual(failed, [.retry])
+        XCTAssertEqual(failed, [.retry, .reject])
     }
 
     /// A target button's failed row with a newer row of the same button: no
@@ -178,7 +179,7 @@ final class InboxRowActionsTests: XCTestCase {
         let vm = try await listed("desktop_rows_superseded_button", runner, writing: false)
         let content = try XCTUnwrap(hooks(vm).content(InboxRef(kind: .action, id: older), .inbox))
         guard case let .action(_, buttons) = content.kind else { return XCTFail("\(content.kind)") }
-        XCTAssertEqual(buttons, [], "no Retry on the superseded row")
+        XCTAssertEqual(buttons, [.reject], "no Retry on the superseded row; Reject still closes it (board #1237)")
         await handler(vm).press(.retry, on: InboxRef(kind: .action, id: older))
         XCTAssertEqual(runner.invocations, [], "nothing run")
         XCTAssertNotNil(hooks(vm).content(InboxRef(kind: .action, id: newer), .inbox))

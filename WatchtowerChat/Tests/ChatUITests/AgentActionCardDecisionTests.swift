@@ -29,6 +29,22 @@ final class AgentActionCardDecisionTests: XCTestCase {
                        "a superseded button row offers no Retry")
     }
 
+    /// Board #1237: a failed row that waits on a Retry also draws Reject, which closes it (Go `Registry.Reject`), on any
+    /// screen that may answer; never a pending, approved, settled, no-retry or session-call row, nor a hidden row.
+    func testFailedRowOffersRejectBesideRetry() {
+        XCTAssertTrue(action().canRejectFailure)
+        XCTAssertTrue(AgentActionCard.offersSettledReject(for: action(), state: nil))
+        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(status: "approved", error: ""), state: nil))
+        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(status: "pending", error: ""), state: nil),
+                       "a pending row's Reject is in its pending buttons")
+        XCTAssertFalse(AgentActionCard.offersSettledReject(
+            for: action(dismissedAt: "2026-12-08T09:00:00Z"), state: nil), "a settled failure is closed already")
+        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(tool: "propose_inbox_route"), state: nil))
+        XCTAssertFalse(AgentActionCard.offersSettledReject(for: unknownOutcome, state: nil))
+        let hidden = ChatApprovalState(showsButtons: false, canAnswer: true, line: nil)
+        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(), state: hidden))
+    }
+
     /// A dismissed failed row is settled (a workbench merge closed a chat proposal, Go `db.SettleAgentActionsTx`):
     /// no Retry, whatever its tool.
     func testDismissedFailedRowOffersNoRetry() {

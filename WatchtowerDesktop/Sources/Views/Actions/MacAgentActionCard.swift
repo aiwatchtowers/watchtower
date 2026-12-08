@@ -200,17 +200,20 @@ extension MacAgentActionCard {
     /// The Inbox row's buttons for `action`: the card's own presses. A row approves plainly, so where the card's
     /// Approve needs more — the Slack workspace pick, the automation editor of a `save_automation`, a session call no
     /// session holds — Approve stays on the native card behind **Edit…** / **Open Draft**. `offersRetry` false (a
-    /// target button's row with a newer row of the same button): no Retry, as the native card's `offersRetry`.
+    /// target button's row with a newer row of the same button): no Retry, as the native card's `offersRetry`. A failed
+    /// row that waits on a Retry also offers Reject, which closes it (board #1237).
     static func rowButtons(
         for action: AgentAction, sessionHolds: Bool, offersRetry: Bool = true
     ) -> [InboxRowActionsContent.ActionButton] {
         if action.isExecuting { return [] }
         guard action.isPending else {
-            switch ChatUI.AgentActionCard.settledOffer(for: action) {
-            case .retry: return offersRetry ? [.retry] : []
-            case .dismiss: return [.dismiss]
-            case .none: return []
+            let offer: [InboxRowActionsContent.ActionButton] = switch ChatUI.AgentActionCard.settledOffer(for: action) {
+            case .retry: offersRetry ? [.retry] : []
+            case .dismiss: [.dismiss]
+            case .none: []
             }
+            // A failure the owner will not retry closes with Reject (board #1237).
+            return offer + (action.canRejectFailure ? [.reject] : [])
         }
         if action.tool == SaveAutomationCardModel.tool { return [.openDraft, .reject] }
         let approves = switch ChatUI.AgentActionCard.pendingApproval(for: action, editsSlack: true) {

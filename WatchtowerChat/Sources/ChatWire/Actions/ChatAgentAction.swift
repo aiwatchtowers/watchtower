@@ -142,6 +142,13 @@ public struct ChatAgentAction: Identifiable, Equatable, Sendable {
             || (status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool))
     }
 
+    /// A failed row that waits on the owner's Retry — not dismissed, not a no-retry tool's, not a session call's — is
+    /// also closed by Reject (board #1237, Go `Registry.Reject`: failed → rejected, its error kept), so a failure the
+    /// owner will not retry leaves the Inbox.
+    public var canRejectFailure: Bool {
+        status == "failed" && dismissedAt.isEmpty && !Self.noRetryTools.contains(tool) && !isSessionApplied
+    }
+
     /// Go `Tool.NoRetry` (`internal/tools/testdata/no_retry_tools.json`): a failed row is never run again, a fresh
     /// proposal is (propose_inbox_route, FOLDER-02: its pinned folder-menu revision is stale once it failed).
     public static let noRetryTools: Set<String> = ["builtin_tool_call", "propose_inbox_route"]
