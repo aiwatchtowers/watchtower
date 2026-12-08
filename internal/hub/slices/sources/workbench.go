@@ -30,10 +30,16 @@ const (
 	maxBranch       = 120
 )
 
-// maxWorkbenchFormBytes is the most start form JSON one workbench record
-// carries (a form can be ~100 KB, the envelope holds 900 KB); the
-// automations past it say form_on_mac instead.
+// maxWorkbenchFormBytes is the most start form JSON, in wire bytes, one
+// workbench record carries (a form can be ~100 KB, the envelope holds
+// 900 KB). A runnable automation past it publishes no form and the state
+// stateFormOnMac: not runnable on any phone (an older one shows its unknown
+// state as "Open on the tower").
 const maxWorkbenchFormBytes = 256 << 10
+
+// stateFormOnMac is a runnable automation whose start form did not fit the
+// workbench record: it runs from the Mac.
+const stateFormOnMac = "form_on_mac"
 
 // GitSnapshot is a workbench's last good git status (the Swift
 // WorkbenchGitSnapshot): the branch ("" when detached), detached HEAD and
@@ -101,12 +107,9 @@ type workbenchAutomation struct {
 	LastRunStatus *string    `json:"last_run_status,omitempty"`
 	LastRunAt     *wire.Time `json:"last_run_at,omitempty"`
 	// Inputs is the recipe's start form, automations.inputs_json as is
-	// (#2683): [] for none; null with FormOnMac once the record's form
-	// budget is spent.
+	// (#2683): [] for none; null once the record's form budget is spent (a
+	// runnable row then reads stateFormOnMac).
 	Inputs json.RawMessage `json:"inputs"`
-	// FormOnMac: the form did not fit the record; the phone sends the owner
-	// to the Mac to run it.
-	FormOnMac bool `json:"form_on_mac,omitempty"`
 }
 
 type workbenchPayload struct {
@@ -484,10 +487,16 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 			continue
 		}
 		if string(r.a.Inputs) != "[]" {
-			if formBytes[r.project]+len(r.a.Inputs) > maxWorkbenchFormBytes {
-				r.a.Inputs, r.a.FormOnMac = nil, true
+			// Measured as the record sends it: wire.Marshal sorts the keys
+			// and escapes "/" as `\/`.
+			b, err := wire.Marshal(r.a.Inputs)
+			if err != nil || formBytes[r.project]+len(b) > maxWorkbenchFormBytes {
+				r.a.Inputs = nil
+				if r.a.State == "runnable" {
+					r.a.State = stateFormOnMac
+				}
 			} else {
-				formBytes[r.project] += len(r.a.Inputs)
+				formBytes[r.project] += len(b)
 			}
 		}
 		out[r.project] = append(out[r.project], r.a)
