@@ -452,12 +452,42 @@ func (j *job) finishAlone(o db.WatchmanOutcome) bool {
 }
 
 // finishParked finishes the item with the park o without an answer and,
-// once finished, tells a review's session (tellReviewPark).
+// once finished, tells a review's session (tellReviewPark). A document
+// review is finished only while its ask is still open, in the finish's own
+// transaction: an ask the owner answered or withdrew meanwhile takes the
+// lost-race path (owner_first or superseded, nothing told; WATCHMAN-02).
 func (j *job) finishParked(ctx context.Context, o db.WatchmanOutcome) {
-	if j.finishAlone(o) {
+	if j.it.Kind != "review_doc" {
+		if j.finishAlone(o) {
+			j.tellReviewPark(ctx, o.ParkReason)
+		}
+		return
+	}
+	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+		open, err := j.t.d.DB.OwnerAskOpenTx(tx, j.it.RefID)
+		if err != nil {
+			return err
+		}
+		if !open {
+			return errAskClosed
+		}
+		return j.finishTx(tx, o)
+	})
+	switch {
+	case errors.Is(err, errAskClosed):
+		j.lostRace(o)
+	case errors.Is(err, errKindChanged):
+		j.release()
+	case err != nil:
+		log.Printf("watchman twin: item %d: finishing: %v", j.it.ID, err)
+	default:
 		j.tellReviewPark(ctx, o.ParkReason)
 	}
 }
+
+// errAskClosed: a document review's ask was answered or withdrawn before
+// its park was written.
+var errAskClosed = errors.New("the review's ask is no longer open")
 
 // lostRace closes an item whose answer lost the compare-and-set: the owner
 // answered first (journalled, nothing delivered, a park's reason and text

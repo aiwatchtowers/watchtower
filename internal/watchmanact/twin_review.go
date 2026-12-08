@@ -140,12 +140,13 @@ func (j *job) deferItem() { j.putBack(false) }
 const MaxMoves = 3
 
 // deferMoved gives back an item whose diff moved after its decision, the
-// attempt unspent and the move counted.
-func (j *job) deferMoved() {
+// attempt unspent and the move counted; the MaxMoves-th move parks it, the
+// session told (finishParked).
+func (j *job) deferMoved(ctx context.Context) {
 	if j.it.Moves+1 >= MaxMoves {
 		o := j.outcome(OutcomeParked)
 		o.ParkReason = reasonKeptMoving
-		j.finishAlone(o)
+		j.finishParked(ctx, o)
 		return
 	}
 	j.putBack(true)
@@ -396,7 +397,7 @@ func (j *job) placeStill(ctx context.Context, round *db.ReviewRound, checked Rev
 	}
 	if fresh.Empty || !sameRoundPlace(&fresh.Round, round) || fresh.Branch != checked.Branch {
 		log.Printf("watchman twin: item %d: the session's changes moved while it was reviewed; reviewed again", j.it.ID)
-		j.deferMoved()
+		j.deferMoved(ctx)
 		return false
 	}
 	return true
@@ -579,7 +580,9 @@ func (j *job) headIsTree(ctx context.Context, round *db.ReviewRound) (bool, erro
 // checked only: the place is read again first (placeStill), and the park is
 // finished in a transaction that re-reads the round (checkRoundTx) — a tree,
 // place or branch that moved, or a round repointed meanwhile, waits
-// reviewWait (deferMoved) instead of parking on a stale diff.
+// reviewWait (deferMoved) instead of parking on a stale diff; a round the
+// owner sent or approved meanwhile is his (roundClosed: owner_first, the
+// session told nothing — the finish gate keys off his round now).
 func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place ReviewPlace, reason string) {
 	if !j.placeStill(ctx, round, place) {
 		return
@@ -591,6 +594,13 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 		if err := j.checkRoundTx(tx, round); err != nil {
 			return err
 		}
+		cur, err := j.t.d.DB.ReviewRoundTx(tx, round.ID)
+		if err != nil {
+			return err
+		}
+		if cur.Status != "open" {
+			return errRoundClosed
+		}
 		return j.finishTx(tx, o)
 	})
 	switch {
@@ -599,7 +609,9 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 	case errors.Is(err, errKindChanged):
 		j.release()
 	case errors.Is(err, errRoundMoved):
-		j.deferMoved()
+		j.deferMoved(ctx)
+	case errors.Is(err, errRoundClosed):
+		j.roundClosed(ctx, round.ID)
 	case err != nil:
 		j.fail(ctx, err)
 	default:
@@ -610,10 +622,11 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 // tellReviewPark tells the session of a review the twin just finished
 // parked, for any reason, that it waits for the owner (spec 2026-12-08 §3):
 // a code review that finish_session passes now, a document review to work
-// around. Other kinds tell nothing here. The result is recorded on the item
-// and logged when the line did not reach the session; it is never tried
-// again — a stopped session is pinged by the stall watch, whose ping asks
-// for finish_session.
+// around. Other kinds tell nothing here. The line goes once
+// (DeliverLineOnce: one the session cannot take now is dropped, never typed
+// later when it may be stale); the result is recorded on the item and logged
+// when the line did not reach the session — a stopped session is pinged by
+// the stall watch, whose ping asks for finish_session.
 func (j *job) tellReviewPark(ctx context.Context, reason string) {
 	var line string
 	switch j.it.Kind {
@@ -629,11 +642,11 @@ func (j *job) tellReviewPark(ctx context.Context, reason string) {
 	if j.it.SessionID == 0 {
 		return
 	}
-	delivery := j.t.d.Answerer.DeliverLine(ctx, j.it.SessionID, line)
+	delivery := j.t.d.Answerer.DeliverLineOnce(ctx, j.it.SessionID, line)
 	if err := j.t.d.DB.NoteWatchmanItemDelivery(j.it.ID, delivery); err != nil {
 		log.Printf("watchman twin: %v", err)
 	}
-	if delivery == askanswer.DeliveryNoSession || delivery == askanswer.DeliveryCannotType {
+	if delivery != askanswer.DeliverySubmitted && delivery != askanswer.DeliveryTyped {
 		log.Printf("watchman twin: item %d: the park line did not reach session %d (%s)", j.it.ID, j.it.SessionID, delivery)
 	}
 }
@@ -714,7 +727,7 @@ func (j *job) roundWritten(ctx context.Context, err error, roundID int64, line s
 	case errors.Is(err, errKindChanged):
 		j.release()
 	case errors.Is(err, errRoundMoved):
-		j.deferMoved()
+		j.deferMoved(ctx)
 	case errors.Is(err, errRoundClosed):
 		j.roundClosed(ctx, roundID)
 	case err != nil:

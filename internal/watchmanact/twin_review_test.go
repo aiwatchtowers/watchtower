@@ -975,6 +975,9 @@ func TestTwin_ReviewCodeKeptMovingParks(t *testing.T) {
 	if it.ParkReason != reasonKeptMoving {
 		t.Fatalf("park reason = %q", it.ParkReason)
 	}
+	if lines := e.lines(); len(lines) != 1 || lines[0] != codeParkLine(reasonKeptMoving) {
+		t.Fatalf("lines = %q, want the park line once", lines)
+	}
 	for _, r := range e.rounds() {
 		if r.Outcome == db.ReviewOutcomeApproved {
 			t.Fatalf("round %d approved", r.ID)
@@ -1196,6 +1199,69 @@ func TestTwin_ReviewDocParkTellsSession(t *testing.T) {
 	}
 	if status, _ := e.askAnswer(askID); status != "open" {
 		t.Fatalf("ask = %s, want it left open for the owner", status)
+	}
+}
+
+// A document review the owner answers while the twin decides is his: the
+// twin's park loses the race (owner_first) and nothing is told (WATCHMAN-02).
+func TestTwin_ReviewDocParkLosesToOwnerAnswer(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAsk(planDoc + "\nRename TestProj14_FinishGate.\n")
+	e.specReview(askID, "done", "", specResult(t))
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"verdict":"approved"}' WHERE id = ?`, askID)
+		e.must(err)
+		return docDecision(ChoiceOwner), nil
+	}
+	e.run()
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A round the owner sends while the twin decides is his: the twin's park
+// finishes owner_first and nothing is told (the finish gate keys off his
+// round now).
+func TestTwin_ReviewCodeParkLosesToOwnerRound(t *testing.T) {
+	e := newReviewEnv(t)
+	e.twin.d.PRBase = nil // the Approve parks: reasonPRBaseUnknown
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`UPDATE review_rounds SET status = 'sent' WHERE session_id = ? AND status = 'open'`, e.session)
+		e.must(err)
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	e.run()
+	if it := e.item(itemID); it.State != "done" || it.Outcome != OutcomeOwnerFirst || it.ParkReason != "" {
+		t.Fatalf("item = %s/%s %q, want owner_first, no park", it.State, it.Outcome, it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+}
+
+// A park line the session cannot take now (a permission prompt) is dropped,
+// never typed by a later delivery pass.
+func TestTwin_ReviewParkLineNeverHeld(t *testing.T) {
+	e := newReviewEnv(t)
+	e.twin.d.PRBase = nil
+	_, err := e.db.Exec(`UPDATE terminal_sessions SET agent_state = 'approval', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+	itemID := e.queueReview()
+	e.run()
+	if it := e.item(itemID); it.Outcome != OutcomeParked || it.Delivery != askanswer.DeliveryHeld {
+		t.Fatalf("item = %s %q, want parked with delivery held", it.Outcome, it.Delivery)
+	}
+	_, err = e.db.Exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(time.Now()), e.session)
+	e.must(err)
+	e.twin.d.Answerer.DeliverHeld(context.Background())
+	if n := e.port.delivered(); n != 0 {
+		t.Fatalf("%d lines typed later, want none", n)
 	}
 }
 
