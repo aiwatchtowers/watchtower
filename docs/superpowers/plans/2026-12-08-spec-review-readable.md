@@ -23,10 +23,10 @@
 
 ## Review Focus
 
-1. A chapter whose heading appears twice in the document (e.g. two "Tests" sections): each chapter pane shows its own text, because the text is cut by the result's `start`/`end` (Go `specreview.Chapters`), never looked up by heading; only the Discuss thread is shared (spec §4). Pinned in Task 2 (`testDuplicateHeadingChaptersShowTheirOwnText`) and Task 5 (`TestThreadContext_ChapterKeyDuplicateHeading`).
-2. The Intro (`ch:0`, a synthetic "Intro" heading the document does not have) and a plan's `### Task N:` chapters: both come from Go's `Chapters`, so the pane shows them as Go cut them. Pinned in Task 2 (`testIntroChapterRendersTextBeforeFirstHeading`) and Task 5 (`TestThreadContext_DocKeyListsPlanTasks`).
+1. A chapter whose heading appears twice in the document (e.g. two "Tests" sections): each chapter pane shows its own text, because chapters are matched to rendered headings in order (Go `specreview.Chapters`), never by a first-match lookup; only the Discuss thread is shared (spec §4). Pinned in Task 2 (`testDuplicateHeadingChaptersShowTheirOwnText`) and Task 5 (`TestThreadContext_ChapterKeyDuplicateHeading`).
+2. The Intro (`ch:0`, a synthetic "Intro" heading the document does not have) and a plan's `### Task N:` chapters: both come from Go's `Chapters`, matched in order to the full render. Pinned in Task 2 (`testChapterRangesFollowGoOrder`, `testPlanTaskChapters`) and Task 5 (`TestThreadContext_DocKeyListsPlanTasks`).
 3. A selection that runs past the chapter's end is impossible in the pane (the slice ends there); a stored comment whose quote spans two chapters shows in both and is sent once. Pinned in Task 2 (`testCrossChapterCommentSentOnce`).
-4. A chapter with no text under its heading, or whose render has not finished: the folded label stays; opened, it shows a progress view until the render lands, and "No text in this section" for an empty one; no Comment. Pinned in Task 2 (`testChapterPaneStates`).
+4. A chapter with no text under its heading, whose render has not finished, or whose heading the render cannot place: the folded label stays; opened, a progress view until the render lands, "No text in this section" for an empty one, the excerpt rendered read-only for an unplaced one; no Comment in any of them. Pinned in Task 2 (`testChapterPaneStates`).
 5. A closed (answered) ask: chapter comments shown read-only, no Comment on selection. Pinned in Task 2 (`testClosedAskChapterIsReadOnly`).
 
 ---
@@ -64,21 +64,25 @@
 - Test: `WatchtowerDesktop/Tests/Core/SpecReviewChapterTextTests.swift`, `WatchtowerDesktop/Tests/SpecReviewChapterCommentTests.swift`
 
 **Interfaces:**
-- Consumes: `SpecReviewChapterVM.excerpt` — already the result's `start`/`end` slice of the snapshot (UTF-8 bytes, Go `specreview.Chapters`: the Intro, `## ` chapters, a plan's `### Task N:`). No heading lookup in Swift.
+- Consumes: the result's chapters in order (`SpecReviewResult.Chapter`: key, heading, `start`/`end` in UTF-8 bytes, cut by Go `specreview.Chapters`: the Intro, `## ` chapters, a plan's `### Task N:`) and the whole snapshot rendered once per ask (`asks.reviewDocuments`, the **Read the spec** render). The chapter's text is a range of that one full render, so selections, anchors and highlights all live in full-document coordinates, exactly as under **Read the spec**.
 - Produces (in `WatchtowerCore`):
   - `package enum SpecReviewChapterText`
   - `static func folded(wordCount: Int) -> String` — `"Section text · \(wordCount) words"` (the heading is already the pane's title above it).
   - `static func wordCount(_ excerpt: Substring) -> Int` — whitespace-separated words, Markdown markers not counted as words.
-  - `enum PaneState: Equatable { case folded, loading, empty, text(RenderedDocument) }` and `static func paneState(expanded: Bool, excerpt: Substring, rendered: RenderedDocument?) -> PaneState` — folded while closed; `empty` for a whitespace-only excerpt; `loading` while `rendered` is nil; else `text`.
-  - `static func anchor(selection: NSRange, in chapter: RenderedDocument, heading: String) -> CommentAnchor?` — `OwnerAskReviewText.anchor(selection:in:)` on the chapter's rendered slice, its `heading` set to the nearest heading inside the slice before the selection, else `heading` (the chapter's).
-- Produces (Desktop): `struct SpecReviewChapterDocument: View` (`asks: OwnerAsksViewModel`, `ask: OwnerAsk`, `chapter: SpecReviewChapterVM`) — renders `chapter.excerpt` off the main actor (the `DocumentRendering` call `OwnerAskReviewDocuments` uses), cached per ask and chapter key; shows `paneState`; in `text`, `CommentableDocumentText` plus margin comments for every draft/answer comment whose anchor resolves inside this slice (`OwnerAskReviewText.range(of:in: slice)`); hint "Select text to comment" and Comment only when `isEditable(ask)` (`ask.answer == nil && ask.status == .open`).
+  - `static func ranges(of chapters: [SpecReviewResult.Chapter], in full: RenderedDocument) -> [String: NSRange]` — chapter key → its range in the full render. Walk the chapters in order, matching each (the Intro excepted) to the **next** rendered heading after the previous match whose title equals the chapter heading with Markdown code/emphasis markers stripped and whitespace collapsed; a chapter runs to the next matched chapter's start, or the end. The Intro runs from 0 to the first match. A chapter with no match is left out (sequential matching gives two "Tests" chapters their own ranges).
+  - `static func slice(_ full: RenderedDocument, _ range: NSRange) -> RenderedDocument` — text substring; runs clipped and shifted by `-range.location`; headings inside, shifted.
+  - `enum PaneState: Equatable { case folded, loading, empty, text(slice: RenderedDocument, range: NSRange), unplaced }` and `static func paneState(expanded: Bool, full: RenderedDocument?, range: NSRange?) -> PaneState` — `folded` while closed; `loading` while `full` is nil; `unplaced` when `range` is nil (the chapter's raw excerpt is shown rendered on its own, read-only, no comments); `empty` when the range holds only its heading line or whitespace; else `text`.
+  - Selections are shifted by `range.location` and anchored with `OwnerAskReviewText.anchor(selection:in: full)`; highlights are `OwnerAskReviewText.range(of:in: full)` intersected with `range` and shifted back.
+- Produces (Desktop): `struct SpecReviewChapterDocument: View` (`asks: OwnerAsksViewModel`, `ask: OwnerAsk`, `chapter: SpecReviewChapterVM`, `range: NSRange?`) — shows `paneState`; in `text`, `CommentableDocumentText` over the slice plus margin comments for every draft/answer comment whose full-render range intersects `range`; hint "Select text to comment" and Comment only when `isEditable(ask)` (`ask.answer == nil && ask.status == .open`). The synthetic **Other** chapter (`SpecReviewChapterVM.otherKey`, findings outside every chapter) gets no text pane at all.
 
-- [ ] **Step 1: Failing core tests** in `SpecReviewChapterTextTests`:
+- [ ] **Step 1: Failing core tests** in `SpecReviewChapterTextTests` (fixtures: a markdown snapshot and its Go-cut chapters written out by hand with byte offsets):
   - `testFoldedLabel` — `folded(wordCount: 240) == "Section text · 240 words"`; `wordCount("**Target:** board `#2`") == 3`.
-  - `testChapterPaneStates` — closed → `.folded`; open, `"  \n"` → `.empty`; open, nil render → `.loading`; open, rendered → `.text`.
-  - `testAnchorInSliceResolvesInFullDocument` — a doc with chapters "A" and "B" (Go cut, byte offsets in the fixture); an anchor made from a selection in B's rendered slice resolves with `OwnerAskReviewText.range(of:in: fullRendered)` to the same text, and its heading is "B".
-  - `testDuplicateHeadingChaptersShowTheirOwnText` — two "Tests" chapters with different text: each slice's rendered text is its own; an anchor made in the second resolves in the second's slice and not in the first's.
-  - `testIntroChapterRendersTextBeforeFirstHeading` — `ch:0` "Intro" excerpt renders, its anchor heading is "Intro".
+  - `testChapterPaneStates` — closed → `.folded`; nil full → `.loading`; nil range → `.unplaced`; a range holding only `## A` → `.empty`; else `.text`.
+  - `testChapterRangesFollowGoOrder` — chapters Intro, A, ``1. The recipe: `inputs:` ``, B: each range starts at its rendered heading (the Intro at 0) and ends at the next one's start.
+  - `testDuplicateHeadingChaptersShowTheirOwnText` — two "Tests" chapters with different text get two disjoint ranges, each holding its own text.
+  - `testPlanTaskChapters` — a plan with `### Task 1:` / `### Task 2:` chapters gets one range per task.
+  - `testChapterAnchorIsTheReadTheSpecAnchor` — a selection in chapter B's slice, shifted by B's range, gives an anchor equal (`==`) to the one `OwnerAskReviewText.anchor(selection:in: full)` gives for the same full-render range, and `range(of:in: full)` returns that exact range (place, not just text) — also when the same quote occurs in chapter A.
+  - `testUnmatchedChapterIsUnplaced` — a chapter whose heading the render does not have is left out of `ranges`.
 - [ ] **Step 2:** `make test-swift FILTER=SpecReviewChapterTextTests` → FAIL (type missing).
 - [ ] **Step 3:** Implement `SpecReviewChapterText`.
 - [ ] **Step 4:** Same command → PASS.
@@ -87,7 +91,7 @@
   - `testChapterCommentIsInTheAnswer` — `SpecReviewAnswer` output contains its body once.
   - `testCrossChapterCommentSentOnce` — a draft comment (made under Read the spec) whose quote spans A's end and B's start: the answer lists it once.
   - `testClosedAskChapterIsReadOnly` — `isEditable` false for an answered ask.
-- [ ] **Step 6:** Run, FAIL; implement `SpecReviewChapterDocument`; wire it into `SpecReviewChaptersView.detail` above the findings; delete `SpecReviewExcerpt`.
+- [ ] **Step 6:** Run, FAIL; implement `SpecReviewChapterDocument`; compute `ranges` once per rendered ask in `SpecReviewChaptersView` and pass each chapter its range; wire it above the findings (not for **Other**); delete `SpecReviewExcerpt`.
 - [ ] **Step 7:** `make test-swift FILTER='SpecReviewChapterTextTests|SpecReviewChapterCommentTests|SpecReviewModelTests|SpecReviewViewTests'` → PASS; `make lint-swift` clean.
 - [ ] **Step 8:** Commit `feat(spec-review): rendered chapter text with margin comments (#2685)`.
 
