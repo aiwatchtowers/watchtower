@@ -1,14 +1,14 @@
-# Automation start form (and hotkeys, pending) — Implementation Plan
+# Automation keyboard launcher and start form — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** A recipe may declare a start form (`inputs:`); every manual run on the Mac and the iPhone (palette, tray, card Run now, workbench ⚡, Inbox Run Now, Rerun, Dry run) first shows the form, and the values reach the script as `trigger.input`. Hotkeys (spec §3.2) are a stub until ask #2170 is answered.
+**Goal:** A recipe may declare a start form (`inputs:`); every manual run on the Mac and the iPhone (palette, tray, card Run now, workbench ⚡, Inbox Run Now, Rerun, Dry run) first shows the form, and the values reach the script as `trigger.input`. On the Mac a global leader (default ⌥Space) opens a ⌘K-like launcher where 1–3 keys start an automation (spec §3.2, ask #2170).
 
 **Architecture:** The schema is parsed once in Go (`internal/automations/inputs.go`), hashed into `approval_hash` only when present, and indexed into `automations.inputs_json`; every reader (CLI, Desktop, hub, tower) reads that column. Values travel as one JSON object (`automation_runs.input_json`), validated by one Go function `ValidateInput` at every entry (CLI, hub handler, tower Run Now) and again at claim against the run's snapshot. The Mac goes through one `AutomationRunLauncher` (WatchtowerCore) with an App-side `NSPanel` presenter; the phone uses one sheet for the workbench list and Inbox Run Now.
 
 **Tech Stack:** Go 1.26 (goose migration, cobra CLI, hub handlers, tower interface), SwiftUI/AppKit (WatchtowerCore + App), WatchtowerKit, WatchtowerInterface (generated), WatchtowerMobile (xcodegen).
 
-**Spec:** `docs/superpowers/specs/2026-12-08-automation-hotkeys-and-start-form-design.md` (approved, asks #2163, #2166). Board #2683. Mockup: `docs/design/mockups/automation-start-form/index.html`.
+**Spec:** `docs/superpowers/specs/2026-12-08-automation-hotkeys-and-start-form-design.md` (approved, asks #2163, #2166, #2168; §3.2 from ask #2170, re-review ask #2174). Board #2683. Mockup: `docs/design/mockups/automation-start-form/index.html`.
 
 ## Global Constraints
 
@@ -21,7 +21,7 @@
 - D5: a run with input is never coalesced; `--input` always wins over `--rerun-of`'s copy (D8); a new form opens with defaults (D10); a rerun form is prefilled by `StartFormPrefill` (D8).
 - `run --json` keys unchanged; `show --json` gains `inputs` (array, `[]`); `runs --json` gains `input` (object or `null`); `validate --json` gains `inputs` (plan addition for the editor's Dry run). Additive only.
 - Input is never written to the knowledge index or any table other than the run row and its journal.
-- No hotkey code in this plan (`GlobalHotKey`, `GlobalHotKeyCenter`, recorder, `QuickRunCenter.Origin.hotkey`): Task 6 owns it after ask #2170.
+- Only Task 6 touches hotkey code (`GlobalHotKey` → `GlobalHotKeyCenter`, leader, key sequences, launcher); the only global hotkeys are the leader and Quick Capture's ⌃⌥D.
 - Public repo: fixtures and shots use neutral samples (`acme`, `ACME`, `example.com`).
 - Inner loop only per task (`go test ./internal/<pkg>`, `go test ./cmd -run …`, `make test-swift FILTER=…`, `make kit-test FILTER=…`, `make interface-test FILTER=…`, `make mobile-test MOBILE_FILTER=…`, `make lint-diff`, Swift tasks also `make lint-swift`). The full gate runs per phase by the controller. Tests never wait on wall-clock (test clocks, fakes); a test that spawns a process reaps its process group in `t.Cleanup`.
 - Review checklist for implementers and reviewers: `docs/review/review-rules.md` (Go sections + "Swift / Desktop conventions" for Swift tasks), `docs/design/desktop-style-guide.md` for Mac views, `docs/inventory/automations.md` AUTO-06/AUTO-09.
@@ -222,7 +222,7 @@ Depends on: Task 4
 
 **Interfaces:**
 - Consumes: Task 4's `AutomationRunLauncher`, `StartFormModel`, `StartFormPresenting`, `StartFormSubject`, `Automation.inputs`, `AutomationRun.input`.
-- Produces: `QuickRunRow.inputs: [StartFormField]`; `AutomationHeaderButton.hasInputs: Bool`; `AutomationStartFormPanel` (App) — Task 6 reuses it for hotkey presses.
+- Produces: `QuickRunRow.inputs: [StartFormField]`; `AutomationHeaderButton.hasInputs: Bool`; `AutomationStartFormPanel` (App) — Task 6 reuses it for launcher presses.
 
 - [ ] **Step 1: Write the failing tests**
   - `QuickRunCenterTests.testInputsRecipeRunsThroughForm`: a runnable row with inputs and `asksFirst == true` → no `pendingConfirm`, presenter shown once, submit → `.started`, watch registered with the right origin.
@@ -248,11 +248,47 @@ Depends on: Task 4
 
 ---
 
-### Task 6: Hotkeys — pending ask #2170
+### Task 6: Keyboard launcher — leader + key sequences (spec §3.2, D11)
 
 Depends on: Task 5
 
-The controller writes this task after the owner answers ask #2170 (direct combos vs a leader key + key sequence with a which-key HUD); until then no task touches `GlobalHotKey` or adds hotkey storage, recorder or HUD code.
+**Files:**
+- Create: `WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/AutomationKeySequences.swift` (storage + conflict rules), `WatchtowerDesktop/Sources/WatchtowerCore/Services/Automations/KeyLauncherModel.swift` (pure matcher/selection), `WatchtowerDesktop/Sources/App/GlobalHotKeyCenter.swift` (replaces `GlobalHotKey.swift`), `WatchtowerDesktop/Sources/App/KeyLauncherPanel.swift` (`NSPanel` presenter), `WatchtowerDesktop/Sources/Views/Automations/KeyLauncherView.swift`, `WatchtowerDesktop/Sources/Views/Automations/AutomationKeysRow.swift`
+- Modify: `Sources/App/TrayAppDelegate.swift` (⌃⌥D through the center), `Sources/WatchtowerCore/Services/Automations/QuickRunCenter.swift` (`Origin.keys`), `Sources/Views/Automations/AutomationCardView.swift` (Keys row), `Sources/Views/Settings/GeneralSettings.swift` ("Automation leader key" row, recorder through a local `NSEvent` monitor), `Sources/Views/Common/KeyboardShortcutsView.swift` (lists the leader), `AutomationsViewModel.swift` (prune on the `allIDs` read, next to `AutomationFailureWatch`)
+- Delete: `WatchtowerDesktop/Sources/App/GlobalHotKey.swift`
+- Test: `WatchtowerDesktop/Tests/Core/AutomationKeySequencesTests.swift`, `KeyLauncherModelTests.swift`, `LeaderHotKeyTests.swift` (App target tests, fake registrar)
+
+**Interfaces:**
+- Consumes: Task 5's `QuickRunCenter.activate(_:origin:)` with the start form, `QuickRunCatalog` rows (`QuickRunRow`, its runnable/dimmed state and reasons).
+- Produces:
+  - `package struct KeyCombo: Codable, Equatable, Sendable { keyCode: UInt32; modifiers: UInt32 }` (Carbon values); `KeyCombo.defaultLeader` = ⌥Space (`kVK_Space`, `optionKey`).
+  - `package final class AutomationKeySequences` — `init(defaults: UserDefaults, databasePath: String)`; keys `automations.keySequences` (`[String: String]`, key `<database path>|<automation id>`) and `automations.leaderKey` (`KeyCombo` JSON, or the string `"off"`; absent = `defaultLeader`); `func sequence(for id: Int64) -> String?`; `func set(_ seq: String?, for id: Int64, names: [Int64: String]) throws(KeySequenceError)`; `func all() -> [Int64: String]`; `func prune(keeping ids: Set<Int64>)`; `var leader: KeyCombo?` (nil = off); `func setLeader(_ combo: KeyCombo?) throws(KeySequenceError)`.
+  - `package enum KeySequenceError: Error, Equatable { case invalid; case duplicate(name: String); case prefix(other: String, name: String); case reservedLeader }` — messages `Use 1–3 letters or digits`, `Already starts <name>`, `<a> is the start of <b> (<name>)` (either direction), `Used by Watchtower` (⌃⌥D, ⌃⌘R, ⌥⌘0 and `KeyboardShortcutsView`'s list; a leader without ⌘/⌃/⌥ is `invalid`).
+  - `@MainActor @Observable package final class KeyLauncherModel` — `init(rows: [KeyLauncherRow])`; `typed: String`; `var visible: [KeyLauncherRow]` (all rows, sorted by sequence) with `func state(of row) -> .match(litCount: Int) | .dimmed`; `selection: Int64?`; `func type(_ ch: Character) -> Action?`, `backspace()`, `moveSelection(by:)`, `confirm() -> Action?`, `cancel() -> Action`; `enum Action: Equatable { case activate(QuickRunRow), close, shake }`. A typed key that matches no row returns `.shake` and leaves `typed` unchanged; the full sequence of one row returns `.activate(row)` (QuickRunCenter decides run / open card / open run, as for the palette).
+  - `package struct KeyLauncherRow: Equatable { row: QuickRunRow; sequence: String }`.
+  - `@MainActor final class GlobalHotKeyCenter` (App) — one `InstallEventHandler`, signature `'WTHK'`; `func register(_ combo: KeyCombo, handler: @escaping () -> Void) -> Registration?` (nil when `RegisterEventHotKey` fails), `Registration.unregister()`; dispatch on `EventHotKeyID.id`. A `HotKeyRegistering` protocol wraps it so `LeaderHotKeyTests` can use a fake.
+  - `QuickRunCenter.Origin.keys` — watched and notified like `.palette`.
+
+- [ ] **Step 1: Write the failing tests**
+  - `AutomationKeySequencesTests`: `testValidSequences` (`"r"`, `"dt"`, `"a1z"` ok; `""`, `"abcd"`, `"D"` normalised to `"d"`, `"é"`/`" "`/`"-"` → `.invalid`); `testDuplicateAndPrefixRefused` (with 5→`"dt"` (Deploy test): `"dt"` → `.duplicate(name: "Deploy test")`, `"d"` → `.prefix(other: "dt", name: "Deploy test")`, `"dts"` → `.prefix`; `"ds"` ok); `testDeletedAutomationIsPruned` (`prune(keeping: [5])` drops 6's entry, keys of another database path untouched); `testLeaderDefaultsAndOff` (absent → ⌥Space, `setLeader(nil)` → stored `"off"`, ⌃⌥D → `.reservedLeader`, plain `A` → `.invalid`); `testHandEditedDuplicateKeepsLowestID` (map with 5 and 9 both `"r"` → `all()` keeps 5's, 9 reported `.duplicate`).
+  - `KeyLauncherModelTests` (rows `r` Release, `ds` Deploy stage, `dt` Deploy test, `m` Mail digest disabled): `testPrefixHighlightsAndFullSequenceRuns` (type `d` → `ds`/`dt` `.match(litCount: 1)`, `r`/`m` `.dimmed`, no action; type `t` → `.activate(Deploy test row)`); `testNoMatchKeepsTypedKeys` (`d` then `x` → `.shake`, `typed == "d"`); `testBackspace`; `testArrowsAndReturnPickRow` (↓↓ ↩ → `.activate` of the second visible match); `testDimmedRowOpensCard` (`m` → `.activate(row)` whose row is the disabled one — QuickRunCenter's existing rule opens the card; assert through `QuickRunCenterTests`-style fake that the CLI saw no `run`); `testCancelRunsNothing` (`cancel()` → `.close`, no activate); `testEmptyState` (no rows → `visible.isEmpty`).
+  - `LeaderHotKeyTests`: `testRegisterFailureIsShown` (fake registrar returns nil → `leaderStatus == .taken`, the card Keys row and the Settings row read `⌥Space is taken by another app — change the leader in Settings`; a later `setLeader` retries); `testLeaderPressOpensLauncherOnce` (second press while open closes it); `testQuickCaptureStillRegistered` (⌃⌥D registered through the same center, its handler opens Quick Capture).
+
+- [ ] **Step 2: Run to verify failure** — `make test-swift FILTER='AutomationKeySequencesTests|KeyLauncherModelTests|LeaderHotKeyTests'` → FAIL (build errors).
+
+- [ ] **Step 3: Implement** `KeyCombo`, `AutomationKeySequences`, `KeyLauncherModel` in WatchtowerCore (no AppKit), then `GlobalHotKeyCenter` (moves `GlobalHotKey`'s Carbon code; one handler; check `hotKeyID.signature` and dispatch by `id`), switch `TrayAppDelegate` to it, delete `GlobalHotKey.swift`.
+
+- [ ] **Step 4: Implement the launcher panel** — `NSPanel` (`.nonactivatingPanel`, `canBecomeKey == true`, floating, top-centre of the screen with the key window or the mouse, width 560), hosting `KeyLauncherView` (DesignKit: key chips lit up to `litCount`, name, workbench or "Personal", the palette's hint texts, dimmed rows at reduced opacity, selection highlight, shake on `.shake`, empty state `No key sequences yet — set Keys on an automation's card` + **Open Automations**). Keys reach the model through the panel's `keyDown` (local, no TCC). Esc, `resignKey` (click outside) and the leader again close it. `.activate(row)` closes the panel first, then calls `QuickRunCenter.activate(row, origin: .keys)` (Task 5's form panel appears for a recipe with inputs).
+
+- [ ] **Step 5: Wire** the Keys row on the card (`AutomationKeysRow`: text field 1–3 chars, **Clear**, the `KeySequenceError` message or the leader-taken line under it, shows `⌥Space then w r` when set), the Settings leader row (record / **Turn off**), the pruning call, and the `UserDefaults` change observation that re-registers the leader and refreshes open launchers.
+
+- [ ] **Step 6: Run** Step 2's command → PASS; plus `make test-swift FILTER='QuickRunCenterTests|TrayRunAutomationMenuTests|RunAutomationCommandTests|RunAutomationShortcutTests|AutomationsViewModelTests'`. `make lint-swift` clean.
+
+- [ ] **Step 7: Shots.** `DesignShotCatalog`: `automation-key-launcher` (typed `d`, light), `automation-key-launcher-dark`, `automation-key-launcher-empty`, `automation-keys-row` (set, prefix refusal, leader taken). They join Task 5's owner review ask if Task 5's has not been filed yet; otherwise a second review ask with these shots.
+
+- [ ] **Step 8: Manual check (controller, at the phase gate):** ⌥Space from another app (Finder, Terminal) opens the launcher over it and typing reaches it without an Accessibility prompt; a run with a form shows the form over the same app.
+
+- [ ] **Step 9: Commit** — `feat(desktop): automation key launcher — leader and key sequences (#2683)`.
 
 ---
 
@@ -353,7 +389,7 @@ Depends on: Task 7
 
 ### Task 10: Docs, inventory, user guide
 
-Depends on: Task 5, Task 7, Task 8, Task 9 (and Task 6 when it lands)
+Depends on: Task 5, Task 6, Task 7, Task 8, Task 9
 
 **Files:**
 - Modify: `docs/features/automations.md` (section "Start form": schema, `inputs_json`/`input_json`, `ValidateInput` and its four callers, claim-time check, D5/D8/D10/D12, the Mac launcher and panel, the phone sheet, hub/tower params), `docs/features/README.md` (the automations summary names `inputs_json`, `input_json`, migration 00218, `--input`, error_kind `input`), `docs/inventory/automations.md` (AUTO-06: `inputs` is a hashed field, guard `TestApprovalFields_OrderAndCanonicalValues` + `TestApprovalHash_InputsGoldenCanonicalBytes`; AUTO-09: "except a Reply press or a run with input", the hub queues a new run for a recipe with inputs, guard `TestRun_InputIsNeverCoalesced`, `TestAutomationRunWithInputQueuesWhileOneIsActive`), any note that pins the workbench slice or `AutomationRunParams` (`grep -rln 'automation_run\|AutomationRunParams' docs/features`)
