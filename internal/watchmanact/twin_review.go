@@ -31,8 +31,8 @@ import (
 // diff (review_code, queued by finish_session) gets a review round — one
 // design comment sent as changes, or an Approve. A change to a behavior
 // contract or a guard test (ProtectedDoc, ProtectedChange) is the twin's to
-// decide: its situation carries the contract fact line and its options the
-// owner choice (spec 2026-12-08-watchman-reaches-the-goal §1). Before any
+// decide: the item carries the contract fact line (Fact, which the model
+// reads first) and its options the owner choice (spec 2026-12-08-watchman-reaches-the-goal §1). Before any
 // Approve Go parks a diff too large to check, a PR base it cannot read and a
 // round with no head; an Approve queues the merge step (merge.go) in its own
 // transaction.
@@ -166,11 +166,11 @@ func (j *job) putBack(moved bool) {
 
 // decideReviewDoc is a spec or plan review ask: it waits while the review
 // runs or its author loop is open, then decides approve or changes (or
-// owner, when the document may change a contract: its fact line goes into
-// the situation) over the review's findings, and answers the verdict with
+// owner, when the document may change a contract: its fact line is the
+// item's Fact) over the review's findings, and answers the verdict with
 // the twin's marks (AnswerMarks) in one transaction.
 func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
-	row, err := j.t.d.DB.GetSpecReview(j.ask.ID)
+	row, err := readSpecReview(j.t.d.DB, j.ask.ID)
 	switch {
 	case errors.Is(err, db.ErrSpecReviewNotFound):
 		row = nil
@@ -178,7 +178,7 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		j.fail(ctx, err)
 		return
 	}
-	if row != nil && (row.Status == "queued" || row.Status == "running" || row.Loop == "author") {
+	if reviewBusy(row) {
 		j.deferItem()
 		return
 	}
@@ -220,6 +220,31 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		ans.Comments = base.Comments
 	}
 	j.answer(ctx, &askanswer.AnswerRequest{Answer: ans, Marks: marks}, j.outcome(outcome))
+}
+
+// readSpecReview reads an ask's spec review (a seam: tests make a later read
+// fail).
+var readSpecReview = (*db.DB).GetSpecReview
+
+// reviewBusy reports a spec review the twin waits for: queued, running or
+// in its author loop (nil: no review, nothing to wait for).
+func reviewBusy(row *db.SpecReview) bool {
+	return row != nil && (row.Status == "queued" || row.Status == "running" || row.Loop == "author")
+}
+
+// loopReopened re-reads, right before a document review's park, whether its
+// spec review is busy again (spec 2026-12-08-watchman-held-handover §4): a
+// park would leave a card for a review the loop hides. A failed read says
+// no, so the park goes (fail closed).
+func (j *job) loopReopened() bool {
+	row, err := readSpecReview(j.t.d.DB, j.it.RefID)
+	if err != nil {
+		if !errors.Is(err, db.ErrSpecReviewNotFound) {
+			log.Printf("watchman twin: item %d: re-reading the spec review before the park: %v", j.it.ID, err)
+		}
+		return false
+	}
+	return reviewBusy(row)
 }
 
 // reviewFindings decodes a finished review's result and, when its author
@@ -356,8 +381,8 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	fact := contractFact(place)
 	dec, err := t.d.Decide(ctx, watchman.Item{
 		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode,
-		Options: withOwner(ReviewOptions, fact), Contract: fact != "",
-		Situation: watchman.Redact(reviewSituation(it.Question, place, fact)), DecidedBefore: j.now(),
+		Options: withOwner(ReviewOptions, fact), Contract: fact != "", Fact: fact,
+		Situation: watchman.Redact(reviewSituation(it.Question, place)), DecidedBefore: j.now(),
 	})
 	if err != nil {
 		j.decideFailed(ctx, err)
@@ -486,14 +511,11 @@ func (j *job) roundFor(place ReviewPlace) (*db.ReviewRound, error) {
 	return &r, nil
 }
 
-// reviewSituation is what the model reviews: the contract fact line (when
-// any, right after the first line, so the clip never drops it), the
-// session's summary, the reviewer's AI overview and the diff stat.
-func reviewSituation(summary string, place ReviewPlace, fact string) string {
+// reviewSituation is what the model reviews: the session's summary, the
+// reviewer's AI overview and the diff stat. The contract fact line is the
+// item's Fact, which the model reads first and the clip never reaches.
+func reviewSituation(summary string, place ReviewPlace) string {
 	parts := []string{"A coding session finished and asks for a review of its changes."}
-	if fact != "" {
-		parts = append(parts, fact)
-	}
 	if s := strings.TrimSpace(summary); s != "" {
 		parts = append(parts, "The session's summary:\n"+s)
 	}
@@ -637,7 +659,7 @@ func (j *job) tellReviewPark(ctx context.Context, reason string) {
 	switch j.it.Kind {
 	case "review_code":
 		line = "Watchman: the review of your changes waits for the owner (" + reason +
-			"). finish_session passes now — call it, with handover_ask_id for anything left."
+			"). finish_session passes now — call it unless you already did, with handover_ask_id for anything left."
 	case "review_doc":
 		line = fmt.Sprintf("Watchman: the review of ask #%d waits for the owner (%s). Keep working on what does not depend on it.",
 			j.it.RefID, reason)

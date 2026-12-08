@@ -90,15 +90,33 @@ func questionAnswer(q asks.Question, text string) asks.QuestionAnswer {
 }
 
 // optionLabel is the label of q's option text names (spaces around it
-// ignored).
+// ignored), in the label's own spelling: an exact match, else the single
+// one equal in another case (watchman.OfferedOption).
 func optionLabel(q asks.Question, text string) (string, bool) {
-	text = strings.TrimSpace(text)
+	labels := make([]string, 0, len(q.Options))
 	for _, o := range q.Options {
-		if strings.TrimSpace(o.Label) == text {
-			return o.Label, true
+		labels = append(labels, o.Label)
+	}
+	return watchman.OfferedOption(labels, text)
+}
+
+// answersOwner reports a reply to several questions whose answer to one of
+// them is the owner choice ("Q1: owner"); a reply that does not split into
+// the questions' answers says no (mapping refuses it later).
+func answersOwner(p asks.Payload, choice string) bool {
+	if len(p.Questions) < 2 {
+		return false
+	}
+	byQuestion, err := splitPerQuestion(p.Questions, strings.TrimSpace(choice))
+	if err != nil {
+		return false
+	}
+	for _, a := range byQuestion {
+		if isOwner(a) {
+			return true
 		}
 	}
-	return "", false
+	return false
 }
 
 // splitPerQuestion reads the "<question>: <answer>" lines into the answer of
