@@ -512,7 +512,8 @@ final class SessionChatWiringTests: XCTestCase {
         releases.forEach { $0.resume() }
     }
 
-    /// The kept copy held behind a partial record ages out: the recheck shows the partial record, never the copy again.
+    /// The kept copy held behind a partial record ages out while the tail's own kept row is still young: the
+    /// held copy's age decides, the recheck shows the partial record and never holds the copy again.
     func testAHeldKeptCopyAgesOutToThePartialRecord() async throws {
         let clock = MutableClock()
         let demo = try await DemoReplica.make(self, now: now) { clock.now }
@@ -526,16 +527,44 @@ final class SessionChatWiringTests: XCTestCase {
         model.appeared()
         try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
         model.newestBubbleAppeared()
-        try await demo.sendPartialChat(now: now)
+        // The tail comes a day before the shown copy's limit, so its own kept row is fresh when that copy ages out.
+        clock.advance(KeptChats.maxAge - 86_400)
+        try await demo.sendPartialChat(now: clock.now)
         try await pollBounded({ chatRequester.timings.last != nil }, "the tail never arrived")
         XCTAssertEqual(model.chat?.entries.count, 5, "held over the tail")
 
-        clock.advance(KeptChats.maxAge + 1)
+        clock.advance(86_400 + 1)
+        let store = demo.store
+        let stamp = try await store.reader.read { try store.keptChatStamp(recordName: "session_chat-11", from: $0) }
+        XCTAssertNotNil(stamp, "the tail's kept row is still inside the limit")
         releases.forEach { $0.resume() }
         releases = []
         try await pollBounded({ model.keptAt == nil }, "the aged copy stayed held")
         XCTAssertEqual(model.chat?.partial, true, "the partial record shows")
         XCTAssertEqual(model.chat?.entries.map(\.id), ["e5"])
+        model.disappeared()
+        releases.forEach { $0.resume() }
+    }
+
+    /// A recheck that finds the copy still inside its limit (the clock moved back) leaves it and arms one more.
+    func testARecheckThatKeepsTheCopyArmsAnother() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        var releases: [CheckedContinuation<Void, Never>] = []
+        var rechecks = 0
+        let model = SessionChatViewModel(
+            sessionID: 11, agentID: nil, store: demo.store, requester: requester(Spy()),
+            sleep: { interval in // swiftlint:disable:this trailing_closure
+                if interval > SessionChatViewModel.waitLimit { rechecks += 1 }
+                await withCheckedContinuation { releases.append($0) }
+            }
+        )
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil && rechecks == 1 }, "no recheck armed")
+        releases.forEach { $0.resume() }
+        releases = []
+        try await pollBounded({ rechecks == 2 }, "the recheck did not arm another")
+        XCTAssertNotNil(model.keptAt, "the copy stays")
         model.disappeared()
         releases.forEach { $0.resume() }
     }

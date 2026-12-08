@@ -419,8 +419,6 @@ final class HubSession {
     /// The boot (seed or engine start, first fetch, recovery) is done.
     @ObservationIgnored private(set) var isBootstrapped = false
     @ObservationIgnored private var stopped = false
-    /// Set by `freeze(as:)`: the Mac removed this phone, so its index passes keep no chat (FEED-06).
-    @ObservationIgnored private var frozen = false
     /// The phone's key store for this hub (relay client Phase 5): the merge, the offer and the clear go through its
     /// `updateHubLink`. nil without device keys (the session seals nothing).
     @ObservationIgnored private let keyStore: (any PhoneKeyStore)?
@@ -1485,8 +1483,8 @@ final class HubSession {
     /// the Keychain (`keysMerged`).
     func indexStoredRows() {
         do {
-            // A frozen hub still opens its rows (the replica stays readable) but keeps no chat copy.
-            let indexed = try store.indexPending(keepsChats: !frozen)
+            // A frozen hub still opens its rows (the replica stays readable); its store keeps no chat copy (FEED-06).
+            let indexed = try store.indexPending()
             // Slices that sat unopened until a key arrived are seen now, not when they were stored.
             store.stampLatencyEffects(of: indexed, at: Date())
             if indexed.contains(where: { $0.kind == .deviceGrant }) {
@@ -2043,10 +2041,10 @@ final class HubSession {
     /// the Mac removed takes, live (its own device) or booted from its
     /// registry row (built with none, so nothing can send before this).
     func freeze(as device: LinkedDevice?) async {
-        frozen = true
         await shutDown()
         await setLinkedDevice(device, writesAllowed: false)
-        // FEED-06: the kept chats leave with the hub's data; the Mac removed this phone, so none stays readable.
+        // FEED-06: the kept chats leave with the hub's data; the Mac removed this phone, so none stays readable. The
+        // store keeps none from here on, a fetch still in flight included.
         do {
             try store.dropAllKeptChats()
         } catch {

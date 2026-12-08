@@ -38,7 +38,7 @@ final class WorkchatAgentsTests: XCTestCase {
         XCTAssertEqual(WorkchatAgents(entries: [marker("d1", "finished")], sessionID: 3, isKept: true).badge, .done(1))
         XCTAssertNil(WorkchatAgents(entries: [owner("o1")], sessionID: 3, isKept: true).badge)
         XCTAssertEqual(WorkchatAgents(entries: entries, sessionID: 3).badge, .working(1), "the fresh record keeps it")
-        XCTAssertEqual(WorkchatAgentsText.badgeValue(.listed), "as of the kept chat")
+        XCTAssertEqual(WorkchatAgentsText.badgeValue(.listed), "running, as of the kept chat")
     }
 
     func testOnlyDoneBadgeAndOpen() {

@@ -97,7 +97,7 @@ enum WorkchatAgentsText {
         switch badge {
         case let .working(n): "\(n) working"
         case let .done(n): "\(n) done"
-        case .listed: "as of the kept chat"
+        case .listed: "running, as of the kept chat"
         }
     }
 }

@@ -341,7 +341,8 @@ final class SessionChatViewModel {
         guard shown, keptExpiryAt != keptAt else { return }
         keptExpiry?.cancel()
         keptExpiryAt = keptAt
-        let delay = max(0, keptAt.addingTimeInterval(KeptChats.maxAge).timeIntervalSinceNow)
+        // The store's clock decides, as the read that follows does.
+        let delay = max(0, store.keptChatRemaining(keptAt: keptAt))
         let sleep = sleep
         keptExpiry = Task { [weak self] in
             await sleep(delay)
@@ -371,6 +372,8 @@ final class SessionChatViewModel {
             let aged = keptAt.map { store.keptChatIsExpired(keptAt: $0) } ?? true
             if aged { holdsKept = false }
             show(read, recordName: recordName, mayHold: !aged)
+            // Still on screen (the clock moved back, so it is not aged yet): one more recheck for what it has left.
+            if let keptAt { scheduleKeptExpiry(keptAt) }
         } catch {
             Self.logger.warning("kept chat recheck failed: \(String(describing: error), privacy: .public)")
         }
