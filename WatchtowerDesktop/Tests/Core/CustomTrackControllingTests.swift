@@ -83,6 +83,33 @@ final class CustomTrackControllingTests: XCTestCase {
         XCTAssertEqual(try row(track.id), before, "the Mac wrote nothing itself")
     }
 
+    /// D15: a watch's scan while a start form is up brings that form
+    /// forward and queues nothing; the card hears "Finish this form first".
+    func testRecipeScanWhileAFormIsUpQueuesNothing() async throws {
+        let track = try customTrack()
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE tracks SET automation_id = 42 WHERE id = ?", arguments: [track.id])
+        }
+        let fetched = try await pool.read { db in try TrackQueries.fetchByID(db, id: track.id) }
+        let bound = try XCTUnwrap(fetched)
+        let runner = FakeCLIRunner(stdout: Data(#"{"run_id":3,"coalesced":false,"daemon_running":true}"#.utf8))
+        let direct = DirectCustomTrackControls(tower: FakeScreenTower(), scanService: TrackScanService(runner: runner))
+        var gated = 0
+        let controls = RecipeCustomTrackControls(cli: AutomationsCLI(runner: runner), formIsUp: {
+            gated += 1
+            return true
+        }, direct: direct)
+
+        do {
+            try await controls.scan(bound, from: nil)
+            XCTFail("a scan behind an open form must not start")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, StartFormModel.finishFirstNotice)
+        }
+        XCTAssertEqual(gated, 1)
+        XCTAssertEqual(runner.invocations, [])
+    }
+
     /// C3's controls: a bound track drives its watch recipe through the CLI
     /// (instruction, collecting, scans, the recipe's delete); Stop watching,
     /// its undo and the track's delete are the tower's, which turns the

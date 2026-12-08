@@ -283,7 +283,7 @@ func TestListAutomationOutputs_OrderedByChangedAt(t *testing.T) {
 func TestMigration00182_BackfillsWrittenAndChangedAt(t *testing.T) {
 	d := openTestDB(t)
 	require.NoError(t, gooseDownTo(d.DB, "migrations", 181))
-	a := seedAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
+	a := seedOldSchemaAutomationRow(t, d, "digest", "/acme/automations/digest.md", "h1")
 	_, err := d.Exec(`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, ?, 'manual', 'succeeded')`, a)
 	require.NoError(t, err)
 	_, err = d.Exec(`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, created_at, read_at) VALUES

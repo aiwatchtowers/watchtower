@@ -5,9 +5,10 @@ import Foundation
 /// recipe.go`), every string a YAML double-quoted scalar; `splice` swaps the
 /// leading `---…---` block of a recipe and keeps the rest byte-identical.
 /// Comments inside the old frontmatter are not kept (v1 limit, said in the
-/// form, under its fields). Go parses what `render` writes: the shared fixture
-/// `internal/automations/testdata/recipes/swift_written.md` is pinned on both
-/// sides (`RecipeFrontmatterTests`, `TestRecipe_ParsesSwiftWrittenFrontmatter`).
+/// form, under its fields), except inside its `artifacts:` and `inputs:`,
+/// which `splice` carries over verbatim. Go parses what `render` writes: the
+/// shared fixture `internal/automations/testdata/recipes/swift_written.md` is
+/// pinned on both sides (`RecipeFrontmatterTests`, `TestRecipe_ParsesSwiftWrittenFrontmatter`).
 package struct RecipeFrontmatter: Equatable, Sendable {
     package enum Trigger: Equatable, Sendable {
         case schedule(String)
@@ -177,12 +178,17 @@ package struct RecipeFrontmatter: Equatable, Sendable {
 
     /// `recipeText` with its leading frontmatter block replaced by
     /// `render(f)`; the bytes after the closing `---` line are kept as they
-    /// are. A text without a frontmatter block gets one in front.
+    /// are. The old block's `artifacts:` and `inputs:` (the start form), which
+    /// the form does not edit, are carried over verbatim before the closing
+    /// `---`. A text without a frontmatter block gets one in front.
     package static func splice(_ f: Self, into recipeText: String) -> String {
         var f = f
         if f.summary == nil { f.summary = summary(in: recipeText) }
         guard let end = frontmatterEnd(recipeText) else { return render(f) + recipeText }
-        return render(f) + recipeText[end...]
+        let kept = FrontmatterKeptKeys.text(in: recipeText[..<end])
+        let rendered = render(f)
+        guard !kept.isEmpty else { return rendered + recipeText[end...] }
+        return String(rendered.dropLast("---\n".count)) + kept + "---\n" + recipeText[end...]
     }
 
     /// The top-level `summary:` of the recipe's frontmatter (double-quoted,

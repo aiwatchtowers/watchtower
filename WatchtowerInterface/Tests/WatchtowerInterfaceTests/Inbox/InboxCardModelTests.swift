@@ -103,4 +103,16 @@ final class InboxCardModelTests: XCTestCase {
             ActRequest(requestID: "r2", target: "o1", verb: .done, params: ActParams(contentHash: card.contentHash))
         )
     }
+
+    /// Run Now carries the start form's values (#2683); without a form the params are as before.
+    func testRunNowCarriesTheStartFormInput() throws {
+        let card = try Fix.artifact("o1")
+        let model = try model(card, platform: .phone)
+        let input = try RawJSON(data: Data(#"{"project":"OPS"}"#.utf8))
+        let request = model.request(.runNow, requestID: "r1", input: input)
+        XCTAssertEqual(request.params, ActParams(contentHash: card.contentHash, input: input))
+        let wire = try XCTUnwrap(String(bytes: try JSONEncoder().encode(request.params), encoding: .utf8))
+        XCTAssertTrue(wire.contains(#""input":{"project":"OPS"}"#), wire)
+        XCTAssertNil(model.request(.runNow, requestID: "r2").params.input)
+    }
 }

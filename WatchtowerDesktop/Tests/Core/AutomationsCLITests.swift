@@ -64,6 +64,42 @@ final class AutomationsCLITests: XCTestCase {
         XCTAssertEqual(result.inputTokens + result.outputTokens, 14)
     }
 
+    // MARK: - Start form values (`--input`, last, only when given)
+
+    private static let input: [String: StartFormValue] = ["project": .string("OPS"), "days": .number(7)]
+    private static let inputJSON = #"{"days":7,"project":"OPS"}"#
+
+    func testRunArgsWithInput() async throws {
+        let (cli, runner) = cli(#"{"run_id":12,"coalesced":false,"daemon_running":true}"#)
+        _ = try await cli.run(5, input: Self.input)
+        XCTAssertEqual(runner.invocations, [["automations", "run", "5", "--json", "--input", Self.inputJSON]])
+        XCTAssertEqual(AutomationsCLI.args(.run(5, input: [:])), ["automations", "run", "5", "--json", "--input", "{}"])
+    }
+
+    func testRerunArgsWithInput() async throws {
+        let (cli, runner) = cli(#"{"run_id":13,"coalesced":false,"daemon_running":true}"#)
+        _ = try await cli.run(7, rerunOf: 3, input: Self.input)
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "run", "7", "--rerun-of", "3", "--json", "--input", Self.inputJSON]])
+    }
+
+    func testDryRunArgsWithInput() async throws {
+        let (cli, runner) = cli(#"{"run_id":3,"status":"succeeded","error":"","input_tokens":10,"output_tokens":4}"#)
+        _ = try await cli.dryRun(7, input: Self.input)
+        XCTAssertEqual(runner.invocations, [["automations", "dry-run", "7", "--json", "--input", Self.inputJSON]])
+        XCTAssertEqual(runner.origins, [.owner])
+    }
+
+    func testPreviewArgsWithInput() async throws {
+        let body = #"{"ok":true,"errors":[],"manifest":{"name":"N","slug":"","trigger_kind":"manual","#
+            + #""trigger":"manual","permissions":[],"outputs":[],"budget_tokens":1,"budget_minutes":1}}"#
+        let (cli, runner) = cli(body)
+        _ = try await cli.preview(text: "RECIPE", slug: nil, workbench: nil, builtin: nil, input: Self.input)
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "preview", "--stdin", "--json", "--input", Self.inputJSON]])
+        XCTAssertEqual(runner.stdinInputs, [Data("RECIPE".utf8)])
+    }
+
     func testSaveArgs() async throws {
         let (cli, runner) = cli(#"{"automation_id":4,"path":"/tmp/acme/digest.md","approval_hash":"abc","confirmed":true}"#)
         let result = try await cli.save(text: "RECIPE", path: "/tmp/acme/digest.md", confirmHash: "abc",

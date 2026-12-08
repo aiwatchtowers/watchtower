@@ -84,6 +84,46 @@ private final class ScriptedRunner: CLIRunnerProtocol, @unchecked Sendable {
     }
 }
 
+/// Holds the first read it sees until `release()`; later reads pass.
+/// `untilHeld(unless:)` returns true once that read waits, false when
+/// `task` ended first (the read never came) — signals, no clock.
+@MainActor
+private final class ReadGate {
+    private var held: CheckedContinuation<Void, Never>?
+    private var tookOne = false
+    private var released = false
+    private var gaveUp = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func holdFirst() async {
+        guard !tookOne else { return }
+        tookOne = true
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            held = continuation
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
+    func untilHeld(unless task: Task<Void, Never>) async -> Bool {
+        Task {
+            await task.value
+            self.gaveUp = true
+            self.waiter?.resume()
+            self.waiter = nil
+        }
+        if held == nil, !gaveUp { await withCheckedContinuation { waiter = $0 } }
+        return held != nil
+    }
+
+    func release() {
+        released = true
+        held?.resume()
+        held = nil
+    }
+}
+
 /// An injected `sleep` that records each interval and waits until the test
 /// lets the poll go on (or the poll task is cancelled). Observable, so a test
 /// waits for the next interval with `untilObserved`.
@@ -934,8 +974,7 @@ final class AutomationsViewModelTests: XCTestCase {
         let sleeper = SteppedSleep()
         let vm = makeViewModel { await sleeper.sleep($0) }
         let notifier = CountingNotifier()
-        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: AutomationsCLI(runner: runner),
-                                    notifier: notifier)
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, notifier: notifier)
         center.reload()
         let row = try XCTUnwrap(center.rows.first { $0.id == id })
         let outcome = await center.activate(row, origin: .palette)
@@ -1032,7 +1071,7 @@ final class AutomationsViewModelTests: XCTestCase {
     func testStaleOffMainReadDoesNotOverwriteANewerRead() async throws {
         try await pool.write { db in _ = try TestDatabase.insertAutomation(db, slug: "old", name: "Old") }
         let vm = makeViewModel()
-        let gate = ReadGate()
+        let gate = PollReadGate()
         vm.pollReadFinished = { await gate.hold() }
         let stale = Task { await vm.refreshOffMain(drafts: true) }
         await untilObserved { gate.isHolding }
@@ -1051,7 +1090,7 @@ final class AutomationsViewModelTests: XCTestCase {
     func testOffMainReadAfterStopIsDropped() async throws {
         try await pool.write { db in _ = try TestDatabase.insertAutomation(db) }
         let vm = makeViewModel()
-        let gate = ReadGate()
+        let gate = PollReadGate()
         vm.pollReadFinished = { await gate.hold() }
         let read = Task { await vm.refreshOffMain(drafts: true) }
         await untilObserved { gate.isHolding }
@@ -1078,7 +1117,7 @@ final class AutomationsViewModelTests: XCTestCase {
         vm.refresh()
         XCTAssertEqual(vm.draftRows.map(\.conversationID), [conversation])
 
-        let gate = ReadGate()
+        let gate = PollReadGate()
         vm.pollReadFinished = { await gate.hold() }
         let read = Task { await vm.refreshOffMain(drafts: true) }
         await untilObserved { gate.isHolding }
@@ -1104,14 +1143,13 @@ final class AutomationsViewModelTests: XCTestCase {
         }
         let sleeper = SteppedSleep()
         let vm = makeViewModel { await sleeper.sleep($0) }
-        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: AutomationsCLI(runner: runner),
-                                    notifier: CountingNotifier())
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, notifier: CountingNotifier())
         center.reload()
         let row = try XCTUnwrap(center.rows.first { $0.id == id })
         _ = await center.activate(row, origin: .palette)
         XCTAssertTrue(center.hasWatchedRuns)
 
-        let gate = ReadGate()
+        let gate = PollReadGate()
         vm.pollReadFinished = { await gate.hold() }
         vm.start()
         defer {
@@ -1141,7 +1179,7 @@ final class AutomationsViewModelTests: XCTestCase {
     func testReadFinishedBeforeTheTabIsHiddenIsApplied() async throws {
         let sleeper = SteppedSleep()
         let vm = makeViewModel { await sleeper.sleep($0) }
-        let gate = ReadGate()
+        let gate = PollReadGate()
         vm.pollReadFinished = { await gate.hold() }
         vm.setTabVisible(true)
         vm.start()
@@ -1185,7 +1223,7 @@ final class AutomationsViewModelTests: XCTestCase {
 /// releases it. Observable, so a test waits with `untilObserved`.
 @MainActor
 @Observable
-private final class ReadGate {
+private final class PollReadGate {
     private(set) var isHolding = false
     /// How many reads reached the gate so far.
     private(set) var holdCount = 0
@@ -1272,5 +1310,398 @@ extension AutomationsViewModelTests {
         runner.on("enable") { _ in Data() }
         let enabled = await vm.setEnabled(id, true)
         XCTAssertEqual(enabled, .done)
+    }
+
+    // MARK: - Start form (spec §3.1)
+
+    /// A view model whose runs go through a launcher with `presenter` as its panel.
+    private func makeViewModel(presenter: StartFormPresenting) -> AutomationsViewModel {
+        let vm = makeViewModel()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        return vm
+    }
+
+    private func setForm(_ id: Int64) throws {
+        try pool.write { db in
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [StartFormSample.inputsJSON, id])
+        }
+    }
+
+    nonisolated private static let runJSON = #"{"run_id":9,"coalesced":false,"daemon_running":true}"#
+
+    /// Card Run now, the workbench ⚡ menu and the Inbox's Run Now all call
+    /// `runNow`: a recipe with a form opens it and sends its values.
+    func testRunNowWithInputsGoesThroughLauncher() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, name: "ACME report") }
+        try setForm(id)
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("WT", for: "project")
+            _ = await submit(model.payload())
+        }
+        let vm = makeViewModel(presenter: presenter)
+        vm.refresh()
+
+        let result = await vm.runNow(id)
+
+        XCTAssertEqual(result, .done)
+        XCTAssertEqual(presenter.presented.map(\.subject.name), ["ACME report"])
+        XCTAssertNil(presenter.presented.first?.rerunOf, "a new form opens with the defaults")
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "run", String(id), "--json", "--input", #"{"days":7,"project":"WT"}"#]])
+        XCTAssertNil(vm.busy[id])
+        XCTAssertNil(vm.lastError)
+    }
+
+    /// Cancel queues nothing and is not an error.
+    func testRunNowFormCancelledIsNotAFailure() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+
+        let result = await vm.runNow(id)
+
+        XCTAssertEqual(result, .done)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations, [])
+        XCTAssertNil(vm.lastError)
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// Rerun opens the form prefilled from that run's values and sends both flags (D8).
+    func testRerunPrefillsFromRun() async throws {
+        let (id, runID) = try await pool.write { db in
+            let id = try TestDatabase.insertAutomation(db)
+            let runID = try TestDatabase.insertAutomationRun(db, automationID: id, status: "failed")
+            try db.execute(sql: #"UPDATE automation_runs SET input_json = '{"days":30,"project":"OPS"}' WHERE id = ?"#,
+                           arguments: [runID])
+            return (id, runID)
+        }
+        try setForm(id)
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter.submittingAsIs()
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.rerun(id, runID: runID)
+
+        let model = try XCTUnwrap(presenter.presented.first)
+        XCTAssertEqual(model.rerunOf, runID, "the panel says Rerun: values from run #\(runID)")
+        XCTAssertEqual(model.values, ["days": .number(30), "project": .string("OPS")])
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--rerun-of", String(runID), "--json",
+                                             "--input", #"{"days":30,"project":"OPS"}"#]])
+        XCTAssertNil(vm.lastError)
+    }
+
+    func testDryRunWithInputsShowsForm() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        answerDryRun()
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+        }
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.dryRun(id)
+
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "dry-run", String(id), "--json", "--input", #"{"days":7,"project":"OPS"}"#]])
+        XCTAssertEqual(vm.dryRuns[id], .done(runID: 12, lines: Self.dryRunLines, tokens: 120, status: "succeeded"))
+        XCTAssertNil(vm.busy[id])
+
+        // Cancel leaves the card's last dry run as it was.
+        presenter.onPresent = { _, _ in }
+        await vm.dryRun(id)
+        XCTAssertEqual(runner.invocations.count, 1)
+        XCTAssertEqual(vm.dryRuns[id], .done(runID: 12, lines: Self.dryRunLines, tokens: 120, status: "succeeded"))
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// A recipe without a form: no panel, today's args (the existing args tests stay as they are).
+    func testRunNowWithoutInputsUnchanged() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.runNow(id)
+        await vm.rerun(id, runID: 4)
+
+        XCTAssertEqual(presenter.presented.count, 0)
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json"],
+                                            ["automations", "run", String(id), "--rerun-of", "4", "--json"]])
+    }
+
+    /// D15: a second run while a form is up brings that form forward, even
+    /// for the same automation (whose call is busy meanwhile).
+    func testRunNowWhileFormIsOpenBringsItForward() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        presenter.onPresent = { model, _ in
+            let second = await vm.runNow(id)
+            XCTAssertEqual(second, .done)
+            XCTAssertEqual(model.notice, StartFormModel.finishFirstNotice)
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// The open-form gate is decided before any read: with the automations
+    /// table out of reach, Run now, Rerun and Dry run still only bring the
+    /// form forward (a read first would fail, or race the form closing).
+    func testOpenFormGateReadsNothing() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var second: AutomationCallResult?
+        presenter.onPresent = { [pool] _, _ in
+            try? await pool?.write { db in try db.execute(sql: "ALTER TABLE automations RENAME TO automations_away") }
+            second = await vm.runNow(id + 1)
+            await vm.rerun(id + 1, runID: 3)
+            await vm.dryRun(id + 1)
+            try? await pool?.write { db in try db.execute(sql: "ALTER TABLE automations_away RENAME TO automations") }
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(second, .done)
+        XCTAssertEqual(presenter.broughtForward, 3)
+        XCTAssertNil(vm.lastError)
+        XCTAssertNil(vm.dryRuns[id + 1])
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// F2: while only the form is up the card is not busy and its dry run
+    /// is not running — its other actions stay on; Run marks both until the
+    /// dry run's steps were read.
+    func testCardBusyOnlyOnceRunIsPressed() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        answerDryRun()
+        runner.on("disable") { _ in Data() }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var busyWhileUp: AutomationsViewModel.Operation?
+        var dryWhileUp: AutomationsViewModel.DryRunState?
+        var toggleWhileUp: AutomationCallResult?
+        var busyAfterRun: AutomationsViewModel.Operation?
+        var dryAfterRun: AutomationsViewModel.DryRunState?
+        let scripted = try XCTUnwrap(self.runner)
+        var busyAfterAnswer: AutomationsViewModel.Operation?
+        presenter.onPresent = { model, submit in
+            busyWhileUp = vm.busy[id]
+            dryWhileUp = vm.dryRuns[id]
+            toggleWhileUp = await vm.setEnabled(id, false)
+            model.setText("WT", for: "project")
+            scripted.hold("dry-run")
+            let attempt = Task { await submit(model.payload()) }
+            await scripted.untilHolding()
+            busyAfterRun = vm.busy[id]
+            dryAfterRun = vm.dryRuns[id]
+            scripted.release()
+            _ = await attempt.value
+            busyAfterAnswer = vm.busy[id]
+        }
+
+        await vm.dryRun(id)
+
+        XCTAssertNil(busyWhileUp)
+        XCTAssertNil(dryWhileUp, "no running dry run behind the form")
+        XCTAssertNotEqual(toggleWhileUp, .busy, "other actions stay on")
+        XCTAssertEqual(busyAfterRun, .dryRunning, "busy while the CLI call is on its way")
+        XCTAssertEqual(dryAfterRun, .running)
+        XCTAssertEqual(busyAfterAnswer, .dryRunning, "still busy while the dry run's steps load")
+        XCTAssertNil(vm.busy[id], "free once the steps were read")
+    }
+
+    /// A dry run refused by the CLI and then closed (`.cancelled`) leaves
+    /// the card's dry run as it was, never stuck "running".
+    func testDryRunClosedAfterARefusalLeavesTheCardAsItWas() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        runner.on("dry-run") { _ in
+            throw CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed; run it again")
+        }
+        let presenter = RecordingStartFormPresenter()
+        var refusal: String?
+        presenter.onPresent = { model, submit in
+            model.setText("WT", for: "project")
+            refusal = await submit(model.payload())
+        }
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.dryRun(id)
+
+        XCTAssertNotNil(refusal, "the refusal stayed in the form")
+        XCTAssertNil(vm.dryRuns[id], "closed after the refusal: the card as it was")
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// Run while another change to the same automation is on its way sends
+    /// nothing: the form stays up and says to wait, so the owner can retry.
+    func testRunWhileAnotherChangeIsBusyWaitsInTheForm() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        runner.on("disable") { _ in Data() }
+        let scripted = try XCTUnwrap(self.runner)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var answer: String?
+        var submitting = true
+        presenter.onPresent = { model, submit in
+            scripted.hold("disable")
+            let toggle = Task { await vm.setEnabled(id, false) }
+            await scripted.untilHolding()
+            model.setText("WT", for: "project")
+            answer = await submit(model.payload())
+            submitting = model.isSubmitting
+            scripted.release()
+            _ = await toggle.value
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertTrue(answer?.hasPrefix("Wait for") ?? false, "got \(String(describing: answer))")
+        XCTAssertFalse(submitting, "Run works again")
+        XCTAssertFalse(scripted.invocations.contains { $0[1] == "run" })
+    }
+
+    /// A second dry run pressed while the first's steps still load (its CLI
+    /// call answered, its form gone) neither opens a form nor touches the
+    /// card: the dry run is on its way until its steps were read, and the
+    /// card ends on the first's result, never back on "Dry run…" or empty.
+    func testDryRunPressedWhileStepsLoadLeavesTheFirstResult() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        answerDryRun()
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        let stepsRead = ReadGate()
+        vm.beforeRead = { if $0 == .steps { await stepsRead.holdFirst() } }
+        presenter.onPresent = { model, submit in
+            guard presenter.presented.count == 1 else { return } // a second form: closed without Run
+            model.setText("WT", for: "project")
+            _ = await submit(model.payload())
+        }
+        let first = Task { await vm.dryRun(id) }
+        guard await stepsRead.untilHeld(unless: first) else {
+            return XCTFail("the first dry run should reach its steps read")
+        }
+
+        await vm.dryRun(id) // pressed while the steps load
+        stepsRead.release()
+        await first.value
+
+        XCTAssertEqual(presenter.presented.count, 1, "no second form while the first dry run is on its way")
+        XCTAssertEqual(vm.dryRuns[id], .done(runID: 12, lines: Self.dryRunLines, tokens: 120, status: "succeeded"))
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// Two card presses (Dry run, then Run now) while the first one still
+    /// reads its automation: the second finds the card taken and sends
+    /// nothing — one CLI call each, never two (a dry run spends tokens).
+    func testSecondCardPressDuringTheReadSendsNothing() async throws {
+        let id = try seedDryRun()
+        answerDryRun()
+        runner.on("run") { _ in Self.json(#"{"run_id":9,"coalesced":false,"daemon_running":true}"#) }
+        for verb in ["dry-run", "run"] {
+            let vm = makeViewModel()
+            let read = ReadGate()
+            vm.beforeRead = { if $0 == .automation { await read.holdFirst() } }
+            let press: @MainActor () async -> Void = {
+                if verb == "dry-run" { await vm.dryRun(id) } else { await vm.runNow(id) }
+            }
+            let first = Task { await press() }
+            guard await read.untilHeld(unless: first) else {
+                return XCTFail("the first \(verb) should reach its read")
+            }
+
+            await press()
+            read.release()
+            await first.value
+
+            XCTAssertEqual(runner.invocations.filter { $0.count > 1 && $0[1] == verb }.count, 1, verb)
+            XCTAssertNil(vm.busy[id], verb)
+        }
+    }
+
+    /// The card holds the automation only while one Run's CLI call is on its
+    /// way: after a refusal the card is free, and the retry runs.
+    func testRefusedFormRunFreesTheCardForTheRetry() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let scripted = try XCTUnwrap(self.runner)
+        scripted.on("run") { _ in throw CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed") }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var busyAfterRefusal: AutomationsViewModel.Operation?
+        var retry: String? = "not sent"
+        presenter.onPresent = { model, submit in
+            model.setText("WT", for: "project")
+            _ = await submit(model.payload())
+            busyAfterRefusal = vm.busy[id]
+            scripted.on("run") { _ in Self.json(Self.runJSON) }
+            retry = await submit(model.payload())
+        }
+
+        let result = await vm.runNow(id)
+
+        XCTAssertNil(busyAfterRefusal, "a refused attempt frees the card")
+        XCTAssertNil(retry)
+        XCTAssertEqual(result, .done)
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// D15 for a built-in (the card's and the Inbox's Run Now both use
+    /// `builtinCard`): while a form is up it comes forward, nothing queued.
+    func testBuiltinRunNowWhileFormIsUpBringsItForward() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let builtin = Automation(
+            id: id + 1, slug: "morning-brief", path: "builtin:morning-brief", name: "Morning brief",
+            triggerKind: "sync", triggerSpecJSON: #"{"sync":"morning_brief"}"#, recipeText: "",
+            approvalHash: "h", confirmedHash: "h", enabled: true, origin: .builtin, builtinID: "morning-brief")
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var second: AutomationCallResult?
+        presenter.onPresent = { _, _ in second = await vm.builtinCard(builtin).runNow() }
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(second, .done)
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertEqual(runner.invocations, [], "the built-in queued nothing")
+        XCTAssertFalse(vm.builtinCard(builtin).runQueued)
+
+        await vm.builtinCard(builtin).runNow()
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id + 1), "--json"]],
+                       "with no form up it runs directly, as before")
+    }
+
+    /// The form's title is the slug when the automation has no name, as the
+    /// palette lists it.
+    func testFormSubjectNameFallsBackToSlug() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "acme-report", name: "") }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(presenter.presented.map(\.subject.name), ["acme-report"])
     }
 }

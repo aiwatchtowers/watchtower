@@ -37,6 +37,49 @@ final class AutomationQueriesTests: XCTestCase {
         }
     }
 
+    /// The start form as the indexer writes `inputs_json` (spec §1); `'[]'`
+    /// is no form, an undecodable column is an unreadable one (not "no
+    /// form"). A run's values are `input_json` (NULL = none given).
+    func testAutomationInputsDecoded() throws {
+        let form = #"[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT","#
+            + #""required":true},{"key":"note","label":"Note","type":"textarea"},"#
+            + #"{"key":"dry","label":"Only draft, do not send","type":"toggle","default":true},"#
+            + #"{"key":"days","label":"Days back","type":"number","default":7,"min":1,"max":90}]"#
+        let queue = try TestDatabase.create()
+        let (withForm, none, garbage, runWith, runWithout) = try queue.write { db in
+            let withForm = try TestDatabase.insertAutomation(db, slug: "acme-form")
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?", arguments: [form, withForm])
+            let none = try TestDatabase.insertAutomation(db, slug: "acme-plain")
+            let garbage = try TestDatabase.insertAutomation(db, slug: "acme-garbage")
+            try db.execute(sql: "UPDATE automations SET inputs_json = '{nope' WHERE id = ?", arguments: [garbage])
+            let runWith = try TestDatabase.insertAutomationRun(db, automationID: withForm)
+            try db.execute(sql: #"UPDATE automation_runs SET input_json = '{"days":7,"dry":true,"project":"OPS"}' WHERE id = ?"#,
+                           arguments: [runWith])
+            let runWithout = try TestDatabase.insertAutomationRun(db, automationID: withForm)
+            return (withForm, none, garbage, runWith, runWithout)
+        }
+        try queue.read { db in
+            let inputs = try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: withForm)).inputs
+            XCTAssertEqual(inputs.map(\.key), ["project", "note", "dry", "days"])
+            XCTAssertEqual(inputs.map(\.type), [.select, .textarea, .toggle, .number])
+            XCTAssertEqual(inputs[0].options, ["WT", "OPS"])
+            XCTAssertTrue(inputs[0].required)
+            XCTAssertEqual(inputs[2].defaultValue, .bool(true))
+            XCTAssertEqual(inputs[3].min, 1)
+            XCTAssertEqual(inputs[3].max, 90)
+            XCTAssertEqual(try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: none)).inputs, [])
+            XCTAssertFalse(try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: none)).inputsUnreadable)
+            let unreadable = try XCTUnwrap(AutomationQueries.fetchAutomation(db, id: garbage))
+            XCTAssertEqual(unreadable.inputs, [])
+            XCTAssertTrue(unreadable.inputsUnreadable, "garbage is not \"no form\"")
+
+            let runs = Dictionary(uniqueKeysWithValues: try AutomationQueries.fetchRuns(db, ids: [runWith, runWithout])
+                .map { ($0.id, $0) })
+            XCTAssertEqual(runs[runWith]?.input, ["days": .number(7), "dry": .bool(true), "project": .string("OPS")])
+            XCTAssertEqual(runs[runWithout].map { $0.input == nil }, true)
+        }
+    }
+
     func testListCarriesLastAndActiveRunsAndTriggerText() throws {
         let queue = try TestDatabase.create()
         let (id, finished, active) = try queue.write { db -> (Int64, Int64, Int64) in

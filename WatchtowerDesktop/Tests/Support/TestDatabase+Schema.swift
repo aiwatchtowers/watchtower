@@ -2062,44 +2062,11 @@ CREATE TABLE IF NOT EXISTS "automations" (
     origin              TEXT NOT NULL DEFAULT 'owner' CHECK (origin IN ('owner','builtin')),
     builtin_id          TEXT,
     overridden          INTEGER NOT NULL DEFAULT 0 CHECK (overridden IN (0,1)),
-    builtin_base_hash   TEXT NOT NULL DEFAULT '',
+    builtin_base_hash   TEXT NOT NULL DEFAULT '', inputs_json TEXT NOT NULL DEFAULT '[]',
     CHECK ((scope = 'workbench') = (project_id IS NOT NULL)),
     CHECK ((origin = 'builtin') = (builtin_id IS NOT NULL)),
     CHECK (origin = 'owner' OR scope = 'personal')
 );
-CREATE TABLE IF NOT EXISTS "automation_runs" (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    automation_id     INTEGER NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
-    trigger           TEXT NOT NULL CHECK (trigger IN ('schedule','catch_up','button','event','manual','dry_run','reply','sync')),
-    scheduled_for     TEXT,
-    event_cycle       TEXT,
-    event_json        TEXT NOT NULL DEFAULT '',
-    rerun_of          INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
-    status            TEXT NOT NULL DEFAULT 'queued'
-                      CHECK (status IN ('queued','running','waiting','succeeded','failed','budget_exceeded',
-                                        'timed_out','cancelled','expired')),
-    waiting_reason    TEXT NOT NULL DEFAULT '' CHECK (waiting_reason IN ('','approval','ask','session','app')),
-    recipe_hash       TEXT NOT NULL DEFAULT '',
-    recipe_snapshot   TEXT NOT NULL DEFAULT '',
-    budget_tokens     INTEGER NOT NULL DEFAULT 0,
-    budget_minutes    INTEGER NOT NULL DEFAULT 0,
-    input_tokens      INTEGER NOT NULL DEFAULT 0,
-    output_tokens     INTEGER NOT NULL DEFAULT 0,
-    tokens_estimated  INTEGER NOT NULL DEFAULT 0,
-    reported_cost_usd REAL,
-    active_ms         INTEGER NOT NULL DEFAULT 0,
-    error             TEXT NOT NULL DEFAULT '',
-    error_kind        TEXT NOT NULL DEFAULT ''
-                      CHECK (error_kind IN ('','script','permission','budget','daily_cap','timeout','interrupted',
-                                            'not_runnable','expired','cancelled','backend')),
-    summary           TEXT NOT NULL DEFAULT '',
-    queued_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
-    started_at        TEXT,
-    finished_at       TEXT,
-    resume_pending    INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)),
-    not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),
-    random_seed       INTEGER NOT NULL DEFAULT 0
-, live_slack INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS builtin_migrations (
     builtin_id TEXT PRIMARY KEY,
     status     TEXT NOT NULL CHECK (status IN ('done','failed')),
@@ -2770,6 +2737,41 @@ CREATE TABLE IF NOT EXISTS chat_tool_rules (
     created_at TEXT NOT NULL,
     UNIQUE (tool, pattern)
 );
+CREATE TABLE IF NOT EXISTS "automation_runs" (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    automation_id     INTEGER NOT NULL REFERENCES automations(id) ON DELETE CASCADE,
+    trigger           TEXT NOT NULL CHECK (trigger IN ('schedule','catch_up','button','event','manual','dry_run','reply','sync')),
+    scheduled_for     TEXT,
+    event_cycle       TEXT,
+    event_json        TEXT NOT NULL DEFAULT '',
+    rerun_of          INTEGER REFERENCES automation_runs(id) ON DELETE SET NULL,
+    status            TEXT NOT NULL DEFAULT 'queued'
+                      CHECK (status IN ('queued','running','waiting','succeeded','failed','budget_exceeded',
+                                        'timed_out','cancelled','expired')),
+    waiting_reason    TEXT NOT NULL DEFAULT '' CHECK (waiting_reason IN ('','approval','ask','session','app')),
+    recipe_hash       TEXT NOT NULL DEFAULT '',
+    recipe_snapshot   TEXT NOT NULL DEFAULT '',
+    budget_tokens     INTEGER NOT NULL DEFAULT 0,
+    budget_minutes    INTEGER NOT NULL DEFAULT 0,
+    input_tokens      INTEGER NOT NULL DEFAULT 0,
+    output_tokens     INTEGER NOT NULL DEFAULT 0,
+    tokens_estimated  INTEGER NOT NULL DEFAULT 0,
+    reported_cost_usd REAL,
+    active_ms         INTEGER NOT NULL DEFAULT 0,
+    error             TEXT NOT NULL DEFAULT '',
+    error_kind        TEXT NOT NULL DEFAULT ''
+                      CHECK (error_kind IN ('','script','permission','budget','daily_cap','timeout','interrupted',
+                                            'not_runnable','expired','cancelled','backend','input')),
+    summary           TEXT NOT NULL DEFAULT '',
+    queued_at         TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    started_at        TEXT,
+    finished_at       TEXT,
+    resume_pending    INTEGER NOT NULL DEFAULT 0 CHECK (resume_pending IN (0, 1)),
+    not_resumable     INTEGER NOT NULL DEFAULT 0 CHECK (not_resumable IN (0, 1)),
+    random_seed       INTEGER NOT NULL DEFAULT 0,
+    live_slack        INTEGER NOT NULL DEFAULT 0,
+    input_json        TEXT
+);
 CREATE VIEW IF NOT EXISTS tracker_issues AS
 SELECT 'jira' AS tracker, ji.account_id, ji.id AS issue_id, ji.key, ji.project_key,
        ji.summary AS title, ji.description_text, ji.status, ji.status_category,
@@ -3093,14 +3095,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_account_purges_open
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automations_scope_slug ON automations(scope, COALESCE(project_id, 0), slug)
     WHERE origin = 'owner';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automations_builtin_id ON automations(builtin_id) WHERE builtin_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_status ON automation_runs(automation_id, status);
-CREATE INDEX IF NOT EXISTS idx_automation_runs_status_queued ON automation_runs(status, queued_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_event_cycle ON automation_runs(automation_id, event_cycle)
-    WHERE event_cycle IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automation_runs(automation_id, trigger)
-    WHERE status = 'queued' AND trigger <> 'reply';
-CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
-CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_tracks_automation_id ON tracks(automation_id) WHERE automation_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_instruction_suggestions_status ON instruction_suggestions(status, first_seen_at);
 CREATE INDEX IF NOT EXISTS idx_instruction_chat_lines_message ON instruction_chat_lines(message_id);
@@ -3149,6 +3143,14 @@ CREATE INDEX IF NOT EXISTS coach_proposals_conversation ON coach_proposals(conve
 CREATE INDEX IF NOT EXISTS session_decisions_workbench ON session_decisions(workbench_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS session_decisions_session ON session_decisions(session_id, created_at);
 CREATE INDEX IF NOT EXISTS session_decisions_target ON session_decisions(target_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_automation_runs_automation_status ON automation_runs(automation_id, status);
+CREATE INDEX IF NOT EXISTS idx_automation_runs_status_queued ON automation_runs(status, queued_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_event_cycle ON automation_runs(automation_id, event_cycle)
+    WHERE event_cycle IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_queued_trigger ON automation_runs(automation_id, trigger)
+    WHERE status = 'queued' AND trigger <> 'reply' AND input_json IS NULL;
+CREATE INDEX IF NOT EXISTS idx_automation_runs_rerun_of ON automation_runs(rerun_of);
+CREATE INDEX IF NOT EXISTS idx_automation_runs_started_at ON automation_runs(started_at);
 CREATE TRIGGER IF NOT EXISTS kb_chunks_ai AFTER INSERT ON kb_chunks BEGIN
     INSERT INTO kb_fts(rowid, title, body, meta) VALUES (NEW.id, NEW.title, NEW.body, NEW.meta);
 END;
@@ -3443,12 +3445,6 @@ BEGIN
     SELECT NEW.id, NEW.transcript_text, NEW.id, NEW.title
     WHERE NEW.transcript_text != '';
 END;
-CREATE TRIGGER IF NOT EXISTS automation_runs_replay_cleanup AFTER UPDATE OF status ON automation_runs
-WHEN NEW.status NOT IN ('queued','running','waiting')
-BEGIN
-    DELETE FROM automation_run_replay WHERE run_id = NEW.id;
-    UPDATE automation_runs SET resume_pending = 0 WHERE id = NEW.id AND resume_pending = 1;
-END;
 CREATE TRIGGER IF NOT EXISTS trg_automations_enabled_watch_track AFTER UPDATE OF enabled ON automations
 WHEN NEW.enabled <> OLD.enabled
 BEGIN
@@ -3571,6 +3567,12 @@ END;
 CREATE TRIGGER IF NOT EXISTS review_reviewer_threads_ad AFTER DELETE ON review_reviewer_threads
 BEGIN
   DELETE FROM chat_conversations WHERE id = OLD.conversation_id AND context_type = 'review_reviewer';
+END;
+CREATE TRIGGER IF NOT EXISTS automation_runs_replay_cleanup AFTER UPDATE OF status ON automation_runs
+WHEN NEW.status NOT IN ('queued','running','waiting')
+BEGIN
+    DELETE FROM automation_run_replay WHERE run_id = NEW.id;
+    UPDATE automation_runs SET resume_pending = 0 WHERE id = NEW.id AND resume_pending = 1;
 END;
 """#
 }

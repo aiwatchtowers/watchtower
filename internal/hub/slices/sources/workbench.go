@@ -1,8 +1,10 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -13,6 +15,7 @@ import (
 	"golang.org/x/text/language"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/wire"
@@ -28,6 +31,17 @@ const (
 	maxFolder       = 300
 	maxBranch       = 120
 )
+
+// maxWorkbenchFormBytes is the most start form JSON, in wire bytes, one
+// workbench record carries (a form can be ~100 KB, the envelope holds
+// 900 KB). A runnable automation past it publishes no form and the state
+// stateFormOnMac: not runnable on any phone (an older one shows its unknown
+// state as "Open on the tower").
+const maxWorkbenchFormBytes = 256 << 10
+
+// stateFormOnMac is a runnable automation whose start form did not fit the
+// workbench record: it runs from the Mac.
+const stateFormOnMac = "form_on_mac"
 
 // GitSnapshot is a workbench's last good git status (the Swift
 // WorkbenchGitSnapshot): the branch ("" when detached), detached HEAD and
@@ -94,6 +108,11 @@ type workbenchAutomation struct {
 	State         string     `json:"state"`
 	LastRunStatus *string    `json:"last_run_status,omitempty"`
 	LastRunAt     *wire.Time `json:"last_run_at,omitempty"`
+	// Inputs is the recipe's start form, automations.inputs_json as is
+	// (#2683): [] for none; null once the record's form budget is spent (a
+	// runnable row then reads stateFormOnMac); unreadableInputs for a form
+	// the hub cannot read.
+	Inputs json.RawMessage `json:"inputs"`
 }
 
 type workbenchPayload struct {
@@ -372,12 +391,16 @@ SELECT a.id, a.project_id, a.slug, a.name, a.trigger_kind,
        COALESCE(json_extract(CASE WHEN json_valid(a.trigger_spec) THEN a.trigger_spec END, '$.button.confirm'), 0),
        a.parse_error, a.enabled, a.approval_hash, a.confirmed_hash,
        EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = a.id AND r.status IN ('queued','running','waiting')),
-       l.status, l.finished_at, l.started_at, l.queued_at
+       l.status, l.finished_at, l.started_at, l.queued_at,
+       CASE
+           WHEN a.origin = ? OR a.trigger_kind = ? THEN '[]'
+           ELSE a.inputs_json END
 FROM automations a
 LEFT JOIN automation_runs l ON l.id = (
     SELECT MAX(r.id) FROM automation_runs r
     WHERE r.automation_id = a.id AND r.status NOT IN ('queued','running','waiting'))
-WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NULL`)
+WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NULL`,
+		db.OriginBuiltin, db.TriggerKindSync)
 	if err != nil {
 		return nil, fmt.Errorf("reading the automations: %w", err)
 	}
@@ -398,9 +421,10 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 			enabled, active                     bool
 			status, finished, started           sql.NullString
 			queued                              sql.NullString
+			inputs                              string
 		)
 		if err := rows.Scan(&r.a.ID, &r.project, &slug, &name, &trigger, &confirm, &parseError, &enabled,
-			&approval, &confirmedHash, &active, &status, &finished, &started, &queued); err != nil {
+			&approval, &confirmedHash, &active, &status, &finished, &started, &queued, &inputs); err != nil {
 			return nil, fmt.Errorf("reading the automations: %w", err)
 		}
 		if name == "" {
@@ -408,6 +432,7 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		}
 		r.name = name
 		r.a.Name, r.a.NameClipped = clipText(name, maxWorkbenchTxt)
+		r.a.Inputs = publishedInputs(inputs)
 		switch trigger {
 		case "schedule", "event":
 			r.a.Kind, r.scheduled = "scheduled", true
@@ -419,7 +444,9 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		}
 		confirmed := confirmedHash != "" && confirmedHash == approval
 		switch {
-		case parseError != "":
+		// A form the hub cannot read is a parse error too, as the run handler
+		// refuses it ("can't be read on your tower"); the marker stays.
+		case parseError != "" || bytes.Equal(r.a.Inputs, unreadableInputs):
 			r.a.State = "parse_error"
 		case active:
 			r.a.State = "running"
@@ -459,12 +486,47 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		return l.a.ID < r.a.ID
 	})
 	out := map[int64][]workbenchAutomation{}
+	formBytes := map[int64]int{}
 	for _, r := range all {
-		if len(out[r.project]) < maxAutomations {
-			out[r.project] = append(out[r.project], r.a)
+		if len(out[r.project]) >= maxAutomations {
+			continue
 		}
+		if string(r.a.Inputs) != "[]" {
+			// Measured as the record sends it: wire.Marshal sorts the keys
+			// and escapes "/" as `\/`.
+			b, err := wire.Marshal(r.a.Inputs)
+			if err != nil || formBytes[r.project]+len(b) > maxWorkbenchFormBytes {
+				r.a.Inputs = nil
+				if r.a.State == "runnable" {
+					r.a.State = stateFormOnMac
+				}
+			} else {
+				formBytes[r.project] += len(b)
+			}
+		}
+		out[r.project] = append(out[r.project], r.a)
 	}
 	return out, nil
+}
+
+// unreadableInputs is the start form the hub cannot read (the automation_run
+// handler refuses it as "can't be read"): the phone decodes no form from a
+// string, so it keeps the row as inputsUnreadable and never runs it.
+var unreadableInputs = json.RawMessage(`"unreadable"`)
+
+// publishedInputs is automations.inputs_json as the record carries it: []
+// for no form (also null), the stored array when it reads as a form, else
+// unreadableInputs.
+func publishedInputs(stored string) json.RawMessage {
+	fields, err := automations.ParseInputsJSON(stored)
+	switch {
+	case err != nil:
+		return unreadableInputs
+	case len(fields) == 0:
+		return json.RawMessage("[]")
+	default:
+		return json.RawMessage(stored)
+	}
 }
 
 // isTrue reads a JSON true as SQLite's json_extract returns it (1).

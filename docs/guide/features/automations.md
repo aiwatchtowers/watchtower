@@ -4,7 +4,7 @@ An automation is a small recipe that Watchtower runs for you on a schedule, when
 
 ## Why use it
 
-Some chores repeat: a Monday Jira summary, a digest of new mail, a Friday team report. An automation does them without you opening a chat. It can only do what you approved, and it stops at its budget.
+Some chores repeat: a Monday Jira summary, a digest of new mail, a Friday team report. It can only do what you approved, and it stops at its budget.
 
 ## How it works
 
@@ -134,5 +134,6 @@ Reaction commands are the **Reactions** card in **Built in**, and each custom tr
 - [Buttons on automation cards](automations-inbox-buttons.md)
 - [Reactions and tracks in Automations](automations-rules.md)
 - [Confirmation, budgets and writes](automations-safety.md)
+- [Start form and key launcher](automations-start-form.md)
 
 For developers: [docs/features/automations.md](../../features/automations.md)
