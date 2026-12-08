@@ -1,3 +1,4 @@
+import UIKit
 import WatchtowerKit
 import WatchtowerSync
 import XCTest
@@ -20,7 +21,7 @@ final class StartFormSheetModelTests: XCTestCase {
         let m = model([Self.project, StartFormField(key: "ticket", label: "Ticket", type: .text, required: true)])
         XCTAssertFalse(m.canRun)
         XCTAssertEqual(m.blockingMessage, "Project is required")
-        m.setText("OPS", for: "project")
+        m.select(1, for: "project")
         XCTAssertFalse(m.canRun, "Ticket is still empty")
         m.setText("", for: "ticket")
         XCTAssertFalse(m.canRun, "a required text left empty counts as missing")
@@ -28,8 +29,48 @@ final class StartFormSheetModelTests: XCTestCase {
         XCTAssertTrue(m.canRun)
         XCTAssertNil(m.blockingMessage)
         XCTAssertEqual(m.input, ["project": .string("OPS"), "ticket": .string("ACME-1")])
-        m.setText("", for: "project")
+        m.select(nil, for: "project")
         XCTAssertFalse(m.canRun, "a select cleared has no choice")
+    }
+
+    /// Two options that read alike (NFC "é" and NFD "e" + combining acute) are told apart by their bytes, as Go's
+    /// validator compares them: the picker works by index, never by string equality.
+    func testSelectTellsNFCAndNFDTwinsApart() {
+        let nfc = "Caf\u{E9}"
+        let nfd = "Cafe\u{301}"
+        XCTAssertEqual(nfc, nfd, "Swift's String equality joins them")
+        let m = model([StartFormField(key: "place", label: "Place", type: .select, options: [nfc, nfd], required: true)])
+        m.select(1, for: "place")
+        XCTAssertEqual(m.selectedIndex("place"), 1)
+        guard case let .string(sent)? = m.input["place"] else { return XCTFail("a string is sent") }
+        XCTAssertTrue(sent.utf8.elementsEqual(nfd.utf8), "the NFD option's own bytes")
+        m.select(0, for: "place")
+        XCTAssertEqual(m.selectedIndex("place"), 0)
+        m.select(5, for: "place")
+        XCTAssertNil(m.selectedIndex("place"), "an index out of range clears the choice")
+    }
+
+    /// The decimal pad has no minus: a field that may go below zero gets the keyboard with punctuation.
+    func testNumberKeyboard() {
+        let field = { (min: Double?) in StartFormField(key: "n", label: "N", type: .number, min: min) }
+        XCTAssertEqual(StartFormSheetModel.keyboard(for: field(0)), .decimalPad)
+        XCTAssertEqual(StartFormSheetModel.keyboard(for: field(1)), .decimalPad)
+        XCTAssertEqual(StartFormSheetModel.keyboard(for: field(-5)), .numbersAndPunctuation)
+        XCTAssertEqual(StartFormSheetModel.keyboard(for: field(nil)), .numbersAndPunctuation)
+        let m = model([field(nil)])
+        m.setNumberText("-3", for: "n")
+        XCTAssertEqual(m.input, ["n": .integer(-3)])
+    }
+
+    /// Only ASCII digits make a number: another script's digits get the plain "must be a number", never a value.
+    func testOtherScriptsDigitsAreNotANumber() {
+        let m = model([Self.days])
+        m.setNumberText("\u{0667}", for: "days") // Arabic-Indic seven
+        XCTAssertFalse(m.canRun)
+        XCTAssertEqual(m.fieldErrors["days"], "Days back must be a number")
+        XCTAssertNil(m.input["days"])
+        m.setNumberText("\u{0967}", for: "days") // Devanagari seven
+        XCTAssertEqual(m.fieldErrors["days"], "Days back must be a number")
     }
 
     /// The stepper holds the value inside min/max; typed text follows the Mac's rule — `.` and the locale's decimal
@@ -133,5 +174,20 @@ final class StartFormSheetModelTests: XCTestCase {
         for field in fields { m.setText(String(repeating: "a", count: 4000), for: field.key) }
         XCTAssertFalse(m.canRun)
         XCTAssertEqual(m.blockingMessage?.hasPrefix("the start form values are"), true)
+    }
+
+    /// The limit is measured on the bytes the relay carries (`RelayCoder` writes `/` as `\/`), which the hub's
+    /// raw-size check sees: four textareas of 4000 slashes fit as text (16,000 bytes unescaped) but not on the wire.
+    func testWholeFormLimitCountsWireBytes() throws {
+        let fields = (0..<4).map { StartFormField(key: "f\($0)", label: "F\($0)", type: .textarea) }
+        let m = model(fields)
+        for field in fields { m.setText(String(repeating: "/", count: 4000), for: field.key) }
+        let wire = try RelayCoder.makeEncoder().encode(m.input)
+        XCTAssertGreaterThan(wire.count, StartFormSheetModel.maxValuesBytes)
+        XCTAssertFalse(m.canRun)
+        XCTAssertEqual(m.blockingMessage, "the start form values are \(wire.count) bytes; the limit is 16384")
+
+        for field in fields { m.setText(String(repeating: "/", count: 2000), for: field.key) }
+        XCTAssertTrue(m.canRun)
     }
 }

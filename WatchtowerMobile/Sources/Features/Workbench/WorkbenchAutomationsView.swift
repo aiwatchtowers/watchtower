@@ -1,6 +1,5 @@
 import SwiftUI
 import WatchtowerKit
-import WatchtowerSync
 
 /// The Workbench tab's Automations segment (ask #692): the workbench's
 /// automations with Run. Running is all the phone does; a `confirm: true`
@@ -49,34 +48,53 @@ struct WorkbenchAutomationsView: View {
             titleVisibility: .visible,
             presenting: confirming
         ) { automation in
-            Button(AutomationRunText.run) { send(automation, confirmed: true) }
+            Button(AutomationRunText.run) { submit(automation, sheet: nil) }
             Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $form) { sheet in
             StartFormSheet(model: sheet, host: TowerHost(replica.snapshot.heartbeat, device: env.linkedDevice?.deviceID)) { filled in
                 // The sheet is the confirmation of a `confirm: true` recipe.
-                if let automation = formAutomation { send(automation, confirmed: true, input: filled.input) }
+                if let automation = formAutomation { submit(automation, sheet: filled) }
             }
         }
     }
 
     private func tap(_ automation: WorkbenchAutomation) {
+        sendError = nil
         switch StartFormRoute(automation) {
-        case .send: send(automation, confirmed: false)
+        case .send: send(automation) { try await writer.runAutomation($0, workbenchID: workbenchID) }
         case .confirm: confirming = automation
         case let .form(fields):
             formAutomation = automation
             form = StartFormSheetModel(name: automation.name, fields: fields)
         case .unreadable: sendError = StartFormText.unreadable
+        case .notAllowed: sendError = AutomationRunText.notAllowed(TowerHost(replica.snapshot.heartbeat, device: env.linkedDevice?.deviceID))
         }
     }
 
-    private func send(_ automation: WorkbenchAutomation, confirmed: Bool, input: [String: JSONValue]? = nil) {
+    /// The confirmation's or the sheet's Run: sent only when the automation is still what was presented; a changed
+    /// one takes its new route (#2683).
+    private func submit(_ presented: WorkbenchAutomation, sheet: StartFormSheetModel?) {
+        let current = WorkbenchAutomationsModel.current(presented, workbenchID: workbenchID, in: replica.snapshot)
+        switch WorkbenchAutomationsModel.submit(presented: presented, current: current) {
+        case let .send(automation):
+            if let sheet {
+                send(automation) { try await writer.runAutomation($0, workbenchID: workbenchID, sheet: sheet) }
+            } else {
+                send(automation) { try await writer.runAutomation($0, workbenchID: workbenchID, confirmed: true) }
+            }
+        case let .reroute(changed): tap(changed)
+        case let .refuse(message): sendError = message
+        }
+    }
+
+    /// Sends the run with the automation as the replica holds it now.
+    private func send(_ automation: WorkbenchAutomation, _ run: @escaping (WorkbenchAutomation) async throws -> Bool) {
+        let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
         Task {
             do {
                 sendError = nil
-                let current = WorkbenchAutomationsModel.current(automation, workbenchID: workbenchID, in: replica.snapshot)
-                try await writer.runAutomation(current, workbenchID: workbenchID, confirmed: confirmed, input: input)
+                _ = try await run(current)
             } catch {
                 sendError = BoardWriteText.sendError(error)
             }

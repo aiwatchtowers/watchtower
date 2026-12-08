@@ -1,25 +1,20 @@
 import Foundation
 import Observation
+import UIKit
 import WatchtowerInterface
 import WatchtowerKit
 import WatchtowerSync
 
-/// The fixed texts of the start form sheet (#2683).
+/// The fixed texts of the start form sheet (#2683). Lines that name the tower live in `TowerHost`
+/// (`startFormFooter`, `startFormOnTower`).
 enum StartFormText {
     static let run = "Run"
     static let cancel = "Cancel"
     /// A form this build cannot read: the recipe never runs without it.
     static let unreadable = "Update Watchtower to fill this form"
-    /// A workbench row whose form did not fit the hub's record (`form_on_mac`).
-    static let formOnMac = "Run this automation from the Mac"
     static let choose = "Choose"
-
-    static func footer(_ host: TowerHost) -> String {
-        switch host {
-        case .mac: "Runs on your Mac. You'll get a notice when it ends."
-        case .server: "Runs on your tower. You'll get a notice when it ends."
-        }
-    }
+    /// The automation changed on the tower while its confirmation or form was up, and can no longer run.
+    static let changed = "This automation changed on your tower — look at it again before running it"
 
     static func required(_ label: String) -> String { "\(label) is required" }
     static func notANumber(_ label: String) -> String { "\(label) must be a number" }
@@ -28,14 +23,16 @@ enum StartFormText {
 /// Where a manual run goes (#2683): straight out as today, through the
 /// confirmation (`confirm: true` without a form), through the start form
 /// sheet (which is then also the confirmation), or nowhere — a form this
-/// build cannot read.
+/// build cannot read, or (Inbox) a phone the tower does not let run
+/// automations with values.
 enum StartFormRoute: Equatable {
     case send
     case confirm
     case form([StartFormField])
     case unreadable
+    case notAllowed
 
-    /// A workbench automation's Run.
+    /// A workbench automation's Run (its row offers Run only with the start-sessions grant).
     init(_ automation: WorkbenchAutomation) {
         if automation.inputsUnreadable {
             self = .unreadable
@@ -46,12 +43,12 @@ enum StartFormRoute: Equatable {
         }
     }
 
-    /// An Inbox card's Run Now: its automation's form (`automation.inputs`,
-    /// absent without one).
-    init(card: InboxCard) {
+    /// An Inbox card's Run Now: its automation's form (`automation.inputs`, absent without one). Sending values
+    /// needs the start-sessions grant, as the workbench's Run does: without it the form does not open.
+    init(card: InboxCard, startSessionsAllowed: Bool) {
         switch StartFormField.decodeList(card.automation?.inputs?.data) {
         case nil: self = .unreadable
-        case let fields? where !fields.isEmpty: self = .form(fields)
+        case let fields? where !fields.isEmpty: self = startSessionsAllowed ? .form(fields) : .notAllowed
         default: self = .send
         }
     }
@@ -72,6 +69,10 @@ final class StartFormSheetModel: Identifiable {
     private(set) var numberText: [String: String]
     /// Each field's message while its value cannot be sent.
     private(set) var fieldErrors: [String: String] = [:]
+    /// Why Run cannot send yet: the first field that does not fit, a required
+    /// one left empty, or values past the whole-form limit; nil when it can.
+    /// Worked out once per edit.
+    private(set) var blockingMessage: String?
 
     @ObservationIgnored private let decimalSeparator: String
 
@@ -86,21 +87,8 @@ final class StartFormSheetModel: Identifiable {
             if case let .number(n)? = start[field.key] { texts[field.key] = Self.format(n) } else { texts[field.key] = "" }
         }
         numberText = texts
-    }
-
-    /// Why Run cannot send yet: the first field that does not fit, or a
-    /// required one left empty, or values past the whole-form limit; nil
-    /// when it can.
-    var blockingMessage: String? {
-        for field in fields {
-            if let message = fieldErrors[field.key] { return message }
-            if field.required, isMissing(values[field.key]) { return StartFormText.required(field.label) }
-        }
-        let size = Self.size(values)
-        if size > Self.maxValuesBytes {
-            return "the start form values are \(size) bytes; the limit is \(Self.maxValuesBytes)"
-        }
-        return nil
+        blockingMessage = nil
+        blockingMessage = blocking()
     }
 
     var canRun: Bool { blockingMessage == nil }
@@ -111,36 +99,50 @@ final class StartFormSheetModel: Identifiable {
     /// The same values as the tower interface's `ActParams.input` (a JSON
     /// object of strings, bools and finite numbers: it always reads).
     var rawInput: RawJSON? {
-        try? RawJSON(data: Self.encoded(values))
+        try? RawJSON(data: Self.wireBytes(values))
     }
 
     // MARK: - Edits
 
-    /// A text, textarea or select value. A one-line text field takes a line
-    /// break as a space; a select cleared to "" has no choice.
+    /// A text or textarea value. A one-line text field takes a line break as a space.
     func setText(_ text: String, for key: String) {
-        guard let field = field(key) else { return }
+        guard let field = field(key), field.type == .text || field.type == .textarea else { return }
         let value = field.type == .text ? Self.oneLine(text) : text
-        if field.type == .select, value.isEmpty {
-            values[key] = nil
-        } else {
-            values[key] = .string(value)
-        }
-        if field.type == .text || field.type == .textarea, value.utf8.count > StartFormPrefill.maxStringBytes {
+        values[key] = .string(value)
+        if value.utf8.count > StartFormPrefill.maxStringBytes {
             fieldErrors[key] = "\(field.label) is \(value.utf8.count) bytes; the limit is \(StartFormPrefill.maxStringBytes)"
         } else {
             fieldErrors[key] = nil
         }
+        edited()
+    }
+
+    /// A select's option by its index (options are told apart by their bytes, as Go compares them); nil clears the
+    /// choice.
+    func select(_ index: Int?, for key: String) {
+        guard let field = field(key), field.type == .select else { return }
+        if let index, field.options.indices.contains(index) {
+            values[key] = .string(field.options[index])
+        } else {
+            values[key] = nil
+        }
+        edited()
+    }
+
+    /// The index of a select's chosen option: the option with the value's exact UTF-8 bytes.
+    func selectedIndex(_ key: String) -> Int? {
+        guard let field = field(key), case let .string(s)? = values[key] else { return nil }
+        return field.options.firstIndex { $0.utf8.elementsEqual(s.utf8) }
     }
 
     func setToggle(_ on: Bool, for key: String) {
         guard field(key)?.type == .toggle else { return }
         values[key] = .bool(on)
+        edited()
     }
 
-    /// A number field's text: `.` or the locale's decimal separator. Empty
-    /// leaves the value out (an optional field takes its default on the
-    /// tower; a required one blocks Run).
+    /// A number field's text: ASCII digits with `.` or the locale's decimal separator. Empty leaves the value out
+    /// (an optional field takes its default on the tower; a required one blocks Run).
     func setNumberText(_ text: String, for key: String) {
         guard let field = field(key), field.type == .number else { return }
         numberText[key] = text
@@ -160,6 +162,7 @@ final class StartFormSheetModel: Identifiable {
             values[key] = nil
             fieldErrors[key] = StartFormText.notANumber(field.label)
         }
+        edited()
     }
 
     /// The stepper's − / +: one step from the value (an empty field starts
@@ -187,10 +190,32 @@ final class StartFormSheetModel: Identifiable {
         return false
     }
 
+    /// A number field's keyboard: the decimal pad has no minus, so a field that may go below zero gets the
+    /// keyboard with punctuation.
+    static func keyboard(for field: StartFormField) -> UIKeyboardType {
+        (field.min ?? -1) >= 0 ? .decimalPad : .numbersAndPunctuation
+    }
+
     // MARK: - Rules
 
     /// Go's `MaxInputJSONBytes`.
     static let maxValuesBytes = 16384
+
+    private func edited() {
+        blockingMessage = blocking()
+    }
+
+    private func blocking() -> String? {
+        for field in fields {
+            if let message = fieldErrors[field.key] { return message }
+            if field.required, isMissing(values[field.key]) { return StartFormText.required(field.label) }
+        }
+        let size = Self.wireBytes(values).count
+        if size > Self.maxValuesBytes {
+            return "the start form values are \(size) bytes; the limit is \(Self.maxValuesBytes)"
+        }
+        return nil
+    }
 
     private func field(_ key: String) -> StartFormField? {
         fields.first { $0.key == key }
@@ -204,11 +229,12 @@ final class StartFormSheetModel: Identifiable {
         }
     }
 
-    /// A finite decimal: digits with one optional `.` (or the locale's
-    /// separator) and an optional exponent; never `nan`, `inf` or an overflow.
+    /// A finite decimal in ASCII digits: one optional `.` (or the locale's
+    /// separator) and an optional exponent; never `nan`, `inf`, an overflow or
+    /// another script's digits.
     private func parseNumber(_ text: String) -> Double? {
         let normalised = decimalSeparator == "." ? text : text.replacingOccurrences(of: decimalSeparator, with: ".")
-        guard normalised.wholeMatch(of: #/[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/#) != nil,
+        guard normalised.wholeMatch(of: #/[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?/#) != nil,
               let n = Double(normalised), n.isFinite else { return nil }
         return n
     }
@@ -229,14 +255,19 @@ final class StartFormSheetModel: Identifiable {
         String(text.map { $0.unicodeScalars.contains { StartFormPrefill.lineBreaks.contains($0) } ? " " : $0 })
     }
 
-    private static func encoded(_ values: [String: StartFormValue]) -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    /// The values as the relay carries them (`RelayCoder`'s encoder, which writes `/` as `\/`): the bytes the
+    /// hub's raw-size check measures, never fewer than the stored form Go measures after it.
+    static func wireBytes(_ values: [String: StartFormValue]) -> Data {
         // Strings, bools and finite numbers always encode.
-        return (try? encoder.encode(StartFormValue.jsonObject(values))) ?? Data("{}".utf8)
+        (try? RelayCoder.makeEncoder().encode(StartFormValue.jsonObject(values))) ?? Data("{}".utf8)
     }
+}
 
-    private static func size(_ values: [String: StartFormValue]) -> Int {
-        encoded(values).count
+extension BoardWriter {
+    /// The start form's Run on a workbench automation: the sheet is the confirmation (`confirmed`), its values
+    /// the `input`.
+    @discardableResult
+    func runAutomation(_ automation: WorkbenchAutomation, workbenchID: Int64, sheet: StartFormSheetModel) async throws -> Bool {
+        try await runAutomation(automation, workbenchID: workbenchID, confirmed: true, input: sheet.input)
     }
 }

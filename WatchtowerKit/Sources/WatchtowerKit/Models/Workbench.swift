@@ -135,6 +135,8 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
     /// A form arrived that this build cannot read (a field type it does not
     /// know): the phone never runs the recipe without it.
     public let inputsUnreadable: Bool
+    /// The unreadable form's payload, written back as it came so a round trip keeps it unreadable.
+    private let unreadableInputs: JSONValue?
 
     public init(
         id: Int64,
@@ -158,6 +160,7 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
         self.lastRunAt = lastRunAt
         self.inputs = inputs
         self.inputsUnreadable = inputsUnreadable
+        unreadableInputs = nil
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -174,13 +177,15 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
         state = try c.decode(State.self, forKey: .state)
         lastRunStatus = try c.decodeIfPresent(String.self, forKey: .lastRunStatus)
         lastRunAt = try c.decodeIfPresent(Date.self, forKey: .lastRunAt)
-        // An unreadable form neither fails the workbench nor reads as "no form".
+        // An unreadable form neither fails the workbench nor reads as "no form"; its payload is kept to write back.
         do {
             inputs = try c.decodeIfPresent([StartFormField].self, forKey: .inputs) ?? []
             inputsUnreadable = false
+            unreadableInputs = nil
         } catch {
             inputs = []
             inputsUnreadable = true
+            unreadableInputs = try? c.decode(JSONValue.self, forKey: .inputs)
         }
     }
 
@@ -194,6 +199,11 @@ public struct WorkbenchAutomation: Codable, Hashable, Sendable, Identifiable {
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(lastRunStatus, forKey: .lastRunStatus)
         try c.encodeIfPresent(lastRunAt, forKey: .lastRunAt)
-        if !inputsUnreadable { try c.encode(inputs, forKey: .inputs) }
+        if inputsUnreadable {
+            // The payload as it came, or a marker that never reads as a form: decoded again, still unreadable.
+            try c.encode(unreadableInputs ?? .string("unreadable"), forKey: .inputs)
+        } else {
+            try c.encode(inputs, forKey: .inputs)
+        }
     }
 }

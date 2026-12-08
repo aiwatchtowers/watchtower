@@ -129,9 +129,9 @@ struct InboxCardDetailView: View {
     }
 
     /// The tower's refusal of the card's own press (Run Now with its form, Done, Dismiss), in red under the header,
-    /// as the list's row shows it.
+    /// as the list's row shows it. Not delivered is the Retry bar's, never shown twice.
     static func refusal(_ state: InboxRowState?) -> String? {
-        if case let .refused(sentence, _)? = state { return sentence }
+        if case let .refused(sentence, .resend)? = state { return sentence }
         return nil
     }
 
@@ -224,9 +224,10 @@ struct InboxCardDetailView: View {
     /// Run Now (D7): a recipe with a start form opens the sheet first; one without sends as before.
     private func runNow(_ model: InboxCardModel) {
         runNotice = nil
-        switch StartFormRoute(card: model.card) {
+        switch InboxRunNow.route(model, inputs: inputs) {
         case let .form(fields): runForm = StartFormSheetModel(name: model.card.automation?.name ?? model.title, fields: fields)
         case .unreadable: runNotice = StartFormText.unreadable
+        case .notAllowed: runNotice = AutomationRunText.notAllowed(inputs.host)
         case .send, .confirm: cardVerb(.runNow, model)
         }
     }
@@ -395,6 +396,11 @@ struct InboxCardHeader: Equatable {
 /// Run Now from a card (D7, #2683): `run_now` with the start form's values when the sheet was filled, as before
 /// without one.
 enum InboxRunNow {
+    /// Where Run Now goes: the form only with the start-sessions grant (the tower refuses values without it).
+    static func route(_ model: InboxCardModel, inputs: InboxInputs) -> StartFormRoute {
+        StartFormRoute(card: model.card, startSessionsAllowed: inputs.startSessions)
+    }
+
     @MainActor
     static func send(_ model: InboxCardModel, form: StartFormSheetModel?, center: InboxCenter) async {
         let input = form?.rawInput

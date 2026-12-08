@@ -62,12 +62,13 @@ struct WorkbenchAutomationsModel: Equatable {
 
     init(workbenchID: Int64, snapshot: WorkbenchReplicaSnapshot, grant: DeviceGrant?, inFlight: Set<String>, now: Date) {
         let allowed = StartGrant(grant).startSessionsAllowed
+        let host = TowerHost(snapshot.heartbeat, device: grant?.deviceID)
         notAllowed = if allowed {
             nil
         } else if grant == nil, let problem = snapshot.grantProblem {
             problem.text(snapshot.heartbeat?.macName ?? "")
         } else {
-            AutomationRunText.notAllowed(TowerHost(snapshot.heartbeat, device: grant?.deviceID))
+            AutomationRunText.notAllowed(host)
         }
         let online = MacStatus(heartbeat: snapshot.heartbeat, now: now).isOnline
         rows = (snapshot.workbench(workbenchID)?.automations ?? []).map { automation in
@@ -90,7 +91,7 @@ struct WorkbenchAutomationsModel: Equatable {
             } else if overlay != nil {
                 action = .running
             } else {
-                action = Self.action(automation, allowed: allowed)
+                action = Self.action(automation, allowed: allowed, host: host)
             }
             return Row(
                 automation: automation,
@@ -107,8 +108,25 @@ struct WorkbenchAutomationsModel: Equatable {
         snapshot.workbench(workbenchID)?.automations?.first { $0.id == automation.id } ?? automation
     }
 
+    /// What the confirmation's or the sheet's Run does (#2683): the automation may have changed on the tower while
+    /// either was up. Unchanged, the run goes out; no longer runnable, it is refused; otherwise (a form added,
+    /// changed or dropped, `confirm` switched) Run takes the new route instead of sending stale values.
+    enum Submit: Equatable {
+        case send(WorkbenchAutomation)
+        case reroute(WorkbenchAutomation)
+        case refuse(String)
+    }
+
+    static func submit(presented: WorkbenchAutomation, current: WorkbenchAutomation) -> Submit {
+        // A run that started meanwhile does not stop another (the hub coalesces or queues it).
+        guard current.state == .runnable || current.state == .running else { return .refuse(StartFormText.changed) }
+        let same = current.asksFirst == presented.asksFirst && current.inputs == presented.inputs
+            && current.inputsUnreadable == presented.inputsUnreadable
+        return same ? .send(current) : .reroute(current)
+    }
+
     /// A runnable recipe whose start form this build cannot read never runs without it (#2683).
-    private static func action(_ automation: WorkbenchAutomation, allowed: Bool) -> Row.Action {
+    private static func action(_ automation: WorkbenchAutomation, allowed: Bool, host: TowerHost) -> Row.Action {
         switch automation.state {
         case .running: .running
         case .runnable where automation.inputsUnreadable: .unavailable(StartFormText.unreadable)
@@ -116,7 +134,7 @@ struct WorkbenchAutomationsModel: Equatable {
         case .needsConfirmation: .unavailable("Confirm on the tower")
         case .disabled: .unavailable("Off")
         case .parseError: .unavailable("Can't be read")
-        case .formOnMac: .unavailable(StartFormText.formOnMac)
+        case .formOnMac: .unavailable(host.startFormOnTower)
         default: .unavailable("Open on the tower")
         }
     }

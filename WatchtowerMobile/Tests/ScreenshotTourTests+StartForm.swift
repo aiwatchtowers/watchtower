@@ -5,8 +5,7 @@ import XCTest
 @testable import WatchtowerMobile
 
 /// The #2683 start form frames of the tour (mockup `docs/design/mockups/automation-start-form`, "iPhone — sheet"): the
-/// sheet from the workbench's Automations and from an Inbox card's Run Now, with a field refused before send, and
-/// with remembered values that fit (the prefill rule).
+/// sheet from the workbench's Automations and from an Inbox card's Run Now, and with a field refused before send.
 extension ScreenshotTourTests {
     /// `SHOTS_ONLY=start-form` runs `testTheStartFormShots` alone.
     static let onlyStartForm = ProcessInfo.processInfo.environment["WATCHTOWER_SHOTS_ONLY"] == "start-form"
@@ -39,13 +38,8 @@ extension ScreenshotTourTests {
         let error = StartFormSheetModel(name: "Weekly project report", fields: Self.startFormFields)
         error.setNumberText("120", for: "days")
 
-        let remembered: [String: StartFormValue] = ["project": .string("OPS"), "note": .string("Only the API"), "dry": .bool(false),
-                                                    "days": .number(30), "gone": .string("dropped")]
-        let prefilled = StartFormSheetModel(name: "Weekly project report", fields: Self.startFormFields,
-                                            initial: StartFormPrefill.values(schema: Self.startFormFields, from: remembered))
-
         let frames: [(String, StartFormSheetModel)] = [
-            ("start-form-workbench", workbench), ("start-form-inbox", inbox), ("start-form-error", error), ("start-form-prefilled", prefilled)
+            ("start-form-workbench", workbench), ("start-form-inbox", inbox), ("start-form-error", error)
         ]
         for (name, model) in frames {
             try await host.capture(name, Color(.systemGroupedBackground).ignoresSafeArea().sheet(isPresented: .constant(true)) {

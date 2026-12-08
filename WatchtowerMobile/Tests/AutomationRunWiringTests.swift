@@ -232,10 +232,10 @@ final class AutomationRunWiringTests: XCTestCase {
         XCTAssertEqual(StartFormRoute(automation), .form([Self.project]))
         let sheet = StartFormSheetModel(name: automation.name, fields: automation.inputs)
         XCTAssertEqual(sheet.input, ["project": .string("WT")], "a new sheet opens with the defaults (D10)")
-        sheet.setText("OPS", for: "project")
+        sheet.select(0, for: "project")
 
         let (writer, store, _) = try sendingWriter()
-        try await writer.runAutomation(automation, workbenchID: DemoSeed.acmeID, confirmed: true, input: sheet.input)
+        try await writer.runAutomation(automation, workbenchID: DemoSeed.acmeID, sheet: sheet)
 
         let row = try XCTUnwrap(store.pendingActions().first)
         XCTAssertEqual(row.action.kind, .automationRun)
@@ -244,10 +244,47 @@ final class AutomationRunWiringTests: XCTestCase {
                        AutomationRunParams(workbenchID: DemoSeed.acmeID, confirmed: true, input: ["project": .string("OPS")]))
     }
 
-    /// A `confirm: true` recipe with a form asks nothing before the sheet: the sheet is the confirmation.
-    func testConfirmRecipeWithInputsSheetIsTheConfirmation() throws {
+    /// A `confirm: true` recipe with a form asks nothing before the sheet: the sheet is the confirmation, and its
+    /// Run sends `confirmed: true` with the values.
+    func testConfirmRecipeWithInputsSheetIsTheConfirmation() async throws {
         let automation = try releaseWithForm(asksFirst: true)
         XCTAssertEqual(StartFormRoute(automation), .form([Self.project]), "no confirmation dialog")
+        let sheet = StartFormSheetModel(name: automation.name, fields: automation.inputs)
+
+        let (writer, store, _) = try sendingWriter()
+        try await writer.runAutomation(automation, workbenchID: DemoSeed.acmeID, sheet: sheet)
+
+        let params = try XCTUnwrap(store.pendingActions().first).action.params
+        XCTAssertEqual(params["confirmed"], .bool(true))
+        XCTAssertEqual(params["input"], .object(["project": .string("WT")]))
+    }
+
+    /// The automation changed on the tower while its confirmation or sheet was up: unchanged it sends; a form
+    /// added, changed or dropped (or `confirm` switched) takes the new route; no longer runnable is refused.
+    func testSubmitReroutesAChangedAutomation() throws {
+        let presented = try releaseWithForm(asksFirst: true)
+        func changed(state: WorkbenchAutomation.State = .runnable, asksFirst: Bool = true, inputs: [StartFormField]) -> WorkbenchAutomation {
+            WorkbenchAutomation(id: presented.id, name: presented.name, kind: presented.kind, asksFirst: asksFirst, state: state,
+                                lastRunAt: presented.lastRunAt, inputs: inputs)
+        }
+        let newForm = [StartFormField(key: "project", label: "Project", type: .select, options: ["WT"], defaultValue: .string("WT"))]
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: presented), .send(presented))
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(state: .running, inputs: [Self.project])),
+                       .send(changed(state: .running, inputs: [Self.project])), "a run that started meanwhile")
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(inputs: newForm)), .reroute(changed(inputs: newForm)))
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(inputs: [])), .reroute(changed(inputs: [])))
+        XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(asksFirst: false, inputs: [Self.project])),
+                       .reroute(changed(asksFirst: false, inputs: [Self.project])))
+        for state: WorkbenchAutomation.State in [.disabled, .needsConfirmation, .parseError, .formOnMac] {
+            XCTAssertEqual(WorkbenchAutomationsModel.submit(presented: presented, current: changed(state: state, inputs: [Self.project])),
+                           .refuse(StartFormText.changed), state.rawValue)
+        }
+        // The confirmation of a recipe without a form whose form appeared meanwhile reopens as the sheet.
+        let plain = try XCTUnwrap(try demoSnapshot(now: now).workbench(DemoSeed.acmeID)?.automations?.first)
+        guard case let .reroute(rerouted) = WorkbenchAutomationsModel.submit(presented: plain, current: presented) else {
+            return XCTFail("a new form reroutes")
+        }
+        XCTAssertEqual(StartFormRoute(rerouted), .form([Self.project]))
     }
 
     /// A recipe without a form runs as before: the same route, the same params, no `input` key.
@@ -267,10 +304,12 @@ final class AutomationRunWiringTests: XCTestCase {
     /// The hub refuses a run whose form changed meanwhile (offline, or an old phone): the row shows its message with
     /// Dismiss, as every refusal does.
     func testHubRefusalShownOnRow() async throws {
+        // The hub's texts, verbatim: Go's `automations.MsgStartFormNeededOnPhone`, a `ValidateInput` refusal, and
+        // the handler's unreadable form.
         let refusals: [(ActionReason, String)] = [
             (.conflict, "This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"),
             (.invalidParams, "Project must be one of WT"),
-            (.conflict, "Update Watchtower on the iPhone to fill this automation's form")
+            (.conflict, "This automation can't be read on your tower")
         ]
         for (reason, message) in refusals {
             let (writer, store, outbox) = try sendingWriter()
@@ -296,8 +335,10 @@ final class AutomationRunWiringTests: XCTestCase {
             guard workbench.id == DemoSeed.acmeID else { return workbench }
             return try self.workbench(release: ["state": "form_on_mac", "inputs": NSNull()])
         }
-        XCTAssertEqual(model(snapshot).rows[0].action, .unavailable(StartFormText.formOnMac))
-        XCTAssertEqual(StartFormText.formOnMac, "Run this automation from the Mac")
+        XCTAssertEqual(model(snapshot).rows[0].action, .unavailable(TowerHost.mac.startFormOnTower), "the demo has no heartbeat: a Mac")
+        XCTAssertEqual(TowerHost.mac.startFormOnTower, "Run this automation from the Mac")
+        XCTAssertEqual(TowerHost.server(device: nil).startFormOnTower, "Run this automation on your tower")
+        XCTAssertEqual(TowerHost.server(device: nil).startFormFooter, "Runs on your tower. You'll get a notice when it ends.")
 
         snapshot.workbenches = try snapshot.workbenches.map { workbench in
             guard workbench.id == DemoSeed.acmeID else { return workbench }

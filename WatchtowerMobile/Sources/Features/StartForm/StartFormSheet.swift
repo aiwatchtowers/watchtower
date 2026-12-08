@@ -34,7 +34,7 @@ struct StartFormSheet: View {
                         if let blocking = model.blockingMessage, model.fieldErrors.isEmpty {
                             Text(blocking)
                         }
-                        Text(StartFormText.footer(host))
+                        Text(host.startFormFooter)
                     }
                 }
             }
@@ -67,9 +67,12 @@ struct StartFormSheet: View {
                 .lineLimit(3...8)
                 .accessibilityLabel(title(field))
         case .select:
-            Picker(title(field), selection: textBinding(field.key)) {
-                if field.defaultValue == nil { Text(StartFormText.choose).tag("") }
-                ForEach(field.options, id: \.self) { Text($0).tag($0) }
+            // Options by index: two options may read alike (NFC and NFD) yet differ in bytes, as Go tells them.
+            Picker(title(field), selection: Binding(get: { model.selectedIndex(field.key) }, set: { model.select($0, for: field.key) })) {
+                if field.defaultValue == nil { Text(StartFormText.choose).tag(Int?.none) }
+                ForEach(Array(field.options.enumerated()), id: \.offset) { index, option in
+                    Text(option).tag(Int?.some(index))
+                }
             }
             .pickerStyle(.navigationLink)
         case .toggle:
@@ -79,7 +82,7 @@ struct StartFormSheet: View {
                 Text(title(field))
                 Spacer(minLength: Spacing.regular)
                 TextField("", text: Binding(get: { model.numberText[field.key] ?? "" }, set: { model.setNumberText($0, for: field.key) }))
-                    .keyboardType(.decimalPad)
+                    .keyboardType(StartFormSheetModel.keyboard(for: field))
                     .multilineTextAlignment(.trailing)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(title(field))

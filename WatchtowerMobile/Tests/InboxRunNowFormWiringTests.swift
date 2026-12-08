@@ -4,12 +4,19 @@ import WatchtowerKit
 import XCTest
 @testable import WatchtowerMobile
 
-/// Inbox Run Now with a start form (#2683, D7): a card whose automation has a form opens the sheet, and its Run sends
-/// `run_now` with the values; one without sends as before; Cancel sends nothing; the tower's refusal shows on the card.
+/// Inbox Run Now with a start form (#2683, D7): a card whose automation has a form opens the sheet (with the
+/// start-sessions grant), and its Run sends `run_now` with the values; one without sends as before; the tower's
+/// refusal shows on the card. The sheet's Cancel only dismisses it: no code path sends, so it has no test here.
 @MainActor
 final class InboxRunNowFormWiringTests: XCTestCase {
     private let now = Date()
     private static let form = #"[{"default":"WT","key":"project","label":"Project","options":["OPS","WT"],"required":true,"type":"select"}]"#
+    private static let project = StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"],
+                                                defaultValue: .string("WT"), required: true)
+
+    private func inputs(startSessions: Bool = true, host: TowerHost = .mac) -> InboxInputs {
+        InboxInputs(capability: "on", hubName: "Acme", grants: .all, now: now, host: host, startSessions: startSessions)
+    }
 
     /// The demo feed with the roundup's automation carrying `inputs`.
     private func feed(inputs: String?) throws -> Feed {
@@ -26,22 +33,33 @@ final class InboxRunNowFormWiringTests: XCTestCase {
                               hidden: center.hidden)
     }
 
-    func testRunNowWithInputsOpensSheet() throws {
+    private func detached(inputs form: String?) throws -> InboxCardModel {
         let center = InboxCenter.detached()
-        center.showForTour(feed: try feed(inputs: Self.form))
-        let model = try roundup(center)
-        XCTAssertEqual(StartFormRoute(card: model.card), .form([
-            StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"], defaultValue: .string("WT"), required: true)
-        ]))
+        center.showForTour(feed: try feed(inputs: form))
+        return try roundup(center)
+    }
+
+    func testRunNowWithInputsOpensSheet() throws {
+        XCTAssertEqual(InboxRunNow.route(try detached(inputs: Self.form), inputs: inputs()), .form([Self.project]))
+    }
+
+    /// Without the start-sessions grant the form does not open (the tower would refuse its values): Run Now says
+    /// how to allow it, as the workbench's Automations do.
+    func testRunNowWithInputsNeedsTheStartGrant() throws {
+        let card = try detached(inputs: Self.form)
+        XCTAssertEqual(InboxRunNow.route(card, inputs: inputs(startSessions: false)), .notAllowed)
+        XCTAssertEqual(InboxRunNow.route(try detached(inputs: nil), inputs: inputs(startSessions: false)), .send,
+                       "Run Now without a form is not gated, as before")
+        XCTAssertTrue(AutomationRunText.notAllowed(.server(device: nil)).hasPrefix("Your tower has not allowed this phone"))
     }
 
     func testSheetSendsRunNowWithInput() async throws {
         let hub = FakeInboxHub(feed: try feed(inputs: Self.form))
         let center = try await startedInboxCenter(hub)
         let model = try roundup(center)
-        guard case let .form(fields) = StartFormRoute(card: model.card) else { return XCTFail("the sheet opens") }
+        guard case let .form(fields) = InboxRunNow.route(model, inputs: inputs()) else { return XCTFail("the sheet opens") }
         let sheet = StartFormSheetModel(name: "Weekly roundup", fields: fields)
-        sheet.setText("OPS", for: "project")
+        sheet.select(0, for: "project")
 
         let press = Task { await InboxRunNow.send(model, form: sheet, center: center) }
         try await poll({ hub.requests.count == 1 }, "Run Now queued")
@@ -57,7 +75,7 @@ final class InboxRunNowFormWiringTests: XCTestCase {
         let hub = FakeInboxHub(feed: try feed(inputs: nil))
         let center = try await startedInboxCenter(hub)
         let model = try roundup(center)
-        XCTAssertEqual(StartFormRoute(card: model.card), .send)
+        XCTAssertEqual(InboxRunNow.route(model, inputs: inputs()), .send)
 
         let press = Task { await InboxRunNow.send(model, form: nil, center: center) }
         try await poll({ hub.requests.count == 1 }, "Run Now queued")
@@ -67,36 +85,56 @@ final class InboxRunNowFormWiringTests: XCTestCase {
         await press.value
     }
 
-    /// Opening the sheet sends nothing; only its Run does.
-    func testCancelSendsNothing() async throws {
-        let hub = FakeInboxHub(feed: try feed(inputs: Self.form))
-        let center = try await startedInboxCenter(hub)
-        let model = try roundup(center)
-        guard case let .form(fields) = StartFormRoute(card: model.card) else { return XCTFail("the sheet opens") }
-        _ = StartFormSheetModel(name: "Weekly roundup", fields: fields)
-        XCTAssertTrue(hub.requests.isEmpty)
-        XCTAssertNil(center.rowState(model.id))
-    }
-
     /// A form this build cannot read never runs: Run Now says to update instead.
     func testUnreadableFormDoesNotRun() throws {
-        let center = InboxCenter.detached()
-        center.showForTour(feed: try feed(inputs: #"[{"key":"when","label":"When","type":"date"}]"#))
-        XCTAssertEqual(StartFormRoute(card: try roundup(center).card), .unreadable)
+        XCTAssertEqual(InboxRunNow.route(try detached(inputs: #"[{"key":"when","label":"When","type":"date"}]"#), inputs: inputs()),
+                       .unreadable)
+    }
+
+    /// The press's key carries the values' digest: a later Run Now with other values is another press, never
+    /// answered by the earlier one's settlement; the same values (whatever their key order) are the same press.
+    func testRunNowKeyCarriesTheInput() throws {
+        let card = try detached(inputs: Self.form)
+        let ops = try RawJSON(data: Data(#"{"days":7,"project":"OPS"}"#.utf8))
+        let opsReordered = try RawJSON(data: Data(#"{"project":"OPS","days":7}"#.utf8))
+        let wt = try RawJSON(data: Data(#"{"days":7,"project":"WT"}"#.utf8))
+        let key = { (input: RawJSON?) in InboxPress.key(of: card.request(.runNow, requestID: "", input: input)) }
+        XCTAssertNotEqual(key(ops), key(wt))
+        XCTAssertEqual(key(ops), key(opsReordered))
+        XCTAssertNotEqual(key(ops), key(nil))
+        XCTAssertEqual(key(nil), InboxPress.key(of: card.request(.runNow, requestID: "")), "no form: the key as before")
+        XCTAssertEqual(InboxPress.row(of: card.request(.runNow, requestID: "", input: ops)), card.id, "the card's row either way")
     }
 
     func testRefusalShownOnCard() async throws {
         let hub = FakeInboxHub(feed: try feed(inputs: Self.form))
         let center = try await startedInboxCenter(hub)
         let model = try roundup(center)
-        let sheet = StartFormSheetModel(name: "Weekly roundup", fields: [
-            StartFormField(key: "project", label: "Project", type: .select, options: ["OPS", "WT"], defaultValue: .string("WT"), required: true)
-        ])
+        let sheet = StartFormSheetModel(name: "Weekly roundup", fields: [Self.project])
         let sentence = "Couldn't run it now: Project must be one of WT"
         let press = Task { await InboxRunNow.send(model, form: sheet, center: center) }
         try await poll({ hub.requests.count == 1 }, "Run Now queued")
         hub.transport.settle(actionID: "act-1", .refused(code: .unsupported, sentence: sentence))
         await press.value
         XCTAssertEqual(InboxCardDetailView.refusal(center.rowState(model.id)), sentence)
+    }
+
+    /// The card's other own presses (Done, Dismiss) show their refusal on the card too; Not delivered is the Retry
+    /// bar's alone, never a second line.
+    func testDoneAndDismissRefusalsShowOnceOnTheCard() async throws {
+        for verb: ActVerb in [.done, .dismiss] {
+            let hub = FakeInboxHub(feed: try feed(inputs: nil))
+            let center = try await startedInboxCenter(hub)
+            let model = try roundup(center)
+            let press = Task { await center.press { model.request(verb, requestID: $0) } }
+            try await poll({ hub.requests.count == 1 }, "\(verb) queued")
+            hub.transport.settle(actionID: "act-1", .refused(code: .unsupported, sentence: "The card changed"))
+            await press.value
+            XCTAssertEqual(InboxCardDetailView.refusal(center.rowState(model.id)), "The card changed", verb.rawValue)
+        }
+        let request = try detached(inputs: nil).request(.done, requestID: "r1")
+        XCTAssertNil(InboxCardDetailView.refusal(.refused("Not delivered", .outbox(actionID: "a1", request))))
+        XCTAssertEqual(InboxCardDetailView.refusal(.refused("Refused", .resend(request, dismiss: nil))), "Refused")
+        XCTAssertNil(InboxCardDetailView.refusal(nil))
     }
 }

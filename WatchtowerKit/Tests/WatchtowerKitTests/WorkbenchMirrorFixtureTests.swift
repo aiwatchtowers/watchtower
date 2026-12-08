@@ -210,6 +210,26 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertTrue(decoded[1].inputsUnreadable)
     }
 
+    /// An unreadable form stays unreadable through encode → decode: its payload is written back as it came, and a
+    /// record built as unreadable writes a marker that never reads as a form.
+    func testUnreadableFormSurvivesARoundTrip() throws {
+        var json = try object("workbench")
+        var automations = try XCTUnwrap(json["automations"] as? [[String: Any]])
+        automations[1]["inputs"] = [["key": "when", "label": "When", "type": "date"]]
+        json["automations"] = automations
+        let unreadable = try XCTUnwrap(try Workbench.decode(payload: try data(json)).automations?[1])
+        let built = WorkbenchAutomation(id: 9, name: "B", kind: .manual, asksFirst: false, state: .runnable, inputsUnreadable: true)
+        for automation in [unreadable, built] {
+            let again = try RelayCoder.makeDecoder().decode(
+                WorkbenchAutomation.self, from: try RelayCoder.makeEncoder().encode(automation))
+            XCTAssertTrue(again.inputsUnreadable, automation.name)
+            XCTAssertEqual(again.inputs, [])
+        }
+        let readable = try XCTUnwrap(try Workbench.decode(payload: try fixture("workbench")).automations?.first)
+        let again = try RelayCoder.makeDecoder().decode(WorkbenchAutomation.self, from: try RelayCoder.makeEncoder().encode(readable))
+        XCTAssertEqual(again, readable)
+    }
+
     /// The hub contract's `automation_run` case with `input` reads back as the phone's params, its value keys
     /// verbatim (the coder's key strategy never rewrites dictionary keys).
     func testAutomationRunContractCaseDecodes() throws {
