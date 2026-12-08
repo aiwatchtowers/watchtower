@@ -94,6 +94,8 @@ package enum KeySequenceError: Error, Equatable, Sendable {
     case reservedLeader
     /// A chord macOS itself takes (app switcher, Spotlight, input sources).
     case reservedBySystem
+    /// The automations could not be read to check a clash: nothing saved.
+    case readFailed
 
     package var message: String {
         switch self {
@@ -104,6 +106,7 @@ package enum KeySequenceError: Error, Equatable, Sendable {
         case let .prefix(short, long, name): "\(short) is the start of \(long) (\(name))"
         case .reservedLeader: "Used by Watchtower"
         case .reservedBySystem: "Used by macOS"
+        case .readFailed: "Couldn't check the other automations' keys — try again"
         }
     }
 
@@ -157,6 +160,7 @@ package final class AutomationKeySequences {
     package static let systemLeaders: Set<KeyCombo> = Set(systemChords.flatMap(chords))
 
     private let defaults: UserDefaults
+    private let databasePath: String
     private let prefix: String
     /// The app's menu key equivalents, read when a leader is checked (the App reads `NSApp.mainMenu`).
     private let menuShortcuts: () -> Set<KeyCombo>
@@ -168,11 +172,12 @@ package final class AutomationKeySequences {
     package var onActiveChange: (() -> Void)?
     /// A fresh read at save time of whether a row exists unremoved: a removed
     /// holder's clashing sequence is dropped only while it is not live again.
-    /// The App reads the database.
-    package var isLive: ((Int64) -> Bool)?
+    /// The App reads the database; a read error refuses the save (`readFailed`).
+    package var isLive: ((Int64) throws -> Bool)?
 
     package init(defaults: UserDefaults, databasePath: String, menuShortcuts: @escaping () -> Set<KeyCombo> = { [] }) {
         self.defaults = defaults
+        self.databasePath = databasePath
         prefix = "\(databasePath)|"
         self.menuShortcuts = menuShortcuts
     }
@@ -224,8 +229,15 @@ package final class AutomationKeySequences {
         let removedClashes = stored().filter { other, held in
             other != id && removedIDs.contains(other) && Self.clash(normal, with: [other: held], names: [:]) != nil
         }
-        for (other, held) in removedClashes.sorted(by: { $0.key < $1.key }) where isLive?(other) == true {
-            if let error = Self.clash(normal, with: [other: held], names: names) { throw error }
+        for (other, held) in removedClashes.sorted(by: { $0.key < $1.key }) {
+            let live: Bool
+            do {
+                live = try isLive?(other) ?? false
+            } catch {
+                NSLog("AutomationKeySequences: liveness of automation %lld unreadable: %@", other, String(describing: error))
+                throw KeySequenceError.readFailed
+            }
+            if live, let error = Self.clash(normal, with: [other: held], names: names) { throw error }
         }
         removedClashes.keys.forEach { map.removeValue(forKey: key($0)) }
         map[key(id)] = normal
@@ -245,7 +257,7 @@ package final class AutomationKeySequences {
         }
         var map = rawMap()
         let gone = map.keys.filter { name in
-            guard name.hasPrefix(prefix) else { return false }
+            guard isOurs(name) else { return false }
             guard let id = automationID(of: name) else { return true }
             return !ids.contains(id)
         }
@@ -285,14 +297,21 @@ package final class AutomationKeySequences {
 
     /// `rawMap` without this database's non-canonical keys, for a write.
     private func writableMap() -> [String: String] {
-        rawMap().filter { !$0.key.hasPrefix(prefix) || automationID(of: $0.key) != nil }
+        rawMap().filter { !isOurs($0.key) || automationID(of: $0.key) != nil }
+    }
+
+    /// Whether key `name` is this database's: the part before its last `|` is
+    /// exactly the path (a path may hold `|` itself, so no prefix match).
+    private func isOurs(_ name: String) -> Bool {
+        guard let bar = name.lastIndex(of: "|") else { return false }
+        return name[..<bar] == databasePath
     }
 
     /// The automation id of a key of this database, only in its canonical
     /// form (`<path>|5`, not `|05`, `|+5`, `| 5`), so a delete by id always matches.
     private func automationID(of name: String) -> Int64? {
-        guard name.hasPrefix(prefix) else { return nil }
-        let suffix = String(name.dropFirst(prefix.count))
+        guard isOurs(name), let bar = name.lastIndex(of: "|") else { return nil }
+        let suffix = String(name[name.index(after: bar)...])
         guard let id = Int64(suffix), String(id) == suffix else { return nil }
         return id
     }
@@ -300,7 +319,7 @@ package final class AutomationKeySequences {
     /// This database's well-formed entries; a malformed one is ignored (and pruned later).
     private func stored() -> [Int64: String] {
         var result: [Int64: String] = [:]
-        for (name, value) in rawMap() where name.hasPrefix(prefix) {
+        for (name, value) in rawMap() where isOurs(name) {
             guard let id = automationID(of: name), let seq = try? Self.normalized(value) else { continue }
             result[id] = seq
         }

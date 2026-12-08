@@ -138,6 +138,35 @@ final class AutomationKeySequencesTests: XCTestCase {
         XCTAssertNil(keys.sequence(for: 5), "still removed: dropped")
     }
 
+    /// A failed liveness read refuses the save; both bindings stay as they were.
+    func testLivenessReadErrorRefusesSave() throws {
+        struct ReadError: Error {}
+        let keys = store()
+        try keys.set("dt", for: 5, names: [:])
+        keys.prune(keeping: [5, 6], listed: [6])
+        keys.isLive = { _ in throw ReadError() }
+        XCTAssertThrowsError(try keys.set("d", for: 6, names: [:])) { error in
+            XCTAssertEqual(error as? KeySequenceError, .readFailed)
+            XCTAssertEqual((error as? KeySequenceError)?.message, "Couldn't check the other automations' keys — try again")
+        }
+        XCTAssertEqual(keys.sequence(for: 5), "dt")
+        XCTAssertNil(keys.sequence(for: 6))
+    }
+
+    /// A database path may hold `|`: another database's key whose path starts
+    /// with this one's is not this database's (matched at the last `|`, exactly).
+    func testOtherDatabaseWithBarInPathIsNotOurs() throws {
+        let other = "\(path)|backup/watchtower.db"
+        defaults.set(["\(other)|7": "x"], forKey: AutomationKeySequences.sequencesKey)
+        let keys = store()
+        XCTAssertEqual(keys.all(), [:])
+        try keys.set("ab", for: 5, names: [:])
+        keys.prune(keeping: [5], listed: [5])
+        let raw = defaults.dictionary(forKey: AutomationKeySequences.sequencesKey) as? [String: String]
+        XCTAssertEqual(raw, ["\(path)|5": "ab", "\(other)|7": "x"], "the other database's key survives save and prune")
+        XCTAssertEqual(store(other).all(), [7: "x"])
+    }
+
     /// Only canonical keys count (`<path>|5`); `|05`, `|+5`, `| 5` are
     /// ignored and dropped on the next write, so a delete by id always matches.
     func testNonCanonicalKeysAreDropped() throws {

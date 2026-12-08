@@ -23,7 +23,7 @@ extension AppState {
             // Read when a leader is checked: the Settings row and the leader read, both on the main thread.
             MainActor.assumeIsolated { MenuKeyEquivalents.combos() }
         }
-        sequences.isLive = { id in (try? dbPool.read { db in try AutomationQueries.isLive(db, id: id) }) ?? false }
+        sequences.isLive = { id in try dbPool.read { db in try AutomationQueries.isLive(db, id: id) } }
         vm.keySequences = sequences
         let keys = LeaderHotKeyController(registrar: registrar, sequences: sequences, defaults: .standard)
         let panel = KeyLauncherPanelController()
