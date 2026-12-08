@@ -440,6 +440,9 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		},
 	}
 	h.withAlerts(&pc)
+	if h.wiring != nil && h.wiring.set.Chat != nil {
+		pc.OnSaved = h.wiring.set.Chat.Saved
+	}
 	pub = slices.NewPublisher(pc)
 	h.pub = pub
 	if h.sw != nil {

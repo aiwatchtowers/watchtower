@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -119,6 +120,26 @@ type chatRun struct {
 	last       time.Time
 	payload    []byte
 	storedLive bool
+	// open is the watch's one timing line, pending until the publisher
+	// saved the first payload (nil: logged, or none owed).
+	open *chatOpen
+}
+
+// chatOpen is the numbers of one watch's open, logged once (chatOpenLine).
+// The line's builder is the one place a field is added.
+type chatOpen struct {
+	requestAgeMS int64
+	readMS       int64
+	entries      int
+	payloadBytes int
+	storedAt     time.Time
+}
+
+// chatOpenLine is the `session chat open` log line: numbers only, never
+// entry text or a title.
+func chatOpenLine(o chatOpen, savedMS int64) string {
+	return fmt.Sprintf("hub slices: session chat open: request_age_ms=%d read_ms=%d entries=%d payload_bytes=%d stored_to_saved_ms=%d",
+		o.requestAgeMS, o.readMS, o.entries, o.payloadBytes, savedMS)
 }
 
 // SessionChat builds the session_chat source over the phone's watches.
@@ -250,18 +271,18 @@ func (s *SessionChatSource) isCurrent(gen int) bool {
 }
 
 // activeKeys is the open watches.
-func (s *SessionChatSource) activeKeys() map[chatKey]bool {
-	out := map[chatKey]bool{}
+func (s *SessionChatSource) activeKeys() map[chatKey]handlers.ChatWatch {
+	out := map[chatKey]handlers.ChatWatch{}
 	for _, w := range s.w.Active(s.o.Now()) {
-		out[chatKey{session: w.SessionID, agent: w.AgentID, toolUseID: w.ToolUseID}] = true
+		out[chatKey{session: w.SessionID, agent: w.AgentID, toolUseID: w.ToolUseID}] = w
 	}
 	return out
 }
 
 // prune drops the runs of watches no longer open; s.mu held.
-func (s *SessionChatSource) prune(active map[chatKey]bool) {
+func (s *SessionChatSource) prune(active map[chatKey]handlers.ChatWatch) {
 	for k := range s.runs {
-		if !active[k] {
+		if _, ok := active[k]; !ok {
 			delete(s.runs, k)
 		}
 	}
@@ -277,10 +298,13 @@ func (s *SessionChatSource) takeDue() (int, []chatKey) {
 	defer s.mu.Unlock()
 	s.prune(active)
 	var due []chatKey
-	for k := range active {
+	for k, w := range active {
 		r, ok := s.runs[k]
 		if !ok {
-			r = &chatRun{}
+			r = &chatRun{open: &chatOpen{requestAgeMS: max(w.ReceivedAt.Sub(w.RequestedAt).Milliseconds(), 0)}}
+			if w.RequestedAt.IsZero() || w.ReceivedAt.IsZero() {
+				r.open.requestAgeMS = 0
+			}
 			s.runs[k] = r
 		}
 		_, isLive := live[k.session]
@@ -299,6 +323,7 @@ func (s *SessionChatSource) takeDue() (int, []chatKey) {
 // run reads one feed and stores its payload, unless the watch expired, the
 // source was dropped or ctx ended meanwhile.
 func (s *SessionChatSource) run(ctx context.Context, k chatKey, gen int) {
+	readAt := s.o.Now()
 	entries, err := bounded(ctx, s.o.Timing.Timeout, func(ctx context.Context) ([]sessionfeed.Entry, error) {
 		return s.o.Fetch(ctx, k.session, k.toolUseID)
 	})
@@ -308,11 +333,14 @@ func (s *SessionChatSource) run(ctx context.Context, k chatKey, gen int) {
 	switch {
 	case errors.Is(err, errRunTimedOut):
 		log.Printf("hub slices: session chat of session %d timed out; keeping the last payload", k.session)
+		s.openFailed(k, gen, "timeout")
 		return
 	case err != nil:
 		log.Printf("hub slices: session chat of session %d failed (%s); keeping the last payload", k.session, errClass(err))
+		s.openFailed(k, gen, errClass(err))
 		return
 	}
+	readMS := max(s.o.Now().Sub(readAt).Milliseconds(), 0)
 	_, live := s.o.Liveness().Runs[k.session]
 	payload, err := encodeChat(entries, k.session, k.agent, live)
 	if err != nil {
@@ -322,14 +350,58 @@ func (s *SessionChatSource) run(ctx context.Context, k chatKey, gen int) {
 	active := s.activeKeys()
 	s.mu.Lock()
 	r, ok := s.runs[k]
-	stored := ok && active[k] && s.generation == gen
+	_, watched := active[k]
+	stored := ok && watched && s.generation == gen
 	changed := stored && !bytes.Equal(r.payload, payload)
 	if stored {
 		r.payload, r.storedLive = payload, live
+		if o := r.open; o != nil && o.storedAt.IsZero() {
+			o.readMS, o.entries, o.payloadBytes, o.storedAt = readMS, len(entries), len(payload), s.o.Now()
+		}
 	}
 	s.mu.Unlock()
 	if changed && s.o.OnChange != nil {
 		s.o.OnChange()
+	}
+}
+
+// openFailed logs the open line of a watch whose first read failed, once:
+// read_failed with the error class only, and the watch owes no more.
+func (s *SessionChatSource) openFailed(k chatKey, gen int, class string) {
+	s.mu.Lock()
+	r, ok := s.runs[k]
+	owed := ok && s.generation == gen && r.open != nil && r.open.storedAt.IsZero()
+	var o chatOpen
+	if owed {
+		o = *r.open
+		r.open = nil
+	}
+	s.mu.Unlock()
+	if owed {
+		log.Printf("hub slices: session chat open: request_age_ms=%d read_failed=%s", o.requestAgeMS, class)
+	}
+}
+
+// Saved is the publisher's save acknowledgement of a record (slices.Config.
+// OnSaved): the first one of a watch's payload closes its open line with
+// stored_to_saved_ms. Other kinds and records are ignored.
+func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time) {
+	if kind != hubslices.KindSessionChat {
+		return
+	}
+	s.mu.Lock()
+	var o chatOpen
+	owed := false
+	for k, r := range s.runs {
+		if k.id() == id && r.open != nil && !r.open.storedAt.IsZero() {
+			o, owed = *r.open, true
+			r.open = nil
+			break
+		}
+	}
+	s.mu.Unlock()
+	if owed {
+		log.Print(chatOpenLine(o, max(at.Sub(o.storedAt).Milliseconds(), 0)))
 	}
 }
 

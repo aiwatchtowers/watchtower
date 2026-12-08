@@ -269,3 +269,25 @@ func TestResignalRechecksOwnerAwayAtTheWrite(t *testing.T) {
 		t.Fatalf("%d signals after the owner came back", n)
 	}
 }
+
+// TestOnSavedSeesEachSavedRecordAfterItsStateWrite: the callback gets the
+// kind, item id and the save's time of every record a cycle saved, once.
+func TestOnSavedSeesEachSavedRecordAfterItsStateWrite(t *testing.T) {
+	r := newRig(t, transport.KindRelay)
+	src := &fakeSource{kind: KindAskAlert}
+	src.set(alertItem(t, "ask-7", "Deploy?"))
+	var got []string
+	var at time.Time
+	p := r.publisherWith(Config{OnSaved: func(k Kind, id string, when time.Time) {
+		if known, _ := r.st.SliceHashes(string(k)); known["ask_alert-"+id].Hash == "" {
+			t.Error("OnSaved before the state write")
+		}
+		got = append(got, string(k)+"/"+id)
+		at = when
+	}}, src)
+	r.cycle(p, KindAskAlert)
+	r.cycle(p, KindAskAlert) // unchanged: nothing saved
+	if len(got) != 1 || got[0] != "ask_alert/ask-7" || !at.Equal(r.clock()) {
+		t.Fatalf("OnSaved calls %v at %v", got, at)
+	}
+}

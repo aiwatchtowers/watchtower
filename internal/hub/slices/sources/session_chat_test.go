@@ -1,9 +1,11 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -104,7 +106,16 @@ func (r *chatRig) source(fetch ChatFetch, timing ChatTiming) *SessionChatSource 
 }
 
 func (r *chatRig) watch(session int64, agent, toolUseID string) {
-	r.watches.Watch(handlers.ChatWatch{SessionID: session, AgentID: agent, ToolUseID: toolUseID, Expires: r.clock.Now().Add(handlers.ChatWatchLength)})
+	r.watchAged(session, agent, toolUseID, 0)
+}
+
+// watchAged is a request the phone made age ago.
+func (r *chatRig) watchAged(session int64, agent, toolUseID string, age time.Duration) {
+	now := r.clock.Now()
+	r.watches.Watch(handlers.ChatWatch{
+		SessionID: session, AgentID: agent, ToolUseID: toolUseID, Expires: now.Add(handlers.ChatWatchLength),
+		RequestedAt: now.Add(-age), ReceivedAt: now,
+	})
 }
 
 func (r *chatRig) callCount() int {
@@ -676,4 +687,129 @@ func TestSessionChatARequestWakesTheLoopAtOnce(t *testing.T) {
 			t.Fatalf("%d reads after a burst inside Every, want 1", n)
 		}
 	})
+}
+
+// openLog collects the standard logger's lines until the test ends.
+func openLog(t *testing.T) func() []string {
+	t.Helper()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(&lockedWriter{mu: &mu, w: &buf})
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, l := range strings.Split(buf.String(), "\n") {
+			if strings.HasPrefix(l, "hub slices: session chat open:") {
+				out = append(out, l)
+			}
+		}
+		return out
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  *bytes.Buffer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
+}
+
+func TestSessionChatOpenLogsOneLinePerWatch(t *testing.T) {
+	lines := openLog(t)
+	const marker = "UNIQUE-MARKER-4f2a"
+	r := newChatRig(t)
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return []sessionfeed.Entry{feedEntry(1, marker), feedEntry(2, marker)}, nil
+	}, ChatTiming{})
+	ctx := context.Background()
+
+	r.watchAged(7, "", "", 1500*time.Millisecond)
+	s.RunDue(ctx)
+	if got := lines(); len(got) != 0 {
+		t.Fatalf("a line before the publisher saved the record: %v", got)
+	}
+	r.clock.advance(40 * time.Millisecond)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now())
+	got := lines()
+	if len(got) != 1 {
+		t.Fatalf("lines %v, want 1", got)
+	}
+	r.clock.advance(time.Minute)
+	r.watch(7, "", "") // a repeat inside the live watch
+	r.clock.advance(handlers.ChatWatchLength / 2)
+	s.RunDue(ctx)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now()) // a resave of the same watch
+	s.Saved(hubslices.KindChatList, "7", r.clock.Now())
+	if got := lines(); len(got) != 1 {
+		t.Fatalf("a repeat or a resave logged again: %v", got)
+	}
+
+	// The watch expired; a request after it opens a new one.
+	r.clock.advance(handlers.ChatWatchLength + time.Second)
+	if items, _ := s.Items(ctx); len(items) != 0 {
+		t.Fatalf("expired watch still publishes: %d", len(items))
+	}
+	r.watchAged(7, "", "", 0)
+	s.RunDue(ctx)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now())
+	got = lines()
+	if len(got) != 2 {
+		t.Fatalf("lines after the new watch %v, want 2", got)
+	}
+	want := "hub slices: session chat open: request_age_ms=1500 read_ms=0 entries=2 payload_bytes="
+	if !strings.HasPrefix(got[0], want) || !strings.HasSuffix(got[0], " stored_to_saved_ms=40") {
+		t.Fatalf("first line %q", got[0])
+	}
+	if !strings.HasPrefix(got[1], "hub slices: session chat open: request_age_ms=0 ") {
+		t.Fatalf("second line %q", got[1])
+	}
+	for _, l := range got {
+		if strings.Contains(l, marker) {
+			t.Fatalf("the line holds entry text: %q", l)
+		}
+	}
+}
+
+func TestSessionChatOpenClampsANegativeRequestAge(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	s := r.source(nil, ChatTiming{})
+	r.watchAged(7, "", "", -time.Hour) // the phone's clock is ahead
+	s.RunDue(context.Background())
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now())
+	if got := lines(); len(got) != 1 || !strings.Contains(got[0], "request_age_ms=0 ") {
+		t.Fatalf("lines %v", got)
+	}
+}
+
+func TestSessionChatOpenLogsAFailedReadOnce(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	calls := 0
+	s := r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		calls++
+		if calls <= 2 {
+			return nil, errors.New("secret detail of the failure")
+		}
+		return []sessionfeed.Entry{feedEntry(1, "hi")}, nil
+	}, ChatTiming{})
+	r.watch(7, "", "")
+	s.RunDue(context.Background())
+	r.clock.advance(time.Minute)
+	s.RunDue(context.Background())
+	r.clock.advance(time.Minute)
+	s.RunDue(context.Background())
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now())
+	got := lines()
+	if len(got) != 1 || !strings.Contains(got[0], "read_failed=") || strings.Contains(got[0], "secret") {
+		t.Fatalf("lines %v, want one read_failed line without the error text", got)
+	}
 }

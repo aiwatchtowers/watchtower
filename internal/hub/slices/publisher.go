@@ -134,6 +134,11 @@ type Config struct {
 	// rotation's reseal, a switch's full diff) never calls it. It runs on the
 	// publisher's cycle and must not wait on a push.
 	OnAlertSaved func(key string, fields secure.WorkAlertFields, savedAt time.Time)
+	// OnSaved (nil = none) is called for every record a cycle saved, after
+	// its state write, with its kind, item id and the save's time (the
+	// session chat's open timing line). It runs on the publisher's cycle and
+	// must not block.
+	OnSaved func(kind Kind, id string, at time.Time)
 	// Away is the work-alert policy's owner-away input Resignal re-checks
 	// (nil = always away; an error reads as away).
 	Away platform.Away
@@ -1132,6 +1137,11 @@ func (p *Publisher) saveChanged(ctx context.Context, k Kind, epoch uint32, saves
 		delete(p.warned, d.name)
 	}
 	p.alertsSaved(done, at)
+	if p.c.OnSaved != nil {
+		for _, d := range done {
+			p.c.OnSaved(k, d.id, at)
+		}
+	}
 	return true, nil
 }
 
