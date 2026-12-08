@@ -961,6 +961,127 @@ final class AutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(sleeper.intervals.last, .seconds(60), "nothing watched, tab hidden: badge cadence")
     }
 
+    // MARK: - Off-main poll read (#1233: the poll's disk read held the main thread)
+
+    /// The poll's off-main read lands the same list, badges, card and draft
+    /// rows as the synchronous `refresh`.
+    func testOffMainReadMatchesRefresh() async throws {
+        let id = try await pool.write { db -> Int64 in
+            try TestDatabase.insertAutomation(db, slug: "mail", name: "Mail triage", approvalHash: "h2",
+                                              confirmedHash: "h1")
+            let id = try TestDatabase.insertAutomation(db, slug: "digest", name: "Digest")
+            let runID = try TestDatabase.insertAutomationRun(db, automationID: id, status: "waiting",
+                                                             waitingReason: "approval")
+            try TestDatabase.insertAutomationOutput(db, automationID: id, runID: runID)
+            try db.execute(sql: """
+                INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+                VALUES ('New automation', 'automation_draft', 'd1', 0, 0)
+                """)
+            let line = #"{"recipe_text":"x","result":null,"error":"boom"}"# + "\n"
+            try AutomationDraftCacheQueries.append(db, conversationID: db.lastInsertedRowID, entryJSON: line,
+                                                   at: Date())
+            return id
+        }
+        let sync = makeViewModel()
+        sync.select(id)
+        sync.refresh()
+        let offMain = makeViewModel()
+        offMain.selectedID = id
+        await offMain.refreshOffMain(drafts: true)
+
+        XCTAssertEqual(offMain.items, sync.items)
+        XCTAssertEqual(offMain.items.map(\.automation.name), ["Digest", "Mail triage"])
+        XCTAssertEqual(offMain.attentionCount, sync.attentionCount)
+        XCTAssertEqual(offMain.attentionCount, 2)
+        XCTAssertEqual(offMain.inboxOutputCount, 1)
+        XCTAssertEqual(offMain.runs[id], sync.runs[id])
+        XCTAssertEqual(offMain.runs[id]?.count, 1)
+        XCTAssertEqual(offMain.draftRows, sync.draftRows)
+        XCTAssertEqual(offMain.draftRows.count, 1)
+        XCTAssertNil(offMain.lastError)
+    }
+
+    /// Degenerate: an empty database reads as an empty list with no error,
+    /// and a hidden tab's tick (`drafts: false`) leaves the draft rows alone.
+    func testOffMainReadOfAnEmptyDatabase() async {
+        let vm = makeViewModel()
+        await vm.refreshOffMain(drafts: false)
+        XCTAssertEqual(vm.items, [])
+        XCTAssertEqual(vm.attentionCount, 0)
+        XCTAssertEqual(vm.inboxOutputCount, 0)
+        XCTAssertEqual(vm.draftRows, [])
+        XCTAssertNil(vm.lastError)
+    }
+
+    /// A failed off-main read says so like `refresh` does, and the next good
+    /// read clears it.
+    func testOffMainReadErrorIsShownAndCleared() async throws {
+        try await pool.write { db in _ = try TestDatabase.insertAutomation(db) }
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE automations RENAME TO automations_away") }
+        let vm = makeViewModel()
+        await vm.refreshOffMain(drafts: false)
+        XCTAssertTrue(vm.lastError?.hasPrefix("Could not read automations") ?? false, "\(String(describing: vm.lastError))")
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE automations_away RENAME TO automations") }
+        await vm.refreshOffMain(drafts: false)
+        XCTAssertNil(vm.lastError)
+        XCTAssertEqual(vm.items.count, 1)
+    }
+
+    /// An off-main read that returns after a newer `refresh` landed is
+    /// dropped: its older snapshot never overwrites the newer one.
+    func testStaleOffMainReadDoesNotOverwriteANewerRead() async throws {
+        try await pool.write { db in _ = try TestDatabase.insertAutomation(db, slug: "old", name: "Old") }
+        let vm = makeViewModel()
+        let gate = ReadGate()
+        vm.pollReadFinished = { await gate.hold() }
+        let stale = Task { await vm.refreshOffMain(drafts: true) }
+        await untilObserved { gate.isHolding }
+
+        // The older read has its snapshot; a newer one lands meanwhile.
+        try await pool.write { db in _ = try TestDatabase.insertAutomation(db, slug: "new", name: "New") }
+        vm.refresh()
+        XCTAssertEqual(vm.items.map(\.automation.name), ["New", "Old"])
+
+        gate.release()
+        await stale.value
+        XCTAssertEqual(vm.items.map(\.automation.name), ["New", "Old"], "the stale read was dropped")
+    }
+
+    /// An off-main read that returns after `stop()` applies nothing.
+    func testOffMainReadAfterStopIsDropped() async throws {
+        try await pool.write { db in _ = try TestDatabase.insertAutomation(db) }
+        let vm = makeViewModel()
+        let gate = ReadGate()
+        vm.pollReadFinished = { await gate.hold() }
+        let read = Task { await vm.refreshOffMain(drafts: true) }
+        await untilObserved { gate.isHolding }
+        vm.stop()
+        gate.release()
+        await read.value
+        XCTAssertEqual(vm.items, [], "nothing lands after stop()")
+    }
+}
+
+/// Holds the poll's read between its return and its apply until the test
+/// releases it. Observable, so a test waits with `untilObserved`.
+@MainActor
+@Observable
+private final class ReadGate {
+    private(set) var isHolding = false
+    @ObservationIgnored private var continuation: CheckedContinuation<Void, Never>?
+
+    func hold() async {
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            isHolding = true
+        }
+    }
+
+    func release() {
+        isHolding = false
+        continuation?.resume()
+        continuation = nil
+    }
 }
 
 // MARK: - Call results (inbox builder B Task 14: the Inbox's artifact ⋯ shares these verbs)
