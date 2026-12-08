@@ -381,8 +381,8 @@ type Deps struct {
 func OrphansIn(procs []Proc, roots []string, self int) (orphans, blockers []Proc) {
 	uid := os.Getuid()
 	for _, p := range procs {
-		if isLanguageServer(p) {
-			continue // spec §5: neither keeps a worktree nor is signalled
+		if isLanguageServer(p) || isXcodeHelper(p, roots) {
+			continue // spec §5, #2693: neither keeps a worktree nor is signalled
 		}
 		if !procInside(p, roots) && (p.UID != uid || !ProcUnknown(p)) {
 			continue
@@ -410,6 +410,47 @@ var languageServers = map[string]bool{
 // languageServers; an unknown executable is not.
 func isLanguageServer(p Proc) bool {
 	return p.Exe != "" && languageServers[filepath.Base(p.Exe)]
+}
+
+// xcodeHelperFramework holds DTServiceHub, the helper daemon xcodebuild
+// leaves behind reparented to launchd with its cwd in the worktree it ran
+// in; it never exits on its own and ignores SIGTERM (#2693). Its cwd is
+// all it holds of the worktree, so it neither keeps one nor is signalled.
+const xcodeHelperFramework = ".app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/"
+
+// isXcodeHelper: p is a leftover DTServiceHub — reparented to launchd, its
+// executable at <Xcode*.app>/…/DVTInstrumentsFoundation.framework/
+// Resources/DTServiceHub or, as lsof reports it through the framework's
+// symlink, …/Versions/<v>/Resources/DTServiceHub, in a bundle that is not
+// inside any of roots, run by the owner (this process's uid); the path is
+// matched cleaned. One with a live parent, another user's, one built or
+// unpacked in the worktree, a look-alike path or an argv name alone is not.
+func isXcodeHelper(p Proc, roots []string) bool {
+	if p.PPID != 1 || p.UID != os.Getuid() || !filepath.IsAbs(p.Exe) {
+		return false
+	}
+	exe := filepath.Clean(p.Exe)
+	app, rest, ok := strings.Cut(exe, xcodeHelperFramework)
+	if !ok || strings.HasSuffix(app, "/") ||
+		!strings.HasPrefix(filepath.Base(app), "Xcode") {
+		return false
+	}
+	if v, ok := strings.CutPrefix(rest, "Versions/"); ok {
+		ver, tail, _ := strings.Cut(v, "/")
+		if ver == "" || ver == "." || ver == ".." {
+			return false
+		}
+		rest = tail
+	}
+	if rest != "Resources/DTServiceHub" {
+		return false
+	}
+	for _, r := range roots {
+		if pathWithin(exe, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // ProcUnknown reports whether the scan could not see p's cwd.

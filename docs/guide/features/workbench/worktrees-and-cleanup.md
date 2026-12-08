@@ -109,9 +109,9 @@ action: nav:projects
 
 Within an hour of a session's finish, the daemon removes its merged or pushed worktrees and branches; it stops no process. One that ends without **finish_session** counts as finished after 24 hours idle. It retries hourly for 14 days. A session Watchtower put in a worktree cleans it up as soon as it exits on its own.
 
-Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no session uses and nothing touched for 3 days is checked hourly and removed only when every cleanup check passes (a workbench folder, or a locked branch with no commits of its own, stays), at most 20 per repository an hour. A locked merged worktree goes too: it is unlocked just before removal and relocked if that fails. Half-removed ones are left to the Clean Up screen.
+Every linked worktree under `.claude/worktrees/`, hand-made ones too, that no session uses and nothing touched for 3 days is checked hourly and removed only when every cleanup check passes (a workbench folder, or a locked branch with no commits of its own, stays), at most 20 per repository an hour. A locked merged worktree goes too: it is unlocked just before removal and relocked if that fails. Half-removed ones wait for the Clean Up screen.
 
-A kept worktree loses only its build folders (`.build`, `DerivedData`, …): a locked one, or one the sweep above looks at, after 3 idle days, even if its session is open; one kept only for work at its session's end, unless a process runs in it. A language server (`gopls`, `clangd`) doesn't keep a worktree; any other process does.
+A kept worktree loses only its build folders (`.build`, `DerivedData`, …): a locked one, or one the sweep checks, after 3 idle days, even if its session is open; one kept only for work at its session's end, unless a process runs in it. Language servers (`gopls`) and Xcode's leftover `DTServiceHub` don't keep it; other processes do.
 
 ## Using it
 <!-- learn
