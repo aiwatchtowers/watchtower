@@ -200,6 +200,12 @@ extension AppState {
         }
     }
 
+    /// The start-form gate for starts outside the launcher (a watch track's
+    /// scan): while a form is up it comes forward and true is returned (D15).
+    func bringStartFormForward() -> Bool {
+        automationsViewModel?.launcher.bringOpenFormForward() ?? false
+    }
+
     /// "Open Automations…" at the end of the submenu.
     func openAutomationsFromTray() {
         bringMainWindowForward()

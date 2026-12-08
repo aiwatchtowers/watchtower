@@ -210,7 +210,9 @@ package final class AutomationsViewModel {
     /// view hands it the newest row (`automation`).
     package func builtinCard(_ automation: Automation) -> BuiltinAutomationCardModel {
         if let card = builtinCards[automation.id] { return card }
-        let card = BuiltinAutomationCardModel(automation: automation, cli: cli)
+        let card = BuiltinAutomationCardModel(automation: automation, cli: cli) { [weak self] in
+            self?.launcher.bringOpenFormForward() ?? false
+        }
         builtinCards[automation.id] = card
         return card
     }
@@ -801,52 +803,64 @@ package final class AutomationsViewModel {
 
     /// `.failed` when the call failed (`lastError` says why too), `.busy`
     /// when another call on `id` is in flight (nothing sent). A recipe with
-    /// a start form shows it first (`launcher`): the card's Run now, the
-    /// workbench ⚡ menu and the Inbox's Run Now all come here. A form
-    /// closed without Run is `.done` with nothing queued.
+    /// a start form shows it first (`launcher`): the card's Run now and the
+    /// Inbox's Run Now come here. A form closed without Run is `.done` with
+    /// nothing queued; a form already up comes forward instead (D15).
     @discardableResult
     package func runNow(_ id: Int64) async -> AutomationCallResult {
-        await launchRun(id, rerunOf: nil)
+        if launcher.bringOpenFormForward() { return .done }
+        return await launchRun(id, snapshot: nil, rerunOf: nil)
+    }
+
+    /// Run now of `automation` as its caller read it: the workbench ⚡ menu
+    /// decides "ask first" from this snapshot, and the run uses the same one.
+    @discardableResult
+    package func runNow(_ automation: Automation) async -> AutomationCallResult {
+        if launcher.bringOpenFormForward() { return .done }
+        return await launchRun(automation.id, snapshot: automation, rerunOf: nil)
     }
 
     /// Repeats a failed (or interrupted) run: `automations run <id> --rerun-of <run>`;
     /// a recipe with a start form opens it prefilled from that run's values (D8).
     package func rerun(_ id: Int64, runID: Int64) async {
-        await launchRun(id, rerunOf: runID)
+        if launcher.bringOpenFormForward() { return }
+        await launchRun(id, snapshot: nil, rerunOf: runID)
     }
 
-    private func launchRun(_ id: Int64, rerunOf: Int64?) async -> AutomationCallResult {
-        // A form already up comes forward instead ("Finish this form first",
-        // D15), even when it is this automation's, whose call is busy.
-        if launcher.formIsOpen {
-            return await call { _ in _ = try await self.launch(id, mode: .run, rerunOf: rerunOf) }
+    /// The automation as it is now; nil when the database does not know it.
+    package func currentAutomation(_ id: Int64) async throws -> Automation? {
+        try await dbPool.read { db in try AutomationQueries.fetchAutomation(db, id: id) }
+    }
+
+    private func launchRun(_ id: Int64, snapshot: Automation?, rerunOf: Int64?) async -> AutomationCallResult {
+        guard busy[id] == nil else { return .busy }
+        busy[id] = .running
+        let result = await call { _ in
+            _ = try await self.launch(id, snapshot: snapshot, mode: .run, rerunOf: rerunOf, operation: .running)
         }
-        return await perform(.running, on: id) { _ in _ = try await self.launch(id, mode: .run, rerunOf: rerunOf) }
+        if busy[id] == .running { busy[id] = nil }
+        return result
     }
 
     /// Runs `automations dry-run` (the owner's click; it works for an
     /// unconfirmed recipe too), after its start form when it has one, and
-    /// renders the returned run's steps. A form closed without Run leaves
-    /// the card's last dry run as it was.
+    /// renders the returned run's steps. The card shows the dry run only
+    /// once it is sent: a form closed without Run leaves the card as it was.
     package func dryRun(_ id: Int64) async {
-        if launcher.formIsOpen {
-            await call { _ in _ = try await self.launch(id, mode: .dryRun) } // brings it forward (D15)
-            return
-        }
+        if launcher.bringOpenFormForward() { return }
         guard busy[id] == nil else { return }
         busy[id] = .dryRunning
         let previous = dryRuns[id]
         dryRuns[id] = .running
         do {
-            if case let .dryRan(result) = try await launch(id, mode: .dryRun) {
-                await showDryRun(result, of: id)
-            } else {
-                dryRuns[id] = previous
-            }
+            let outcome = try await launch(id, snapshot: nil, mode: .dryRun, rerunOf: nil, operation: .dryRunning,
+                                           formUp: { self.dryRuns[id] = previous },
+                                           sent: { self.dryRuns[id] = .running })
+            if case let .dryRan(result) = outcome { await showDryRun(result, of: id) }
         } catch {
             dryRuns[id] = .failed(Self.message(for: error))
         }
-        busy[id] = nil
+        if busy[id] == .dryRunning { busy[id] = nil }
         afterCLICall()
     }
 
@@ -868,23 +882,38 @@ package final class AutomationsViewModel {
         }
     }
 
-    /// Runs `id` in `mode` through the launcher: its start form first when
-    /// the recipe has one (read now, never from a stale list), a rerun's
-    /// form prefilled from run `rerunOf`'s values. An id the database does
-    /// not know runs without a form, and the CLI answers for it as before.
+    /// Runs `id` in `mode` through the launcher, `busy[id]` already set to
+    /// `operation`: its start form first when the recipe has one
+    /// (`snapshot`, else read now, never from a stale list), a rerun's form
+    /// prefilled from run `rerunOf`'s values. While only the form is up the
+    /// card is not busy (`formUp`); it is again once Run sends it (`sent`).
+    /// An id the database does not know runs without a form, and the CLI
+    /// answers for it as before.
     private func launch(
         _ id: Int64,
+        snapshot: Automation?,
         mode: StartFormSubject.Mode,
-        rerunOf: Int64? = nil
+        rerunOf: Int64?,
+        operation: Operation,
+        formUp: @escaping @MainActor () -> Void = {},
+        sent: @escaping @MainActor () -> Void = {}
     ) async throws -> AutomationRunLauncher.Outcome {
-        let automation = try await dbPool.read { db in try AutomationQueries.fetchAutomation(db, id: id) }
+        let automation: Automation? = if let snapshot { snapshot } else { try await currentAutomation(id) }
         let subject = automation.map { StartFormSubject(automation: $0, mode: mode) }
             ?? StartFormSubject(id: id, name: "", lead: "", inputs: [], mode: mode)
         var remembered: [String: StartFormValue]?
         if let rerunOf, !subject.inputs.isEmpty {
             remembered = try await dbPool.read { db in try AutomationQueries.fetchRuns(db, ids: [rerunOf]) }.first?.input
         }
-        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered)
+        if !subject.inputs.isEmpty {
+            // Only the form is up: the card's other actions stay on.
+            if busy[id] == operation { busy[id] = nil }
+            formUp()
+        }
+        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered) { [weak self] in
+            if self?.busy[id] == nil { self?.busy[id] = operation }
+            sent()
+        }
     }
 
     @discardableResult

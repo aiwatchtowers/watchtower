@@ -1787,7 +1787,7 @@ final class AppState {
         // the feed's own.
         let runner = InstalledCLIRunner()
         let controls = RecipeCustomTrackControls(
-            cli: AutomationsCLI(runner: runner),
+            cli: AutomationsCLI(runner: runner), formIsUp: { [weak self] in self?.bringStartFormForward() ?? false },
             direct: DirectCustomTrackControls(tower: screenTower, scanService: TrackScanService(runner: runner)))
         customTrackControls = controls
         let vm = ActionStripViewModel(dbPool: dbPool, cliRunner: cliRunner) {

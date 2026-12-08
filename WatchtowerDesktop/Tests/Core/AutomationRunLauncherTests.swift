@@ -21,6 +21,8 @@ private final class FakeStartFormPresenter: StartFormPresenting {
     func bringForward() {
         broughtForward += 1
     }
+
+    func dismiss() {}
 }
 
 /// Holds the fake CLI's answer until the test opens it — no clock.

@@ -60,6 +60,58 @@ package enum WorkbenchAutomationButtonsModel {
         "Run \(label)?"
     }
 
+    /// A click decided against the automation as it is now: `action` and
+    /// `button` from that snapshot (a form added or removed since the list
+    /// was read is honoured), and `automation`, the snapshot a run then
+    /// uses. nil `automation` when it could not be read: the list's button
+    /// decides and the run reads it once more.
+    package struct Click {
+        package let action: Action
+        package let button: AutomationHeaderButton
+        package let automation: Automation?
+
+        package init(action: Action, button: AutomationHeaderButton, automation: Automation?) {
+            self.action = action
+            self.button = button
+            self.automation = automation
+        }
+
+        /// The dialog's **Run** of a `.confirmThenRun` click: the same snapshot.
+        package var confirmed: Self { Self(action: .run, button: button, automation: automation) }
+    }
+
+    /// A click on `button`. Only a runnable one reads the automation again;
+    /// a start form already up comes forward first and nothing else happens (D15).
+    @MainActor
+    package static func click(_ button: AutomationHeaderButton, vm: AutomationsViewModel) async -> Click? {
+        let listed = action(for: button)
+        switch listed {
+        case .run, .confirmThenRun:
+            if vm.launcher.bringOpenFormForward() { return nil }
+            guard let automation = try? await vm.currentAutomation(button.automationID) else {
+                return Click(action: listed, button: button, automation: nil)
+            }
+            let now = AutomationQueries.headerButton(automation, activeRunID: button.activeRunID)
+            return Click(action: action(for: now), button: now, automation: automation)
+        default:
+            return Click(action: listed, button: button, automation: nil)
+        }
+    }
+
+    /// Carries out `click`: a run uses its snapshot. See `perform(_:on:vm:open:)`.
+    @MainActor
+    @discardableResult
+    package static func perform(
+        _ click: Click,
+        vm: AutomationsViewModel,
+        open: (_ automationID: Int64, _ runID: Int64?) -> Void
+    ) async -> Bool {
+        if click.action == .run, let automation = click.automation {
+            return await vm.runNow(automation) == .done
+        }
+        return await perform(click.action, on: click.button, vm: vm, open: open)
+    }
+
     /// Carries out a click. `.confirmThenRun` does nothing here: the view
     /// shows the dialog, whose **Run** performs `.run`. `open` shows the
     /// Automations tab on an automation's card, with a run's steps open.

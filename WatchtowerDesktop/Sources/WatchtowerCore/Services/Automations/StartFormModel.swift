@@ -42,12 +42,13 @@ package struct StartFormSubject: Equatable, Sendable {
         self.formUnreadable = formUnreadable
     }
 
-    /// A saved automation's subject: its name, lead and indexed form. A
-    /// built-in or a watch recipe takes no start form values (the CLI
-    /// refuses `--input` for them): no form.
+    /// A saved automation's subject: its name (the slug when it has none,
+    /// as quick run lists it), lead and indexed form. A built-in or a watch
+    /// recipe takes no start form values (the CLI refuses `--input` for
+    /// them): no form.
     package init(automation: Automation, mode: Mode = .run) {
         let takesInput = !automation.isBuiltin && !automation.isWatchRecipe
-        self.init(id: automation.id, name: automation.name,
+        self.init(id: automation.id, name: automation.name.isEmpty ? automation.slug : automation.name,
                   lead: QuickRunCatalog.descriptionLead(automation.recipeText),
                   inputs: takesInput ? automation.inputs : [], mode: mode,
                   formUnreadable: takesInput && automation.inputsUnreadable)

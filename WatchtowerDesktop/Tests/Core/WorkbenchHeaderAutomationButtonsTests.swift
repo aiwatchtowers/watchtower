@@ -231,6 +231,90 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
                        [["automations", "run", String(id), "--json", "--input", #"{"days":7,"project":"OPS"}"#]])
     }
 
+    /// A `confirm: true` button and a workbench, `form` set or not.
+    private func insertConfirmButton(form: Bool) async throws -> (workbench: Int64, id: Int64) {
+        try await pool.write { db -> (Int64, Int64) in
+            let p = try TestDatabase.insertWorkbench(db)
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#,
+                                                       workbenchID: p)
+            if form { try Self.setInputs(db, id, StartFormSample.inputsJSON) }
+            return (p, id)
+        }
+    }
+
+    nonisolated private static func setInputs(_ db: Database, _ id: Int64, _ json: String) throws {
+        try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?", arguments: [json, id])
+    }
+
+    /// A form added after the poll read the buttons is honoured at the
+    /// click: no "Run …?" dialog, the form opens and its values are sent.
+    func testFormAddedSinceThePollOpensTheForm() async throws {
+        let (p, id) = try await insertConfirmButton(form: false)
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter.submittingAsIs()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let stale = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        XCTAssertEqual(Model.action(for: stale), .confirmThenRun(label: "Report"))
+        try await pool.write { db in
+            try Self.setInputs(db, id, #"[{"key":"project","label":"Project","type":"text","default":"WT"}]"#)
+        }
+
+        let clicked = await Model.click(stale, vm: vm)
+        let click = try XCTUnwrap(clicked)
+        XCTAssertEqual(click.action, .run, "the form is the confirmation")
+        await Model.perform(click, vm: vm) { _, _ in }
+
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json", "--input", #"{"project":"WT"}"#]])
+    }
+
+    /// A `confirm: true` button whose form was removed since the poll
+    /// still asks first, and the dialog's Run runs that same snapshot.
+    func testFormRemovedSinceThePollStillAsksFirst() async throws {
+        let (p, id) = try await insertConfirmButton(form: true)
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let stale = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        XCTAssertEqual(Model.action(for: stale), .run)
+        try await pool.write { db in try Self.setInputs(db, id, "[]") }
+
+        let clicked = await Model.click(stale, vm: vm)
+        let click = try XCTUnwrap(clicked)
+        XCTAssertEqual(click.action, .confirmThenRun(label: "Report"))
+        XCTAssertEqual(runner.invocations, [], "the click itself runs nothing")
+        await Model.perform(click.confirmed, vm: vm) { _, _ in }
+
+        XCTAssertEqual(presenter.presented.count, 0)
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id), "--json"]])
+    }
+
+    /// D15: a click while a form is up brings it forward and does nothing else.
+    func testClickWhileAFormIsUpBringsItForward() async throws {
+        let (p, id) = try await insertConfirmButton(form: true)
+        let vm = makeViewModel()
+        let presenter = RecordingStartFormPresenter()
+        vm.launcher = AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        vm.refresh()
+        let b = try XCTUnwrap(vm.headerButtons(projectID: p).first)
+        var clickedWhileUp = false
+        var second: Model.Click?
+        presenter.onPresent = { _, _ in
+            second = await Model.click(b, vm: vm)
+            clickedWhileUp = true
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertTrue(clickedWhileUp)
+        XCTAssertNil(second)
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertEqual(presenter.presented.count, 1)
+    }
+
     // MARK: - View model
 
     func testHeaderButtonsPerWorkbenchReloadOnRefresh() throws {

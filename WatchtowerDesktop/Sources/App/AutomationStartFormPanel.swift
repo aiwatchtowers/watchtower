@@ -51,6 +51,7 @@ final class AutomationStartFormPanel: StartFormPresenting {
             panel.onCancel = { [weak self] in self?.cancel() }
             let view = StartFormView(
                 model: model,
+                maxFieldsHeight: StartFormView.maxFieldsHeight(screenHeight: Self.screen()?.visibleFrame.height),
                 run: { [weak self] in Task { await self?.run() } },
                 cancel: { [weak self] in self?.cancel() }
             )
@@ -67,6 +68,13 @@ final class AutomationStartFormPanel: StartFormPresenting {
     func bringForward() {
         guard let panel = open?.panel else { return }
         orderIn(panel)
+    }
+
+    /// Its run was stopped (the editor's **Stop**): closes at once, a Run on
+    /// its way or not (the launcher cancelled that Run's CLI call).
+    func dismiss() {
+        guard let open else { return }
+        finish(open)
     }
 
     /// Cancel, Esc, a click outside: the panel closes without a submit and
@@ -98,14 +106,18 @@ final class AutomationStartFormPanel: StartFormPresenting {
     /// Centred on the screen holding the mouse (the one the owner works on),
     /// a little above the middle, as Spotlight sits.
     private static func centre(_ panel: NSPanel) {
-        let mouse = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main
-        else { return panel.center() }
+        guard let screen = screen() else { return panel.center() }
         let visible = screen.visibleFrame
         let size = panel.frame.size
         let top = visible.maxY - visible.height / 4
         panel.setFrameOrigin(NSPoint(x: visible.midX - size.width / 2,
                                      y: max(visible.minY, min(top - size.height / 2, visible.maxY - size.height))))
+    }
+
+    /// The screen holding the mouse (the one the owner works on).
+    private static func screen() -> NSScreen? {
+        let mouse = NSEvent.mouseLocation
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
     }
 
     /// The panel itself: borderless-looking, floating, on every Space.
@@ -149,7 +161,9 @@ final class AutomationStartFormPanel: StartFormPresenting {
         }
 
         func windowDidResignKey(_ notification: Notification) {
-            MainActor.assumeIsolated { onCancel() }
+            MainActor.assumeIsolated {
+                if !isBusy() { onCancel() }
+            }
         }
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {

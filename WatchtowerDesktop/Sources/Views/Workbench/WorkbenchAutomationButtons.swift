@@ -15,7 +15,7 @@ struct WorkbenchAutomationsMenu: View {
     /// **New Automation…** (nil: the item is left out).
     var onNewAutomation: (() -> Void)?
     /// The `confirm: true` button whose "Run <label>?" is up.
-    @State private var confirming: AutomationHeaderButton?
+    @State private var confirming: WorkbenchAutomationButtonsModel.Click?
     /// A failed run call: its label and the CLI's stderr.
     @State private var failure: (label: String, message: String)?
 
@@ -26,7 +26,7 @@ struct WorkbenchAutomationsMenu: View {
                 Menu {
                     ForEach(buttons) { button in
                         Button(WorkbenchAutomationButtonsModel.menuTitle(for: button)) {
-                            click(WorkbenchAutomationButtonsModel.action(for: button), on: button, vm: vm)
+                            click(button, vm: vm)
                         }
                         .disabled(vm.busy[button.automationID] != nil)
                     }
@@ -53,11 +53,11 @@ struct WorkbenchAutomationsMenu: View {
         // reads now, so a new recipe or a finished run shows at once.
         .onAppear { vm.refresh() }
         .alert(
-            WorkbenchAutomationButtonsModel.confirmTitle(label: confirming?.label ?? ""),
+            WorkbenchAutomationButtonsModel.confirmTitle(label: confirming?.button.label ?? ""),
             isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }),
             presenting: confirming
-        ) { button in
-            Button("Run") { click(.run, on: button, vm: vm) }
+        ) { pending in
+            Button("Run") { perform(pending.confirmed, vm: vm) }
             Button("Cancel", role: .cancel) {}
         }
         .alert(
@@ -77,18 +77,25 @@ struct WorkbenchAutomationsMenu: View {
         vm.lastError = nil
     }
 
-    private func click(
-        _ action: WorkbenchAutomationButtonsModel.Action,
-        on button: AutomationHeaderButton,
-        vm: AutomationsViewModel
-    ) {
-        if case .confirmThenRun = action {
-            confirming = button
-            return
-        }
+    /// "Ask first" and the start form are decided from the automation as it
+    /// is at the click; the dialog's **Run** then runs that same snapshot.
+    private func click(_ button: AutomationHeaderButton, vm: AutomationsViewModel) {
         Task {
-            let ok = await WorkbenchAutomationButtonsModel.perform(action, on: button, vm: vm, open: openRun)
-            if !ok { failure = (button.label, vm.lastError ?? "The automation did not start.") }
+            guard let click = await WorkbenchAutomationButtonsModel.click(button, vm: vm) else { return }
+            if case .confirmThenRun = click.action {
+                confirming = click
+                return
+            }
+            await run(click, vm: vm)
         }
+    }
+
+    private func perform(_ click: WorkbenchAutomationButtonsModel.Click, vm: AutomationsViewModel) {
+        Task { await run(click, vm: vm) }
+    }
+
+    private func run(_ click: WorkbenchAutomationButtonsModel.Click, vm: AutomationsViewModel) async {
+        let ok = await WorkbenchAutomationButtonsModel.perform(click, vm: vm, open: openRun)
+        if !ok { failure = (click.button.label, vm.lastError ?? "The automation did not start.") }
     }
 }

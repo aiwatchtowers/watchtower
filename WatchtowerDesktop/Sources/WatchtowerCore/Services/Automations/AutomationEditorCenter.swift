@@ -187,6 +187,8 @@ package final class AutomationEditorCenter {
     @ObservationIgnored private var prefilled: Set<Int64> = []
     /// The `beginEdit` start text each draft adopted already.
     @ObservationIgnored private var startAdopted: [Int64: String] = [:]
+    /// What each in-flight Dry run started (its form's subject): **Stop** closes that form.
+    @ObservationIgnored private var previewSubjects: [Int64: StartFormSubject] = [:]
     /// The in-flight owner Dry run per key; cancelling it terminates the CLI.
     @ObservationIgnored private var previewTasks: [Int64: Task<Void, Never>] = [:]
     /// Bumped by every press and cancel: only the current press records a result.
@@ -1008,8 +1010,14 @@ package final class AutomationEditorCenter {
     /// its result outlive the panel and the tab; a press while one runs is
     /// ignored. The result — or the failure, never an empty state — is kept
     /// with the text it ran; a form closed without Run keeps the last one.
+    /// While only the form is up the pane is not running (no Stop): it runs
+    /// once Run sends it, and a press meanwhile brings the form forward.
     package func runPreview(_ key: Int64) {
-        guard let draft = drafts[key], !previewRunning.contains(key) else { return }
+        guard let draft = drafts[key] else { return }
+        guard previewTasks[key] == nil else {
+            if !previewRunning.contains(key) { launcher.bringOpenFormForward() }
+            return
+        }
         let generation = (previewGenerations[key] ?? 0) + 1
         previewGenerations[key] = generation
         previewRunning.insert(key)
@@ -1020,10 +1028,15 @@ package final class AutomationEditorCenter {
             let text = draft.renderedText()
             var outcome: AutomationLookPreviewModel.Run.Outcome?
             do {
-                let subject = try await self?.previewSubject(key, draft: draft, text: text, target: target)
-                if let subject, case let .previewed(result) = try await launcher.run(subject) {
-                    outcome = .result(result)
+                guard let subject = try await self?.previewSubject(key, draft: draft, text: text, target: target)
+                else { return }
+                self?.previewSubjects[key] = subject
+                if !subject.inputs.isEmpty { self?.previewRunning.remove(key) }
+                let ran = try await launcher.run(subject) { [weak self] in
+                    guard self?.previewGenerations[key] == generation else { return }
+                    self?.previewRunning.insert(key)
                 }
+                if case let .previewed(result) = ran { outcome = .result(result) }
             } catch {
                 outcome = .failure(Self.message(for: error))
             }
@@ -1033,18 +1046,24 @@ package final class AutomationEditorCenter {
             }
             previewRunning.remove(key)
             previewTasks[key] = nil
+            previewSubjects[key] = nil
         }
     }
 
     /// What the Dry run of `text` starts: the draft's start form as
     /// `validate --json` read it (`fields.inputs`) — the check held for
-    /// these bytes, else a check run now; a failed check fails the Dry run.
+    /// these bytes, else a check run now; a failed check fails the Dry run
+    /// (it is the recipe's error). A built-in's copy takes no form: no check.
     private func previewSubject(
         _ key: Int64,
         draft: AutomationFormModel,
         text: String,
         target: (slug: String?, workbench: Int64?, builtin: String?)
     ) async throws -> StartFormSubject {
+        if target.builtin != nil {
+            return .preview(text: text, slug: target.slug, workbench: target.workbench, builtin: target.builtin,
+                            name: draft.detail.name, fields: nil)
+        }
         var validated = lastChecked[key].flatMap {
             $0.contentHash == AutomationDraftColumnModel.contentHash(text) ? $0 : nil
         }
@@ -1061,12 +1080,16 @@ package final class AutomationEditorCenter {
     }
 
     /// The Look step's **Stop**: cancels the in-flight Dry run, which
-    /// terminates its CLI process; the pane returns to what it showed before.
+    /// terminates its CLI process; its start form, when it is up, closes
+    /// (a Run on its way is cancelled too). The pane returns to what it
+    /// showed before.
     package func cancelPreview(_ key: Int64) {
         guard let task = previewTasks[key] else { return }
         previewGenerations[key] = (previewGenerations[key] ?? 0) + 1
         task.cancel()
+        if let subject = previewSubjects[key] { launcher.cancelForm(of: subject) }
         previewTasks[key] = nil
+        previewSubjects[key] = nil
         previewRunning.remove(key)
     }
 

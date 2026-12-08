@@ -21,6 +21,37 @@ final class RecordingStartFormPresenter: StartFormPresenting {
         broughtForward += 1
     }
 
+    private(set) var dismissed = 0
+    private var dismissWaiter: CheckedContinuation<Void, Never>?
+    /// Called once the form is "up" in `holdingUntilDismissed`.
+    var onUp: () -> Void = {}
+
+    func dismiss() {
+        dismissed += 1
+        dismissWaiter?.resume()
+        dismissWaiter = nil
+    }
+
+    /// A form that stays up until `dismiss()`; with `submitting`, Run is
+    /// pressed first with those text values typed in.
+    static func holdingUntilDismissed(
+        submitting typed: [String: String]? = nil
+    ) -> RecordingStartFormPresenter {
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { [weak presenter] model, submit in
+            guard let presenter else { return }
+            await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                presenter.dismissWaiter = waiter
+                presenter.onUp()
+                if let typed {
+                    for (key, text) in typed { model.setText(text, for: key) }
+                    Task { @MainActor in _ = await submit(model.payload()) }
+                }
+            }
+        }
+        return presenter
+    }
+
     /// Submits the form as it opened (its defaults or prefill), then closes.
     static func submittingAsIs() -> RecordingStartFormPresenter {
         let presenter = RecordingStartFormPresenter()

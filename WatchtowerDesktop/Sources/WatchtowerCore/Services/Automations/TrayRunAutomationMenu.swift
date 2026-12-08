@@ -50,7 +50,7 @@ package enum TrayRunAutomationMenu {
         var title = row.name
         if row.kind == .scheduledOrEvent {
             title += " (run now)"
-        } else if row.asksFirst || !row.inputs.isEmpty {
+        } else if row.asksFirst || row.hasForm {
             // It asks before it runs, or opens its start form first.
             title += "…"
         }

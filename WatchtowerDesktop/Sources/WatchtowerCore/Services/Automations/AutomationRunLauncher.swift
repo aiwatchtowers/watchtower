@@ -14,6 +14,9 @@ package protocol StartFormPresenting: AnyObject {
     func present(_ model: StartFormModel, submit: @escaping @MainActor ([String: StartFormValue]) async -> String?) async
     /// Brings the open panel forward (a second manual run while it is up).
     func bringForward()
+    /// Closes the open panel at once, a Run on its way or not (its caller
+    /// stopped the run, e.g. the editor's **Stop**): `present` returns.
+    func dismiss()
 }
 
 /// The one gate of every manual run on the Mac (spec §3.1): the palette,
@@ -43,6 +46,13 @@ package final class AutomationRunLauncher {
         package var errorDescription: String? { AutomationRunLauncher.formUnreadableMessage }
     }
 
+    /// A start outside the launcher (a watch track's scan) refused while a
+    /// start form is up; that form came forward (D15).
+    package struct FormOpen: LocalizedError {
+        package init() {}
+        package var errorDescription: String? { StartFormModel.finishFirstNotice }
+    }
+
     package static let noPresenterMessage = "This automation's start form cannot be shown here"
     package static let formUnreadableMessage = "This automation's start form can't be read here — update Watchtower"
 
@@ -56,6 +66,7 @@ package final class AutomationRunLauncher {
     private let cli: AutomationsCLI
     private let presenter: StartFormPresenting?
     private var openModel: StartFormModel?
+    private var openSubmission: Submission?
 
     package init(cli: AutomationsCLI, presenter: StartFormPresenting?) {
         self.cli = cli
@@ -65,9 +76,31 @@ package final class AutomationRunLauncher {
     /// A start form is up, or its Run is still on its way.
     package var formIsOpen: Bool { openModel != nil }
 
+    /// The gate of every manual start, a built-in's or a watch's included
+    /// (D15): while a form is up it comes forward with "Finish this form
+    /// first" and true is returned — the caller starts nothing. Synchronous,
+    /// so a caller decides before any read.
+    @discardableResult
+    package func bringOpenFormForward() -> Bool {
+        guard let open = openModel else { return false }
+        open.notice = StartFormModel.finishFirstNotice
+        presenter?.bringForward()
+        return true
+    }
+
+    /// Stops `subject`'s run while its form is up (the editor's **Stop**):
+    /// a Run on its way is cancelled (its CLI process terminated) and the
+    /// panel closes; `run` then answers `.cancelled`. Another subject's form
+    /// is left alone.
+    package func cancelForm(of subject: StartFormSubject) {
+        guard let open = openModel, open.subject == subject else { return }
+        openSubmission?.inFlight?.cancel()
+        presenter?.dismiss()
+    }
+
     /// For a `confirm: true` recipe the form is the confirmation: no dialog
     /// before it.
-    package static func formIsConfirmation(_ inputs: [StartFormField]) -> Bool {
+    nonisolated package static func formIsConfirmation(_ inputs: [StartFormField]) -> Bool {
         !inputs.isEmpty
     }
 
@@ -78,19 +111,19 @@ package final class AutomationRunLauncher {
     /// Without a form it throws the CLI's refusal as before. While a form is
     /// up every run is `.cancelled` and the open form comes forward with
     /// "Finish this form first". A form this build cannot read throws
-    /// `FormUnreadable`.
+    /// `FormUnreadable`. `onSubmit` is called once the CLI call starts (at
+    /// once without a form, on Run with one): only then is the run under
+    /// way, so a card shows itself busy from there, not while the form is up.
     package func run(
         _ subject: StartFormSubject,
         rerunOf: Int64? = nil,
-        remembered: [String: StartFormValue]? = nil
+        remembered: [String: StartFormValue]? = nil,
+        onSubmit: @escaping @MainActor () -> Void = {}
     ) async throws -> Outcome {
-        if let open = openModel {
-            open.notice = StartFormModel.finishFirstNotice
-            presenter?.bringForward()
-            return .cancelled
-        }
+        if bringOpenFormForward() { return .cancelled }
         if subject.formUnreadable { throw FormUnreadable() }
         guard !subject.inputs.isEmpty else {
+            onSubmit()
             return try await perform(subject, rerunOf: rerunOf, input: nil)
         }
         guard let presenter else { throw NoPresenter() }
@@ -100,11 +133,16 @@ package final class AutomationRunLauncher {
                 ?? StartFormPrefill.defaults(subject.inputs),
             rerunOf: remembered == nil ? nil : rerunOf
         )
-        openModel = model
-        defer { openModel = nil }
         let submission = Submission()
+        openModel = model
+        openSubmission = submission
+        defer {
+            openModel = nil
+            openSubmission = nil
+        }
         await presenter.present(model) { [self] values in
-            await submit(values, model: model, submission: submission, subject: subject, rerunOf: rerunOf)
+            await submit(values, model: model, submission: submission, subject: subject, rerunOf: rerunOf,
+                         onSubmit: onSubmit)
         }
         // A panel that closed mid-submit: the run may be queued; wait for it.
         if let inFlight = submission.inFlight { _ = await inFlight.value }
@@ -118,7 +156,8 @@ package final class AutomationRunLauncher {
         model: StartFormModel,
         submission: Submission,
         subject: StartFormSubject,
-        rerunOf: Int64?
+        rerunOf: Int64?,
+        onSubmit: @MainActor () -> Void
     ) async -> String? {
         if let inFlight = submission.inFlight { return await inFlight.value }
         guard submission.outcome == .cancelled else { return nil }
@@ -128,6 +167,7 @@ package final class AutomationRunLauncher {
         }
         model.inlineError = nil
         model.isSubmitting = true
+        onSubmit()
         let task = Task { [self] () -> String? in
             defer {
                 model.isSubmitting = false

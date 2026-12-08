@@ -1,7 +1,10 @@
 import AppKit
+import GRDB
+import SwiftUI
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
+import WatchtowerTestSupport
 
 /// The start form's floating panel (spec §3.1, D13(a)). No test puts a
 /// window on screen: the panel's ordering-in is a seam that records it.
@@ -125,13 +128,141 @@ final class AutomationStartFormPanelTests: XCTestCase {
         await task.value
     }
 
+    /// A click outside (the panel resigns key) and the window's close cancel
+    /// an idle form, never one whose Run is on its way.
+    func testDelegateCancelsOnlyWhenIdle() async throws {
+        var busy = true
+        var cancelled = 0
+        let delegate = AutomationStartFormPanel.PanelDelegate(onCancel: { cancelled += 1 }, isBusy: { busy })
+        let panel = AutomationStartFormPanel.FormPanel()
+        let resigned = Notification(name: NSWindow.didResignKeyNotification, object: panel)
+
+        delegate.windowDidResignKey(resigned)
+        XCTAssertFalse(delegate.windowShouldClose(panel), "the panel closes itself, through cancel")
+        XCTAssertEqual(cancelled, 0, "a Run on its way keeps the form")
+
+        busy = false
+        delegate.windowDidResignKey(resigned)
+        XCTAssertEqual(cancelled, 1)
+        XCTAssertFalse(delegate.windowShouldClose(panel))
+        XCTAssertEqual(cancelled, 2)
+    }
+
+    /// The same through the open panel: resigning key while submitting keeps
+    /// it up; idle, it ends `present`.
+    func testResignKeyClosesOnlyAnIdleForm() async throws {
+        let ordered = Ordered()
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record)
+        let form = model()
+        let (panel, task) = await presentForm(presenter, form, ordered: ordered)
+        let resigned = Notification(name: NSWindow.didResignKeyNotification, object: panel)
+
+        form.isSubmitting = true
+        panel.delegate?.windowDidResignKey?(resigned)
+        XCTAssertTrue(presenter.isOpen)
+
+        form.isSubmitting = false
+        panel.delegate?.windowDidResignKey?(resigned)
+        await task.value
+        XCTAssertFalse(presenter.isOpen)
+    }
+
+    /// The editor's Stop closes the form even while its Run is on its way.
+    func testDismissClosesEvenWhileSubmitting() async throws {
+        let ordered = Ordered()
+        let presenter = AutomationStartFormPanel(orderIn: ordered.record)
+        let form = model()
+        let (_, task) = await presentForm(presenter, form, ordered: ordered)
+        form.isSubmitting = true
+
+        presenter.dismiss()
+        await task.value
+        XCTAssertFalse(presenter.isOpen)
+    }
+
+    /// Ten textareas on a 700 pt screen: the fields scroll, and the whole
+    /// form (Run and Cancel included) stays within the screen.
+    func testTallFormFitsTheScreen() {
+        let fields = (1...10).map { StartFormField(key: "note\($0)", label: "Note \($0)", type: .textarea) }
+        let subject = StartFormSubject(id: 5, name: "ACME report", lead: "", inputs: fields, mode: .run)
+        let form = StartFormModel(subject: subject, initial: StartFormPrefill.defaults(fields))
+        let view = StartFormView(model: form, maxFieldsHeight: StartFormView.maxFieldsHeight(screenHeight: 700),
+                                 run: {}, cancel: {})
+        let height = NSHostingController(rootView: view).view.fittingSize.height
+        XCTAssertLessThanOrEqual(height, 700)
+        XCTAssertGreaterThan(height, StartFormView.textareaHeight * 2)
+
+        let uncapped = StartFormView(model: form, run: {}, cancel: {})
+        XCTAssertGreaterThan(NSHostingController(rootView: uncapped).view.fittingSize.height, 700,
+                             "the sample is taller than the screen without the cap")
+    }
+
+    /// A tray click on a recipe with a start form that ends `.cancelled`
+    /// (the form closed without Run) shows no alert at all.
+    func testTrayFormCancelledShowsNoAlert() async throws {
+        let (manager, path) = try TestDatabase.createDatabaseManager()
+        defer { TestDatabase.cleanup(path: path) }
+        let suite = "AutomationStartFormPanelTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let features = FeatureManagerService(runner: FakeCLIRunner(stdout: Data(#"{"features":[]}"#.utf8)))
+        let appState = AppState(onboardingDefaults: defaults, featureManager: features)
+        appState.wireAppDatabaseOverride = { _ in }
+        appState.databaseManager = manager
+        appState.completeOnboarding()
+        defer {
+            appState.automationsViewModel?.stop()
+            appState.stopSidebarCounts()
+        }
+        let id = try await manager.dbPool.write { db in
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#)
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [#"[{"key":"project","label":"Project","type":"text"}]"#, id])
+            return id
+        }
+        let runner = FakeCLIRunner(stdout: Data())
+        let presenter = ClosingPresenter()
+        try XCTUnwrap(appState.automationsViewModel).launcher =
+            AutomationRunLauncher(cli: AutomationsCLI(runner: runner), presenter: presenter)
+        appState.quickRunCenter?.reload()
+        var asked = 0
+        var refusals: [String] = []
+        let alerts = TrayAutomationAlerts(confirmRun: { _ in
+            asked += 1
+            return true
+        }, showRefusal: { refusals.append($0) })
+
+        await appState.runAutomationFromTray(id, alerts: alerts)
+
+        XCTAssertEqual(presenter.presented, 1, "the form came up")
+        XCTAssertEqual(asked, 0, "no Run …? alert")
+        XCTAssertEqual(refusals, [], "no refusal alert")
+        XCTAssertEqual(runner.invocations, [])
+    }
+
     func testFooterHint() {
         XCTAssertEqual(StartFormView.hint(rerunOf: 41), "Rerun: values from run #41 · Esc cancels")
         XCTAssertEqual(StartFormView.hint(rerunOf: nil), "Esc cancels")
+        XCTAssertEqual(StartFormView.hint(rerunOf: 41, submitting: true), "Rerun: values from run #41",
+                       "Esc does nothing while Run is on its way")
+        XCTAssertEqual(StartFormView.hint(rerunOf: nil, submitting: true), "")
         XCTAssertEqual(StartFormView.rangeHint(Self.inputs[3]), "1–90")
         XCTAssertEqual(StartFormView.rangeHint(StartFormField(key: "n", label: "N", type: .number, min: 2)), "at least 2")
         XCTAssertNil(StartFormView.rangeHint(StartFormField(key: "n", label: "N", type: .number)))
     }
+}
+
+/// A start form the owner closes without Run (no window).
+@MainActor
+private final class ClosingPresenter: StartFormPresenting {
+    private(set) var presented = 0
+    func present(_ model: StartFormModel, submit: @escaping @MainActor ([String: StartFormValue]) async -> String?) async {
+        presented += 1
+    }
+
+    func bringForward() {}
+    func dismiss() {}
 }
 
 /// Records each ordering-in of the panel; `next()` returns the next one —

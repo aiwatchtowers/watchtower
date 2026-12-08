@@ -1174,4 +1174,104 @@ extension AutomationsViewModelTests {
         XCTAssertEqual(presenter.presented.count, 1)
         XCTAssertEqual(runner.invocations, [])
     }
+
+    /// The open-form gate is decided before any read: with the automations
+    /// table out of reach, Run now, Rerun and Dry run still only bring the
+    /// form forward (a read first would fail, or race the form closing).
+    func testOpenFormGateReadsNothing() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var second: AutomationCallResult?
+        presenter.onPresent = { [pool] _, _ in
+            try? await pool?.write { db in try db.execute(sql: "ALTER TABLE automations RENAME TO automations_away") }
+            second = await vm.runNow(id + 1)
+            await vm.rerun(id + 1, runID: 3)
+            await vm.dryRun(id + 1)
+            try? await pool?.write { db in try db.execute(sql: "ALTER TABLE automations_away RENAME TO automations") }
+        }
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(second, .done)
+        XCTAssertEqual(presenter.broughtForward, 3)
+        XCTAssertNil(vm.lastError)
+        XCTAssertNil(vm.dryRuns[id + 1])
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// F2: while only the form is up the card is not busy and its dry run
+    /// is not running — its other actions stay on; Run marks both.
+    func testCardBusyOnlyOnceRunIsPressed() async throws {
+        let id = try seedDryRun()
+        try setForm(id)
+        answerDryRun()
+        runner.on("disable") { _ in Data() }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var busyWhileUp: AutomationsViewModel.Operation?
+        var dryWhileUp: AutomationsViewModel.DryRunState?
+        var toggleWhileUp: AutomationCallResult?
+        var busyAfterRun: AutomationsViewModel.Operation?
+        var dryAfterRun: AutomationsViewModel.DryRunState?
+        presenter.onPresent = { model, submit in
+            busyWhileUp = vm.busy[id]
+            dryWhileUp = vm.dryRuns[id]
+            toggleWhileUp = await vm.setEnabled(id, false)
+            model.setText("WT", for: "project")
+            _ = await submit(model.payload())
+            busyAfterRun = vm.busy[id]
+            dryAfterRun = vm.dryRuns[id]
+        }
+
+        await vm.dryRun(id)
+
+        XCTAssertNil(busyWhileUp)
+        XCTAssertNil(dryWhileUp, "no running dry run behind the form")
+        XCTAssertNotEqual(toggleWhileUp, .busy, "other actions stay on")
+        XCTAssertEqual(busyAfterRun, .dryRunning)
+        XCTAssertEqual(dryAfterRun, .running)
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// D15 for a built-in (the card's and the Inbox's Run Now both use
+    /// `builtinCard`): while a form is up it comes forward, nothing queued.
+    func testBuiltinRunNowWhileFormIsUpBringsItForward() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db) }
+        try setForm(id)
+        let builtin = Automation(
+            id: id + 1, slug: "morning-brief", path: "builtin:morning-brief", name: "Morning brief",
+            triggerKind: "sync", triggerSpecJSON: #"{"sync":"morning_brief"}"#, recipeText: "",
+            approvalHash: "h", confirmedHash: "h", enabled: true, origin: .builtin, builtinID: "morning-brief")
+        runner.on("run") { _ in Self.json(Self.runJSON) }
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+        var second: AutomationCallResult?
+        presenter.onPresent = { _, _ in second = await vm.builtinCard(builtin).runNow() }
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(second, .done)
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertEqual(runner.invocations, [], "the built-in queued nothing")
+        XCTAssertFalse(vm.builtinCard(builtin).runQueued)
+
+        await vm.builtinCard(builtin).runNow()
+        XCTAssertEqual(runner.invocations, [["automations", "run", String(id + 1), "--json"]],
+                       "with no form up it runs directly, as before")
+    }
+
+    /// The form's title is the slug when the automation has no name, as the
+    /// palette lists it.
+    func testFormSubjectNameFallsBackToSlug() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "acme-report", name: "") }
+        try setForm(id)
+        let presenter = RecordingStartFormPresenter()
+        let vm = makeViewModel(presenter: presenter)
+
+        await vm.runNow(id)
+
+        XCTAssertEqual(presenter.presented.map(\.subject.name), ["acme-report"])
+    }
 }

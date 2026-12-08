@@ -389,4 +389,84 @@ final class QuickRunCenterTests: XCTestCase {
         XCTAssertFalse(center.hasWatchedRuns)
         XCTAssertEqual(runner.invocations, [])
     }
+
+    private func setInputs(_ id: Int64, _ json: String) throws {
+        try pool.write { db in
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?", arguments: [json, id])
+        }
+    }
+
+    /// A form added after the palette read its rows is honoured at ↩: the
+    /// form opens (and is the confirmation), never a bare run or a sheet.
+    func testFormAddedSinceTheListOpensIt() async throws {
+        let id = try insertFormRecipe()
+        try setInputs(id, "[]")
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(FakeCLIRunner(stdout: Self.runJSON(1)), presenter: presenter)
+        let stale = try row(center, id)
+        XCTAssertTrue(stale.inputs.isEmpty)
+        try setInputs(id, StartFormSample.inputsJSON)
+
+        let outcome = await center.activate(stale, origin: .palette)
+
+        XCTAssertEqual(outcome, .cancelled, "the form came up and was closed")
+        XCTAssertEqual(presenter.presented.map { $0.subject.inputs.map(\.key) }, [["project", "days"]])
+        XCTAssertNil(center.pendingConfirm, "the form is the confirmation")
+    }
+
+    /// A `confirm: true` recipe whose form was removed since still asks first.
+    func testFormRemovedSinceTheListStillAsksFirst() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(runner, presenter: presenter)
+        let stale = try row(center, id)
+        XCTAssertFalse(stale.inputs.isEmpty)
+        try setInputs(id, "[]")
+
+        let outcome = await center.activate(stale, origin: .palette)
+
+        XCTAssertEqual(outcome, .askFirst)
+        XCTAssertEqual(center.pendingConfirm?.inputs, [], "the sheet's Run runs the current recipe")
+        XCTAssertEqual(presenter.presented.count, 0)
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// D15: with a form up, a `confirm: true` row brings it forward — no
+    /// "Run …?" sheet over it.
+    func testOpenFormComesForwardBeforeAskFirst() async throws {
+        let formID = try insertFormRecipe()
+        let askID = try await pool.write { db in
+            try TestDatabase.insertAutomation(db, slug: "ask", name: "Ask", triggerKind: "button",
+                                              triggerSpec: #"{"button":{"label":"Ask","confirm":true}}"#)
+        }
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(FakeCLIRunner(stdout: Self.runJSON(1)), presenter: presenter)
+        let ask = try row(center, askID)
+        var second: QuickRunCenter.Outcome?
+        presenter.onPresent = { _, _ in second = await center.activate(ask, origin: .palette) }
+
+        _ = await center.activate(try row(center, formID), origin: .palette)
+
+        XCTAssertEqual(second, .cancelled)
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertNil(center.pendingConfirm)
+    }
+
+    /// A `confirm: true` recipe whose form this build cannot read is refused
+    /// up front: no "Run …?" question before the refusal.
+    func testUnreadableFormRefusedBeforeAskFirst() async throws {
+        let id = try insertFormRecipe()
+        try setInputs(id, #"[{"key":"x"}]"#)
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let (center, _) = make(runner, presenter: RecordingStartFormPresenter())
+        let report = try row(center, id)
+        XCTAssertTrue(report.formUnreadable)
+
+        let outcome = await center.activate(report, origin: .palette)
+
+        XCTAssertEqual(outcome, .refused(AutomationRunLauncher.formUnreadableMessage))
+        XCTAssertNil(center.pendingConfirm)
+        XCTAssertEqual(runner.invocations, [])
+    }
 }

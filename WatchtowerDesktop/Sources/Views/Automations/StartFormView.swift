@@ -9,6 +9,9 @@ import WatchtowerCore
 /// a floating panel over any app (style-guide exception D13(a)).
 struct StartFormView: View {
     @Bindable var model: StartFormModel
+    /// The fields' tallest height: past it they scroll, and the header and
+    /// the buttons stay in view (the panel never outgrows its screen).
+    var maxFieldsHeight: CGFloat = .infinity
     let run: () -> Void
     let cancel: () -> Void
 
@@ -17,11 +20,17 @@ struct StartFormView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.medium) {
             header
-            VStack(alignment: .leading, spacing: Spacing.medium) {
-                ForEach(model.subject.inputs, id: \.key) { field in
-                    row(field)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Spacing.medium) {
+                    ForEach(model.subject.inputs, id: \.key) { field in
+                        row(field)
+                    }
                 }
+                .padding(Stroke.selection) // room for the focus ring
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: maxFieldsHeight)
+            .fixedSize(horizontal: false, vertical: true)
             .disabled(model.isSubmitting)
             if let error = model.inlineError {
                 Text(error)
@@ -155,7 +164,7 @@ struct StartFormView: View {
 
     private var footer: some View {
         HStack(spacing: Spacing.regular) {
-            Text(Self.hint(rerunOf: model.rerunOf))
+            Text(Self.hint(rerunOf: model.rerunOf, submitting: model.isSubmitting))
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: Spacing.regular)
@@ -203,9 +212,22 @@ struct StartFormView: View {
         fields.first { [.text, .textarea, .number].contains($0.type) }?.key
     }
 
-    /// The footer's hint: which run prefilled the form (D8), and how to leave.
-    static func hint(rerunOf: Int64?) -> String {
-        rerunOf.map { "Rerun: values from run #\($0) · Esc cancels" } ?? "Esc cancels"
+    /// The footer's hint: which run prefilled the form (D8), and how to
+    /// leave — not while Run is on its way, when Esc does nothing.
+    static func hint(rerunOf: Int64?, submitting: Bool = false) -> String {
+        let rerun = rerunOf.map { "Rerun: values from run #\($0)" }
+        return [rerun, submitting ? nil : "Esc cancels"].compactMap(\.self).joined(separator: " · ")
+    }
+
+    /// The panel's header, footer and padding around the fields, kept in
+    /// view on any screen; the fields get the rest and scroll past it.
+    static let chromeHeight: CGFloat = 200
+
+    /// The fields' tallest height on a screen whose visible part is
+    /// `screenHeight` tall (unknown: no cap); never below two textareas.
+    static func maxFieldsHeight(screenHeight: CGFloat?) -> CGFloat {
+        guard let screenHeight else { return .infinity }
+        return max(screenHeight - chromeHeight, textareaHeight * 2)
     }
 
     /// A number field's bounds beside it: "1–90", "at least 2", "at most 90".

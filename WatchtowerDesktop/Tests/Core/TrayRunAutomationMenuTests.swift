@@ -116,6 +116,14 @@ final class TrayRunAutomationMenuTests: XCTestCase {
         XCTAssertEqual(presenter.presented.count, 1)
         XCTAssertEqual(runner.invocations, [])
     }
+
+    /// A form this build cannot read is refused when clicked, so its item
+    /// reads "…" like any other that does not run at once.
+    func testUnreadableFormItemReadsEllipsis() throws {
+        XCTAssertEqual(try item(QuickRunRow(id: 1, name: "ACME report", group: .personal, kind: .manual,
+                                            asksFirst: false, state: .runnable, lastRun: nil,
+                                            formUnreadable: true)).title, "ACME report…")
+    }
 }
 
 @MainActor
