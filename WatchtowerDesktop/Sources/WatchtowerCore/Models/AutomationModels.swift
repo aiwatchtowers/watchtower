@@ -1,5 +1,9 @@
 import Foundation
 import GRDB
+import os
+
+/// An unreadable start form or run values (ids only, never the values).
+private let automationModelsLog = Logger(subsystem: "com.watchtower.desktop", category: "automations")
 
 // Read models of the automation tables (migrations 00113, 00117). Go owns
 // every write except `automation_outputs.read_at`/`dismissed_at` (spec §9.6).
@@ -86,6 +90,12 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
     package let builtinID: String?
     package let overridden: Bool
     package let builtinBaseHash: String
+    /// The start form (`inputs_json`, migration 00222, as the indexer wrote
+    /// it); `[]` without one, or when unreadable.
+    package let inputs: [StartFormField]
+    /// `inputs_json` could not be read by this build: the form is not "no
+    /// form" — a manual run is refused (`StartFormSubject.formUnreadable`).
+    package let inputsUnreadable: Bool
 
     package var isBuiltin: Bool { origin == .builtin }
 
@@ -119,7 +129,9 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
         origin: Origin = .owner,
         builtinID: String? = nil,
         overridden: Bool = false,
-        builtinBaseHash: String = ""
+        builtinBaseHash: String = "",
+        inputs: [StartFormField] = [],
+        inputsUnreadable: Bool = false
     ) {
         self.id = id
         self.slug = slug
@@ -151,6 +163,8 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
         self.builtinID = builtinID
         self.overridden = overridden
         self.builtinBaseHash = builtinBaseHash
+        self.inputs = inputs
+        self.inputsUnreadable = inputsUnreadable
     }
 
     package init(row: Row) throws {
@@ -186,7 +200,22 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
         builtinID = row["builtin_id"]
         overridden = row["overridden"] ?? false
         builtinBaseHash = row["builtin_base_hash"] ?? ""
+        // A schema before 00222 has no column: no form.
+        if let fields = StartFormField.decodeList(row["inputs_json"]) {
+            inputs = fields
+            inputsUnreadable = false
+        } else {
+            inputs = []
+            inputsUnreadable = true
+            let rowID: Int64 = row["id"]
+            automationModelsLog.error("automation \(rowID, privacy: .public): inputs_json cannot be read")
+        }
     }
+
+    /// A watch recipe (a personal `sync` trigger, Go `isWatchRecipe`): its
+    /// slot run fills the form from the defaults; it takes no start form
+    /// values.
+    package var isWatchRecipe: Bool { !isBuiltin && triggerKind == "sync" }
 
     /// "Needs your confirmation" (spec §2.5): a parsed, present recipe whose
     /// approval hash the owner has not confirmed.
@@ -261,6 +290,10 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
     package let queuedAt: Date?
     package let startedAt: Date?
     package let finishedAt: Date?
+    /// The start form's values the run was queued with (`input_json`,
+    /// migration 00221); nil when none were given (schedule, event, sync,
+    /// reply, a recipe without a form).
+    package let input: [String: StartFormValue]?
 
     package init(
         id: Int64,
@@ -283,7 +316,8 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
         summary: String = "",
         queuedAt: Date? = nil,
         startedAt: Date? = nil,
-        finishedAt: Date? = nil
+        finishedAt: Date? = nil,
+        input: [String: StartFormValue]? = nil
     ) {
         self.id = id
         self.automationID = automationID
@@ -306,6 +340,7 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
         self.queuedAt = queuedAt
         self.startedAt = startedAt
         self.finishedAt = finishedAt
+        self.input = input
     }
 
     package init(row: Row) throws {
@@ -334,6 +369,13 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
         queuedAt = AutomationDates.parse(row["queued_at"])
         startedAt = AutomationDates.parse(row["started_at"])
         finishedAt = AutomationDates.parse(row["finished_at"])
+        let rawInput: String? = row["input_json"]
+        input = StartFormValue.decodeObject(rawInput)
+        if input == nil, let rawInput, !rawInput.isEmpty {
+            // The values are the owner's: never in the log.
+            let rowID: Int64 = row["id"]
+            automationModelsLog.error("automation run \(rowID, privacy: .public): input_json cannot be read")
+        }
     }
 
     package var totalTokens: Int64 { inputTokens + outputTokens }
