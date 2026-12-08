@@ -526,6 +526,9 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         XCTAssertEqual(settled(), 0, "the repairs stopped: " + reports.map(\.line).joined(separator: "\n"))
         XCTAssertEqual(rebuilds(), cap)
         XCTAssertLessThanOrEqual(reports.filter { $0.event == .repaired }.count, cap * (cap + 1))
+        // The rebuilds spent, the jumps still run: they keep a count of their own.
+        let lastRebuild = reports.lastIndex { $0.event == .rebuilt } ?? reports.endIndex
+        XCTAssertTrue(reports[lastRebuild...].contains { $0.event == .repaired }, "no jump after the rebuilds")
         XCTAssertTrue(reports.filter { $0.event == .rebuilt }.allSatisfy { $0.items.isEmpty && $0.isNotice })
     }
 

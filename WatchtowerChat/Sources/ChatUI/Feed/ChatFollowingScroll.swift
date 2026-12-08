@@ -206,6 +206,9 @@ struct ChatFollowingScroll: View {
                 .overlay(alignment: .bottom) { jumpButton(proxy: proxy) }
                 // One handler for switch, focus, turn start and new row, whatever order separate ones would fire in.
                 .onChange(of: state, initial: true) { old, new in
+                    // Another conversation gets whole blank budgets whichever scroll wins (a search hit into it is a
+                    // jump to a message, not a switch).
+                    if old.conversationID != new.conversationID { box.blankBudget.newConversation() }
                     let change = old == new
                         ? ChatAutoScrollPolicy.mountChange(new)
                         : ChatAutoScrollPolicy.threadChange(from: old, to: new)
@@ -297,7 +300,14 @@ struct ChatFollowingScroll: View {
         let first = box.shape == nil
         box.shape = shape
         // A reflow under way is not stretched: rows arriving in a burst never hold off the reader past `reflowSettle`.
-        guard !first, box.reflowEnd == nil, box.tracker.reflowStarted() else { return }
+        guard !first, box.reflowEnd == nil else { return }
+        startReflow(proxy: proxy)
+    }
+
+    /// One bounded reflow (`reflowSettle`), if the view follows: a change of rows or width, or a rebuilt scroll laying
+    /// itself out again.
+    private func startReflow(proxy: ScrollViewProxy) {
+        guard box.tracker.reflowStarted() else { return }
         let settle = blankHooks?.reflowSettle ?? Self.reflowSettle
         box.reflowEnd = Task { @MainActor in
             try? await Task.sleep(for: settle)
@@ -369,6 +379,8 @@ struct ChatFollowingScroll: View {
                 box.blankBudget.rebuilt()
                 endReflow()
                 box.tracker.restartTracking(following: true)
+                // The new scroll lays its rows out by guessed heights: those moves are layout, not the reader.
+                startReflow(proxy: proxy)
                 layoutEpoch += 1
             } else {
                 proxy.scrollTo(Self.bottomID, anchor: .bottom)
