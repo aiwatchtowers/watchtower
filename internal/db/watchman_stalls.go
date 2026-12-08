@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -171,7 +172,8 @@ func (db *DB) WatchmanSessionExists(id int64) (bool, error) {
 // The restart claim replacing oldID is marked made by newID in the same
 // transaction, so the replacement is known as a restart for good. oldID is
 // finished with summary at `at` (it leaves the armed list, its handovers
-// settled) and its owed-restart marker cleared. A replacement the owner
+// settled — those held for the finish first moved to an existing
+// replacement, moveHeldHandoversTx) and its owed-restart marker cleared. A replacement the owner
 // deleted meanwhile is not recreated: the old session is only ended. The
 // folder is resolved on disk before the transaction and re-read inside it;
 // one that changed in between, a claim that cannot be marked, or any failure
@@ -267,8 +269,12 @@ func worktreeRootOf(dir string) (string, error) {
 }
 
 // handOverToReplacementTx is CompleteWatchmanRestart's part for a replacement
-// that exists, in its folder dir inside the work tree root ("" = none).
+// that exists, in its folder dir inside the work tree root ("" = none). It
+// runs before oldID's finish settles its handovers.
 func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, at time.Time) error {
+	if err := moveHeldHandoversTx(tx, oldID, newID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO watchman_stalls (session_id, stopped_at, pings, head, asks_seen, last_delivery, restarted_from)
 		VALUES (?, ?, 0, '', 0, '', ?)
 		ON CONFLICT(session_id) DO UPDATE SET restarted_from = excluded.restarted_from`,
@@ -300,6 +306,39 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, a
 	}
 	// What is left of oldID under that root the replacement already recorded.
 	_, err = tx.Exec(`DELETE FROM terminal_session_worktrees WHERE session_id = ? AND root = ?`, oldID, root)
+	return err //nolint:wrapcheck // wrapped by the caller
+}
+
+// moveHeldHandoversTx gives newID oldID's asks that wait, held, for the
+// finish (a handover item queued with WatchmanHandoverHeld, its ask still
+// waiting: watchmanAskWaitsSQL): the ask and its item change session, the
+// item stays held, so the replacement's finish_session can name the ask and
+// the twin decides it as before, instead of the old session's finish closing
+// it superseded and leaving the ask on a finished session (spec
+// 2026-12-08-watchman-held-handover §1). A replacement already finished
+// (a restart settled after its finish), or being deleted, takes nothing: the old finish
+// supersedes the item as before. A held item being decided is left to its
+// worker.
+func moveHeldHandoversTx(tx *sql.Tx, oldID, newID int64) error {
+	var open bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND finished_at IS NULL AND `+NotDeletingSQL+`)`,
+		newID).Scan(&open); err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	if !open {
+		return nil
+	}
+	held := `SELECT i.ref_id FROM watchman_items i JOIN owner_asks a ON a.id = i.ref_id
+		WHERE i.session_id = ? AND i.ref_kind = 'ask' AND i.kind = 'handover' AND i.state = 'queued'
+		  AND i.error = ` + watchmanHeldSQL + ` AND a.session_id = i.session_id AND ` + watchmanAskWaitsSQL
+	if _, err := tx.Exec(`UPDATE owner_asks SET session_id = ? WHERE id IN (`+held+`)`, newID, oldID); err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	// The asks just moved: their held items follow them.
+	_, err := tx.Exec(`UPDATE watchman_items SET session_id = ?
+		WHERE session_id = ? AND ref_kind = 'ask' AND kind = 'handover' AND state = 'queued' AND error = `+watchmanHeldSQL+`
+		  AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND a.session_id = ? AND `+watchmanAskWaitsSQL+`)`,
+		newID, oldID, newID)
 	return err //nolint:wrapcheck // wrapped by the caller
 }
 
@@ -355,6 +394,36 @@ func (db *DB) WatchmanSessionItemsPending(sessionID int64) (bool, error) {
 		return false, fmt.Errorf("reading the pending watchman items of session %d: %w", sessionID, err)
 	}
 	return yes, nil
+}
+
+// WatchmanHeldAsks is one read of a session's open asks (the ones
+// sessionstate.Load counts: its own, open, outside the spec review's author
+// loop) and, among them, those that are the asks of its handover items held
+// for the finish (queued or deciding, error WatchmanHandoverHeld).
+type WatchmanHeldAsks struct {
+	Open, OpenQuestions int
+	Held, HeldQuestions int
+}
+
+// watchmanAskHeldSQL is true for owner_asks row "a" that is the ask of a
+// handover item of its session held for the finish.
+var watchmanAskHeldSQL = `EXISTS (SELECT 1 FROM watchman_items i WHERE i.ref_kind = 'ask' AND i.ref_id = a.id
+	AND i.session_id = a.session_id AND i.kind = 'handover' AND i.state IN ('queued','deciding')
+	AND i.error = ` + watchmanHeldSQL + `)`
+
+// WatchmanHeldHandoverOpenAsks reads sessionID's WatchmanHeldAsks in one
+// statement, so the held counts always belong to the open counts beside
+// them: the stall watch subtracts them before Resolve only from a row whose
+// own counts match (spec 2026-12-08-watchman-held-handover §1).
+func (db *DB) WatchmanHeldHandoverOpenAsks(ctx context.Context, sessionID int64) (WatchmanHeldAsks, error) {
+	var h WatchmanHeldAsks
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(a.kind = 'question'), 0),
+		COALESCE(SUM(`+watchmanAskHeldSQL+`), 0), COALESCE(SUM(a.kind = 'question' AND `+watchmanAskHeldSQL+`), 0)
+		FROM owner_asks a WHERE a.session_id = ? AND a.status = 'open' AND NOT `+AskInSpecLoopSQL("a"),
+		sessionID).Scan(&h.Open, &h.OpenQuestions, &h.Held, &h.HeldQuestions); err != nil {
+		return WatchmanHeldAsks{}, fmt.Errorf("reading the held handover asks of session %d: %w", sessionID, err)
+	}
+	return h, nil
 }
 
 // WatchmanStallItemDone reports whether sessionID's stall item exists and

@@ -405,7 +405,12 @@ func (a *Answerer) lineCheck(sessionID int64, live LiveRun) func(ctx context.Con
 // line stays in the prompt and DeliveryTyped is returned (whatever the
 // reason), so the caller counts it as typed and its stuck park can surface
 // it. DeliverySubmitted is the only outcome that reached the agent.
-func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSince time.Time, line string) string {
+//
+// adjust, when not nil, is applied to every row read before it is resolved,
+// under the read's own context (the caller's view of the session, as its own
+// tick resolved it: the stall watch takes the open asks of held handovers
+// out); an adjust that fails makes the read count as failed.
+func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSince time.Time, line string, adjust func(context.Context, *sessionstate.Row) error) string {
 	live, ok, err := a.d.Sessions.Live(ctx, sessionID)
 	if err != nil {
 		return DeliveryHeld
@@ -420,13 +425,24 @@ func (a *Answerer) SubmitLineNow(ctx context.Context, sessionID int64, stoppedSi
 		at, ok := sessionstate.StoppedSince(r)
 		return ok && at.Equal(stoppedSince)
 	}
-	if s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock()); !fresh || !sameStop(s, r) {
+	read := func(ctx context.Context) (sessionstate.State, sessionstate.Row, bool) {
+		now := a.d.Clock()
+		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, now)
+		if !fresh || adjust == nil {
+			return s, r, fresh
+		}
+		if adjust(ctx, &r) != nil {
+			return "", r, false
+		}
+		return sessionstate.Resolve(r, now), r, true
+	}
+	if s, r, fresh := read(ctx); !fresh || !sameStop(s, r) {
 		return DeliveryHeld
 	}
 	// lineCheck's gates and the same stop on one read: a Return only when
 	// that read succeeded and confirms both.
 	check := func(ctx context.Context) CheckAnswer {
-		s, r, fresh := ReadState(ctx, a.d.DB, sessionID, live, a.d.Clock())
+		s, r, fresh := read(ctx)
 		return CheckAnswer{
 			Fresh:         fresh,
 			CanSubmit:     fresh && sessionstate.HooksReported(r) && !sessionstate.NeedsApproval(s) && sameStop(s, r),

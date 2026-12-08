@@ -396,7 +396,7 @@ func TestAnswerer_SubmitLineNowNeverQueues(t *testing.T) {
 	e.exec(`UPDATE owner_asks SET status = 'answered', answer = '{}' WHERE id = ?`, s.ask) // the stall ping goes only with no open ask
 	e.port.start(s.session)
 	e.hooksReport(s.session, "approval")
-	if got := e.a.SubmitLineNow(context.Background(), s.session, e.stopOf(s.session), "ping"); got != DeliveryHeld {
+	if got := e.a.SubmitLineNow(context.Background(), s.session, e.stopOf(s.session), "ping", nil); got != DeliveryHeld {
 		t.Fatalf("into a permission prompt: %q", got)
 	}
 	if n := len(e.port.lines()); n != 0 {
@@ -405,7 +405,7 @@ func TestAnswerer_SubmitLineNowNeverQueues(t *testing.T) {
 	e.hooksReport(s.session, "waiting")
 	stop := e.stopOf(s.session)
 	e.port.result = DeliverResult{Outcome: DeliverHeld, Reason: "prompt_has_text"}
-	if got := e.a.SubmitLineNow(context.Background(), s.session, stop, "ping"); got != DeliveryHeld {
+	if got := e.a.SubmitLineNow(context.Background(), s.session, stop, "ping", nil); got != DeliveryHeld {
 		t.Fatalf("beside a draft: %q", got)
 	}
 	lines := e.port.lines()
@@ -417,10 +417,10 @@ func TestAnswerer_SubmitLineNowNeverQueues(t *testing.T) {
 	if n := len(e.port.lines()); n != 1 {
 		t.Fatalf("a held line was queued and sent later (%d)", n)
 	}
-	if got := e.a.SubmitLineNow(context.Background(), s.session, stop, "ping"); got != DeliverySubmitted {
+	if got := e.a.SubmitLineNow(context.Background(), s.session, stop, "ping", nil); got != DeliverySubmitted {
 		t.Fatalf("delivery = %q", got)
 	}
-	if got := e.a.SubmitLineNow(context.Background(), 9999, stop, "ping"); got != DeliveryNoSession {
+	if got := e.a.SubmitLineNow(context.Background(), 9999, stop, "ping", nil); got != DeliveryNoSession {
 		t.Fatalf("no session: %q", got)
 	}
 }
@@ -455,12 +455,12 @@ func TestAnswerer_SubmitLineNowOnlyIntoTheSameStop(t *testing.T) {
 
 	e.exec(`UPDATE terminal_sessions SET agent_state = 'working', agent_state_at = ? WHERE id = ?`,
 		db.AgentStateStamp(at.Add(time.Second)), s.session)
-	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping"); got != DeliveryHeld {
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliveryHeld {
 		t.Fatalf("into a working agent: %q", got)
 	}
 	e.exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
 		db.AgentStateStamp(at.Add(2*time.Second)), s.session)
-	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping"); got != DeliveryHeld {
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliveryHeld {
 		t.Fatalf("into a later stop: %q", got)
 	}
 	if n := len(e.port.lines()); n != 0 {
@@ -469,7 +469,7 @@ func TestAnswerer_SubmitLineNowOnlyIntoTheSameStop(t *testing.T) {
 
 	stop = e.stopOf(s.session)
 	e.exec(`UPDATE owner_asks SET status = 'open', answer = '' WHERE id = ?`, s.ask)
-	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping"); got != DeliveryHeld {
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliveryHeld {
 		t.Fatalf("beside an open ask: %q", got)
 	}
 	if n := len(e.port.lines()); n != 0 {
@@ -485,7 +485,7 @@ func TestAnswerer_SubmitLineNowOnlyIntoTheSameStop(t *testing.T) {
 			db.AgentStateStamp(at.Add(3*time.Second)), s.session)
 	}
 	e.port.result = DeliverResult{Outcome: DeliverTyped, Reason: "cannot_submit"}
-	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping"); got != DeliveryTyped {
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliveryTyped {
 		t.Fatalf("went on during the pause: %q, want typed (left in the prompt)", got)
 	}
 	e.port.mu.Lock()
@@ -503,7 +503,7 @@ func TestAnswerer_SubmitLineNowOnlyIntoTheSameStop(t *testing.T) {
 	e.port.onDeliver = func(DeliverRequest) {
 		e.exec(`UPDATE terminal_sessions SET delete_requested_at = ? WHERE id = ?`, db.AgentStateStamp(at), s.session)
 	}
-	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping"); got != DeliveryTyped {
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliveryTyped {
 		t.Fatalf("unread re-check: %q, want typed", got)
 	}
 	e.port.mu.Lock()
@@ -520,7 +520,7 @@ func TestAnswerer_SubmitLineNowOnlyIntoTheSameStop(t *testing.T) {
 		db.AgentStateStamp(at.Add(4*time.Second)), s.session)
 	stop = e.stopOf(s.session)
 	e.port.result = DeliverResult{Outcome: DeliverSubmitted}
-	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping"); got != DeliverySubmitted {
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliverySubmitted {
 		t.Fatalf("same stop: %q", got)
 	}
 	e.port.mu.Lock()
@@ -528,6 +528,46 @@ func TestAnswerer_SubmitLineNowOnlyIntoTheSameStop(t *testing.T) {
 	e.port.mu.Unlock()
 	if !last.CanSubmit {
 		t.Fatalf("check = %+v, want the Return allowed", last)
+	}
+}
+
+// The caller's adjust applies to every read (spec
+// 2026-12-08-watchman-held-handover §1): an open ask the stall watch takes
+// out of the row lets the ping go, through the pre-paste read and the
+// re-check alike; an adjust that fails is a failed read — nothing typed.
+func TestAnswerer_SubmitLineNowAdjustsEveryRead(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk() // its ask stays open: the session reads as waiting for the owner
+	e.port.start(s.session)
+	e.exec(`UPDATE terminal_sessions SET agent_state = 'waiting', agent_state_at = ? WHERE id = ?`,
+		db.AgentStateStamp(time.Now().Add(-10*time.Second)), s.session)
+	stop := e.stopOf(s.session)
+	ctx := context.Background()
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", nil); got != DeliveryHeld {
+		t.Fatalf("beside an open ask, no adjust: %q", got)
+	}
+	failing := func(context.Context, *sessionstate.Row) error { return errors.New("unread") }
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", failing); got != DeliveryHeld {
+		t.Fatalf("adjust failed: %q", got)
+	}
+	if n := len(e.port.lines()); n != 0 {
+		t.Fatalf("typed %d lines", n)
+	}
+	reads := 0
+	drop := func(_ context.Context, r *sessionstate.Row) error {
+		reads++
+		r.OpenAsks, r.OpenQuestionAsks = 0, 0
+		return nil
+	}
+	e.port.result = DeliverResult{Outcome: DeliverSubmitted}
+	if got := e.a.SubmitLineNow(ctx, s.session, stop, "ping", drop); got != DeliverySubmitted {
+		t.Fatalf("the open ask taken out: %q", got)
+	}
+	e.port.mu.Lock()
+	last := e.port.checks[len(e.port.checks)-1]
+	e.port.mu.Unlock()
+	if !last.CanSubmit || reads != 2 {
+		t.Fatalf("check = %+v after %d adjusted reads, want the Return allowed after 2", last, reads)
 	}
 }
 
