@@ -1213,7 +1213,7 @@ func fakeWorkTree(t *testing.T, dir string) string {
 // tick did (spec 2026-12-08-watchman-held-handover §1).
 func TestStall_HeldHandoverRestartsAfterThreePings(t *testing.T) {
 	e := newRestartEnv(t)
-	e.openHeldHandover(stallT0)
+	ask := e.openHeldHandover(stallT0)
 	review := e.finishReview("done", stallT0)
 	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
 	e.must(err)
@@ -1221,4 +1221,16 @@ func TestStall_HeldHandoverRestartsAfterThreePings(t *testing.T) {
 	require.Equal(t, []int64{e.session}, e.stopped(), "the held session is stopped")
 	require.Len(t, e.placed(), 1, "and restarted")
 	require.Zero(t, e.stallItemCount(), "a restart made is no card")
+
+	// The held handover went over to the replacement, still open and held.
+	newID := e.newSessions[0]
+	var status string
+	var askSession, itemSession int64
+	e.must(e.db.QueryRow(`SELECT status, session_id FROM owner_asks WHERE id = ?`, ask).Scan(&status, &askSession))
+	require.Equal(t, "open", status)
+	require.Equal(t, newID, askSession, "the ask is the replacement's")
+	var state, errText string
+	e.must(e.db.QueryRow(`SELECT session_id, state, error FROM watchman_items WHERE ref_kind = 'ask' AND ref_id = ? AND kind = 'handover'`, ask).
+		Scan(&itemSession, &state, &errText))
+	require.Equal(t, [3]any{newID, "queued", db.WatchmanHandoverHeld}, [3]any{itemSession, state, errText}, "its held item too")
 }

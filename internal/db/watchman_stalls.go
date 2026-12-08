@@ -172,7 +172,8 @@ func (db *DB) WatchmanSessionExists(id int64) (bool, error) {
 // The restart claim replacing oldID is marked made by newID in the same
 // transaction, so the replacement is known as a restart for good. oldID is
 // finished with summary at `at` (it leaves the armed list, its handovers
-// settled) and its owed-restart marker cleared. A replacement the owner
+// settled — those held for the finish first moved to an existing
+// replacement, moveHeldHandoversTx) and its owed-restart marker cleared. A replacement the owner
 // deleted meanwhile is not recreated: the old session is only ended. The
 // folder is resolved on disk before the transaction and re-read inside it;
 // one that changed in between, a claim that cannot be marked, or any failure
@@ -268,8 +269,12 @@ func worktreeRootOf(dir string) (string, error) {
 }
 
 // handOverToReplacementTx is CompleteWatchmanRestart's part for a replacement
-// that exists, in its folder dir inside the work tree root ("" = none).
+// that exists, in its folder dir inside the work tree root ("" = none). It
+// runs before oldID's finish settles its handovers.
 func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, at time.Time) error {
+	if err := moveHeldHandoversTx(tx, oldID, newID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT INTO watchman_stalls (session_id, stopped_at, pings, head, asks_seen, last_delivery, restarted_from)
 		VALUES (?, ?, 0, '', 0, '', ?)
 		ON CONFLICT(session_id) DO UPDATE SET restarted_from = excluded.restarted_from`,
@@ -301,6 +306,27 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, a
 	}
 	// What is left of oldID under that root the replacement already recorded.
 	_, err = tx.Exec(`DELETE FROM terminal_session_worktrees WHERE session_id = ? AND root = ?`, oldID, root)
+	return err //nolint:wrapcheck // wrapped by the caller
+}
+
+// moveHeldHandoversTx gives newID oldID's open asks that wait, held, for the
+// finish (a handover item queued with WatchmanHandoverHeld): the ask and its
+// item change session, the item stays held, so the replacement's
+// finish_session can name the ask and the twin decides it as before, instead
+// of the old session's finish closing it superseded and leaving the ask open
+// on a finished session (spec 2026-12-08-watchman-held-handover §1).
+func moveHeldHandoversTx(tx *sql.Tx, oldID, newID int64) error {
+	held := `SELECT i.ref_id FROM watchman_items i JOIN owner_asks a ON a.id = i.ref_id
+		WHERE i.session_id = ? AND i.ref_kind = 'ask' AND i.kind = 'handover' AND i.state = 'queued'
+		  AND i.error = ` + watchmanHeldSQL + ` AND a.session_id = i.session_id AND a.status = 'open'`
+	if _, err := tx.Exec(`UPDATE owner_asks SET session_id = ? WHERE id IN (`+held+`)`, newID, oldID); err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	// The asks just moved: their held items follow them.
+	_, err := tx.Exec(`UPDATE watchman_items SET session_id = ?
+		WHERE session_id = ? AND ref_kind = 'ask' AND kind = 'handover' AND state = 'queued' AND error = `+watchmanHeldSQL+`
+		  AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND a.session_id = ? AND a.status = 'open')`,
+		newID, oldID, newID)
 	return err //nolint:wrapcheck // wrapped by the caller
 }
 

@@ -716,3 +716,53 @@ func TestCompleteWatchmanRestart_MarksTheClaimOrSettlesNothing(t *testing.T) {
 	require.NoError(t, d.QueryRow(`SELECT finished_at FROM terminal_sessions WHERE id = ?`, other).Scan(&finished))
 	assert.False(t, finished.Valid)
 }
+
+// A restart with a replacement carries the old session's held handover over:
+// the open ask and its held item become the replacement's (still queued and
+// held, nothing superseded), so the replacement's finish naming the ask
+// releases it. An open ask with no held item stays with the old session; a
+// failure part-way moves nothing.
+func TestCompleteWatchmanRestart_CarriesTheHeldHandover(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	old := newTestSession(t, d, wb)
+	newID := restartLedger(t, d, old, tempRoot(t))
+	ask := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(old), Kind: "question", Title: "Left: the import"})
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
+		VALUES (?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, wb, old, ask, WatchmanHandoverHeld, wmTime(time.Now()))
+	require.NoError(t, err)
+	item, _ := res.LastInsertId()
+	plain := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(old), Kind: "question", Title: "Which format"})
+	owners := func() (askSession, itemSession, plainSession int64, state, outcome, errText string) {
+		t.Helper()
+		require.NoError(t, d.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, ask).Scan(&askSession))
+		require.NoError(t, d.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, plain).Scan(&plainSession))
+		require.NoError(t, d.QueryRow(`SELECT session_id, state, COALESCE(outcome, ''), error FROM watchman_items WHERE id = ?`, item).
+			Scan(&itemSession, &state, &outcome, &errText))
+		return
+	}
+
+	// Mid-failure: the claim cannot be marked (it went), the transaction rolls back.
+	_, err = d.Exec(`UPDATE watchman_starts SET failed = 1 WHERE replaces_session_id = ?`, old)
+	require.NoError(t, err)
+	require.Error(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+	a, i, p, state, outcome, errText := owners()
+	assert.Equal(t, [3]int64{old, old, old}, [3]int64{a, i, p}, "nothing moved")
+	assert.Equal(t, [3]string{"queued", "", WatchmanHandoverHeld}, [3]string{state, outcome, errText})
+
+	_, err = d.Exec(`UPDATE watchman_starts SET failed = 0 WHERE replaces_session_id = ?`, old)
+	require.NoError(t, err)
+	require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+	a, i, p, state, outcome, errText = owners()
+	assert.Equal(t, [3]int64{newID, newID, old}, [3]int64{a, i, p}, "the held ask and its item moved; the plain ask stayed")
+	assert.Equal(t, [3]string{"queued", "", WatchmanHandoverHeld}, [3]string{state, outcome, errText}, "still held, not superseded")
+	h, err := d.WatchmanHeldHandoverOpenAsks(context.Background(), newID)
+	require.NoError(t, err)
+	assert.Equal(t, [2]int{1, 1}, [2]int{h.Held, h.HeldQuestions}, "the replacement's held ask")
+
+	released, err := d.FinishTerminalSessionSettling(newID, "Done.", time.Now(), ask)
+	require.NoError(t, err)
+	assert.True(t, released, "the replacement's finish naming the ask releases it")
+	_, _, _, state, _, errText = owners()
+	assert.Equal(t, [2]string{"queued", ""}, [2]string{state, errText})
+}
