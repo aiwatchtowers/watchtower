@@ -22,10 +22,11 @@ func ContentHash(data []byte) string {
 //
 //	{"permissions":[sorted normalised],"outputs":[sorted],"scope":"<scope>","script":"<js>",
 //	 "trigger":<trigger>,"missed":"<policy>","budget":{"tokens":N,"minutes":M},"concurrency":N
-//	 [,"artifacts":"living"]}
+//	 [,"artifacts":"living"][,"inputs":[<InputsJSON>]]}
 //
-// with the keys in that order (artifacts written only when living, so a feed
-// recipe hashes as it did before the key existed), no whitespace and no HTML escaping; the
+// with the keys in that order (artifacts written only when living and inputs
+// only when the recipe has a start form, so a recipe without either hashes
+// as it did before the key existed), no whitespace and no HTML escaping; the
 // trigger is the trigger_spec shape (a where map's keys sorted) without the
 // button's cosmetic label (its confirm flag stays). Owner confirmations and
 // auto grants bind to it, so a schedule, missed-policy, budget or concurrency
@@ -58,6 +59,10 @@ func approvalCanonical(r *Recipe) []byte {
 		buf.WriteString(`,"artifacts":`)
 		writeCanonical(&buf, string(r.Artifacts))
 	}
+	if len(r.Inputs) > 0 {
+		buf.WriteString(`,"inputs":`)
+		buf.WriteString(InputsJSON(r.Inputs))
+	}
 	buf.WriteByte('}')
 	return buf.Bytes()
 }
@@ -74,7 +79,8 @@ type ApprovalField struct {
 // ApprovalFields lists the fields ApprovalHash binds, in the order the
 // confirmation sheet's Changed block shows them (spec §12.2, D26): trigger,
 // missed, budget_tokens, budget_minutes, concurrency, artifacts ("feed" or
-// "living"), outputs, permissions, scope, script. Two recipes with equal fields have equal approval hashes.
+// "living"), inputs (InputsJSON, "[]" without a start form), outputs,
+// permissions, scope, script. Two recipes with equal fields have equal approval hashes.
 func ApprovalFields(r *Recipe) []ApprovalField {
 	return []ApprovalField{
 		{"trigger", canonicalText(canonicalTrigger(r.Trigger))},
@@ -83,6 +89,7 @@ func ApprovalFields(r *Recipe) []ApprovalField {
 		{"budget_minutes", strconv.Itoa(r.Budget.Minutes)},
 		{"concurrency", strconv.Itoa(r.Concurrency)},
 		{"artifacts", string(artifactsOf(r))},
+		{"inputs", InputsJSON(r.Inputs)},
 		{"outputs", canonicalText(sortedCopy(r.Outputs))},
 		{"permissions", canonicalText(normalizedPermissions(r.Permissions))},
 		{"scope", r.Scope.String()},
@@ -151,8 +158,9 @@ func sortedCopy(in []string) []string {
 }
 
 // writeCanonical appends v as JSON without HTML escaping and without the
-// encoder's trailing newline. v is only ever a string, a []string, an int or
-// a plain struct of those (map keys sorted), which json cannot fail to encode.
+// encoder's trailing newline. v is only ever a string, a []string, an int, a
+// plain struct of those (map keys sorted) or a parsed []InputField (whose
+// numbers the parser keeps finite), which json cannot fail to encode.
 func writeCanonical(buf *bytes.Buffer, v any) {
 	var tmp bytes.Buffer
 	enc := json.NewEncoder(&tmp)

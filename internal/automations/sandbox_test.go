@@ -435,6 +435,19 @@ func TestSandbox_TriggerIsReadOnly(t *testing.T) {
 	if got != "true,schedule,7,true,false,undefined,2026-10-14T09:00:00Z" {
 		t.Fatalf("got %q", got)
 	}
+	// A start form's values are read-only like every other key; a run of a
+	// recipe without a form has no trigger.input.
+	got = mustRun(t, `var threw = 0;
+		try { trigger.input.project = "OPS" } catch (e) { threw += e instanceof TypeError ? 1 : 0 }
+		try { trigger.input = {} } catch (e) { threw += e instanceof TypeError ? 1 : 0 }
+		return [threw, trigger.input.project, trigger.input.days].join(",")`,
+		sbOpts{trigger: TriggerInfo{Kind: "manual", Input: map[string]any{"project": "WT", "days": float64(7)}}})
+	if got != "2,WT,7" {
+		t.Fatalf("input: got %q", got)
+	}
+	if got = mustRun(t, `return typeof trigger.input`, sbOpts{trigger: TriggerInfo{Kind: "manual"}}); got != "undefined" {
+		t.Fatalf("no form: typeof trigger.input = %q", got)
+	}
 }
 
 func TestSandbox_TriggerEventsAreReadOnly(t *testing.T) {

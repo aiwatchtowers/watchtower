@@ -123,7 +123,8 @@ func (e *Executor) runGone(runID int64) bool {
 
 // prepare re-parses the run's snapshot (never the file) and builds its
 // sandbox. A non-nil runEnd ends the run before any script code runs: a
-// snapshot that does not parse (failed/not_runnable), a malformed event payload or an unreadable
+// snapshot that does not parse (failed/not_runnable), start-form values the
+// snapshot's form refuses (failed/input), a malformed event payload or an unreadable
 // store (failed/backend), a script that does not compile (failed/script).
 func (e *Executor) prepare(ctx context.Context, run *db.AutomationRun, a *db.Automation, how claimKind) (*Env, *Sandbox, *runEnd) {
 	b := e.b
@@ -149,7 +150,11 @@ func (e *Executor) prepare(ctx context.Context, run *db.AutomationRun, a *db.Aut
 		}
 	}
 	trig, err := triggerInfo(run, a, r)
-	if err != nil {
+	var ie *inputError
+	switch {
+	case errors.As(err, &ie):
+		return nil, nil, failedEnd(db.ErrKindInput, err)
+	case err != nil:
 		return nil, nil, failedEnd(db.ErrKindBackend, err)
 	}
 	meter := e.newMeter(run, r)
@@ -237,10 +242,20 @@ func pauseTimeout(r *Recipe) time.Duration {
 // so must a dry run's, when it carries one (the events an event recipe's dry
 // run plays). A reply run's must decode as db.ReplyPayload. Every run of a
 // slot automation (RunsAtSlot) carries its input instead, {"builtin": …}.
+// A recipe with a start form gets trigger.input first, from the run's
+// input_json checked against the snapshot's form (runInput); values that do
+// not fit are an *inputError.
 func triggerInfo(run *db.AutomationRun, a *db.Automation, r *Recipe) (TriggerInfo, error) {
 	t := TriggerInfo{
 		Kind: run.Trigger, RunID: run.ID, ScheduledFor: run.ScheduledFor,
 		CatchUp: run.Trigger == db.TriggerCatchUp, DryRun: run.Trigger == db.TriggerDryRun,
+	}
+	if len(r.Inputs) > 0 {
+		in, err := runInput(run, a, r)
+		if err != nil {
+			return t, err
+		}
+		t.Input = in
 	}
 	if a.RunsAtSlot() {
 		in, err := builtinInputOf(run.EventJSON)
@@ -272,6 +287,36 @@ func triggerInfo(run *db.AutomationRun, a *db.Automation, r *Recipe) (TriggerInf
 	}
 	t.Truncated = p.Truncated
 	return t, nil
+}
+
+// inputChangedMsg ends a run whose queued values no longer fit the form of
+// the snapshot it claimed (the recipe changed between queue and claim).
+const inputChangedMsg = "the start form changed after this run was queued; run it again"
+
+// inputError is a run's start-form values the snapshot's form refuses; the
+// run ends failed/input before its script.
+type inputError struct{ msg string }
+
+func (e *inputError) Error() string { return e.msg }
+
+// runInput is trigger.input for a run of a recipe with a start form: the
+// row's values validated against the snapshot's form, or its defaults when
+// the row has none (a schedule, event, sync or reply run). A NULL row whose
+// required field has no default gets "<name> needs its start form: <label>"
+// (D12); stored values that no longer fit get inputChangedMsg.
+func runInput(run *db.AutomationRun, a *db.Automation, r *Recipe) (map[string]any, error) {
+	var raw []byte
+	if run.InputJSON != nil {
+		raw = []byte(*run.InputJSON)
+	}
+	in, err := ValidateInput(r.Inputs, raw)
+	switch {
+	case err == nil:
+		return in, nil
+	case raw == nil:
+		return nil, &inputError{msg: a.Name + " " + err.Error()}
+	}
+	return nil, &inputError{msg: inputChangedMsg}
 }
 
 // replyCardChangedMsg is the error of a reply run cancelled because its card

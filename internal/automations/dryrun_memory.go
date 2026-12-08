@@ -26,6 +26,9 @@ type DryRunOptions struct {
 	// ConversationID is the chat conversation the dry run serves; its reads
 	// spend that conversation's read budget (Env.ConversationID).
 	ConversationID int64
+	// Input is trigger.input as given; nil = the start form's defaults
+	// (no required check: a draft's dry run is not a run).
+	Input map[string]any
 }
 
 // ModelCallStop is why a StopAtModelCalls dry run stopped: the recipe makes
@@ -91,12 +94,16 @@ func DryRunInMemory(ctx context.Context, b Backends, r *Recipe, opts DryRunOptio
 	if modules == nil {
 		modules = DefaultModules
 	}
+	input := opts.Input
+	if input == nil {
+		input = inputDefaults(r.Inputs)
+	}
 	env := &Env{
 		Ctx: ctx, Run: &db.AutomationRun{ID: 0, Trigger: db.TriggerDryRun}, Recipe: r, Manifest: m, DryRun: true,
 		Journal:        NewMemoryJournal().UseClock(clock),
 		Meter:          NewMeter(dryRunBudget(opts.Budget, r.Budget), clock),
 		Buffer:         NewCommitBuffer(nil),
-		Trigger:        TriggerInfo{Kind: db.TriggerDryRun, DryRun: true},
+		Trigger:        TriggerInfo{Kind: db.TriggerDryRun, DryRun: true, Input: input},
 		ConversationID: opts.ConversationID,
 		capturePrompt:  opts.CapturePrompts, stopAtModelCalls: opts.StopAtModelCalls,
 	}

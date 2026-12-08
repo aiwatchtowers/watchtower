@@ -351,6 +351,8 @@ func TestRescan_RunnableAgainRestartsScheduleNow(t *testing.T) {
 // name or description edit keeps the confirmation.
 func TestAuto06_ScheduleBudgetEditNeedsConfirmation(t *testing.T) {
 	base := recipeText("d", `log("hi")`)
+	withForm := strings.Replace(base, "outputs: [inbox]",
+		"outputs: [inbox]\ninputs:\n  - {key: p, label: P, type: select, options: [WT, OPS], default: WT}", 1)
 	cases := []struct {
 		label    string
 		edited   string
@@ -362,13 +364,21 @@ func TestAuto06_ScheduleBudgetEditNeedsConfirmation(t *testing.T) {
 		{"concurrency", strings.Replace(base, "outputs: [inbox]", "outputs: [inbox]\nconcurrency: 2", 1), false},
 		{"missed", strings.Replace(base, "outputs: [inbox]", "outputs: [inbox]\nmissed: skip", 1), false},
 		{"artifacts", strings.Replace(base, "outputs: [inbox]", "outputs: [inbox]\nartifacts: living", 1), false},
+		{"inputs", withForm, false},
+		{"input options", strings.Replace(withForm, "[WT, OPS]", "[WT, OPS, DEV]", 1), false},
 		{"name", strings.Replace(base, "name: Morning mail", "name: Evening mail", 1), true},
 		{"description", recipeText("other words", `log("hi")`), true},
 	}
+	// confirmed is the recipe a case's edit starts from, when not base.
+	confirmed := map[string]string{"input options": withForm}
 	for _, tc := range cases {
 		t.Run(tc.label, func(t *testing.T) {
 			f := newIndexerFixture(t)
-			f.write(t, "mail.md", base)
+			from := base
+			if c, ok := confirmed[tc.label]; ok {
+				from = c
+			}
+			f.write(t, "mail.md", from)
 			f.rescan(t)
 			f.confirmEnable(t, "mail")
 			before := f.row(t, "mail")
@@ -786,5 +796,32 @@ func TestApprovalHash_InboxReplyIsHashed(t *testing.T) {
 	if a.ApprovalHash == before.ApprovalHash || a.Runnable() || len(rep.NeedConfirmation) != 1 {
 		t.Fatalf("hash changed=%v runnable=%v need=%v; want a new hash waiting for confirmation",
 			a.ApprovalHash != before.ApprovalHash, a.Runnable(), rep.NeedConfirmation)
+	}
+}
+
+// TestIndexer_WritesInputsJSON: the indexer writes the normalised start form
+// to inputs_json ('[]' without one, and for a recipe that does not parse),
+// and a rescan of an edited form rewrites it.
+func TestIndexer_WritesInputsJSON(t *testing.T) {
+	f := newIndexerFixture(t)
+	withForm := strings.Replace(recipeText("d", "1"), "outputs: [inbox]\n", "outputs: [inbox]\n"+specInputs, 1)
+	f.write(t, "plain.md", recipeText("d", "1"))
+	f.write(t, "form.md", withForm)
+	f.write(t, "broken.md", "---\nname: x\n")
+	f.rescan(t)
+	if got := f.row(t, "plain").InputsJSON; got != "[]" {
+		t.Fatalf("plain inputs_json = %q; want []", got)
+	}
+	if got := f.row(t, "broken").InputsJSON; got != "[]" {
+		t.Fatalf("broken inputs_json = %q; want []", got)
+	}
+	if got := f.row(t, "form").InputsJSON; got != specInputsJSON {
+		t.Fatalf("form inputs_json = %s; want %s", got, specInputsJSON)
+	}
+	f.write(t, "form.md", strings.Replace(withForm, "label: Days back", "label: Days to look back", 1))
+	f.rescan(t)
+	want := strings.Replace(specInputsJSON, `"Days back"`, `"Days to look back"`, 1)
+	if got := f.row(t, "form").InputsJSON; got != want {
+		t.Fatalf("after the edit inputs_json = %s; want %s", got, want)
 	}
 }
