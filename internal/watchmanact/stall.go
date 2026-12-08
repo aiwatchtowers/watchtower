@@ -51,6 +51,9 @@ func GitHead(run func(ctx context.Context, dir, name string, args ...string) ([]
 // timing, and when a parked session's HEAD was last read.
 type stallMemo struct {
 	hostFailing bool
+	// heldFailing: the read of the held handover's open asks failed on the
+	// last tick that read it (logged once per streak).
+	heldFailing bool
 	// childLive: the last tick saw a live sub-session; childrenAt is the
 	// first tick after that saw none (the stop counts from it).
 	childLive  bool
@@ -132,8 +135,9 @@ func (t *Twin) liveChildren(ctx context.Context, id int64) (int, error) {
 //     done on a parked row resets it (pings, park, last ping), persisted at
 //     once;
 //  2. the state: only a live run Resolve reads as stopped (its live
-//     sub-sessions counted), with no Watchman item of its own queued or
-//     deciding that it waits on (WatchmanSessionItemsPending), for
+//     sub-sessions counted, the open asks of its handovers held for the
+//     finish not — dropHeldHandoverAsks), with no Watchman item of its own
+//     queued or deciding that it waits on (WatchmanSessionItemsPending), for
 //     StallAfter goes on;
 //  3. the decision: a parked row waits; after a stop later than the last
 //     ping, StallMaxPings counted → park with StallReason, else offer the
@@ -214,12 +218,13 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	} else if memo.childLive {
 		memo.childLive, memo.childrenAt = false, now
 	}
+	t.dropHeldHandoverAsks(id, memo, &row)
 	if sessionstate.Resolve(row, now) != sessionstate.StateStopped {
 		return
 	}
 	// Waiting on Watchman itself (its code review, a question still open and
-	// queued while it learns, a held handover): not stopped — no ping, no
-	// park, the count kept.
+	// queued while it learns, the finish review a held handover waits on):
+	// not stopped — no ping, no park, the count kept.
 	if pending, err := t.d.DB.WatchmanSessionItemsPending(id); err != nil || pending {
 		if err != nil {
 			log.Printf("watchman stall: %v", err)
@@ -274,6 +279,46 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	}
 }
 
+// dropHeldHandoverAsks takes the open asks of the session's handovers held
+// for the finish out of row's counts (spec 2026-12-08-watchman-held-handover
+// §1): such an ask is the twin's to answer once finish_session passes, so a
+// session with no other open ask reads as stopped and gets the ping that
+// says "Done → finish_session"; a finish review still queued or deciding
+// keeps it off the watch through WatchmanSessionItemsPending. Only the stall
+// watch reads row so: the Desktop and list_sessions keep the owner's card.
+// A failed read leaves row as it was (no held handover assumed: the session
+// reads as waiting for the owner, whose card it is, and is not pinged),
+// logged once per failing streak.
+func (t *Twin) dropHeldHandoverAsks(id int64, memo *stallMemo, row *sessionstate.Row) {
+	if err := t.heldAsksOut(id)(row); err != nil {
+		if !memo.heldFailing {
+			log.Printf("watchman stall: %v", err)
+		}
+		memo.heldFailing = true
+		return
+	}
+	memo.heldFailing = false
+}
+
+// heldAsksOut is the adjustment itself, for session id's rows: the tick's
+// and SubmitLineNow's reads (the ping goes only into the state the tick
+// saw); a row with no open ask is left unread.
+func (t *Twin) heldAsksOut(id int64) func(*sessionstate.Row) error {
+	return func(row *sessionstate.Row) error {
+		if row.OpenAsks == 0 {
+			return nil
+		}
+		all, questions, err := t.d.DB.WatchmanHeldHandoverOpenAsks(id)
+		if err != nil {
+			return err
+		}
+		// Two reads: an ask filed between them may be counted only here.
+		row.OpenAsks = max(row.OpenAsks-all, 0)
+		row.OpenQuestionAsks = max(row.OpenQuestionAsks-questions, 0)
+		return nil
+	}
+}
+
 // resetStall is progress (or Mark done): the count, the park and the last
 // ping cleared, asks and HEAD (when read) taken as the new baseline, written
 // at once; false when the write fails (the tick stops).
@@ -309,7 +354,7 @@ func (t *Twin) offerPing(ctx context.Context, s db.ArmedSession, st *db.Watchman
 		}
 		return false
 	}
-	delivery := t.d.Answerer.SubmitLineNow(ctx, id, stop, StallPing)
+	delivery := t.d.Answerer.SubmitLineNow(ctx, id, stop, StallPing, t.heldAsksOut(id))
 	if delivery != askanswer.DeliverySubmitted && delivery != askanswer.DeliveryTyped {
 		log.Printf("watchman stall: session %d: ping not sent (%s)", id, delivery)
 		return false

@@ -357,6 +357,26 @@ func (db *DB) WatchmanSessionItemsPending(sessionID int64) (bool, error) {
 	return yes, nil
 }
 
+// WatchmanHeldHandoverOpenAsks counts sessionID's open asks that are the
+// asks of its handover items held for the finish (queued or deciding, error
+// WatchmanHandoverHeld): all of them and the question ones, the same asks
+// sessionstate.Load counts (the session's own, open, outside the spec
+// review's author loop), so the stall watch can subtract them before
+// Resolve — a held handover's open ask is the twin's to answer once the
+// finish passes, not the owner's wait (spec 2026-12-08-watchman-held-handover
+// §1).
+func (db *DB) WatchmanHeldHandoverOpenAsks(sessionID int64) (all, questions int, err error) {
+	if err := db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(a.kind = 'question'), 0) FROM owner_asks a
+		WHERE a.session_id = ? AND a.status = 'open' AND NOT `+AskInSpecLoopSQL("a")+`
+		  AND EXISTS (SELECT 1 FROM watchman_items i WHERE i.ref_kind = 'ask' AND i.ref_id = a.id
+		      AND i.session_id = a.session_id AND i.kind = 'handover' AND i.state IN ('queued','deciding')
+		      AND i.error = `+watchmanHeldSQL+`)`,
+		sessionID).Scan(&all, &questions); err != nil {
+		return 0, 0, fmt.Errorf("reading the held handover asks of session %d: %w", sessionID, err)
+	}
+	return all, questions, nil
+}
+
 // WatchmanStallItemDone reports whether sessionID's stall item exists and
 // the owner marked it done (owner_done_at, the Desktop's Mark done): the
 // stall watch then counts its pings again.

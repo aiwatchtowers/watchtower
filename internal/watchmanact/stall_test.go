@@ -1,9 +1,13 @@
 package watchmanact
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log"
+	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1155,4 +1159,128 @@ func TestStall_AnsweredQueuedAskDoesNotBlockTheWatch(t *testing.T) {
 	if n := len(e.port.delivered()); n != 1 {
 		t.Fatalf("pings after the owner answered = %d, want 1 (the queued item is stale)", n)
 	}
+}
+
+// openHeldHandover writes the session-374 shape of spec
+// 2026-12-08-watchman-held-handover §1: the handover ask still open (the
+// agent missed the park line, so finish_session never passed again) and its
+// handover item held for the finish. It returns the ask.
+func (e *stallEnv) openHeldHandover(at time.Time) int64 {
+	e.t.Helper()
+	ask := e.openQuestion("Left: the CSV import")
+	_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, error, created_at)
+		VALUES (?, ?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, e.wb, e.session, e.target, ask, db.WatchmanHandoverHeld, at.Format(time.RFC3339Nano))
+	e.must(err)
+	return ask
+}
+
+// openQuestion files an open question ask of the session.
+func (e *stallEnv) openQuestion(title string) int64 {
+	e.t.Helper()
+	var ask int64
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		ask, _, err = e.db.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
+			Kind: asks.KindQuestion, Title: title,
+			Payload: `{"questions":[{"id":"a","question":"` + title + `?"}]}`})
+		return err
+	}))
+	return ask
+}
+
+// The session-374 shape (spec 2026-12-08-watchman-held-handover §1): a
+// handover held for the finish with its ask open, the finish review parked,
+// the agent stopped. The held handover's open ask is not the owner's wait
+// for the stall watch: the session is pinged StallAfter later — once for
+// that stop — and the ping counted. Beside an unrelated open owner question
+// it waits for the owner (no ping); with the finish review still queued or
+// deciding it waits on Watchman (no ping).
+func TestStall_HeldHandoverOpenAskPinged(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		review  string
+		another bool
+		pings   int
+	}{
+		{"review parked", "done", false, 1},
+		{"unrelated owner question", "done", true, 0},
+		{"review queued", "queued", false, 0},
+		{"review deciding", "deciding", false, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newStallEnv(t)
+			e.openHeldHandover(stallT0)
+			review := e.finishReview(c.review, stallT0)
+			if c.review == "done" {
+				_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+				e.must(err)
+			}
+			if c.another {
+				e.openQuestion("Which export format")
+			}
+			e.stop(stallT0)
+			e.check(stallT0.Add(StallAfter))
+			e.check(stallT0.Add(StallAfter + time.Minute))
+			e.check(stallT0.Add(StallStuckAfter))
+			lines := e.port.delivered()
+			if len(lines) != c.pings || (c.pings == 1 && lines[0] != StallPing) {
+				t.Fatalf("lines = %q, want %d ping(s)", lines, c.pings)
+			}
+			st := e.row()
+			switch {
+			case c.pings == 1 && (st == nil || st.Pings != 1 || st.ParkedAt != nil):
+				t.Fatalf("row = %+v, want one counted ping, not parked", st)
+			case c.pings == 0 && st != nil && (st.Pings != 0 || st.ParkedAt != nil):
+				t.Fatalf("row = %+v, want no ping counted, not parked", st)
+			}
+			if len(e.stallItems()) != 0 {
+				t.Fatal("a stall item")
+			}
+		})
+	}
+}
+
+// The held handover's asks cannot be read (spec 2026-12-08-watchman-held-handover
+// §1 failure modes): the tick behaves as before the change — the open ask
+// reads as the owner's wait, so no ping and no count — and the failure is
+// logged once per failing streak. Once the read works again, the session is
+// pinged.
+func TestStall_HeldHandoverReadErrorFallsBack(t *testing.T) {
+	e := newStallEnv(t)
+	e.openHeldHandover(stallT0)
+	review := e.finishReview("done", stallT0)
+	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	e.stop(stallT0)
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	// The read fails (a column only it reads before Resolve is gone).
+	_, err = e.db.Exec(`ALTER TABLE watchman_items RENAME COLUMN error TO error_x`)
+	e.must(err)
+	for i := range 3 {
+		if n := e.check(stallT0.Add(StallAfter + time.Duration(i)*time.Minute)); n != 0 {
+			t.Fatalf("tick %d: pinged with the held handover unread", i)
+		}
+	}
+	if st := e.row(); st != nil && (st.Pings != 0 || st.ParkedAt != nil) {
+		t.Fatalf("row = %+v, want no ping counted, not parked", st)
+	}
+	if n := strings.Count(logged.String(), "reading the held handover asks"); n != 1 {
+		t.Fatalf("the failing read logged %d times, want once per streak:\n%s", n, logged.String())
+	}
+	_, err = e.db.Exec(`ALTER TABLE watchman_items RENAME COLUMN error_x TO error`)
+	e.must(err)
+	if n := e.check(stallT0.Add(StallAfter + 5*time.Minute)); n != 1 {
+		t.Fatalf("pings once the read works = %d, want 1", n)
+	}
+	// A new failing streak is logged again.
+	_, err = e.db.Exec(`ALTER TABLE watchman_items RENAME COLUMN error TO error_x`)
+	e.must(err)
+	e.check(stallT0.Add(StallAfter + 6*time.Minute))
+	if n := strings.Count(logged.String(), "reading the held handover asks"); n != 2 {
+		t.Fatalf("a new failing streak logged %d times in all, want 2", n)
+	}
+	_, err = e.db.Exec(`ALTER TABLE watchman_items RENAME COLUMN error_x TO error`)
+	e.must(err)
 }

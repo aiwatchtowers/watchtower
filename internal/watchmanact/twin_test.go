@@ -2071,3 +2071,88 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		}
 	})
 }
+
+// Session 374 end to end (spec 2026-12-08-watchman-held-handover §1): the
+// finish review parked, finish_session refused, so the handover is held
+// with its ask open, and the agent missed the park line. The stall watch
+// pings it; the agent's finish_session then passes and releases the
+// handover; the twin decides it with its own options. Nothing on that path
+// merges — whatever the twin picks, no merge item is queued or leased,
+// gh pr merge is never called and the parked review stays parked (the merge
+// step needs the twin's own Approve of the newest round, WATCHMAN-01).
+func TestTwin_Session374HeldHandoverPingedNeverMerges(t *testing.T) {
+	for _, choice := range HandoverOptions {
+		t.Run(choice, func(t *testing.T) {
+			e := newTwinEnv(t)
+			gh := &fakeGH{def: "main", pr: openPR("h1"), local: "h1"}
+			e.twin.d.Run, e.twin.d.ReadRun, e.twin.d.Fetch, e.twin.d.BranchWorktree = gh.run, gh.run, gh.fetch, gh.branchWorktree
+
+			// The finish review: a round of the session at h1, its review_code
+			// item parked for the owner.
+			round, err := e.db.CreateReviewRound(db.ReviewRound{ProjectID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
+				Source: db.ReviewSourceFolder, FolderRoot: "/tmp/acme", BaseSHA: "b1", BaseLabel: "main", TreeSHA: "t1", HeadSHA: "h1"})
+			e.must(err)
+			res, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, park_reason, created_at)
+				VALUES (?, ?, ?, 'review_code', 'round', ?, 'done', 'parked', 'Parked for the owner: a risky change', ?)`,
+				e.wb, e.session, e.target, round, time.Now().UTC().Format(time.RFC3339Nano))
+			e.must(err)
+			review, _ := res.LastInsertId()
+			// finish_session refused by the review gate: the handover held, its
+			// ask open; the park line never reached the agent.
+			askID, itemID := e.question("Left: the CSV import")
+			e.promoteHandover(askID, true)
+			if n := e.run(); n != 0 || e.decideCalls() != 0 {
+				t.Fatalf("RunOnce = %d, decisions %d; want the held handover left alone", n, e.decideCalls())
+			}
+
+			// The stall watch sees through the held handover: one ping.
+			e.stallTwin().CheckStalls(context.Background())
+			e.port.mu.Lock()
+			lines := append([]askanswer.DeliverRequest(nil), e.port.lines...)
+			e.port.mu.Unlock()
+			if len(lines) != 1 || lines[0].Text != StallPing {
+				t.Fatalf("lines = %+v, want the stall ping", lines)
+			}
+
+			// The agent calls finish_session; it passes (the review parked) and
+			// releases the handover, which the twin then decides.
+			released, err := e.db.FinishTerminalSessionSettling(e.session, "Done.", time.Now(), askID)
+			e.must(err)
+			if !released {
+				t.Fatal("the finish did not release the handover")
+			}
+			e.finishSession()
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+				d := decision(choice)
+				d.Category = watchman.CategoryFinish
+				return d, nil
+			}
+			if n := e.run(); n != 1 {
+				t.Fatalf("RunOnce = %d, want the handover leased", n)
+			}
+			if it := e.item(itemID); it.State != "done" {
+				t.Fatalf("handover = %s/%q, want decided", it.State, it.Error)
+			}
+			e.run()
+
+			var merges int
+			e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&merges))
+			if merges != 0 {
+				t.Fatalf("%d merge items queued", merges)
+			}
+			if c := gh.mergeCalls(); len(c) != 0 {
+				t.Fatalf("gh pr merge called: %q", c)
+			}
+			var state, outcome string
+			e.must(e.db.QueryRow(`SELECT state, outcome FROM watchman_items WHERE id = ?`, review).Scan(&state, &outcome))
+			if state != "done" || outcome != "parked" {
+				t.Fatalf("finish review = %s/%s, want still parked", state, outcome)
+			}
+			var roundOutcome sql.NullString
+			e.must(e.db.QueryRow(`SELECT outcome FROM review_rounds WHERE id = ?`, round).Scan(&roundOutcome))
+			if roundOutcome.String == db.ReviewOutcomeApproved {
+				t.Fatal("the parked round was approved")
+			}
+		})
+	}
+}

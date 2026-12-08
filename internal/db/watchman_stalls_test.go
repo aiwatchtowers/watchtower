@@ -386,6 +386,71 @@ func TestWatchmanSessionItemsPending(t *testing.T) {
 	assert.True(t, pending(), "held, its finish review queued")
 }
 
+// Only the session's own open asks behind a handover held for the finish
+// count (spec 2026-12-08-watchman-held-handover §1): a released handover,
+// a decided one, an answered ask or another session's held handover do not.
+func TestWatchmanHeldHandoverOpenAsks(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	s := newTestSession(t, d, wb)
+	other := newTestSession(t, d, wb)
+	count := func() (int, int) {
+		t.Helper()
+		all, questions, err := d.WatchmanHeldHandoverOpenAsks(s)
+		require.NoError(t, err)
+		return all, questions
+	}
+	handover := func(session, ask int64, state, errText string) int64 {
+		t.Helper()
+		res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
+			VALUES (?, ?, 'handover', 'ask', ?, ?, ?, ?)`, wb, session, ask, state, errText, wmTime(time.Now()))
+		require.NoError(t, err)
+		id, _ := res.LastInsertId()
+		return id
+	}
+	assertCount := func(wantAll, wantQuestions int, msg string) {
+		t.Helper()
+		all, questions := count()
+		assert.Equal(t, wantAll, all, msg)
+		assert.Equal(t, wantQuestions, questions, msg)
+	}
+	assertCount(0, 0, "no items")
+
+	q := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(s), Kind: "question", Title: "Left: the import"})
+	item := handover(s, q, "queued", WatchmanHandoverHeld)
+	assertCount(1, 1, "a held handover of an open question")
+	_, err := d.Exec(`UPDATE watchman_items SET state = 'deciding' WHERE id = ?`, item)
+	require.NoError(t, err)
+	assertCount(1, 1, "held and deciding")
+
+	check := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(s), Kind: "check", Title: "Check the export"})
+	handover(s, check, "queued", WatchmanHandoverHeld)
+	assertCount(2, 1, "a held handover of an open check counts in all only")
+
+	_, err = d.Exec(`UPDATE watchman_items SET error = '' WHERE id = ?`, item)
+	require.NoError(t, err)
+	assertCount(1, 0, "a released handover does not count")
+	_, err = d.Exec(`UPDATE watchman_items SET error = ?, state = 'done' WHERE id = ?`, WatchmanHandoverHeld, item)
+	require.NoError(t, err)
+	assertCount(1, 0, "a decided handover does not count")
+	_, err = d.Exec(`UPDATE watchman_items SET state = 'queued' WHERE id = ?`, item)
+	require.NoError(t, err)
+	assertCount(2, 1, "held again")
+
+	markAskAnswered(t, d, q)
+	assertCount(1, 0, "an answered ask does not count")
+
+	theirs := mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(other), Kind: "question", Title: "Theirs"})
+	handover(other, theirs, "queued", WatchmanHandoverHeld)
+	assertCount(1, 0, "another session's held handover does not count")
+	all, questions, err := d.WatchmanHeldHandoverOpenAsks(other)
+	require.NoError(t, err)
+	assert.Equal(t, [2]int{1, 1}, [2]int{all, questions}, "it counts for its own session")
+
+	mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(s), Kind: "question", Title: "Unrelated"})
+	assertCount(1, 0, "an open ask with no held handover does not count")
+}
+
 // watchmanPendingCase is one case of testdata/watchman_session_pending_cases.json:
 // the rows (watchmanLearningCase's shape and seed) and whether session_id
 // reads as waiting on Watchman (WatchmanSessionItemsPending).
