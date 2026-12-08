@@ -1204,20 +1204,29 @@ func TestAutomationsCLI_ValidateJSONFields(t *testing.T) {
 	recipe := func(trigger string) string {
 		return "---\nname: Acme\n" + trigger + "missed: skip\nconcurrency: 2\nbudget:\n  tokens: 50000\n  minutes: 3\n---\n```js\nreturn 1\n```\n"
 	}
-	cases := []struct{ name, trigger, want string }{
-		{"schedule", "trigger:\n  schedule: \"0 9 * * 1-5\"\n", "schedule: 0 9 * * 1-5"},
-		{"event", "trigger:\n  event:\n    type: slack.new_messages\n    where:\n      channel: acme-*\n      account: acme\n", `event: slack.new_messages where account="acme", channel="acme-*"`},
-		{"manual", "trigger:\n  manual: true\n", "manual"},
+	cases := []struct{ name, trigger, want, kind string }{
+		{"schedule", "trigger:\n  schedule: \"0 9 * * 1-5\"\n", "schedule: 0 9 * * 1-5", "schedule"},
+		{"event", "trigger:\n  event:\n    type: slack.new_messages\n    where:\n      channel: acme-*\n      account: acme\n", `event: slack.new_messages where account="acme", channel="acme-*"`, "event"},
+		{"manual", "trigger:\n  manual: true\n", "manual", "manual"},
+		{"button", "trigger:\n  button: {label: Go}\n", "button", "button"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			path := writeRecipe(t, t.TempDir(), "acme", recipe(c.trigger))
 			v := runAutomationsJSON(t, "validate", path)
 			require.Equal(t, true, v["ok"], "%v", v["errors"])
-			assert.Equal(t, map[string]any{"trigger": c.want, "missed": "skip", "concurrency": "2", "artifacts": "feed",
-				"budget": map[string]any{"tokens": float64(50000), "minutes": float64(3)}}, v["fields"])
+			assert.Equal(t, map[string]any{"trigger": c.want, "trigger_kind": c.kind, "missed": "skip", "concurrency": "2",
+				"artifacts": "feed", "budget": map[string]any{"tokens": float64(50000), "minutes": float64(3)}}, v["fields"])
 		})
 	}
+	// A watch recipe (a personal sync trigger) keeps its kind: the Desktop
+	// gives it no start form (the CLI refuses --input for it); its trigger
+	// line stays as before.
+	watch := "---\nname: Acme watch\ntrigger:\n  sync: custom_tracks\npermissions: [track:scan]\n---\n```js\nlog(1);\n```\n"
+	wv := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme-watch", watch))
+	require.Equal(t, true, wv["ok"], "%v", wv["errors"])
+	assert.Equal(t, "sync", wv["fields"].(map[string]any)["trigger_kind"])
+	assert.Equal(t, "manual", wv["fields"].(map[string]any)["trigger"])
 	living := "---\nname: Acme\ntrigger:\n  manual: true\noutputs: [inbox]\nartifacts: living\n---\n```js\nreturn 1\n```\n"
 	lv := runAutomationsJSON(t, "validate", writeRecipe(t, t.TempDir(), "acme", living))
 	require.Equal(t, true, lv["ok"], "%v", lv["errors"])

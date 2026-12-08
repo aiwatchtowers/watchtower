@@ -391,7 +391,8 @@ final class AutomationDraftColumnModelTests: XCTestCase {
         + #"{"key":"days","label":"Days back","type":"number","default":7}]}"#
 
     /// `livingFields`' form as the pinned row words it: every hashed part.
-    private static let formLine = "Start form: Project (select: WT, OPS; default “WT”) · Days back (number; default 7)"
+    private static let formLine = #"Start form: Project (key project; select ["WT","OPS"]; default "WT") · "#
+        + "Days back (key days; number; default 7)"
 
     /// One change of each hashed field as Go writes it.
     private static let oneChange: [AutomationHashedField: String] = [
@@ -522,8 +523,17 @@ final class AutomationDraftColumnModelTests: XCTestCase {
         XCTAssertNotEqual(try formLine(true), try formLine(false))
         // A form this build cannot read: the boxes cannot show every hashed
         // field, so nothing confirms.
-        let unreadable = Self.livingFields.replacingOccurrences(of: #""inputs":["#, with: #""inputs":[{"key":"x"},"#)
-        XCTAssertFalse(model(validated: try validated(fields: unreadable)).showsAllFields)
+        // A field of a type this version can't show (or a field it can't
+        // read): nothing confirms, and the boxes say why.
+        for bad in [#"{"key":"x"},"#, #"{"key":"when","label":"When","type":"date"},"#] {
+            let fields = Self.livingFields.replacingOccurrences(of: #""inputs":["#, with: #""inputs":["# + bad)
+            let m = model(validated: try validated(fields: fields))
+            XCTAssertFalse(m.showsAllFields, bad)
+            XCTAssertEqual(m.placeholder, AutomationDraftColumnModel.formUnreadableLine, bad)
+            XCTAssertEqual(AutomationDraftColumnModel.formUnreadableLine,
+                           "This start form uses a field type this version can't show — update Watchtower")
+            XCTAssertEqual(m.when, AutomationDraftColumnModel.formUnreadableLine)
+        }
         let noKey = Self.livingFields.replacingOccurrences(of: #","inputs":["#, with: #","nothing":["#)
         let empty = Self.livingFields.replacingOccurrences(
             of: #""inputs":[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT"},"#

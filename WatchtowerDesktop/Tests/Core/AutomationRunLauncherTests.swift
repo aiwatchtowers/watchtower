@@ -320,16 +320,20 @@ final class AutomationRunLauncherTests: XCTestCase {
     /// spelling) or a built-in's copy has no form; another draft takes the
     /// form `validate --json` read.
     func testPreviewSubjectFromADraft() throws {
-        let fields = try JSONDecoder().decode(AutomationsCLI.ValidateResult.Fields.self, from: Data(
-            #"{"trigger":"manual","inputs":[{"key":"days","label":"Days back","type":"number","default":7}]}"#.utf8))
-        let block = "---\nname: acme\ntrigger:\n  sync: custom_tracks\npermissions: [track:scan]\n---\nWatch.\n"
-        let inline = "---\nname: acme\ntrigger: {sync: custom_tracks}\n---\nWatch.\n"
-        let manual = "---\nname: acme\ntrigger:\n  manual: true\nsummary: \"sync: later\"\n---\nWeekly numbers.\n"
-        for text in [block, inline] {
-            let s = StartFormSubject.preview(text: text, slug: "acme", workbench: nil, builtin: nil, name: "acme",
-                                             fields: fields)
-            XCTAssertEqual(s.inputs, [], text)
+        func makeFields(kind: String?) throws -> AutomationsCLI.ValidateResult.Fields {
+            let kindKey = kind.map { #","trigger_kind":"\#($0)""# } ?? ""
+            return try JSONDecoder().decode(AutomationsCLI.ValidateResult.Fields.self, from: Data(
+                (#"{"trigger":"manual"\#(kindKey),"inputs":[{"key":"days","label":"Days back","type":"number","#
+                    + #""default":7}]}"#).utf8))
         }
+        let manual = "---\nname: acme\ntrigger:\n  manual: true\n---\nWeekly numbers.\n"
+        // validate --json words a sync trigger "manual"; its trigger_kind says sync.
+        let watch = try makeFields(kind: "sync")
+        XCTAssertEqual(watch.triggerKind, "sync")
+        XCTAssertEqual(StartFormSubject.preview(text: manual, slug: "acme", workbench: nil, builtin: nil, name: "acme",
+                                                fields: watch).inputs, [])
+        let fields = try makeFields(kind: "manual")
+        XCTAssertEqual(try makeFields(kind: nil).triggerKind, "", "an older CLI: no key")
         let copy = StartFormSubject.preview(text: manual, slug: nil, workbench: nil, builtin: "morning-brief",
                                             name: "Morning brief", fields: fields)
         XCTAssertEqual(copy.inputs, [])

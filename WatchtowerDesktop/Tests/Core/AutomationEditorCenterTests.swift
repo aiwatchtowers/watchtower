@@ -1126,17 +1126,23 @@ final class AutomationEditorCenterTests: XCTestCase {
     func testConfirmSheetNamesTheInputsChange() {
         let form = #"[{"key":"days","label":"Days back","type":"number","default":7}]"#
         let other = #"[{"key":"days","label":"Days back","type":"number","default":14}]"#
+        let days7 = "Days back (key days; number; default 7)"
         XCTAssertEqual(
             AutomationChangePresentation.lines([AutomationChange(field: "inputs", old: form, new: other),
                                                 AutomationChange(field: "inputs", old: "[]", new: form),
                                                 AutomationChange(field: "inputs", old: form, new: "[]")],
                                                known: true, confirmedBefore: true),
-            ["Start form changed: Days back (number; default 14)", "Start form added: Days back (number; default 7)",
-             "Start form removed"])
+            ["Start form \(days7) → Days back (key days; number; default 14)", "Start form none → \(days7)",
+             "Start form \(days7) → none"])
+        // A removed field: old → new shows it gone.
+        let two = #"[{"key":"days","label":"Days back","type":"number","default":7},"#
+            + #"{"key":"dry","label":"Dry","type":"toggle","default":true}]"#
+        XCTAssertEqual(AutomationChangePresentation.line(AutomationChange(field: "inputs", old: two, new: form)),
+                       "Start form \(days7) · Dry (key dry; toggle; default on) → \(days7)")
         // A form this build cannot read is shown as Go wrote it, never hidden.
         XCTAssertEqual(AutomationChangePresentation.line(AutomationChange(field: "inputs", old: "[]",
                                                                           new: #"[{"key":"x"}]"#)),
-                       #"Start form added: [{"key":"x"}]"#)
+                       #"Start form none → [{"key":"x"}]"#)
     }
 
     func testConfirmSheetUnknownChangesSaysSo() {

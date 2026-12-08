@@ -123,11 +123,13 @@ package enum AutomationChangePresentation {
         case "artifacts":
             return "Cards \(artifactsWords(change.old)) → \(artifactsWords(change.new))"
         case "inputs":
-            // The form as JSON ("[]" = none): the new form with every hashed
+            // The form as JSON ("[]" = none): old and new with every hashed
             // part (AUTO-06); one this build cannot read as Go wrote it.
-            if change.new == "[]" { return "Start form removed" }
-            let form = StartFormField.decodeList(change.new).map { StartFormField.summary($0) } ?? change.new
-            return (change.old == "[]" ? "Start form added: " : "Start form changed: ") + form
+            func words(_ json: String) -> String {
+                if json == "[]" { return "none" }
+                return StartFormField.decodeList(json).map { StartFormField.summary($0) } ?? json
+            }
+            return "Start form " + words(change.old) + " → " + words(change.new)
         default:
             return "\(change.field) \(change.old) → \(change.new)"
         }

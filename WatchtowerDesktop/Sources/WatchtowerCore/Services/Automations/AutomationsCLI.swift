@@ -458,6 +458,10 @@ extension AutomationsCLI {
             }
 
             package let trigger: String
+            /// `trigger_kind`: the parsed kind (`schedule`, `button`,
+            /// `event`, `manual`, `sync` — `trigger` words a sync trigger
+            /// "manual"); "" from an older CLI.
+            package let triggerKind: String
             package let missed: String
             package let concurrency: String
             package let budget: Budget?
@@ -468,8 +472,9 @@ extension AutomationsCLI {
             /// `inputs`: the draft's start form (hashed only when present,
             /// AUTO-06); `[]` when the key is absent — no form — or unreadable.
             package let inputs: [StartFormField]
-            /// `inputs` is there but this build cannot read it: the column
-            /// cannot show the form, so nothing confirms (`isComplete`).
+            /// `inputs` is there but this build cannot read it (a field type
+            /// it does not know, or a malformed field): the column cannot
+            /// show the form, so nothing confirms (`isComplete`).
             package let inputsUnreadable: Bool
 
             /// Every field present: what the column needs to show them all.
@@ -480,6 +485,7 @@ extension AutomationsCLI {
             package init(from decoder: Decoder) throws {
                 let c = try decoder.container(keyedBy: CodingKeys.self)
                 trigger = try c.decodeIfPresent(String.self, forKey: .trigger) ?? ""
+                triggerKind = try c.decodeIfPresent(String.self, forKey: .triggerKind) ?? ""
                 missed = try c.decodeIfPresent(String.self, forKey: .missed) ?? ""
                 concurrency = try c.decodeIfPresent(String.self, forKey: .concurrency) ?? ""
                 budget = try c.decodeIfPresent(Budget.self, forKey: .budget)
@@ -494,7 +500,9 @@ extension AutomationsCLI {
                 }
             }
 
-            private enum CodingKeys: String, CodingKey { case trigger, missed, concurrency, budget, artifacts, inputs }
+            private enum CodingKeys: String, CodingKey {
+                case trigger, triggerKind = "trigger_kind", missed, concurrency, budget, artifacts, inputs
+            }
         }
 
         /// The validated text is `ok` and every hashed field can be shown

@@ -49,7 +49,7 @@ package enum StartFormValue: Codable, Equatable, Sendable {
     /// 1e6, so the Mac's range messages read as the CLI's.
     package static func goNumberText(_ x: Double) -> String {
         guard x.isFinite else { return "\(x)" }
-        guard x != 0 else { return "0" }
+        guard x != 0 else { return x.sign == .minus ? "-0" : "0" }
         let sign = x < 0 ? "-" : ""
         // Swift's description is the shortest round-trip text, like Go's -1.
         let text = "\(abs(x))"
@@ -123,24 +123,19 @@ package struct StartFormField: Codable, Equatable, Sendable {
         case key, label, type, options, defaultValue = "default", required, min, max
     }
 
-    /// Strict for a known type: a value of the wrong shape throws (the form
-    /// is then unreadable, `decodeList`). A type this build does not know
-    /// becomes a one-line text field with no default, its `required` kept;
-    /// its other keys are not read.
+    /// Strict: a type this build does not know (it could not show the field
+    /// as it is) or a value of the wrong shape throws, so the form is
+    /// unreadable (`decodeList`) — refused for running and for confirming.
     package init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         key = try c.decode(String.self, forKey: .key)
         label = try c.decode(String.self, forKey: .label)
         let rawType = try c.decode(String.self, forKey: .type)
-        required = try c.decodeIfPresent(Bool.self, forKey: .required) ?? false
         guard let kind = Kind(rawValue: rawType) else {
-            type = .text
-            options = []
-            defaultValue = nil
-            min = nil
-            max = nil
-            return
+            throw DecodingError.dataCorruptedError(forKey: .type, in: c,
+                                                   debugDescription: "unknown field type \(rawType)")
         }
+        required = try c.decodeIfPresent(Bool.self, forKey: .required) ?? false
         type = kind
         options = try c.decodeIfPresent([String].self, forKey: .options) ?? []
         min = try c.decodeIfPresent(Double.self, forKey: .min)
@@ -173,28 +168,31 @@ package struct StartFormField: Codable, Equatable, Sendable {
 
     /// `automations.inputs_json` (or `show --json` `inputs`): `[]` when NULL,
     /// empty or `'[]'`; nil when it cannot be read — not a JSON array, or a
-    /// field without its key, label or type, or of the wrong shape for its
-    /// type. nil is never "no form": the run is refused instead.
+    /// field without its key, label or type, of a type this build does not
+    /// know, or of the wrong shape for its type. nil is never "no form": the
+    /// run is refused instead.
     package static func decodeList(_ text: String?) -> [Self]? {
         guard let text, !text.isEmpty else { return [] }
         return try? JSONDecoder().decode([Self].self, from: Data(text.utf8))
     }
 
-    /// Every hashed part of the field in words (AUTO-06: the confirmation
-    /// shows them all): `Project (select: WT, OPS; default “WT”; required)`,
-    /// `Days back (number 1 to 90; default 7)`, `Dry (toggle; default on)`.
+    /// Every hashed part of the field (AUTO-06: the confirmation shows them
+    /// all), unambiguous — strings and options JSON-quoted, so a comma in an
+    /// option cannot read as two: `Project (key project; select
+    /// ["WT","OPS"]; default "WT"; required)`, `Days back (key days; number
+    /// 1 to 90; default 7)`, `Dry (key dry; toggle; default on)`.
     package var summary: String {
         var kind = type.rawValue
-        if !options.isEmpty { kind += ": " + options.joined(separator: ", ") }
+        if !options.isEmpty { kind += " " + Self.quoted(options) }
         switch (min, max) {
         case let (lo?, hi?): kind += " \(StartFormValue.goNumberText(lo)) to \(StartFormValue.goNumberText(hi))"
         case let (lo?, nil): kind += " from \(StartFormValue.goNumberText(lo))"
         case let (nil, hi?): kind += " up to \(StartFormValue.goNumberText(hi))"
         case (nil, nil): break
         }
-        var parts = [kind]
+        var parts = ["key \(key)", kind]
         switch defaultValue {
-        case let .string(s)?: parts.append("default “\(s)”")
+        case let .string(s)?: parts.append("default " + Self.quoted(s))
         case let .number(n)?: parts.append("default \(StartFormValue.goNumberText(n))")
         case let .bool(b)?: parts.append(b ? "default on" : "default off")
         case nil: break
@@ -206,6 +204,14 @@ package struct StartFormField: Codable, Equatable, Sendable {
     /// A whole form's `summary`, field by field.
     package static func summary(_ fields: [Self]) -> String {
         fields.map(\.summary).joined(separator: " · ")
+    }
+
+    /// `value` as JSON (`"WT"`, `["North, South","East"]`).
+    private static func quoted<T: Encodable>(_ value: T) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(value) else { return "\(value)" }
+        return String(bytes: data, encoding: .utf8) ?? "\(value)"
     }
 }
 

@@ -55,7 +55,7 @@ package struct StartFormSubject: Equatable, Sendable {
 
     /// The editor's Dry run of draft `text` (`preview`): the form
     /// `validate --json` read (`fields.inputs`), none for a built-in's copy
-    /// or a watch draft (a `sync` trigger), which take no values.
+    /// or a watch draft (`fields.trigger_kind` `sync`), which take no values.
     package static func preview(
         text: String,
         slug: String?,
@@ -64,37 +64,11 @@ package struct StartFormSubject: Equatable, Sendable {
         name: String,
         fields: AutomationsCLI.ValidateResult.Fields?
     ) -> Self {
-        let takesInput = builtin == nil && !runsAtSlot(recipeText: text)
+        let takesInput = builtin == nil && fields?.triggerKind != "sync"
         return Self(id: 0, name: name, lead: QuickRunCatalog.descriptionLead(text),
                     inputs: takesInput ? fields?.inputs ?? [] : [],
                     mode: .preview(text: text, slug: slug, workbench: workbench, builtin: builtin),
                     formUnreadable: takesInput && fields?.inputsUnreadable == true)
-    }
-
-    /// Whether the frontmatter's `trigger:` is `sync` — `trigger: {sync: …}`
-    /// or a `sync:` key on the block under `trigger:`.
-    package static func runsAtSlot(recipeText: String) -> Bool {
-        guard let block = RecipeFrontmatter.block(in: recipeText) else { return false }
-        var underTrigger = false
-        for raw in block.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = raw.hasSuffix("\r") ? raw.dropLast() : raw
-            let content = line.drop { $0 == " " || $0 == "\t" }
-            let indented = content.count < line.count
-            if !indented {
-                underTrigger = false
-                guard content.hasPrefix("trigger:") else { continue }
-                let rest = content.dropFirst("trigger:".count).trimmingCharacters(in: .whitespaces)
-                if rest.isEmpty {
-                    underTrigger = true
-                } else if rest.hasPrefix("{") {
-                    let key = rest.dropFirst().drop { $0 == " " }
-                    if key.hasPrefix("sync:") || key.hasPrefix("\"sync\":") { return true }
-                }
-            } else if underTrigger, content.hasPrefix("sync:") || content.hasPrefix("\"sync\":") {
-                return true
-            }
-        }
-        return false
     }
 }
 

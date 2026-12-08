@@ -64,7 +64,11 @@ type validateJSON struct {
 // keys or are the text itself). Empty values are omitted: inputs, the start
 // form as automations.InputsJSON writes it, only when the recipe has one.
 type validateFieldsJSON struct {
-	Trigger     string              `json:"trigger,omitempty"`
+	Trigger string `json:"trigger,omitempty"`
+	// TriggerKind is the parsed trigger's kind (schedule, button, event,
+	// manual, sync): Trigger words a sync trigger as "manual", and the
+	// Desktop needs it to give a watch recipe no start form.
+	TriggerKind string              `json:"trigger_kind,omitempty"`
 	Missed      string              `json:"missed,omitempty"`
 	Concurrency string              `json:"concurrency,omitempty"`
 	Artifacts   string              `json:"artifacts,omitempty"` // "feed" or "living"
@@ -130,7 +134,7 @@ func validateRecipe(slug string, data []byte, contentHash string, scope automati
 		return v
 	}
 	v.OK, v.Name, v.ApprovalHash = true, r.Name, automations.ApprovalHash(r)
-	v.Fields = validateFieldsJSON{Trigger: triggerLine(r.Trigger), Missed: string(r.Missed),
+	v.Fields = validateFieldsJSON{Trigger: triggerLine(r.Trigger), TriggerKind: string(r.Trigger.Kind), Missed: string(r.Missed),
 		Concurrency: strconv.Itoa(r.Concurrency), Artifacts: string(r.Artifacts), Budget: &validateBudgetJSON{Tokens: r.Budget.Tokens, Minutes: r.Budget.Minutes}}
 	if len(r.Inputs) > 0 {
 		v.Fields.Inputs = json.RawMessage(automations.InputsJSON(r.Inputs))
