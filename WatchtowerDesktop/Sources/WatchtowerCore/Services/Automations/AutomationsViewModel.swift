@@ -578,6 +578,9 @@ package final class AutomationsViewModel {
         pressRoutes[contextID] = nil
         guard let row = draftRows.first(where: { $0.contextID == contextID }) else { return }
         draftRows.removeAll { $0.contextID == contextID }
+        // A poll read in flight took its snapshot before the delete: it
+        // would put the row back until the next tick.
+        readGeneration += 1
         do {
             try await dbPool.write { try AutomationDraftCacheQueries.delete($0, conversationID: row.conversationID) }
         } catch {

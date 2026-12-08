@@ -1061,6 +1061,36 @@ final class AutomationsViewModelTests: XCTestCase {
         XCTAssertEqual(vm.items, [], "nothing lands after stop()")
     }
 
+    /// A poll read in flight when a draft is discarded holds a snapshot
+    /// with its row: it is dropped, so the row does not come back.
+    func testAReadInFlightDoesNotBringADiscardedDraftBack() async throws {
+        let conversation = try await pool.write { db -> Int64 in
+            try db.execute(sql: """
+                INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at)
+                VALUES ('New automation', 'automation_draft', 'd1', 0, 0)
+                """)
+            let id = db.lastInsertedRowID
+            try AutomationDraftCacheQueries.append(
+                db, conversationID: id, entryJSON: #"{"recipe_text":"x","result":null,"error":"boom"}"# + "\n", at: Date())
+            return id
+        }
+        let vm = makeViewModel()
+        vm.refresh()
+        XCTAssertEqual(vm.draftRows.map(\.conversationID), [conversation])
+
+        let gate = ReadGate()
+        vm.pollReadFinished = { await gate.hold() }
+        let read = Task { await vm.refreshOffMain(drafts: true) }
+        await untilObserved { gate.isHolding }
+
+        await vm.discardDraft(contextID: "d1")
+        XCTAssertEqual(vm.draftRows, [])
+        gate.release()
+        await read.value
+        XCTAssertEqual(vm.draftRows, [], "the read that predates the discard was dropped")
+        XCTAssertNil(vm.lastError)
+    }
+
     /// The poll loop reads off the main actor, and a loop restarted while
     /// its read is in flight (a run just started) ends there: it never goes
     /// on to check the watched runs in its cancelled task, where the read
