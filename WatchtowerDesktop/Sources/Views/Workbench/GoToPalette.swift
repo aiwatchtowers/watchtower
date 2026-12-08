@@ -13,6 +13,7 @@ struct GoToPaletteOverlay: View {
     @Bindable var vm: WorkbenchesViewModel
     let onClose: () -> Void
     @State private var previousResponder = PreviousFirstResponder()
+    @State private var escapeMonitor = GoToEscapeMonitor()
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -24,12 +25,50 @@ struct GoToPaletteOverlay: View {
                 .padding(.top, 90)
                 .padding(.horizontal, 16)
         }
-        .onAppear { previousResponder.capture() }
+        .onAppear {
+            previousResponder.capture()
+            escapeMonitor.start(window: NSApp.keyWindow, onEscape: close)
+        }
+        .onDisappear { escapeMonitor.stop() }
     }
 
     private func close() {
         onClose()
         previousResponder.restore()
+    }
+}
+
+/// Esc closes the palette through a local `NSEvent` monitor on the
+/// palette's window, not a key-equivalent button: in a full-screen window
+/// AppKit took the first Esc to leave full screen before the button saw it,
+/// so the owner needed two. The monitor runs before the window dispatches
+/// the key and swallows the Esc it acts on. Removed when the palette goes
+/// away; should `onDisappear` not run, the closure holds this object weakly,
+/// so once the palette's state is gone it passes every key through instead
+/// of swallowing Esc.
+@MainActor
+final class GoToEscapeMonitor {
+    private var monitor: Any?
+
+    func start(window: NSWindow?, onEscape: @escaping () -> Void) {
+        stop()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak window] event in
+            MainActor.assumeIsolated {
+                guard self != nil, let window, event.window === window, window.isKeyWindow else { return event }
+                let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
+                let composing = (window.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+                guard GoToPaletteSelection.closes(
+                    keyCode: event.keyCode, hasModifiers: !flags.isEmpty, composing: composing
+                ) else { return event }
+                onEscape()
+                return nil
+            }
+        }
+    }
+
+    func stop() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
     }
 }
 
@@ -60,7 +99,7 @@ final class PreviousFirstResponder {
 }
 
 /// The palette's card: the search field, the two sections, the key hints.
-/// ↑↓ ↵ ⌘↵ esc go through `GoToPaletteSelection`.
+/// ↑↓ ↵ ⌘↵ go through `GoToPaletteSelection`; esc through `GoToEscapeMonitor`.
 struct GoToPalette: View {
     @Bindable var vm: WorkbenchesViewModel
     let onClose: () -> Void
@@ -225,15 +264,14 @@ struct GoToPalette: View {
     /// (key equivalents run before the field editor sees the key). Should
     /// one not fire with the field focused, the fallback on the TextField is
     /// `.onKeyPress(.upArrow)` / `.onKeyPress(.downArrow)` returning
-    /// `.handled`, `.onKeyPress(.return) { press in … press.modifiers.contains(.command)
-    /// ? .openInSplit : .open … }` and `.onExitCommand` for esc.
+    /// `.handled` and `.onKeyPress(.return) { press in … press.modifiers.contains(.command)
+    /// ? .openInSplit : .open … }`. Esc is not here: see `GoToEscapeMonitor`.
     private func keys(_ items: [GoToItem]) -> some View {
         Group {
             Button("") { handle(.up, items) }.keyboardShortcut(.upArrow, modifiers: [])
             Button("") { handle(.down, items) }.keyboardShortcut(.downArrow, modifiers: [])
             Button("") { handle(.open, items) }.keyboardShortcut(.return, modifiers: [])
             Button("") { handle(.openInSplit, items) }.keyboardShortcut(.return, modifiers: .command)
-            Button("") { handle(.close, items) }.keyboardShortcut(.escape, modifiers: [])
         }
         .hidden()
     }

@@ -104,4 +104,14 @@ final class GoToPaletteSelectionTests: XCTestCase {
         selection.reset()
         XCTAssertEqual(selection.selected(in: items)?.id, "session-1")
     }
+
+    /// A bare Esc closes — the palette's monitor takes it before a
+    /// full-screen window can (one press, not two); a modified Esc or one
+    /// an input method is composing with stays with the window.
+    func testOnlyABareEscOutsideCompositionCloses() {
+        XCTAssertTrue(GoToPaletteSelection.closes(keyCode: 53, hasModifiers: false, composing: false))
+        XCTAssertFalse(GoToPaletteSelection.closes(keyCode: 53, hasModifiers: true, composing: false))
+        XCTAssertFalse(GoToPaletteSelection.closes(keyCode: 53, hasModifiers: false, composing: true))
+        XCTAssertFalse(GoToPaletteSelection.closes(keyCode: 36, hasModifiers: false, composing: false), "Return")
+    }
 }
