@@ -98,6 +98,23 @@ final class KeyLauncherModelTests: XCTestCase {
         let model = KeyLauncherModel(rows: KeyLauncherRow.rows([release], sequences: [:]))
         XCTAssertTrue(model.visible.isEmpty, "an unbound automation is not listed")
         XCTAssertEqual(model.press(keyCode: code("r")), .shake)
+        XCTAssertEqual(model.confirm(), .openAutomations, "↩ is the empty state's Open Automations")
+    }
+
+    /// The rows read after the panel came up replace the first ones: what was
+    /// typed stays while a row still starts with it; a read error is kept.
+    func testUpdateKeepsTypedKeys() {
+        let model = model()
+        _ = model.press(keyCode: code("d"))
+        model.update(rows: KeyLauncherRow.rows([stage], sequences: [2: "ds"]), loadError: nil)
+        XCTAssertEqual(model.typed, "d")
+        XCTAssertEqual(model.selection, 2)
+        model.update(rows: KeyLauncherRow.rows([release], sequences: [1: "r"]), loadError: nil)
+        XCTAssertEqual(model.typed, "", "nothing starts with d any more")
+        XCTAssertNil(model.selection)
+        model.update(rows: [], loadError: "Could not read automations: locked")
+        XCTAssertEqual(model.loadError, "Could not read automations: locked")
+        XCTAssertNil(model.confirm(), "no Open Automations over a read error")
     }
 
     func testRowDetail() {
@@ -111,18 +128,29 @@ final class KeyLauncherModelTests: XCTestCase {
         XCTAssertEqual(personal.detail, "Personal")
     }
 
-    /// A recipe with a start form says so (mockup: "Personal · form"), before any state hint.
+    /// A runnable recipe with a start form says so (mockup: "Personal · form");
+    /// a row that opens its run or card does not.
     func testFormRowShowsHint() {
         let field = StartFormField(key: "project", label: "Project", type: .text)
         let form = KeyLauncherRow(row: QuickRunRow(id: 7, name: "Weekly project report", group: .personal, kind: .manual,
                                                    asksFirst: false, state: .runnable, lastRun: nil, inputs: [field]),
                                   sequence: "wr")
         XCTAssertEqual(form.detail, "Personal · form")
+        let confirmForm = KeyLauncherRow(row: QuickRunRow(id: 9, name: "Deploy", group: .personal, kind: .button,
+                                                          asksFirst: true, state: .runnable, lastRun: nil,
+                                                          inputs: [field]),
+                                         sequence: "dp")
+        XCTAssertEqual(confirmForm.detail, "Personal · form", "the form is the confirmation: it never asks first")
         let unreadable = KeyLauncherRow(row: QuickRunRow(id: 8, name: "Odd", group: .personal, kind: .manual,
                                                          asksFirst: false, state: .running(runID: 3), lastRun: nil,
                                                          formUnreadable: true),
                                         sequence: "o")
-        XCTAssertEqual(unreadable.detail, "Personal · form · ● running")
+        XCTAssertEqual(unreadable.detail, "Personal · ● running", "a running row opens the run, no form")
+        let disabledForm = KeyLauncherRow(row: QuickRunRow(id: 10, name: "Old", group: .personal, kind: .manual,
+                                                           asksFirst: false, state: .disabled, lastRun: nil,
+                                                           inputs: [field]),
+                                          sequence: "x")
+        XCTAssertFalse(disabledForm.detail.contains("form"), "a disabled row opens its card")
     }
 
     // MARK: - Through QuickRunCenter

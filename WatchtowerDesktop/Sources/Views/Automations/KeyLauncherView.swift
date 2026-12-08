@@ -55,7 +55,9 @@ struct KeyLauncherView: View {
                 .modifier(ShakeEffect(shakes: CGFloat(model.shakes)))
                 .animation(.linear(duration: 0.3), value: model.shakes)
             Divider()
-            if model.visible.isEmpty {
+            if let error = model.loadError {
+                failed(error)
+            } else if model.visible.isEmpty {
                 empty
             } else {
                 rows
@@ -127,6 +129,20 @@ struct KeyLauncherView: View {
         .onTapGesture { onActivate(row.row) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// The rows could not be read: the reason, never "No key sequences yet" or the last rows.
+    private func failed(_ error: String) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            Text(error)
+                .font(.callout)
+                .foregroundStyle(Tone.warning)
+            Button("Open Automations", action: onOpenAutomations)
+                .buttonStyle(.kitSecondary)
+                .controlSize(.small)
+        }
+        .padding(Spacing.large)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var empty: some View {

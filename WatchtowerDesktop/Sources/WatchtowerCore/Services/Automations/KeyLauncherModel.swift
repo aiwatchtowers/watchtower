@@ -19,7 +19,9 @@ package struct KeyLauncherRow: Equatable, Identifiable, Sendable {
     }
 
     /// "acme · asks before it runs", "Personal · form", "Personal · disabled — ↩ opens it":
-    /// the group, "form" when a start form opens first, then the palette's status hint.
+    /// the group, then for a runnable row "form" (a start form opens first — it is
+    /// the confirmation, so such a row never asks) or "asks before it runs"
+    /// (`confirmsFirst`); for any other row the palette's status hint.
     package var detail: String {
         let group: String = switch row.group {
         case let .workbench(_, name): name
@@ -27,11 +29,10 @@ package struct KeyLauncherRow: Equatable, Identifiable, Sendable {
         }
         let hint: String? = switch row.state {
         case .running: "● running"
-        case .runnable: row.asksFirst ? "asks before it runs" : nil
+        case .runnable: row.hasForm ? "form" : row.confirmsFirst ? "asks before it runs" : nil
         case .needsConfirmation, .disabled, .parseError: row.reason.map { "\($0) — ↩ opens it" }
         }
-        let form = row.inputs.isEmpty && !row.formUnreadable ? nil : "form"
-        return [group, form, hint].compactMap { $0 }.joined(separator: " · ")
+        return [group, hint].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -47,6 +48,8 @@ package final class KeyLauncherModel {
         case activate(QuickRunRow)
         case close
         case shake
+        /// ↩ with no bindings yet: the empty state's **Open Automations**.
+        case openAutomations
     }
 
     package enum RowState: Equatable {
@@ -56,7 +59,9 @@ package final class KeyLauncherModel {
     }
 
     /// Every bound row, sorted by sequence.
-    package let visible: [KeyLauncherRow]
+    package private(set) var visible: [KeyLauncherRow]
+    /// The rows could not be read: the launcher says so instead of "No key sequences yet".
+    package private(set) var loadError: String?
     /// US labels of the keys pressed so far.
     package private(set) var typed = ""
     /// The row ↩ activates; nil until a key or an arrow picks one.
@@ -64,8 +69,23 @@ package final class KeyLauncherModel {
     /// Bumped on each refused key, so the field shakes.
     package private(set) var shakes = 0
 
-    package init(rows: [KeyLauncherRow]) {
+    package init(rows: [KeyLauncherRow], loadError: String? = nil) {
         visible = rows.sorted { $0.sequence < $1.sequence }
+        self.loadError = loadError
+    }
+
+    /// The rows read again after the panel came up (it shows the last read
+    /// first, so it is key before any database read): what was typed stays
+    /// while some row still starts with it.
+    package func update(rows: [KeyLauncherRow], loadError: String?) {
+        visible = rows.sorted { $0.sequence < $1.sequence }
+        self.loadError = loadError
+        if !matches.isEmpty || typed.isEmpty {
+            if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = matches.first?.id }
+        } else {
+            typed = ""
+            selection = nil
+        }
     }
 
     package func state(of row: KeyLauncherRow) -> RowState {
@@ -108,8 +128,9 @@ package final class KeyLauncherModel {
         selection = ids[min(max(index + delta, 0), ids.count - 1)]
     }
 
-    /// ↩: the selected row.
+    /// ↩: the selected row; with no bindings (and no read error) **Open Automations**.
     package func confirm() -> Action? {
+        if visible.isEmpty, loadError == nil { return .openAutomations }
         guard let selection, let row = matches.first(where: { $0.id == selection }) else { return nil }
         return .activate(row.row)
     }

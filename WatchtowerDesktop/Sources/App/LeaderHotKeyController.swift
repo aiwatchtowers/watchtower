@@ -8,6 +8,8 @@ import WatchtowerCore
 protocol KeyLauncherPresenting: AnyObject {
     var isShown: Bool { get }
     func show(_ model: KeyLauncherModel, leader: KeyCombo)
+    /// The shown model's rows were read again: the panel fits them.
+    func rowsChanged()
     func close()
 }
 
@@ -29,8 +31,10 @@ final class LeaderHotKeyController {
     private(set) var revision = 0
     let sequences: AutomationKeySequences
 
-    /// The bound rows when the launcher opens (`AppState` reads quick run's rows).
+    /// The bound rows as last read (quick run's rows, no database read).
     @ObservationIgnored var launcherRows: () -> [KeyLauncherRow] = { [] }
+    /// Reads the rows again (the automations list); the error when the read failed.
+    @ObservationIgnored var reloadLauncherRows: () -> String? = { nil }
     @ObservationIgnored var launcher: KeyLauncherPresenting?
     /// D15: true when a start form is up — it comes forward with "Finish this
     /// form first" and the leader opens nothing (`AppState.bringStartFormForward`).
@@ -138,7 +142,14 @@ final class LeaderHotKeyController {
         if launcher.isShown {
             launcher.close()
         } else if !startFormGate() { // D15: an open start form keeps the keys and comes forward
-            launcher.show(KeyLauncherModel(rows: launcherRows()), leader: leader)
+            // The panel is up (and key) with the last read first, so keys typed
+            // right after the leader reach it; then the rows are read again.
+            let model = KeyLauncherModel(rows: launcherRows())
+            launcher.show(model, leader: leader)
+            let error = reloadLauncherRows()
+            guard launcher.isShown else { return }
+            model.update(rows: launcherRows(), loadError: error)
+            launcher.rowsChanged()
         }
     }
 

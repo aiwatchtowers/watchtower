@@ -5,7 +5,7 @@ import WatchtowerCore
 
 /// A registrar that registers nothing global: `refuse` makes a combo "taken".
 @MainActor
-private final class FakeRegistrar: HotKeyRegistering {
+final class FakeRegistrar: HotKeyRegistering {
     final class Registration: HotKeyRegistration {
         let combo: KeyCombo
         let exclusive: Bool
@@ -59,14 +59,21 @@ private final class FakeRegistrar: HotKeyRegistering {
 }
 
 @MainActor
-private final class FakeLauncher: KeyLauncherPresenting {
+final class FakeLauncher: KeyLauncherPresenting {
     private(set) var shown: [KeyLauncherModel] = []
     private(set) var closes = 0
     var isShown = false
+    /// The order of calls, shared with the test's row closures.
+    var log: (String) -> Void = { _ in }
 
     func show(_ model: KeyLauncherModel, leader: KeyCombo) {
+        log("show")
         shown.append(model)
         isShown = true
+    }
+
+    func rowsChanged() {
+        log("rowsChanged")
     }
 
     func close() {
@@ -141,6 +148,46 @@ final class LeaderHotKeyTests: XCTestCase {
         XCTAssertEqual(launcher.shown.count, 1, "the leader again closes it")
         XCTAssertEqual(launcher.closes, 1)
         XCTAssertFalse(launcher.isShown)
+    }
+
+    /// The launcher is up (key) with the last rows before any database read,
+    /// so keys typed right after the leader reach it; the rows read after
+    /// replace them, what was typed kept.
+    func testLauncherIsShownBeforeRowsAreRead() {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        var calls: [String] = []
+        launcher.log = { calls.append($0) }
+        let release = QuickRunRow(id: 1, name: "Release", group: .personal, kind: .button, asksFirst: false,
+                                  state: .runnable, lastRun: nil)
+        var cached: [KeyLauncherRow] = []
+        keys.launcherRows = {
+            calls.append("rows")
+            return cached
+        }
+        keys.reloadLauncherRows = {
+            calls.append("reload")
+            cached = [KeyLauncherRow(row: release, sequence: "r")]
+            return nil
+        }
+        registrar.press(.defaultLeader)
+        XCTAssertEqual(calls, ["rows", "show", "reload", "rows", "rowsChanged"])
+        XCTAssertEqual(launcher.shown.first?.visible.map(\.sequence), ["r"], "the shown model has the read rows")
+    }
+
+    /// A failed read shows its error in the launcher, not "No key sequences yet".
+    func testFailedReadShowsError() {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        keys.reloadLauncherRows = { "Could not read automations: disk I/O error" }
+        registrar.press(.defaultLeader)
+        let model = launcher.shown.first
+        XCTAssertEqual(model?.loadError, "Could not read automations: disk I/O error")
+        XCTAssertNil(model?.confirm(), "↩ does not open Automations over an error")
     }
 
     /// D15: a leader press while a start form is up opens no launcher; the
@@ -697,6 +744,11 @@ final class KeyLauncherPanelTests: XCTestCase {
             return XCTFail("↩ activates the selected row")
         }
         XCTAssertEqual(row.id, 2)
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(36, flags: .control), model: model), Route.pass,
+                       "⌃↩ runs nothing")
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(36, flags: .option), model: model), Route.pass)
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(125, flags: .option), model: model), Route.pass)
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(51, flags: .command), model: model), Route.pass)
         XCTAssertEqual(KeyLauncherPanelController.route(try key(53), model: model), Route.handled(.close), "Esc")
     }
 }

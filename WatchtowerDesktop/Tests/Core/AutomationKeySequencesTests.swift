@@ -138,6 +138,23 @@ final class AutomationKeySequencesTests: XCTestCase {
         XCTAssertNil(keys.sequence(for: 5), "still removed: dropped")
     }
 
+    /// Every clashing holder is checked now, not only the last prune's
+    /// removed rows: one removed since then (`isLive` false) loses its keys;
+    /// one live blocks.
+    func testHolderRemovedSinceLastPruneIsDropped() throws {
+        let keys = store()
+        try keys.set("dt", for: 5, names: [:])
+        keys.isLive = { $0 != 5 }
+        try keys.set("d", for: 6, names: [:])
+        XCTAssertNil(keys.sequence(for: 5), "removed meanwhile: dropped")
+        XCTAssertEqual(keys.sequence(for: 6), "d")
+
+        keys.isLive = { _ in true }
+        XCTAssertThrowsError(try keys.set("dx", for: 7, names: [6: "Deploy"])) { error in
+            XCTAssertEqual(error as? KeySequenceError, .prefix(short: "d", long: "dx", name: "Deploy"))
+        }
+    }
+
     /// A failed liveness read refuses the save; both bindings stay as they were.
     func testLivenessReadErrorRefusesSave() throws {
         struct ReadError: Error {}

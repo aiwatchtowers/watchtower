@@ -211,10 +211,11 @@ package final class AutomationKeySequences {
     /// Saves (or with nil clears) `id`'s sequence. Refused, nothing written:
     /// not 1–3 letters or digits, the sequence of another automation, or a
     /// prefix of one either way — checked against every stored sequence, a
-    /// hand-edited inactive one too. A removed row's sequence does not block
-    /// it: one that clashes is dropped (the newer choice wins over a recipe
-    /// that may come back) — unless `isLive` finds the row live again,
-    /// which refuses as usual. `names` names the holder in the message.
+    /// hand-edited inactive one too. Each clashing holder's row is checked
+    /// now (`isLive`; without it, the last prune's removed rows): a live one
+    /// refuses; a removed or gone one's sequence is dropped (the newer choice
+    /// wins over a recipe that may come back). A failed check refuses
+    /// (`readFailed`). `names` names the holder in the message.
     /// Non-canonical stored keys (`|05`, `|+5`) are dropped on the write.
     package func set(_ seq: String?, for id: Int64, names: [Int64: String]) throws(KeySequenceError) {
         var map = writableMap()
@@ -223,23 +224,22 @@ package final class AutomationKeySequences {
             return
         }
         let normal = try Self.normalized(seq)
-        var others = live()
-        others[id] = nil
-        if let error = Self.clash(normal, with: others, names: names) { throw error }
-        let removedClashes = stored().filter { other, held in
-            other != id && removedIDs.contains(other) && Self.clash(normal, with: [other: held], names: [:]) != nil
+        let clashes = stored().filter { other, held in
+            other != id && Self.clash(normal, with: [other: held], names: [:]) != nil
         }
-        for (other, held) in removedClashes.sorted(by: { $0.key < $1.key }) {
+        var dropped: [Int64] = []
+        for (other, held) in clashes.sorted(by: { $0.key < $1.key }) {
             let live: Bool
             do {
-                live = try isLive?(other) ?? false
+                live = try isLive?(other) ?? !removedIDs.contains(other)
             } catch {
                 NSLog("AutomationKeySequences: liveness of automation %lld unreadable: %@", other, String(describing: error))
                 throw KeySequenceError.readFailed
             }
             if live, let error = Self.clash(normal, with: [other: held], names: names) { throw error }
+            dropped.append(other)
         }
-        removedClashes.keys.forEach { map.removeValue(forKey: key($0)) }
+        dropped.forEach { map.removeValue(forKey: key($0)) }
         map[key(id)] = normal
         defaults.set(map, forKey: Self.sequencesKey)
     }

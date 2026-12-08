@@ -34,14 +34,21 @@ extension AppState {
         keys.launcher = panel
         keys.startFormGate = { [weak self] in self?.bringStartFormForward() ?? false }
         keys.launcherRows = { [weak self] in self?.keyLauncherRows(sequences) ?? [] }
+        keys.reloadLauncherRows = { [weak self] in self?.reloadKeyLauncherRows() }
         keys.start()
         return keys
     }
 
-    /// Quick run's rows re-read, the bound ones with their active sequences.
+    /// Quick run's rows as last read (no database read), the bound ones with their active sequences.
     private func keyLauncherRows(_ sequences: AutomationKeySequences) -> [KeyLauncherRow] {
         guard let center = quickRunCenter else { return [] }
-        center.reload()
         return KeyLauncherRow.rows(center.rows, sequences: sequences.all())
+    }
+
+    /// Quick run's rows read again (after the launcher is up); the list read's failure, if any.
+    private func reloadKeyLauncherRows() -> String? {
+        guard let center = quickRunCenter else { return nil }
+        center.reload()
+        return automationsViewModel?.readError
     }
 }

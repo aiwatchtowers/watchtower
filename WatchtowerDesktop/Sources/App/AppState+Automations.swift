@@ -178,7 +178,11 @@ extension AppState {
         origin: QuickRunCenter.Origin = .tray,
         alerts: TrayAutomationAlerts? = nil
     ) async {
-        guard let center = quickRunCenter, let row = center.rows.first(where: { $0.id == automationID }) else { return }
+        guard let center = quickRunCenter else { return }
+        // A key sequence may complete long after the launcher read its rows (a
+        // run may have started meanwhile): its row is read again first.
+        if origin == .keys { center.reload() }
+        guard let row = center.rows.first(where: { $0.id == automationID }) else { return }
         let alerts = alerts ?? .live
         switch await center.activate(row, origin: origin) {
         case .started, .coalesced, .cancelled:
@@ -206,8 +210,10 @@ extension AppState {
         }
     }
 
-    /// The start-form gate for starts outside the launcher (a watch track's
-    /// scan): while a form is up it comes forward and true is returned (D15).
+    /// The start-form gate for starts outside the run launcher — a watch
+    /// track's scan and the key launcher's leader
+    /// (`LeaderHotKeyController.startFormGate`): while a form is up it comes
+    /// forward ("Finish this form first") and true is returned (D15).
     func bringStartFormForward() -> Bool {
         automationsViewModel?.launcher.bringOpenFormForward() ?? false
     }

@@ -70,6 +70,14 @@ final class KeyLauncherPanelController: NSObject, KeyLauncherPresenting, NSWindo
         panel.makeKeyAndOrderFront(nil)
     }
 
+    /// The rows were read again: the panel fits them, its top edge kept.
+    func rowsChanged() {
+        guard let panel, let host = panel.contentView else { return }
+        let top = panel.frame.maxY
+        panel.setContentSize(host.fittingSize)
+        panel.setFrameTopLeftPoint(NSPoint(x: panel.frame.minX, y: top))
+    }
+
     func close() {
         guard let panel else { return }
         self.panel = nil
@@ -114,10 +122,12 @@ final class KeyLauncherPanelController: NSObject, KeyLauncherPresenting, NSWindo
         case handled(KeyLauncherModel.Action?)
     }
 
-    /// One key down on the launcher. Esc closes, ↑↓ move (their repeats
-    /// too), ↩ picks, ⌫ removes the last key; a held-down key's other
-    /// repeats are dropped, so a held letter is one key.
+    /// One key down on the launcher. A chord with ⌘, ⌃ or ⌥ is never the
+    /// launcher's (⌃↩ runs nothing; ⌘W goes on to the menus). Esc closes, ↑↓
+    /// move (their repeats too), ↩ picks, ⌫ removes the last key; a held-down
+    /// key's other repeats are dropped, so a held letter is one key.
     static func route(_ event: NSEvent, model: KeyLauncherModel) -> KeyRoute {
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return .pass }
         switch event.keyCode {
         case 53: // Esc
             return .handled(model.cancel())
@@ -133,8 +143,6 @@ final class KeyLauncherPanelController: NSObject, KeyLauncherPresenting, NSWindo
             if !event.isARepeat { model.backspace() }
             return .handled(nil)
         default:
-            let flags = event.modifierFlags.intersection([.command, .control, .option])
-            guard flags.isEmpty else { return .pass }
             return .handled(event.isARepeat ? nil : model.press(keyCode: event.keyCode))
         }
     }
@@ -147,6 +155,9 @@ final class KeyLauncherPanelController: NSObject, KeyLauncherPresenting, NSWindo
             close()
         case .shake:
             break
+        case .openAutomations:
+            close()
+            onOpenAutomations()
         }
     }
 

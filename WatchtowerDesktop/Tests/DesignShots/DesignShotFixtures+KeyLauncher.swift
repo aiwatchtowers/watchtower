@@ -18,6 +18,10 @@ enum KeyLauncherShotFixtures {
             DesignShot(name: "automation-key-launcher-empty", size: NSSize(width: 600, height: 170)) {
                 AnyView(launcher(typed: nil).padding(Spacing.page).detailBackground())
             },
+            DesignShot(name: "automation-key-launcher-error", size: NSSize(width: 600, height: 170)) {
+                AnyView(launcher(typed: nil, loadError: "Could not read automations: database is locked")
+                    .padding(Spacing.page).detailBackground())
+            },
             DesignShot(name: "automation-keys-row", size: NSSize(width: 620, height: 470)) {
                 AnyView(keysRows().padding(Spacing.page).detailBackground())
             },
@@ -39,8 +43,8 @@ enum KeyLauncherShotFixtures {
                     inputs: inputs)
     }
 
-    /// The mockup's rows; `typed` nil = no bindings yet.
-    private static func launcher(typed: String?) -> some View {
+    /// The mockup's rows; `typed` nil = no bindings yet; `loadError`: the read failed.
+    private static func launcher(typed: String?, loadError: String? = nil) -> some View {
         let rows = [
             row(1, "Release", asksFirst: true), row(2, "Deploy stage", asksFirst: true), row(3, "Deploy test"),
             row(4, "Weekly project report", group: .personal,
@@ -48,7 +52,7 @@ enum KeyLauncherShotFixtures {
             row(5, "Mail digest", group: .personal, state: .disabled)
         ]
         let sequences: [Int64: String] = typed == nil ? [:] : [1: "r", 2: "ds", 3: "dt", 4: "wr", 5: "m"]
-        let model = KeyLauncherModel(rows: KeyLauncherRow.rows(rows, sequences: sequences))
+        let model = KeyLauncherModel(rows: KeyLauncherRow.rows(rows, sequences: sequences), loadError: loadError)
         for key in typed ?? "" { _ = model.press(keyCode: PhysicalKey.keyCode(label: key) ?? 0) }
         return KeyLauncherView(model: model, leader: .defaultLeader, onActivate: { _ in }, onOpenAutomations: {})
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

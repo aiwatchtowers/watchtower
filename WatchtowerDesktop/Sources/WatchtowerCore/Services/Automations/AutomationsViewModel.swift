@@ -176,6 +176,8 @@ package final class AutomationsViewModel {
     /// `lastError` came from the list's own read: the next read that works
     /// clears it (a CLI failure stays until dismissed).
     @ObservationIgnored private var lastErrorIsRead = false
+    /// The last list read's failure; nil when it worked (the key launcher shows it).
+    package var readError: String? { lastErrorIsRead ? lastError : nil }
     // MARK: Templates
 
     /// `automations templates --json`; empty while the CLI has none (or P6's
