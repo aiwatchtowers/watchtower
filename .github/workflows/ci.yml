@@ -247,7 +247,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.gate.outputs.linux) }}
     env:
       # No -trimpath for golangci-lint: cgo files cached by another checkout keep //line paths into it (#2403).
-      GOFLAGS: ""
+      GOFLAGS: -trimpath=false
     steps:
       - uses: actions/checkout@v4
 
@@ -264,6 +264,14 @@ jobs:
       - name: Install libssl-dev
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libssl-dev
+
+      # The runner clears RUNNER_TEMP between jobs. Without -trimpath, Go
+      # otherwise retains a separate set of lint archives per runner checkout.
+      - name: Isolate the self-hosted lint build cache
+        if: runner.environment == 'self-hosted'
+        run: |
+          lint_cache=$(mktemp -d "$RUNNER_TEMP/watchtower-go-lint.XXXXXXXX")
+          printf 'GOCACHE=%s\n' "$lint_cache" >> "$GITHUB_ENV"
 
       - name: golangci-lint
         uses: golangci/golangci-lint-action@v7

@@ -544,15 +544,15 @@ golangci-version-check:
 	@golangci-lint version 2>/dev/null | grep -q 'version $(GOLANGCI_VERSION) ' || \
 		echo "warning: golangci-lint is not v$(GOLANGCI_VERSION) (the CI version); results may differ from CI" >&2
 
-# golangci-lint runs without -trimpath: under it the cgo files cached by another worktree keep
-# `//line` paths into that worktree, and go/packages would open (or fail to open) them (#2403).
+# Without -trimpath go/packages reads the correct cgo sources (#2403).
+# Keep those checkout-specific archives out of the shared Go cache (#2737).
 lint: golangci-version-check
-	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' golangci-lint run ./...
+	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' bash scripts/lint-go.sh ./...
 
 # Inner-loop lint: only issues introduced relative to origin/main.
 # The full `lint` target remains the pre-PR gate.
 lint-diff: golangci-version-check
-	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' golangci-lint run --new-from-rev origin/main ./...
+	GOFLAGS='$(filter-out -trimpath,$(GOFLAGS))' bash scripts/lint-go.sh --new-from-rev origin/main ./...
 
 # kit-lint-guard covers the Desktop's Views/App, the phone's Features and the
 # shared chat views (WatchtowerChat/Sources/ChatUI); each package's own
