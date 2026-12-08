@@ -348,3 +348,76 @@ func TestCloseStaleAgentActions_ReturnsTheGoneRowsWithASecondStatementsError(t *
 	assert.Equal(t, "failed", getAction(t, d, gone).Status)
 	assert.Equal(t, "pending", getAction(t, d, old).Status)
 }
+
+// TestCloseStaleAgentActions_DrainsPastTheLimitOverCalls: one statement
+// closes at most staleCloseLimit rows; the next sweep closes the rest, and
+// every row notifies the hook exactly once.
+func TestCloseStaleAgentActions_DrainsPastTheLimitOverCalls(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now()
+	_, err := d.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+		INSERT INTO agent_actions (tool, args_json, status, created_at) SELECT 'create_target', '{}', 'pending', ? FROM n`,
+		staleCloseLimit+3, now.Add(-ApprovalMaxWait-time.Hour).UTC().Format(testTS))
+	require.NoError(t, err)
+	seen := map[string]int{}
+	d.SetApprovalHook(func(ref string) { seen[ref]++ })
+
+	first, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Len(t, first.Expired, staleCloseLimit)
+	second, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Len(t, second.Expired, 3)
+	third, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Empty(t, third.IDs())
+
+	assert.Len(t, seen, staleCloseLimit+3)
+	for ref, n := range seen {
+		assert.Equal(t, 1, n, ref)
+	}
+}
+
+// TestCloseStaleAgentActions_FailedRowWithNoStampOrError: a failed row with
+// no applied_at waits from its proposal; with no error it gets the reason
+// alone, and its close stamps applied_at.
+func TestCloseStaleAgentActions_FailedRowWithNoStampOrError(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now()
+	bare := func(at time.Time) int64 {
+		id := insertAction(t, d, AgentAction{Tool: "create_jira_issue", Status: "failed"})
+		ageAction(t, d, id, at)
+		_, err := d.Exec(`UPDATE agent_actions SET applied_at = '', error = '' WHERE id = ?`, id)
+		require.NoError(t, err)
+		return id
+	}
+	old := bare(now.Add(-ApprovalMaxWait - time.Hour))
+	young := bare(now.Add(-time.Hour))
+
+	closed, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{old}, closed.Expired)
+	row := getAction(t, d, old)
+	assert.Equal(t, ExpiredNoAnswer, row.Error)
+	assert.NotEmpty(t, row.AppliedAt)
+	assert.NotEmpty(t, row.DismissedAt)
+	assert.Equal(t, 1, countAwaiting(t, d, young))
+}
+
+// TestCloseStaleAgentActions_BothRulesCloseOnce: an old send to a gone
+// workspace closes once, by the workspace rule, with its reason.
+func TestCloseStaleAgentActions_BothRulesCloseOnce(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now()
+	id := insertAction(t, d, AgentAction{Tool: SlackSendTool, ArgsJSON: `{"text":"hi","target":{"account_id":9999,"channel_id":"C1"}}`})
+	ageAction(t, d, id, now.Add(-ApprovalMaxWait-time.Hour))
+	var refs []string
+	d.SetApprovalHook(func(ref string) { refs = append(refs, ref) })
+
+	closed, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, closed.Gone)
+	assert.Empty(t, closed.Expired)
+	assert.Equal(t, []string{ActionRef(id)}, refs)
+	assert.Equal(t, SlackWorkspaceGone, getAction(t, d, id).Error)
+}

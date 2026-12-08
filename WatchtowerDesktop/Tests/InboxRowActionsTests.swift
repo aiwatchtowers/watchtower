@@ -493,6 +493,26 @@ final class InboxRowActionsTests: XCTestCase {
         XCTAssertTrue(runner.invocations[0].contains(AgentActionFeed.argsSHA256(args)))
     }
 
+    /// Reject on a failed proposal (board #1237) runs `actions reject <id>`, the CLI's owner-gated close of a
+    /// failed row, never `dismiss` or `apply`.
+    func testRejectOnAFailedProposalRunsActionsReject() async throws {
+        let id: Int64 = 1 // a pending proposal, failed below
+        let runner = FakeCLIRunner(stdout: Self.okEnvelope)
+        let vm = try await listed("desktop_strip_action_and_reminder", runner, writing: false)
+        try await pool.write { db in
+            try db.execute(sql: "UPDATE agent_actions SET status = 'failed', error = 'boom' WHERE id = ?",
+                           arguments: [id])
+        }
+        await vm.refresh()
+        let ref = InboxRef(kind: .action, id: id)
+        guard case let .action(_, buttons)? = hooks(vm).content(ref, .inbox)?.kind else {
+            return XCTFail("no action row")
+        }
+        XCTAssertEqual(buttons, [.retry, .reject])
+        await handler(vm).press(.reject, on: ref)
+        XCTAssertEqual(runner.invocations.map { Array($0.prefix(3)) }, [["actions", "reject", "\(id)"]])
+    }
+
     func testEditOpensTheNativeEditor() async throws {
         let id: Int64 = 1 // a pending proposal
         let runner = FakeCLIRunner()
