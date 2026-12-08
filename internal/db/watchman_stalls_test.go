@@ -766,3 +766,86 @@ func TestCompleteWatchmanRestart_CarriesTheHeldHandover(t *testing.T) {
 	_, _, _, state, _, errText = owners()
 	assert.Equal(t, [2]string{"queued", ""}, [2]string{state, errText})
 }
+
+// heldRestart seeds a restart of a new session with, on the old one, ask
+// `title` held behind a queued handover item; it returns the replacement,
+// the ask and the item.
+func heldRestart(t *testing.T, d *DB) (old, newID, ask, item int64) {
+	t.Helper()
+	wb := newTestWorkbench(t, d)
+	old = newTestSession(t, d, wb)
+	newID = restartLedger(t, d, old, tempRoot(t))
+	ask = mustInsertAsk(t, d, OwnerAsk{WorkbenchID: wb, SessionID: nullID(old), Kind: "question", Title: "Left: the import"})
+	res, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, error, created_at)
+		VALUES (?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, wb, old, ask, WatchmanHandoverHeld, wmTime(time.Now()))
+	require.NoError(t, err)
+	item, _ = res.LastInsertId()
+	return old, newID, ask, item
+}
+
+// heldItem is item's session, state, outcome and error, and its ask's session.
+func heldItem(t *testing.T, d *DB, ask, item int64) (askSession, itemSession int64, state, outcome, errText string) {
+	t.Helper()
+	require.NoError(t, d.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, ask).Scan(&askSession))
+	require.NoError(t, d.QueryRow(`SELECT session_id, state, COALESCE(outcome, ''), error FROM watchman_items WHERE id = ?`, item).
+		Scan(&itemSession, &state, &outcome, &errText))
+	return
+}
+
+// An ask the twin already answered as a question still waits behind its held
+// handover (watchmanAskWaitsSQL): it moves with its item. One the owner
+// answered does not wait: it stays, its item superseded by the old finish.
+func TestCompleteWatchmanRestart_CarriesATwinAnsweredHeldHandover(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		twin  bool
+		moves bool
+	}{
+		{"answered by the twin", true, true},
+		{"answered by the owner", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := openTestDB(t)
+			old, newID, ask, item := heldRestart(t, d)
+			markAskAnswered(t, d, ask)
+			if c.twin {
+				_, err := d.Exec(`INSERT INTO watchman_items (workbench_id, session_id, kind, ref_kind, ref_id, state, outcome, created_at)
+					SELECT workbench_id, session_id, 'ask', 'ask', ref_id, 'done', 'answered', created_at FROM watchman_items WHERE id = ?`, item)
+				require.NoError(t, err)
+			}
+			require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+			a, i, state, outcome, errText := heldItem(t, d, ask, item)
+			if c.moves {
+				assert.Equal(t, [2]int64{newID, newID}, [2]int64{a, i})
+				assert.Equal(t, [3]string{"queued", "", WatchmanHandoverHeld}, [3]string{state, outcome, errText})
+				return
+			}
+			assert.Equal(t, [2]int64{old, old}, [2]int64{a, i})
+			assert.Equal(t, [2]string{"done", "superseded"}, [2]string{state, outcome})
+		})
+	}
+}
+
+// A replacement that already finished (the restart settled after its finish)
+// takes no held handover: the ask and item stay with the old session, whose
+// finish supersedes the item; the rest of the restart is settled.
+func TestCompleteWatchmanRestart_FinishedReplacementTakesNoHandover(t *testing.T) {
+	d := openTestDB(t)
+	old, newID, ask, item := heldRestart(t, d)
+	_, err := d.Exec(`UPDATE terminal_sessions SET finished_at = ? WHERE id = ?`, AgentStateStamp(time.Now()), newID)
+	require.NoError(t, err)
+	require.NoError(t, d.CompleteWatchmanRestart(old, newID, "ended", time.Now()))
+	a, i, state, outcome, _ := heldItem(t, d, ask, item)
+	assert.Equal(t, [2]int64{old, old}, [2]int64{a, i}, "nothing moved")
+	assert.Equal(t, [2]string{"done", "superseded"}, [2]string{state, outcome})
+	var ok, sid int64
+	require.NoError(t, d.QueryRow(`SELECT ok, session_id FROM watchman_starts WHERE replaces_session_id = ?`, old).Scan(&ok, &sid))
+	assert.Equal(t, [2]int64{1, newID}, [2]int64{ok, sid}, "the claim is marked made")
+	st, err := d.WatchmanStall(newID)
+	require.NoError(t, err)
+	require.NotNil(t, st)
+	assert.Equal(t, old, st.RestartedFrom, "the replacement's row names the session it replaced")
+	var finished sql.NullString
+	require.NoError(t, d.QueryRow(`SELECT finished_at FROM terminal_sessions WHERE id = ?`, old).Scan(&finished))
+	assert.True(t, finished.Valid, "the old session is ended")
+}

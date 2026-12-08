@@ -214,9 +214,15 @@ var watchmanHeldSQL = `'` + strings.ReplaceAll(WatchmanHandoverHeld, "'", "''") 
 // is skipped; one whose ask went (deleted, withdrawn, answered by the owner)
 // is leased, and the twin closes it without a decision.
 var watchmanNotHeld = ` AND NOT (kind = 'handover' AND error = ` + watchmanHeldSQL + `
-	AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND (a.status = 'open'
+	AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND ` + watchmanAskWaitsSQL + `))`
+
+// watchmanAskWaitsSQL is true for owner_asks row "a" whose held handover still
+// waits for the finish: the ask open, or answered by the twin as a question
+// (a done non-handover item of it with outcome answered). One the owner
+// answered, withdrawn or deleted does not wait.
+const watchmanAskWaitsSQL = `(a.status = 'open'
 		OR (a.status IN ('answered','delivered') AND EXISTS (SELECT 1 FROM watchman_items t
-			WHERE t.ref_kind = 'ask' AND t.ref_id = a.id AND t.kind != 'handover' AND t.state = 'done' AND t.outcome = 'answered')))))`
+			WHERE t.ref_kind = 'ask' AND t.ref_id = a.id AND t.kind != 'handover' AND t.state = 'done' AND t.outcome = 'answered')))`
 
 // SettleWatchmanHandoversTx settles session's held handovers inside the
 // finish's own write transaction (a finish that passed): the one of ask

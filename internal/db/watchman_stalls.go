@@ -309,23 +309,35 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, a
 	return err //nolint:wrapcheck // wrapped by the caller
 }
 
-// moveHeldHandoversTx gives newID oldID's open asks that wait, held, for the
-// finish (a handover item queued with WatchmanHandoverHeld): the ask and its
-// item change session, the item stays held, so the replacement's
-// finish_session can name the ask and the twin decides it as before, instead
-// of the old session's finish closing it superseded and leaving the ask open
-// on a finished session (spec 2026-12-08-watchman-held-handover §1).
+// moveHeldHandoversTx gives newID oldID's asks that wait, held, for the
+// finish (a handover item queued with WatchmanHandoverHeld, its ask still
+// waiting: watchmanAskWaitsSQL): the ask and its item change session, the
+// item stays held, so the replacement's finish_session can name the ask and
+// the twin decides it as before, instead of the old session's finish closing
+// it superseded and leaving the ask on a finished session (spec
+// 2026-12-08-watchman-held-handover §1). A replacement already finished
+// (a restart settled after its finish), or being deleted, takes nothing: the old finish
+// supersedes the item as before. A held item being decided is left to its
+// worker.
 func moveHeldHandoversTx(tx *sql.Tx, oldID, newID int64) error {
+	var open bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND finished_at IS NULL AND `+NotDeletingSQL+`)`,
+		newID).Scan(&open); err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+	if !open {
+		return nil
+	}
 	held := `SELECT i.ref_id FROM watchman_items i JOIN owner_asks a ON a.id = i.ref_id
 		WHERE i.session_id = ? AND i.ref_kind = 'ask' AND i.kind = 'handover' AND i.state = 'queued'
-		  AND i.error = ` + watchmanHeldSQL + ` AND a.session_id = i.session_id AND a.status = 'open'`
+		  AND i.error = ` + watchmanHeldSQL + ` AND a.session_id = i.session_id AND ` + watchmanAskWaitsSQL
 	if _, err := tx.Exec(`UPDATE owner_asks SET session_id = ? WHERE id IN (`+held+`)`, newID, oldID); err != nil {
 		return err //nolint:wrapcheck // wrapped by the caller
 	}
 	// The asks just moved: their held items follow them.
 	_, err := tx.Exec(`UPDATE watchman_items SET session_id = ?
 		WHERE session_id = ? AND ref_kind = 'ask' AND kind = 'handover' AND state = 'queued' AND error = `+watchmanHeldSQL+`
-		  AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND a.session_id = ? AND a.status = 'open')`,
+		  AND EXISTS (SELECT 1 FROM owner_asks a WHERE a.id = watchman_items.ref_id AND a.session_id = ? AND `+watchmanAskWaitsSQL+`)`,
 		newID, oldID, newID)
 	return err //nolint:wrapcheck // wrapped by the caller
 }
