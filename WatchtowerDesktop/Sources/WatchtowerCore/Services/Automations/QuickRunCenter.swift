@@ -39,7 +39,8 @@ package protocol AutomationRunNotifying {
 @Observable
 package final class QuickRunCenter {
     package enum Origin: Equatable, Sendable {
-        case palette, tray
+        /// `keys`: the key launcher (leader + a key sequence), watched like the palette.
+        case palette, tray, keys
     }
 
     package enum Outcome: Equatable, Sendable {

@@ -1,0 +1,275 @@
+import XCTest
+import GRDB
+@testable import WatchtowerCore
+import WatchtowerTestSupport
+
+/// The letter and digit keys by position (spec §3.2, D14).
+final class PhysicalKeyTests: XCTestCase {
+    func testTableRoundTrips() {
+        for label in "abcdefghijklmnopqrstuvwxyz0123456789" {
+            let code = PhysicalKey.keyCode(label: label)
+            XCTAssertNotNil(code, "\(label)")
+            XCTAssertEqual(code.flatMap(PhysicalKey.label(keyCode:)), label)
+        }
+        XCTAssertEqual(PhysicalKey.label(keyCode: 2), "d", "kVK_ANSI_D")
+        XCTAssertEqual(PhysicalKey.keyCode(label: "d"), 2)
+        XCTAssertNil(PhysicalKey.label(keyCode: 49), "Space")
+        XCTAssertNil(PhysicalKey.label(keyCode: 44), "Slash")
+        XCTAssertNil(PhysicalKey.label(keyCode: 122), "F1")
+        XCTAssertNil(PhysicalKey.keyCode(label: "в"), "a Cyrillic character has no key here")
+    }
+
+    func testComboDisplay() {
+        XCTAssertEqual(KeyCombo.defaultLeader.display, "⌥Space")
+        XCTAssertEqual(KeyCombo.quickCapture.display, "⌃⌥D")
+        XCTAssertEqual(KeyCombo(keyCode: 44, modifiers: KeyCombo.command | KeyCombo.shift).display, "⇧⌘/")
+    }
+}
+
+/// The key sequences and the leader in `UserDefaults` (spec §3.2, §6, §7).
+@MainActor
+final class AutomationKeySequencesTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private var suite = ""
+    private let path = "/tmp/acme/watchtower.db"
+
+    override func setUp() async throws {
+        try await super.setUp()
+        suite = "AutomationKeySequencesTests.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+        defaults = nil
+        try await super.tearDown()
+    }
+
+    private func store(_ path: String? = nil) -> AutomationKeySequences {
+        AutomationKeySequences(defaults: defaults, databasePath: path ?? self.path)
+    }
+
+    func testValidSequences() throws {
+        let keys = store()
+        for seq in ["r", "dt", "a1z"] {
+            try keys.set(seq, for: 1, names: [:])
+            XCTAssertEqual(keys.sequence(for: 1), seq)
+        }
+        try keys.set("D", for: 2, names: [:])
+        XCTAssertEqual(keys.sequence(for: 2), "d", "upper case is normalised")
+        for bad in ["", "abcd", "é", " ", "-"] {
+            XCTAssertThrowsError(try keys.set(bad, for: 3, names: [:]), bad) { error in
+                XCTAssertEqual(error as? KeySequenceError, .invalid, bad)
+            }
+        }
+        XCTAssertNil(keys.sequence(for: 3), "nothing written on a refusal")
+        try keys.set(nil, for: 2, names: [:])
+        XCTAssertNil(keys.sequence(for: 2), "nil clears")
+        XCTAssertEqual(KeySequenceError.invalid.message, "Use 1–3 letters or digits")
+    }
+
+    func testDuplicateAndPrefixRefused() throws {
+        let keys = store()
+        let names: [Int64: String] = [5: "Deploy test", 6: "Release"]
+        try keys.set("dt", for: 5, names: names)
+
+        XCTAssertThrowsError(try keys.set("dt", for: 6, names: names)) { error in
+            XCTAssertEqual(error as? KeySequenceError, .duplicate(name: "Deploy test"))
+            XCTAssertEqual((error as? KeySequenceError)?.message, "Already starts Deploy test")
+        }
+        XCTAssertThrowsError(try keys.set("d", for: 6, names: names)) { error in
+            XCTAssertEqual(error as? KeySequenceError, .prefix(short: "d", long: "dt", name: "Deploy test"))
+            XCTAssertEqual((error as? KeySequenceError)?.message, "d is the start of dt (Deploy test)")
+        }
+        XCTAssertThrowsError(try keys.set("dts", for: 6, names: names)) { error in
+            XCTAssertEqual(error as? KeySequenceError, .prefix(short: "dt", long: "dts", name: "Deploy test"))
+        }
+        try keys.set("ds", for: 6, names: names)
+        XCTAssertEqual(keys.all(), [5: "dt", 6: "ds"])
+        try keys.set("dt", for: 5, names: names)
+        XCTAssertEqual(keys.sequence(for: 5), "dt", "saving its own sequence again is no clash")
+    }
+
+    func testDeletedAutomationIsPruned() throws {
+        let keys = store()
+        let other = store("/tmp/other/watchtower.db")
+        try keys.set("a", for: 5, names: [:])
+        try keys.set("b", for: 6, names: [:])
+        try other.set("c", for: 6, names: [:])
+
+        keys.prune(keeping: [5])
+        XCTAssertEqual(keys.all(), [5: "a"])
+        XCTAssertEqual(other.all(), [6: "c"], "another database's keys are untouched")
+    }
+
+    func testLeaderDefaultsAndOff() throws {
+        let keys = store()
+        XCTAssertEqual(keys.leader, .defaultLeader, "absent = ⌥Space")
+
+        try keys.setLeader(nil)
+        XCTAssertNil(keys.leader)
+        XCTAssertEqual(defaults.string(forKey: AutomationKeySequences.leaderKey), "off")
+
+        XCTAssertThrowsError(try keys.setLeader(.quickCapture)) { error in
+            XCTAssertEqual(error as? KeySequenceError, .reservedLeader)
+            XCTAssertEqual((error as? KeySequenceError)?.message, "Used by Watchtower")
+        }
+        let palette = KeyCombo(keyCode: 15, modifiers: KeyCombo.control | KeyCombo.command)
+        let draftColumn = KeyCombo(keyCode: 29, modifiers: KeyCombo.option | KeyCombo.command)
+        let menuSave = KeyCombo(keyCode: 1, modifiers: KeyCombo.command)
+        let chatNumber = KeyCombo(keyCode: 20, modifiers: KeyCombo.command) // ⌘3 of "⌘1–⌘9"
+        for reserved in [palette, draftColumn, menuSave, chatNumber] {
+            XCTAssertThrowsError(try keys.setLeader(reserved), reserved.display) { error in
+                XCTAssertEqual(error as? KeySequenceError, .reservedLeader)
+            }
+        }
+        XCTAssertThrowsError(try keys.setLeader(KeyCombo(keyCode: 0, modifiers: 0))) { error in
+            XCTAssertEqual(error as? KeySequenceError, .leaderNeedsModifier)
+            XCTAssertEqual((error as? KeySequenceError)?.message, "Use ⌘, ⌃ or ⌥ with a key")
+        }
+        XCTAssertThrowsError(try keys.setLeader(KeyCombo(keyCode: 0, modifiers: KeyCombo.shift))) { error in
+            XCTAssertEqual(error as? KeySequenceError, .leaderNeedsModifier, "⇧ alone is not enough")
+        }
+        XCTAssertNil(keys.leader, "a refusal keeps the leader as it was")
+
+        let custom = KeyCombo(keyCode: 40, modifiers: KeyCombo.control | KeyCombo.option) // ⌃⌥K
+        try keys.setLeader(custom)
+        XCTAssertEqual(keys.leader, custom)
+        try keys.setLeader(.defaultLeader)
+        XCTAssertEqual(keys.leader, .defaultLeader)
+    }
+
+    func testHandEditedDuplicateKeepsLowestID() {
+        defaults.set(["\(path)|9": "r", "\(path)|5": "r", "\(path)|7": "rx", "\(path)|x": "q", "\(path)|8": "??"],
+                     forKey: AutomationKeySequences.sequencesKey)
+        let keys = store()
+        XCTAssertEqual(keys.all(), [5: "r"], "the lowest id keeps it; the malformed entries are ignored")
+        let names: [Int64: String] = [5: "Release"]
+        XCTAssertEqual(keys.conflict(for: 9, names: names), .duplicate(name: "Release"))
+        XCTAssertEqual(keys.conflict(for: 7, names: names), .prefix(short: "r", long: "rx", name: "Release"))
+        XCTAssertNil(keys.conflict(for: 5, names: names))
+        XCTAssertEqual(keys.sequence(for: 9), "r", "the losing entry stays stored")
+    }
+
+    /// The list's read prunes the sequences of automations whose row is gone.
+    func testViewModelReadPrunesDeletedAutomations() async throws {
+        let (pool, dbPath) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: dbPath) }
+        let (kept, gone) = try await pool.write { db -> (Int64, Int64) in
+            (try TestDatabase.insertAutomation(db, slug: "a", name: "A"),
+             try TestDatabase.insertAutomation(db, slug: "b", name: "B"))
+        }
+        let keys = store(dbPath)
+        try keys.set("a", for: kept, names: [:])
+        try keys.set("b", for: gone, names: [:])
+        try await pool.write { db in try db.execute(sql: "DELETE FROM automations WHERE id = ?", arguments: [gone]) }
+        let noSleep: (Duration) async -> Void = { _ in }
+        let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: FakeCLIRunner()), defaults: defaults,
+                                      sleep: noSleep)
+        vm.keySequences = keys
+        vm.refresh()
+        XCTAssertEqual(keys.all(), [kept: "a"])
+    }
+
+    // MARK: - Recording
+
+    private func recorder(_ id: Int64, clock: ConnectTestClock, names: [Int64: String] = [:]) -> KeySequenceRecorder {
+        KeySequenceRecorder(automationID: id, sequences: store(), names: { names }, clock: clock)
+    }
+
+    /// D14: the recorder sees key codes only — 2 and 17 are `d` `t` whatever
+    /// the layout typed (`в`, `е` on a Russian one).
+    func testPhysicalKeysIgnoreLayout() {
+        let clock = ConnectTestClock()
+        let rec = recorder(5, clock: clock)
+        rec.start()
+        rec.press(keyCode: 2)
+        rec.press(keyCode: 17)
+        rec.finish()
+        XCTAssertEqual(store().sequence(for: 5), "dt")
+        XCTAssertFalse(rec.isRecording)
+
+        rec.start()
+        rec.press(keyCode: 44) // Slash
+        XCTAssertEqual(rec.error, .notLetterOrDigit)
+        XCTAssertEqual(rec.keys, "/")
+        XCTAssertFalse(rec.isRecording)
+        XCTAssertEqual(store().sequence(for: 5), "dt", "a refused key saves nothing")
+    }
+
+    func testPauseEndsRecording() async {
+        let clock = ConnectTestClock()
+        let rec = recorder(5, clock: clock)
+        rec.start()
+        rec.press(keyCode: 13) // w
+        _ = await clock.sleepers(1, orAnswer: [Task<Int, Never>]())
+        clock.advance(by: .milliseconds(1400))
+        XCTAssertTrue(rec.isRecording, "not yet")
+        rec.press(keyCode: 15) // r: the pause starts over
+        _ = await clock.sleepers(1, orAnswer: [Task<Int, Never>]())
+        clock.advance(by: .milliseconds(1400))
+        XCTAssertTrue(rec.isRecording)
+        clock.advance(by: .milliseconds(100))
+        await rec.pauseTask?.value
+        XCTAssertFalse(rec.isRecording)
+        XCTAssertEqual(store().sequence(for: 5), "wr")
+    }
+
+    func testThirdKeyEndsAndEscCancels() {
+        let clock = ConnectTestClock()
+        let rec = recorder(5, clock: clock)
+        rec.start()
+        rec.press(keyCode: 0)
+        rec.press(keyCode: 18)
+        rec.press(keyCode: 6)
+        XCTAssertFalse(rec.isRecording, "three keys end it")
+        XCTAssertEqual(store().sequence(for: 5), "a1z")
+
+        rec.start()
+        rec.press(keyCode: 15)
+        rec.cancel()
+        XCTAssertEqual(store().sequence(for: 5), "a1z", "Esc saves nothing")
+        XCTAssertEqual(clock.sleeperCount, 0, "no timer left")
+
+        rec.clear()
+        XCTAssertNil(store().sequence(for: 5))
+    }
+
+    func testClashShownWithHolderName() throws {
+        try store().set("dt", for: 5, names: [:])
+        let rec = recorder(6, clock: ConnectTestClock(), names: [5: "Deploy test"])
+        rec.start()
+        rec.press(keyCode: 2)
+        rec.finish()
+        XCTAssertEqual(rec.error, .prefix(short: "d", long: "dt", name: "Deploy test"))
+        XCTAssertNil(store().sequence(for: 6))
+        let state = AutomationKeysRowState.make(sequence: nil, conflict: nil, recording: false, recorded: rec.keys,
+                                                error: rec.error, leader: .active(.defaultLeader))
+        XCTAssertEqual(state.chips, "d")
+        XCTAssertEqual(state.notice, .warning("d is the start of dt (Deploy test)"))
+    }
+
+    func testKeysRowStates() {
+        let leader = LeaderStatus.active(.defaultLeader)
+        let set = AutomationKeysRowState.make(sequence: "wr", conflict: nil, recording: false, recorded: "",
+                                              error: nil, leader: leader)
+        XCTAssertEqual(set, AutomationKeysRowState(chips: "w r", leader: "⌥Space", isRecording: false, notice: nil,
+                                                   canClear: true))
+        let recording = AutomationKeysRowState.make(sequence: nil, conflict: nil, recording: true, recorded: "dt",
+                                                    error: nil, leader: leader)
+        XCTAssertEqual(recording.chips, "d t ▏")
+        XCTAssertEqual(recording.notice, .hint("Press up to 3 keys · ↩ done · esc cancel"))
+        let taken = AutomationKeysRowState.make(sequence: "wr", conflict: nil, recording: false, recorded: "",
+                                                error: nil, leader: .taken(.defaultLeader))
+        XCTAssertNil(taken.leader)
+        XCTAssertEqual(taken.notice, .warning("⌥Space is taken by another app — change the leader in Settings"))
+        let off = AutomationKeysRowState.make(sequence: "wr", conflict: nil, recording: false, recorded: "",
+                                              error: nil, leader: .off)
+        XCTAssertEqual(off.notice, .warning("The leader key is off — turn it on in Settings"))
+        let clash = AutomationKeysRowState.make(sequence: "r", conflict: .duplicate(name: "Release"), recording: false,
+                                                recorded: "", error: nil, leader: leader)
+        XCTAssertEqual(clash.notice, .warning("Already starts Release"))
+        XCTAssertEqual(LeaderStatus.taken(.defaultLeader).settingsNotice, "Taken by another app — record another")
+        XCTAssertNil(LeaderStatus.off.settingsNotice)
+    }
+}

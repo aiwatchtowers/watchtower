@@ -405,6 +405,11 @@ final class DesignShotsTests: XCTestCase {
         try renderShots(CompanySetupShotFixtures.shots.filter { hints.contains($0.name) })
     }
 
+    /// The automation key launcher's shots alone (#2683 T6).
+    func testKeyLauncherShotsRender() throws {
+        try renderShots(KeyLauncherShotFixtures.shots)
+    }
+
     /// `DESKTOP_SHOTS_DIR`, made; the test is skipped without it.
     private func shotsDir() throws -> URL {
         guard let outputDir = ProcessInfo.processInfo.environment["DESKTOP_SHOTS_DIR"]

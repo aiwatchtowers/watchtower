@@ -167,14 +167,19 @@ extension AppState {
         return TrayRunAutomationMenu.sections(center.rows, now: now)
     }
 
-    /// A click on a tray item. A runnable row runs (a `confirm: true` one
+    /// A click on a tray item, or a key sequence in the key launcher
+    /// (`origin: .keys`, also windowless). A runnable row runs (a `confirm: true` one
     /// only after **Run** in an app-modal alert — the tray has no window,
     /// ruling R-P3-16); a row that opens something opens it in a main
     /// window brought forward; a refusal is shown in an alert.
-    func runAutomationFromTray(_ automationID: Int64, alerts: TrayAutomationAlerts? = nil) async {
+    func runAutomationFromTray(
+        _ automationID: Int64,
+        origin: QuickRunCenter.Origin = .tray,
+        alerts: TrayAutomationAlerts? = nil
+    ) async {
         guard let center = quickRunCenter, let row = center.rows.first(where: { $0.id == automationID }) else { return }
         let alerts = alerts ?? .live
-        switch await center.activate(row, origin: .tray) {
+        switch await center.activate(row, origin: origin) {
         case .started, .coalesced:
             break
         case .askFirst:

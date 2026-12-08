@@ -1,0 +1,38 @@
+import Foundation
+import WatchtowerCore
+
+/// The automation key launcher (spec §3.2): the leader hotkey opens a
+/// `KeyLauncherPanel` over any app with quick run's bound rows; a completed
+/// sequence goes through quick run like a tray click, with the launcher's origin.
+extension AppState {
+    /// The app's hotkey center: `TrayAppDelegate` sets it for the survivor
+    /// instance only, before `initialize()`, so tests and a duplicate
+    /// instance register no global hotkey.
+    static var hotKeyRegistrar: HotKeyRegistering?
+
+    /// The leader's controller over this database's sequences, registered
+    /// and following the defaults; `vm` prunes the sequences of deleted
+    /// automations. nil without a hotkey registrar.
+    func makeAutomationKeys(_ vm: AutomationsViewModel, databasePath: String) -> LeaderHotKeyController? {
+        guard let registrar = Self.hotKeyRegistrar else { return nil }
+        let sequences = AutomationKeySequences(defaults: .standard, databasePath: databasePath)
+        vm.keySequences = sequences
+        let keys = LeaderHotKeyController(registrar: registrar, sequences: sequences, defaults: .standard)
+        let panel = KeyLauncherPanelController()
+        panel.onActivate = { [weak self] row in
+            Task { await self?.runAutomationFromTray(row.id, origin: .keys) }
+        }
+        panel.onOpenAutomations = { [weak self] in self?.openAutomationsFromTray() }
+        keys.launcher = panel
+        keys.launcherRows = { [weak self] in self?.keyLauncherRows(sequences) ?? [] }
+        keys.start()
+        return keys
+    }
+
+    /// Quick run's rows re-read, the bound ones with their active sequences.
+    private func keyLauncherRows(_ sequences: AutomationKeySequences) -> [KeyLauncherRow] {
+        guard let center = quickRunCenter else { return [] }
+        center.reload()
+        return KeyLauncherRow.rows(center.rows, sequences: sequences.all())
+    }
+}

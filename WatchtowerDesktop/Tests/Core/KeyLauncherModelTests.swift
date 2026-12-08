@@ -1,0 +1,160 @@
+import XCTest
+import GRDB
+@testable import WatchtowerCore
+import WatchtowerTestSupport
+
+/// The key launcher's matcher (spec §3.2, §6 "Launcher" rows).
+@MainActor
+final class KeyLauncherModelTests: XCTestCase {
+    private static func row(
+        _ id: Int64,
+        _ name: String,
+        state: QuickRunRow.State = .runnable,
+        asksFirst: Bool = false
+    ) -> QuickRunRow {
+        QuickRunRow(id: id, name: name, group: .workbench(id: 1, name: "acme"), kind: .button,
+                    asksFirst: asksFirst, state: state, lastRun: nil)
+    }
+
+    private let release = row(1, "Release", asksFirst: true)
+    private let stage = row(2, "Deploy stage")
+    private let test = row(3, "Deploy test")
+    private let mail = row(4, "Mail digest", state: .disabled)
+
+    private func model() -> KeyLauncherModel {
+        KeyLauncherModel(rows: KeyLauncherRow.rows([release, stage, test, mail],
+                                                   sequences: [1: "r", 2: "ds", 3: "dt", 4: "m"]))
+    }
+
+    private func code(_ label: Character) -> UInt16 { PhysicalKey.keyCode(label: label) ?? .max }
+
+    private func states(_ model: KeyLauncherModel) -> [String: KeyLauncherModel.RowState] {
+        Dictionary(uniqueKeysWithValues: model.visible.map { ($0.sequence, model.state(of: $0)) })
+    }
+
+    func testPrefixHighlightsAndFullSequenceRuns() {
+        let model = model()
+        XCTAssertEqual(model.visible.map(\.sequence), ["ds", "dt", "m", "r"], "sorted by sequence")
+        XCTAssertNil(model.press(keyCode: code("d")))
+        XCTAssertEqual(model.typed, "d")
+        XCTAssertEqual(states(model), ["ds": .match(litCount: 1), "dt": .match(litCount: 1),
+                                       "r": .dimmed, "m": .dimmed])
+        XCTAssertEqual(model.selection, stage.id, "the first match is picked")
+        XCTAssertEqual(model.press(keyCode: code("t")), .activate(test))
+    }
+
+    /// D14: the model never sees characters — the same key codes match
+    /// while a Russian layout types `в` and `е`.
+    func testMatchesByKeyCode() {
+        let model = model()
+        XCTAssertNil(model.press(keyCode: 2)) // the key labelled В/D
+        XCTAssertEqual(model.press(keyCode: 17), .activate(test)) // Е/T
+    }
+
+    func testNoMatchKeepsTypedKeys() {
+        let model = model()
+        _ = model.press(keyCode: code("d"))
+        XCTAssertEqual(model.press(keyCode: code("x")), .shake)
+        XCTAssertEqual(model.typed, "d")
+        XCTAssertEqual(model.press(keyCode: 44), .shake, "a key that is not a letter or digit")
+        XCTAssertEqual(model.typed, "d")
+        XCTAssertEqual(model.shakes, 2)
+    }
+
+    func testBackspace() {
+        let model = model()
+        _ = model.press(keyCode: code("d"))
+        model.backspace()
+        XCTAssertEqual(model.typed, "")
+        XCTAssertNil(model.selection)
+        XCTAssertTrue(states(model).values.allSatisfy { $0 == .match(litCount: 0) })
+        model.backspace()
+        XCTAssertEqual(model.typed, "")
+    }
+
+    func testArrowsAndReturnPickRow() {
+        let model = model()
+        XCTAssertNil(model.confirm(), "nothing picked yet")
+        model.moveSelection(by: 1)
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.confirm(), .activate(test), "the second visible match")
+        model.moveSelection(by: 5)
+        XCTAssertEqual(model.selection, release.id, "clamped at the last")
+        model.moveSelection(by: -1)
+        XCTAssertEqual(model.selection, mail.id)
+
+        _ = model.press(keyCode: code("d"))
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.confirm(), .activate(test), "arrows move among the matches only")
+    }
+
+    func testCancelRunsNothing() {
+        let model = model()
+        _ = model.press(keyCode: code("d"))
+        XCTAssertEqual(model.cancel(), .close)
+    }
+
+    func testEmptyState() {
+        let model = KeyLauncherModel(rows: KeyLauncherRow.rows([release], sequences: [:]))
+        XCTAssertTrue(model.visible.isEmpty, "an unbound automation is not listed")
+        XCTAssertEqual(model.press(keyCode: code("r")), .shake)
+    }
+
+    func testRowDetail() {
+        let rows = KeyLauncherRow.rows([release, stage, mail, Self.row(5, "Notes", state: .running(runID: 9))],
+                                       sequences: [1: "r", 2: "ds", 4: "m", 5: "n"])
+        XCTAssertEqual(rows.map(\.detail), ["acme", "acme · disabled — ↩ opens it", "acme · ● running",
+                                            "acme · asks before it runs"])
+        let personal = KeyLauncherRow(row: QuickRunRow(id: 6, name: "Mail", group: .personal, kind: .manual,
+                                                       asksFirst: false, state: .runnable, lastRun: nil),
+                                      sequence: "q")
+        XCTAssertEqual(personal.detail, "Personal")
+    }
+
+    // MARK: - Through QuickRunCenter
+
+    /// A dimmed row's full sequence opens its card: `QuickRunCenter`'s
+    /// palette rule, with the launcher's origin; the CLI runs nothing. A
+    /// runnable one runs and is watched as `.keys`.
+    func testDimmedRowOpensCard() async throws {
+        let (pool, path) = try TestDatabase.createPool()
+        defer { TestDatabase.cleanup(path: path) }
+        let (disabled, notes) = try await pool.write { db -> (Int64, Int64) in
+            (try TestDatabase.insertAutomation(db, slug: "mail", name: "Mail digest", enabled: false),
+             try TestDatabase.insertAutomation(db, slug: "notes", name: "Notes"))
+        }
+        let runner = FakeCLIRunner(stdout: Data(#"{"run_id":1,"coalesced":false,"daemon_running":true}"#.utf8))
+        let cli = AutomationsCLI(runner: runner)
+        let noSleep: (Duration) async -> Void = { _ in }
+        let vm = AutomationsViewModel(dbPool: pool, cli: cli, sleep: noSleep)
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: cli, notifier: SilentNotifier())
+        center.reload()
+        let model = KeyLauncherModel(rows: KeyLauncherRow.rows(center.rows, sequences: [disabled: "m", notes: "n"]))
+
+        guard case let .activate(mailRow) = model.press(keyCode: code("m")) else { return XCTFail("m activates") }
+        let opened = await center.activate(mailRow, origin: .keys)
+        XCTAssertEqual(opened, .openedCard(disabled))
+        XCTAssertEqual(runner.invocations, [], "a dimmed row runs nothing")
+
+        guard case let .activate(notesRow) = model.press(keyCode: code("n")) else { return XCTFail("n activates") }
+        _ = try await pool.write { db in try TestDatabase.insertAutomationRun(db, automationID: notes, status: "queued") }
+        let started = await center.activate(notesRow, origin: .keys)
+        XCTAssertEqual(started, .started(runID: 1))
+        XCTAssertEqual(center.watched[1]?.origin, .keys)
+    }
+}
+
+@MainActor
+private final class SilentNotifier: AutomationRunNotifying {
+    func runFinished(
+        name: String,
+        status: AutomationRunStatus,
+        summary: String,
+        error: String,
+        automationID: Int64,
+        runID: Int64
+    ) {}
+    func automationDisabled(name: String, reason: String, automationID: Int64, runID: Int64?) {}
+    func automationsFailed(count: Int) {}
+    func automationsDisabled(count: Int) {}
+}

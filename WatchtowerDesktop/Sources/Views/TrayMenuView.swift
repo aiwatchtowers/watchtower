@@ -258,7 +258,7 @@ struct TrayMenuContent: View {
                 Button(WatchmanArmingCopy.trayHandAll, action: watchman.handAll).disabled(watchman.busy)
             }
             Divider()
-            // Shows the global ⌃⌥D (`GlobalHotKey`) beside the item (issue #288).
+            // Shows the global ⌃⌥D (`QuickCaptureHotKey`) beside the item (issue #288).
             Button("New Voice Idea", action: quickCaptureAction)
                 .keyboardShortcut("d", modifiers: [.control, .option])
             Divider()
