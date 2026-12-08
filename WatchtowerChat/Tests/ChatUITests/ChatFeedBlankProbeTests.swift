@@ -140,6 +140,16 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         budget.newConversation()
         XCTAssertTrue(budget.canRebuild)
         XCTAssertTrue(budget.canRepair)
+
+        // The last rebuild worked, rows stayed, then the pane came back blank: the restart keeps that credit.
+        for _ in 0..<3 { budget.rebuilt() }
+        budget.observe(blank: false, at: at(1000))
+        budget.restart(at: at(1300))
+        XCTAssertTrue(budget.canRebuild, "rows had stayed past settle before the restart")
+        for _ in 0..<3 { budget.rebuilt() }
+        budget.observe(blank: false, at: at(2000))
+        budget.restart(at: at(2100))
+        XCTAssertFalse(budget.canRebuild, "rows showed only briefly before the restart")
     }
 
     func testTheLineNamesWhereTheItemsSit() {

@@ -59,6 +59,7 @@ struct ChatFollowingScroll: View {
         mutating func observe(blank: Bool, at now: ContinuousClock.Instant) {
             guard blank else {
                 if clearSince == nil { clearSince = now }
+                creditSettledClear(at: now)
                 return
             }
             if let clearSince, now - clearSince >= settle {
@@ -66,6 +67,12 @@ struct ChatFollowingScroll: View {
                 rebuilds = 0
             }
             clearSince = nil
+        }
+
+        /// Rows that have stayed on screen past `settle` give the rebuilds back, whether the next event is a blank,
+        /// another clear check or a restart (which forgets how long they stayed).
+        private mutating func creditSettledClear(at now: ContinuousClock.Instant) {
+            if let clearSince, now - clearSince >= settle { rebuilds = 0 }
         }
 
         mutating func repaired() {
@@ -89,8 +96,10 @@ struct ChatFollowingScroll: View {
             rebuilds = 0
         }
 
-        /// Another conversation, the pane shown again or the app coming back: a new spell whatever came before.
-        mutating func restart() {
+        /// Another conversation, the pane shown again or the app coming back: a new spell whatever came before. Rows
+        /// that had stayed past `settle` by now still give the rebuilds back.
+        mutating func restart(at now: ContinuousClock.Instant = .now) {
+            creditSettledClear(at: now)
             repairs = 0
             clearSince = nil
         }
