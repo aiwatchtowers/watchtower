@@ -50,7 +50,7 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 
 ## 1. Data (migration 00224)
 
-Migration number agreed with #2730 (00222) and #2731 (00223). Three new tables,
+Migration number agreed with #2730 (00222) and #2731 (00223). Four new tables,
 no change to existing ones (no rebuild).
 
 ```sql
@@ -91,6 +91,14 @@ CREATE TABLE watchman_criterion_events (    -- append-only; the History and the 
   by           TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
 );
 CREATE INDEX watchman_criterion_events_target ON watchman_criterion_events(target_id, at);
+
+CREATE TABLE watchman_takebacks (            -- what Undo restores; one per session, kept 38 s
+  session_id  INTEGER PRIMARY KEY,
+  scope       TEXT NOT NULL,                 -- the deleted watchman_arming row
+  ref_id      INTEGER NOT NULL,
+  armed_by    TEXT NOT NULL,
+  taken_at    TEXT NOT NULL
+);
 ```
 
 Mirrored into `schema.sql`,
@@ -103,6 +111,7 @@ Mirrored into `schema.sql`,
 | `watchman_goals.goal`, the criteria texts and order | the hand-over sheet (CLI), Goal and criteria… (CLI), the phone (hub action), an Approved card of the Watchman chat, the orchestrator (`HandOver`, `Set`) | One transaction replaces the goal and the whole criteria list and bumps `revision`. Every writer passes the revision it read; a moved revision refuses the write with `ErrStale` and the writer reloads (D14). `HandOver` on a target with no goal yet passes revision 0. A criterion whose text is unchanged keeps its row and verdict; a changed or new one starts `open` and logs an `owner_edit` event. |
 | `watchman_criteria.verdict/why/evidence/judged_at` | the judge only (D3) | Compare-and-set: the judge read `revision` R; it writes only `WHERE target_id=? AND revision=R`. An owner edit in between makes the judge's write a no-op; the next trigger judges again. |
 | `watchman_arming` | the owner (CLI, hub, `HandOver`, `TakeBack`), goal reached (§5), `PruneWatchmanArming` | Goal reached deletes the arming rows of every session armed on the target (and the target's own row), each only if its `armed_at` is the one the judge read (a Take back + Undo in between re-armed it with a new `armed_at` and wins). |
+| `watchman_takebacks` | `TakeBack` (insert or replace, same transaction as the delete), `UndoTakeBack` (delete, same transaction as the restore), `watchman_upkeep` prune (rows older than 38 s), a new hand-over of the session (deletes its row) | Each write is one transaction with the arming change it belongs to; Undo after a prune or a new hand-over finds no row and is refused ("Too late to undo"). |
 | the Watchman chat messages (one conversation per goal) | owner turns (chat engine, turn lock), the twin's decision lines (§4), the goal-reached report (§5) | Plain inserts ordered by `created_at`; a decision line never takes the turn lock and never edits a turn's row. |
 
 **Failures.** Every write is one transaction: a crash mid-write leaves the old
@@ -118,8 +127,8 @@ imports). Functions, each one transaction:
 - `Get(ctx, d, targetID) (Goal, error)` — goal, revision, criteria with verdicts.
 - `Set(ctx, d, SetRequest{TargetID, Goal, Criteria []string, By, Revision int}) (Goal, error)` — refuses `ErrStale` when the revision moved since the caller read it ("Changed elsewhere — reload"); refuses an empty goal or an empty criteria list (D15).
 - `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it (D2a); `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `SetWatchmanProjectSettingTx` only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the project's Watchman is off (#2730), the session is not an agent session or is finished.
-- `TakeBack(ctx, d, sessionID, origin) (TakeBackResult, error)` — `DeleteWatchmanArming`; returns the deleted row so Undo can restore it. Keeps the goal, criteria and instruction.
-- `UndoTakeBack(ctx, d, row ArmingRow) error` — reinserts the row Take back deleted (§4); no goal check.
+- `TakeBack(ctx, d, sessionID, origin) (TakeBackResult, error)` — `DeleteWatchmanArming` and, in the same transaction, a copy of the deleted row with `taken_at` into `watchman_takebacks`. Keeps the goal, criteria and instruction.
+- `UndoTakeBack(ctx, d, sessionID) error` — reads the session's `watchman_takebacks` row and reinserts it as an arming row (§4); no goal check.
 - `GoalBoard(ctx, d, workbenchID) ([]GoalRow, error)` — one query for the workbench: per target with a goal its goal, met/total, state (working / stuck / goal reached / learning), the armed sessions. For #2731.
 - `Progress(ctx, d, workbenchID, sessionID) (Progress, error)` — the Progress screen (§6).
 - `Draft(ctx, provider, source) (goal string, criteria []string, error)` — the drafting call (§3); `source` is the target's text and intent, or for a session without a target its title and first owner prompt.
@@ -222,13 +231,15 @@ no chat, no decision lines, no judge — exactly phase 2. No new screen.
 
 **Take back** (menu) → `TakeBack`; the strip and pane return; a toast
 "Session is yours · Undo" for 8 s; Undo runs `watchman arm --undo-take-back
---session N --armed-at T` → `watchmangoal.UndoTakeBack`, which reinserts the
-deleted row (scope, ref_id, armed_by, a new armed_at) only if the session has no
-arming row now; the instruction was kept. It is a restore, not a hand-over, so
+--session N` (the phone: hub action `watchman_undo_take_back {session_id}`) →
+`watchmangoal.UndoTakeBack`, which reads the copy Take back stored in
+`watchman_takebacks` (scope, ref_id, armed_by, taken_at) and, in one
+transaction, reinserts it with a new armed_at and deletes the copy — only if the
+session has no arming row now; the instruction was kept. It is a restore, not a hand-over, so
 the goal rule does not apply to it (a legacy goal-less session gets its arming
 back as it was). It is refused, with the reason in the toast, when the project's
 Watchman was turned off meanwhile, the session finished, or more than 8 s plus
-a 30 s grace passed since the Take back.
+a 30 s grace passed since `taken_at` (or the copy is gone).
 
 ## 5. Judging and goal reached
 
@@ -380,7 +391,7 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 | Armed pane shows only the Watchman view; ⌃` disabled; Take back restores the remembered mode | `WorkspaceLayoutTests.testArmedSessionPaneIsWatchman`, `testTakeBackRestoresMode` |
 | Pane flips on an arming change made elsewhere | `WatchmanCenterTests.testArmingObservationFlipsPane` |
 | Take back toast and Undo | `WatchmanArmingTests.testTakeBackUndoRearms`, `testUndoRefusalShown` |
-| Undo restores the deleted row, also for a legacy goal-less session; refused when project off / session finished / expired / already armed | `TestUndoTakeBack_RestoresGoallessLegacy`, `TestUndoTakeBack_Refusals` |
+| Undo restores the deleted row, also for a legacy goal-less session; refused when project off / session finished / expired / already armed | `TestUndoTakeBack_RestoresGoallessLegacy`, `TestUndoTakeBack_Refusals`, `TestTakeBack_StoresCopyInSameTx`, `TestUpkeep_PrunesOldTakebacks` |
 | Sheet: draft fills, failure leaves fields, late draft dropped | `WatchmanArmSheetTests.testDraftFills`, `testDraftFailureKeepsFields`, `testLateDraftDropped` |
 | Journal session filter | `WatchmanJournalQueriesTests.testNightsFilterBySession` |
 | Phone slice and actions | `TestWatchmanSessionSlice_*`, `TestHubWatchmanHandOver_*`; Kit `WatchmanSessionViewModelTests` |
