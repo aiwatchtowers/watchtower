@@ -105,6 +105,35 @@ package enum SessionLanes {
         place: SessionPlace,
         exists: (String) -> Bool
     ) -> [String] {
+        roots(
+            runRoots: runRoots(records, runStart: runStart), workbenchFolder: workbenchFolder,
+            resolvedWorkbenchFolder: resolvedWorkbenchFolder, place: place, exists: exists
+        )
+    }
+
+    /// The distinct `normalized` roots, sorted, last seen at or after
+    /// `runStart` (none without a readable one): the half of `roots` that
+    /// parses stamps, so a caller works it out once per ledger read
+    /// (`SessionWorkSnapshot`) instead of on every render.
+    package static func runRoots(_ records: [Record], runStart: String?) -> [String] {
+        guard let start = runStart.flatMap(SessionAgentStatus.parseStamp) else { return [] }
+        var roots: Set<String> = []
+        for record in records {
+            guard let seen = SessionAgentStatus.parseStamp(record.seenAt), seen >= start else { continue }
+            roots.insert(normalized(record.root))
+        }
+        return roots.sorted()
+    }
+
+    /// `roots` over the run's roots `runRoots` already picked: those that
+    /// still exist and are not the agent's own checkout, in their order.
+    package static func roots(
+        runRoots: [String],
+        workbenchFolder: String,
+        resolvedWorkbenchFolder: String? = nil,
+        place: SessionPlace,
+        exists: (String) -> Bool
+    ) -> [String] {
         var held = [workbenchFolder] + (resolvedWorkbenchFolder.map { [$0] } ?? [])
         switch place {
         case .unknown: return []
@@ -112,15 +141,7 @@ package enum SessionLanes {
         case let .worktree(_, root, _): held.append(root.path)
         case let .removed(_, path): held.append(path)
         }
-        guard let start = runStart.flatMap(SessionAgentStatus.parseStamp) else { return [] }
-        var roots: Set<String> = []
-        for record in records {
-            guard let seen = SessionAgentStatus.parseStamp(record.seenAt), seen >= start else { continue }
-            let root = normalized(record.root)
-            guard !held.contains(where: { isWithin($0, root) }) else { continue }
-            roots.insert(root)
-        }
-        return roots.filter(exists).sorted()
+        return runRoots.filter { root in !held.contains { isWithin($0, root) } && exists(root) }
     }
 
     /// The lexical spelling `roots` compares and returns (and so the one

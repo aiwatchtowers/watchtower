@@ -12,7 +12,14 @@ struct LogsSettings: View {
     @State private var fileSizeText: String?
     @State private var loadTask: Task<Void, Never>?
 
-    private let workspaceDir = Self.resolveWorkspaceDir()
+    /// The selected log's path, resolved by `loadLog()` (on appear, on a
+    /// tab switch, on Reload): the body reads only this, never the disk.
+    @State private var resolvedLogPath: String?
+
+    /// Resolved on demand, not stored: the Logs window's content is built on
+    /// every `WatchtowerApp.body` pass, and a stored property read the
+    /// config file each time even with the window closed.
+    private var workspaceDir: String? { Self.resolveWorkspaceDir() }
     private let pageSize = 200
     private let loadMoreThreshold = 5
 
@@ -112,7 +119,7 @@ struct LogsSettings: View {
                 Image(systemName: "doc.richtext")
             }
             .help("Open in Default Editor")
-            .disabled(logPath(for: selectedLog) == nil)
+            .disabled(resolvedLogPath == nil)
 
             Button {
                 revealInFinder()
@@ -137,7 +144,7 @@ struct LogsSettings: View {
                 Image(systemName: "doc.text")
                     .font(.largeTitle)
                     .foregroundStyle(.quaternary)
-                Text(logPath(for: selectedLog).map { "No content in \($0)" } ?? "Log file not found")
+                Text(resolvedLogPath.map { "No content in \($0)" } ?? "Log file not found")
                     .foregroundStyle(.secondary)
             }
             Spacer()
@@ -181,8 +188,9 @@ struct LogsSettings: View {
 
     private func loadLog() {
         loadTask?.cancel()
+        resolvedLogPath = logPath(for: selectedLog)
 
-        guard let path = logPath(for: selectedLog) else {
+        guard let path = resolvedLogPath else {
             logLines = []
             totalLineCount = 0
             hasMore = false
@@ -207,7 +215,7 @@ struct LogsSettings: View {
     }
 
     private func loadMore() {
-        guard hasMore, !isLoadingMore, let path = logPath(for: selectedLog) else { return }
+        guard hasMore, !isLoadingMore, let path = resolvedLogPath else { return }
 
         isLoadingMore = true
         let currentCount = logLines.count
@@ -313,11 +321,15 @@ struct LogsSettings: View {
         }
     }
 
+    /// Opens the log as it is on disk now. The screen's path is the last
+    /// load's: a log that has gone since is loaded again, so the screen
+    /// says it is not there (and Open turns off) instead of nothing happening.
     private func openInEditor() {
-        if let path = logPath(for: selectedLog) {
-            let url = URL(fileURLWithPath: path)
-            NSWorkspace.shared.open(url)
+        guard let path = logPath(for: selectedLog) else {
+            loadLog()
+            return
         }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
     private static func resolveWorkspaceDir() -> String? {
