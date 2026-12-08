@@ -1,18 +1,18 @@
-# Automations: a hotkey per automation and a start form (Mac and iPhone)
+# Automations: keyboard launcher (leader + keys) and a start form (Mac and iPhone)
 
 **Target:** board #2683 (group #2682). **Plan approved in:** ask #2163.
 **Feature note:** `docs/features/automations.md` (updated by Task 9). **Contracts:** `docs/inventory/automations.md` AUTO-06, AUTO-09 (amended, see "Guard tests").
 
 ## Goal
 
-1. The owner binds a global hotkey to any automation on the Mac. Pressing it from any app starts that automation the way the ⌃⌘R palette does.
+1. On the Mac a global leader key (default ⌥Space) opens a which-key launcher over any app; one to three keys bound on an automation's card start it the way the ⌃⌘R palette does.
 2. A recipe may declare a **start form** (`inputs:` in its frontmatter). Every manual run, on the Mac and on the iPhone, first shows the form as a popup. The values reach the script as `trigger.input`. The owner gets the form by asking the authoring chat for one ("I need a start form with a project picker and a note"), and the chat writes the `inputs:` block.
 
 ## Decisions
 
 - D1 One plan for hotkeys and the start form; the form ships on the Mac and the iPhone together — ask #2163.
-- D2 A hotkey is a Mac setting stored per automation, not in the recipe; it is outside `approval_hash` — conversation (proposal accepted in ask #2163).
-- D3 Hotkeys are global (Carbon `RegisterEventHotKey`, no Accessibility permission) — conversation (ask #2163).
+- D2 Key sequences and the leader are Mac settings, not in the recipe; outside `approval_hash` — ask #2163.
+- D3 Only the leader is a global hotkey (Carbon `RegisterEventHotKey`, no Accessibility permission) — ask #2163, ask #2170.
 - D4 The form schema lives in the recipe's frontmatter (`inputs:`), is part of `approval_hash`; the values are not — ask #2163.
 - D5 A run with input is never coalesced with another run — ask #2163.
 - D6 Schedule, event and sync runs use the fields' defaults; a `required` field without a `default` on such a recipe is a parse error — ask #2163.
@@ -20,7 +20,7 @@
 - D8 A rerun shows the form prefilled with the original run's values — ask #2166.
 - D9 The editor's Dry run shows the same form when the recipe has inputs — follows from D1's "every manual run".
 - D10 A new (non-rerun) form always opens with the recipe's defaults — ask #2166.
-- D11 Hotkey model (direct combos vs a vim-style leader + key sequence with a which-key HUD) — pending ask #2170; section 3.2 is rewritten from its answer.
+- D11 Leader + key sequences only (no per-automation combos), default leader ⌥Space, up to 3 keys with prefix groups, a ⌘K-like launcher on top that highlights the matching rows — ask #2170.
 - D13 Style-guide exception: the start form is a floating panel with up to 10 fields, while the guide allows a sheet only for "a one-field form" — the owner approves this exception in this spec's review (reason in 3.1).
 - D12 A run that reaches the daemon without input on a recipe whose required field has no default ends `failed`/`input` before the script; every manual entry point refuses it earlier — closes the gap D6 leaves for manual and reply runs.
 
@@ -77,20 +77,22 @@ inputs:
 ### 3.1 The start form panel
 
 - **Why a floating panel, not a `PanelSplit` side panel:** the style guide allows a sheet for a short blocking flow — a confirmation or a one-field form; a form of up to 10 fields is an exception, D13. The start form is that: it replaces today's confirm dialog and must appear over any app when a hotkey is pressed, where no Watchtower window exists to host a side panel. It holds at most 10 fields and nothing to browse.
-- **Mockup:** [`docs/design/mockups/automation-start-form/index.html`](../../design/mockups/automation-start-form/index.html) — the Mac panel (light and dark, with an inline error) and the iPhone sheet. Before merge the panel and the card's Hotkey row are registered in `DesignShotCatalog` on fixture data and their shots go to the owner as a review ask (T5, T6); the iPhone sheet's shots come from `make mobile-shots` (T9).
+- **Mockup:** [`docs/design/mockups/automation-start-form/index.html`](../../design/mockups/automation-start-form/index.html) — the Mac form panel (light and dark, with an inline error), the key launcher, the card's Keys row and the iPhone sheet. Before merge the form panel, the launcher and the Keys row are registered in `DesignShotCatalog` on fixture data and their shots go to the owner as a review ask (T5, T6); the iPhone sheet's shots come from `make mobile-shots` (T9).
 - `AutomationStartFormPanel`: an `NSPanel` (`.nonactivatingPanel`, floating, centred on the active screen, Spotlight-like) holding a SwiftUI form built from `inputs_json`, design kit components only. Title = the automation's name; under it the description's first paragraph (the text today's confirm dialog shows). Buttons **Cancel** (Esc) and **Run** (↩; ⌘↩ inside a textarea). Run stays disabled while a required field is empty; the CLI validator is still the judge and its message is shown inline under the form.
 - **One gate for every manual path.** A new `AutomationRunLauncher` (WatchtowerCore + an App-side presenter) wraps `AutomationsCLI.run`. `QuickRunCenter.launch` (palette, tray, hotkey) and `AutomationsViewModel.runNow` (card Run now, workbench ⚡ menu, Inbox Run Now) call it instead of `cli.run`. For a recipe with inputs it shows the panel and runs `automations run <id> --input <json> --json` on Run; without inputs it behaves exactly as today (same args — the existing run-args tests stay as they are).
 - **Confirm:** for a `confirm: true` recipe with inputs, the form is the confirmation (one step, not a dialog then a form). Without inputs, today's dialog/alert stays.
 - **Editor Dry run (D9):** the same panel, then `dry-run --input`.
 - Cancel or quitting the app drops the typed values; nothing is queued. A new form opens with defaults (D10); a rerun's form is prefilled from the original run (D8).
 
-### 3.2 Hotkeys
+### 3.2 Hotkeys — a leader and key sequences (D11)
 
-- **Storage:** `UserDefaults` key `automations.hotkeys`, a map `<database path>|<automation id>` → `{keyCode, modifiers}` (the same keying as `AutomationFailureWatch`). Entries of automations whose row is gone are pruned on the next read of `AutomationQueries.allIDs` (same rule as the failure state).
-- **Recorder:** a "Hotkey" row on the automation card: **Record** captures the next key press through a *local* `NSEvent` monitor (no TCC), **Clear** removes it. A combo follows D11. Refused at record time with a message: a combo another automation holds ("Already runs <name>"), ⌃⌥D (Quick Capture), ⌃⌘R (Run Automation…), ⌥⌘0 and the app's other menu shortcuts (`KeyboardShortcutsView`'s list).
-- **Registry:** `GlobalHotKey` becomes one shared Carbon dispatcher (`GlobalHotKeyCenter`): one application event handler, one signature, a distinct `EventHotKeyID.id` per binding, dispatch by id. Quick Capture's ⌃⌥D becomes one of its bindings (same behaviour). `AutomationHotKeys` keeps the bindings in step with the map and the database on every `AutomationsViewModel` read and on `UserDefaults` change.
-- **Press:** brings nothing forward by itself; it calls `QuickRunCenter.activate(row, origin: .hotkey)` — the palette's rules: a runnable row runs (through the form when it has inputs, which comes up over the current app), a dimmed one (unconfirmed, disabled, unreadable) opens its card in the main window, an active run opens the run. The finish notice fires as for palette runs.
-- **Taken by another app:** `RegisterEventHotKey` fails → the card's Hotkey row says "Taken by another app — pick another" and the binding stays stored but inactive; it is retried at the next launch.
+Vim-style: one global **leader** opens a which-key launcher; one to three keys after it start an automation. There are no per-automation global combos.
+
+- **Leader:** one global hotkey, default **⌥Space**, changed or turned off in Settings → Automations ("Leader key", a recorder row; at least one of ⌘ ⌃ ⌥ plus a non-modifier key; ⌃⌥D and the app's menu shortcuts refused). Stored in `UserDefaults` `automations.leaderKey` (`{keyCode, modifiers}` or `off`). Registered through `GlobalHotKeyCenter`: `GlobalHotKey` becomes one shared Carbon dispatcher (one application event handler, one signature, a distinct `EventHotKeyID.id` per binding, dispatch by id); Quick Capture's ⌃⌥D is its other binding, unchanged in behaviour.
+- **Sequences:** a "Keys" row on the automation card: 1–3 characters from `a–z 0–9`, typed into a small field (no recorder needed — the characters are what the launcher matches), **Clear** removes them. Stored in `UserDefaults` `automations.keySequences`, a map `<database path>|<automation id>` → `"dt"` (the keying of `AutomationFailureWatch`; entries whose automation row is gone are pruned on the next `AutomationQueries.allIDs` read). Refused at save, with the holder's name: the same sequence ("Already starts <name>") or a prefix either way ("d" next to "dt": "d is the start of dt (<name>)") — a prefix is a **group**, not a binding.
+- **The launcher (`KeyLauncherPanel`)**, like the ⌘K Go-to palette in look: a floating non-activating `NSPanel` that can become key, at the top centre of the active screen, over any app; design-kit components; mockup in the same file. Rows = every bound automation, sorted by sequence: key chips (`d` `t`), the automation's name, its workbench or "Personal", the palette's status hints ("asks before it runs", "needs your confirmation first", "disabled", "● running"). Typing a key **highlights** the rows whose sequence starts with what was typed (the typed part of each chip lit) and dims the rest; a group shows its members together. The full sequence of one runnable row runs it at once: the launcher closes and the run goes through `QuickRunCenter.activate(row, origin: .hotkey)` — the start form when the recipe has inputs, the confirm question for `confirm: true`, the finish notice. A dimmed row's full sequence opens its card in the main window (palette rule); an active run opens the run. ↑↓ and ↩ also pick a row, ⌫ removes the last typed key, Esc / a click outside / the leader again close it; a key that matches nothing leaves the typed keys as they were and shakes the field. No timeout. No bindings yet: "No key sequences yet — set Keys on an automation's card" with **Open Automations**.
+- **Why the launcher needs no Accessibility permission:** only the leader is a global hotkey; the keys after it go to our own key panel, read with a local key handler.
+- **Leader taken by another app** (⌥Space is used by some assistants): `RegisterEventHotKey` fails → Settings' Leader row and every card's Keys row say "⌥Space is taken by another app — change the leader in Settings"; it is retried at each launch and on a Settings change.
 
 ## 4. The iPhone
 
@@ -115,9 +117,12 @@ inputs:
 | Daemon down | Run queued while the daemon is stopped | Starts when the daemon does (unchanged) | covered by `TestAuto09_RunCommandOnlyQueues` + input round-trip (T3) |
 | Daemon crash mid-run | Waiting/running run resumes | Replay rebuilds `trigger.input` from the row | `TestReplay_KeepsTriggerInput` (T2) |
 | Two presses with different values | Second press while first queued | Two rows, never merged | `TestRun_InputIsNeverCoalesced` (T1) |
-| Hotkey | Combo held by another app | Row says so, binding inactive, retried at launch | `AutomationHotKeysTests.testRegisterFailureIsShown` (T6) |
-| Hotkey | Automation deleted | Binding unregistered, entry pruned | `AutomationHotKeysTests.testDeletedAutomationIsPruned` (T6) |
-| Hotkey | Automation disabled / unconfirmed | Opens its card | `AutomationHotKeysTests.testDimmedRowOpensCard` (T6) |
+| Leader | Held by another app | Settings and Keys rows say so; retried at launch and on change | `LeaderHotKeyTests.testRegisterFailureIsShown` (T6) |
+| Keys | Same sequence or a prefix of another | Refused at save with the holder's name | `AutomationKeySequencesTests.testDuplicateAndPrefixRefused` (T6) |
+| Keys | Automation deleted | Entry pruned, row gone from the launcher | `AutomationKeySequencesTests.testDeletedAutomationIsPruned` (T6) |
+| Launcher | Typed keys | Matching rows highlighted; a full unique sequence runs; no match keeps the typed keys | `KeyLauncherModelTests.testPrefixHighlightsAndFullSequenceRuns`, `testNoMatchKeepsTypedKeys` (T6) |
+| Launcher | Disabled / unconfirmed / running | Opens the card / the run | `KeyLauncherModelTests.testDimmedRowOpensCard` (T6) |
+| Launcher | Esc, click outside, leader again | Closes, nothing runs | `KeyLauncherModelTests.testCancelRunsNothing` (T6) |
 | Phone | Old phone, required field without default | Refused, "update" message | `TestAutomationRunWithoutInputNeedsDefaults` (T7) |
 | Phone | Offline, recipe changed before apply | Refused with validator message | `TestAutomationRunInputValidatedOnApply` (T7) |
 | CLI `run`, no `--input` | Required field without default | Non-zero exit, "needs its start form", no row | `TestAutomationsCLI_RunWithoutInputNeedsRequired` (T3) |
@@ -135,7 +140,7 @@ inputs:
 - `automations.inputs_json`: written only by the indexer, from the recipe file (single writer; a rescan of an edited file replaces it).
 - `automation_runs.input_json`: written once, at insert, by `EnqueueAutomationRun` (callers: CLI `run`/`dry-run`, hub handler, tower RunNow with `NULL`). Never updated. No race: each submit is its own row (D5).
 - The recipe file vs a queued run: the claim-time check against the snapshot decides; the file never wins over the snapshot.
-- `automations.hotkeys` (UserDefaults): written only by the card's recorder on the Mac (and the pruning on read). Two windows recording at once: last write wins; the registry re-syncs on the `UserDefaults` change, and the losing card shows the winner's combo on its next render. Two bindings to the same combo cannot coexist: the recorder refuses a held combo, and the registry, on a map that holds a duplicate (hand-edited defaults), keeps the lowest automation id and reports the other as "Already runs <name>".
+- `automations.keySequences` and `automations.leaderKey` (UserDefaults): written only by the card's Keys row and the Settings Leader row on the Mac (plus pruning on read). Two windows saving at once: last write wins; the launcher and the registry re-read on the `UserDefaults` change. A map that still holds a duplicate or prefix pair (hand-edited defaults) keeps the lowest automation id's sequence active and shows the other's row as "Already starts <name>".
 
 ## 8. Guard tests
 
@@ -174,7 +179,7 @@ Two inventory texts change: AUTO-06 (inputs is a hashed field) and AUTO-09 (a ru
 - T3 CLI `run`/`dry-run --input`, `show`/`runs` keys, rerun copies input.
 - T4 Desktop model: `inputs_json` read, `AutomationRunLauncher` with the input path, `StartFormPrefill`.
 - T5 Desktop start form panel wired into QuickRunCenter, runNow, editor Dry run, prefill/rerun; `DesignShotCatalog` entries + owner review ask with the shots.
-- T6 Hotkeys: `GlobalHotKeyCenter`, recorder on the card, registry, pruning; `DesignShotCatalog` entry for the Hotkey row.
+- T6 Keyboard launcher: `GlobalHotKeyCenter`, leader setting, Keys row on the card, `KeyLauncherPanel` + model, pruning; `DesignShotCatalog` entries for the launcher and the Keys row (go to the owner with T5's shots).
 - T7 Hub: slice `inputs` (workbench automations and Inbox Run Now cards), handler `input`, `inbox.act run_now` input, D12 refusals.
 - T8 Authoring: skill section + example; `splice` keeps `inputs`/`artifacts`.
 - T9 iPhone: Kit model + params, the sheet (automations list and Inbox Run Now), wiring tests, `make mobile-shots` of the sheet.
