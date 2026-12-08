@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 @testable import WatchtowerCore
 
 /// One workbench's in-memory index (spec §7): files and symbols applied
@@ -145,6 +146,38 @@ final class WorkbenchCodeIndexTests: XCTestCase {
         XCTAssertEqual(index.files, ["c.swift"], "the done line pruned what the run did not list")
         XCTAssertEqual(index.filesRevision, 3, "c.swift joined and the prune at the done line: one bump each, as in place")
         XCTAssertEqual(index.symbols(named: "A"), [])
+    }
+
+    /// A full run publishes a batch per interval and most change symbols only: such a batch is a change for a reader
+    /// of symbols, but none for a reader of the file list, its revision or the rules error — those are mirrored only
+    /// when they differ. A batch that adds a file is a change for the file list.
+    func testABatchThatChangesOnlySymbolsIsNoChangeForTheFileList() async {
+        let index = WorkbenchCodeIndex()
+        index.applyIndexLines([file("a.swift"), file("b.swift")], from: .update)
+        let builder = index.makeFullRunBuilder(publishInterval: .zero)
+
+        guard let symbolsOnly = await builder.apply([file("a.swift", [symbol("A", .class, "a.swift")])]) else {
+            return XCTFail("a zero interval publishes every chunk")
+        }
+        let listChanged = ChangeFlag()
+        withObservationTracking {
+            _ = index.files
+            _ = index.filesRevision
+            _ = index.rulesError
+        } onChange: { listChanged.set() }
+        let symbolsChanged = ChangeFlag()
+        withObservationTracking { _ = index.symbols(named: "A") } onChange: { symbolsChanged.set() }
+        index.publish(symbolsOnly)
+        XCTAssertEqual(index.symbols(named: "A").map(\.path), ["a.swift"], "the batch was applied")
+        XCTAssertTrue(symbolsChanged.isSet, "a reader of symbols follows every batch")
+        XCTAssertFalse(listChanged.isSet, "the file list, its revision and the rules error were not written")
+
+        guard let added = await builder.apply([file("c.swift")]) else { return XCTFail("a zero interval publishes every chunk") }
+        let filesChanged = ChangeFlag()
+        withObservationTracking { _ = index.files } onChange: { filesChanged.set() }
+        index.publish(added)
+        XCTAssertTrue(filesChanged.isSet, "a new file is a change of the list")
+        XCTAssertEqual(index.files, ["a.swift", "b.swift", "c.swift"])
     }
 
     /// The CLI writes a line per file, so a chunk is about one file: the builder holds lines back and publishes at
@@ -386,4 +419,12 @@ final class WorkbenchCodeIndexTests: XCTestCase {
             return .file(CodeIndexFileResult(file: path, lang: "swift", symbols: symbols))
         }
     }
+}
+
+/// Set from an observation's `onChange`, which may run off the main actor.
+private final class ChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
