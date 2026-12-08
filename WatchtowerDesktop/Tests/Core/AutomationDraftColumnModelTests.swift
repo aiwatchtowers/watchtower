@@ -384,8 +384,11 @@ final class AutomationDraftColumnModelTests: XCTestCase {
 
     // MARK: - AUTO-06: the pinned Changed row (ask #486)
 
+    /// Every hashed field present: a living recipe with a start form.
     private static let livingFields = #"{"trigger":"schedule: 0 9 * * 1-5","missed":"skip","concurrency":"1","#
-        + #""artifacts":"living","budget":{"tokens":40000,"minutes":5}}"#
+        + #""artifacts":"living","budget":{"tokens":40000,"minutes":5},"#
+        + #""inputs":[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT"},"#
+        + #"{"key":"days","label":"Days back","type":"number","default":7}]}"#
 
     /// One change of each hashed field as Go writes it.
     private static let oneChange: [AutomationHashedField: String] = [
@@ -397,7 +400,8 @@ final class AutomationDraftColumnModelTests: XCTestCase {
         .missed: #"{"field":"missed","old":"run_once","new":"skip"}"#,
         .budget: #"{"field":"budget_tokens","old":"20000","new":"40000"}"#,
         .concurrency: #"{"field":"concurrency","old":"2","new":"1"}"#,
-        .artifacts: #"{"field":"artifacts","old":"feed","new":"living"}"#
+        .artifacts: #"{"field":"artifacts","old":"feed","new":"living"}"#,
+        .inputs: #"{"field":"inputs","old":"[]","new":"[{\"key\":\"days\",\"label\":\"Days back\",\"type\":\"number\"}]"}"#
     ]
 
     private func edit(changing fields: [AutomationHashedField], known: Bool = true) throws -> AutomationDraftColumnModel {
@@ -483,14 +487,40 @@ final class AutomationDraftColumnModelTests: XCTestCase {
         XCTAssertEqual(Set(look.items.compactMap(\.field)), Set(AutomationHashedField.allCases))
         XCTAssertTrue(look.items.contains { $0.text == AutomationDraftColumnModel.scriptLine })
         XCTAssertEqual(new.confirmationRow(on: .schedule)?.items.compactMap(\.field),
-                       [.scope, .permissions, .outputs, .script])
+                       [.scope, .permissions, .outputs, .script, .inputs])
         XCTAssertEqual(new.confirmationRow(on: .collects)?.items.compactMap(\.field),
-                       [.scope, .trigger, .missed, .budget, .concurrency, .artifacts])
+                       [.scope, .trigger, .missed, .budget, .concurrency, .artifacts, .inputs])
+        XCTAssertEqual(look.items.last?.text, "Start form: Project, Days back")
 
         let odd = model(validated: try validated(changes: #"[{"field":"retention","old":"1","new":"2"}]"#,
                                                  fields: Self.livingFields),
                         confirmedText: Self.confirmed, isNew: false)
         XCTAssertEqual(odd.confirmationRow(on: .schedule)?.items.map(\.text), ["retention 1 → 2"])
+    }
+
+    /// `fields.inputs` (hashed only when the recipe has a start form,
+    /// AUTO-06) is a pinned-row line on every step; a recipe without a form
+    /// (the key absent, or `[]`) confirms none, so the row has no such line.
+    func testStartFormLineOnlyWithAForm() throws {
+        let withForm = model(validated: try validated(fields: Self.livingFields))
+        for step in AutomationEditorStep.allCases {
+            let row = try XCTUnwrap(withForm.confirmationRow(on: step), "\(step)")
+            XCTAssertEqual(row.items.filter { $0.field == .inputs }.map(\.text), ["Start form: Project, Days back"])
+        }
+        let noKey = Self.livingFields.replacingOccurrences(of: #","inputs":["#, with: #","nothing":["#)
+        let empty = Self.livingFields.replacingOccurrences(
+            of: #""inputs":[{"key":"project","label":"Project","type":"select","options":["WT","OPS"],"default":"WT"},"#
+                + #"{"key":"days","label":"Days back","type":"number","default":7}]"#,
+            with: #""inputs":[]"#)
+        XCTAssertNotEqual(empty, Self.livingFields, "the fixture's form was replaced")
+        for fields in [noKey, empty] {
+            let plain = model(validated: try validated(fields: fields))
+            for step in AutomationEditorStep.allCases {
+                XCTAssertFalse(plain.confirmationRow(on: step)?.items.contains { $0.field == .inputs } ?? false)
+                XCTAssertEqual(plain.visibleFields(on: step), Set(AutomationHashedField.allCases).subtracting([.inputs]))
+            }
+        }
+        XCTAssertEqual(AutomationHashedField(changeField: "inputs"), .inputs)
     }
 
     /// AUTO-06/D26 guard: at a press on any step, the screen says *which*

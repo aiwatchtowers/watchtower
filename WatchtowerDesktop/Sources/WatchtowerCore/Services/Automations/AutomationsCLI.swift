@@ -9,8 +9,9 @@ import Foundation
 package struct AutomationsCLI {
     // swiftlint:disable:next type_name
     package enum Op: Equatable, Sendable {
-        case run(Int64, rerunOf: Int64? = nil)
-        case dryRun(Int64)
+        /// `input`: the start form's values (`--input`, last); nil = none given.
+        case run(Int64, rerunOf: Int64? = nil, input: [String: StartFormValue]? = nil)
+        case dryRun(Int64, input: [String: StartFormValue]? = nil)
         case show(Int64)
         /// The recipe text travels on stdin (`validate -`, #604 S6).
         case validate(slug: String, against: Int64?, workbench: Int64? = nil)
@@ -46,7 +47,7 @@ package struct AutomationsCLI {
         case trackInstruction(Int)
         /// The owner's Dry run in the editor's Look step: the recipe text on
         /// stdin, dry-run in memory as `draft_automation` does (owner only).
-        case preview(slug: String?, workbench: Int64?, builtin: String?)
+        case preview(slug: String?, workbench: Int64?, builtin: String?, input: [String: StartFormValue]? = nil)
         /// Marks `save_automation` proposal `actionID` applied after its
         /// draft was saved as automation `automationID` (ask #1985).
         case settleDraft(actionID: Int64, automationID: Int64, contentHash: String)
@@ -68,12 +69,12 @@ package struct AutomationsCLI {
     // swiftlint:disable:next cyclomatic_complexity
     package static func args(_ op: Op) -> [String] {
         switch op {
-        case let .run(id, rerunOf):
+        case let .run(id, rerunOf, input):
             var out = ["automations", "run", String(id)]
             if let rerunOf { out += ["--rerun-of", String(rerunOf)] }
-            return out + ["--json"]
-        case let .dryRun(id):
-            return ["automations", "dry-run", String(id), "--json"]
+            return out + ["--json"] + inputArgs(input)
+        case let .dryRun(id, input):
+            return ["automations", "dry-run", String(id), "--json"] + inputArgs(input)
         case let .show(id):
             return ["automations", "show", String(id), "--json"]
         case let .validate(slug, against, workbench):
@@ -132,16 +133,22 @@ package struct AutomationsCLI {
             return ["tracks", "start", String(trackID), "--json"]
         case let .trackInstruction(trackID):
             return ["tracks", "instruction", String(trackID), "--text-file", "-"]
-        case let .preview(slug, workbench, builtin):
+        case let .preview(slug, workbench, builtin, input):
             var out = ["automations", "preview", "--stdin", "--json"]
             if let slug { out += ["--slug", slug] }
             if let workbench { out += ["--workbench", String(workbench)] }
             if let builtin { out += ["--builtin", builtin] }
-            return out
+            return out + inputArgs(input)
         case let .settleDraft(actionID, automationID, contentHash):
             return ["actions", "settle-draft", String(actionID), "--automation", String(automationID),
                     "--content-hash", contentHash, "--json"]
         }
+    }
+
+    /// `--input <values as one JSON object, keys sorted>`; nothing when nil
+    /// (the CLI then uses the fields' defaults).
+    private static func inputArgs(_ input: [String: StartFormValue]?) -> [String] {
+        input.map { ["--input", StartFormValue.json($0)] } ?? []
     }
 
     /// `install-template NAME [--workbench ID] [--param KEY=VALUE]…`, params
@@ -156,14 +163,17 @@ package struct AutomationsCLI {
         return out
     }
 
-    /// `rerunOf` repeats one failed (or interrupted) run of `id`.
-    package func run(_ id: Int64, rerunOf: Int64? = nil) async throws -> RunResult {
-        try await decode(.run(id, rerunOf: rerunOf))
+    /// `rerunOf` repeats one failed (or interrupted) run of `id`; `input` is
+    /// the start form's values (an explicit `--input` wins over the rerun's
+    /// copy, D8).
+    package func run(_ id: Int64, rerunOf: Int64? = nil, input: [String: StartFormValue]? = nil) async throws
+        -> RunResult {
+        try await decode(.run(id, rerunOf: rerunOf, input: input))
     }
 
     /// The owner's Dry run of a saved automation: it calls a model.
-    package func dryRun(_ id: Int64) async throws -> DryRunResult {
-        let data = try await runner.runModel(args: Self.args(.dryRun(id)), origin: .owner)
+    package func dryRun(_ id: Int64, input: [String: StartFormValue]? = nil) async throws -> DryRunResult {
+        let data = try await runner.runModel(args: Self.args(.dryRun(id, input: input)), origin: .owner)
         return try JSONDecoder().decode(DryRunResult.self, from: data)
     }
 
@@ -289,10 +299,15 @@ package struct AutomationsCLI {
     /// runner's stdin path, which registers the launch with
     /// `OwnerConfirmGrants`, so the CLI's owner confirmation (AGENT-07) is
     /// granted without a window. Cancelling the calling task terminates it.
-    package func preview(text: String, slug: String?, workbench: Int64?, builtin: String?) async throws
-        -> AutomationDraftEntry.Result {
+    package func preview(
+        text: String,
+        slug: String?,
+        workbench: Int64?,
+        builtin: String?,
+        input: [String: StartFormValue]? = nil
+    ) async throws -> AutomationDraftEntry.Result {
         let data = try await runner.runModel(
-            args: Self.args(.preview(slug: slug, workbench: workbench, builtin: builtin)),
+            args: Self.args(.preview(slug: slug, workbench: workbench, builtin: builtin, input: input)),
             origin: .owner, timeout: nil, stdin: Data(text.utf8))
         return try JSONDecoder().decode(AutomationDraftEntry.Result.self, from: data)
     }
@@ -450,6 +465,9 @@ extension AutomationsCLI {
             /// per key, kept current); "" from an older CLI, which knows only
             /// feed.
             package let artifacts: String
+            /// `inputs`: the draft's start form (hashed only when present,
+            /// AUTO-06); `[]` when the key is absent — no form.
+            package let inputs: [StartFormField]
 
             /// Every field present: what the column needs to show them all.
             package var isComplete: Bool {
@@ -463,9 +481,10 @@ extension AutomationsCLI {
                 concurrency = try c.decodeIfPresent(String.self, forKey: .concurrency) ?? ""
                 budget = try c.decodeIfPresent(Budget.self, forKey: .budget)
                 artifacts = try c.decodeIfPresent(String.self, forKey: .artifacts) ?? ""
+                inputs = try c.decodeIfPresent([StartFormField].self, forKey: .inputs) ?? []
             }
 
-            private enum CodingKeys: String, CodingKey { case trigger, missed, concurrency, budget, artifacts }
+            private enum CodingKeys: String, CodingKey { case trigger, missed, concurrency, budget, artifacts, inputs }
         }
 
         /// The validated text is `ok` and every hashed field can be shown

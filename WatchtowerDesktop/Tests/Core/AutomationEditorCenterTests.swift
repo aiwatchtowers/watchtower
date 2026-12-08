@@ -1121,6 +1121,19 @@ final class AutomationEditorCenterTests: XCTestCase {
             ["Cards new each run → kept current"])
     }
 
+    /// `inputs` is hashed when the recipe has a start form (AUTO-06): adding,
+    /// changing or removing the form reads in words ("[]" = no form).
+    func testConfirmSheetNamesTheInputsChange() {
+        let form = #"[{"key":"days","label":"Days back","type":"number","default":7}]"#
+        let other = #"[{"key":"days","label":"Days back","type":"number","default":14}]"#
+        XCTAssertEqual(
+            AutomationChangePresentation.lines([AutomationChange(field: "inputs", old: form, new: other),
+                                                AutomationChange(field: "inputs", old: "[]", new: form),
+                                                AutomationChange(field: "inputs", old: form, new: "[]")],
+                                               known: true, confirmedBefore: true),
+            ["Start form changed", "Start form added", "Start form removed"])
+    }
+
     func testConfirmSheetUnknownChangesSaysSo() {
         XCTAssertEqual(AutomationChangePresentation.lines([], known: false, confirmedBefore: true),
                        ["What changed is not known — review the whole recipe"])

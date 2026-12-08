@@ -86,6 +86,9 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
     package let builtinID: String?
     package let overridden: Bool
     package let builtinBaseHash: String
+    /// The start form (`inputs_json`, migration 00222, as the indexer wrote
+    /// it); `[]` without one.
+    package let inputs: [StartFormField]
 
     package var isBuiltin: Bool { origin == .builtin }
 
@@ -119,7 +122,8 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
         origin: Origin = .owner,
         builtinID: String? = nil,
         overridden: Bool = false,
-        builtinBaseHash: String = ""
+        builtinBaseHash: String = "",
+        inputs: [StartFormField] = []
     ) {
         self.id = id
         self.slug = slug
@@ -151,6 +155,7 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
         self.builtinID = builtinID
         self.overridden = overridden
         self.builtinBaseHash = builtinBaseHash
+        self.inputs = inputs
     }
 
     package init(row: Row) throws {
@@ -186,6 +191,8 @@ package struct Automation: FetchableRecord, Identifiable, Equatable, Sendable {
         builtinID = row["builtin_id"]
         overridden = row["overridden"] ?? false
         builtinBaseHash = row["builtin_base_hash"] ?? ""
+        // A schema before 00222 has no column: no form.
+        inputs = StartFormField.decodeList(row["inputs_json"])
     }
 
     /// "Needs your confirmation" (spec §2.5): a parsed, present recipe whose
@@ -261,6 +268,10 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
     package let queuedAt: Date?
     package let startedAt: Date?
     package let finishedAt: Date?
+    /// The start form's values the run was queued with (`input_json`,
+    /// migration 00221); nil when none were given (schedule, event, sync,
+    /// reply, a recipe without a form).
+    package let input: [String: StartFormValue]?
 
     package init(
         id: Int64,
@@ -283,7 +294,8 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
         summary: String = "",
         queuedAt: Date? = nil,
         startedAt: Date? = nil,
-        finishedAt: Date? = nil
+        finishedAt: Date? = nil,
+        input: [String: StartFormValue]? = nil
     ) {
         self.id = id
         self.automationID = automationID
@@ -306,6 +318,7 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
         self.queuedAt = queuedAt
         self.startedAt = startedAt
         self.finishedAt = finishedAt
+        self.input = input
     }
 
     package init(row: Row) throws {
@@ -334,6 +347,7 @@ package struct AutomationRun: FetchableRecord, Identifiable, Equatable, Sendable
         queuedAt = AutomationDates.parse(row["queued_at"])
         startedAt = AutomationDates.parse(row["started_at"])
         finishedAt = AutomationDates.parse(row["finished_at"])
+        input = StartFormValue.decodeObject(row["input_json"])
     }
 
     package var totalTokens: Int64 { inputTokens + outputTokens }

@@ -122,6 +122,10 @@ package enum AutomationChangePresentation {
                 + scopeWords(change.new, workbenchName: workbenchName)
         case "artifacts":
             return "Cards \(artifactsWords(change.old)) → \(artifactsWords(change.new))"
+        case "inputs":
+            // The form as JSON ("[]" = none): whether it came or went is the news.
+            return change.old == "[]" ? "Start form added" : change.new == "[]" ? "Start form removed"
+                : "Start form changed"
         default:
             return "\(change.field) \(change.old) → \(change.new)"
         }

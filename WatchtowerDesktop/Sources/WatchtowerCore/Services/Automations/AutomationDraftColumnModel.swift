@@ -356,6 +356,10 @@ package struct AutomationDraftColumnModel: Equatable, Sendable {
                 : "Up to \(concurrency) runs at a time")
         ]
         if let artifacts { items.append(Item(field: .artifacts, text: "Inbox cards: " + artifacts)) }
+        // Hashed only when the recipe has a start form (no form, no line).
+        if !fields.inputs.isEmpty {
+            items.append(Item(field: .inputs, text: "Start form: " + fields.inputs.map(\.label).joined(separator: ", ")))
+        }
         return items
     }
 

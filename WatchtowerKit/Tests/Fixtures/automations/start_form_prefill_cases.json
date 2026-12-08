@@ -1,0 +1,505 @@
+{
+  "_comment": "StartFormPrefill.values(schema:from:) cases (spec section 2, prefill rule). Written by the Mac's StartFormPrefillTests (Task 4); the Kit's StartFormPrefillTests read the same file. remembered null = a new form (the defaults).",
+  "cases": [
+    {
+      "name": "no remembered values: the defaults",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": null,
+      "want": {
+        "project": "WT",
+        "dry": true,
+        "days": 7
+      }
+    },
+    {
+      "name": "remembered values that still fit are taken",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "project": "OPS",
+        "note": "line one\nline two",
+        "dry": false,
+        "days": 30.5
+      },
+      "want": {
+        "project": "OPS",
+        "note": "line one\nline two",
+        "dry": false,
+        "days": 30.5
+      }
+    },
+    {
+      "name": "a key no longer in the form is dropped",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "gone": "x",
+        "project": "OPS"
+      },
+      "want": {
+        "project": "OPS",
+        "dry": true,
+        "days": 7
+      }
+    },
+    {
+      "name": "a select value whose option is gone falls back to the default",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "project": "ACME"
+      },
+      "want": {
+        "project": "WT",
+        "dry": true,
+        "days": 7
+      }
+    },
+    {
+      "name": "a number above max falls back to the default",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "days": 120
+      },
+      "want": {
+        "project": "WT",
+        "dry": true,
+        "days": 7
+      }
+    },
+    {
+      "name": "a number below min falls back to the default",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "days": 0
+      },
+      "want": {
+        "project": "WT",
+        "dry": true,
+        "days": 7
+      }
+    },
+    {
+      "name": "a string of exactly 4096 bytes fits",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "note": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      },
+      "want": {
+        "project": "WT",
+        "dry": true,
+        "days": 7,
+        "note": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+      }
+    },
+    {
+      "name": "a string over 4096 bytes is dropped (bytes, not characters)",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "note": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀a"
+      },
+      "want": {
+        "project": "WT",
+        "dry": true,
+        "days": 7
+      }
+    },
+    {
+      "name": "type changed: a number on what is now a toggle takes the toggle's default",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "toggle",
+          "default": false
+        }
+      ],
+      "remembered": {
+        "project": "OPS",
+        "days": 7
+      },
+      "want": {
+        "project": "OPS",
+        "days": false
+      }
+    },
+    {
+      "name": "type changed: a string on a number field takes the default",
+      "schema": [
+        {
+          "key": "project",
+          "label": "Project",
+          "type": "select",
+          "options": [
+            "WT",
+            "OPS"
+          ],
+          "default": "WT",
+          "required": true
+        },
+        {
+          "key": "note",
+          "label": "Note",
+          "type": "textarea"
+        },
+        {
+          "key": "dry",
+          "label": "Only draft, do not send",
+          "type": "toggle",
+          "default": true
+        },
+        {
+          "key": "days",
+          "label": "Days back",
+          "type": "number",
+          "default": 7,
+          "min": 1,
+          "max": 90
+        }
+      ],
+      "remembered": {
+        "days": "7"
+      },
+      "want": {
+        "project": "WT",
+        "dry": true,
+        "days": 7
+      }
+    },
+    {
+      "name": "a line break does not fit a one-line text field",
+      "schema": [
+        {
+          "key": "title",
+          "label": "Title",
+          "type": "text",
+          "default": "Weekly"
+        }
+      ],
+      "remembered": {
+        "title": "a\nb"
+      },
+      "want": {
+        "title": "Weekly"
+      }
+    },
+    {
+      "name": "a one-line text value fits",
+      "schema": [
+        {
+          "key": "title",
+          "label": "Title",
+          "type": "text",
+          "default": "Weekly"
+        }
+      ],
+      "remembered": {
+        "title": "Monthly"
+      },
+      "want": {
+        "title": "Monthly"
+      }
+    },
+    {
+      "name": "required with neither a remembered value nor a default stays absent",
+      "schema": [
+        {
+          "key": "ticket",
+          "label": "Ticket",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "remembered": null,
+      "want": {}
+    },
+    {
+      "name": "an empty remembered value does not fill a required field",
+      "schema": [
+        {
+          "key": "ticket",
+          "label": "Ticket",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "remembered": {
+        "ticket": ""
+      },
+      "want": {}
+    },
+    {
+      "name": "a required field takes its remembered value",
+      "schema": [
+        {
+          "key": "ticket",
+          "label": "Ticket",
+          "type": "text",
+          "required": true
+        }
+      ],
+      "remembered": {
+        "ticket": "ACME-12"
+      },
+      "want": {
+        "ticket": "ACME-12"
+      }
+    }
+  ]
+}
