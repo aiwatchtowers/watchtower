@@ -373,3 +373,68 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertEqual(SpecReviewPresentation.loopBadge(entries[1]).title, "Concern · Disputed")
     }
 }
+
+/// Cards say each thing once (spec 2026-12-08 §2).
+@MainActor
+final class SpecReviewCardTextTests: XCTestCase {
+    private func agreement(status: String = "differs", note: String = "", source: String, anchor: String?) throws -> SpecReviewChapterFinding {
+        let anchorJSON = anchor.map { #","where":{"heading":"Storage","quote":"\#($0)"}"# } ?? ""
+        let json = #"{"key":"ag:1","text":"Title","status":"\#(status)","note":"\#(note)","#
+            + #""source":{"kind":"decisions","ref":"","quote":"\#(source)","speaker":"agent"}\#(anchorJSON)}"#
+        return .agreement(try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(json.utf8)))
+    }
+
+    func testReviewerNoteIdOnlyIsHidden() {
+        let hidden = { SpecReviewPresentation.reviewerNote($0) }
+        XCTAssertNil(hidden("D4.").shown)
+        XCTAssertEqual(hidden("D4.").refLabel, "D4")
+        XCTAssertEqual(hidden("ask #12").refLabel, "ask #12")
+        XCTAssertEqual(hidden("#7").refLabel, "#7")
+        XCTAssertNil(hidden("").shown)
+        XCTAssertNil(hidden("  ").refLabel)
+    }
+
+    func testReviewerNoteWithWordsStays() {
+        XCTAssertEqual(SpecReviewPresentation.reviewerNote("D4 says the values are not hashed").shown,
+                       "D4 says the values are not hashed")
+        XCTAssertNil(SpecReviewPresentation.reviewerNote("D4 says the values are not hashed").refLabel)
+        XCTAssertEqual(SpecReviewPresentation.reviewerNote("Title").shown, "Title")
+    }
+
+    func testDiffersCardKeepsBothQuotes() throws {
+        let quotes = SpecReviewPresentation.cardQuotes(for: try agreement(source: "Hash it", anchor: "Store raw"))
+        XCTAssertEqual(quotes.map(\.quote), ["Store raw", "Hash it"])
+        XCTAssertEqual(quotes.first?.label, "The document says · Storage")
+    }
+
+    func testSameQuoteShownOnce() throws {
+        let plain = SpecReviewPresentation.cardQuotes(for: try agreement(source: "Same", anchor: "Same"))
+        XCTAssertEqual(plain.count, 1)
+        let labelled = SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4.", source: "Same", anchor: "Same"))
+        XCTAssertEqual(labelled.count, 1)
+        XCTAssertTrue(labelled[0].label.hasSuffix(" · D4"))
+    }
+
+    func testAgreementWithoutAnchorShowsSourceAlone() throws {
+        let quotes = SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4", source: "Only", anchor: nil))
+        XCTAssertEqual(quotes.count, 1)
+        XCTAssertEqual(quotes[0].label, "Decisions · D4")
+    }
+
+    func testNoQuotesNoLabelCrash() throws {
+        XCTAssertTrue(SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4", source: "", anchor: nil)).isEmpty)
+    }
+
+    func testCardHeadPutsChipsAboveTitle() {
+        XCTAssertEqual(SpecReviewPresentation.cardHeadLayout, .chipsAbove)
+    }
+
+    func testAsAgreedIsCompactAndHasNoFixInLoop() throws {
+        XCTAssertTrue(SpecReviewPresentation.isCompact(try agreement(status: "as_agreed", source: "a", anchor: "a")))
+        XCTAssertFalse(SpecReviewPresentation.isCompact(try agreement(source: "a", anchor: "b")))
+        let loop = SpecReviewCardActions.buttons(for: .asAgreed, commentOnly: true)
+        XCTAssertFalse(loop.contains(.fix))
+        XCTAssertEqual(loop, [.discuss])
+        XCTAssertEqual(SpecReviewCardActions.buttons(for: .actionable, commentOnly: true), [.fix, .discuss])
+    }
+}

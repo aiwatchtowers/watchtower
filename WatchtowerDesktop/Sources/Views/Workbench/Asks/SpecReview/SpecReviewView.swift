@@ -340,6 +340,45 @@ enum SpecReviewPresentation {
         return ranked.map { ($0, counts[$0] ?? 0) }
     }
 
+    /// How a finding card's head is laid out: the chips on their own line,
+    /// the title below at the card's full width.
+    enum CardHeadLayout { case chipsAbove, chipsBeside }
+    static let cardHeadLayout = CardHeadLayout.chipsAbove
+
+    /// A note that is only a reference ("D4.", "ask #12", "#7") says nothing
+    /// the source quote's label cannot: it is hidden and its id returned.
+    static func reviewerNote(_ note: String) -> (shown: String?, refLabel: String?) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return (nil, nil) }
+        let pattern = #"^(D\d+|ask #\d+|#\d+)\.?$"#
+        guard trimmed.range(of: pattern, options: .regularExpression) != nil else { return (note, nil) }
+        return (nil, trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed)
+    }
+
+    /// The quotes a card shows: the anchor's first, then the source's only
+    /// when its words differ; an agreement with no anchor shows the source
+    /// alone. An id-only reviewer note becomes a label on the first quote.
+    static func cardQuotes(for finding: SpecReviewChapterFinding) -> [(label: String, quote: String)] {
+        var quotes: [(label: String, quote: String)] = []
+        var anchorQuote: String?
+        if let anchor = finding.anchor, !anchor.quote.isEmpty {
+            anchorQuote = anchor.quote
+            quotes.append((anchor.heading.isEmpty ? "The document says" : "The document says · \(anchor.heading)", anchor.quote))
+        }
+        if let source = finding.sourceQuote, !source.quote.isEmpty, source.quote != anchorQuote {
+            quotes.append(source)
+        }
+        if let ref = reviewerNote(finding.reviewerNote).refLabel, !quotes.isEmpty {
+            quotes[0].label += " · \(ref)"
+        }
+        return quotes
+    }
+
+    /// An As agreed finding is one row, not a card.
+    static func isCompact(_ finding: SpecReviewChapterFinding) -> Bool {
+        cardKind(for: finding) == .asAgreed
+    }
+
     /// The label over an agreement's source quote. Only the owner's own
     /// words are "What you said"; anything else is named by where it came from.
     static func sourceLabel(_ source: SpecReviewResult.Source) -> String {

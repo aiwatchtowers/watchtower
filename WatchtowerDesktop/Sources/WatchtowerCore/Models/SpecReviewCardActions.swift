@@ -32,6 +32,13 @@ package enum SpecReviewCardButton: Sendable {
 /// Spec 2026-11-08 §2's table: the buttons each kind of card offers, in
 /// the order they are drawn.
 package enum SpecReviewCardActions {
+    /// The buttons of an unmarked card. A finished author loop takes Fix
+    /// and Discuss only, and never Fix on an As agreed card (nothing to fix).
+    package static func buttons(for kind: SpecReviewCardKind, commentOnly: Bool) -> [SpecReviewCardButton] {
+        guard commentOnly else { return buttons(for: kind) }
+        return kind == .asAgreed ? [.discuss] : [.fix, .discuss]
+    }
+
     package static func buttons(for kind: SpecReviewCardKind) -> [SpecReviewCardButton] {
         switch kind {
         case .asAgreed: [.discuss, .notUseful]

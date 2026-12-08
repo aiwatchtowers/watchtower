@@ -5,33 +5,39 @@ import ChatUI
 /// One finding of a chapter (spec §7): its badge and text, where it comes
 /// from (the owner's words only when the source is the owner's), what the
 /// document says, the reviewer's note, then the buttons its kind offers
-/// (spec 2026-11-08 §2) and its Discuss thread, open or folded.
+/// (spec 2026-11-08 §2) and its Discuss thread, open or folded. Each thing
+/// is said once: one quote when the source and the anchor match, the
+/// reviewer's note only when it says more than an id; an As agreed finding
+/// is one compact row.
 struct SpecReviewFindingCard: View {
     let model: SpecReviewModel
     let finding: SpecReviewChapterFinding
     @State private var thread = SpecReviewThreadVisibility.auto
+    @State private var quotesOpen = false
     @Environment(\.specReviewThreads) private var threads
 
     var body: some View {
+        if SpecReviewPresentation.isCompact(finding) {
+            compact
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         let kind = SpecReviewPresentation.cardKind(for: finding)
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                SpecReviewChips(
-                    severity: finding.severity,
-                    kind: SpecReviewPresentation.badge(for: finding),
-                    origin: kind == .fromDiscussion ? SpecReviewPresentation.fromDiscussionBadge : nil
-                )
-                Text(text).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+        let reviewerNote = SpecReviewPresentation.reviewerNote(finding.reviewerNote).shown
+        return VStack(alignment: .leading, spacing: Spacing.regular) {
+            chips(kind)
+            Text(text).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            ForEach(SpecReviewPresentation.cardQuotes(for: finding), id: \.label) {
+                SpecReviewQuote(label: $0.label, quote: $0.quote)
             }
-            if let source, !source.quote.isEmpty {
-                SpecReviewQuote(label: source.label, quote: source.quote)
+            if let reviewerNote {
+                SpecReviewQuote(label: "Reviewer", quote: reviewerNote, quoted: false)
             }
-            if let anchor, !anchor.quote.isEmpty {
-                SpecReviewQuote(label: anchor.heading.isEmpty ? "The document says" : "The document says · \(anchor.heading)",
-                                quote: anchor.quote)
-            }
-            if !note.text.isEmpty {
-                SpecReviewQuote(label: note.label, quote: note.text, quoted: false)
+            if let assistant = assistantNote {
+                SpecReviewQuote(label: "Assistant", quote: assistant, quoted: false)
             }
             if case let .blindSpot(spot) = finding, let evidence = spot.evidence, !evidence.path.isEmpty {
                 Text(evidence.line > 0 ? "\(evidence.path):\(evidence.line)" : evidence.path)
@@ -55,6 +61,71 @@ struct SpecReviewFindingCard: View {
         .card()
     }
 
+    /// An As agreed finding as one row: chip, text, quiet Discuss and Not
+    /// useful, and a disclosure for its quotes. Once marked, the usual
+    /// controls take the buttons' place.
+    private var compact: some View {
+        let mark = model.marks[finding.key]?.state
+        let unmarked = mark == nil || mark == .viewed
+        return VStack(alignment: .leading, spacing: Spacing.regular) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+                Button { quotesOpen.toggle() } label: {
+                    Image(systemName: quotesOpen ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: IconSize.chevron)
+                }
+                .buttonStyle(.plain)
+                .help(quotesOpen ? "Hide the quotes" : "Show the quotes")
+                chips(.asAgreed)
+                Text(text).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.small)
+                if unmarked {
+                    if threads != nil {
+                        Button("Discuss") { thread = .discussed }.buttonStyle(.kitQuiet).fixedSize()
+                    }
+                    Button("Not useful") { Task { await model.mark(finding.key, .notUseful) } }
+                        .buttonStyle(.kitQuiet)
+                        .fixedSize()
+                }
+            }
+            .controlSize(.small)
+            .disabled(model.isAnswering)
+            if quotesOpen {
+                VStack(alignment: .leading, spacing: Spacing.regular) {
+                    ForEach(SpecReviewPresentation.cardQuotes(for: finding), id: \.label) {
+                        SpecReviewQuote(label: $0.label, quote: $0.quote)
+                    }
+                }
+                .padding(.leading, IconSize.chevron + Spacing.compact)
+            }
+            if !unmarked {
+                SpecReviewMarkControls(
+                    model: model,
+                    key: finding.key,
+                    kind: .asAgreed,
+                    commentOnly: model.isLoop,
+                    onDiscuss: threads == nil ? nil : { thread = .discussed }
+                )
+            }
+            SpecReviewCardThreadSection(key: finding.key, visibility: $thread)
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.regular)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+    }
+
+    private func chips(_ kind: SpecReviewCardKind) -> some View {
+        FlowLayout(spacing: Spacing.small) {
+            SpecReviewChips(
+                severity: finding.severity,
+                kind: SpecReviewPresentation.badge(for: finding),
+                origin: kind == .fromDiscussion ? SpecReviewPresentation.fromDiscussionBadge : nil
+            )
+        }
+    }
+
     private var text: String {
         switch finding {
         case let .agreement(f): f.text
@@ -64,20 +135,17 @@ struct SpecReviewFindingCard: View {
         }
     }
 
-    /// Where it comes from, labelled: an agreement's source, or what a
-    /// thread finding quotes — the owner's own words, or the document (shown
-    /// unless it is the anchor's quote, which the card shows anyway).
-    private var source: (label: String, quote: String)? {
-        switch finding {
-        case let .agreement(f): f.source.map { (SpecReviewPresentation.sourceLabel($0), $0.quote) }
-        case let .fromDiscussion(f) where f.quote.source == "thread": ("What you said in the discussion", f.quote.text)
-        case let .fromDiscussion(f) where f.quote.text != f.anchor?.quote: ("The document says", f.quote.text)
-        default: nil
-        }
+    /// The text of a finding the assistant wrote in a thread (its title
+    /// heads the card).
+    private var assistantNote: String? {
+        guard case let .fromDiscussion(f) = finding, !f.title.isEmpty, !f.text.isEmpty else { return nil }
+        return f.text
     }
+}
 
-    private var anchor: SpecReviewResult.Anchor? {
-        switch finding {
+extension SpecReviewChapterFinding {
+    var anchor: SpecReviewResult.Anchor? {
+        switch self {
         case let .agreement(f): f.anchor
         case let .decidedAlone(f): f.anchor
         case let .blindSpot(f): f.anchor
@@ -85,14 +153,24 @@ struct SpecReviewFindingCard: View {
         }
     }
 
-    /// The reviewer's note, or the text of a finding the assistant wrote
-    /// in a thread (its title heads the card).
-    private var note: (label: String, text: String) {
-        switch finding {
-        case let .agreement(f): ("Reviewer", f.note)
-        case let .decidedAlone(f): ("Reviewer", f.note)
-        case let .blindSpot(f): ("Reviewer", f.why)
-        case let .fromDiscussion(f): ("Assistant", f.title.isEmpty ? "" : f.text)
+    /// Where it comes from, labelled: an agreement's source, or what a
+    /// thread finding quotes — the owner's own words, or the document.
+    var sourceQuote: (label: String, quote: String)? {
+        switch self {
+        case let .agreement(f): f.source.map { (SpecReviewPresentation.sourceLabel($0), $0.quote) }
+        case let .fromDiscussion(f) where f.quote.source == "thread": ("What you said in the discussion", f.quote.text)
+        case let .fromDiscussion(f): ("The document says", f.quote.text)
+        default: nil
+        }
+    }
+
+    /// The reviewer's note ("" for a finding from a thread).
+    var reviewerNote: String {
+        switch self {
+        case let .agreement(f): f.note
+        case let .decidedAlone(f): f.note
+        case let .blindSpot(f): f.why
+        case .fromDiscussion: ""
         }
     }
 }
@@ -280,18 +358,9 @@ struct SpecReviewMarkControls: View {
                         }
                     }
                 case .viewed, nil:
-                    let buttons: [SpecReviewCardButton] = commentOnly ? [.fix, .discuss] : SpecReviewCardActions.buttons(for: kind)
-                    // A narrow drawer puts them on two rows.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Spacing.regular) { ForEach(buttons, id: \.self) { button($0) } }
-                        VStack(alignment: .leading, spacing: Spacing.small) {
-                            ForEach(Array(stride(from: 0, to: buttons.count, by: 2)), id: \.self) { start in
-                                HStack(spacing: Spacing.regular) {
-                                    ForEach(buttons[start..<min(start + 2, buttons.count)], id: \.self) { button($0) }
-                                }
-                            }
-                        }
-                    }
+                    let buttons = SpecReviewCardActions.buttons(for: kind, commentOnly: commentOnly)
+                    // One flow row: a narrow drawer wraps it, never into 2x2.
+                    FlowLayout(spacing: Spacing.regular) { ForEach(buttons, id: \.self) { button($0) } }
                 }
             }
         }
