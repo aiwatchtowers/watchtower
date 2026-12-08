@@ -24,7 +24,8 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 | # | Decision | Source |
 |---|---|---|
 | D1 | Opening the Watchman view = handing the session over; leaving it = Take back. | ask #2228 |
-| D2 | The goal and the criteria live on the target, not the session: they survive restarts and new sessions. A session without a target gets a new target from the goal. | ask #2228 |
+| D2 | The goal and the criteria live on the target, not the session: they survive restarts and new sessions. | ask #2228 |
+| D2a | A session without a target gets a new target from the goal at hand-over (proposal, put to the owner in the spec review). | this spec, ask #2256 |
 | D3 | Only Watchman (the twin) judges a criterion, with evidence. The owner edits criteria, never verdicts. | ask #2228 |
 | D4 | No project default criteria: Watchman drafts the goal and criteria from the target for each hand-over; the owner edits them in the sheet. | ask #2241, conversation |
 | D5 | Who merges is the project setting `auto_merge` (off / umbrella / all) owned by #2730. The sheet asks it on the first hand-over on a project (its `Source` is not `project`) and shows it read-only after that, with a link to the project settings. | ask #2235, conversation with #2730 |
@@ -36,7 +37,9 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 | D11 | Following progress: a Progress screen (one row per plan task with its stage, what it does now, the session doing it) and a timeline of what moved the goal. | ask #2248 |
 | D12 | Goal reached → Watchman hands the session back to the owner with a final report; it does not close the session. | ask #2248 |
 | D13 | The phone gets the same mode: the Watchman chat with a status card, Progress, task, criterion, the ◈ menu, the hand-over sheet, goal reached. | ask #2248, #2250 |
-| D14 | The orchestrator (#2731) calls Go functions `GoalBoard`, `HandOver`, `TakeBack`; concurrent writes of the goal are last-write-wins (both are the owner). | conversation with #2731 |
+| D14 | The orchestrator (#2731) calls Go functions `GoalBoard`, `HandOver`, `TakeBack`, `Set`. Every writer of a goal passes the revision it read; a stale write is refused and the writer reloads — no write silently overwrites another. | conversation with #2731, revised after spec review round 1 |
+| D15 | A goal needs at least one criterion: Hand over stays disabled until the goal and one criterion are filled. | ask #2228 ("criteria for reaching it"), spec review round 1 |
+| D16 | The Watchman chat never acts by itself: a goal, instruction or agent-line change it suggests is an Approve card; only the owner's Approve writes. | spec review round 1 (AGENT-07) |
 
 ## Out of scope
 
@@ -57,9 +60,10 @@ CREATE TABLE watchman_goals (
   revision    INTEGER NOT NULL DEFAULT 1,    -- bumped by every owner write of goal or criteria
   updated_at  TEXT NOT NULL,
   updated_by  TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
-  handed_session_id INTEGER,                 -- the session that last handed it over (opens the right chat)
   judge_due_at   TEXT,                       -- set by a trigger (§5); NULL = nothing to judge
-  judge_failures INTEGER NOT NULL DEFAULT 0,
+  judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
+  judge_runs_day TEXT,                       -- local date of the counter below
+  judge_runs     INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
   judged_at      TEXT
 );
 
@@ -95,10 +99,10 @@ Mirrored into `schema.sql`,
 
 | Data | Writers | Race rule |
 |---|---|---|
-| `watchman_goals.goal`, the criteria texts and order | the hand-over sheet (CLI), Goal and criteria… (CLI), the phone (hub action), the Watchman chat's tools, the orchestrator (`HandOver`) | One transaction replaces the goal and the whole criteria list and bumps `revision`. Last write wins (D14). A criterion whose text is unchanged keeps its row and verdict; a changed or new one starts `open` and logs an `owner_edit` event. |
+| `watchman_goals.goal`, the criteria texts and order | the hand-over sheet (CLI), Goal and criteria… (CLI), the phone (hub action), an Approved card of the Watchman chat, the orchestrator (`HandOver`, `Set`) | One transaction replaces the goal and the whole criteria list and bumps `revision`. Every writer passes the revision it read; a moved revision refuses the write with `ErrStale` and the writer reloads (D14). `HandOver` on a target with no goal yet passes revision 0. A criterion whose text is unchanged keeps its row and verdict; a changed or new one starts `open` and logs an `owner_edit` event. |
 | `watchman_criteria.verdict/why/evidence/judged_at` | the judge only (D3) | Compare-and-set: the judge read `revision` R; it writes only `WHERE target_id=? AND revision=R`. An owner edit in between makes the judge's write a no-op; the next trigger judges again. |
-| `watchman_arming` | the owner (CLI, hub, `HandOver`, `TakeBack`), goal reached (§5), `PruneWatchmanArming` | Goal reached deletes the arming row only if its `armed_at` is the one the judge read (a Take back + Undo in between re-armed it with a new `armed_at` and wins). |
-| the Watchman chat messages | owner turns (chat engine, turn lock), the twin's decision lines (§4) | Plain inserts ordered by `created_at`; a decision line never takes the turn lock and never edits a turn's row. |
+| `watchman_arming` | the owner (CLI, hub, `HandOver`, `TakeBack`), goal reached (§5), `PruneWatchmanArming` | Goal reached deletes the arming rows of every session armed on the target (and the target's own row), each only if its `armed_at` is the one the judge read (a Take back + Undo in between re-armed it with a new `armed_at` and wins). |
+| the Watchman chat messages (one conversation per goal) | owner turns (chat engine, turn lock), the twin's decision lines (§4), the goal-reached report (§5) | Plain inserts ordered by `created_at`; a decision line never takes the turn lock and never edits a turn's row. |
 
 **Failures.** Every write is one transaction: a crash mid-write leaves the old
 goal, criteria and arming intact. A target deleted → the goal, criteria and
@@ -111,12 +115,12 @@ A new package (not `internal/watchman`, whose WATCHMAN-06 guard forbids acting
 imports). Functions, each one transaction:
 
 - `Get(ctx, d, targetID) (Goal, error)` — goal, revision, criteria with verdicts.
-- `Set(ctx, d, SetRequest{TargetID, Goal, Criteria []string, By, Revision *int}) (Goal, error)` — `Revision` nil = last write wins; set = refuse `ErrStale` when it moved (the sheet's Save uses it so an edit made on the phone in between is not lost silently: "Changed on another device — reload").
-- `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it; `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `SetWatchmanProjectSettingTx` only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the project's Watchman is off (#2730), the session is not an agent session or is finished.
+- `Set(ctx, d, SetRequest{TargetID, Goal, Criteria []string, By, Revision int}) (Goal, error)` — refuses `ErrStale` when the revision moved since the caller read it ("Changed elsewhere — reload"); refuses an empty goal or an empty criteria list (D15).
+- `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it (D2a); `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `SetWatchmanProjectSettingTx` only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the project's Watchman is off (#2730), the session is not an agent session or is finished.
 - `TakeBack(ctx, d, sessionID, origin) (TakeBackResult, error)` — `DeleteWatchmanArming`; returns the deleted row so Undo can re-arm with the same `armed_by`. Keeps the goal, criteria and instruction.
 - `GoalBoard(ctx, d, workbenchID) ([]GoalRow, error)` — one query for the workbench: per target with a goal its goal, met/total, state (working / stuck / goal reached / learning), the armed sessions. For #2731.
 - `Progress(ctx, d, workbenchID, sessionID) (Progress, error)` — the Progress screen (§6).
-- `Draft(ctx, provider, target) (goal string, criteria []string, error)` — the drafting call (§3).
+- `Draft(ctx, provider, source) (goal string, criteria []string, error)` — the drafting call (§3); `source` is the target's text and intent, or for a session without a target its title and first owner prompt.
 
 `armed_by` gains values: the CHECK is widened only if it exists (today it is
 `'desktop'|'cli'` by convention, no CHECK); new values `phone`, `orchestrator`,
@@ -134,7 +138,7 @@ CLI (owner verbs, `refuseUnderAgent` like `arm`, AGENT-07):
 The existing `WatchmanArmSheet` (copy, tray, limits line, instruction field) plus:
 
 - **Goal** — one line, drafted. **Done when** — a list, one criterion per line, `+ Add`, drag to reorder, × to remove.
-- The sheet opens at once with the target's text as the goal and an empty list marked "Drafting…"; `watchman goal draft` fills both when it returns (cheap tier, ~10 s). A draft that fails or is late leaves the fields as they are with "Couldn't draft — write them yourself"; Hand over is enabled once the goal is non-empty (criteria may be empty: Watchman then judges only "the plan's tasks are merged").
+- The sheet opens at once with the target's text as the goal and an empty list marked "Drafting…"; `watchman goal draft` fills both when it returns (cheap tier, ~10 s). A draft that fails or is late leaves the fields as they are with "Couldn't draft — write them yourself"; Hand over is enabled once the goal and at least one criterion are filled (D15).
 - A target that already has a goal (an earlier hand-over) opens with it, no draft.
 - **Merging line** — `Merging: <auto_merge in words> · Project settings ›` read-only; on the first hand-over on a project (D5) a three-option picker "for this project".
 - Hand over runs `watchman arm --hand-over-file -` once; on success the pane switches to the Watchman view.
@@ -166,18 +170,26 @@ on the phone or by goal reached flips the Mac pane within a second instead of
 the 30 s poll.
 
 **Main area — the chat with Watchman.** An embedded chat on a composing surface
-(`ChatRunOptions.compose`, like Inbox Tune): `context_type = 'watchman_session'`,
-`context_id = session id`. The Go child (`watchmangoal.Compose`) builds the
+(`ChatRunOptions.compose`, like Inbox Tune): `context_type = 'watchman_goal'`,
+`context_id = target id` — one conversation per goal, so every session armed on
+the target (or via it) opens the same chat, and the goal-reached report lands
+there. The Go child (`watchmangoal.Compose`) builds the
 prompt each turn from the goal, criteria with verdicts, `Progress`, the
 session's last 20 Watchman items and the instructions. Tool access
-`.actions(surface: "watchman")` with three actions executed directly (owner's
-turn, recorded in `agent_actions`): `watchman_goal_set`, `watchman_instruction_set`,
-`watchman_task_note` (a line to the session's agent through `Answerer.DeliverLine`,
-marked as the owner's). No arm/disarm tool. Composer placeholder "Message Watchman…".
+`.actions(surface: "watchman")` with three proposal-only actions (D16): the model
+files an `agent_actions` row in `pending`, the feed draws it as the existing
+`AgentActionCard` (Approve / Reject), and only the owner's Approve executes it
+with the owner's origin: `watchman_goal_set` (passes the revision the model
+saw; stale → the card shows "Goal changed — ask again"), `watchman_instruction_set`,
+`watchman_agent_line` (a line to the session's agent through
+`Answerer.DeliverLine`, shown on the card verbatim and delivered as the owner's
+only after Approve). No arm/disarm tool. Nothing in the chat writes without an
+Approve, so `refuseUnderAgent` stays the rule for the CLI and the chat adds no
+path around it. Composer placeholder "Message Watchman…".
 
 **Decision lines.** When the twin finishes a `watchman_items` row for an armed
 session with a decision (not `parked` without choice), it inserts one assistant
-message into that session's Watchman conversation (creating it if absent) with
+message into the goal's Watchman conversation (the session's target) (creating it if absent) with
 `metadata = {watchman_item_id}`. The feed draws such a message as a one-line
 event; a real choice (kind ask/review/permission/merge) gets OK / Correct…
 wired to `WatchmanFeedbackQueries` (WATCHMAN-03 unchanged: precedents still come
@@ -208,7 +220,11 @@ has an armed session; a run clears `judge_due_at` in the same transaction as its
 verdicts. The due time is in the database, so a restart loses nothing; no new
 `watchman_items` kind (no CHECK rebuild).
 
-**Judge.** One LLM call (strong tier, the twin's provider routing) per run with
+**Judge.** One LLM call (the twin's tier and provider routing) per run, at most
+12 runs per goal per day (`judge_runs`): over the cap the run waits for the next
+day and the panel says "Judging paused until tomorrow"; a criteria edit by the
+owner still runs once over the cap. Cost goes to the LLM ledger (below), so the
+owner sees it next to the twin's own. One run with
 the goal, the criteria, the merged commits and diffs stat, test results from
 the gate logs, review verdicts and the session report. Output per criterion:
 verdict, why, evidence refs. Refs are checked in Go (a commit that does not
@@ -216,9 +232,13 @@ exist, a test name not in the logs → the criterion stays `open`, "evidence not
 found"). Written with the revision compare-and-set (§1). Cost goes to the LLM
 usage ledger under `watchman_judge`.
 
-**Goal reached** when every criterion is `met`, every task of the plan is
-`done`, and the merge went as far as `auto_merge` allows (off: a reviewed green
-branch; umbrella: tasks merged into the umbrella; all: merged into main). Then,
+**Goal reached** when every criterion is `met` and every task of the plan is
+finished, where finished depends on `auto_merge`:
+- `all` — the task is `done` (merged) or `dismissed`, and the umbrella (if any) is merged into the default branch;
+- `umbrella` — the task is `done` or `dismissed`; the umbrella's PR into the default branch may stay open (the owner merges it);
+- `off` — the task is `done` or `dismissed`, or `in_review` with an open PR whose review converged (the owner merges it).
+A `blocked` or `snoozed` task is never finished: it keeps the goal open and the
+panel shows it. A plan with no tasks counts as finished; the criteria then decide. Then,
 in one transaction: delete the arming row (CAS on `armed_at`), write a
 `goal_reached` event, insert the final report message (criteria with evidence,
 what is left for the owner per `auto_merge`, "Finish session / New goal…")
@@ -231,7 +251,7 @@ review/stall paths drive the agent. The judge's `why` is in the twin's context
 for its next review decision on the session.
 
 **Failures.** The judge call fails or times out → nothing written, the run is
-retried: `judge_due_at` stays set and moves 2 min × `judge_failures` ahead; a third consecutive failure shows "Couldn't judge
+retried: `judge_due_at` stays set and moves 2 min × `judge_failures` ahead; a successful run resets `judge_failures` to 0 and clears the banner; a third consecutive failure shows "Couldn't judge
 · retry" on the panel. The daemon dies mid-run → nothing written (writes come
 after the call, in one transaction). Owner Take back while judging → the
 verdicts are still written (harmless), goal reached does not disarm a session
@@ -245,8 +265,14 @@ its sub-targets) and `target_status_history`:
 
 - **Stage per task**: Plan (`todo`), Code (`in_progress`), Review (`in_review`),
   Merged (`done`); a review round = a span in `in_review`; a round that went
-  back to `in_progress` is "sent back" (red). The mockups' "Gate" segment has no
-  source and is dropped — the run of the gate is part of Review.
+  back to `in_progress` is "sent back" (red). `blocked` keeps the last stage
+  with a "Blocked" mark (amber); `snoozed` shows Plan with "Snoozed until …";
+  `dismissed` leaves the plan list (and the totals).
+- **Gate**: the approved mockup has a Gate segment between Review and Merged.
+  No stored state says a gate is running or passed today. Proposal put to the
+  owner in this review: drop the segment (the gate run counts as Review). The
+  alternative is an extra task: the session agent records gate start/finish
+  with `record_decision`-style marks and Progress reads them.
 - **Now**: the task's session's current activity from the session report's
   `Now`, with the time since the last status change.
 - **Session** doing it: the session bound to the sub-target.
@@ -267,8 +293,8 @@ The phone gets the mode over the hub (never `chat.sock`, as Tune):
   `watchman_arming`, `watchman_goals`, `watchman_criteria`, the target subtree.
 - **Actions**: `watchman_hand_over` (→ `HandOver`, origin `owner_phone`),
   `watchman_take_back`, `watchman_undo_take_back`, `watchman_goal_set`,
-  `watchman_goal_draft`, and the Watchman chat through the Tune-style chat kinds
-  on `context_type = 'watchman_session'`.
+  `watchman_goal_draft` (all with the revision the phone read), and the Watchman chat through the Tune-style chat kinds
+  on `context_type = 'watchman_goal'` (the session's target), with the Approve cards of D16.
 - **Screens** (D13): a session opens in the Watchman view when armed (the chat
   with a status card on top: goal, bar, what each session is doing; tap →
   Progress); Progress; task; criterion; the ◈ button in the nav bar opens a
@@ -310,12 +336,17 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 | A session without a target gets one from the goal | `TestHandOver_CreatesTargetForLooseSession` |
 | Refused when the project's Watchman is off | `TestHandOver_RefusedWhenProjectOff` |
 | `auto_merge` written only on the first hand-over | `TestHandOver_AutoMergeOnlyWhenNotSet` |
-| Last write wins; `revision` guards the sheet's Save | `TestGoalSet_LastWriteWins`, `TestGoalSet_StaleRevisionRefused` |
+| Every write passes the revision; a stale one is refused; empty goal or criteria refused | `TestGoalSet_StaleRevisionRefused`, `TestGoalSet_EmptyRefused` |
+| Draft for a session without a target | `TestDraft_SessionWithoutTarget` |
+| Chat actions are proposals; only Approve writes | `TestWatchmanChatActions_PendingUntilApprove`, `TestWatchmanChatActions_StaleGoalCard` |
+| One chat per goal; every armed session of the target opens it | `TestWatchmanChat_OneConversationPerGoal` |
 | Unchanged criteria keep verdicts; changed ones reset | `TestGoalSet_KeepsVerdictOfUnchangedCriterion` |
 | Judge CAS on revision | `TestJudge_OwnerEditMidRunWins` |
 | Evidence refs are checked | `TestJudge_MissingEvidenceStaysOpen` |
+| Judge cap 12 a day; a success resets failures | `TestJudge_DailyCap`, `TestJudge_SuccessResetsFailures` |
 | Judge failure writes nothing, third shows the banner | `TestJudge_FailureWritesNothing`, `TestJudge_ThirdFailureFlags` |
 | Restart recovery re-queues judging | `TestJudge_DaemonStartRequeuesStaleGoals` |
+| Goal reached per `auto_merge` (off with open converged PR, umbrella, all); dismissed tasks count, blocked keep it open | `TestGoalReached_AutoMergeOff`, `TestGoalReached_Umbrella`, `TestGoalReached_All`, `TestGoalReached_DismissedCountsBlockedHolds` |
 | Goal reached: CAS on `armed_at`, report posted, no merge/close | `TestGoalReached_UndoRearmWins`, `TestWATCHMAN08_GoalReachedDisarmsOnly` |
 | Decision lines land in the chat with the item id; a failed insert never fails the item | `TestDecisionLine_Inserted`, `TestDecisionLine_InsertFailureIgnored` |
 | `GoalBoard` is one query | `TestGoalBoard_OneQuery` (query counter) |
