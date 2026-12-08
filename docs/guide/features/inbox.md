@@ -72,7 +72,7 @@ replaces: [inbox-proposals]
 changed: Proposals and due reminders moved from Needs your decision to their own folder.
 -->
 
-**Needs approval** holds every action waiting for you, whatever started it (a reaction, chat, automation, terminal or **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). A reminder has **Done** and **Snooze 1h**. An approval unanswered for 14 days, or a Slack send to a disabled or removed workspace, closes itself. A row can't approve a Confluence edit: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
+**Needs approval** holds every action waiting for you, whatever started it (a reaction, chat, automation, terminal or **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). A reminder has **Done** and **Snooze 1h**. An approval unanswered for 7 days, or a Slack send to a disabled or removed workspace, closes itself. A row can't approve a Confluence edit: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
 
 ### Waiting for me
 <!-- learn

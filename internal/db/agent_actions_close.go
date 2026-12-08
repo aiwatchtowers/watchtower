@@ -8,14 +8,14 @@ import (
 
 // ApprovalMaxWait is how long a proposal waits on the owner before the
 // daemon closes it (CloseStaleAgentActions): a pending row from its
-// proposal, a failed one from its failure (board #1237; owner ask #1128,
-// default pending its answer).
-const ApprovalMaxWait = 14 * 24 * time.Hour
+// proposal, a failed one from its failure (board #1237; the owner's
+// answer in ask #1128: 7 days).
+const ApprovalMaxWait = 7 * 24 * time.Hour
 
 // The error a row CloseStaleAgentActions closed carries: a pending row's
 // whole error, appended to a failed row's own in parentheses.
 const (
-	ExpiredNoAnswer    = "closed automatically: no answer in 14 days"
+	ExpiredNoAnswer    = "closed automatically: no answer in 7 days"
 	SlackWorkspaceGone = "closed automatically: nothing was sent, the Slack workspace is disabled or removed; ask for the message again"
 )
 

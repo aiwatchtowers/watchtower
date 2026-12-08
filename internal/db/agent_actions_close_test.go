@@ -115,6 +115,7 @@ func TestSettleAgentAction_ClosesAsASettledFailure(t *testing.T) {
 // failures; a row on the boundary's young side, and every row not waiting on
 // the owner, are untouched.
 func TestCloseStaleAgentActions_ExpiresAfterMaxWait(t *testing.T) {
+	require.Equal(t, 7*24*time.Hour, ApprovalMaxWait, "the owner's answer in ask #1128: 7 days")
 	d := openTestDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	cutoff := now.Add(-ApprovalMaxWait)
