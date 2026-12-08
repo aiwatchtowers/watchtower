@@ -95,9 +95,11 @@ struct SessionChatView: View {
                 let entries = WorkchatAgents.dialog(chat.entries)
                 if entries.isEmpty {
                     ChatBubble(role: .watchtower, text: "No messages yet")
+                        .onAppear { viewModel.newestBubbleAppeared() }
                 }
                 ForEach(entries) { entry in
                     WorkchatEntryRow(entry: entry)
+                        .onAppear { if entry.id == entries.last?.id { viewModel.newestBubbleAppeared() } }
                 }
             }
             .padding(.horizontal, Spacing.large)

@@ -283,9 +283,11 @@ struct WorkchatView: View {
             .padding(.vertical, Spacing.large)
         } else if model.entries.isEmpty, !hasOwnLines, chat.sentLines.isEmpty {
             ChatBubble(role: .watchtower, text: "No messages yet")
+                .onAppear { chat.newestBubbleAppeared() }
         }
         ForEach(model.entries) { entry in
             WorkchatEntryRow(entry: entry)
+                .onAppear { if entry.id == model.entries.last?.id { chat.newestBubbleAppeared() } }
         }
     }
 
