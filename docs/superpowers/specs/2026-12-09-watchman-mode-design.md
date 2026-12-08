@@ -45,7 +45,7 @@ there is no chat with Watchman, and the phone cannot hand a session over at all.
 
 - Project and product settings (#2730): `enabled`, `auto_merge`, `auto_start_next`, `auto_close_done`, the project instruction.
 - The orchestrator view over all sessions (#2731). It reads this spec's `GoalBoard`.
-- Whether the orchestrator chat may hand a session over without a card (#2731 asks the owner; WATCHMAN-04 / AGENT-07). `HandOver` takes an `Origin` either way.
+- The orchestrator chat hands sessions over and takes them back itself, without a card, in a turn started by the owner's message (owner, ask #2236). The WATCHMAN-04 / AGENT-07 amendment and its guard tests are #2731's; this spec only records the origin: `armed_by` = `orchestrator` vs `desktop`/`cli`/`phone`, so the journal shows who handed a session over.
 - A finish-time estimate (rejected 2026-11-10).
 
 ## 1. Data (migration 00224)
