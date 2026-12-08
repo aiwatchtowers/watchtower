@@ -64,6 +64,10 @@ type ApprovalText struct {
 	Title     string
 	Summary   []string
 	EditOnMac bool
+	// Recipient is a send_slack_message draft's addressee label
+	// (api.Approval.Recipient): "" for every other tool, for a draft with
+	// no recipient and for one with only workspace candidates.
+	Recipient string
 	// Disclosure, RecipeText and Diff are a save_automation past pending's
 	// recipe disclosure (SaveAutomationCardDetails): its title, a new
 	// recipe's text, an edit's diff (none when unchanged).
@@ -99,7 +103,8 @@ func ApprovalTextOf(tool, argsJSON, resultJSON, status string, workbenchName fun
 		}
 	case toolSlackSend:
 		if s, ok := slackSend(args); ok {
-			return ApprovalText{Title: ToolTitle(tool), Summary: []string{s.recipientLine(), s.text}, EditOnMac: true}
+			return ApprovalText{Title: ToolTitle(tool), Summary: []string{s.recipientLine(), s.text}, EditOnMac: true,
+				Recipient: s.recipient()}
 		}
 	}
 	return ApprovalText{Title: ToolTitle(tool), Summary: summaryLines(tool, args, argsJSON, jsonObject(resultJSON))}
@@ -351,6 +356,10 @@ type slackProposal struct {
 	candidates []slackRecipient
 }
 
+// unknownLabel is a recipient's label when its args carry none
+// (SlackSendProposal's "?").
+const unknownLabel = "?"
+
 type slackRecipient struct {
 	workspace, label, threadTS, userID, handle, realName string
 	isDM                                                 bool
@@ -388,10 +397,20 @@ func recipientOf(m map[string]any) slackRecipient {
 		}
 		return def
 	}
-	r := slackRecipient{workspace: s("workspace", ""), label: s("label", "?"), threadTS: s("thread_ts", ""),
+	r := slackRecipient{workspace: s("workspace", ""), label: s("label", unknownLabel), threadTS: s("thread_ts", ""),
 		userID: s("user_id", ""), handle: s("handle", ""), realName: s("real_name", "")}
 	r.isDM = r.userID != ""
 	return r
+}
+
+// recipient is the draft's addressee label: its target's ("#release-acme",
+// "Colleague A"), "" with only workspace candidates (the addressee does not
+// resolve to one place) or a target without a label.
+func (p slackProposal) recipient() string {
+	if p.target == nil || p.target.label == unknownLabel {
+		return ""
+	}
+	return p.target.label
 }
 
 // recipientLine is SlackSendProposal.recipientLine.

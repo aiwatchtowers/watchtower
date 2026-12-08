@@ -12,7 +12,8 @@
       "hidden": false,
       "own_hidden": false,
       "count": 3,
-      "waiting": 1
+      "waiting": 1,
+      "waiting_older": 1
     },
     {
       "id": 2,
@@ -55,6 +56,7 @@
       "priority": "medium",
       "pinned": true,
       "waiting": 1,
+      "waiting_older": 1,
       "group": "waiting",
       "automation": {
         "id": 1,
@@ -90,7 +92,9 @@
           "custom": true,
           "linked_target_id": 4,
           "idea_kind": "",
-          "idea_status": ""
+          "idea_status": "",
+          "stamp": "2026-11-02T09:00:00Z",
+          "older": true
         }
       ],
       "link": "https://example.com/thread"
@@ -125,6 +129,7 @@
         "proposer": "Reactions",
         "reason": "Follow up",
         "edit_on_mac": true,
+        "recipient": "#release-acme",
         "target": "",
         "target_note": "",
         "target_until": "",
@@ -185,7 +190,9 @@
   "more": [
     {
       "folder_id": 1,
-      "count": 42
+      "count": 42,
+      "waiting": 3,
+      "waiting_older": 2
     }
   ]
 }

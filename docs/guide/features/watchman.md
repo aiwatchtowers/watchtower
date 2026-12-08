@@ -89,7 +89,7 @@ kind: feature
 since: 0.29.0
 -->
 
-All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home shows last night as a line like "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you", which opens the journal.
+All Watchman handled lands in **Inbox → Watchman**, one night per entry, noon to noon. Home shows last night as one line like "Night: 14 decisions · 2 unsure", which opens the journal.
 
 - **WAITING FOR YOU**: what Watchman parked for you (a hard limit, a failure, a stopped agent) or handed back because it needs your hands.
 - **Decided**: each decision with what it chose, why, the earlier decisions it leaned on and its confidence (**Unsure** in this version).

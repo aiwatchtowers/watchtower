@@ -60,7 +60,7 @@ struct WatchtowerUsageContent: View {
         KitSegmentedPicker(
             title: "Period",
             selection: $period,
-            segments: LLMUsagePeriod.allCases.map { KitSegment(value: $0, title: $0.title) }
+            segments: LLMUsagePeriod.tabPeriods.map { KitSegment(value: $0, title: $0.title) }
         )
     }
 

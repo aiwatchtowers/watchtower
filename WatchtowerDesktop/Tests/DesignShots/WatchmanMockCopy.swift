@@ -112,7 +112,8 @@ enum WatchmanMockCopy {
 
     // MARK: Home
 
-    static let homeRow = "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you"
+    /// Superseded by the Home switches spec §5 (2026-12-06).
+    static let homeRow = "Night: 14 decisions · 2 unsure"
 
     // MARK: Arming
 
