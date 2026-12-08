@@ -126,6 +126,19 @@ public struct ChatFollowTracker: Equatable, Sendable {
     /// `contentTop` at the last real move (or reset); small moves are
     /// measured against it, not against the previous sample.
     private var baselineTop: CGFloat?
+    /// Whether the reader moves the scroll now.
+    public enum ReaderScroll: Equatable, Sendable {
+        /// The platform cannot tell (before macOS 15 / iOS 18): every upward move counts as the reader's.
+        case unknown
+        /// A drag, the wheel, its momentum or a scroll animation.
+        case scrolling
+        /// The scroll is idle: an upward move is the content moving under it — a reflow when the pane widens, a card
+        /// above the bottom going away — and never stops following (#2543: an answered ask left Workchat blank behind
+        /// "Jump to latest", with the blank repair off because the feed no longer followed).
+        case still
+    }
+
+    public var readerScroll = ReaderScroll.unknown
 
     public init(following: Bool = true) {
         self.following = following
@@ -158,7 +171,10 @@ public struct ChatFollowTracker: Equatable, Sendable {
             return following && distance > eps
         }
         let topMove = current.contentTop - baseline
-        if topMove > eps && distance > eps {
+        if topMove > eps && distance > eps && readerScroll == .still {
+            // The content moved under a still scroll: a new baseline, the follow bit as it was.
+            baselineTop = current.contentTop
+        } else if topMove > eps && distance > eps {
             // Scrolled up with the bottom below the viewport: a scroll away,
             // however small. An upward move ending in overscroll (the rubber
             // band at the bottom springing back) takes the next branch.

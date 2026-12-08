@@ -105,6 +105,7 @@ struct ChatFollowingScroll: View {
                         }
                     )
                 }
+                .modifier(ReaderScrollPhase { [box] in box.tracker.readerScroll = $0 })
                 .coordinateSpace(name: Self.scrollSpace)
                 .environment(\.chatFeedMeasuresItems, true)
                 .onPreferenceChange(ChatFeedItemFramesKey.self) { frames in
@@ -299,6 +300,22 @@ struct ChatFollowingScroll: View {
             }
             .buttonStyle(.plain)
             .padding(.bottom, Spacing.cozy)
+        }
+    }
+
+    /// Tells the tracker whether the reader moves the scroll (any phase but idle), so content moving under a still
+    /// scroll never reads as a scroll away (#2543). Before macOS 15 / iOS 18 it stays unknown.
+    private struct ReaderScrollPhase: ViewModifier {
+        let changed: (ChatFollowTracker.ReaderScroll) -> Void
+
+        func body(content: Content) -> some View {
+            if #available(macOS 15, iOS 18, *) {
+                content
+                    .onAppear { changed(.still) }
+                    .onScrollPhaseChange { _, phase in changed(phase == .idle ? .still : .scrolling) }
+            } else {
+                content
+            }
         }
     }
 

@@ -173,6 +173,39 @@ final class ChatAutoScrollPolicyTests: XCTestCase {
         XCTAssertTrue(tracker.following)
     }
 
+    /// #2543: the content moves down under a still scroll (the pane widened after an answered ask, a card went) with
+    /// the bottom below the viewport. Not the reader's scroll: the view keeps following, and growth still pulls.
+    func testAnUpwardMoveWithoutTheReaderKeepsFollowing() {
+        var tracker = tracker(seen: atBottom)
+        tracker.readerScroll = .still
+        let reflowed = Metrics(contentTop: -900, contentHeight: 2000, viewportHeight: 500)
+        XCTAssertFalse(tracker.observeMeasurement(reflowed))
+        XCTAssertTrue(tracker.following)
+        XCTAssertTrue(tracker.observeMeasurement(Metrics(contentTop: -900, contentHeight: 2100, viewportHeight: 500)))
+    }
+
+    /// The same move while the reader scrolls is theirs: the view stops following.
+    func testAnUpwardMoveByTheReaderStopsFollowing() {
+        var tracker = tracker(seen: atBottom)
+        tracker.readerScroll = .scrolling
+        XCTAssertFalse(tracker.observeMeasurement(Metrics(contentTop: -900, contentHeight: 2000, viewportHeight: 500)))
+        XCTAssertFalse(tracker.following)
+    }
+
+    /// A view the reader left stays where they left it when the content moves under it, and the next scroll of theirs
+    /// back to the bottom repins it.
+    func testAMoveWithoutTheReaderLeavesAnUnpinnedViewUnpinned() {
+        var tracker = tracker(seen: atBottom)
+        tracker.readerScroll = .scrolling
+        _ = tracker.observeMeasurement(Metrics(contentTop: -900, contentHeight: 2000, viewportHeight: 500))
+        tracker.readerScroll = .still
+        XCTAssertFalse(tracker.observeMeasurement(Metrics(contentTop: -700, contentHeight: 2000, viewportHeight: 500)))
+        XCTAssertFalse(tracker.following)
+        tracker.readerScroll = .scrolling
+        _ = tracker.observeMeasurement(atBottom)
+        XCTAssertTrue(tracker.following)
+    }
+
     /// Degenerate: content shorter than the viewport is always at the bottom
     /// and never pulls.
     func testShortContentAlwaysFollowsWithoutPulling() {

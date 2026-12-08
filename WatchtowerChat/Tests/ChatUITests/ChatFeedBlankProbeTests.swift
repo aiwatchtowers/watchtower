@@ -142,11 +142,15 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         @Published var footer: String?
         /// Draws every message as a zero-height system row: a populated feed with nothing to see.
         @Published var invisibleRows = false
+        /// The feed's width: Workchat narrows while an ask's drawer stands beside it.
+        @Published var width: CGFloat = 520
+        @Published var footerHeight: CGFloat = 900
     }
 
     struct Harness: View {
         @ObservedObject var feed: Feed
         let follows: Bool
+        var onFollowingChange: ((Bool) -> Void)?
         let sink: (ChatFeedBlankProbe.Report) -> Void
 
         var body: some View {
@@ -154,6 +158,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
             if follows {
                 var follow = ChatFeedFollow(conversationID: feed.conversationID)
                 follow.anchorsBottom = true
+                follow.onFollowingChange = onFollowingChange
                 context.follow = follow
             } else {
                 context.conversationID = feed.conversationID
@@ -162,11 +167,11 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
                 context.systemRow = { _ in AnyView(Color.clear.frame(height: 0)) }
             }
             if let footer = feed.footer {
-                context.footer = AnyView(Text(footer).frame(height: 900))
+                context.footer = AnyView(Text(footer).frame(height: feed.footerHeight))
             }
             return ChatFeedView(messages: feed.messages, context: context)
                 .environment(\.chatFeedBlankHooks, ChatFeedBlankHooks(delay: .zero, sink: sink))
-                .frame(width: 520, height: 420)
+                .frame(width: feed.width, height: 420)
         }
     }
 
@@ -188,7 +193,7 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
     }
 
     private func host(_ view: some View) -> NSView {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 420), styleMask: [.titled],
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 420), styleMask: [.titled],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
         let hosting = NSHostingView(rootView: view)
@@ -373,6 +378,34 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         drain(view) { !reports.isEmpty }
         XCTAssertEqual(reports.count, 1)
         XCTAssertFalse(reports.first?.isBlank ?? true, reports.first?.line ?? "no report")
+    }
+
+    /// An answered ask (#2543, reopened): while the ask is open Workchat is narrow (the drawer beside it) and its card
+    /// closes the feed; once answered the card goes and the feed widens, so the content shrinks under a following
+    /// view. That is not the reader scrolling away: the feed keeps following and shows its rows.
+    func testAFeedThatShrinksUnderItKeepsFollowingAndShowsItsRows() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        var following: [Bool] = []
+        let feed = Feed()
+        feed.messages = Self.messages(40)
+        feed.width = 360
+        feed.footer = "Ask #1 · Question"
+        feed.footerHeight = 160
+        let view = host(Harness(feed: feed, follows: true, onFollowingChange: { following.append($0) },
+                                sink: { reports.append($0) }))
+        drain(view) { reports.count == 1 }
+        drain(view, passes: 40)
+        XCTAssertFalse(reports.first?.isBlank ?? true, reports.first?.line ?? "no report")
+
+        feed.footer = nil
+        feed.width = 860
+        drain(view, passes: 200)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+        drain(view) { reports.count == 2 }
+
+        XCTAssertFalse(following.contains(false), "the shrink read as a scroll away: \(following)")
+        XCTAssertEqual(reports.last?.event, .active)
+        XCTAssertFalse(reports.last?.isBlank ?? true, reports.last?.line ?? "no report")
     }
 }
 #endif
