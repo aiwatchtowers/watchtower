@@ -16,11 +16,11 @@
 - D4 The form schema lives in the recipe's frontmatter (`inputs:`), is part of `approval_hash`; the values are not — ask #2163.
 - D5 A run with input is never coalesced with another run — ask #2163.
 - D6 Schedule, event and sync runs use the fields' defaults; a `required` field without a `default` on such a recipe is a parse error — ask #2163.
-- D7 The Inbox card's Run Now (Mac and iPhone) shows the same form — pending ask #2166 (recommended option written here; the alternative is "defaults, refused without one").
-- D8 A rerun shows the form prefilled with the original run's values — pending ask #2166 (alternative: rerun without a form).
+- D7 The Inbox card's Run Now (Mac and iPhone) shows the same form — ask #2166.
+- D8 A rerun shows the form prefilled with the original run's values — ask #2166.
 - D9 The editor's Dry run shows the same form when the recipe has inputs — follows from D1's "every manual run".
-- D10 A new form is prefilled with the newest run's values (read from `automation_runs.input_json`, so it survives a restart), falling back to defaults — pending ask #2166 (alternative: always defaults).
-- D11 A hotkey is any combo with at least one of ⌘ ⌃ ⌥ plus a non-modifier key; only combos the app itself uses are refused — pending ask #2166 (alternative: at least two modifiers).
+- D10 A new (non-rerun) form always opens with the recipe's defaults — ask #2166.
+- D11 Hotkey model (direct combos vs a vim-style leader + key sequence with a which-key HUD) — pending ask #2170; section 3.2 is rewritten from its answer.
 - D13 Style-guide exception: the start form is a floating panel with up to 10 fields, while the guide allows a sheet only for "a one-field form" — the owner approves this exception in this spec's review (reason in 3.1).
 - D12 A run that reaches the daemon without input on a recipe whose required field has no default ends `failed`/`input` before the script; every manual entry point refuses it earlier — closes the gap D6 leaves for manual and reply runs.
 
@@ -68,7 +68,7 @@ inputs:
 - **Executor:** `triggerInfo` builds `trigger.input` from the run row: the validated values, or the defaults when `input_json` is `NULL`. `trigger.input` exists only when the recipe has inputs (`TestSandbox_TriggerIsReadOnly` gains the key, frozen like the rest). It validates against the **snapshot's** schema at claim: a mismatch (the recipe changed between queue and claim) ends the run `failed` with error_kind `input` and "the start form changed after this run was queued; run it again", before the script starts and before any token is spent.
 - **Enqueue (D5):** `EnqueueRequest` gains `InputJSON *string`. A request with input is never coalesced (the same exemption as `TriggerReply`); concurrency still caps how many run at once, the rest wait `queued`.
 - **Rerun (D8):** `run --rerun-of R --input J` queues with `J` — an explicit `--input` always wins. `run --rerun-of R` without `--input` (CLI, agents) copies R's `input_json`. The Desktop's Rerun on a recipe with inputs opens the form prefilled from R's values (filtered by the prefill rule below) and sends both flags; on a recipe without inputs it is unchanged. The claim-time check covers a recipe changed since.
-- **Prefill rule** (D8, D10), one pure function `StartFormPrefill.values(schema:, from:)` in WatchtowerCore, also used by the phone through the Kit's copy of the same rule: start from each field's default; take a remembered value only when its key is still in the form and it still fits the field (type, a select value still in `options`, a number inside `min`/`max`, a string within 4 KiB); drop every other remembered key. A prefilled form is therefore always valid except for a required field that has neither a fitting remembered value nor a default.
+- **Prefill rule** (D8, rerun only), one pure function `StartFormPrefill.values(schema:, from:)` in WatchtowerCore, also used by the phone through the Kit's copy of the same rule: start from each field's default; take a remembered value only when its key is still in the form and it still fits the field (type, a select value still in `options`, a number inside `min`/`max`, a string within 4 KiB); drop every other remembered key. A prefilled form is therefore always valid except for a required field that has neither a fitting remembered value nor a default.
 - **CLI:** `automations run <id> --input '<json>'` and `dry-run … --input '<json>'`. Invalid input exits non-zero with the validator's message and queues nothing. `run --json` keys are unchanged. `show --json` gains `inputs` (array, `[]` when none; additive). `runs --json` gains `input` (object or `null`; additive). Agent markers: `run` stays open (D24); input from an agent is data like any other `run` argument — the recipe's manifest bounds what the run can do, and nothing in the input widens it.
 - Input is owner-typed data that ends up in `llm()` prompts. It is not a new injection surface beyond what the owner can already put in the recipe; it is never written to the knowledge index or to any table other than the run row and its journal.
 
@@ -82,7 +82,7 @@ inputs:
 - **One gate for every manual path.** A new `AutomationRunLauncher` (WatchtowerCore + an App-side presenter) wraps `AutomationsCLI.run`. `QuickRunCenter.launch` (palette, tray, hotkey) and `AutomationsViewModel.runNow` (card Run now, workbench ⚡ menu, Inbox Run Now) call it instead of `cli.run`. For a recipe with inputs it shows the panel and runs `automations run <id> --input <json> --json` on Run; without inputs it behaves exactly as today (same args — the existing run-args tests stay as they are).
 - **Confirm:** for a `confirm: true` recipe with inputs, the form is the confirmation (one step, not a dialog then a form). Without inputs, today's dialog/alert stays.
 - **Editor Dry run (D9):** the same panel, then `dry-run --input`.
-- Cancel or quitting the app drops the typed values; nothing is queued. Prefill follows D10 (the newest run's `input_json`, else defaults); a rerun follows D8.
+- Cancel or quitting the app drops the typed values; nothing is queued. A new form opens with defaults (D10); a rerun's form is prefilled from the original run (D8).
 
 ### 3.2 Hotkeys
 
@@ -126,8 +126,8 @@ inputs:
 | Inbox Run Now (phone) | Form sent | Run queued with the input | `TestInboxRunNowCarriesInput` (T7), `InboxRunNowFormWiringTests` (T9) |
 | Rerun with input (Mac) | Form submitted | `run --rerun-of R --input J`, `J` stored | `AutomationRunLauncherTests.testRerunOpensPrefilledFormAndSendsBothFlags` (T5) |
 | CLI rerun | `--rerun-of` with and without `--input` | explicit input wins; else R's copied | `TestAutomationsCLI_RerunInputPrecedence` (T3) |
-| Prefill | Form changed since the last run (key removed, option gone, number out of range) | stale values dropped, defaults used | `StartFormPrefillTests` (T4), Kit `StartFormPrefillTests` (T9) |
-| Prefill | Newest run's values | form opens with them | `AutomationRunLauncherTests.testFormPrefilledFromNewestRun` (T5) |
+| Rerun prefill | Form changed since the original run (key removed, option gone, number out of range) | stale values dropped, defaults used | `StartFormPrefillTests` (T4), Kit `StartFormPrefillTests` (T9) |
+| New form | Earlier runs exist | opens with defaults, not old values | `AutomationRunLauncherTests.testNewFormUsesDefaults` (T5) |
 | Editor | Form-segment save | `inputs`/`artifacts` kept | `RecipeFrontmatterTests.testSpliceKeepsInputsAndArtifacts` (T8) |
 
 ## 7. Writers and races
