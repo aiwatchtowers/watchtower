@@ -244,7 +244,7 @@ func TestFeed05_MatchesKitFixtureKeys(t *testing.T) {
 		t.Fatal("a short chat is marked partial")
 	}
 	longChat := longFeed(ChatTailEntries + 10)
-	tailBytes, err := encodeChatCut(longChat, 7, "", false, ChatTailEntries)
+	tailBytes, err := encodeChatCut(longChat, 8, "", false, ChatTailEntries)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +253,7 @@ func TestFeed05_MatchesKitFixtureKeys(t *testing.T) {
 	if tail["partial"] != true || len(chatEntries(t, tail)) != ChatTailEntries {
 		t.Fatalf("tail partial %v, %d entries", tail["partial"], len(chatEntries(t, tail)))
 	}
-	fullBytes, err := encodeChat(longChat, 7, "", false)
+	fullBytes, err := encodeChat(longChat, 8, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
