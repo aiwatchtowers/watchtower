@@ -382,7 +382,7 @@ func (s *Server) hello(c *conn) bool {
 		_ = WriteFrame(c.nc, Error, encode(ErrorMsg{Message: msg}))
 		return false
 	}
-	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState}}
+	ok := HelloMsg{Version: ProtocolVersion, Pid: os.Getpid(), Features: []string{FeaturePromptState, FeatureReplayEnd}}
 	return WriteFrame(c.nc, HelloOK, encode(ok)) == nil
 }
 

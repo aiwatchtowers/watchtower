@@ -433,7 +433,7 @@ final class HostedTerminalSession: TerminalSessionProcess {
             }
             if frame.type == .attached {
                 let sizeLater = !info.exited && nudgeRedraw()
-                endReplayQuiet(after: transport, thenReportSize: sizeLater)
+                endReplayQuiet(after: transport, thenReportSize: sizeLater, endsDrop: !client.sendsReplayEnd)
             }
         case .replayEnd:
             terminal.dropsTerminalReplies = false
@@ -501,12 +501,14 @@ final class HostedTerminalSession: TerminalSessionProcess {
 
     /// Lets the terminal answer again once the replay is in.
     /// With `thenReportSize`, the pane's real size goes to the host then
-    /// too (`nudgeRedraw`).
-    private func endReplayQuiet(after transport: any SessionHostTransport, thenReportSize: Bool) {
+    /// too (`nudgeRedraw`). With `endsDrop` false (a host that sends
+    /// ReplayEnd) only that frame lets the terminal answer: a replay slower
+    /// than the quiet period would otherwise answer its own queries.
+    private func endReplayQuiet(after transport: any SessionHostTransport, thenReportSize: Bool, endsDrop: Bool) {
         Task { [weak self, sleep] in
             await sleep(Self.replayQuietPeriod)
             guard let self, self.transport === transport else { return }
-            terminal.dropsTerminalReplies = false
+            if endsDrop { terminal.dropsTerminalReplies = false }
             if thenReportSize, !exited { terminal.reportHostSize() }
         }
     }

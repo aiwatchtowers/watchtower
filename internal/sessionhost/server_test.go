@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -712,8 +713,13 @@ func TestServer_DetachedSessionGetsTheTerminalQueryAnswers(t *testing.T) {
 			t.Fatal(r.err)
 		}
 		got = r.b
-	case <-time.After(time.Until(deadline) - 5*time.Second):
+	case <-time.After(time.Until(deadline) / 2):
 		_ = syscall.Kill(-info.Pid, syscall.SIGKILL)
+		// A writer that opens and closes the FIFO ends the reader's
+		// blocked open, so its goroutine does not outlive the test.
+		if w, err := os.OpenFile(fifo, os.O_RDWR, 0); err == nil {
+			_ = w.Close()
+		}
 		t.Fatal("the probe never got its answers: the host did not answer the queries")
 	}
 	if !strings.Contains(string(got), "GOT:^[[?0u^[[?65;4;1;2;6;21;22;17;28c:END") {
@@ -730,6 +736,18 @@ func TestServer_BoundViewerAnswersItself(t *testing.T) {
 	got := c.outputUntil(func(s string) bool { return strings.Contains(s, ":END") })
 	if !strings.Contains(got, "GOT:X:END") {
 		t.Fatalf("output = %q, want the viewer's byte first: the host must not answer for a bound viewer", got)
+	}
+}
+
+func TestServer_HelloOKListsReplayEnd(t *testing.T) {
+	path := startServer(t, Options{})
+	cl, err := Dial(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cl.Close() }()
+	if !slices.Contains(cl.Features(), FeatureReplayEnd) {
+		t.Fatalf("features = %v, want %q", cl.Features(), FeatureReplayEnd)
 	}
 }
 

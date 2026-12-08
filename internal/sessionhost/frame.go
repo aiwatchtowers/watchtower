@@ -72,6 +72,11 @@ const (
 // period.
 const ReplayEnd FrameType = 0x8E
 
+// FeatureReplayEnd is the HelloOK feature of a host that ends every attach's
+// replay with ReplayEnd: its client stops dropping replies on that frame
+// alone, not on a timer that a slow replay could outlast.
+const FeatureReplayEnd = "replay_end"
+
 // FeaturePromptState is the HelloOK feature of a host that answers
 // PromptStateReq.
 const FeaturePromptState = "prompt_state"

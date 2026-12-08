@@ -68,6 +68,11 @@ struct SessionHostHello: Codable, Equatable {
     /// 2026-11-18 §5, D41): the daemon learns a prompt was cleared through
     /// it, so the owner needs no Dismiss.
     static let promptStateFeature = "prompt_state"
+
+    /// The host ends every attach's replay with ReplayEnd (Go
+    /// `FeatureReplayEnd`, #2684): the pane answers again on that frame,
+    /// not on the quiet-period timer.
+    static let replayEndFeature = "replay_end"
 }
 
 struct SessionHostErrorMessage: Codable, Equatable {
@@ -286,6 +291,11 @@ final class SessionHostClient {
     /// until a control connection said Hello. Kept when the connection
     /// drops: the host that answered last is still the one running.
     private(set) var hostFeatures: [String]?
+
+    /// The connected host ends every attach's replay with ReplayEnd.
+    var sendsReplayEnd: Bool {
+        hostFeatures?.contains(SessionHostHello.replayEndFeature) == true
+    }
 
     /// The host is known to lack `PromptState` (spec 2026-11-18 §5): an
     /// agent message left in a prompt is cleared only by the run's end or a
