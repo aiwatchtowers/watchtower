@@ -1151,6 +1151,22 @@ func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
 			t.Fatalf("Decide item fact %q, situation head %q, want the fact apart and first for the model", got.Fact, watchman.Clip(got.Situation, 80))
 		}
 	})
+	t.Run("review_code: the fact is redacted as the situation is", func(t *testing.T) {
+		// The fact left the Redact-ed situation; it is redacted on its own, so
+		// the model sees the bytes it saw before (fix round 1 of #2727).
+		e := newReviewEnv(t)
+		e.place.Paths = []string{"docs/inventory/token=Abc123def456ghi.md"} // leak-check:allow
+		e.queueReview()
+		e.run()
+		got := e.decided[0]
+		raw := contractFact(e.place)
+		if !strings.Contains(raw, "Abc123def456ghi") {
+			t.Fatalf("fact %q does not name the path; the test needs another shape", raw)
+		}
+		if got.Fact != watchman.Redact(raw) || strings.Contains(got.Fact, "Abc123def456ghi") || !got.Contract {
+			t.Fatalf("Decide item fact %q, want %q", got.Fact, watchman.Redact(raw))
+		}
+	})
 	t.Run("review_doc without the fact keeps two options", func(t *testing.T) {
 		e := newTwinEnv(t)
 		askID, itemID := e.reviewAsk(planDoc)

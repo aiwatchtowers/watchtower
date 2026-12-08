@@ -50,6 +50,9 @@ func answerFromDecision(p asks.Payload, dec watchman.Decision) (asks.Answer, err
 		if choice == "" {
 			return asks.Answer{}, fmt.Errorf("%w: the choice is empty", errUnmappable)
 		}
+		if foldAmbiguous(p.Questions[0], choice) {
+			return asks.Answer{}, fmt.Errorf("%w: %q folds equal to several options", errUnmappable, choice)
+		}
 		ans.Answers = append(ans.Answers, questionAnswer(p.Questions[0], choice))
 	default:
 		byQuestion, err := splitPerQuestion(p.Questions, choice)
@@ -57,6 +60,10 @@ func answerFromDecision(p asks.Payload, dec watchman.Decision) (asks.Answer, err
 			return asks.Answer{}, err
 		}
 		for _, q := range p.Questions {
+			if foldAmbiguous(q, byQuestion[q.ID]) {
+				return asks.Answer{}, fmt.Errorf("%w: %q folds equal to several options of %q",
+					errUnmappable, byQuestion[q.ID], q.Question)
+			}
 			ans.Answers = append(ans.Answers, questionAnswer(q, byQuestion[q.ID]))
 		}
 	}
@@ -98,6 +105,41 @@ func optionLabel(q asks.Question, text string) (string, bool) {
 		labels = append(labels, o.Label)
 	}
 	return watchman.OfferedOption(labels, text)
+}
+
+// foldAmbiguous reports an answer that names no option of q exactly but
+// folds equal to several (spec 2026-12-08-watchman-held-handover §5a): a bad
+// reply, refused rather than stored as "Other". On a multi-choice question
+// each comma-separated part is checked the same way. textAnswer never asks:
+// its park or hand-back text is never a short option label.
+func foldAmbiguous(q asks.Question, text string) bool {
+	if _, ok := optionLabel(q, text); ok {
+		return false
+	}
+	if foldsToSeveral(q, text) {
+		return true
+	}
+	if q.Multi {
+		for _, part := range strings.Split(text, ",") {
+			if _, ok := optionLabel(q, part); !ok && foldsToSeveral(q, part) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// foldsToSeveral reports text equal, case folded, to two or more of q's
+// option labels.
+func foldsToSeveral(q asks.Question, text string) bool {
+	text = strings.TrimSpace(text)
+	n := 0
+	for _, o := range q.Options {
+		if strings.EqualFold(strings.TrimSpace(o.Label), text) {
+			n++
+		}
+	}
+	return n > 1
 }
 
 // answersOwner reports a reply to several questions whose answer to one of

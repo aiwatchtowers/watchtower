@@ -1049,6 +1049,8 @@ func TestAnswerFromDecision(t *testing.T) {
 	ownerQ := asks.Payload{Questions: []asks.Question{{ID: "o", Question: "Q1", Options: []asks.Option{{Label: "Owner"}, {Label: "Agent"}}}}}
 	yesQ := asks.Payload{Questions: []asks.Question{{ID: "y", Question: "Ship?", Options: []asks.Option{{Label: "Yes"}, {Label: "yes"}, {Label: "No"}}}}}
 	ownerTwo := asks.Payload{Questions: []asks.Question{ownerQ.Questions[0], {ID: "q2", Question: "Q2"}}}
+	yesTwo := asks.Payload{Questions: []asks.Question{yesQ.Questions[0], {ID: "q2", Question: "Q2"}}}
+	yesMulti := asks.Payload{Questions: []asks.Question{{ID: "ym", Question: "Ship?", Multi: true, Options: []asks.Option{{Label: "Yes"}, {Label: "yes"}, {Label: "No"}}}}}
 	cases := []struct {
 		name   string
 		p      asks.Payload
@@ -1067,7 +1069,13 @@ func TestAnswerFromDecision(t *testing.T) {
 		// An option named in another case is that option, in its spelling,
 		// only when exactly one folds equal (spec 2026-12-08-watchman-held-handover §5a).
 		{"an option in another case", ownerQ, "owner", []asks.QuestionAnswer{{ID: "o", Labels: []string{"Owner"}}}},
-		{"two fold-equal options", yesQ, "YES", []asks.QuestionAnswer{{ID: "y", Labels: []string{}, Other: "YES"}}},
+		// Two options folding equal make the answer a bad reply, refused —
+		// never stored as "Other", for one question or one of several.
+		{"two fold-equal options", yesQ, "YES", nil},
+		{"two fold-equal options, one question of several", yesTwo, "Ship?: YES\nQ2: later", nil},
+		{"two fold-equal options in a multi-choice part", yesMulti, "YES, No", nil},
+		{"an exact option beside a fold-equal one", yesTwo, "Ship?: yes\nQ2: later", []asks.QuestionAnswer{
+			{ID: "y", Labels: []string{"yes"}}, {ID: "q2", Labels: []string{}, Other: "later"}}},
 		{"multi labels in another case", multi, "csv, Json", []asks.QuestionAnswer{{ID: "m", Labels: []string{"CSV", "JSON"}}}},
 		{"per question in another case", ownerTwo, "Q1: owner\nQ2: later", []asks.QuestionAnswer{
 			{ID: "o", Labels: []string{"Owner"}}, {ID: "q2", Labels: []string{}, Other: "later"}}},
