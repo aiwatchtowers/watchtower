@@ -131,9 +131,15 @@ type chatRun struct {
 	// storedAt is when payload was stored. tail is set while payload is a
 	// cold open's tail; full is the full payload of the same read, held
 	// until a pass stores it or a newer payload replaces the tail.
-	storedAt time.Time
-	tail     bool
-	full     []byte
+	// tailOffered: Items handed the tail to the publisher; tailSaved: the
+	// publisher's save acknowledged it, so the full payload may follow at
+	// once (before that it waits for the save or the next tick, so the
+	// phone gets the small tail first).
+	storedAt    time.Time
+	tail        bool
+	full        []byte
+	tailOffered bool
+	tailSaved   bool
 	// watchAt is the ReceivedAt of the watch the run belongs to: another
 	// watch of the same key (the old one expired, a new request opened one)
 	// is another run.
@@ -270,10 +276,12 @@ func (s *SessionChatSource) Items(context.Context) ([]hubslices.Item, error) {
 	var items []hubslices.Item
 	for k, r := range s.runs {
 		if r.payload != nil {
-			if r.open != nil && !r.open.storedAt.IsZero() {
-				o := r.open
+			// A save already kept for the line (see Saved) pairs with the
+			// offer it followed: a later cycle does not replace that offer.
+			if o := r.open; o != nil && !o.storedAt.IsZero() && o.saved == "" {
 				o.offered, o.offeredBytes, o.offeredAt, o.offeredTail = true, len(r.payload), r.storedAt, r.tail
 			}
+			r.tailOffered = r.tailOffered || r.tail
 			// The publisher owns (and clears) what Items returns.
 			items = append(items, hubslices.Item{ID: k.id(), Payload: bytes.Clone(r.payload)})
 		}
@@ -549,7 +557,8 @@ func (s *SessionChatSource) holdFull(d dueRun, gen int, entries []sessionfeed.En
 		// Only over the tail it belongs to: a newer store replaced it
 		// meanwhile.
 		if err == nil && r.tail {
-			r.full, attached = full, true
+			r.full = full
+			attached = r.tailSaved
 		}
 	}
 	s.mu.Unlock()
@@ -557,7 +566,8 @@ func (s *SessionChatSource) holdFull(d dueRun, gen int, entries []sessionfeed.En
 		log.Print(line)
 	}
 	if attached {
-		// The tail may already be out (its save found nothing held).
+		// The tail's save came before its full payload: nothing else
+		// wakes the loop for it.
 		notify(s.wake)
 	}
 }
@@ -599,7 +609,7 @@ func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 	changed := stored && !bytes.Equal(r.payload, st.payload)
 	if stored {
 		now := s.o.Now()
-		r.payload, r.tail, r.full = st.payload, st.tail, nil
+		r.payload, r.tail, r.full, r.tailOffered, r.tailSaved = st.payload, st.tail, nil, false, false
 		if changed {
 			// An unchanged re-read keeps the time the bytes became ready.
 			r.storedAt = now
@@ -652,7 +662,10 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, 
 		if k.id() != id {
 			continue
 		}
-		held = held || r.full != nil
+		if r.tail && r.tailOffered {
+			r.tailSaved = true
+		}
+		held = held || r.full != nil && r.tailSaved
 		if ro := r.open; ro != nil && ro.offered && ro.saved == "" {
 			if ro.fullPending {
 				// holdFull logs it once the full payload's size is known.
@@ -684,13 +697,15 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, 
 }
 
 // dropAll forgets every watch and payload (no phone linked, or the hub
-// stopped).
+// stopped), logging the open lines still owed as prune does.
 func (s *SessionChatSource) dropAll() {
+	var ended []string
+	defer logLines(&ended) // after the unlock below
 	s.w.DropAll()
 	s.mu.Lock()
-	clear(s.runs)
+	defer s.mu.Unlock()
+	ended = s.prune(nil)
 	s.generation++
-	s.mu.Unlock()
 }
 
 type chatSubagent struct {

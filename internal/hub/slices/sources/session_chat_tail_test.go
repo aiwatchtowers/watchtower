@@ -448,3 +448,90 @@ func TestSessionChatUnchangedReReadKeepsTheStoreTime(t *testing.T) {
 		t.Fatalf("lines %v", got)
 	}
 }
+
+// The full payload encoded before the publisher took the tail waits: the
+// next Items still hands out the tail, and the tail's save wakes the loop
+// for the full payload.
+func TestSessionChatFullWaitsForTheTailsSave(t *testing.T) {
+	ctx := context.Background()
+	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
+	r.watch(7, "", "")
+	s.RunDue(ctx) // the tail, and the full payload held
+	select {
+	case <-s.wake:
+		t.Fatal("the held full payload woke the loop before the tail was saved")
+	default:
+	}
+	if _, _, n := entryIDs(t, chatItems(t, s)["7"]); n != ChatTailEntries {
+		t.Fatalf("the publisher's first cycle took %d entries, want the tail", n)
+	}
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	select {
+	case <-s.wake:
+	default:
+		t.Fatal("the tail's save did not wake the loop")
+	}
+	s.RunDue(ctx)
+	if _, _, n := entryIDs(t, chatItems(t, s)["7"]); n != 100 {
+		t.Fatalf("after the tail's save: %d entries, want the full payload", n)
+	}
+}
+
+// tailSaveDuringEncode is a tail rig whose full encode runs during, in
+// order, a publisher cycle that takes and saves the tail, then during(s).
+func tailSaveDuringEncode(t *testing.T, during func(*chatRig, *SessionChatSource)) (*chatRig, *SessionChatSource, *int) {
+	ctx := context.Background()
+	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
+	var tailBytes int
+	inEncode := false
+	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+		if limit == MaxChatEntries && !inEncode {
+			inEncode = true
+			items, _ := s.Items(ctx)
+			tailBytes = len(items[0].Payload)
+			r.clock.advance(20 * time.Millisecond)
+			s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+			during(r, s)
+		}
+		return encodeChatCut(feed, id, agent, live, limit)
+	}
+	return r, s, &tailBytes
+}
+
+// An unlink or hub stop while the full payload encodes, after the tail's
+// save, still logs the open line with that save.
+func TestSessionChatDropDuringTheFullEncodeLogsTheLine(t *testing.T) {
+	lines := openLog(t)
+	r, s, tailBytes := tailSaveDuringEncode(t, func(_ *chatRig, s *SessionChatSource) { s.dropAll() })
+	r.watch(7, "", "")
+	s.RunDue(context.Background())
+	want := "payload_bytes=" + itoa(*tailBytes) + " saved=ok stored_to_saved_ms=20 first=tail full_bytes=0"
+	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], want) {
+		t.Fatalf("lines %v, want ...%s", got, want)
+	}
+	if len(chatItems(t, s)) != 0 {
+		t.Fatal("the drop kept a payload")
+	}
+}
+
+// After the tail's save is kept for the line, a later publisher cycle
+// offering a newer payload does not change what the line describes.
+func TestSessionChatKeptSaveKeepsItsOffer(t *testing.T) {
+	lines := openLog(t)
+	ctx := context.Background()
+	r, s, tailBytes := tailSaveDuringEncode(t, func(r *chatRig, s *SessionChatSource) {
+		r.clock.advance(time.Second)
+		s.mu.Lock()
+		run := s.runs[chatKey{session: 7}]
+		d, gen := dueRun{key: chatKey{session: 7}, watchAt: run.watchAt}, s.generation
+		s.mu.Unlock()
+		s.run(ctx, d, gen) // a newer read replaces the tail
+		offer(t, s)        // and a later cycle offers it
+	})
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	want := "payload_bytes=" + itoa(*tailBytes) + " saved=ok stored_to_saved_ms=20 first=tail full_bytes="
+	if got := lines(); len(got) != 1 || !strings.Contains(got[0], want) {
+		t.Fatalf("lines %v, want ...%s", got, want)
+	}
+}
