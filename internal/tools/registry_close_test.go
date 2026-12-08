@@ -86,11 +86,13 @@ func TestReject_NeverAnInFlightOrSettledRow(t *testing.T) {
 	row, _ := database2.GetAgentAction(id)
 	assert.Equal(t, "failed", row.Status)
 
-	_, database3, settled := failingRig(t, Permanent(errors.New("gone")), nil)
-	reg3 := New(database3)
+	reg3, database3, settled := failingRig(t, Permanent(errors.New("gone")), nil)
 	ok, err = reg3.Reject(settled)
 	require.NoError(t, err)
 	assert.False(t, ok, "a settled failure never moves")
+	row, _ = database3.GetAgentAction(settled)
+	assert.Equal(t, "failed", row.Status)
+	assert.NotEmpty(t, row.DismissedAt)
 
 	session := New(openDB(t))
 	schema, _ := jsonschema.For[echoArgs](nil)
@@ -104,6 +106,19 @@ func TestReject_NeverAnInFlightOrSettledRow(t *testing.T) {
 	ok, err = session.Reject(sid)
 	require.NoError(t, err)
 	assert.False(t, ok, "a session call's failure is the session's or Dismiss's")
+}
+
+// TestReject_UnregisteredToolsFailureStays: a failed row of a tool this
+// registry does not know is not closable — it fails closed, like Dismiss.
+func TestReject_UnregisteredToolsFailureStays(t *testing.T) {
+	database := openDB(t)
+	id, err := database.InsertAgentAction(db.AgentAction{Tool: "unknown_tool", ArgsJSON: `{}`, Status: "failed"})
+	require.NoError(t, err)
+	ok, err := New(database).Reject(id)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	row, _ := database.GetAgentAction(id)
+	assert.Equal(t, "failed", row.Status)
 }
 
 // TestApply_PermanentFailureIsSettled (board #1237): an Execute error no

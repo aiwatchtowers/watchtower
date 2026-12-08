@@ -840,10 +840,11 @@ func (r *Registry) RejectPending(id int64) (bool, error) {
 }
 
 // failureAwaitsRetry is whether a failed row of tool waits on the owner's
-// Retry: not a NoRetry tool's, not a session-applied call's.
+// Retry: a registered tool's, not a NoRetry tool's, not a session-applied
+// call's. An unregistered tool fails closed, like dismissFailed.
 func (r *Registry) failureAwaitsRetry(tool string) bool {
 	t, ok := r.Get(tool)
-	return !ok || (!t.NoRetry && !t.AppliedBySession)
+	return ok && !t.NoRetry && !t.AppliedBySession
 }
 
 // approveWithArgs lands the (possibly edited) args and the approval in one
