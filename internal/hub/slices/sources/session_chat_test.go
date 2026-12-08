@@ -381,6 +381,34 @@ func TestSessionChatCadence(t *testing.T) {
 	if r.callCount() != 3 {
 		t.Fatalf("a finished session ran %d times, want 3", r.callCount())
 	}
+
+	// A cold open of a long feed: the tail read, the full payload on the
+	// next pass without a read, and the read cadence still counts from the
+	// tail's read.
+	lr := newChatRig(t)
+	lr.live[7] = time.Now()
+	ls := lr.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return longFeed(100), nil
+	}, ChatTiming{})
+	lr.watch(7, "", "")
+	ls.RunDue(ctx)
+	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != ChatTailEntries || lr.callCount() != 1 {
+		t.Fatalf("cold open stored %d entries after %d reads, want the tail after one", n, lr.callCount())
+	}
+	ls.RunDue(ctx)
+	if _, _, n := entryIDs(t, stored(t, ls, "7")); n != 100 || lr.callCount() != 1 {
+		t.Fatalf("the next pass stored %d entries after %d reads, want the full one, no read", n, lr.callCount())
+	}
+	lr.clock.advance(2 * time.Second)
+	ls.RunDue(ctx)
+	if lr.callCount() != 1 {
+		t.Fatal("a live session ran before 3 s")
+	}
+	lr.clock.advance(time.Second)
+	ls.RunDue(ctx)
+	if lr.callCount() != 2 || lr.nudgeCount() != 2 {
+		t.Fatalf("at 3 s: %d reads, %d nudges; want 2 reads, tail and full nudged only", lr.callCount(), lr.nudgeCount())
+	}
 }
 
 func TestSessionChatFailureAndTimeoutKeepTheLastPayload(t *testing.T) {
@@ -601,6 +629,30 @@ func TestSessionChatAChangedFeedNudges(t *testing.T) {
 	s.RunDue(ctx)
 	if r.nudges != 2 {
 		t.Fatalf("a changed feed: %d nudges, want 2", r.nudges)
+	}
+
+	// A cold open of a long feed nudges for the tail, then for the full
+	// payload, then for a change.
+	lr := newChatRig(t)
+	lr.live[7] = time.Now()
+	n := 100
+	ls := lr.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		return longFeed(n), nil
+	}, ChatTiming{})
+	lr.watch(7, "", "")
+	ls.RunDue(ctx)
+	if lr.nudgeCount() != 1 {
+		t.Fatalf("the tail nudged %d times, want 1", lr.nudgeCount())
+	}
+	ls.RunDue(ctx)
+	if lr.nudgeCount() != 2 {
+		t.Fatalf("the full payload: %d nudges, want 2", lr.nudgeCount())
+	}
+	n = 101
+	lr.clock.advance(3 * time.Second)
+	ls.RunDue(ctx)
+	if lr.nudgeCount() != 3 {
+		t.Fatalf("a changed long feed: %d nudges, want 3", lr.nudgeCount())
 	}
 }
 

@@ -29,6 +29,9 @@ const (
 	MaxChatText    = 4000
 	MaxChatBytes   = 600_000
 	maxChatLabel   = 200
+	// ChatTailEntries is the cold open's first payload: the newest entries
+	// the phone draws first, before the full MaxChatEntries.
+	ChatTailEntries = 40
 )
 
 // phoneFeedKinds are the FEED-02 kinds a session_chat payload carries
@@ -81,7 +84,10 @@ type SessionChatOptions struct {
 // session the phone watches (handlers.ChatWatches, opened by
 // session_chat_request for 5 minutes). Per watch it reads the feed once
 // when the watch opens, every 3 s while the session is live, and once more
-// after it stopped being live; a finished session runs once per watch.
+// after it stopped being live; a finished session runs once per watch. The
+// first read of a new watch whose feed is longer than ChatTailEntries stores
+// the newest ChatTailEntries first and keeps the full payload, encoded from
+// the same parse, for the next pass (tail first, one read).
 //
 // The payloads live in this source's memory only: never in watchtower.db
 // (FEED-01) nor the hub sidecar, sealed only when the publisher pushes them.
@@ -120,6 +126,10 @@ type chatRun struct {
 	last       time.Time
 	payload    []byte
 	storedLive bool
+	// tail is set while payload is a cold open's tail; full is the full
+	// payload of the same read, stored by the next pass (nil once taken).
+	tail bool
+	full []byte
 	// watchAt is the ReceivedAt of the watch the run belongs to: another
 	// watch of the same key (the old one expired, a new request opened one)
 	// is another run.
@@ -137,11 +147,21 @@ type chatOpen struct {
 	readMS       int64
 	entries      int
 	payloadBytes int
-	// storedAt is zero until the first read stored a payload; offered is
-	// set when Items handed that payload to the publisher, so only a save
-	// of this watch's payload closes the line.
+	// storedAt is zero until the first read stored a payload (the tail on a
+	// cut cold open); offered is set when Items handed a payload to the
+	// publisher, so only a save of this watch's payload closes the line.
 	storedAt time.Time
 	offered  bool
+	// fullBytes is non-zero when the first payload was a tail: the size of
+	// the full payload, stored at fullStoredAt (zero until then).
+	// offeredFull: the publisher's last Items carried the full one, so its
+	// save is the full payload's.
+	fullBytes    int
+	fullStoredAt time.Time
+	offeredFull  bool
+	// lastOpen is the phone's previous open, sent with the request that
+	// opened this watch.
+	lastOpen *handlers.ChatOpenTiming
 }
 
 // How a watch's payload ended up on the relay, the line's saved= value.
@@ -153,16 +173,52 @@ const (
 
 // chatOpenLine is the `session chat open` log line: numbers and enums only,
 // never entry text or a title. A watch that never read says read=none.
-func chatOpenLine(o chatOpen, saved string, savedMS int64) string {
+// payload_bytes and stored_to_saved_ms describe the first payload the phone
+// got: the tail of a cut cold open (first=tail, full_bytes the full one's
+// size), or the full payload when the publisher's first save carried it
+// (first=full). savedAt is the save's time (saved=ok only). The phone's
+// previous open follows as last_open_* when its request sent one.
+func chatOpenLine(o chatOpen, saved string, savedAt time.Time) string {
 	line := fmt.Sprintf("hub slices: session chat open: request_age_ms=%d", o.requestAgeMS)
 	if o.storedAt.IsZero() {
-		return line + " read=none saved=" + saved
+		return line + " read=none saved=" + saved + lastOpenFields(o.lastOpen)
 	}
-	line += fmt.Sprintf(" read_ms=%d entries=%d payload_bytes=%d saved=%s", o.readMS, o.entries, o.payloadBytes, saved)
+	size, storedAt, first := o.payloadBytes, o.storedAt, "tail"
+	if o.fullBytes > 0 && o.offeredFull && !o.fullStoredAt.IsZero() {
+		size, storedAt, first = o.fullBytes, o.fullStoredAt, "full"
+	}
+	line += fmt.Sprintf(" read_ms=%d entries=%d payload_bytes=%d saved=%s", o.readMS, o.entries, size, saved)
 	if saved == chatSavedOK {
-		line += fmt.Sprintf(" stored_to_saved_ms=%d", savedMS)
+		line += fmt.Sprintf(" stored_to_saved_ms=%d", max(savedAt.Sub(storedAt).Milliseconds(), 0))
 	}
-	return line
+	if o.fullBytes > 0 {
+		line += fmt.Sprintf(" first=%s full_bytes=%d", first, o.fullBytes)
+	}
+	return line + lastOpenFields(o.lastOpen)
+}
+
+// lastOpenFields is the phone's previous open as last_open_* fields (each
+// only when sent), "" for none.
+func lastOpenFields(t *handlers.ChatOpenTiming) string {
+	if t == nil {
+		return ""
+	}
+	var out string
+	for _, f := range []struct {
+		name string
+		v    *int64
+	}{
+		{"tap_to_record_ms", t.TapToRecordMS}, {"decode_ms", t.DecodeMS},
+		{"first_frame_ms", t.FirstFrameMS}, {"abandoned_ms", t.AbandonedMS},
+	} {
+		if f.v != nil {
+			out += fmt.Sprintf(" last_open_%s=%d", f.name, *f.v)
+		}
+	}
+	if t.Source != "" {
+		out += " last_open_source=" + t.Source
+	}
+	return out
 }
 
 // SessionChat builds the session_chat source over the phone's watches.
@@ -224,7 +280,7 @@ func (s *SessionChatSource) Items(context.Context) ([]hubslices.Item, error) {
 	for k, r := range s.runs {
 		if r.payload != nil {
 			if r.open != nil && !r.open.storedAt.IsZero() {
-				r.open.offered = true
+				r.open.offered, r.open.offeredFull = true, !r.tail
 			}
 			// The publisher owns (and clears) what Items returns.
 			items = append(items, hubslices.Item{ID: k.id(), Payload: bytes.Clone(r.payload)})
@@ -274,7 +330,7 @@ func (w wakingWatches) Watch(cw handlers.ChatWatch) {
 	w.ChatWatches.Watch(cw)
 	// The watch's run exists from its request on, so a watch that ends
 	// before the first pass still logs its open line.
-	w.s.sync()
+	w.s.syncRequest(cw)
 	notify(w.wake)
 }
 
@@ -288,7 +344,9 @@ func (s *SessionChatSource) RunDue(ctx context.Context) []string {
 		if ctx.Err() != nil || !s.isCurrent(gen) {
 			break
 		}
-		attempted = append(attempted, d.key.id())
+		if d.full == nil {
+			attempted = append(attempted, d.key.id())
+		}
 		s.run(ctx, d, gen)
 	}
 	return attempted
@@ -321,7 +379,7 @@ func (s *SessionChatSource) prune(active map[chatKey]handlers.ChatWatch) []strin
 			continue
 		}
 		if r.open != nil {
-			ended = append(ended, chatOpenLine(*r.open, chatSavedNone, 0))
+			ended = append(ended, chatOpenLine(*r.open, chatSavedNone, time.Time{}))
 		}
 		delete(s.runs, k)
 	}
@@ -343,7 +401,7 @@ func (s *SessionChatSource) syncLocked() (map[chatKey]handlers.ChatWatch, []stri
 		if _, ok := s.runs[k]; ok {
 			continue
 		}
-		r := &chatRun{watchAt: w.ReceivedAt, open: &chatOpen{}}
+		r := &chatRun{watchAt: w.ReceivedAt, open: &chatOpen{lastOpen: w.LastOpen}}
 		if !w.RequestedAt.IsZero() && !w.ReceivedAt.IsZero() {
 			r.open.requestAgeMS = max(w.ReceivedAt.Sub(w.RequestedAt).Milliseconds(), 0)
 		}
@@ -352,13 +410,22 @@ func (s *SessionChatSource) syncLocked() (map[chatKey]handlers.ChatWatch, []stri
 	return active, ended
 }
 
-// sync is syncLocked for a caller that holds nothing.
-func (s *SessionChatSource) sync() {
+// syncRequest is syncLocked after the request cw (it holds nothing). The
+// phone's last_open rides on the open line of the watch cw opened; a repeat
+// inside a live watch has no line of its own, so its last_open gets one.
+func (s *SessionChatSource) syncRequest(cw handlers.ChatWatch) {
 	var ended []string
 	defer logLines(&ended)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, ended = s.syncLocked()
+	if cw.LastOpen == nil {
+		return
+	}
+	k := chatKey{session: cw.SessionID, agent: cw.AgentID, toolUseID: cw.ToolUseID}
+	if r, ok := s.runs[k]; !ok || !r.watchAt.Equal(cw.ReceivedAt) {
+		ended = append(ended, "hub slices: session chat last open:"+lastOpenFields(cw.LastOpen))
+	}
 }
 
 // logLines logs what a pass collected under s.mu, once it is released.
@@ -368,14 +435,19 @@ func logLines(lines *[]string) {
 	}
 }
 
-// dueRun is a feed to read and the watch (its ReceivedAt) it is read for.
+// dueRun is a feed to read and the watch (its ReceivedAt) it is read for;
+// full is set instead when the pass only stores the full payload a cold
+// open's tail left (no read).
 type dueRun struct {
 	key     chatKey
 	watchAt time.Time
+	full    []byte
 }
 
 // takeDue drops the runs of expired watches and stamps the due ones as
-// attempted now, by session then agent id.
+// attempted now, by session then agent id. A run holding a full payload
+// after its tail is due at once and hands it over; its read cadence (last)
+// stays the tail read's.
 func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	live := s.o.Liveness().Runs
 	now := s.o.Now()
@@ -388,12 +460,17 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 	var due []dueRun
 	for k := range active {
 		r := s.runs[k]
+		if r.full != nil {
+			due = append(due, dueRun{key: k, watchAt: r.watchAt, full: r.full})
+			r.full = nil
+			continue
+		}
 		_, isLive := live[k.session]
 		if !r.last.IsZero() && (now.Sub(r.last) < s.o.Timing.Every || !isLive && r.payload != nil && !r.storedLive) {
 			continue
 		}
 		r.last = now
-		due = append(due, dueRun{k, r.watchAt})
+		due = append(due, dueRun{key: k, watchAt: r.watchAt})
 	}
 	slices.SortFunc(due, func(a, b dueRun) int {
 		return cmp.Or(cmp.Compare(a.key.session, b.key.session), cmp.Compare(a.key.agent, b.key.agent))
@@ -402,8 +479,13 @@ func (s *SessionChatSource) takeDue() (int, []dueRun) {
 }
 
 // run reads one feed and stores its payload, unless the watch expired, the
-// source was dropped or ctx ended meanwhile.
+// source was dropped or ctx ended meanwhile. A run handed a full payload
+// stores it without a read.
 func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
+	if d.full != nil {
+		s.store(d, gen, chatStore{payload: d.full, held: true})
+		return
+	}
 	k := d.key
 	readAt := s.o.Now()
 	entries, err := bounded(ctx, s.o.Timing.Timeout, func(ctx context.Context) ([]sessionfeed.Entry, error) {
@@ -429,17 +511,74 @@ func (s *SessionChatSource) run(ctx context.Context, d dueRun, gen int) {
 		log.Printf("hub slices: encoding the session chat of session %d failed", k.session)
 		return
 	}
+	st := chatStore{payload: payload, live: live, readMS: readMS, entries: len(entries)}
+	if s.isCold(d) && phoneEntryCount(entries) > ChatTailEntries {
+		// A tail that fails to encode leaves the full payload to go alone.
+		if tail, err := encodeChatCut(entries, k.session, k.agent, live, ChatTailEntries); err != nil {
+			log.Printf("hub slices: encoding the session chat tail of session %d failed; storing the full payload", k.session)
+		} else {
+			st.payload, st.full = tail, payload
+		}
+	}
+	s.store(d, gen, st)
+}
+
+// chatStore is what one pass stores for a run: a read's payload (on a cold
+// open its tail, with the full payload of the same read held for the next
+// pass), or a held full payload (no read: the open line's read numbers and
+// the stored liveness stay the tail read's).
+type chatStore struct {
+	payload []byte
+	full    []byte
+	held    bool
+	live    bool
+	readMS  int64
+	entries int
+}
+
+// isCold: d's run has no payload yet (the first read of a new watch).
+func (s *SessionChatSource) isCold(d dueRun) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r, ok := s.runs[d.key]
+	return ok && r.watchAt.Equal(d.watchAt) && r.payload == nil
+}
+
+// store keeps st for d's run when the run, the registry's watch and the
+// generation are still the ones the pass began with: another watch of the
+// key took the run over meanwhile, even one whose run is not synced yet.
+// A held full payload is stored only over its own tail (a newer read
+// replaced the tail and wins); a tail whose run got a payload meanwhile
+// gives way to its full payload. A changed payload nudges the publisher.
+func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) {
+	k := d.key
 	s.mu.Lock()
 	r, ok := s.runs[k]
-	_, watched := s.activeKeys()[k]
-	// Only for the watch the read began for: another watch of the key took
-	// the run over meanwhile.
-	stored := ok && watched && s.generation == gen && r.watchAt.Equal(d.watchAt)
-	changed := stored && !bytes.Equal(r.payload, payload)
+	w, watched := s.activeKeys()[k]
+	stored := ok && watched && w.ReceivedAt.Equal(d.watchAt) && s.generation == gen && r.watchAt.Equal(d.watchAt)
+	if stored && st.held && !r.tail {
+		stored = false
+	}
+	if stored && st.full != nil && r.payload != nil {
+		st.payload, st.full = st.full, nil
+	}
+	changed := stored && !bytes.Equal(r.payload, st.payload)
 	if stored {
-		r.payload, r.storedLive = payload, live
-		if o := r.open; o != nil && o.storedAt.IsZero() {
-			o.readMS, o.entries, o.payloadBytes, o.storedAt = readMS, len(entries), len(payload), s.o.Now()
+		now := s.o.Now()
+		r.payload, r.tail, r.full = st.payload, st.full != nil, st.full
+		if !st.held {
+			r.storedLive = st.live
+		}
+		if o := r.open; o != nil {
+			switch {
+			case o.storedAt.IsZero():
+				o.readMS, o.entries, o.payloadBytes, o.storedAt = st.readMS, st.entries, len(st.payload), now
+				o.fullBytes = len(st.full)
+			case o.fullBytes > 0 && o.fullStoredAt.IsZero():
+				// The first full payload after the tail: the held one, or
+				// a newer read's.
+				o.fullBytes, o.fullStoredAt = len(st.payload), now
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -461,7 +600,7 @@ func (s *SessionChatSource) openFailed(d dueRun, gen int, class string) {
 	}
 	s.mu.Unlock()
 	if owed {
-		log.Printf("hub slices: session chat open: request_age_ms=%d read_failed=%s", o.requestAgeMS, class)
+		log.Printf("hub slices: session chat open: request_age_ms=%d read_failed=%s%s", o.requestAgeMS, class, lastOpenFields(o.lastOpen))
 	}
 }
 
@@ -476,23 +615,32 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, 
 	}
 	s.mu.Lock()
 	var o chatOpen
-	owed := false
+	owed, held := false, false
 	for k, r := range s.runs {
-		if k.id() == id && r.open != nil && r.open.offered {
+		if k.id() != id {
+			continue
+		}
+		held = held || r.full != nil
+		if r.open != nil && r.open.offered {
 			o, owed = *r.open, true
 			r.open = nil
 			break
 		}
 	}
 	s.mu.Unlock()
+	if held {
+		// The tail is out: the next pass stores the full payload now, not
+		// on the next tick.
+		notify(s.wake)
+	}
 	if !owed {
 		return
 	}
 	if unchanged {
-		log.Print(chatOpenLine(o, chatSavedUnchanged, 0))
+		log.Print(chatOpenLine(o, chatSavedUnchanged, time.Time{}))
 		return
 	}
-	log.Print(chatOpenLine(o, chatSavedOK, max(at.Sub(o.storedAt).Milliseconds(), 0)))
+	log.Print(chatOpenLine(o, chatSavedOK, at))
 }
 
 // dropAll forgets every watch and payload (no phone linked, or the hub
@@ -540,13 +688,30 @@ type chatPayload struct {
 // entries_more. The payload carries no clock, so an unchanged feed encodes
 // to the same bytes.
 func encodeChat(feed []sessionfeed.Entry, sessionID int64, agentID string, live bool) ([]byte, error) {
+	return encodeChatCut(feed, sessionID, agentID, live, MaxChatEntries)
+}
+
+// phoneEntryCount is how many of feed's entries a payload may carry.
+func phoneEntryCount(feed []sessionfeed.Entry) int {
+	n := 0
+	for _, e := range feed {
+		if slices.Contains(phoneFeedKinds, e.Kind) {
+			n++
+		}
+	}
+	return n
+}
+
+// encodeChatCut is encodeChat cut to the newest limit entries (a cold
+// open's tail: ChatTailEntries; entries_more counts the cut).
+func encodeChatCut(feed []sessionfeed.Entry, sessionID int64, agentID string, live bool, limit int) ([]byte, error) {
 	known := make([]sessionfeed.Entry, 0, len(feed))
 	for _, e := range feed {
 		if slices.Contains(phoneFeedKinds, e.Kind) {
 			known = append(known, e)
 		}
 	}
-	more := max(len(known)-MaxChatEntries, 0)
+	more := max(len(known)-limit, 0)
 	tail := known[more:]
 	entries := make([]chatEntry, len(tail))
 	sizes := make([]int, len(tail))
