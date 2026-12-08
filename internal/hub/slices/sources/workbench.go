@@ -3,6 +3,7 @@ package sources
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -94,6 +95,9 @@ type workbenchAutomation struct {
 	State         string     `json:"state"`
 	LastRunStatus *string    `json:"last_run_status,omitempty"`
 	LastRunAt     *wire.Time `json:"last_run_at,omitempty"`
+	// Inputs is the recipe's start form, automations.inputs_json as is
+	// (#2683): always present, [] for none.
+	Inputs json.RawMessage `json:"inputs"`
 }
 
 type workbenchPayload struct {
@@ -372,7 +376,8 @@ SELECT a.id, a.project_id, a.slug, a.name, a.trigger_kind,
        COALESCE(json_extract(CASE WHEN json_valid(a.trigger_spec) THEN a.trigger_spec END, '$.button.confirm'), 0),
        a.parse_error, a.enabled, a.approval_hash, a.confirmed_hash,
        EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = a.id AND r.status IN ('queued','running','waiting')),
-       l.status, l.finished_at, l.started_at, l.queued_at
+       l.status, l.finished_at, l.started_at, l.queued_at,
+       CASE WHEN json_valid(a.inputs_json) THEN a.inputs_json ELSE '[]' END
 FROM automations a
 LEFT JOIN automation_runs l ON l.id = (
     SELECT MAX(r.id) FROM automation_runs r
@@ -398,9 +403,10 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 			enabled, active                     bool
 			status, finished, started           sql.NullString
 			queued                              sql.NullString
+			inputs                              string
 		)
 		if err := rows.Scan(&r.a.ID, &r.project, &slug, &name, &trigger, &confirm, &parseError, &enabled,
-			&approval, &confirmedHash, &active, &status, &finished, &started, &queued); err != nil {
+			&approval, &confirmedHash, &active, &status, &finished, &started, &queued, &inputs); err != nil {
 			return nil, fmt.Errorf("reading the automations: %w", err)
 		}
 		if name == "" {
@@ -408,6 +414,7 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		}
 		r.name = name
 		r.a.Name, r.a.NameClipped = clipText(name, maxWorkbenchTxt)
+		r.a.Inputs = json.RawMessage(inputs)
 		switch trigger {
 		case "schedule", "event":
 			r.a.Kind, r.scheduled = "scheduled", true

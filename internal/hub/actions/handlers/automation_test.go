@@ -16,6 +16,7 @@ import (
 type recipe struct {
 	confirmedHash, parseError string
 	disabled, button          bool
+	inputs                    string // automations.inputs_json; "" = no form
 }
 
 func (e *env) automation(wb int64, r recipe) int64 {
@@ -28,11 +29,15 @@ func (e *env) automation(wb int64, r recipe) int64 {
 	if wb == 0 {
 		scope, project = "personal", nil
 	}
+	inputs := r.inputs
+	if inputs == "" {
+		inputs = "[]"
+	}
 	e.seq++
 	res, err := e.db.Exec(`INSERT INTO automations (slug, scope, project_id, path, name, trigger_kind, trigger_spec,
-		approval_hash, confirmed_hash, parse_error, enabled) VALUES ('release', ?, ?, ?, 'Release', ?, ?, 'h1', ?, ?, ?)`,
+		approval_hash, confirmed_hash, parse_error, enabled, inputs_json) VALUES ('release', ?, ?, ?, 'Release', ?, ?, 'h1', ?, ?, ?, ?)`,
 		scope, project, fmt.Sprintf("/tmp/acme/automations/release-%d.md", e.seq), trigger, spec,
-		r.confirmedHash, r.parseError, !r.disabled)
+		r.confirmedHash, r.parseError, !r.disabled, inputs)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -55,6 +60,13 @@ func (e *env) automationRun(wb int64, status string) int64 {
 func (e *env) runAction(aid, wb int64, confirmed bool) actions.Outcome {
 	return e.h.automationRun(context.Background(),
 		e.request("automation_run", id(aid), map[string]any{"workbench_id": wb, "confirmed": confirmed}))
+}
+
+// runWithInput is runAction (confirmed) carrying the start form's values as
+// the `input` param.
+func (e *env) runWithInput(aid, wb int64, input any) actions.Outcome {
+	return e.h.automationRun(context.Background(),
+		e.request("automation_run", id(aid), map[string]any{"workbench_id": wb, "confirmed": true, "input": input}))
 }
 
 func (e *env) runs(aid int64) int {
@@ -179,6 +191,120 @@ func TestARunningRecipeAnswersWithItsRun(t *testing.T) {
 	if e.runs(aid) != 1 {
 		t.Fatal("a second run is not started")
 	}
+}
+
+// Start form schemas (automations.inputs_json, normalised).
+const (
+	formRequiredNoDefault = `[{"key":"project","label":"Project","type":"select","options":["OPS","WT"],"required":true},` +
+		`{"key":"dry","label":"Dry run","type":"toggle","default":false}]`
+	formAllDefaults = `[{"key":"project","label":"Project","type":"select","options":["OPS","WT"],"default":"WT","required":true},` +
+		`{"key":"dry","label":"Dry run","type":"toggle","default":false}]`
+	formOnlyWT = `[{"key":"project","label":"Project","type":"select","options":["WT"],"required":true}]`
+)
+
+// D12: an old phone sends no input; the recipe runs with its defaults, or
+// is refused when a required field has none.
+func TestAutomationRunWithoutInputNeedsDefaults(t *testing.T) {
+	e := newEnv(t)
+	e.linkDevice(true, true, true)
+	wb := e.workbench()
+
+	needs := e.automation(wb, recipe{confirmedHash: "h1", inputs: formRequiredNoDefault})
+	got := e.runAction(needs, wb, false)
+	wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+	if got.Message != "Update Watchtower on the iPhone to fill this automation's form" || e.runs(needs) != 0 {
+		t.Fatalf("outcome = %+v runs = %d", got, e.runs(needs))
+	}
+
+	wb2 := e.workbench()
+	defaults := e.automation(wb2, recipe{confirmedHash: "h1", inputs: formAllDefaults})
+	runID := wantRun(t, e.runAction(defaults, wb2, false), false)
+	if in := e.scalar(`SELECT input_json FROM automation_runs WHERE id = ?`, runID); in != `{"dry":false,"project":"WT"}` {
+		t.Fatalf("input_json = %q, want the defaults", in)
+	}
+}
+
+// Offline: the phone's queued action is checked against the form as it is
+// when the hub applies it.
+func TestAutomationRunInputValidatedOnApply(t *testing.T) {
+	e := newEnv(t)
+	e.linkDevice(true, true, true)
+	wb := e.workbench()
+	aid := e.automation(wb, recipe{confirmedHash: "h1", inputs: formRequiredNoDefault})
+	e.exec(`UPDATE automations SET inputs_json = ? WHERE id = ?`, formOnlyWT, aid)
+
+	got := e.runWithInput(aid, wb, map[string]any{"project": "OPS"})
+
+	wantOutcome(t, got, wire.StatusFailed, reasonInvalidParams)
+	if got.Message != "Project must be one of WT" || e.runs(aid) != 0 {
+		t.Fatalf("outcome = %+v runs = %d, want the validator's message and no run", got, e.runs(aid))
+	}
+
+	for _, bad := range []any{nil, []any{"OPS"}, "OPS", 7} {
+		got := e.runWithInput(aid, wb, bad)
+		wantOutcome(t, got, wire.StatusFailed, reasonInvalidParams)
+		if got.Message == "" || e.runs(aid) != 0 {
+			t.Fatalf("input %#v: %+v", bad, got)
+		}
+	}
+	// Values given but the required field left out: the validator's
+	// message, not the update one.
+	got = e.runWithInput(aid, wb, map[string]any{})
+	wantOutcome(t, got, wire.StatusFailed, reasonInvalidParams)
+	if got.Message != "Release needs its start form: Project" {
+		t.Fatalf("empty input: %q", got.Message)
+	}
+}
+
+// D5 (AUTO-09 amended): a recipe with a form queues a new run with the
+// values even while one is active; TestARunningRecipeAnswersWithItsRun keeps
+// the answer for a recipe without one.
+func TestAutomationRunWithInputQueuesWhileOneIsActive(t *testing.T) {
+	e := newEnv(t)
+	e.linkDevice(true, true, true)
+	wb := e.workbench()
+	aid := e.automation(wb, recipe{confirmedHash: "h1", inputs: formRequiredNoDefault})
+	e.exec(`INSERT INTO automation_runs (automation_id, trigger, status) VALUES (?, 'manual', 'running')`, aid)
+
+	runID := wantRun(t, e.runWithInput(aid, wb, map[string]any{"project": "OPS"}), false)
+
+	if in := e.scalar(`SELECT input_json FROM automation_runs WHERE id = ? AND status = 'queued'`, runID); in != `{"dry":false,"project":"OPS"}` {
+		t.Fatalf("input_json = %q", in)
+	}
+	if e.runs(aid) != 2 || e.woken != 1 {
+		t.Fatalf("runs = %d woken = %d, want a second run", e.runs(aid), e.woken)
+	}
+}
+
+func TestAutomationRunInputOnRecipeWithoutForm(t *testing.T) {
+	e := newEnv(t)
+	e.linkDevice(true, true, true)
+	wb := e.workbench()
+	aid := e.automation(wb, recipe{confirmedHash: "h1"})
+
+	got := e.runWithInput(aid, wb, map[string]any{"project": "OPS"})
+
+	wantOutcome(t, got, wire.StatusFailed, reasonInvalidParams)
+	if got.Message != "Release has no start form" || e.runs(aid) != 0 {
+		t.Fatalf("outcome = %+v runs = %d", got, e.runs(aid))
+	}
+}
+
+// A confirm: true recipe with a form: the phone's sheet is the
+// confirmation, and it still sends confirmed.
+func TestAConfirmRecipeWithAFormStillNeedsConfirmed(t *testing.T) {
+	e := newEnv(t)
+	e.linkDevice(true, true, true)
+	wb := e.workbench()
+	aid := e.automation(wb, recipe{confirmedHash: "h1", button: true, inputs: formRequiredNoDefault})
+
+	got := e.h.automationRun(context.Background(), e.request("automation_run", id(aid),
+		map[string]any{"workbench_id": wb, "input": map[string]any{"project": "OPS"}}))
+	wantOutcome(t, got, wire.StatusFailed, reasonConflict)
+	if got.Message != "This automation asks before it runs — confirm it on the phone" || e.runs(aid) != 0 {
+		t.Fatalf("outcome = %+v", got)
+	}
+	wantRun(t, e.runWithInput(aid, wb, map[string]any{"project": "OPS"}), false)
 }
 
 func TestARefusedRunIsFailedWithTheWriteError(t *testing.T) {

@@ -3,8 +3,10 @@ package sources
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -80,6 +82,8 @@ func TestWorkbenchAutomationsArePublishedPerWorkbench(t *testing.T) {
 	release := insertAutomation(t, d, "release", "Release notes", "button", `{"button":{"label":"Release","confirm":true}}`, &acme, nil)
 	exec(t, d, `INSERT INTO automation_runs (automation_id, trigger, status, queued_at, started_at, finished_at)
 VALUES (?, 'button', 'succeeded', '2026-10-01T09:00:00Z', '2026-10-01T09:00:01Z', '2023-11-14T22:13:20Z')`, release)
+	const form = `[{"key":"project","label":"Project","type":"select","options":["OPS","WT"],"default":"WT","required":true}]`
+	exec(t, d, `UPDATE automations SET inputs_json = ? WHERE id = ?`, form, release)
 	insertAutomation(t, d, "off", "Old", "manual", `{"manual":true}`, &acme, ptr("2026-01-01T00:00:00Z"))
 	insertAutomation(t, d, "mine", "Personal", "manual", `{"manual":true}`, nil, nil)
 
@@ -103,6 +107,17 @@ VALUES (?, 'button', 'succeeded', '2026-10-01T09:00:00Z', '2026-10-01T09:00:01Z'
 	}
 	if second["kind"] != "scheduled" {
 		t.Errorf("schedule row kind = %v", second["kind"])
+	}
+	// #2683: the start form as automations.inputs_json holds it, [] for none.
+	var want any
+	if err := json.Unmarshal([]byte(form), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first["inputs"], want) {
+		t.Errorf("inputs = %v, want %s", first["inputs"], form)
+	}
+	if got, ok := second["inputs"].([]any); !ok || len(got) != 0 {
+		t.Errorf("no form: inputs = %#v, want []", second["inputs"])
 	}
 	if _, ok := second["last_run_status"]; ok {
 		t.Error("no run yet: no key")

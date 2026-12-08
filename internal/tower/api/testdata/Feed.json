@@ -62,7 +62,8 @@
         "id": 1,
         "name": "Waiting for me",
         "builtin_id": "waiting-for-me",
-        "run_id": 7
+        "run_id": 7,
+        "inputs": [{"key": "project", "label": "Project", "type": "select", "options": ["OPS", "WT"], "required": true}]
       },
       "blocks": "{\"v\":1,\"blocks\":[{\"type\":\"list\",\"rows\":[{\"title\":\"Answer colleague A\",\"ref\":{\"kind\":\"track\",\"id\":1}}]}]}",
       "body": "One thread waits.",

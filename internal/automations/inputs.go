@@ -99,6 +99,11 @@ func (e *MissingInputError) Error() string { return "needs its start form: " + e
 // defaults. `automations run`, `dry-run` and `preview` say the same.
 const MsgWatchTakesNoInput = "a watch run takes no start form values; its fields use their defaults"
 
+// MsgUpdatePhoneForForm refuses a phone's run that carries no start form
+// values when a required field has no default (D12): the phone predates
+// the form. The hub's automation_run and the tower's Inbox Run Now say it.
+const MsgUpdatePhoneForForm = "Update Watchtower on the iPhone to fill this automation's form"
+
 // errNoStartForm is ValidateInput's refusal of values for a recipe without a
 // start form.
 var errNoStartForm = errors.New("this automation has no start form")

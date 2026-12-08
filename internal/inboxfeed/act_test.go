@@ -353,7 +353,7 @@ func TestInboxAct_RunNowIsNonIdempotent(t *testing.T) {
 		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, content_hash) VALUES (1, 1, 1, 'inbox', 'C', 'b', 'h1')`,
 	})
 	calls := 0
-	runNow := func(_ context.Context, id int64) (int64, error) {
+	runNow := func(_ context.Context, id int64, _ json.RawMessage) (int64, error) {
 		calls++
 		if id != 1 {
 			t.Errorf("RunNow(%d), want automation 1", id)
@@ -373,7 +373,7 @@ func TestInboxAct_RunNowIsNonIdempotent(t *testing.T) {
 		t.Errorf("ledger %q %v, want done", state, err)
 	}
 	// A refusal is recorded too: its resend answers the same refusal.
-	tw = actTower(d, actNow, ActDeps{RunNow: func(context.Context, int64) (int64, error) {
+	tw = actTower(d, actNow, ActDeps{RunNow: func(context.Context, int64, json.RawMessage) (int64, error) {
 		calls++
 		return 0, &CannotRunError{Reason: "Digest is off — turn it on first"}
 	}})
@@ -391,6 +391,27 @@ func TestInboxAct_RunNowIsNonIdempotent(t *testing.T) {
 	resp := callAct(t, actTower(d, actNow, ActDeps{}), actParams(t, "o1", api.ActRunNow, api.ActParams{}), socket)
 	if resp.Status != api.StatusRefused || resp.Refusal.Code != api.CodeUnsupported {
 		t.Errorf("no RunNow: %s %+v, want unsupported", resp.Status, resp.Refusal)
+	}
+}
+
+// #2683, D7: the phone's start form values reach RunNow as sent; a press
+// without them passes nil (the D12 rule is RunNow's).
+func TestInboxRunNowCarriesInput(t *testing.T) {
+	d := seeded(t, []string{
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin) VALUES (1, 'deploy', 'personal', '/r/d.md', 'Deploy', 1, 'owner')`,
+		`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')`,
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, content_hash) VALUES (1, 1, 1, 'inbox', 'C', 'b', 'h1')`,
+	})
+	var got []json.RawMessage
+	tw := actTower(d, actNow, ActDeps{RunNow: func(_ context.Context, _ int64, input json.RawMessage) (int64, error) {
+		got = append(got, input)
+		return int64(len(got)), nil
+	}})
+	const values = `{"project":"OPS"}`
+	actResult(t, callAct(t, tw, actParams(t, "o1", api.ActRunNow, api.ActParams{Input: json.RawMessage(values)}), socket))
+	actResult(t, callAct(t, tw, actParams(t, "o1", api.ActRunNow, api.ActParams{}), socket))
+	if len(got) != 2 || string(got[0]) != values || got[1] != nil {
+		t.Errorf("RunNow inputs = %q, want [%s <nil>]", got, values)
 	}
 }
 

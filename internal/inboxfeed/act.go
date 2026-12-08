@@ -32,8 +32,9 @@ type ActDeps struct {
 	// a target press, a track's make_task and a Reply.
 	Registry *tools.Registry
 	// RunNow queues a run of automation id now (the automation_run kind's
-	// function) and returns the run; a *CannotRunError is a refusal.
-	RunNow func(ctx context.Context, automationID int64) (int64, error)
+	// function) with the start form values the press carried (ActParams.Input,
+	// nil when none) and returns the run; a *CannotRunError is a refusal.
+	RunNow func(ctx context.Context, automationID int64, input json.RawMessage) (int64, error)
 	// Wake asks the automation executor to poll now (a reply press, the
 	// reminder approval hook).
 	Wake func()
@@ -470,7 +471,7 @@ func (a actor) runNow(ctx context.Context, outputID int64) (api.ActResult, error
 	if err != nil {
 		return api.ActResult{}, err
 	}
-	runID, err := a.deps.RunNow(ctx, automationID)
+	runID, err := a.deps.RunNow(ctx, automationID, a.req.Params.Input)
 	var cannot *CannotRunError
 	if errors.As(err, &cannot) {
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, sentenceCase(cannot.Reason))

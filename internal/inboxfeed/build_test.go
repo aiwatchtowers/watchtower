@@ -3,6 +3,7 @@ package inboxfeed
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,38 @@ import (
 	"watchtower/internal/tools"
 	"watchtower/internal/tower/api"
 )
+
+// #2683, D7: an artifact card's automation carries its start form so Run Now
+// can open it; a recipe without a form leaves the key out.
+func TestCardAutomationCarriesInputs(t *testing.T) {
+	const form = `[{"key":"project","label":"Project","type":"select","options":["OPS","WT"],"required":true}]`
+	feed := buildFeed(t, []string{
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin, inputs_json) VALUES (1, 'deploy', 'personal', '/r/d.md', 'Deploy', 1, 'owner', '` + form + `')`,
+		`INSERT INTO automations (id, slug, scope, path, name, enabled, origin) VALUES (2, 'digest', 'personal', '/r/g.md', 'Digest', 1, 'owner')`,
+		`INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded'), (2, 2, 'manual', 'succeeded')`,
+		`INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, content_hash) VALUES (1, 1, 1, 'inbox', 'A', 'b', 'h1'), (2, 2, 2, 'inbox', 'B', 'b', 'h2')`,
+	}, Options{})
+	byAutomation := map[int64]*api.CardAutomation{}
+	for _, c := range feed.Cards {
+		if c.Automation != nil {
+			byAutomation[c.Automation.ID] = c.Automation
+		}
+	}
+	if a := byAutomation[1]; a == nil || string(a.Inputs) != form {
+		t.Errorf("form recipe: automation = %+v, want inputs %s", a, form)
+	}
+	b := byAutomation[2]
+	if b == nil {
+		t.Fatal("no card of the recipe without a form")
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"inputs"`) {
+		t.Errorf("no form: %s carries inputs", raw)
+	}
+}
 
 // TestInboxFeedCases runs every case of the shared fixture: Build equals its
 // expect (built_at blank). InboxFeedParityTests runs the Swift builders

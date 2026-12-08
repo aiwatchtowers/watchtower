@@ -21,6 +21,7 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/askanswer"
 	"watchtower/internal/atlassianpdr"
+	"watchtower/internal/automations"
 	"watchtower/internal/briefing"
 	"watchtower/internal/caldav"
 	"watchtower/internal/calendar"
@@ -1468,7 +1469,7 @@ func serveTower(ctx context.Context, ws string, t *tower.Tower, logger *log.Logg
 func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background func(fn func())) inboxfeed.ActDeps {
 	return inboxfeed.ActDeps{
 		Registry: buildToolRegistry(cfg, database),
-		RunNow: func(_ context.Context, automationID int64) (int64, error) {
+		RunNow: func(_ context.Context, automationID int64, input json.RawMessage) (int64, error) {
 			a, err := database.GetAutomation(automationID)
 			if errors.Is(err, db.ErrAutomationNotFound) {
 				return 0, &inboxfeed.CannotRunError{Reason: "this automation no longer exists"}
@@ -1476,7 +1477,12 @@ func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background f
 			if err != nil {
 				return 0, err
 			}
-			q, err := queueRun(cfg, database, a, "", 0, nil)
+			q, err := queueRun(cfg, database, a, "", 0, input)
+			var missing *automations.MissingInputError
+			if input == nil && errors.As(err, &missing) {
+				// No values at all: a phone that predates the start form (D12).
+				return 0, &inboxfeed.CannotRunError{Reason: automations.MsgUpdatePhoneForForm, Err: err}
+			}
 			if err != nil {
 				return 0, err
 			}
