@@ -555,16 +555,19 @@ final class SessionChatViewModel {
         var unopenable: KeptChatStamp?
     }
 
-    /// The decode cache's key of a kept copy (beside the record's own key); its version is the stamp's seq.
-    nonisolated static func keptCacheKey(recordName: String, epoch: UInt32) -> String {
-        "\(recordName)#kept-\(epoch)"
+    /// The decode cache's key of a kept copy, beside the record's own key: one entry per kept envelope.
+    nonisolated static func keptCacheKey(recordName: String, stamp: KeptChatStamp) -> String {
+        "\(recordName)#kept-\(stamp.epoch)-\(stamp.seq)"
     }
 
     /// The record when there is one (the record always wins), else the kept
     /// copy, from an already-open database inside the observation. The kept
-    /// envelope is opened only on a cache miss for its stamp, so a write of
-    /// another kind costs one row read. A locked keychain throws, as for the
-    /// record: nothing is dropped, nothing cached.
+    /// envelope is opened on a cache miss only: its entry is versioned by the
+    /// chat kind's stamp, as the record's own entry is, so a write of another
+    /// kind (a heartbeat, the board) opens nothing, while a `session_chat`
+    /// write opens it again, exactly when the record would be: keys dropped
+    /// since then read `.unopenable` there and the copy is dropped. A locked
+    /// keychain throws, as for the record: nothing is dropped, nothing cached.
     nonisolated static func readShown(
         recordName: String,
         from db: Database,
@@ -576,7 +579,8 @@ final class SessionChatViewModel {
             return ShownChat(chat: chat)
         }
         guard let stamp = try store.keptChatStamp(recordName: recordName, from: db) else { return ShownChat() }
-        return try cache.value(keptCacheKey(recordName: recordName, epoch: stamp.epoch), version: stamp.seq) {
+        let version = try store.kindVersions([SessionChat.sliceKind], from: db)[SessionChat.sliceKind] ?? 0
+        return try cache.value(keptCacheKey(recordName: recordName, stamp: stamp), version: version) {
             switch try store.keptChat(recordName: recordName, from: db) {
             case .none:
                 return ShownChat()
