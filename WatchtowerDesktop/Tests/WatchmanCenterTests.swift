@@ -836,4 +836,33 @@ final class WatchmanCenterTests: XCTestCase {
         XCTAssertEqual(center.editing.goals[1], "the newer goal")
         XCTAssertNil(center.editing.goalReadErrors[1])
     }
+
+    /// A refresh cancelled while its status read waits (the view's task
+    /// restarted) reaches the goal read after its replacement started one:
+    /// it neither reads nor moves the read generation, so the replacement's
+    /// goal is published.
+    func testCancelledRefreshDoesNotHideTheNewReadsGoal() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        let entered = AsyncGate()
+        let gate = AsyncGate()
+        center.readGoal = { _ in
+            if Task.isCancelled { throw CancellationError() }
+            entered.release()
+            await gate.wait()
+            return "the goal"
+        }
+        let held = runner.holdNextRead("status")
+        let old = Task { await center.refresh() }
+        await runner.untilHeld("status")
+        old.cancel()
+        let new = Task { await center.refresh() }
+        await entered.wait()
+        held.release()
+        await old.value
+        gate.release()
+        await new.value
+        XCTAssertEqual(center.editing.goals[1], "the goal")
+        XCTAssertNil(center.editing.goalReadErrors[1])
+    }
 }

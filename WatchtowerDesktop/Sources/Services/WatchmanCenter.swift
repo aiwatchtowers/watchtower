@@ -656,21 +656,36 @@ final class WatchmanCenter {
     /// Reads the goal of each workbench of the last status read. A failed
     /// read drops what was read before: its field hides behind the line, so
     /// an empty field never clears a goal the owner did not see. A read that
-    /// a save or a newer read overtook publishes nothing.
+    /// a save or a newer read overtook publishes nothing. A cancelled refresh
+    /// (the view's task restarted) starts no read and publishes nothing,
+    /// leaving the generation as it found it, so its replacement's read
+    /// still counts.
     private func loadGoals() async {
         guard let readGoal else { return }
         for row in lastStatus?.workbenches ?? [] {
+            if Task.isCancelled { return }
             let workbench = row.workbench
-            let token = (goalTokens[workbench] ?? 0) + 1
+            let previous = goalTokens[workbench]
+            let token = (previous ?? 0) + 1
             goalTokens[workbench] = token
+            let result: Result<String, Error>
             do {
-                let text = try await readGoal(workbench)
-                guard goalTokens[workbench] == token else { continue }
+                result = try .success(await readGoal(workbench))
+            } catch {
+                result = .failure(error)
+            }
+            var cancelled = Task.isCancelled
+            if case let .failure(error) = result, error is CancellationError { cancelled = true }
+            if cancelled {
+                if goalTokens[workbench] == token { goalTokens[workbench] = previous }
+                return
+            }
+            guard goalTokens[workbench] == token else { continue }
+            switch result {
+            case let .success(text):
                 editing.goals[workbench] = text
                 editing.goalReadErrors[workbench] = nil
-            } catch {
-                if error is CancellationError { return }
-                guard goalTokens[workbench] == token else { continue }
+            case let .failure(error):
                 editing.goals[workbench] = nil
                 editing.goalReadErrors[workbench] = Self.message(error)
             }
