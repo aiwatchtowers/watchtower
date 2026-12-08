@@ -208,6 +208,121 @@ func TestThreadBlockFixtures_DecodeAndValidateShape(t *testing.T) {
 	assert.Positive(t, findings, "some fixture holds a finding")
 }
 
+func TestChapterThreadKey_Fixture(t *testing.T) {
+	data, err := os.ReadFile("testdata/chapter_keys.json")
+	require.NoError(t, err)
+	var cases []struct {
+		Heading string `json:"heading"`
+		ItemKey string `json:"item_key"`
+	}
+	require.NoError(t, json.Unmarshal(data, &cases))
+	require.GreaterOrEqual(t, len(cases), 4)
+	for _, c := range cases {
+		assert.Equal(t, c.ItemKey, ChapterThreadKey(c.Heading), c.Heading)
+	}
+}
+
+// storeResult sets a done review's stored result to one holding the chapters.
+func storeResult(t *testing.T, f *fixture, askID int64, chapters []Chapter) {
+	t.Helper()
+	js, err := json.Marshal(Result{Chapters: chapters})
+	require.NoError(t, err)
+	_, err = f.d.Exec(`UPDATE spec_reviews SET status = 'done', result = ? WHERE ask_id = ?`, string(js), askID)
+	require.NoError(t, err)
+}
+
+func chapterItem(t *testing.T, f *fixture, askID int64, key string) (string, error) {
+	t.Helper()
+	out, err := ThreadContext(context.Background(), f.deps(nil), askID, key)
+	if err != nil {
+		return "", err
+	}
+	return between(t, out, "<<<item", ">>>"), nil
+}
+
+func TestThreadContext_ChapterKeyFollowsHeading(t *testing.T) {
+	f := newFixture(t)
+	doc := "# T\n\n## A\n\nalpha text\n\n## B\n\nbeta text\n"
+	a := f.ask(t, "spec", doc)
+	aStart, bStart := strings.Index(doc, "## A"), strings.Index(doc, "## B")
+	storeResult(t, f, a.ID, []Chapter{
+		{Key: "ch:1", Heading: "A", Start: aStart, End: bStart}, {Key: "ch:2", Heading: "B", Start: bStart, End: len(doc)}})
+	item, err := chapterItem(t, f, a.ID, ChapterThreadKey("B"))
+	require.NoError(t, err)
+	assert.Contains(t, item, "kind: chapter")
+	assert.Contains(t, item, `"heading": "B"`)
+	assert.Contains(t, item, "beta text")
+	assert.NotContains(t, item, "alpha text")
+
+	// A re-run inserts Z before B: B's key still names B.
+	storeResult(t, f, a.ID, []Chapter{
+		{Key: "ch:1", Heading: "A", Start: aStart, End: bStart}, {Key: "ch:2", Heading: "Z", Start: bStart, End: bStart},
+		{Key: "ch:3", Heading: "B", Start: bStart, End: len(doc)}})
+	item, err = chapterItem(t, f, a.ID, ChapterThreadKey("B"))
+	require.NoError(t, err)
+	assert.Contains(t, item, "beta text")
+
+	// B renamed: the old key names nothing.
+	storeResult(t, f, a.ID, []Chapter{
+		{Key: "ch:1", Heading: "A", Start: aStart, End: bStart}, {Key: "ch:2", Heading: "B2", Start: bStart, End: len(doc)}})
+	_, err = chapterItem(t, f, a.ID, ChapterThreadKey("B"))
+	assert.ErrorIs(t, err, ErrNoSuchItem)
+
+	// Out-of-range offsets are clamped, not a panic.
+	storeResult(t, f, a.ID, []Chapter{{Key: "ch:1", Heading: "B", Start: bStart, End: len(doc) + 500}})
+	item, err = chapterItem(t, f, a.ID, ChapterThreadKey("B"))
+	require.NoError(t, err)
+	assert.Contains(t, item, "beta text")
+}
+
+func TestThreadContext_ChapterKeyDuplicateHeading(t *testing.T) {
+	f := newFixture(t)
+	doc := "# T\n\n## Tests\n\nfirst tests\n\n## Tests\n\nsecond tests\n"
+	a := f.ask(t, "spec", doc)
+	first, second := strings.Index(doc, "## Tests"), strings.LastIndex(doc, "## Tests")
+	storeResult(t, f, a.ID, []Chapter{
+		{Key: "ch:1", Heading: "Tests", Start: first, End: second}, {Key: "ch:2", Heading: "Tests", Start: second, End: len(doc)}})
+	item, err := chapterItem(t, f, a.ID, ChapterThreadKey("Tests"))
+	require.NoError(t, err)
+	assert.Contains(t, item, "first tests")
+	assert.NotContains(t, item, "second tests")
+}
+
+func TestThreadContext_ChapterKeyWithoutResult(t *testing.T) {
+	f := newFixture(t)
+	a := f.ask(t, "spec", threadDoc)
+	item, err := chapterItem(t, f, a.ID, ChapterThreadKey("Storage"))
+	require.NoError(t, err)
+	assert.Contains(t, item, "The mute is stored per channel.")
+	_, err = chapterItem(t, f, a.ID, ChapterThreadKey("Nope"))
+	assert.ErrorIs(t, err, ErrNoSuchItem)
+}
+
+func TestThreadContext_DocKeyWithoutResult(t *testing.T) {
+	f := newFixture(t)
+	a := f.ask(t, "spec", threadDoc)
+	row, err := f.d.GetSpecReview(a.ID)
+	require.NoError(t, err)
+	require.Empty(t, row.Result)
+	item, err := chapterItem(t, f, a.ID, DocumentThreadKey)
+	require.NoError(t, err)
+	assert.Contains(t, item, "kind: document")
+	assert.Contains(t, item, `"path": "docs/specs/x-design.md"`)
+	assert.Contains(t, item, `"Intro"`)
+	assert.Contains(t, item, `"Behaviour"`)
+	assert.Contains(t, item, `"Storage"`)
+}
+
+func TestThreadContext_DocKeyListsPlanTasks(t *testing.T) {
+	f := newFixture(t)
+	doc := "# Plan\n\nIntro line.\n\n### Task 1: Build it\n\nx\n\n### Task 2: Ship it\n\ny\n"
+	a := f.ask(t, "plan", doc)
+	item, err := chapterItem(t, f, a.ID, DocumentThreadKey)
+	require.NoError(t, err)
+	assert.Contains(t, item, "Task 1: Build it")
+	assert.Contains(t, item, "Task 2: Ship it")
+}
+
 func TestThreadContext_BlocksAndLookup(t *testing.T) {
 	f := newFixture(t)
 	f.feed = []sessionfeed.Entry{

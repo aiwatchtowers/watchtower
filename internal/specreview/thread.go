@@ -2,6 +2,8 @@ package specreview
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,26 @@ import (
 // QuestionTimeout is how long the author has to answer a thread's question
 // before the daemon's sweep closes it as expired (spec 2026-11-08 §3).
 const QuestionTimeout = AuthorTimeout
+
+// Thread kinds of a chapter and of the whole document, and the document's
+// thread key. A chapter's key is ChapterThreadKey of its heading.
+const (
+	KindChapter       = "chapter"
+	KindDocument      = "document"
+	DocumentThreadKey = "doc"
+	chapterKeyPrefix  = "hd:"
+)
+
+// ChapterThreadKey is the thread key of the chapter headed heading: "hd:" and
+// the first 12 hex of the SHA-256 of the heading trimmed, whitespace runs
+// collapsed to one space, lowercased. It follows the heading, so a re-run
+// that adds or moves chapters keeps it (testdata/chapter_keys.json is the
+// shared fixture; the Desktop computes the same key).
+func ChapterThreadKey(heading string) string {
+	norm := strings.ToLower(strings.Join(strings.Fields(heading), " "))
+	sum := sha256.Sum256([]byte(norm))
+	return chapterKeyPrefix + hex.EncodeToString(sum[:])[:12]
+}
 
 // ThreadContextID is the conversation key of a spec review thread:
 // "<workbench>:<root>:<key>", where root is the first ask of the review chain,
@@ -179,7 +201,7 @@ func ThreadContext(ctx context.Context, d Deps, askID int64, itemKey string) (st
 	if err != nil {
 		return "", fmt.Errorf("reading spec review of ask %d: %w", askID, err)
 	}
-	kind, item, err := findThreadItem(d.DB, row, itemKey)
+	kind, item, err := findThreadItem(d.DB, ask, row, itemKey)
 	if err != nil {
 		return "", err
 	}
@@ -210,7 +232,17 @@ func orEmpty(s, empty string) string {
 
 // findThreadItem finds key in row's result, ledger and open items, then in
 // the ask's thread findings, and returns its kind and its JSON.
-func findThreadItem(d *db.DB, row *db.SpecReview, key string) (kind, item string, err error) {
+func findThreadItem(d *db.DB, ask *db.OwnerAsk, row *db.SpecReview, key string) (kind, item string, err error) {
+	if key == DocumentThreadKey {
+		heads := []string{}
+		for _, ch := range Chapters(ask.DocSnapshot, DocType(ask.DocType)) {
+			heads = append(heads, ch.Heading)
+		}
+		return marshalItem(KindDocument, map[string]any{"path": ask.DocPath, "chapters": heads})
+	}
+	if strings.HasPrefix(key, chapterKeyPrefix) {
+		return findChapter(ask, row, key)
+	}
 	var hit any
 	if row.Result != "" {
 		var r Result
@@ -254,6 +286,40 @@ func findThreadItem(d *db.DB, row *db.SpecReview, key string) (kind, item string
 		return "", "", fmt.Errorf("encoding item %s: %w", key, err)
 	}
 	return kind, string(js), nil
+}
+
+func marshalItem(kind string, v any) (string, string, error) {
+	js, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return "", "", fmt.Errorf("encoding %s item: %w", kind, err)
+	}
+	return kind, string(js), nil
+}
+
+// findChapter finds the chapter whose heading hashes to key: in the stored
+// result's chapters, or, while there is no result, in the snapshot's own cut.
+// The first of equal headings wins; none is ErrNoSuchItem.
+func findChapter(ask *db.OwnerAsk, row *db.SpecReview, key string) (kind, item string, err error) {
+	var chapters []Chapter
+	if row.Result != "" {
+		var r Result
+		if err := json.Unmarshal([]byte(row.Result), &r); err != nil {
+			return "", "", fmt.Errorf("spec review %d result: %w", row.AskID, err)
+		}
+		chapters = r.Chapters
+	} else {
+		chapters = Chapters(ask.DocSnapshot, DocType(ask.DocType))
+	}
+	doc := ask.DocSnapshot
+	for _, ch := range chapters {
+		if ChapterThreadKey(ch.Heading) != key {
+			continue
+		}
+		start := min(max(ch.Start, 0), len(doc))
+		end := min(max(ch.End, start), len(doc))
+		return marshalItem(KindChapter, map[string]any{"heading": ch.Heading, "text": doc[start:end]})
+	}
+	return "", "", ErrNoSuchItem
 }
 
 // findInResult is the result's finding or thesis with key, and its kind.
