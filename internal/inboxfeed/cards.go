@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"watchtower/internal/db"
 	"watchtower/internal/tower/api"
 )
 
@@ -119,6 +120,15 @@ type output struct {
 	Recipe recipeState
 }
 
+// startFormSQL is the start form a card's Run Now opens (automations a's
+// inputs_json), empty when it opens none: no form, a value that is not a JSON
+// array, or a recipe whose Run Now takes no values — a built-in, or a watch
+// recipe (sync trigger) whose slot run uses the defaults.
+const startFormSQL = `CASE
+		WHEN a.origin = '` + db.OriginBuiltin + `' OR a.trigger_kind = '` + db.TriggerKindSync + `' OR NOT json_valid(a.inputs_json) THEN ''
+		WHEN json_type(a.inputs_json) != 'array' OR json_array_length(a.inputs_json) = 0 THEN ''
+		ELSE a.inputs_json END`
+
 // readOutputs reads the open inbox outputs (neither done nor dismissed,
 // read or not), the most recently changed first.
 func readOutputs(ctx context.Context, tx *sql.Tx) ([]output, error) {
@@ -126,7 +136,7 @@ func readOutputs(ctx context.Context, tx *sql.Tx) ([]output, error) {
 			o.created_at, o.read_at IS NULL, o.blocks_json, o.output_key IS NOT NULL, o.content_hash,
 			COALESCE(o.written_at, ''), COALESCE(o.changed_at, ''),
 			COALESCE(NULLIF(a.name, ''), a.slug), COALESCE(a.builtin_id, ''),
-			CASE WHEN a.inputs_json != '[]' AND json_valid(a.inputs_json) THEN a.inputs_json ELSE '' END, f.folder_id,
+			`+startFormSQL+`, f.folder_id,
 			o.actions_json, o.link, o.pressed_action, o.pressed_run_id,
 			a.parse_error != '', a.removed_at IS NOT NULL,
 			a.parse_error = '' AND a.removed_at IS NULL AND a.confirmed_hash != a.approval_hash,

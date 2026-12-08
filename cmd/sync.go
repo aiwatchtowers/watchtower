@@ -21,7 +21,6 @@ import (
 	"watchtower/internal/aiconsent"
 	"watchtower/internal/askanswer"
 	"watchtower/internal/atlassianpdr"
-	"watchtower/internal/automations"
 	"watchtower/internal/briefing"
 	"watchtower/internal/caldav"
 	"watchtower/internal/calendar"
@@ -1477,12 +1476,9 @@ func towerActDeps(cfg *config.Config, database *db.DB, wake func(), background f
 			if err != nil {
 				return 0, err
 			}
+			// A refusal is a *inboxfeed.CannotRunError; inbox.act words a
+			// phone's missing start form values itself (D12).
 			q, err := queueRun(cfg, database, a, "", 0, input)
-			var missing *automations.MissingInputError
-			if input == nil && errors.As(err, &missing) {
-				// No values at all: a phone that predates the start form (D12).
-				return 0, &inboxfeed.CannotRunError{Reason: automations.MsgUpdatePhoneForForm, Err: err}
-			}
 			if err != nil {
 				return 0, err
 			}

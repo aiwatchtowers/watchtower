@@ -2,8 +2,10 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"watchtower/internal/hub/actions"
@@ -212,7 +214,7 @@ func TestAutomationRunWithoutInputNeedsDefaults(t *testing.T) {
 	needs := e.automation(wb, recipe{confirmedHash: "h1", inputs: formRequiredNoDefault})
 	got := e.runAction(needs, wb, false)
 	wantOutcome(t, got, wire.StatusFailed, reasonConflict)
-	if got.Message != "Update Watchtower on the iPhone to fill this automation's form" || e.runs(needs) != 0 {
+	if got.Message != "This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone" || e.runs(needs) != 0 {
 		t.Fatalf("outcome = %+v runs = %d", got, e.runs(needs))
 	}
 
@@ -273,6 +275,47 @@ func TestAutomationRunWithInputQueuesWhileOneIsActive(t *testing.T) {
 	}
 	if e.runs(aid) != 2 || e.woken != 1 {
 		t.Fatalf("runs = %d woken = %d, want a second run", e.runs(aid), e.woken)
+	}
+}
+
+// D5 for an old phone: a press without input on a form recipe whose fields
+// all have defaults queues its own defaults run, never the active one.
+func TestAutomationRunWithoutInputOnAFormQueuesWhileOneIsActive(t *testing.T) {
+	e := newEnv(t)
+	e.linkDevice(true, true, true)
+	wb := e.workbench()
+	aid := e.automation(wb, recipe{confirmedHash: "h1", inputs: formAllDefaults})
+	e.exec(`INSERT INTO automation_runs (automation_id, trigger, status) VALUES (?, 'manual', 'running')`, aid)
+
+	runID := wantRun(t, e.runAction(aid, wb, false), false)
+
+	if in := e.scalar(`SELECT input_json FROM automation_runs WHERE id = ? AND status = 'queued'`, runID); in != `{"dry":false,"project":"WT"}` {
+		t.Fatalf("input_json = %q, want the defaults", in)
+	}
+	if e.runs(aid) != 2 {
+		t.Fatalf("runs = %d, want a second run", e.runs(aid))
+	}
+}
+
+// formWithNote is a start form with one textarea.
+const formWithNote = `[{"key":"note","label":"Note","type":"textarea"}]`
+
+// A textarea of 3,000 & (6 bytes each if HTML-escaped, over the 16 KiB
+// values limit) is taken as sent: the phone's bytes reach the validator
+// unexpanded.
+func TestAutomationRunInputKeepsAmpersands(t *testing.T) {
+	e := newEnv(t)
+	e.linkDevice(true, true, true)
+	wb := e.workbench()
+	aid := e.automation(wb, recipe{confirmedHash: "h1", inputs: formWithNote})
+	note := strings.Repeat("&", 3000)
+	r := e.request("automation_run", id(aid), map[string]any{"workbench_id": wb})
+	r.Action.Params["input"] = json.RawMessage(`{"note":"` + note + `"}`)
+
+	runID := wantRun(t, e.h.automationRun(context.Background(), r), false)
+
+	if in := e.scalar(`SELECT input_json FROM automation_runs WHERE id = ?`, runID); in != `{"note":"`+note+`"}` {
+		t.Fatalf("input_json is %d bytes, want the note as sent", len(in))
 	}
 }
 

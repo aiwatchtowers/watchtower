@@ -124,6 +124,66 @@ VALUES (?, 'button', 'succeeded', '2026-10-01T09:00:00Z', '2026-10-01T09:00:01Z'
 	}
 }
 
+// #2683: start forms are published until maxWorkbenchFormBytes; the
+// automations after that carry inputs null and form_on_mac, so the record
+// stays inside its envelope and keeps the rest of the workbench. A stored
+// value that is not a JSON array publishes [].
+func TestWorkbenchStartFormsStayInsideTheRecord(t *testing.T) {
+	d := db.OpenTestDB(t)
+	acme := insertWorkbench(t, d, "Acme", home+"/Projects/acme")
+	insertTarget(t, d, acme, targetSeed{})
+	var fields []string
+	for i := range 10 {
+		fields = append(fields, fmt.Sprintf(`{"key":"f%d","label":"Field %d","type":"textarea","default":"%s"}`,
+			i, i, strings.Repeat("a", 4000)))
+	}
+	big := "[" + strings.Join(fields, ",") + "]"
+	for i := range maxAutomations {
+		id := insertAutomation(t, d, fmt.Sprintf("r%02d", i), fmt.Sprintf("Recipe %02d", i), "manual", `{"manual":true}`, &acme, nil)
+		exec(t, d, `UPDATE automations SET inputs_json = ? WHERE id = ?`, big, id)
+	}
+	odd := insertAutomation(t, d, "odd", "Odd", "manual", `{"manual":true}`, &acme, nil)
+	exec(t, d, `UPDATE automations SET inputs_json = '{"key":"f"}' WHERE id = ?`, odd)
+
+	items, err := workbenchSrc(d, nil).Items(context.Background())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("items = %d, %v", len(items), err)
+	}
+	if n := len(items[0].Payload); n > secure.MaxEnvelopeBytes-4096 {
+		t.Fatalf("record is %d bytes, over the envelope", n)
+	}
+	p := decode(t, items[0].Payload)
+	if p["name"] != "Acme" || num(p["open_targets"]) != 1 || p["session_counts"] == nil {
+		t.Errorf("the rest of the record: name %v open_targets %v session_counts %v", p["name"], p["open_targets"], p["session_counts"])
+	}
+	published, onMac := 0, 0
+	for _, a := range p["automations"].([]any) {
+		row := a.(map[string]any)
+		switch inputs := row["inputs"].(type) {
+		case []any:
+			if row["name"] == "Odd" && len(inputs) != 0 {
+				t.Errorf("a non-array form published %v", inputs)
+			}
+			if len(inputs) == 10 {
+				published++
+			}
+			if _, ok := row["form_on_mac"]; ok {
+				t.Errorf("%v: form_on_mac with its form published", row["name"])
+			}
+		case nil:
+			if row["form_on_mac"] != true {
+				t.Errorf("%v: inputs null without form_on_mac", row["name"])
+			}
+			onMac++
+		default:
+			t.Errorf("%v: inputs = %T", row["name"], inputs)
+		}
+	}
+	if published == 0 || onMac == 0 || published+onMac != maxAutomations-1 {
+		t.Errorf("published %d, on the Mac %d (of %d forms shown)", published, onMac, maxAutomations-1)
+	}
+}
+
 // #1781: the phone lays its lanes out in the Mac's Kanban order — the
 // defined column titles of shown statuses, status order then position; a
 // workbench without columns carries no key (an old Mac neither).

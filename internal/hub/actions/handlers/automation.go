@@ -121,7 +121,7 @@ func runInput(a *db.Automation, schema []automations.InputField, input json.RawM
 	var missing *automations.MissingInputError
 	switch {
 	case errors.As(err, &missing) && input == nil:
-		out := failed(reasonConflict, automations.MsgUpdatePhoneForForm)
+		out := failed(reasonConflict, automations.MsgStartFormNeededOnPhone)
 		return nil, &out
 	case errors.As(err, &missing):
 		out := failed(reasonInvalidParams, a.Name+" "+err.Error())

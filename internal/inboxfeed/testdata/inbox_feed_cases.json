@@ -435,6 +435,88 @@
     }
   },
   {
+    "name": "artifact_automation_start_form",
+    "now": "2026-11-16T12:00:00Z",
+    "seed": [
+      "INSERT INTO automations (id, slug, scope, path, name, enabled, disabled_reason, origin, builtin_id, inputs_json) VALUES (1, 'release', 'personal', '/recipes/release.md', 'Release notes', 1, '', 'owner', NULL, '[{\"key\":\"project\",\"label\":\"Project\",\"type\":\"select\",\"options\":[\"OPS\",\"WT\"],\"required\":true}]')",
+      "INSERT INTO automation_runs (id, automation_id, trigger, status) VALUES (1, 1, 'manual', 'succeeded')",
+      "INSERT INTO automation_outputs (id, automation_id, run_id, kind, title, body, priority, created_at, read_at, blocks_json, output_key, content_hash, written_at, changed_at, folder_id) VALUES (1, 1, 1, 'inbox', 'Release notes', 'Draft ready.', 'medium', '2026-11-16T08:00:00Z', NULL, '', NULL, '', '2026-11-16T08:00:00Z', '2026-11-16T08:00:00Z', NULL)"
+    ],
+    "opts": {},
+    "expect": {
+      "v": 1,
+      "built_at": "",
+      "folders": [
+        {
+          "id": 1,
+          "kind": "root",
+          "slug": "inbox",
+          "title": "Inbox",
+          "icon": "",
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 1,
+          "waiting": 0
+        },
+        {
+          "id": 2,
+          "kind": "approvals",
+          "slug": "needs-approval",
+          "title": "Needs approval",
+          "icon": "",
+          "parent_id": 1,
+          "position": 0,
+          "hidden": false,
+          "own_hidden": false,
+          "count": 0,
+          "waiting": 0
+        }
+      ],
+      "cards": [
+        {
+          "id": "o1",
+          "folder_id": 1,
+          "card_kind": "artifact",
+          "title": "Release notes",
+          "source_line": "Release notes",
+          "preview": "Draft ready.",
+          "stamp": "2026-11-16T08:00:00Z",
+          "living": false,
+          "unread": true,
+          "priority": "medium",
+          "pinned": false,
+          "group": "today",
+          "automation": {
+            "id": 1,
+            "name": "Release notes",
+            "builtin_id": "",
+            "run_id": 1,
+            "inputs": [
+              {
+                "key": "project",
+                "label": "Project",
+                "type": "select",
+                "options": [
+                  "OPS",
+                  "WT"
+                ],
+                "required": true
+              }
+            ]
+          },
+          "blocks": "",
+          "body": "Draft ready.",
+          "body_clipped": false,
+          "link": "",
+          "content_hash": "",
+          "actions": [],
+          "ref_facts": []
+        }
+      ]
+    }
+  },
+  {
     "name": "artifact_rows_waiting_count_per_ref",
     "now": "2026-11-16T12:00:00Z",
     "seed": [

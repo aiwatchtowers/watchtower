@@ -30,6 +30,11 @@ const (
 	maxBranch       = 120
 )
 
+// maxWorkbenchFormBytes is the most start form JSON one workbench record
+// carries (a form can be ~100 KB, the envelope holds 900 KB); the
+// automations past it say form_on_mac instead.
+const maxWorkbenchFormBytes = 256 << 10
+
 // GitSnapshot is a workbench's last good git status (the Swift
 // WorkbenchGitSnapshot): the branch ("" when detached), detached HEAD and
 // the count of changed files.
@@ -96,8 +101,12 @@ type workbenchAutomation struct {
 	LastRunStatus *string    `json:"last_run_status,omitempty"`
 	LastRunAt     *wire.Time `json:"last_run_at,omitempty"`
 	// Inputs is the recipe's start form, automations.inputs_json as is
-	// (#2683): always present, [] for none.
+	// (#2683): [] for none; null with FormOnMac once the record's form
+	// budget is spent.
 	Inputs json.RawMessage `json:"inputs"`
+	// FormOnMac: the form did not fit the record; the phone sends the owner
+	// to the Mac to run it.
+	FormOnMac bool `json:"form_on_mac,omitempty"`
 }
 
 type workbenchPayload struct {
@@ -377,7 +386,10 @@ SELECT a.id, a.project_id, a.slug, a.name, a.trigger_kind,
        a.parse_error, a.enabled, a.approval_hash, a.confirmed_hash,
        EXISTS (SELECT 1 FROM automation_runs r WHERE r.automation_id = a.id AND r.status IN ('queued','running','waiting')),
        l.status, l.finished_at, l.started_at, l.queued_at,
-       CASE WHEN json_valid(a.inputs_json) THEN a.inputs_json ELSE '[]' END
+       CASE
+           WHEN a.origin = '`+db.OriginBuiltin+`' OR a.trigger_kind = '`+db.TriggerKindSync+`' OR NOT json_valid(a.inputs_json) THEN '[]'
+           WHEN json_type(a.inputs_json) != 'array' THEN '[]'
+           ELSE a.inputs_json END
 FROM automations a
 LEFT JOIN automation_runs l ON l.id = (
     SELECT MAX(r.id) FROM automation_runs r
@@ -466,10 +478,19 @@ WHERE a.removed_at IS NULL AND a.scope = 'workbench' AND a.project_id IS NOT NUL
 		return l.a.ID < r.a.ID
 	})
 	out := map[int64][]workbenchAutomation{}
+	formBytes := map[int64]int{}
 	for _, r := range all {
-		if len(out[r.project]) < maxAutomations {
-			out[r.project] = append(out[r.project], r.a)
+		if len(out[r.project]) >= maxAutomations {
+			continue
 		}
+		if string(r.a.Inputs) != "[]" {
+			if formBytes[r.project]+len(r.a.Inputs) > maxWorkbenchFormBytes {
+				r.a.Inputs, r.a.FormOnMac = nil, true
+			} else {
+				formBytes[r.project] += len(r.a.Inputs)
+			}
+		}
+		out[r.project] = append(out[r.project], r.a)
 	}
 	return out, nil
 }
