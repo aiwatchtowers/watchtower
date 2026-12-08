@@ -26,19 +26,31 @@ struct SessionChatRoute: Hashable {
 /// `session_chat_request` of any chat carries them to the Mac, once.
 @MainActor
 final class SessionChatOpenTimings {
-    private(set) var last: SessionChatOpenTiming?
-
-    func record(_ timing: SessionChatOpenTiming) { last = timing }
-
-    /// The numbers to send now; they are cleared.
-    func take() -> SessionChatOpenTiming? {
-        defer { last = nil }
-        return last
+    /// Numbers taken for a send, with the generation they were recorded in.
+    struct Taken {
+        let timing: SessionChatOpenTiming
+        fileprivate let generation: Int
     }
 
-    /// A send that did not go out gives the numbers back, unless a newer open finished meanwhile.
-    func putBack(_ timing: SessionChatOpenTiming) {
-        if last == nil { last = timing }
+    private(set) var last: SessionChatOpenTiming?
+    private var generation = 0
+
+    func record(_ timing: SessionChatOpenTiming) {
+        generation += 1
+        last = timing
+    }
+
+    /// The numbers to send now; they are cleared.
+    func take() -> Taken? {
+        guard let timing = last else { return nil }
+        last = nil
+        return Taken(timing: timing, generation: generation)
+    }
+
+    /// A send that did not go out gives the numbers back, unless a newer open
+    /// was recorded since (then these are stale, whether or not it was sent).
+    func putBack(_ taken: Taken) {
+        if last == nil, generation == taken.generation { last = taken.timing }
     }
 }
 
@@ -91,23 +103,30 @@ final class SessionChatRequester {
             // to open a watch (it opens none past five minutes), so a fresh
             // one goes out beside it.
             let queued = try store.pendingActions(forEntity: entity).contains {
-                $0.state == .pending && $0.action.kind == SessionChatRequestParams.actionKind && $0.action.params == params
+                $0.state == .pending && $0.action.kind == SessionChatRequestParams.actionKind
+                    && Self.sameRoute($0.action.params, params)
                     && Date().timeIntervalSince($0.createdAt) < Self.queuedRequestFreshness
             }
             guard !queued else { return }
             // The last open's numbers ride on this request once; a request that
             // did not go out gives them back.
-            let lastOpen = timings.take()
+            let taken = timings.take()
             do {
                 let sent = try SessionChatRequestParams(
-                    sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID, lastOpen: lastOpen
+                    sessionID: route.sessionID, subagentID: route.agentID, toolUseID: route.toolUseID, lastOpen: taken?.timing
                 ).wireParams()
                 try await outbox.enqueue(kind: SessionChatRequestParams.actionKind, entityRecordName: entity, params: sent)
             } catch {
-                if let lastOpen { timings.putBack(lastOpen) }
+                if let taken { timings.putBack(taken) }
                 throw error
             }
         }
+    }
+
+    /// Whether two request params ask for the same chat: `last_open` rides on
+    /// one request and is not part of the route.
+    nonisolated static func sameRoute(_ lhs: [String: JSONValue], _ rhs: [String: JSONValue]) -> Bool {
+        ["session_id", "subagent_id", "tool_use_id"].allSatisfy { lhs[$0] == rhs[$0] }
     }
 
     nonisolated static func clockTicks() -> AsyncStream<Void> {
@@ -195,6 +214,9 @@ final class SessionChatViewModel {
     @ObservationIgnored private var expiries: [String: Task<Void, Never>] = [:]
     @ObservationIgnored let decodeCache = ReplicaDecodeCache()
     @ObservationIgnored private let clock: @Sendable () -> TimeInterval
+    @ObservationIgnored private let decodeClock: @Sendable () -> TimeInterval
+    /// How many times the wait limit was logged for an open still awaiting its record.
+    @ObservationIgnored private(set) var waitingTooLongLogs = 0
     /// What the open drew from; the kept chat sets `.kept` (Part 3).
     @ObservationIgnored var timingSource = SessionChatOpenTiming.Source.replica
     @ObservationIgnored private var open = OpenMeasurement()
@@ -238,9 +260,11 @@ final class SessionChatViewModel {
         store: ReplicaStore,
         requester: SessionChatRequester,
         sleep: @escaping (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
-        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        decodeClock: (@Sendable () -> TimeInterval)? = nil
     ) {
         self.clock = clock
+        self.decodeClock = decodeClock ?? clock
         self.sessionID = sessionID
         self.agentID = agentID
         self.toolUseID = toolUseID
@@ -298,6 +322,12 @@ final class SessionChatViewModel {
         finishOpen(firstFrameMs: elapsedMs(), abandonedMs: nil)
     }
 
+    /// The feed already shows a bubble of this phone's own (a sent or queued
+    /// line) when the record arrives: that is the newest bubble, drawn.
+    func localBubblesAreShown(_ shown: Bool) {
+        if shown { newestBubbleAppeared() }
+    }
+
     private func elapsedMs() -> Int {
         Self.milliseconds(from: open.start ?? clock(), to: clock())
     }
@@ -330,6 +360,9 @@ final class SessionChatViewModel {
 
     /// No record after the wait limit: the Mac may be asleep. The open stays measured.
     private func logWaitingTooLong() {
+        // A record that went away after the first frame restarts the wait; that open is done.
+        guard open.start != nil, !open.finished, open.tapToRecordMs == nil else { return }
+        waitingTooLongLogs += 1
         Self.timingLogger.info("open tap_to_record_ms=none waited_ms=\(self.elapsedMs(), privacy: .public)")
     }
 
@@ -399,7 +432,7 @@ final class SessionChatViewModel {
         let store = store
         let cache = decodeCache
         let decoded = open.decoded
-        let probe = DecodeProbe(clock: clock) { ms in decoded.withLock { $0 = $0 ?? ms } }
+        let probe = DecodeProbe(clock: decodeClock) { ms in decoded.withLock { $0 = $0 ?? ms } }
         cancellable = ResilientObservation(
             name: "session chat",
             reader: store.reader,

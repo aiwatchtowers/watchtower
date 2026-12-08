@@ -242,8 +242,12 @@ struct WorkchatView: View {
                 dialog(model, hasOwnLines: !lines.isEmpty)
                 ForEach(chat.sentLines) { line in
                     ChatBubble(role: .owner, text: line.text, caption: env.sessionInputs.lineDeliveries[line.id]?.caption(for: session))
+                        .onAppear { chat.newestBubbleAppeared() }
                 }
-                ForEach(lines) { PendingLineView(row: $0, onCancel: cancelLine, onDismiss: dismissLine) }
+                ForEach(lines) {
+                    PendingLineView(row: $0, onCancel: cancelLine, onDismiss: dismissLine)
+                        .onAppear { chat.newestBubbleAppeared() }
+                }
                 ForEach(actions.stopRows + actions.interruptRows) { StopRowView(row: $0, onDismiss: dismissStop) }
                 ForEach(model.answerRows) { AnswerRowView(row: $0, onDismiss: dismissLine) }
                 if let notice = model.answerNotice {
@@ -261,6 +265,10 @@ struct WorkchatView: View {
             .padding(.vertical, Spacing.regular)
         }
         .defaultScrollAnchor(.bottom)
+        // A local bubble already on screen when the record arrives is the newest one.
+        .onChange(of: chat.chat != nil, initial: true) { _, arrived in
+            if arrived { chat.localBubblesAreShown(!chat.sentLines.isEmpty || !lines.isEmpty) }
+        }
     }
 
     /// The chat's entries, or why there are none yet.

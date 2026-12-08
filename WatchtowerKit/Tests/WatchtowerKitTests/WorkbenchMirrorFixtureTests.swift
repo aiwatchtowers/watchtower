@@ -460,8 +460,8 @@ final class WorkbenchMirrorFixtureTests: XCTestCase {
         XCTAssertEqual(try RelayCoder.makeDecoder().decode(SessionChatRequestParams.self, from: data), params)
 
         // Without `lastOpen` the key is absent, and a request without it decodes.
-        let bare = try params.wireParams()
-        XCTAssertNotNil(bare["last_open"])
+        let withOpen = try params.wireParams()
+        XCTAssertNotNil(withOpen["last_open"])
         let plain = try SessionChatRequestParams(sessionID: 7).wireParams()
         XCTAssertNil(plain["last_open"])
         XCTAssertEqual(try SessionChatRequestParams(wireParams: plain), SessionChatRequestParams(sessionID: 7))

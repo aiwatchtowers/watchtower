@@ -11,17 +11,39 @@ import XCTest
 final class SessionChatTimingTests: XCTestCase {
     private let now = Date()
 
-    /// A clock the test sets; `step` is added after every read, so a decode
-    /// (two reads) takes `step` seconds.
-    private final class FakeClock: Sendable {
-        private let state = OSAllocatedUnfairLock(initialState: (now: 100.0, step: 0.0))
+    /// A clock that answers its script in order and keeps the last value:
+    /// each read of the view model is one entry, so no read races the record.
+    private final class ScriptedClock: Sendable {
+        private let state: OSAllocatedUnfairLock<[TimeInterval]>
+        init(_ script: [TimeInterval]) { state = OSAllocatedUnfairLock(initialState: script) }
+        func read() -> TimeInterval {
+            state.withLock { $0.count > 1 ? $0.removeFirst() : ($0.first ?? 0) }
+        }
+    }
+
+    /// The decode probe's own clock: every read is `step` later, so a decode (two reads) takes `step`.
+    private final class SteppingClock: Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: 50.0)
+        let step: TimeInterval
+        init(step: TimeInterval) { self.step = step }
         func read() -> TimeInterval {
             state.withLock { value in
-                defer { value.now += value.step }
-                return value.now
+                defer { value += step }
+                return value
             }
         }
-        func set(_ now: TimeInterval, step: TimeInterval = 0) { state.withLock { $0 = (now, step) } }
+    }
+
+    /// A patience timer the test holds: it never fires until released.
+    private final class HeldSleeps {
+        var held: [CheckedContinuation<Void, Never>] = []
+        func sleep(_ seconds: TimeInterval) async {
+            await withCheckedContinuation { held.append($0) }
+        }
+        func releaseAll() {
+            held.forEach { $0.resume() }
+            held = []
+        }
     }
 
     private func demoStore() async throws -> ReplicaStore {
@@ -33,87 +55,135 @@ final class SessionChatTimingTests: XCTestCase {
     }
 
     private func model(
-        _ store: ReplicaStore, session: Int64 = 11, clock: FakeClock, timings: SessionChatOpenTimings
+        _ store: ReplicaStore,
+        session: Int64 = 11,
+        script: [TimeInterval],
+        sleeps: HeldSleeps,
+        decode: SteppingClock = SteppingClock(step: 0.007),
+        timings: SessionChatOpenTimings
     ) -> SessionChatViewModel {
         let ticks: () -> AsyncStream<Void> = { AsyncStream { _ in } }
         let requester = SessionChatRequester(ticks: ticks, timings: timings, send: { _ in }) // swiftlint:disable:this trailing_closure
+        let clock = ScriptedClock(script)
         return SessionChatViewModel(
-            sessionID: session, agentID: nil, store: store,
-            requester: requester,
-            sleep: { _ in },
-            clock: { clock.read() }
+            sessionID: session, agentID: nil, store: store, requester: requester,
+            sleep: { await sleeps.sleep($0) },
+            clock: { clock.read() },
+            decodeClock: { decode.read() }
         )
     }
 
     func testEveryFieldIsSetFromTheClock() async throws {
-        let clock = FakeClock()
         let timings = SessionChatOpenTimings()
-        let model = model(try await demoStore(), clock: clock, timings: timings)
-        clock.set(100)
-        model.appeared() // start = 100
-        // The record arrives 5 ms after the tap and decodes in 7 ms (two reads, 7 ms apart).
-        clock.set(100.005, step: 0.007)
+        let sleeps = HeldSleeps()
+        // Reads: appeared, record arrived, newest bubble drawn, a later disappear (never recorded).
+        let model = model(try await demoStore(), script: [100, 100.012, 100.9, 105], sleeps: sleeps, timings: timings)
+        model.appeared()
         try await poll({ model.chat != nil }, "the demo chat never arrived")
         XCTAssertNil(timings.last, "not finished before the first frame")
-        clock.set(100.9)
         model.newestBubbleAppeared()
         let timing = try XCTUnwrap(timings.last)
         XCTAssertEqual(timing.decodeMs, 7)
-        // The stepping clock also advances on the other reads, so the arrival is at least the decode's end.
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(timing.tapToRecordMs), 12)
+        XCTAssertEqual(timing.tapToRecordMs, 12)
         XCTAssertEqual(timing.firstFrameMs, 900)
         XCTAssertNil(timing.abandonedMs)
         XCTAssertEqual(timing.source, .replica)
         // A later disappear, or a second bubble, adds nothing.
         model.newestBubbleAppeared()
-        clock.set(105)
         model.disappeared()
         XCTAssertEqual(timings.last, timing)
+        sleeps.releaseAll()
     }
 
     func testClosingBeforeTheRecordIsAbandoned() async throws {
-        let clock = FakeClock()
         let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
         // Session 17 has no record in the demo.
-        let model = model(try await demoStore(), session: 17, clock: clock, timings: timings)
-        clock.set(100)
+        let model = model(try await demoStore(), session: 17, script: [100, 102.1], sleeps: sleeps, timings: timings)
         model.appeared()
-        clock.set(102.1)
         model.disappeared()
         XCTAssertEqual(timings.last, SessionChatOpenTiming(abandonedMs: 2100, source: .replica))
+        sleeps.releaseAll()
     }
 
     func testClosingAfterTheRecordButBeforeTheFirstFrameKeepsTheRecordNumbers() async throws {
-        let clock = FakeClock()
         let timings = SessionChatOpenTimings()
-        let model = model(try await demoStore(), clock: clock, timings: timings)
-        clock.set(100)
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.02, 101], sleeps: sleeps, timings: timings)
         model.appeared()
         try await poll({ model.chat != nil }, "the demo chat never arrived")
-        clock.set(101)
         model.disappeared()
         let timing = try XCTUnwrap(timings.last)
-        XCTAssertNotNil(timing.tapToRecordMs)
+        XCTAssertEqual(timing.tapToRecordMs, 20)
         XCTAssertNil(timing.firstFrameMs)
         XCTAssertEqual(timing.abandonedMs, 1000)
+        sleeps.releaseAll()
     }
 
     func testAReturnFromAPushedChatIsNotANewOpen() async throws {
-        let clock = FakeClock()
         let timings = SessionChatOpenTimings()
-        let model = model(try await demoStore(), clock: clock, timings: timings)
-        clock.set(100)
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.01, 100.5], sleeps: sleeps, timings: timings)
         model.appeared()
         try await poll({ model.chat != nil }, "the demo chat never arrived")
         model.newestBubbleAppeared()
-        let first = try XCTUnwrap(timings.last)
-        _ = timings.take()
+        XCTAssertNotNil(timings.take()?.timing.firstFrameMs)
         model.disappeared()
         model.appeared()
         model.newestBubbleAppeared()
         model.disappeared()
         XCTAssertNil(timings.last, "one measurement per screen")
-        XCTAssertNotNil(first.firstFrameMs)
+        sleeps.releaseAll()
+    }
+
+    func testALocalBubbleAlreadyShownIsTheFirstFrameWhenTheRecordArrives() async throws {
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.03, 100.04, 105], sleeps: sleeps, timings: timings)
+        model.localBubblesAreShown(true) // before the open began: nothing to measure
+        model.appeared()
+        model.localBubblesAreShown(true) // before the record: ignored
+        XCTAssertNil(timings.last)
+        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        model.localBubblesAreShown(false)
+        XCTAssertNil(timings.last, "no local bubble: the feed's own newest bubble decides")
+        model.localBubblesAreShown(true)
+        XCTAssertEqual(timings.last?.firstFrameMs, 40)
+        XCTAssertNil(timings.last?.abandonedMs)
+        model.disappeared()
+        XCTAssertNil(timings.last?.abandonedMs, "closing after the first frame is not an abandon")
+        sleeps.releaseAll()
+    }
+
+    func testTheWaitLimitIsLoggedOnlyForAnOpenStillAwaitingItsRecord() async throws {
+        let store = try await demoStore()
+        // No record: the limit is logged once.
+        let waiting = HeldSleeps()
+        let silent = model(store, session: 17, script: [100, 160, 161], sleeps: waiting, timings: SessionChatOpenTimings())
+        silent.appeared()
+        try await poll({ waiting.held.count == 1 }, "the wait never began")
+        waiting.releaseAll()
+        try await poll({ silent.waitingTooLong }, "never waited too long")
+        XCTAssertEqual(silent.waitingTooLongLogs, 1)
+        silent.disappeared()
+
+        // A record that was drawn and then went away restarts the wait; that open is done.
+        let sleeps = HeldSleeps()
+        let drawn = model(store, script: [100, 100.01, 100.5, 101], sleeps: sleeps, timings: SessionChatOpenTimings())
+        drawn.appeared()
+        try await poll({ drawn.chat != nil }, "the demo chat never arrived")
+        drawn.newestBubbleAppeared()
+        let wireName = try await store.reader.read {
+            try String.fetchOne($0, sql: "SELECT record_name FROM slice_records WHERE plain_name = 'session_chat-11'")
+        }
+        let waitsBefore = sleeps.held.count
+        let batch = CloudChangeBatch(changed: [], deletedRecordNames: [try XCTUnwrap(wireName)], newToken: CloudChangeToken(value: Int.max / 2))
+        XCTAssertTrue(try store.apply(batch))
+        try await poll({ drawn.chat == nil && sleeps.held.count > waitsBefore }, "no patience timer after the chat went away")
+        sleeps.releaseAll()
+        try await poll({ drawn.waitingTooLong }, "never waited too long")
+        XCTAssertEqual(drawn.waitingTooLongLogs, 0, "the screen's wait restarts; its open already logged a first frame")
+        drawn.disappeared()
     }
 
     func testTheNextRequestCarriesTheNumbersOnce() async throws {
@@ -138,17 +208,27 @@ final class SessionChatTimingTests: XCTestCase {
         requester.stop(sessionID: 12, agentID: nil)
     }
 
-    func testAFailedSendGivesTheNumbersBack() async throws {
+    func testAFailedSendGivesTheNumbersBackUnlessANewerOpenWasRecorded() throws {
         let timings = SessionChatOpenTimings()
-        let timing = SessionChatOpenTiming(abandonedMs: 5, source: .replica)
-        timings.record(timing)
+        let older = SessionChatOpenTiming(abandonedMs: 5, source: .replica)
+        timings.record(older)
         let taken = try XCTUnwrap(timings.take())
         timings.putBack(taken)
-        XCTAssertEqual(timings.last, timing)
-        let newer = SessionChatOpenTiming(abandonedMs: 9, source: .replica)
+        XCTAssertEqual(timings.last, older)
+
+        // A newer open finished and another send took it: the older failure must not resurrect it.
+        let first = try XCTUnwrap(timings.take())
+        timings.record(SessionChatOpenTiming(abandonedMs: 9, source: .replica))
         _ = timings.take()
+        timings.putBack(first)
+        XCTAssertNil(timings.last, "stale numbers are dropped")
+
+        // A newer open waiting unsent is not overwritten either.
+        timings.record(older)
+        let stale = try XCTUnwrap(timings.take())
+        let newer = SessionChatOpenTiming(abandonedMs: 7, source: .replica)
         timings.record(newer)
-        timings.putBack(taken)
-        XCTAssertEqual(timings.last, newer, "a newer open is not overwritten")
+        timings.putBack(stale)
+        XCTAssertEqual(timings.last, newer)
     }
 }
