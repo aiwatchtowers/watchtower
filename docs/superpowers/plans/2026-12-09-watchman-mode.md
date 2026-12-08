@@ -57,24 +57,30 @@ type Evidence struct{ Kind, Ref, Label string } // kind: commit|test|file|review
 type Goal struct{ TargetID int64; Goal string; Revision int; UpdatedAt time.Time; UpdatedBy string; Criteria []Criterion; JudgeDueAt, JudgedAt, ReachedAt *time.Time; JudgeFailures, JudgeRuns int }
 type SetRequest struct{ TargetID int64; Goal string; Criteria []string; By string; Revision int }
 type HandOverRequest struct{ SessionID, TargetID int64; Goal string; Criteria []string; Instruction, AutoMerge *string; Origin string; Revision int }
-type HandOverResult struct{ TargetID int64; TargetCreated bool; Goal Goal }
-type TakeBackResult struct{ Scope string; RefID int64; ArmedBy string; TakenAt time.Time }
-// Arming effects: every HandOver / TakeBack / UndoTakeBack (and goal reached, Task 3) calls
-// watchmanact.SyncArming after its tx commits — never inside it (git and the sidecar are not
-// transactional). The callers pass the roots armed before the write.
-type Deps struct{ DB *db.DB; Workspace string; Nudge func() }
-// in package watchmanact:
+type HandOverResult struct{ TargetID int64; TargetCreated bool; Goal Goal; Sync SyncResult }
+type TakeBackResult struct{ Scope string; RefID int64; ArmedBy string; TakenAt time.Time; Sync SyncResult }
+// Arming effects (sidecar, git hooks, daemon nudge) run after the tx commits — never inside it
+// (git and the sidecar are not transactional). watchmangoal must NOT import watchmanact
+// (watchmanact imports watchmangoal: judge, goal reached, review context), so the effects are
+// injected as a function. Callers (cmd, hub, orchestrator) set
+// Sync = func(ctx, before) SyncResult { return watchmanact.SyncArming(ctx, ws, d, before, nudge) }.
+type SyncResult struct{ Armed []watchman.ArmedEntry; SidecarError, HooksWarning string }
+type Deps struct {
+	DB         *db.DB
+	ArmedRoots func(ctx context.Context) (map[string]bool, error) // read before the write
+	Sync       func(ctx context.Context, armedBefore map[string]bool) SyncResult // nil = no effects (tests)
+}
+// in package watchmanact (imports watchmangoal, never the reverse):
 // func ArmedRoots(ctx context.Context, d *db.DB) (map[string]bool, error)
-// func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map[string]bool, nudge func()) SyncResult
-// type SyncResult struct{ Armed []watchman.ArmedEntry; SidecarError, HooksWarning string }
-// HandOver/TakeBack/UndoTakeBack take deps Deps and return SyncResult in their result.
+// func SyncArming(ctx context.Context, workspace string, d *db.DB, armedBefore map[string]bool, nudge func()) watchmangoal.SyncResult
+// Goal reached (Task 3, inside watchmanact) calls SyncArming directly.
 type GoalRow struct{ TargetID int64; Goal string; Revision, Met, Total int; State string /* working|stuck|goal_reached|learning */; Sessions []int64 }
 func Get(ctx context.Context, d *db.DB, targetID int64) (Goal, error)            // sql.ErrNoRows-wrapped when absent
 func Set(ctx context.Context, d *db.DB, r SetRequest) (Goal, error)
 func SetTx(tx *sql.Tx, r SetRequest, now time.Time) (Goal, error)
-func HandOver(ctx context.Context, d *db.DB, r HandOverRequest) (HandOverResult, error)
-func TakeBack(ctx context.Context, d *db.DB, sessionID int64, origin string) (TakeBackResult, error)
-func UndoTakeBack(ctx context.Context, d *db.DB, sessionID int64) error
+func HandOver(ctx context.Context, deps Deps, r HandOverRequest) (HandOverResult, error)
+func TakeBack(ctx context.Context, deps Deps, sessionID int64, origin string) (TakeBackResult, error)
+func UndoTakeBack(ctx context.Context, deps Deps, sessionID int64) (SyncResult, error)
 func GoalBoard(ctx context.Context, d *db.DB, workbenchID int64) ([]GoalRow, error)
 ```
 CLI: `watchman arm --session N --hand-over-file - --json`, `watchman arm --undo-take-back --session N --json`, `watchman goal get --target N --json`, `watchman goal set --target N --file - [--revision R] --json` (file JSON `{goal, criteria[]}`; hand-over file `{goal, criteria[], instruction, auto_merge?, revision}`).
@@ -82,7 +88,7 @@ CLI: `watchman arm --session N --hand-over-file - --json`, `watchman arm --undo-
 - [ ] **Step 1: Migration + mirrors.** Write 00224 with the four tables exactly as spec §1 (Down drops all four). Mirror into `schema.sql`, add the tables to `TestAllTablesExist`, regenerate goldens. Test `TestMigration00224_UpDown` (up, insert a goal + criterion, down, tables gone) and `TestGoalCascadeOnTargetDelete` (delete target → goal and criteria gone).
 - [ ] **Step 2: Failing tests for Set/Get:** `TestGoalSet_StaleRevisionRefused` (Set rev 0 → rev 1; Set with rev 0 again → `ErrStale`, row unchanged), `TestGoalSet_EmptyRefused` (empty goal; `[]` criteria; `["  "]` → `ErrEmpty`), `TestGoalSet_TrimsAndDropsBlank` (`[" a ", "", "b"]` → `["a","b"]`; 13 items → error; 501-rune goal → error), `TestGoalSet_RefusesDuplicate` (`["a","a ","b"]` → `ErrDuplicateCriterion`, row unchanged; `["a","A"]` accepted — case differs), `TestGoalSet_KeepsVerdictOfUnchangedCriterion` (judge-set `met` on "a"; Set `["a","c"]` → "a" stays `met`, "c" `open`, one `owner_edit` event for "c"), `TestGoalSet_ClearsReachedAt`, `TestWATCHMAN07_EditResetsVerdict` (change "a" text → `open`, event `owner_edit`). Owner edit also sets `judge_due_at` (now+2 min unless already earlier) — assert it.
 - [ ] **Step 3: Implement** `Get`, `Set`, `SetTx`. Exact duplicates (same trimmed text, case kept) are refused with `ErrDuplicateCriterion`, so the text match that keeps a verdict is unique; re-number `pos` 0..n-1; bump `revision`; clear `reached_at`.
-- [ ] **Step 4: Failing tests for HandOver/TakeBack/Undo:** `TestHandOver_AtomicOnFailure` (inject failing instruction write via a test hook → no goal, no arming, no target), `TestHandOver_CreatesTargetForLooseSession` (session with no target → new target text = goal, session bound, `TargetCreated`), `TestHandOver_RefusedWhenProjectOff`, `TestHandOver_RefusedForNonAgentSession`, `TestHandOver_RefusedForFinishedSession`, `TestHandOver_SyncsArmingAfterCommit` (temp git worktree: hooks installed, sidecar lists the session, nudge called once; a refused hand-over calls none), `TestTakeBack_RestoresHooks` (hooks restored, sidecar drops the session), `TestUndoTakeBack_ReinstallsHooks`, `TestSyncArming_TxFailedNoEffects` (the tx fails → SyncArming not called), `TestHandOver_AutoMergeOnlyWhenNotSet` (Source≠project → written; Source=project → untouched even if passed), `TestHandOver_GoalForArmedGoallessSession` (already armed legacy row kept, goal added), `TestTakeBack_StoresCopyInSameTx`, `TestUndoTakeBack_RestoresGoallessLegacy`, `TestUndoTakeBack_Refusals` (table: project off → `ErrProjectOff`; finished → `ErrSessionFinished`; taken_at 39 s ago → `ErrTooLateToUndo`; copy absent → `ErrTooLateToUndo`; already armed → `ErrAlreadyArmed`), `TestUpkeep_PrunesOldTakebacks`. HandOver of a session deletes its `watchman_takebacks` row.
+- [ ] **Step 4: Failing tests for HandOver/TakeBack/Undo:** `TestHandOver_AtomicOnFailure` (inject failing instruction write via a test hook → no goal, no arming, no target), `TestHandOver_CreatesTargetForLooseSession` (session with no target → new target text = goal, session bound, `TargetCreated`), `TestHandOver_RefusedWhenProjectOff`, `TestHandOver_RefusedForNonAgentSession`, `TestHandOver_RefusedForFinishedSession`, `TestHandOver_SyncsArmingAfterCommit` (temp git worktree: hooks installed, sidecar lists the session, nudge called once; a refused hand-over calls none), `TestTakeBack_RestoresHooks` (hooks restored, sidecar drops the session), `TestUndoTakeBack_ReinstallsHooks`, `TestSyncArming_TxFailedNoEffects` (the tx fails → Sync not called), `TestHandOver_NilSyncNoEffects`; `go list -deps ./internal/watchmangoal | grep -c internal/watchmanact` = 0 (no import cycle), `TestHandOver_AutoMergeOnlyWhenNotSet` (Source≠project → written; Source=project → untouched even if passed), `TestHandOver_GoalForArmedGoallessSession` (already armed legacy row kept, goal added), `TestTakeBack_StoresCopyInSameTx`, `TestUndoTakeBack_RestoresGoallessLegacy`, `TestUndoTakeBack_Refusals` (table: project off → `ErrProjectOff`; finished → `ErrSessionFinished`; taken_at 39 s ago → `ErrTooLateToUndo`; copy absent → `ErrTooLateToUndo`; already armed → `ErrAlreadyArmed`), `TestUpkeep_PrunesOldTakebacks`. HandOver of a session deletes its `watchman_takebacks` row.
 - [ ] **Step 5: Implement** HandOver (one `WithTx`: create/bind target → `SetTx` → `db.SetWatchmanInstructionTx` → `db.SetWatchmanProjectSettingTx` when `AutoMerge != nil` and `EffectiveSettings(...).AutoMerge.Source != "project"` → arm with `ArmedBy` = origin mapped `owner_ui→desktop`, `owner_phone→phone`, `orchestrator→orchestrator`, `cli→cli`; delete takeback copy), TakeBack, UndoTakeBack. Add `armWatchmanTx`/`deleteWatchmanArmingTx` exported Tx variants in `internal/db/watchman_arming.go`.
 - [ ] **Step 6: GoalBoard.** `TestGoalBoard_OneQuery` (3 targets with goals, a query counter on the handle asserts exactly 1 query; met/total and sessions correct). State: `goal_reached` if `reached_at`; `stuck` if `judge_failures>=3` or any task `blocked`; `learning` if the workbench is learning; else `working`.
 - [ ] **Step 7: CLI.** Tests in `cmd/watchman_goal_test.go`: `TestWatchmanArm_RefusedWithoutGoal` (old flags, target without goal → exit≠0, message `Hand over needs a goal and a criterion`), `TestWatchmanArm_HandOverFile`, `TestWatchmanArm_UndoTakeBack`, `TestWatchmanDisarm_SessionStoresUndoCopy` (disarm --session then arm --undo-take-back within the window → armed again with the same `armed_by`), `TestWatchmanGoal_GetSetJSON`, `TestWatchmanGoalSet_RefusedUnderAgent`. Update `TestWatchmanArm_JSONKeysPinned` additively (`goal`). Fix the arm fixtures in the three cmd test files to set a goal first.
