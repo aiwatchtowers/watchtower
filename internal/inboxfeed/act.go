@@ -32,8 +32,9 @@ type ActDeps struct {
 	// a target press, a track's make_task and a Reply.
 	Registry *tools.Registry
 	// RunNow queues a run of automation id now (the automation_run kind's
-	// function) and returns the run; a *CannotRunError is a refusal.
-	RunNow func(ctx context.Context, automationID int64) (int64, error)
+	// function) with the start form values the press carried (ActParams.Input,
+	// nil when none) and returns the run; a *CannotRunError is a refusal.
+	RunNow func(ctx context.Context, automationID int64, input json.RawMessage) (int64, error)
 	// Wake asks the automation executor to poll now (a reply press, the
 	// reminder approval hook).
 	Wake func()
@@ -99,12 +100,17 @@ func ActIdempotent(params json.RawMessage) (bool, error) {
 const (
 	grantPermissions = "permissions"
 	grantTyping      = "typing"
+	// grantStartSessions is a Run Now with start form values: the grants the
+	// hub's automation_run needs (start sessions granted and allowed, and
+	// typing), since the phone types what the run reads.
+	grantStartSessions = "start_sessions"
 )
 
 // ActGrant is inbox.act's Spec.GrantFor (ask #1349): every owner gesture
 // from the hub needs a grant — permissions for approve, retry and dismiss of
 // an approval, make_task and a target press; typing for a Reply press and
-// reply_propose (a Reply needs typing). A press names its button's kind
+// reply_propose (a Reply needs typing); start_sessions for a Run Now that
+// carries start form values (#2683). A press names its button's kind
 // (action_kind); one that does not takes permissions, the stricter. The
 // other verbs need none.
 func ActGrant(params json.RawMessage) (string, error) {
@@ -125,6 +131,10 @@ func ActGrant(params json.RawMessage) (string, error) {
 		}
 	case api.ActReplyPropose:
 		return grantTyping, nil
+	case api.ActRunNow:
+		if len(req.Params.Input) > 0 {
+			return grantStartSessions, nil
+		}
 	case api.ActPress:
 		if req.Params.ActionKind == db.InboxActionReply {
 			return grantTyping, nil
@@ -462,18 +472,28 @@ func (a actor) runNow(ctx context.Context, outputID int64) (api.ActResult, error
 		return api.ActResult{}, a.refuse(api.CodeUnsupported, reasonNoService)
 	}
 	var automationID int64
-	err := a.c.DB.QueryRowContext(ctx, `SELECT automation_id FROM automation_outputs WHERE id = ? AND kind = 'inbox'`,
-		outputID).Scan(&automationID)
+	var name string
+	err := a.c.DB.QueryRowContext(ctx, `SELECT o.automation_id, COALESCE(NULLIF(a.name, ''), a.slug, '')
+		FROM automation_outputs o LEFT JOIN automations a ON a.id = o.automation_id
+		WHERE o.id = ? AND o.kind = 'inbox'`, outputID).Scan(&automationID, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return api.ActResult{}, a.refuse(api.CodeNotFound, "")
 	}
 	if err != nil {
 		return api.ActResult{}, err
 	}
-	runID, err := a.deps.RunNow(ctx, automationID)
+	input := a.req.Params.Input
+	runID, err := a.deps.RunNow(ctx, automationID, input)
 	var cannot *CannotRunError
 	if errors.As(err, &cannot) {
-		return api.ActResult{}, a.refuse(api.CodeUnsupported, sentenceCase(cannot.Reason))
+		reason := cannot.Reason
+		var missing *automations.MissingInputError
+		if input == nil && a.c.Origin.Transport == "hub" && errors.As(err, &missing) {
+			// The phone sent no values: its card predates the form, or the
+			// phone does (D12).
+			reason = automations.MsgStartFormNeededOnPhone
+		}
+		return api.ActResult{}, a.refuse(api.CodeUnsupported, runNowReason(reason, name))
 	}
 	if err != nil {
 		return api.ActResult{}, err
@@ -942,6 +962,20 @@ func lowerFirst(s string) string {
 		return reasonChanged
 	}
 	return strings.ToLower(s[:1]) + s[1:]
+}
+
+// runNowReason is a Run Now refusal's reason in the sentence: one that
+// starts with the automation's name keeps its case, any other starts lower
+// case (sentenceCase).
+func runNowReason(reason, name string) string {
+	reason = strings.TrimSpace(reason)
+	if name == "" || !strings.HasPrefix(reason, name) {
+		return sentenceCase(reason)
+	}
+	if !strings.HasSuffix(reason, ".") {
+		reason += "."
+	}
+	return reason
 }
 
 // sentenceCase ends a reason with a full stop.
