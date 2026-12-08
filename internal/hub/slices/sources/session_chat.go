@@ -155,9 +155,14 @@ type chatOpen struct {
 	payloadBytes int
 	storedAt     time.Time
 	// tailCut: the first payload was a tail; fullBytes is the size of the
-	// same read's full payload (0 when it failed to encode).
-	tailCut   bool
-	fullBytes int
+	// same read's full payload (0 when it failed to encode). fullPending is
+	// set while that encode runs: a save meanwhile is kept in saved and
+	// savedAt, and the line is logged once the size is known.
+	tailCut     bool
+	fullBytes   int
+	fullPending bool
+	saved       string
+	savedAt     time.Time
 	// offered is set when Items handed a payload to the publisher, so only
 	// a save of this watch's payload closes the line; offeredBytes,
 	// offeredAt (its store time) and offeredTail are that payload, taken at
@@ -366,7 +371,11 @@ func (s *SessionChatSource) prune(active map[chatKey]handlers.ChatWatch) []strin
 			continue
 		}
 		if r.open != nil {
-			ended = append(ended, chatOpenLine(*r.open, chatSavedNone, time.Time{}))
+			saved, at := chatSavedNone, time.Time{}
+			if r.open.saved != "" {
+				saved, at = r.open.saved, r.open.savedAt
+			}
+			ended = append(ended, chatOpenLine(*r.open, saved, at))
 		}
 		delete(s.runs, k)
 	}
@@ -524,18 +533,32 @@ func (s *SessionChatSource) holdFull(d dueRun, gen int, entries []sessionfeed.En
 	full, err := s.encode(entries, d.key.session, d.key.agent, live, MaxChatEntries)
 	if err != nil {
 		log.Printf("hub slices: encoding the full session chat of session %d failed; keeping its tail", d.key.session)
-		return
 	}
+	var line string
+	attached := false
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	r, ok := s.runs[d.key]
-	// Only over the tail it belongs to: a newer store or another watch
-	// replaced it meanwhile.
-	if ok && r.tail && s.generation == gen && r.watchAt.Equal(d.watchAt) {
-		r.full = full
-		if r.open != nil {
-			r.open.fullBytes = len(full)
+	if ok && s.generation == gen && r.watchAt.Equal(d.watchAt) {
+		if o := r.open; o != nil && o.fullPending {
+			o.fullPending, o.fullBytes = false, len(full)
+			if o.saved != "" { // the tail's save came first: close the line now
+				line = chatOpenLine(*o, o.saved, o.savedAt)
+				r.open = nil
+			}
 		}
+		// Only over the tail it belongs to: a newer store replaced it
+		// meanwhile.
+		if err == nil && r.tail {
+			r.full, attached = full, true
+		}
+	}
+	s.mu.Unlock()
+	if line != "" {
+		log.Print(line)
+	}
+	if attached {
+		// The tail may already be out (its save found nothing held).
+		notify(s.wake)
 	}
 }
 
@@ -576,12 +599,17 @@ func (s *SessionChatSource) store(d dueRun, gen int, st chatStore) bool {
 	changed := stored && !bytes.Equal(r.payload, st.payload)
 	if stored {
 		now := s.o.Now()
-		r.payload, r.storedAt, r.tail, r.full = st.payload, now, st.tail, nil
+		r.payload, r.tail, r.full = st.payload, st.tail, nil
+		if changed {
+			// An unchanged re-read keeps the time the bytes became ready.
+			r.storedAt = now
+		}
 		if !st.held {
 			r.storedLive = st.live
 		}
 		if o := r.open; o != nil && o.storedAt.IsZero() {
-			o.readMS, o.entries, o.payloadBytes, o.storedAt, o.tailCut = st.readMS, st.entries, len(st.payload), now, st.tail
+			o.readMS, o.entries, o.payloadBytes, o.storedAt = st.readMS, st.entries, len(st.payload), now
+			o.tailCut, o.fullPending = st.tail, st.tail
 		}
 	}
 	s.mu.Unlock()
@@ -625,7 +653,15 @@ func (s *SessionChatSource) Saved(kind hubslices.Kind, id string, at time.Time, 
 			continue
 		}
 		held = held || r.full != nil
-		if r.open != nil && r.open.offered {
+		if ro := r.open; ro != nil && ro.offered && ro.saved == "" {
+			if ro.fullPending {
+				// holdFull logs it once the full payload's size is known.
+				ro.saved, ro.savedAt = chatSavedOK, at
+				if unchanged {
+					ro.saved = chatSavedUnchanged
+				}
+				break
+			}
 			o, owed = *r.open, true
 			r.open = nil
 			break

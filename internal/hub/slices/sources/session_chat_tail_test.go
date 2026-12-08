@@ -386,3 +386,65 @@ func TestSessionChatOpenLineTakesTheOfferedPayload(t *testing.T) {
 		t.Fatalf("lines %v, want ...%s", got, want)
 	}
 }
+
+// The publisher saves the tail while the full payload is still encoding:
+// the encode's end wakes the loop itself, and the line waits for the full
+// payload's real size.
+func TestSessionChatTailSavedDuringTheFullEncode(t *testing.T) {
+	ctx := context.Background()
+	lines := openLog(t)
+	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
+	var tailBytes int
+	duringEncode := -1
+	s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+		if limit == MaxChatEntries && duringEncode < 0 {
+			items, _ := s.Items(ctx) // a publisher cycle takes the tail
+			tailBytes = len(items[0].Payload)
+			r.clock.advance(20 * time.Millisecond)
+			s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+			duringEncode = len(lines())
+		}
+		return encodeChatCut(feed, id, agent, live, limit)
+	}
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	if duringEncode != 0 {
+		t.Fatalf("%d lines while the full payload was encoding, want none yet", duringEncode)
+	}
+	select {
+	case <-s.wake:
+	default:
+		t.Fatal("the attached full payload did not wake the loop")
+	}
+	full, _ := encodeChat(longFeed(100), 7, "", false)
+	want := "payload_bytes=" + itoa(tailBytes) + " saved=ok stored_to_saved_ms=20 first=tail full_bytes=" + itoa(len(full))
+	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], want) {
+		t.Fatalf("lines %v, want ...%s", got, want)
+	}
+	s.RunDue(ctx) // the woken pass, no tick needed
+	if _, _, n := entryIDs(t, stored(t, s, "7")); n != 100 || r.callCount() != 1 {
+		t.Fatalf("%d entries after %d reads, want the full payload, one read", n, r.callCount())
+	}
+}
+
+// An unchanged re-read does not move the time the payload became ready.
+func TestSessionChatUnchangedReReadKeepsTheStoreTime(t *testing.T) {
+	ctx := context.Background()
+	lines := openLog(t)
+	r := newChatRig(t)
+	r.live[7] = time.Now()
+	s := r.source(nil, ChatTiming{})
+	r.watch(7, "", "")
+	s.RunDue(ctx) // ready at 0 s
+	r.clock.advance(3 * time.Second)
+	s.RunDue(ctx) // the same bytes again
+	if r.callCount() != 2 {
+		t.Fatalf("%d reads", r.callCount())
+	}
+	offer(t, s)
+	r.clock.advance(time.Second)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], " saved=ok stored_to_saved_ms=4000") {
+		t.Fatalf("lines %v", got)
+	}
+}
