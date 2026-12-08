@@ -33,11 +33,16 @@ type SessionWindows interface {
 }
 
 // ChatWatch is one watched chat: the session's own (AgentID and ToolUseID
-// empty) or one subagent's (both set), watched until Expires.
+// empty) or one subagent's (both set), watched until Expires. RequestedAt
+// (the phone's created_at) and ReceivedAt (the hub's clock when the request
+// arrived) are the request that opened the watch, for the open timing line
+// only; zero when unknown.
 type ChatWatch struct {
 	SessionID          int64
 	AgentID, ToolUseID string
 	Expires            time.Time
+	RequestedAt        time.Time
+	ReceivedAt         time.Time
 }
 
 // ChatWatches is the in-memory registry of the chats the phone asked for
@@ -46,7 +51,8 @@ type ChatWatch struct {
 // watch ended. Nothing in it is ever written to disk.
 type ChatWatches interface {
 	// Watch opens or extends the watch of w's chat until w.Expires; a repeat
-	// never shortens a watch a newer request already holds.
+	// never shortens a watch a newer request already holds, and keeps the
+	// RequestedAt/ReceivedAt of the request that opened it.
 	Watch(w ChatWatch)
 	// Active is every watch still open at now (expired ones are dropped).
 	Active(now time.Time) []ChatWatch
@@ -62,12 +68,12 @@ type chatKey struct {
 // ChatWatchRegistry is the hub's ChatWatches.
 type ChatWatchRegistry struct {
 	mu      sync.Mutex
-	watches map[chatKey]time.Time
+	watches map[chatKey]ChatWatch
 }
 
 // NewChatWatchRegistry is an empty registry.
 func NewChatWatchRegistry() *ChatWatchRegistry {
-	return &ChatWatchRegistry{watches: map[chatKey]time.Time{}}
+	return &ChatWatchRegistry{watches: map[chatKey]ChatWatch{}}
 }
 
 // Watch implements ChatWatches.
@@ -75,8 +81,14 @@ func (r *ChatWatchRegistry) Watch(w ChatWatch) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	k := chatKey{w.SessionID, w.AgentID, w.ToolUseID}
-	if cur, ok := r.watches[k]; !ok || w.Expires.After(cur) {
-		r.watches[k] = w.Expires
+	cur, ok := r.watches[k]
+	switch {
+	case !ok, !w.ReceivedAt.IsZero() && !cur.Expires.After(w.ReceivedAt):
+		// New, or the old one ended before this request: it opens a watch.
+		r.watches[k] = w
+	case w.Expires.After(cur.Expires):
+		cur.Expires = w.Expires
+		r.watches[k] = cur
 	}
 }
 
@@ -85,12 +97,12 @@ func (r *ChatWatchRegistry) Active(now time.Time) []ChatWatch {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]ChatWatch, 0, len(r.watches))
-	for k, exp := range r.watches {
-		if !exp.After(now) {
+	for k, w := range r.watches {
+		if !w.Expires.After(now) {
 			delete(r.watches, k)
 			continue
 		}
-		out = append(out, ChatWatch{SessionID: k.session, AgentID: k.agent, ToolUseID: k.toolUseID, Expires: exp})
+		out = append(out, w)
 	}
 	return out
 }
@@ -157,8 +169,15 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 	if age >= ChatWatchLength || h.d.ChatWatches == nil {
 		return applied(nil)
 	}
+	// The timing starts at the dispatcher's receipt, before this handler's
+	// own database work.
+	received := r.ReceivedAt
+	if received.IsZero() {
+		received = now
+	}
 	remaining := min(ChatWatchLength, ChatWatchLength-age)
-	h.d.ChatWatches.Watch(ChatWatch{SessionID: sessionID, AgentID: agentID, ToolUseID: toolUseID, Expires: now.Add(remaining)})
+	h.d.ChatWatches.Watch(ChatWatch{SessionID: sessionID, AgentID: agentID, ToolUseID: toolUseID, Expires: now.Add(remaining),
+		RequestedAt: r.Action.CreatedAt.Time, ReceivedAt: received})
 	return applied(nil)
 }
 
