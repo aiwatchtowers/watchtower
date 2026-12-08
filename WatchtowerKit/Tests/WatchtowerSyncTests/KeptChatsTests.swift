@@ -261,4 +261,121 @@ final class KeptChatsTests: XCTestCase {
         XCTAssertEqual(envelope, sealed[0].payload)
         XCTAssertNil(envelope.range(of: Data(marker.utf8)))
     }
+
+    // MARK: - Fix round 2
+
+    private func stashCandidate(_ store: ReplicaStore, _ record: CloudRecord) throws {
+        try store.writer.write { db in
+            try db.execute(
+                sql: "INSERT INTO kept_candidates (wire_name, epoch, seq, envelope, modified_at) VALUES (?, 1, 1, ?, ?)",
+                arguments: [record.recordName, record.payload, start.timeIntervalSince1970])
+        }
+    }
+
+    private func lockedStore() throws -> (ReplicaStore, InMemoryPhoneKeyStore) {
+        let keys = try TestE2E.phoneStore()
+        keys.isLocked = true
+        let clock = now
+        return (try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys)) { clock.value }, keys)
+    }
+
+    func testANewerStashBetweenReadAndWriteSurvivesAndIsKeptNextPass() async throws {
+        let (store, keys) = try lockedStore()
+        let transport = TestE2E.hubTransport(TestE2E.hub())
+        let first = try await transport.seal(chat("s1", text: "five"))
+        try store.apply(batch([first], token: 1))
+        try store.apply(batch([], deleted: [first.recordName], token: 2))
+        keys.isLocked = false
+        let second = try await transport.seal(chat("s1", text: "six"))
+        try store.indexPending {
+            // A concurrent apply + delete stashes a newer envelope under the same wire name.
+            XCTAssertNoThrow(try store.apply(batch([second], token: 3)))
+            XCTAssertNoThrow(try store.apply(batch([], deleted: [second.recordName], token: 4)))
+        }
+        XCTAssertNil(try kept(store, "s1"), "the replaced candidate is neither kept nor deleted")
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 1)
+
+        try store.indexPending()
+        let chat = try XCTUnwrap(try kept(store, "s1"))
+        XCTAssertEqual(chat.seq, 2)
+        XCTAssertEqual(String(bytes: chat.payload, encoding: .utf8)?.contains("six"), true)
+    }
+
+    func testAnOlderCandidateNeverOverwritesANewerKeptRow() async throws {
+        let (store, keys) = try lockedStore()
+        let transport = TestE2E.hubTransport(TestE2E.hub())
+        let older = try await transport.seal(chat("s1", text: "older"))
+        let newer = try await transport.seal(chat("s1", text: "newer"))
+        try store.apply(batch([older], token: 1))
+        try store.apply(batch([], deleted: [older.recordName], token: 2))
+        // The newer record is applied under a store that can index it at once, then the phone locks again.
+        keys.isLocked = false
+        try store.indexPending() // promotes the older candidate first
+        XCTAssertEqual(try kept(store, "s1")?.seq, 1)
+        try store.apply(batch([newer], token: 3))
+        try store.indexPending()
+        XCTAssertEqual(try kept(store, "s1")?.seq, 2)
+        // Now an older stash arrives for promotion.
+        try stashCandidate(store, older)
+        try store.indexPending()
+        XCTAssertEqual(try kept(store, "s1")?.seq, 2, "the older copy does not replace the newer one")
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    func testANewerLiveRowBeatsASameNameCandidateInOnePass() async throws {
+        let (store, keys) = try lockedStore()
+        let transport = TestE2E.hubTransport(TestE2E.hub())
+        let older = try await transport.seal(chat("s1", text: "older"))
+        let newer = try await transport.seal(chat("s1", text: "newer"))
+        try store.apply(batch([older], token: 1))
+        try store.apply(batch([], deleted: [older.recordName], token: 2))
+        try store.apply(batch([newer], token: 3))
+        keys.isLocked = false
+        try store.indexPending()
+        let chat = try XCTUnwrap(try kept(store, "s1"))
+        XCTAssertEqual(chat.seq, 2)
+        XCTAssertEqual(String(bytes: chat.payload, encoding: .utf8)?.contains("newer"), true)
+    }
+
+    func testARouteChangeSweepStashesAnUnindexedChat() async throws {
+        let (store, keys) = try lockedStore()
+        XCTAssertFalse(try store.adoptRoute("cloudkit"))
+        try store.apply(batch(try await seal([chat("s1")]), token: 1))
+        XCTAssertTrue(try store.adoptRoute("relay"))
+        let other = CloudRecord(
+            recordName: SliceKind.ownerAsk.recordName(id: "42"), zone: .data, kind: SliceKind.ownerAsk.rawValue,
+            modifiedAt: start, payload: Data("{\"id\":42}".utf8))
+        try store.apply(batch(try await seal([other]), token: 1))
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM slice_records WHERE plain_name IS NULL AND needs_index = 1") as Int?, 1,
+                       "only the new transport's record remains")
+        keys.isLocked = false
+        try store.indexPending()
+        XCTAssertNotNil(try kept(store, "s1"))
+    }
+
+    func testTheCandidateStashIsCappedAndOldestGoFirst() async throws {
+        let (store, _) = try lockedStore()
+        let total = KeptChats.maxCandidates + 5
+        var records: [CloudRecord] = []
+        for index in 0..<total { records.append(chat("c\(index)", at: start.addingTimeInterval(Double(-index)))) }
+        let sealed = try await seal(records)
+        try store.apply(batch(sealed, token: 1))
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 2))
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, KeptChats.maxCandidates)
+        XCTAssertEqual(
+            try scalar(store, "SELECT MIN(modified_at) FROM kept_candidates") as Double?,
+            start.timeIntervalSince1970 - Double(KeptChats.maxCandidates - 1))
+    }
+
+    func testAFutureDatedStashIsCappedAtTheClockAndPrunedOnTime() async throws {
+        let (store, _) = try lockedStore()
+        let sealed = try await seal([chat("s1", at: start.addingTimeInterval(30 * 24 * 60 * 60))])
+        try store.apply(batch(sealed, token: 1))
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 2))
+        XCTAssertEqual(try scalar(store, "SELECT modified_at FROM kept_candidates") as Double?, start.timeIntervalSince1970)
+
+        now.value = start.addingTimeInterval(KeptChats.maxAge + 1)
+        try store.apply(batch([], token: 3))
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
 }

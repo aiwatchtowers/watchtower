@@ -459,12 +459,13 @@ public final class ReplicaStore: Sendable {
             }
             for name in batch.deletedRecordNames {
                 if let kind = try Self.storedKind(of: name, in: db) { touchedKinds.insert(kind) }
-                try Self.stashIfUnindexed(wireName: name, in: db)
+                try Self.stashIfUnindexed(wireName: name, now: keptChatsClock().timeIntervalSince1970, in: db)
                 try db.execute(sql: "DELETE FROM slice_records WHERE record_name = ?", arguments: [name])
                 try db.execute(sql: "DELETE FROM slice_assets WHERE record_name = ?", arguments: [name])
             }
             if sweeping {
-                touchedKinds.formUnion(try Self.sweep(keeping: Set(batch.changed.map(\.recordName)), in: db))
+                let sweepNow = keptChatsClock().timeIntervalSince1970
+                touchedKinds.formUnion(try Self.sweep(keeping: Set(batch.changed.map(\.recordName)), now: sweepNow, in: db))
             }
             try Self.bumpKindVersions(touchedKinds, in: db)
             try pruneKeptChats(in: db)
@@ -609,6 +610,12 @@ public final class ReplicaStore: Sendable {
     /// between keeps its new version unindexed for the next pass.
     @discardableResult
     public func indexPending() throws -> [AppliedSliceRecord] {
+        try indexPending {}
+    }
+
+    /// `indexPending` with a seam for tests: `hook` runs after the rows are read and opened, before the write.
+    @discardableResult
+    func indexPending(betweenReadAndWrite hook: () throws -> Void) throws -> [AppliedSliceRecord] {
         let rows = try writer.read { db in
             try Row.fetchAll(
                 db,
@@ -624,9 +631,7 @@ public final class ReplicaStore: Sendable {
                 opened.append((row, frame))
             }
         }
-        let candidates = try writer.read { db in
-            try Row.fetchAll(db, sql: "SELECT wire_name, epoch, seq, envelope, modified_at FROM kept_candidates")
-        }
+        let candidates = try readCandidates()
         var openedCandidates: [(row: Row, frame: InnerFrame)] = []
         for row in candidates {
             if let frame = openRow(wireName: row["wire_name"], payload: row["envelope"]) {
@@ -634,16 +639,12 @@ public final class ReplicaStore: Sendable {
             }
         }
         guard !opened.isEmpty || !openedCandidates.isEmpty else { return [] }
+        try hook()
         return try writer.write { db -> [AppliedSliceRecord] in
             var indexed: [AppliedSliceRecord] = []
             var touchedKinds = Set<String>()
             // Chats deleted before they were indexed go first, so a newer copy of the same chat kept below wins.
-            for (row, frame) in openedCandidates {
-                try keepIfChat(
-                    kind: frame.kind, plainName: frame.id, wireName: row["wire_name"], epoch: row["epoch"], seq: row["seq"],
-                    envelope: row["envelope"], modifiedAt: row["modified_at"], in: db)
-                try db.execute(sql: "DELETE FROM kept_candidates WHERE wire_name = ?", arguments: [row["wire_name"] as String])
-            }
+            try promoteCandidates(openedCandidates, in: db)
             for (row, frame) in opened {
                 try db.execute(
                     sql: """
@@ -886,7 +887,7 @@ public final class ReplicaStore: Sendable {
     /// Deletes every slice row (and its asset) whose wire name is not in `returned`, except this phone's keybox,
     /// which the hub carries in the switch control rather than republishing; clears the sweep mark. Returns the kinds
     /// it touched.
-    private static func sweep(keeping returned: Set<String>, in db: Database) throws -> Set<String> {
+    private static func sweep(keeping returned: Set<String>, now: Double, in db: Database) throws -> Set<String> {
         let rows = try Row.fetchAll(db, sql: "SELECT record_name, kind FROM slice_records")
         var touched = Set<String>()
         var swept = 0
@@ -894,6 +895,9 @@ public final class ReplicaStore: Sendable {
             let name: String = row["record_name"]
             guard !returned.contains(name), !name.hasPrefix(keyboxPrefix) else { continue }
             if let kind: String = row["kind"] { touched.insert(kind) }
+            // The same hub and keys, a different transport: a not-yet-indexed chat is stashed like a deleted one
+            // (the kept copy is the phone's own, FEED-06).
+            try stashIfUnindexed(wireName: name, now: now, in: db)
             try db.execute(sql: "DELETE FROM slice_records WHERE record_name = ?", arguments: [name])
             try db.execute(sql: "DELETE FROM slice_assets WHERE record_name = ?", arguments: [name])
             swept += 1

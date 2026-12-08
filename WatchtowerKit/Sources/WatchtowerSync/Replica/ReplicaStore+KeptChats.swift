@@ -8,18 +8,23 @@ import GRDB
 /// never the opened payload), with the plain record name (`session_chat-<session id>[-<agent id>]`), the wire name
 /// the envelope is bound to (its AAD, needed to open it again), the envelope's `(epoch, seq)` and when it was kept.
 ///
-/// Stamps: `kept_at` is the record's `modified_at` (the hub's write time), not the index time.
+/// Stamps: `kept_at` is the record's `modified_at` (the hub's write time, capped at the phone's clock), not the
+/// index time. A copy replaces a kept row only when its `(epoch, seq)` is newer.
 ///
 /// Writers: `indexPending` copies a row the moment it opens it (the plain name and kind are known only then; the
-/// wire name is a keyed hash), in the transaction that marks the row indexed; `apply` only prunes. A deletion of
-/// the record leaves the kept row. Both prune to `KeptChats.maxRows` rows / `KeptChats.maxAge` in their own
-/// transaction. `dropKeptChat` is the third writer (a row that no longer opens). The table lives in the replica
-/// file, so it goes with the hub directory.
+/// wire name is a keyed hash), in the transaction that marks the row indexed. A record deleted (by a delete or by a
+/// route-change sweep) while still unindexed is first stashed, sealed, in `kept_candidates` (at most
+/// `KeptChats.maxCandidates`); the next `indexPending` opens the candidates and keeps those that are chats. A
+/// deletion of the record leaves the kept row. `apply` and `indexPending` prune to `KeptChats.maxRows` rows /
+/// `KeptChats.maxAge` in their own transaction. `dropKeptChat` is the last writer (a row that no longer opens). The
+/// tables live in the replica file, so they go with the hub directory.
 public enum KeptChats {
     /// At most this many chats are kept, newest first.
     public static let maxRows = 20
     /// A chat kept longer ago than this is dropped at the next prune.
     public static let maxAge: TimeInterval = 7 * 24 * 60 * 60
+    /// At most this many deleted-before-indexed envelopes wait for an index pass; the oldest go first.
+    static let maxCandidates = 100
     /// The slice kind that is kept.
     static let kind = SliceKind.sessionChat.rawValue
 }
@@ -32,7 +37,7 @@ public struct KeptChat: Equatable, Sendable {
     /// The envelope's replay counter, the key of a decode cache beside the live row's.
     public let epoch: UInt32
     public let seq: Int64
-    /// When the phone received it (its own clock): the screen's "as of".
+    /// When the hub wrote it (capped at the phone's clock): the screen's "as of".
     public let keptAt: Date
 }
 
@@ -113,34 +118,70 @@ extension ReplicaStore {
         }
     }
 
-    /// Stashes the envelope of a chat record deleted before it was ever indexed: its name and kind are unknown
-    /// until it opens, so the next `indexPending` opens it and keeps it when it is a chat. Ciphertext only.
-    static func stashIfUnindexed(wireName: String, in db: Database) throws {
+    /// Stashes the envelope of a record deleted before it was ever indexed: its name and kind are unknown until it
+    /// opens, so the next `indexPending` opens it and keeps it when it is a chat. Ciphertext only; `modified_at` is
+    /// capped at `now` so a hub clock ahead cannot outlive the age limit.
+    static func stashIfUnindexed(wireName: String, now: Double, in db: Database) throws {
         guard let row = try Row.fetchOne(
             db,
             sql: "SELECT epoch, seq, payload, modified_at FROM slice_records WHERE record_name = ? AND needs_index = 1",
             arguments: [wireName]
         ) else { return }
-        try stashDeletedUnindexed(
-            wireName: wireName, epoch: row["epoch"], seq: row["seq"], envelope: row["payload"],
-            modifiedAt: row["modified_at"], in: db)
-    }
-
-    private static func stashDeletedUnindexed(
-        wireName: String, epoch: Int64, seq: Int64, envelope: Data, modifiedAt: Double, in db: Database
-    ) throws {
+        let modified: Double = row["modified_at"]
         try db.execute(
             sql: """
                 INSERT OR REPLACE INTO kept_candidates (wire_name, epoch, seq, envelope, modified_at)
                 VALUES (?, ?, ?, ?, ?)
                 """,
-            arguments: [wireName, epoch, seq, envelope, modifiedAt]
+            arguments: [wireName, row["epoch"] as Int64, row["seq"] as Int64, row["payload"] as Data, min(modified, now)]
+        )
+        try db.execute(
+            sql: """
+                DELETE FROM kept_candidates WHERE wire_name NOT IN (
+                    SELECT wire_name FROM kept_candidates ORDER BY modified_at DESC, wire_name LIMIT ?
+                )
+                """,
+            arguments: [KeptChats.maxCandidates]
         )
     }
 
-    /// Keeps the envelope of a just-opened row when it is a chat, stamped with when the hub wrote it (capped at the clock). Called inside `indexPending`'s transaction.
+    /// The candidates an index pass looks at (bounded by the stash cap).
+    func readCandidates() throws -> [Row] {
+        try writer.read { db in
+            try Row.fetchAll(
+                db,
+                sql: "SELECT wire_name, epoch, seq, envelope, modified_at FROM kept_candidates ORDER BY modified_at DESC LIMIT ?",
+                arguments: [KeptChats.maxCandidates]
+            )
+        }
+    }
+
+    /// Promotes opened candidates. A candidate replaced since it was read (another stamp) is left for the next
+    /// pass, never kept or deleted.
+    func promoteCandidates(_ opened: [(row: Row, frame: InnerFrame)], in db: Database) throws {
+        for (row, frame) in opened {
+            try db.execute(
+                sql: "DELETE FROM kept_candidates WHERE wire_name = ? AND epoch = ? AND seq = ?",
+                arguments: [row["wire_name"] as String, row["epoch"] as Int64, row["seq"] as Int64]
+            )
+            guard db.changesCount > 0 else { continue }
+            try keepIfChat(
+                kind: frame.kind, plainName: frame.id, wireName: row["wire_name"], epoch: row["epoch"], seq: row["seq"],
+                envelope: row["envelope"], modifiedAt: row["modified_at"], in: db)
+        }
+    }
+
+    /// Keeps the envelope of a just-opened row when it is a chat, stamped with when the hub wrote it (capped at the
+    /// clock), unless a newer `(epoch, seq)` is kept already. Called inside `indexPending`'s transaction.
     func keepIfChat(
-        kind: String, plainName: String, wireName: String, epoch: Int64, seq: Int64, envelope: Data, modifiedAt: Double, in db: Database
+        kind: String,
+        plainName: String,
+        wireName: String,
+        epoch: Int64,
+        seq: Int64,
+        envelope: Data,
+        modifiedAt: Double,
+        in db: Database
     ) throws {
         guard kind == KeptChats.kind else { return }
         try db.execute(
@@ -150,6 +191,8 @@ extension ReplicaStore {
                 ON CONFLICT(record_name) DO UPDATE SET
                     wire_name = excluded.wire_name, envelope = excluded.envelope, epoch = excluded.epoch,
                     seq = excluded.seq, kept_at = excluded.kept_at
+                WHERE excluded.epoch > kept_chats.epoch
+                    OR (excluded.epoch = kept_chats.epoch AND excluded.seq > kept_chats.seq)
                 """,
             arguments: [plainName, wireName, envelope, epoch, seq, min(modifiedAt, keptChatsClock().timeIntervalSince1970)]
         )
