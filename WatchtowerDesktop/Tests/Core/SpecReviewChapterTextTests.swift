@@ -236,6 +236,33 @@ final class SpecReviewChapterTextTests: XCTestCase {
         XCTAssertEqual((slice.text as NSString).substring(with: NSRange(location: strong.location, length: strong.length)), "body")
     }
 
+    /// A chapter-sized text fits the page; past `fitLimit` it scrolls in a
+    /// fixed box, never laid out whole on the main actor.
+    func testHugeChapterDoesNotFitThePage() {
+        let limit = SpecReviewChapterText.fitLimit
+        XCTAssertEqual(limit, 100_000)
+        XCTAssertTrue(SpecReviewChapterText.fitsPage(RenderedDocument(text: String(repeating: "a", count: limit), headings: [], runs: [])))
+        XCTAssertFalse(SpecReviewChapterText.fitsPage(RenderedDocument(text: String(repeating: "a", count: limit + 1), headings: [], runs: [])))
+    }
+
+    /// A heading followed straight by the next heading: the pane is empty,
+    /// yet a comment on its title still belongs to it (shown beside "No
+    /// text in this section"), and not to the next chapter.
+    func testHeadingOnlyChapterKeepsItsComments() throws {
+        let doc = "## Out of scope\n## Next\n\nText.\n"
+        // "## Out of scope" 0..<16, "## Next" 16..<end.
+        XCTAssertEqual(bytes(doc, 16..<23), "## Next")
+        let full = DocumentRendering.render(doc)
+        let ranges = SpecReviewChapterText.ranges(of: try chapters([
+            ("ch:1", "Out of scope", 0, 16), ("ch:2", "Next", 16, doc.utf8.count)
+        ]), in: full)
+        let empty = try XCTUnwrap(ranges["ch:1"])
+        XCTAssertEqual(SpecReviewChapterText.paneState(expanded: true, full: full, range: empty, key: "ch:1"), .empty)
+        let title = (full.text as NSString).range(of: "Out of scope")
+        XCTAssertTrue(SpecReviewChapterText.belongs(title, to: empty))
+        XCTAssertFalse(SpecReviewChapterText.belongs(title, to: try XCTUnwrap(ranges["ch:2"])))
+    }
+
     func testUnmatchedChapterIsUnplaced() throws {
         let full = DocumentRendering.render(spec)
         var items = try specChapters()

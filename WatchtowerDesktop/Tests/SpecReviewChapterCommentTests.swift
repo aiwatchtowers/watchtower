@@ -196,6 +196,35 @@ final class SpecReviewChapterCommentTests: XCTestCase {
                        "Muting lasts twenty-four hours.", "its own excerpt, heading dropped")
     }
 
+    /// Two asks with the same chapter (key and offsets) each get their own
+    /// excerpt render, even rendered at once; an ask no longer resident
+    /// keeps none.
+    func testExcerptRendersAreScopedToTheirAsk() async throws {
+        let model = try await makeModel()
+        let behaviour = try XCTUnwrap(model.chapters.first { $0.key == "ch:1" })
+        let snapshot = snapshot
+        let projectID = projectID
+        let otherID = try await pool.write { d in
+            let id = try TestDatabase.insertOwnerAsk(d, projectID: projectID, kind: "review", docPath: "other.md")
+            try d.execute(sql: "UPDATE owner_asks SET doc_snapshot = ? WHERE id = ?", arguments: [snapshot, id])
+            return id
+        }
+        await asks.load(projectID: projectID)
+        let other = try XCTUnwrap(asks.openAsks[projectID]?.first { $0.id == otherID })
+        let documents = asks.reviewDocuments
+        await documents.renderSnapshot(model.ask)
+        await documents.renderSnapshot(other)
+        let askID = askID
+        async let first: Void = documents.renderExcerpt(askID: askID, chapter: behaviour)
+        async let second: Void = documents.renderExcerpt(askID: otherID, chapter: behaviour)
+        _ = await (first, second)
+        XCTAssertNotNil(documents.excerptRender(askID: askID, chapter: behaviour))
+        XCTAssertNotNil(documents.excerptRender(askID: otherID, chapter: behaviour), "not skipped as the other ask's flight")
+
+        await documents.renderExcerpt(askID: 999_999, chapter: behaviour)
+        XCTAssertNil(documents.excerptRender(askID: 999_999, chapter: behaviour), "an ask not resident keeps nothing")
+    }
+
     /// A comment on the chapter's title stays with the chapter: its card
     /// sits at the top of the shown text, nothing is tinted (the heading is
     /// not repeated in the pane).

@@ -28,7 +28,7 @@ final class OwnerAskReviewDocuments {
     @ObservationIgnored private var chapterPanes: [Int64: [ChapterKey: SpecReviewChapterText.PaneState]] = [:]
     /// Unplaced chapters' own excerpts, rendered once opened.
     private var excerptRenders: [Int64: [ExcerptKey: RenderedDocument]] = [:]
-    @ObservationIgnored private var renderingExcerpts: Set<ExcerptKey> = []
+    @ObservationIgnored private var renderingExcerpts: Set<ExcerptFlight> = []
     @ObservationIgnored private var chapterHeights: [Int64: [ChapterHeightKey: CGFloat]] = [:]
 
     /// Renders `ask`'s snapshot unless it already is (or is being).
@@ -109,15 +109,23 @@ final class OwnerAskReviewDocuments {
     }
 
     /// Renders an unplaced chapter's excerpt off the main actor, as the
-    /// snapshot is, unless it already is (or is being).
+    /// snapshot is, unless it already is (or is being). Kept only while
+    /// its ask's snapshot still is: an ask evicted meanwhile keeps nothing.
     func renderExcerpt(askID: Int64, chapter: SpecReviewChapterVM) async {
         let key = ExcerptKey(key: chapter.key, start: chapter.start, end: chapter.end)
-        guard excerptRenders[askID]?[key] == nil, !renderingExcerpts.contains(key) else { return }
-        renderingExcerpts.insert(key)
-        defer { renderingExcerpts.remove(key) }
+        let flight = ExcerptFlight(askID: askID, excerpt: key)
+        guard excerptRenders[askID]?[key] == nil, !renderingExcerpts.contains(flight) else { return }
+        renderingExcerpts.insert(flight)
+        defer { renderingExcerpts.remove(flight) }
         let body = String(SpecReviewChapterText.body(of: chapter.excerpt, key: chapter.key))
         let doc = await Task.detached(priority: .userInitiated) { DocumentRendering.render(body) }.value
+        guard rendered[askID] != nil else { return }
         excerptRenders[askID, default: [:]][key] = doc
+    }
+
+    private struct ExcerptFlight: Hashable {
+        let askID: Int64
+        let excerpt: ExcerptKey
     }
 
     /// The chapter text's laid-out height at a width, as its text view last

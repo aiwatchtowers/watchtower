@@ -34,6 +34,8 @@ struct SpecReviewChapterDocument: View {
     static let rendering = "Rendering the chapter…"
     /// The text box before its height is known: the loading box's.
     private static let unmeasuredHeight = ListLayout.textColumn / 2
+    /// The box a text past `SpecReviewChapterText.fitLimit` scrolls in.
+    private static let scrollingHeight = ListLayout.textColumn * 3
 
     /// Comments are added only while the ask is open and unanswered.
     static func isEditable(_ ask: OwnerAsk) -> Bool {
@@ -89,7 +91,11 @@ struct SpecReviewChapterDocument: View {
         case .loading:
             renderingBox
         case .empty:
-            noTextBox
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                noTextBox
+                // Comments on a heading-only chapter (its title) stay with it.
+                ForEach(emptyChapterComments, id: \.id) { emptyChapterComment($0) }
+            }
         case .unplaced:
             // Its own excerpt, rendered off the main actor once opened.
             if let own = asks.reviewDocuments.excerptRender(askID: ask.id, chapter: chapter) {
@@ -122,6 +128,37 @@ struct SpecReviewChapterDocument: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Spacing.medium)
             .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+    }
+
+    /// The comments of a chapter with no text under its heading: those
+    /// reaching into its range (`SpecReviewChapterText.belongs`).
+    private var emptyChapterComments: [(anchor: CommentAnchor, body: String, id: String, draftID: UUID?)] {
+        guard let range else { return [] }
+        return comments.filter { item in
+            asks.reviewDocuments.range(of: item.anchor, askID: ask.id).map { SpecReviewChapterText.belongs($0, to: range) } ?? false
+        }
+    }
+
+    private func emptyChapterComment(_ item: (anchor: CommentAnchor, body: String, id: String, draftID: UUID?)) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text(item.anchor.quote).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            if let draftID = item.draftID {
+                CommentTextEditor(text: Binding(get: { item.body }, set: { setBody(draftID, $0) }), placeholder: "Comment",
+                                  minHeight: CommentTextEditor.formMinHeight, maxHeight: CommentTextEditor.formMaxHeight,
+                                  leavesOnSubmit: true)
+                HStack {
+                    Spacer()
+                    Button("Remove") { remove(draftID) }
+                        .buttonStyle(.kitQuiet)
+                        .controlSize(.small)
+                }
+            } else {
+                Text(item.body).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(Spacing.regular)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
     }
 
     /// A closed ask's stored comments; else the draft's.
@@ -162,7 +199,8 @@ struct SpecReviewChapterDocument: View {
         let inset = ReviewTypography.horizontalInset(forWidth: textWidth)
         let documents = asks.reviewDocuments
         let key = chapter.key
-        let height = fitted ?? documents.chapterHeight(askID: askID, key: key, range: range, width: textWidth)
+        let fits = SpecReviewChapterText.fitsPage(doc)
+        let height = fits ? fitted ?? documents.chapterHeight(askID: askID, key: key, range: range, width: textWidth) : Self.scrollingHeight
         let fittedHeight = Binding<CGFloat?>(
             get: { fitted },
             set: { value in
@@ -181,8 +219,8 @@ struct SpecReviewChapterDocument: View {
                 trackedRects: $rects,
                 textExtent: $extent,
                 highlightRanges: tinted,
-                fitsContent: true,
-                fittedHeight: fittedHeight,
+                fitsContent: fits,
+                fittedHeight: fits ? fittedHeight : nil,
                 onComment: commentHandler(range),
                 onOpenLink: { openURL($0) },
                 onClick: { location in
@@ -206,8 +244,8 @@ struct SpecReviewChapterDocument: View {
             }
         }
         .frame(maxWidth: .infinity)
-        // The whole chapter at the height its text view laid it out at: the
-        // step scrolls, not the text.
+        // A chapter-sized text at the height its text view laid it out at
+        // (the step scrolls, not the text); a huge one scrolls in a fixed box.
         .frame(height: height ?? Self.unmeasuredHeight)
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
         .clipShape(RoundedRectangle(cornerRadius: Radius.row))

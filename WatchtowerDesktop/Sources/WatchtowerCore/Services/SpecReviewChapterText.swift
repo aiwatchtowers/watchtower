@@ -168,10 +168,27 @@ package enum SpecReviewChapterText {
     /// one on the title stays with its chapter; its card then sits at the
     /// top of `shown`, the part the pane shows. nil outside the chapter.
     package static func marginPlace(_ place: NSRange, chapter: NSRange, shown: NSRange) -> MarginPlace? {
-        guard NSIntersectionRange(place, chapter).length > 0 else { return nil }
+        guard belongs(place, to: chapter) else { return nil }
         if let tinted = highlight(place, chapter: shown) { return MarginPlace(track: tinted, highlight: tinted) }
         guard shown.length > 0 else { return nil }
         return MarginPlace(track: NSRange(location: 0, length: 1), highlight: nil)
+    }
+
+    /// A comment at `place` belongs to the chapter whose whole range —
+    /// heading included — it reaches into; an empty chapter (its heading
+    /// only) still lists it beside "No text in this section".
+    package static func belongs(_ place: NSRange, to chapter: NSRange) -> Bool {
+        NSIntersectionRange(place, chapter).length > 0
+    }
+
+    /// Past this many UTF-16 units the chapter's shown text scrolls inside a
+    /// fixed box, as **Read the spec** does, instead of being laid out
+    /// whole on the main actor to fit the page.
+    package static let fitLimit = 100_000
+
+    /// Whether the pane lays the shown text out whole to fit the page.
+    package static func fitsPage(_ shown: RenderedDocument) -> Bool {
+        shown.text.utf16.count <= fitLimit
     }
 
     /// A comment's place in the full render as a range of the chapter's
