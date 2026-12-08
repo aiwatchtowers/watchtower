@@ -422,11 +422,16 @@ const xcodeHelperFramework = ".app/Contents/SharedFrameworks/DVTInstrumentsFound
 // executable at <Xcode*.app>/…/DVTInstrumentsFoundation.framework/
 // Resources/DTServiceHub or, as lsof reports it through the framework's
 // symlink, …/Versions/<v>/Resources/DTServiceHub, in a bundle that is not
-// inside any of roots. One with a live parent, one built or unpacked in
-// the worktree, a look-alike path or an argv name alone is not.
+// inside any of roots, run by the owner (this process's uid); the path is
+// matched cleaned. One with a live parent, another user's, one built or
+// unpacked in the worktree, a look-alike path or an argv name alone is not.
 func isXcodeHelper(p Proc, roots []string) bool {
-	app, rest, ok := strings.Cut(p.Exe, xcodeHelperFramework)
-	if p.PPID != 1 || !ok || !filepath.IsAbs(app) || strings.HasSuffix(app, "/") ||
+	if p.PPID != 1 || p.UID != os.Getuid() || !filepath.IsAbs(p.Exe) {
+		return false
+	}
+	exe := filepath.Clean(p.Exe)
+	app, rest, ok := strings.Cut(exe, xcodeHelperFramework)
+	if !ok || strings.HasSuffix(app, "/") ||
 		!strings.HasPrefix(filepath.Base(app), "Xcode") {
 		return false
 	}
@@ -441,7 +446,7 @@ func isXcodeHelper(p Proc, roots []string) bool {
 		return false
 	}
 	for _, r := range roots {
-		if pathWithin(p.Exe, r) {
+		if pathWithin(exe, r) {
 			return false
 		}
 	}

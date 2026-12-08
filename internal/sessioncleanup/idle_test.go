@@ -391,6 +391,8 @@ func TestProj18_XcodeHelperDoesNotKeepTheWorktree(t *testing.T) {
 	helpers := []Proc{
 		{PID: 701, PPID: 1, UID: uid, Exe: dtHub, Cwd: root},
 		{PID: 703, PPID: 1, UID: uid, Exe: dtHubLsof, Cwd: root},
+		// matched cleaned: `..` that lands in an Xcode bundle
+		{PID: 704, PPID: 1, UID: uid, Exe: "/Applications/Acme.app/../Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/Resources/DTServiceHub", Cwd: root},
 		{PID: 702, PPID: 1, UID: uid, Exe: "/Applications/Xcode-beta.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
 	}
 	for _, p := range helpers {
@@ -421,7 +423,10 @@ func TestProj18_XcodeHelperDoesNotKeepTheWorktree(t *testing.T) {
 		{PID: 714, PPID: 1, UID: uid, Exe: "/Applications/Acme.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub", Cwd: root},
 		{PID: 715, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/MacOS/DTServiceHub", Cwd: root},
 		{PID: 717, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/B/Resources/DTServiceHub", Cwd: root},
-		{PID: 718, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/../Resources/DTServiceHub", Cwd: root},
+		// matched cleaned: `..` leaves the Xcode bundle for another
+		{PID: 718, PPID: 1, UID: uid, Exe: "/Applications/Xcode.app/../Acme.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/Resources/DTServiceHub", Cwd: root},
+		// another user's helper is not the owner's leftover
+		{PID: 721, PPID: 1, UID: uid + 1, Exe: dtHubLsof, Cwd: root},
 		{PID: 719, PPID: 1, UID: uid, Exe: "/opt/Xcode/.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Versions/A/Resources/DTServiceHub", Cwd: root},
 		// an Xcode bundle inside the worktree (with a parent, so a blocker, not an orphan)
 		{PID: 716, PPID: 77, UID: uid, Exe: filepath.Join(root, "Xcode.app/Contents/SharedFrameworks/DVTInstrumentsFoundation.framework/Resources/DTServiceHub"), Cwd: root},
