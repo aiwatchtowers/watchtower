@@ -4,7 +4,7 @@ The Inbox is where what waits on you lands, and where your automations put what 
 
 ## Why use it
 
-You open the Inbox at 09:00. **Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping. You read the draft and press **Approve**; on the ping, **Reply…**.
+You open the Inbox at 09:00. **Waiting for you** lists the draft Jira issue your :ticket: reaction asked for, and a Slack ping. You read the draft and press **Approve**; on the ping, **Reply…**. Reports sit under **Today**; older ones stay folded.
 
 ## How it works
 
@@ -24,7 +24,7 @@ The list has three groups, each with its count:
 
 - **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place.
 - **Today**: today's cards, newest first; a dot marks an unread one.
-- **Earlier**: everything older, folded at first.
+- **Earlier**: everything older. It starts folded.
 
 A row has a coloured status line (**Needs approval · agent**, **Daily brief**) and a line of reason. The card pane's header has the list toggle, the title, segments (**Card** and **Automation**; the brief has **Today**, **History** and **Automation**) and **⋯**; its status bar names the state and holds buttons.
 
@@ -60,19 +60,18 @@ The root also holds these entries:
 
 ### Needs approval
 <!-- learn
-id: inbox-needs-approval
+id: inbox-needs-approval-close
 title: Approve what the assistant proposes
-text: Every proposed action and due reminder waits in **Needs approval** for your **Approve**, **Reject** or **Done**.
+text: Proposed actions and due reminders wait in **Needs approval**; **Reject** also closes a failed one you won't retry.
 area: communication
 level: basics
 kind: feature
-since: 0.28.0
+since: next
 action: nav:inbox
-replaces: [inbox-proposals]
-changed: Proposals and due reminders moved from Needs your decision to their own folder.
+replaces: [inbox-needs-approval]
+changed: Reject closes a failed action; one unanswered for 7 days or bound for a gone Slack workspace closes itself.
 -->
-
-**Needs approval** holds every action waiting for you, whatever started it (a reaction, chat, automation, terminal or **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). A reminder has **Done** and **Snooze 1h**. An approval unanswered for 7 days, or a Slack send to a disabled or removed workspace, closes itself. A row can't approve a Confluence edit: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
+**Needs approval** holds every action waiting for you, whatever started it (a reaction, chat, automation, terminal or **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval has **Approve**, **Reject** and **Edit…**; failed, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A row can't approve a Confluence edit: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
 
 ### Waiting for me
 <!-- learn

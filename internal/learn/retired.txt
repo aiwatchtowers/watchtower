@@ -5,3 +5,4 @@
 # the ids stay retired and the newer card's chain still reaches them.
 # docs/guide/WRITING.md "Learn cards" has the rules.
 sessions-states sessions-states-idle
+inbox-proposals inbox-needs-approval
