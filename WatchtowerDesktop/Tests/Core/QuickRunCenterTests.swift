@@ -571,9 +571,17 @@ extension QuickRunCenterTests {
             let (center, vm) = make(runner)
             let digest = try row(center, id)
             let card = Task { await vm.runNow(id) }
-            await gates.untilHeld(1)
-            let palette = Task { await center.activate(digest, origin: .palette) }
-            await gates.untilHeld(2)
+            let palette = Task<QuickRunCenter.Outcome?, Never> {
+                guard await Self.arrived(1, at: gates, unless: { _ = await card.value }) else { return nil }
+                return await center.activate(digest, origin: .palette)
+            }
+            guard await Self.arrived(2, at: gates, unless: { _ = await card.value }, { _ = await palette.value }) else {
+                XCTFail("both calls should reach the CLI (card ends first: \(cardEndsFirst))")
+                await gates.releaseAll()
+                _ = await card.value
+                _ = await palette.value
+                return
+            }
             XCTAssertNotNil(vm.busy[id])
 
             let (first, second): (Int, Int) = cardEndsFirst ? (0, 1) : (1, 0)
@@ -585,6 +593,21 @@ extension QuickRunCenterTests {
             XCTAssertNil(vm.busy[id], "both ended (card ends first: \(cardEndsFirst))")
         }
     }
+
+    /// True once `calls` calls reached the gates; false as soon as one of
+    /// `tasks` ended before that (a call that never comes) — no clock.
+    private static func arrived(
+        _ calls: Int, at gates: CallGates, unless tasks: (@Sendable () async -> Void)...
+    ) async -> Bool {
+        for ended in tasks {
+            Task {
+                await ended()
+                await gates.wakeWaiters()
+            }
+        }
+        await gates.untilHeld(calls)
+        return await gates.arrived >= calls
+    }
 }
 
 /// Holds every call; `release(n)` lets the n-th (from 0) through, and
@@ -593,6 +616,7 @@ private actor CallGates {
     private var held: [Int: CheckedContinuation<Void, Never>] = [:]
     private var released: Set<Int> = []
     private var count = 0
+    private var gaveUp = false
     private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
 
     func hold() async {
@@ -608,13 +632,33 @@ private actor CallGates {
     }
 
     func untilHeld(_ calls: Int) async {
-        guard held.count + released.count < calls else { return }
+        guard !gaveUp, held.count + released.count < calls else { return }
         await withCheckedContinuation { waiters.append((calls, $0)) }
     }
 
     func release(_ index: Int) {
         released.insert(index)
         held.removeValue(forKey: index)?.resume()
+    }
+
+    /// How many calls reached `hold()`.
+    var arrived: Int { count }
+
+    /// Lets every `untilHeld` return, now and later (a call that will
+    /// never come).
+    func wakeWaiters() {
+        gaveUp = true
+        let ready = waiters
+        waiters.removeAll()
+        ready.forEach { $0.1.resume() }
+    }
+
+    /// Lets every call through, held now or later (a failed test's cleanup).
+    func releaseAll() {
+        released.formUnion(0..<(count + 2))
+        let all = held
+        held.removeAll()
+        all.values.forEach { $0.resume() }
     }
 }
 

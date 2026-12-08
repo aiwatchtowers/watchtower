@@ -84,6 +84,46 @@ private final class ScriptedRunner: CLIRunnerProtocol, @unchecked Sendable {
     }
 }
 
+/// Holds the first read it sees until `release()`; later reads pass.
+/// `untilHeld(unless:)` returns true once that read waits, false when
+/// `task` ended first (the read never came) — signals, no clock.
+@MainActor
+private final class ReadGate {
+    private var held: CheckedContinuation<Void, Never>?
+    private var tookOne = false
+    private var released = false
+    private var gaveUp = false
+    private var waiter: CheckedContinuation<Void, Never>?
+
+    func holdFirst() async {
+        guard !tookOne else { return }
+        tookOne = true
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            held = continuation
+            waiter?.resume()
+            waiter = nil
+        }
+    }
+
+    func untilHeld(unless task: Task<Void, Never>) async -> Bool {
+        Task {
+            await task.value
+            self.gaveUp = true
+            self.waiter?.resume()
+            self.waiter = nil
+        }
+        if held == nil, !gaveUp { await withCheckedContinuation { waiter = $0 } }
+        return held != nil
+    }
+
+    func release() {
+        released = true
+        held?.resume()
+        held = nil
+    }
+}
+
 /// An injected `sleep` that records each interval and waits until the test
 /// lets the poll go on (or the poll task is cancelled). Observable, so a test
 /// waits for the next interval with `untilObserved`.
@@ -1307,21 +1347,53 @@ extension AutomationsViewModelTests {
         answerDryRun()
         let presenter = RecordingStartFormPresenter()
         let vm = makeViewModel(presenter: presenter)
-        var second: Task<Void, Never>?
+        let stepsRead = ReadGate()
+        vm.beforeRead = { if $0 == .steps { await stepsRead.holdFirst() } }
         presenter.onPresent = { model, submit in
             guard presenter.presented.count == 1 else { return } // a second form: closed without Run
             model.setText("WT", for: "project")
             _ = await submit(model.payload())
-            // Queued behind this form's close: it runs while the steps load.
-            second = Task { await vm.dryRun(id) }
+        }
+        let first = Task { await vm.dryRun(id) }
+        guard await stepsRead.untilHeld(unless: first) else {
+            return XCTFail("the first dry run should reach its steps read")
         }
 
-        await vm.dryRun(id)
-        await second?.value
+        await vm.dryRun(id) // pressed while the steps load
+        stepsRead.release()
+        await first.value
 
         XCTAssertEqual(presenter.presented.count, 1, "no second form while the first dry run is on its way")
         XCTAssertEqual(vm.dryRuns[id], .done(runID: 12, lines: Self.dryRunLines, tokens: 120, status: "succeeded"))
         XCTAssertNil(vm.busy[id])
+    }
+
+    /// Two card presses (Dry run, then Run now) while the first one still
+    /// reads its automation: the second finds the card taken and sends
+    /// nothing — one CLI call each, never two (a dry run spends tokens).
+    func testSecondCardPressDuringTheReadSendsNothing() async throws {
+        let id = try seedDryRun()
+        answerDryRun()
+        runner.on("run") { _ in Self.json(#"{"run_id":9,"coalesced":false,"daemon_running":true}"#) }
+        for verb in ["dry-run", "run"] {
+            let vm = makeViewModel()
+            let read = ReadGate()
+            vm.beforeRead = { if $0 == .automation { await read.holdFirst() } }
+            let press: @MainActor () async -> Void = {
+                if verb == "dry-run" { await vm.dryRun(id) } else { await vm.runNow(id) }
+            }
+            let first = Task { await press() }
+            guard await read.untilHeld(unless: first) else {
+                return XCTFail("the first \(verb) should reach its read")
+            }
+
+            await press()
+            read.release()
+            await first.value
+
+            XCTAssertEqual(runner.invocations.filter { $0.count > 1 && $0[1] == verb }.count, 1, verb)
+            XCTAssertNil(vm.busy[id], verb)
+        }
     }
 
     /// The card holds the automation only while one Run's CLI call is on its

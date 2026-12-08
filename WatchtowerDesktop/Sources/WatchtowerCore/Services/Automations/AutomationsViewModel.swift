@@ -151,9 +151,17 @@ package final class AutomationsViewModel {
         var out: [Int64: Operation] = [:]
         for (id, count) in runCalls where count > 0 { out[id] = .running }
         for (id, count) in dryRunCalls where count > 0 { out[id] = .dryRunning }
+        for (id, reservation) in reservations { out[id] = reservation.operation }
         out.merge(changes) { _, change in change }
         return out
     }
+    /// A card or Inbox press that is still reading its automation: taken at
+    /// once, so a second press finds the card busy; let go when the form
+    /// opens (the form gate takes over) or the press ends, handed to the
+    /// call count when its call is sent.
+    private var reservations: [Int64: Reservation] = [:]
+    private struct Reservation { let operation: Operation; let token: Int }
+    private var nextReservation = 0
     /// The change (turn on/off, delete, cancel) on its way per automation:
     /// one at a time, never beside a run's call.
     private var changes: [Int64: Operation] = [:]
@@ -188,6 +196,10 @@ package final class AutomationsViewModel {
     /// form shows it first. `AppState` sets the one with the floating panel,
     /// shared with quick run; without a panel a recipe with a form is refused.
     @ObservationIgnored package var launcher: AutomationRunLauncher
+    /// Awaited before a card launch reads its automation and before a dry
+    /// run reads its steps: a test holds a read there; the app never sets it.
+    @ObservationIgnored package var beforeRead: @MainActor (Read) async -> Void = { _ in }
+    package enum Read: Sendable { case automation, steps }
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let cli: AutomationsCLI
@@ -867,12 +879,14 @@ package final class AutomationsViewModel {
     /// (`dryRun` lets it go).
     private func callHooks(
         _ id: Int64,
-        dry: Bool
+        dry: Bool,
+        reservation: Int? = nil
     ) -> (start: @MainActor () -> String?, end: @MainActor (Bool) -> Void) {
         var counted = false
         let start: @MainActor () -> String? = { [weak self] in
             guard let self else { return nil }
             if let change = changes[id] { return Self.waitMessage(change) }
+            if let reservation { unreserve(id, reservation) } // the count takes over
             if dry { dryRunCalls[id, default: 0] += 1 } else { runCalls[id, default: 0] += 1 }
             counted = true
             return nil
@@ -883,6 +897,16 @@ package final class AutomationsViewModel {
             self?.endCall(id, dry: dry)
         }
         return (start, end)
+    }
+
+    private func reserve(_ id: Int64, _ operation: Operation) -> Int {
+        nextReservation += 1
+        reservations[id] = Reservation(operation: operation, token: nextReservation)
+        return nextReservation
+    }
+
+    private func unreserve(_ id: Int64, _ token: Int) {
+        if reservations[id]?.token == token { reservations[id] = nil }
     }
 
     private func endCall(_ id: Int64, dry: Bool) {
@@ -917,8 +941,10 @@ package final class AutomationsViewModel {
     /// run on its way (the CLI coalesces).
     private func launchRun(_ id: Int64, snapshot: Automation?, rerunOf: Int64?) async -> AutomationCallResult {
         guard busy[id] == nil else { return .busy }
+        let token = reserve(id, .running)
+        defer { unreserve(id, token) }
         return await call { _ in
-            _ = try await self.launch(id, snapshot: snapshot, mode: .run, rerunOf: rerunOf)
+            _ = try await self.launch(id, snapshot: snapshot, mode: .run, rerunOf: rerunOf, reservation: token)
         }
     }
 
@@ -931,8 +957,11 @@ package final class AutomationsViewModel {
     package func dryRun(_ id: Int64) async {
         if launcher.bringOpenFormForward() { return }
         guard busy[id] == nil else { return }
+        let token = reserve(id, .dryRunning)
+        defer { unreserve(id, token) }
         do {
-            if case let .dryRan(result) = try await launch(id, snapshot: nil, mode: .dryRun, rerunOf: nil) {
+            if case let .dryRan(result) = try await launch(id, snapshot: nil, mode: .dryRun, rerunOf: nil,
+                                                           reservation: token) {
                 await showDryRun(result, of: id)
                 endCall(id, dry: true) // counted until its steps were read
             }
@@ -945,6 +974,7 @@ package final class AutomationsViewModel {
     /// The run already happened (and spent its tokens): a failed read of
     /// its steps says so, so the owner does not pay for a retry.
     private func showDryRun(_ result: AutomationsCLI.DryRunResult, of id: Int64) async {
+        await beforeRead(.steps)
         do {
             let runSteps = try await dbPool.read { db in try AutomationQueries.fetchSteps(db, runID: result.runID) }
             dryRunResults[id] = .done(
@@ -962,16 +992,19 @@ package final class AutomationsViewModel {
 
     /// Runs `id` in `mode` through the launcher: its start form first when
     /// the recipe has one (`snapshot`, else read now, never from a stale
-    /// list), a rerun's form prefilled from run `rerunOf`'s values. Each CLI
-    /// call is counted while on its way (`callHooks`), so the card is busy
-    /// only then, never while only the form is up. An id the database does
+    /// list), a rerun's form prefilled from run `rerunOf`'s values. The
+    /// press's `reservation` holds the card through these reads; each CLI
+    /// call is then counted while on its way (`callHooks`), so the card is
+    /// never busy while only the form is up. An id the database does
     /// not know runs without a form, and the CLI answers for it as before.
     private func launch(
         _ id: Int64,
         snapshot: Automation?,
         mode: StartFormSubject.Mode,
-        rerunOf: Int64?
+        rerunOf: Int64?,
+        reservation: Int
     ) async throws -> AutomationRunLauncher.Outcome {
+        await beforeRead(.automation)
         let automation: Automation? = if let snapshot { snapshot } else { try await currentAutomation(id) }
         let subject = automation.map { StartFormSubject(automation: $0, mode: mode) }
             ?? StartFormSubject(id: id, name: "", lead: "", inputs: [], mode: mode)
@@ -979,7 +1012,9 @@ package final class AutomationsViewModel {
         if let rerunOf, !subject.inputs.isEmpty {
             remembered = try await dbPool.read { db in try AutomationQueries.fetchRuns(db, ids: [rerunOf]) }.first?.input
         }
-        let hooks = callHooks(id, dry: mode == .dryRun)
+        // A form up frees the card (the form gate holds further presses).
+        if !subject.inputs.isEmpty { unreserve(id, reservation) }
+        let hooks = callHooks(id, dry: mode == .dryRun, reservation: reservation)
         return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered,
                                       onSubmit: hooks.start, onAttemptEnd: hooks.end)
     }
