@@ -44,6 +44,10 @@ func inputsRecipe(trigger, inputs string) []byte {
 
 const manualTrigger = "  manual: true\n"
 
+// replyPerms lets a recipe's Inbox cards carry Reply buttons, whose runs
+// carry no form values.
+const replyPerms = "permissions: [inbox:reply]\noutputs: [inbox]\n"
+
 func TestRecipe_InputsParse(t *testing.T) {
 	r := mustParse(t, inputsRecipe(manualTrigger, specInputs), Scope{Kind: ScopePersonal})
 	if len(r.Inputs) != 4 {
@@ -155,6 +159,7 @@ func TestRecipe_InputsRefused(t *testing.T) {
 		{"required text with an empty default", manualTrigger, field("    type: text\n    required: true\n    default: \"\"\n"), "inputs[0].default of a required field cannot be empty", 10},
 		{"schedule", "  schedule: \"0 9 * * *\"\n", "inputs:\n  - {key: project, label: Project, type: text, required: true}\n", "a scheduled run has no one to fill project; give it a default", 6},
 		{"event", "  event:\n    type: slack.new_messages\n", "inputs:\n  - {key: project, label: Project, type: text, required: true}\n", "a scheduled run has no one to fill project; give it a default", 7},
+		{"reply button", manualTrigger, replyPerms + "inputs:\n  - {key: f, label: F, type: text}\n  - {key: project, label: Project, type: text, required: true}\n", "a Reply button run has no one to fill project; give it a default", 9},
 		// yaml.v3 would coerce these; the start form takes the written type only.
 		{"label not a string", manualTrigger, "inputs:\n  - {key: f, label: 123, type: text}\n", "inputs[0].label must be a string", 6},
 		{"type not a string", manualTrigger, "inputs:\n  - {key: f, label: F, type: !!binary dGV4dA==}\n", "inputs[0].type must be a string", 6},
@@ -184,6 +189,8 @@ func TestRecipe_InputsRefused(t *testing.T) {
 	}
 	// The same required field on a manual trigger parses: the form fills it.
 	mustParse(t, inputsRecipe(manualTrigger, "inputs:\n  - {key: project, label: Project, type: text, required: true}\n"), Scope{Kind: ScopePersonal})
+	// A Reply button run takes the defaults: a required field with one parses.
+	mustParse(t, inputsRecipe(manualTrigger, replyPerms+"inputs:\n  - {key: project, label: Project, type: text, required: true, default: ACME}\n"), Scope{Kind: ScopePersonal})
 }
 
 // TestRecipe_InputsSyncAndBuiltinRefused: a sync recipe gets D6's message,
