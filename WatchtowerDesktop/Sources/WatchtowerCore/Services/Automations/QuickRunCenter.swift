@@ -187,7 +187,7 @@ package final class QuickRunCenter {
 
     /// `automations run` (after its start form, when it has one), then the finish watch.
     private func launch(_ row: QuickRunRow, origin: Origin) async throws -> Outcome {
-        guard case let .ran(result) = try await viewModel.launcher.run(row.startFormSubject) else { return .cancelled }
+        guard case let .ran(result) = try await viewModel.quickRun(row.startFormSubject) else { return .cancelled }
         watched[result.runID] = WatchedRun(automationID: row.id, name: row.name, origin: origin)
         viewModel.noteRunStarted()
         rebuildRows()

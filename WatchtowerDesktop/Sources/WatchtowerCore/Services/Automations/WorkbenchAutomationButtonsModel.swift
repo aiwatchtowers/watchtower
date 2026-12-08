@@ -100,6 +100,14 @@ package enum WorkbenchAutomationButtonsModel {
         }
     }
 
+    /// The failure alert closed after showing `shown`: the shared error is
+    /// cleared only when it is the one shown (the Automations tab would show
+    /// it again); a read error of the menu's own leaves it alone.
+    @MainActor
+    package static func dismissFailure(shown: String, vm: AutomationsViewModel) {
+        if vm.lastError == shown { vm.lastError = nil }
+    }
+
     /// Carries out `click`: a run uses its snapshot. See `perform(_:on:vm:open:)`.
     @MainActor
     @discardableResult

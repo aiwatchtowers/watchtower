@@ -827,6 +827,23 @@ package final class AutomationsViewModel {
         await launchRun(id, snapshot: nil, rerunOf: runID)
     }
 
+    /// Quick run's start (palette, tray) of `subject` through the launcher,
+    /// under the same per-automation rule as the card: Run takes the
+    /// automation (`busy`) for its CLI call; while another change to it is
+    /// on its way, a form says to wait and a run without one throws `Held`.
+    package func quickRun(_ subject: StartFormSubject) async throws -> AutomationRunLauncher.Outcome {
+        let id = subject.id
+        var took = false
+        defer { if took, busy[id] == .running { busy[id] = nil } }
+        return try await launcher.run(subject) { [weak self] in
+            guard let self else { return nil }
+            if let other = busy[id] { return Self.waitMessage(other) }
+            busy[id] = .running
+            took = true
+            return nil
+        }
+    }
+
     /// A start form's Run while `other` is on its way on the same automation.
     nonisolated package static func waitMessage(_ other: Operation) -> String {
         let what = switch other {

@@ -312,6 +312,19 @@ final class WorkbenchHeaderAutomationButtonsTests: XCTestCase {
         XCTAssertEqual(runner.invocations, [])
     }
 
+    /// Closing the menu's own read-error alert leaves the shared error (the
+    /// Automations tab's) alone; closing an alert that showed it clears it.
+    func testDismissingTheReadErrorKeepsTheSharedError() {
+        let vm = makeViewModel()
+        vm.lastError = "Delete failed"
+
+        Model.dismissFailure(shown: "Could not read the automation: disk I/O error", vm: vm)
+        XCTAssertEqual(vm.lastError, "Delete failed")
+
+        Model.dismissFailure(shown: "Delete failed", vm: vm)
+        XCTAssertNil(vm.lastError)
+    }
+
     /// D15: a click while a form is up brings it forward and does nothing else.
     func testClickWhileAFormIsUpBringsItForward() async throws {
         let (p, id) = try await insertConfirmButton(form: true)

@@ -70,11 +70,9 @@ struct WorkbenchAutomationsMenu: View {
         }
     }
 
-    /// The alert showed `vm.lastError`; dismissing it clears it, so the
-    /// Automations tab does not show the same failure again.
     private func dismissFailure(_ vm: AutomationsViewModel) {
+        if let shown = failure?.message { WorkbenchAutomationButtonsModel.dismissFailure(shown: shown, vm: vm) }
         failure = nil
-        vm.lastError = nil
     }
 
     /// "Ask first" and the start form are decided from the automation as it

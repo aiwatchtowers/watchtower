@@ -297,6 +297,13 @@ final class AutomationStartFormPanelTests: XCTestCase {
         XCTAssertEqual(runner.invocations, [])
     }
 
+    /// A refusal that appears below the fold is scrolled into view; a
+    /// cleared one moves nothing.
+    func testRefusalIsScrolledIntoView() {
+        XCTAssertEqual(StartFormView.scrollTarget(inlineError: "the start form changed"), StartFormView.errorID)
+        XCTAssertNil(StartFormView.scrollTarget(inlineError: nil))
+    }
+
     func testFooterHint() {
         XCTAssertEqual(StartFormView.hint(rerunOf: 41), "Rerun: values from run #41 · Esc cancels")
         XCTAssertEqual(StartFormView.hint(rerunOf: nil), "Esc cancels")

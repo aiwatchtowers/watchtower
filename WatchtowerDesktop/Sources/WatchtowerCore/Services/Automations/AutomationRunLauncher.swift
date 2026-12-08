@@ -46,6 +46,13 @@ package final class AutomationRunLauncher {
         package var errorDescription: String? { AutomationRunLauncher.formUnreadableMessage }
     }
 
+    /// A run without a form held back by its caller's `onSubmit` (another
+    /// change to the automation is on its way); nothing was sent.
+    package struct Held: LocalizedError {
+        package let message: String
+        package var errorDescription: String? { message }
+    }
+
     /// A start outside the launcher (a watch track's scan) refused while a
     /// start form is up; that form came forward (D15).
     package struct FormOpen: LocalizedError {
@@ -125,7 +132,7 @@ package final class AutomationRunLauncher {
         if bringOpenFormForward() { return .cancelled }
         if subject.formUnreadable { throw FormUnreadable() }
         guard !subject.inputs.isEmpty else {
-            _ = onSubmit() // the caller already holds the automation (no form, no wait)
+            if let wait = onSubmit() { throw Held(message: wait) }
             return try await perform(subject, rerunOf: rerunOf, input: nil)
         }
         guard let presenter else { throw NoPresenter() }

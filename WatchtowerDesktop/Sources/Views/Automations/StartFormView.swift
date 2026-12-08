@@ -22,22 +22,29 @@ struct StartFormView: View {
             header
             // The fields and a refusal scroll together; header, notice and
             // buttons stay in view on any screen.
-            ScrollView {
-                VStack(alignment: .leading, spacing: Spacing.medium) {
+            ScrollViewReader { proxy in
+                ScrollView {
                     VStack(alignment: .leading, spacing: Spacing.medium) {
-                        ForEach(model.subject.inputs, id: \.key) { field in
-                            row(field)
+                        VStack(alignment: .leading, spacing: Spacing.medium) {
+                            ForEach(model.subject.inputs, id: \.key) { field in
+                                row(field)
+                            }
+                        }
+                        .disabled(model.isSubmitting)
+                        if let error = model.inlineError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(Tone.error)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .id(Self.errorID)
                         }
                     }
-                    .disabled(model.isSubmitting)
-                    if let error = model.inlineError {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(Tone.error)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    .padding(Stroke.selection) // room for the focus ring
                 }
-                .padding(Stroke.selection) // room for the focus ring
+                .onChange(of: model.inlineError) { _, error in
+                    guard let target = Self.scrollTarget(inlineError: error) else { return }
+                    withAnimation { proxy.scrollTo(target, anchor: .bottom) }
+                }
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: maxFieldsHeight)
@@ -221,6 +228,15 @@ struct StartFormView: View {
     static func hint(rerunOf: Int64?, submitting: Bool = false) -> String {
         let rerun = rerunOf.map { "Rerun: values from run #\($0)" }
         return [rerun, submitting ? nil : "Esc cancels"].compactMap(\.self).joined(separator: " · ")
+    }
+
+    /// The refusal's row in the scroll area.
+    static let errorID = "start-form-refusal"
+
+    /// Where the scroll area goes when the inline error changes: a refusal
+    /// below the fold scrolls into view; a cleared one moves nothing.
+    static func scrollTarget(inlineError: String?) -> String? {
+        inlineError == nil ? nil : errorID
     }
 
     /// The panel's header, footer and padding around the fields, kept in

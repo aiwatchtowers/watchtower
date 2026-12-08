@@ -469,4 +469,61 @@ final class QuickRunCenterTests: XCTestCase {
         XCTAssertNil(center.pendingConfirm)
         XCTAssertEqual(runner.invocations, [])
     }
+
+    /// A palette or tray form's Run while a turn-off of the same automation
+    /// is on its way sends nothing: the form says to wait, Run works again.
+    func testFormRunWhileAChangeIsOnItsWayWaits() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let gate = HeldCall()
+        runner.onRun = { args in
+            if args.count > 1, args[1] == "disable" { await gate.hold() }
+        }
+        let presenter = RecordingStartFormPresenter()
+        let (center, vm) = make(runner, presenter: presenter)
+        let report = try row(center, id)
+        var answer: String?
+        presenter.onPresent = { model, submit in
+            let toggle = Task { await vm.setEnabled(id, false) }
+            await gate.untilHeld()
+            model.setText("OPS", for: "project")
+            answer = await submit(model.payload())
+            await gate.release()
+            _ = await toggle.value
+        }
+
+        let outcome = await center.activate(report, origin: .tray)
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertTrue(answer?.hasPrefix("Wait for") ?? false, "got \(String(describing: answer))")
+        XCTAssertFalse(runner.invocations.contains { $0.count > 1 && $0[1] == "run" })
+    }
+}
+
+/// One held CLI call: `hold()` waits until `release()`; `untilHeld()`
+/// returns once a call waits — signals, no clock.
+private actor HeldCall {
+    private var held: CheckedContinuation<Void, Never>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+
+    func hold() async {
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            held = continuation
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
+    }
+
+    func untilHeld() async {
+        guard held == nil else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        held?.resume()
+        held = nil
+    }
 }
