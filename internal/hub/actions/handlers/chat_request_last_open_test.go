@@ -126,3 +126,30 @@ func equalTiming(a, b ChatOpenTiming) bool {
 	return eq(a.TapToRecordMS, b.TapToRecordMS) && eq(a.DecodeMS, b.DecodeMS) &&
 		eq(a.FirstFrameMS, b.FirstFrameMS) && eq(a.AbandonedMS, b.AbandonedMS) && a.Source == b.Source
 }
+
+// A request that opens no watch (older than the watch, or a hub without
+// watches) still logs the last open it carried: the phone sends it once.
+func TestChatRequestWithoutAWatchLogsItsLastOpen(t *testing.T) {
+	logged := captureLog(t)
+	lastOpen := map[string]any{"tap_to_record_ms": 640, "source": "kept"}
+	want := LastOpenLine + " last_open_tap_to_record_ms=640 last_open_source=kept\n"
+
+	r := newReqEnv(t)
+	r.windows.published[7] = true
+	wantOutcome(t, r.chat(7, map[string]any{"last_open": lastOpen}, ChatWatchLength), wire.StatusApplied, "")
+	if n := len(r.watches.Active(r.now)); n != 0 {
+		t.Fatalf("a stale request opened %d watches", n)
+	}
+	if got := logged(); got != want {
+		t.Fatalf("stale request logged %q, want %q", got, want)
+	}
+
+	r = newReqEnv(t)
+	r.windows.published[7] = true
+	r.h.d.ChatWatches = nil
+	wantOutcome(t, r.chat(7, map[string]any{"last_open": lastOpen}, 0), wire.StatusApplied, "")
+	wantOutcome(t, r.chat(7, nil, ChatWatchLength), wire.StatusApplied, "")
+	if got := logged(); got != want+want {
+		t.Fatalf("no registry logged %q", got)
+	}
+}

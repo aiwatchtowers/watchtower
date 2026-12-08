@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"slices"
 	"sync"
@@ -58,6 +59,35 @@ type ChatOpenTiming struct {
 	// Source is where the screen's chat came from: "replica" or "kept"
 	// ("" when not sent).
 	Source string
+}
+
+// LastOpenLine starts the line that logs a phone's last open on its own,
+// when no watch's open line carries it (a repeat inside a live watch, a
+// request that opens no watch).
+const LastOpenLine = "hub slices: session chat last open:"
+
+// Fields is t as last_open_* log fields, each only when sent, every one
+// with a leading space ("" for nil): numbers and the source enum, no text.
+func (t *ChatOpenTiming) Fields() string {
+	if t == nil {
+		return ""
+	}
+	var out string
+	for _, f := range []struct {
+		name string
+		v    *int64
+	}{
+		{"tap_to_record_ms", t.TapToRecordMS}, {"decode_ms", t.DecodeMS},
+		{"first_frame_ms", t.FirstFrameMS}, {"abandoned_ms", t.AbandonedMS},
+	} {
+		if f.v != nil {
+			out += fmt.Sprintf(" last_open_%s=%d", f.name, *f.v)
+		}
+	}
+	if t.Source != "" {
+		out += " last_open_source=" + t.Source
+	}
+	return out
 }
 
 // lastOpenSources is ChatOpenTiming.Source's enum.
@@ -251,6 +281,10 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 	now := h.d.Clock()
 	age := now.Sub(r.Action.CreatedAt.Time)
 	if age >= ChatWatchLength || h.d.ChatWatches == nil {
+		// No watch, so no open line: the phone sent these numbers once.
+		if lastOpen != nil {
+			log.Print(LastOpenLine + lastOpen.Fields())
+		}
 		return applied(nil)
 	}
 	// The timing starts at the dispatcher's receipt, before this handler's

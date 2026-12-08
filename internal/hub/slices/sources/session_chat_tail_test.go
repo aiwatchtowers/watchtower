@@ -3,6 +3,7 @@ package sources
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"strings"
 	"sync"
@@ -174,9 +175,7 @@ func TestSessionChatTailThenFullParsesOnce(t *testing.T) {
 	gen, due := s2.takeDue()
 	s2.run(ctx, due[0], gen) // the tail of 101
 	_, held2 := s2.takeDue()
-	r2.clock.advance(3 * time.Second)
-	gen, due = s2.takeDue()
-	s2.run(ctx, due[0], gen) // a newer read of 102
+	s2.run(ctx, dueRun{key: held2[0].key, watchAt: held2[0].watchAt}, gen) // a newer read of 102
 	s2.run(ctx, held2[0], gen)
 	if _, last, _ := entryIDs(t, stored(t, s2, "7")); last != "e101" {
 		t.Fatalf("the held full payload overwrote a newer read: last %s", last)
@@ -305,5 +304,85 @@ func TestSessionChatOpenLineCarriesTheLastOpen(t *testing.T) {
 	}
 	if got := lines("hub slices: session chat open:"); len(got) != 1 {
 		t.Fatalf("a repeat logged an open line: %v", got)
+	}
+}
+
+// The tail is stored and nudged before the full payload is encoded; a full
+// payload that fails to encode leaves the tail.
+func TestSessionChatTailIsStoredBeforeTheFullEncode(t *testing.T) {
+	ctx := context.Background()
+	for _, failFull := range []bool{false, true} {
+		lines := openLog(t)
+		r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
+		var atFull []int // entries stored and nudges when the full encode began
+		s.encode = func(feed []sessionfeed.Entry, id int64, agent string, live bool, limit int) ([]byte, error) {
+			if limit == MaxChatEntries {
+				_, _, n := entryIDs(t, stored(t, s, "7"))
+				atFull = append(atFull, n, r.nudgeCount())
+				if failFull {
+					return nil, errors.New("encode")
+				}
+			}
+			return encodeChatCut(feed, id, agent, live, limit)
+		}
+		r.watch(7, "", "")
+		s.RunDue(ctx)
+		if len(atFull) != 2 || atFull[0] != ChatTailEntries || atFull[1] != 1 {
+			t.Fatalf("failFull=%v: at the full encode %v, want the tail stored and nudged", failFull, atFull)
+		}
+		s.RunDue(ctx)
+		_, _, n := entryIDs(t, stored(t, s, "7"))
+		if want := map[bool]int{false: 100, true: ChatTailEntries}[failFull]; n != want || r.callCount() != 1 {
+			t.Fatalf("failFull=%v: %d entries after %d reads, want %d", failFull, n, r.callCount(), want)
+		}
+		if failFull {
+			offer(t, s)
+			s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+			if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], " first=tail full_bytes=0") {
+				t.Fatalf("lines %v", got)
+			}
+		}
+	}
+}
+
+// A pass cut before it stored the held full payload leaves it for the
+// next pass, even for a finished session that is read no more.
+func TestSessionChatCutPassKeepsTheHeldFullPayload(t *testing.T) {
+	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(100) })
+	r.watch(7, "", "")
+	s.RunDue(context.Background())
+	cut, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.RunDue(cut)
+	if _, _, n := entryIDs(t, stored(t, s, "7")); n != ChatTailEntries {
+		t.Fatalf("the cut pass stored %d entries", n)
+	}
+	s.RunDue(context.Background())
+	if _, _, n := entryIDs(t, stored(t, s, "7")); n != 100 || r.callCount() != 1 {
+		t.Fatalf("after the cut pass: %d entries, %d reads; want the held full payload, no read", n, r.callCount())
+	}
+}
+
+// The line describes the payload the publisher took, even when a newer
+// live read replaced the full payload before the publisher ran.
+func TestSessionChatOpenLineTakesTheOfferedPayload(t *testing.T) {
+	ctx := context.Background()
+	lines := openLog(t)
+	n := 100
+	r, s := tailRig(t, func() []sessionfeed.Entry { return longFeed(n) })
+	r.live[7] = time.Now()
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	full, _ := encodeChat(longFeed(100), 7, "", true)
+	s.RunDue(ctx) // the held full payload
+	n = 150
+	r.clock.advance(3 * time.Second)
+	s.RunDue(ctx) // a newer read before any publisher cycle
+	items, _ := s.Items(ctx)
+	r.clock.advance(10 * time.Millisecond)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	want := "payload_bytes=" + itoa(len(items[0].Payload)) + " saved=ok stored_to_saved_ms=10 first=full full_bytes=" + itoa(len(full))
+	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], want) {
+		t.Fatalf("lines %v, want ...%s", got, want)
 	}
 }
