@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -174,5 +175,27 @@ func TestProtectedChange(t *testing.T) {
 				t.Fatal("a protected change names its reason")
 			}
 		})
+	}
+}
+
+// TestWithOwner_AgentOwnerOptionAnyCase: an agent's own option labelled
+// "Owner" (any case) is the reserved choice already, so no second owner is
+// appended; without the fact or options nothing is added.
+func TestWithOwner_AgentOwnerOptionAnyCase(t *testing.T) {
+	fact := factLine("the ask names one")
+	for _, c := range []struct {
+		opts []string
+		fact string
+		want []string
+	}{
+		{[]string{"keep", "Owner"}, fact, []string{"keep", "Owner"}},
+		{[]string{"keep", " OWNER "}, fact, []string{"keep", " OWNER "}},
+		{[]string{"keep", "change"}, fact, []string{"keep", "change", ChoiceOwner}},
+		{[]string{"keep", "change"}, "", []string{"keep", "change"}},
+		{nil, fact, nil},
+	} {
+		if got := withOwner(c.opts, c.fact); !slices.Equal(got, c.want) {
+			t.Errorf("withOwner(%q, %q) = %q, want %q", c.opts, c.fact, got, c.want)
+		}
 	}
 }

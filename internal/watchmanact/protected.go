@@ -94,7 +94,7 @@ func isOwner(choice string) bool { return strings.EqualFold(strings.TrimSpace(ch
 // choice is reserved: an agent's own option labelled "owner" (any case)
 // collides with it, and choosing it parks the item like the owner choice.
 func withOwner(opts []string, fact string) []string {
-	if fact == "" || len(opts) == 0 || slices.Contains(opts, ChoiceOwner) {
+	if fact == "" || len(opts) == 0 || slices.ContainsFunc(opts, isOwner) {
 		return opts
 	}
 	return append(slices.Clone(opts), ChoiceOwner)

@@ -618,6 +618,10 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 	}
 }
 
+// deliveryFinished is a park line's delivery when the session had already
+// finished (finish_session) and was not told.
+const deliveryFinished = "finished"
+
 // tellReviewPark tells the session of a review the twin just finished
 // parked, for any reason, that it waits for the owner (spec 2026-12-08 §3):
 // a code review that finish_session passes now, a document review to work
@@ -625,7 +629,9 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 // (DeliverLineOnce: one the session cannot take now is dropped, never typed
 // later when it may be stale); the result is recorded on the item and logged
 // when the line did not reach the session — a stopped session is pinged by
-// the stall watch, whose ping asks for finish_session.
+// the stall watch, whose ping asks for finish_session, unless an open ask of
+// the owner's holds it. A session whose agent already called finish_session
+// (finished_at set) is told nothing: deliveryFinished is recorded instead.
 func (j *job) tellReviewPark(ctx context.Context, reason string) {
 	var line string
 	switch j.it.Kind {
@@ -641,7 +647,15 @@ func (j *job) tellReviewPark(ctx context.Context, reason string) {
 	if j.it.SessionID == 0 {
 		return
 	}
-	delivery := j.t.d.Answerer.DeliverLineOnce(ctx, j.it.SessionID, line)
+	delivery := deliveryFinished
+	finished, err := j.t.d.DB.TerminalSessionFinished(j.it.SessionID)
+	if err != nil {
+		// Unknown: tell it (a line too many beats a silent wait).
+		log.Printf("watchman twin: item %d: %v", j.it.ID, err)
+	}
+	if !finished {
+		delivery = j.t.d.Answerer.DeliverLineOnce(ctx, j.it.SessionID, line)
+	}
 	if err := j.t.d.DB.NoteWatchmanItemDelivery(j.it.ID, delivery); err != nil {
 		log.Printf("watchman twin: %v", err)
 	}

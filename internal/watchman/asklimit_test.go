@@ -106,6 +106,10 @@ func TestMentionsContract(t *testing.T) {
 		"Keep an inventory of files in the README?":                 false,
 		"Can I rename TestHelper_parses?":                           false,
 		"Which store?":                                              false,
+		// An ask's text carries its options: an option naming the contract counts.
+		"Which way?\nOptions: keep it; change the behaviour contracts": true,
+		"Which way?\nOptions: keep it; edit the behavior contract":     true,
+		"Which way?\nOptions: keep it; edit the API contract":          false,
 	} {
 		if got := MentionsContract(text); got != want {
 			t.Errorf("MentionsContract(%q) = %v, want %v", text, got, want)

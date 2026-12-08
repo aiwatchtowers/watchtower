@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -198,6 +199,20 @@ func sessionLinkedTargets(q interface {
 func (db *DB) FinishTerminalSession(sessionID int64, summary string, at time.Time) error {
 	_, err := db.FinishTerminalSessionSettling(sessionID, summary, at, 0)
 	return err
+}
+
+// TerminalSessionFinished reports whether session sessionID has finished_at
+// set (its agent called finish_session). A missing row is not finished.
+func (db *DB) TerminalSessionFinished(sessionID int64) (bool, error) {
+	var finished bool
+	err := db.QueryRow(`SELECT finished_at IS NOT NULL FROM terminal_sessions WHERE id = ?`, sessionID).Scan(&finished)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading terminal session %d finish: %w", sessionID, err)
+	}
+	return finished, nil
 }
 
 // FinishTerminalSessionSettling is FinishTerminalSession and, in the same

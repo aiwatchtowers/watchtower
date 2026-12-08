@@ -1202,6 +1202,32 @@ func TestTwin_ReviewDocParkTellsSession(t *testing.T) {
 	}
 }
 
+// A session whose agent called finish_session while the twin decided is
+// told nothing of the park: the line is skipped and the skip recorded as the
+// item's delivery.
+func TestTwin_ReviewParkSkipsFinishedSession(t *testing.T) {
+	e := newReviewEnv(t)
+	e.twin.d.PRBase = nil // the Approve parks: reasonPRBaseUnknown
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		_, err := e.db.Exec(`UPDATE terminal_sessions SET finished_at = '2026-12-08T10:00:00Z' WHERE id = ?`, e.session)
+		e.must(err)
+		return reviewDecision(ReviewApprove), nil
+	}
+	itemID := e.queueReview()
+	e.run()
+	it := e.item(itemID)
+	wantOutcome(t, it, OutcomeParked)
+	if it.ParkReason != reasonPRBaseUnknown {
+		t.Fatalf("park reason = %q", it.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told to a finished session", lines)
+	}
+	if it.Delivery != deliveryFinished {
+		t.Fatalf("delivery = %q, want %q", it.Delivery, deliveryFinished)
+	}
+}
+
 // A document review the owner answers while the twin decides is his: the
 // twin's park loses the race (owner_first) and nothing is told (WATCHMAN-02).
 func TestTwin_ReviewDocParkLosesToOwnerAnswer(t *testing.T) {
