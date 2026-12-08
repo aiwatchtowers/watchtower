@@ -126,6 +126,22 @@ enum TowerHost: Equatable {
         }
     }
 
+    /// The automation start form's footer (#2683).
+    var startFormFooter: String {
+        switch self {
+        case .mac: "Runs on your Mac. You'll get a notice when it ends."
+        case .server: "Runs on your tower. You'll get a notice when it ends."
+        }
+    }
+
+    /// A workbench automation whose start form did not fit the hub's record (`form_on_mac`).
+    var startFormOnTower: String {
+        switch self {
+        case .mac: "Run this automation from the Mac"
+        case .server: "Run this automation on your tower"
+        }
+    }
+
     /// Why this phone may not start a session or run an automation: `what` is "start sessions" or "run automations".
     func notAllowed(_ what: String) -> String {
         switch self {

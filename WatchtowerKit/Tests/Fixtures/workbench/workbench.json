@@ -2,7 +2,8 @@
   "archive_after_days": 14,
   "automations": [
     {"asks_first": true, "id": 3, "inputs": [{"key": "project", "label": "Project", "type": "select", "options": ["OPS", "WT"], "default": "WT", "required": true}], "kind": "button", "last_run_at": 1700000000, "last_run_status": "succeeded", "name": "Release notes", "state": "runnable"},
-    {"asks_first": false, "id": 4, "inputs": [], "kind": "scheduled", "name": "Nightly triage", "state": "needs_confirmation"}
+    {"asks_first": false, "id": 4, "inputs": [], "kind": "scheduled", "name": "Nightly triage", "state": "needs_confirmation"},
+    {"asks_first": false, "id": 5, "inputs": null, "kind": "manual", "name": "Quarterly review", "state": "form_on_mac"}
   ],
   "blocked_targets": 1,
   "board_columns": ["Backlog", "Todo", "Coding"],

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 import Observation
@@ -573,9 +574,15 @@ enum InboxPress {
         let parts: [String?] = [
             request.verb.rawValue, request.target, p.refKind.map { "\($0.rawValue):\(p.refID ?? 0)" }, p.refVerb?.rawValue,
             p.approvalVerb?.rawValue, p.always == true ? "always" : nil, p.index.map(String.init), p.contentHash,
-            p.argsSHA256, p.until, p.text
+            p.argsSHA256, p.until, p.text, p.input.map(inputDigest)
         ]
         return parts.compactMap { $0 }.joined(separator: "|")
+    }
+
+    /// Run Now's start form values (#2683), by the digest of their canonical (sorted-key) JSON: other values are
+    /// another press, never answered by an earlier one's settlement.
+    static func inputDigest(_ input: RawJSON) -> String {
+        "input:" + SHA256.hash(data: input.data).map { String(format: "%02x", $0) }.joined()
     }
 
     static func row(of request: ActRequest) -> String {
