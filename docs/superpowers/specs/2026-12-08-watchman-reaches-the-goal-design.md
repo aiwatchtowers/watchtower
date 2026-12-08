@@ -18,7 +18,9 @@ The owner's rule (ask #2196): a session handed to Watchman is Watchman's to fini
 - D2. The other hard limits stay (push or rebase onto main, the agent's own PR merge, tag, release, TestFlight, force push, outward sends, standing grants, deletes and file tools outside the folder) (ask #2196 summary).
 - D3. Watchman gets a project goal: a workbench-scoped instruction; a target's and a session's instruction refine it (ask #2196; conversation: "Цель я могу указать общую для проекта или конкретно на сессию").
 - D4. No handed session waits silently: a parked finish review is told to the agent, and a held handover never mutes the stall watch while nothing of Watchman's own is queued for the session (ask #2196).
-- D5. v1 has no switch that puts the inventory check back; the owner's goal text reaches the twin, which may ask for changes by it (conversation, prefer simple designs). If the owner wants the park back, it becomes a later target.
+- D5. The goal can keep contracts for the owner: when the change carries the contract fact (§1), the twin gets a third option `owner`; choosing it parks the item with the reason `the goal leaves this to the owner` (target #2706 intent "если цель не оставляет это владельцу"). No other switch in v1 (conversation, prefer simple designs).
+- D6. A PR the twin approved merges on green CI even when it edits a contract: reaching the goal includes the merge, which autofinish already gives Watchman (ask #2196; conversation: "он должен достичь цели").
+- D7. An agent's ask that mentions a contract goes to the twin too (the `inventory` row of `AskParkedBy` goes): otherwise "merge the PR that edits PROJ-18?" parks and the session hangs the same way (ask #2196, "Делай все три").
 
 ## 1. Contracts and guard tests are the twin's (#2706)
 
@@ -26,7 +28,8 @@ The owner's rule (ask #2196): a session handed to Watchman is Watchman's to fini
 - The `review_doc` approve path drops the `ProtectedDoc` park and the `errDocFolderUnresolved` park that only feeds it; the same fact line goes into the document review's situation when `ProtectedDoc` matches.
 - `watchman.AskParkedBy` drops the `inventory` row (`LimitInventory`), and the label call's park reason (`labelParkReason`) and the label prompt stop naming inventory contracts, so an ask about a contract goes to the twin.
 - The merge gate (`merge.go`) drops "a protected change never reaches it": a PR the twin approved merges on green CI as any other.
-- `ProtectedReason` and `ProtectedDoc`'s park code go; `ProtectedChange`/`ProtectedDoc` stay as detectors for the fact line.
+- **The `owner` option (D5).** When the fact line is present, the review's options are `approve`, `changes`, `owner` (`ReviewOptions` stays two otherwise); the decide prompt says: choose `owner` only when the project, target or session goal keeps such changes for the owner. `owner` finishes the item `parked` with `the goal leaves this to the owner` and goes through the park path of §3 (the agent is told). `watchman.decide` gets a version bump for the new option.
+- `ProtectedReason` goes; `ProtectedChange`/`ProtectedDoc` stay as detectors for the fact line.
 
 Failure modes: the model approves a weakened guard test — accepted by D1; the fact line makes it visible to the model, and the owner sees every twin decision in the journal (OK/Correct). Inventory unreadable while building the fact line: the line says `may edit a behavior contract (inventory unreadable)`, no park.
 
@@ -37,13 +40,16 @@ Writers: unchanged — the twin's approve and the owner's approve race by the ro
 - Migration `00218_watchman_workbench_instruction.sql`: `watchman_instructions.scope` CHECK gains `'workbench'` (table rebuild in one `BEGIN IMMEDIATE` block per CLAUDE.md). `schema.sql`, the golden snapshot and the Desktop test schema follow.
 - `db.WatchmanSessionInstructions` returns the workbench text too (the session's `workbench_folder_id` → its workbench, or the session row's project); `sessionInstructions` renders `Project: … / Target: … / Session: …` in that order, the merge fact last. The twin reads the project goal only for an armed session (WATCHMAN-04 unchanged).
 - CLI: `watchtower watchman instruct --workbench N --text-file F` (owner verb, refused under an agent like the other scopes). `watchman status --json` carries the workbench's `instruction`.
-- Desktop: Settings → Profile → Watchman shows each workbench's **Goal** field (multi-line, saved through the CLI on Save); empty clears it. `PruneWatchmanInstructions` drops a workbench row when its workbench is gone.
+- Desktop: Settings → Profile → Watchman gets, per learned workbench, a **Goal** `SettingsSection` (DesignKit `SettingsRows.swift`) with a multi-line field and **Save**; Save runs `watchman instruct --workbench N --text-file -`, empty clears it. Mockup: [docs/design/mockups/watchman-goal/goal-section.html](../../design/mockups/watchman-goal/goal-section.html). The screen is checked with `make desktop-shots` before review.
+- Swift reader: `WatchmanInstructionQueries` gains `workbenchText(_:workbenchID:)` (`scope = 'workbench'`), which pre-fills the field after a restart. `WatchmanArmScope` stays session/target/allRunning: a workbench is never armed, only instructed. `WatchmanCenter` gets `saveGoal(workbench:text:)` beside its instruction write.
+- `PruneWatchmanInstructions` drops a workbench row when its workbench is gone.
 
-Failure modes: the CLI write fails → the sheet shows the error and keeps the text; the workbench row read fails → the twin decides with the target and session texts and logs it (as today for a failed read). Writers: the owner only (CLI, Desktop through the CLI); last write wins.
+Failure modes: the CLI write fails → the section shows the error under the field and keeps the text; the workbench row read fails → the twin decides with the target and session texts and logs it (as today for a failed read). Writers: the owner only (CLI, Desktop through the CLI); last write wins. Readers: the twin (Go, armed sessions only), `watchman status` (Go), the Settings field (Swift, `WatchmanInstructionQueries`).
 
 ## 3. No silent wait (#2708)
 
 - **The park is told.** When the twin finishes a `review_code` item parked (any reason) for a live session, it delivers one line through `Answerer.DeliverLine`: `Watchman: the review of your changes waits for the owner (<reason>). finish_session passes now — call it, with handover_ask_id for anything left.` A `review_doc` park delivers `Watchman: the review of ask #N waits for the owner (<reason>). Keep working on what does not depend on it.` Delivery failure is logged; the stall watch below is the backstop.
+- **A parked document review stays the owner's card.** The ask stays open, so the session reads as waiting for the owner (no stall ping, correctly) and the item sits under WATCHMAN → WAITING FOR YOU. After §1 such a park happens only on `owner` (D5) or on what the twin cannot read (findings unread, folder unresolved), so it is the owner's by definition. The line to the agent makes it go on with other work instead of ending the turn on the ask.
 - **A held handover never mutes the stall watch on its own.** `WatchmanSessionItemsPending` counts a held handover only while the same session has a `review_code` item `queued` or `deciding`. Once the finish review is done (approved, changes, parked), the stall watch treats a stopped session as stopped: it pings (the ping tells the agent to call `finish_session`), and after `StallMaxPings` it restarts or parks a `stall` card under WAITING FOR YOU, as today.
 - The shared SQL cases in `internal/db/testdata` get the deadlock rows from sessions 374 and 370.
 
@@ -59,6 +65,7 @@ Writers of `watchman_items`: the twin (lease, finish), `finish_session` (queue, 
 - `internal/watchmanact/protected_test.go` — detectors stay, park assertions go; `twin_review_live_test.go` protected checks become fact-line checks.
 - `internal/watchmanact/stall_test.go`, `internal/db/watchman_stalls_test.go`, `internal/tools/workbench_finish_watchman_test.go` — the held-handover rows change: held + no queued review → not pending. New tests cover the 374 deadlock end to end.
 - `internal/watchmanact/twin_test.go::TestWATCHMAN04_NothingActsOnUnarmedSession` — must stay green: the park line and the project goal act only on armed sessions.
+- New tests: `owner` offered only with the fact line, `owner` parks with the goal reason and tells the agent; the project goal rendered first in the session block; `TestWatchmanInstructionQueries` (Swift) reads the workbench row.
 - `docs/inventory/watchman.md` WATCHMAN-01 text and Changelog are updated in the same PR.
 
 ## Tasks
