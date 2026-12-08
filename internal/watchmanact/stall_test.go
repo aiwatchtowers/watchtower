@@ -1034,30 +1034,98 @@ func TestStall_WaitingOnWatchmanReviewNotPinged(t *testing.T) {
 	}
 }
 
-// I1: a handover held for the session's finish (its finish gate waits on
-// Watchman) keeps the session waiting on Watchman, not stopped; a ping
-// already counted is kept, not raised.
-func TestStall_HeldHandoverNotPinged(t *testing.T) {
+// heldHandover writes the state a refused finish leaves behind: the
+// handover ask (the twin already answered it as a question when asked, so
+// it is delivered) and its handover item held for the finish (spec
+// 2026-12-08 §3, session 374).
+func (e *stallEnv) heldHandover(at time.Time) {
+	e.t.Helper()
+	var ask int64
+	e.must(e.db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		ask, _, err = e.db.InsertOwnerAsk(tx, db.OwnerAsk{WorkbenchID: e.wb, SessionID: sql.NullInt64{Int64: e.session, Valid: true},
+			Kind: asks.KindQuestion, Title: "Left: the CSV import",
+			Payload: `{"questions":[{"id":"a","question":"Continue with the CSV import?"}]}`})
+		return err
+	}))
+	stamp := at.Format(time.RFC3339Nano)
+	_, err := e.db.Exec(`UPDATE owner_asks SET status = 'delivered', answer = '{"note":"ok"}' WHERE id = ?`, ask)
+	e.must(err)
+	_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, outcome, created_at)
+		VALUES (?, ?, ?, 'ask', 'ask', ?, 'done', 'answered', ?)`, e.wb, e.session, e.target, ask, stamp)
+	e.must(err)
+	_, err = e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, error, created_at)
+		VALUES (?, ?, ?, 'handover', 'ask', ?, 'queued', ?, ?)`, e.wb, e.session, e.target, ask, db.WatchmanHandoverHeld, stamp)
+	e.must(err)
+}
+
+// finishReview queues the session's finish review (review_code) in state.
+func (e *stallEnv) finishReview(state string, at time.Time) int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, created_at)
+		VALUES (?, ?, ?, 'review_code', 'session', ?, ?, ?)`, e.wb, e.session, e.target, e.session, state, at.Format(time.RFC3339Nano))
+	e.must(err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+// A handover held for the session's finish keeps the session off the watch
+// only through the finish review it waits for: while that review is queued
+// or deciding nothing is pinged or counted (a ping already counted is
+// kept); once it is done, a stopped session is pinged (spec 2026-12-08 §3).
+func TestStall_HeldHandoverWaitsOnlyOnItsReview(t *testing.T) {
 	e := newStallEnv(t)
+	e.heldHandover(stallT0)
 	at := e.pingCycle(stallT0)
 	if n := len(e.port.delivered()); n != 1 {
-		t.Fatalf("first ping = %d", n)
+		t.Fatalf("pings with the handover held and no review = %d, want 1", n)
 	}
-	_, err := e.db.Exec(`INSERT INTO watchman_items (workbench_id, session_id, target_id, kind, ref_kind, ref_id, state, error, created_at)
-		VALUES (?, ?, ?, 'handover', 'ask', 77, 'queued', ?, ?)`, e.wb, e.session, e.target, db.WatchmanHandoverHeld,
-		at.Format(time.RFC3339Nano))
-	e.must(err)
+	review := e.finishReview("queued", at)
 	for i := 0; i < 2*StallMaxPings; i++ {
 		at = e.pingCycle(at.Add(time.Minute))
+		if i == StallMaxPings {
+			_, err := e.db.Exec(`UPDATE watchman_items SET state = 'deciding' WHERE id = ?`, review)
+			e.must(err)
+		}
 	}
 	if n := len(e.port.delivered()); n != 1 {
-		t.Fatalf("pings while the handover is held = %d, want 1", n)
+		t.Fatalf("pings while the finish review is pending = %d, want 1", n)
 	}
 	if st := e.row(); st == nil || st.Pings != 1 || st.ParkedAt != nil {
 		t.Fatalf("row = %+v, want the count kept at 1, not parked", st)
 	}
-	if len(e.stallItems()) != 0 {
-		t.Fatal("parked while the handover is held")
+	_, err := e.db.Exec(`UPDATE watchman_items SET state = 'done', outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	e.pingCycle(at.Add(time.Minute))
+	if lines := e.port.delivered(); len(lines) != 2 || lines[1] != StallPing {
+		t.Fatalf("lines after the review parked = %q, want a second ping", lines)
+	}
+}
+
+// The deadlock of session 374 (spec 2026-12-08 §3): a handover held for the
+// finish, its ask delivered with the twin's answer, the finish review
+// parked, the session stopped. The stall watch pings it StallAfter later;
+// with the review still queued or deciding it does not.
+func TestStall_Session374DeadlockPinged(t *testing.T) {
+	for _, c := range []struct {
+		review string
+		pings  int
+	}{{"done", 1}, {"queued", 0}, {"deciding", 0}} {
+		t.Run(c.review, func(t *testing.T) {
+			e := newStallEnv(t)
+			e.heldHandover(stallT0)
+			review := e.finishReview(c.review, stallT0)
+			if c.review == "done" {
+				_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+				e.must(err)
+			}
+			e.stop(stallT0)
+			e.check(stallT0.Add(StallAfter))
+			lines := e.port.delivered()
+			if len(lines) != c.pings || (c.pings == 1 && lines[0] != StallPing) {
+				t.Fatalf("lines = %q, want %d ping(s)", lines, c.pings)
+			}
+		})
 	}
 }
 

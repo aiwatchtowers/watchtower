@@ -426,9 +426,10 @@ func providerRefused(f *providers.Failure) bool {
 }
 
 // park answers the ask "Parked for the owner: <reason>" (a permission
-// prompt: denies it, decided by watchman) and finishes the item parked; an
-// ask that takes no text answer (a review), or a diff review with no ask,
-// keeps waiting for the owner, the item finished parked all the same.
+// prompt: denies it, decided by watchman) and finishes the item parked; a
+// review — of a document (its ask takes no text answer) or of a diff (no
+// ask) — keeps waiting for the owner, the item finished parked all the same
+// and the session told (finishParked).
 func (j *job) park(ctx context.Context, reason string) {
 	o := j.outcome(OutcomeParked)
 	o.ParkReason = reason
@@ -437,8 +438,8 @@ func (j *job) park(ctx context.Context, reason string) {
 		j.closePermission(ctx, false, o)
 		return
 	}
-	if j.ask == nil { // a diff review: no ask to answer
-		j.finishAlone(o)
+	if j.ask == nil || j.it.Kind == "review_doc" {
+		j.finishParked(ctx, o)
 		return
 	}
 	var p asks.Payload

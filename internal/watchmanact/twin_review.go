@@ -602,6 +602,39 @@ func (j *job) parkReview(ctx context.Context, round *db.ReviewRound, place Revie
 		j.deferMoved()
 	case err != nil:
 		j.fail(ctx, err)
+	default:
+		j.tellReviewPark(ctx, reason)
+	}
+}
+
+// tellReviewPark tells the session of a review the twin just finished
+// parked, for any reason, that it waits for the owner (spec 2026-12-08 §3):
+// a code review that finish_session passes now, a document review to work
+// around. Other kinds tell nothing here. The result is recorded on the item
+// and logged when the line did not reach the session; it is never tried
+// again — a stopped session is pinged by the stall watch, whose ping asks
+// for finish_session.
+func (j *job) tellReviewPark(ctx context.Context, reason string) {
+	var line string
+	switch j.it.Kind {
+	case "review_code":
+		line = "Watchman: the review of your changes waits for the owner (" + reason +
+			"). finish_session passes now — call it, with handover_ask_id for anything left."
+	case "review_doc":
+		line = fmt.Sprintf("Watchman: the review of ask #%d waits for the owner (%s). Keep working on what does not depend on it.",
+			j.it.RefID, reason)
+	default:
+		return
+	}
+	if j.it.SessionID == 0 {
+		return
+	}
+	delivery := j.t.d.Answerer.DeliverLine(ctx, j.it.SessionID, line)
+	if err := j.t.d.DB.NoteWatchmanItemDelivery(j.it.ID, delivery); err != nil {
+		log.Printf("watchman twin: %v", err)
+	}
+	if delivery == askanswer.DeliveryNoSession || delivery == askanswer.DeliveryCannotType {
+		log.Printf("watchman twin: item %d: the park line did not reach session %d (%s)", j.it.ID, j.it.SessionID, delivery)
 	}
 }
 

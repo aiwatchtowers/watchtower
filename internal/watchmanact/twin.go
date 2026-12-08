@@ -451,6 +451,14 @@ func (j *job) finishAlone(o db.WatchmanOutcome) bool {
 	return err == nil
 }
 
+// finishParked finishes the item with the park o without an answer and,
+// once finished, tells a review's session (tellReviewPark).
+func (j *job) finishParked(ctx context.Context, o db.WatchmanOutcome) {
+	if j.finishAlone(o) {
+		j.tellReviewPark(ctx, o.ParkReason)
+	}
+}
+
 // lostRace closes an item whose answer lost the compare-and-set: the owner
 // answered first (journalled, nothing delivered, a park's reason and text
 // dropped) — or the ask was withdrawn or superseded meanwhile: before any
@@ -512,7 +520,7 @@ func (j *job) fail(ctx context.Context, err error) {
 	text := watchman.Clip(err.Error(), errorTextLimit)
 	switch {
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:
-		j.finishAlone(*j.parked)
+		j.finishParked(ctx, *j.parked)
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errPROpen):
 		j.park(ctx, reasonPROpenFailed)
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errGitHub):

@@ -348,6 +348,18 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 				t.Fatalf("item = %s, want queued untouched", it.State)
 			}
 		})
+		// A review that would park tells nothing to an unarmed session: it is
+		// never taken up (spec 2026-12-08 §3).
+		t.Run(c.name+"/no park line", func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.twin.d.PRBase = nil // an Approve here would park
+			itemID := e.queueReview()
+			c.unarm(e.twinEnv)
+			e.run()
+			if it := e.item(itemID); it.State != "queued" || e.port.delivered() != 0 || e.decideCalls() != 0 {
+				t.Fatalf("item = %s, %d lines, %d decisions: want queued, nothing told", it.State, e.port.delivered(), e.decideCalls())
+			}
+		})
 		// The stall watch pings no unarmed or taken-back session (spec
 		// 2026-11-21-watchman-tuning §4b), however long it has been stopped.
 		t.Run(c.name+"/no stall ping", func(t *testing.T) {
