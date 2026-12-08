@@ -253,7 +253,7 @@ struct SpecReviewThreadView: View {
             }
             if !content.isOrphaned {
                 ChatComposerField(
-                    text: $draft,
+                    text: composerText,
                     isStreaming: content.isReplying || content.isQueued,
                     config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus),
                     onSend: send,
@@ -268,7 +268,6 @@ struct SpecReviewThreadView: View {
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
         // The unsent words outlive this view: kept by the screen.
         .onAppear { if draft.isEmpty { draft = initialDraft } }
-        .onChange(of: draft) { _, text in onDraftChange(text) }
     }
 
     @ViewBuilder
@@ -307,10 +306,26 @@ struct SpecReviewThreadView: View {
         }
     }
 
-    private func send() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The composer's text: each keystroke goes to the screen too, so a
+    /// page swap in the same update keeps it.
+    var composerText: Binding<String> {
+        Binding(get: { draft }, set: { text in
+            draft = text
+            onDraftChange(text)
+        })
+    }
+
+    private func send() { submit(draft) }
+
+    /// Sends `text`; once the thread took it the field and the screen's copy
+    /// are cleared at once, so a page swap never brings a sent message back.
+    func submit(_ text: String) {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !content.isReplying, !content.isQueued else { return }
-        if onSend(text) { draft = "" }
+        if onSend(text) {
+            draft = ""
+            onDraftChange("")
+        }
     }
 }
 

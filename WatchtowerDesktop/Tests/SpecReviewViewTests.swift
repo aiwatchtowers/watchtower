@@ -262,6 +262,9 @@ final class SpecReviewViewTests: XCTestCase {
             let sections = try SpecReviewDrawerStrip(model: model, strip: strip) {}
                 .inspect().findAll(SpecReviewCardThreadSection.self)
             XCTAssertEqual(try sections.map { try $0.actualView().key }, [SpecReviewThreadKey.documentKey], status)
+            // Bounded: the thread scrolls inside the strip.
+            let scroll = try SpecReviewDrawerStrip(model: model, strip: strip) {}.inspect().find(ViewType.ScrollView.self)
+            XCTAssertNoThrow(try scroll.find(SpecReviewCardThreadSection.self), status)
         }
         XCTAssertEqual(SpecReviewPresentation.drawerMode(row: row(status: "failed"), showClassic: false), .classic(.status),
                        "a failed review has no screen: the strip is its only place")
@@ -275,6 +278,25 @@ final class SpecReviewViewTests: XCTestCase {
             .environment(\.specReviewThreads, threads)
         let view = try section.inspect().find(SpecReviewThreadView.self).actualView()
         XCTAssertEqual(view.initialDraft, "half a question")
+    }
+
+    /// Each keystroke reaches the screen's copy through the field's binding,
+    /// and a sent message clears it at once.
+    func testComposerWritesThroughAndClearsOnSend() {
+        var kept: [String] = []
+        var sent: [String] = []
+        let view = SpecReviewThreadView(
+            content: SpecReviewThreadContent(isOpen: true),
+            onSend: { sent.append($0); return true },
+            onAddToReview: { _ in },
+            onHide: {},
+            onDraftChange: { kept.append($0) }
+        )
+        view.composerText.wrappedValue = "Does it cover"
+        XCTAssertEqual(kept, ["Does it cover"])
+        view.submit("Does it cover a full disk?")
+        XCTAssertEqual(sent, ["Does it cover a full disk?"])
+        XCTAssertEqual(kept.last, "", "the kept draft is cleared with the send")
     }
 
     private func makeModel(status: String, result: String) async throws -> SpecReviewModel {

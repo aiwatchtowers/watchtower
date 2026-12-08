@@ -56,6 +56,8 @@ struct SpecReviewChapterVM: Equatable, Identifiable {
     /// The reviewer's byte range of the snapshot (Go's `Chapter`); 0 for Other.
     var start = 0
     var end = 0
+    /// Its Discuss thread's key (`hd:…`); empty for Other.
+    var threadKey = ""
 
     var id: String { key }
 }
@@ -361,7 +363,7 @@ final class SpecReviewModel {
         func findings(_ pick: (String) -> Bool) -> [SpecReviewChapterFinding] {
             SpecReviewPresentation.sortedBySeverity(all.filter { pick($0.chapter) }, \.severity)
         }
-        var out = result.chapters.map { chapter in
+        var out = result.chapters.enumerated().map { index, chapter in
             SpecReviewChapterVM(
                 key: chapter.key,
                 heading: chapter.heading,
@@ -370,7 +372,10 @@ final class SpecReviewModel {
                 checks: result.checks.filter { $0.chapter == chapter.key },
                 viewed: marks[chapter.key]?.state == .viewed,
                 start: chapter.start,
-                end: chapter.end
+                end: chapter.end,
+                // The model hashed the result's headings once, in this order.
+                threadKey: index < chapterThreads.count ? chapterThreads[index].key
+                    : SpecReviewThreadKey.chapterKey(heading: chapter.heading)
             )
         }
         let rest = findings { !inChapter($0) }
@@ -652,9 +657,12 @@ struct SpecReviewThreadState {
     /// Opened while its item was not current (no reviewer's data, no new
     /// turns): fetched again once the item is current.
     var preparedOrphaned = false
-    /// Its `thread-context` was read before the reviewer's result (the
-    /// document's thread): read again once the result is here.
-    var fetchedWithoutResult = false
+    /// Which stored result its `thread-context` was read with
+    /// (`SpecReviewRow.resultFingerprint`, nil: no row): another one (the
+    /// result arrived, a re-run stored a new one) reads it again.
+    var fetchedFor: Int?
+    /// Waits for its running turn to end, then refreshes it if stale.
+    var refreshAfterTurn = false
     /// How many of this screen's views draw the thread now: each one keeps
     /// its chat marked shown in the app's center, so the idle sweep never
     /// lets go of a thread on screen.
@@ -776,36 +784,53 @@ extension SpecReviewModel {
 
     /// Whether a prepared thread's context is behind the screen: opened
     /// while its item was not current (a chapter's while the next review
-    /// was queued: no data, no turns) and the item is current now, or
-    /// fetched before the reviewer's result (the document's) and the result
-    /// is here.
+    /// was queued: no data, no turns) and the item is current now, or read
+    /// with another stored result than the one on screen (read before the
+    /// result, or before a re-run stored a new one).
     private func isStale(_ state: SpecReviewThreadState, key: String) -> Bool {
-        (state.preparedOrphaned && !isOrphanedItem(key)) || (state.fetchedWithoutResult && row?.result != nil)
+        state.preparedOrphaned ? !isOrphanedItem(key) : state.fetchedFor != row?.resultFingerprint
     }
 
     /// Opens a stale thread again (`isStale`): `thread-context` is fetched
     /// anew; the conversation is found again, never replaced. A thread
-    /// replying now waits for its reply (`loadThreads` runs after it).
+    /// replying now is refreshed once its turn ends, whatever the outcome
+    /// (a plain reply, Stop or a failure reads nothing else, and the poll
+    /// may have stopped).
     private func refreshStaleThreads() {
         for (key, state) in threadStates where state.context != nil && !state.isOpening && isStale(state, key: key) {
-            if threadEngine(key)?.isBusy == true { continue }
+            if let engine = threadEngine(key), engine.isBusy {
+                refreshAfterTurn(key, engine)
+                continue
+            }
             // The views drawing it mark the reopened chat shown again.
             if let chatKey = state.chatKey {
                 for _ in 0..<state.shownViews { chats?.markHidden(chatKey) }
             }
             threadStates[key]?.context = nil
             threadStates[key]?.preparedOrphaned = false
-            threadStates[key]?.fetchedWithoutResult = false
+            threadStates[key]?.fetchedFor = nil
             threadStates[key]?.isOpening = true
             threadStates[key]?.loadError = nil
             Task { await prepareThread(key) }
         }
     }
 
+    /// One wait per thread for its running turn to end, then the refresh.
+    private func refreshAfterTurn(_ key: String, _ engine: EmbeddedChatEngine) {
+        guard threadStates[key]?.refreshAfterTurn == false else { return }
+        threadStates[key]?.refreshAfterTurn = true
+        Task { [weak self] in
+            _ = await Self.nextOutcome(of: engine)
+            await engine.finished()
+            self?.threadStates[key]?.refreshAfterTurn = false
+            self?.refreshStaleThreads()
+        }
+    }
+
     private func prepareThread(_ key: String) async {
         let askID = ask.id
         let workbenchID = ask.projectID
-        let hadResult = row?.result != nil
+        let readFor = row?.resultFingerprint
         do {
             // An orphaned item's thread only shows what it holds: its
             // conversation is looked up, never created, and nothing fetched.
@@ -822,9 +847,10 @@ extension SpecReviewModel {
                     writes: chatWrites)
             }
             let data = orphaned ? "" : try await cli.specReviewThreadContext(askID: askID, itemKey: key)
-            // A load meanwhile brought the result (the last poll): what was
-            // read is stale and the poll has stopped, so read it again now.
-            if (orphaned && !isOrphanedItem(key)) || (!hadResult && row?.result != nil) {
+            // A load meanwhile brought another result (the last poll, a
+            // re-run): what was read is stale and no poll may follow, so
+            // read it again now.
+            if (orphaned && !isOrphanedItem(key)) || (!orphaned && row?.resultFingerprint != readFor) {
                 await prepareThread(key)
                 return
             }
@@ -851,7 +877,7 @@ extension SpecReviewModel {
             )
             threadStates[key, default: SpecReviewThreadState()].context = context
             threadStates[key]?.preparedOrphaned = orphaned
-            threadStates[key]?.fetchedWithoutResult = !orphaned && !hadResult
+            threadStates[key]?.fetchedFor = orphaned ? nil : readFor
             threadStates[key]?.conversationID = conversationID
             threadStates[key]?.isOpening = false
             makeThreadEngine(key)

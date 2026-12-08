@@ -14,6 +14,10 @@ struct SpecReviewStatusView: View {
     let style: Style
     var onOpenFindings: (() -> Void)?
     @Environment(\.specReviewThreads) private var threads
+    /// The strip's document thread as tall as it draws, up to the cap.
+    @State private var threadHeight: CGFloat = 0
+    /// The strip's document thread scrolls past this height.
+    static let stripThreadMaxHeight: CGFloat = 320
 
     private var finished: SpecReviewResult? { SpecReviewPresentation.reviewedResult(model.row) }
 
@@ -73,7 +77,14 @@ struct SpecReviewStatusView: View {
     private var strip: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             stripLine
-            if offersDocumentThread { documentThread }
+            if offersDocumentThread {
+                // The classic view is under it: a long thread scrolls in
+                // at most `stripThreadMaxHeight` instead of taking the drawer.
+                ScrollView {
+                    documentThread.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { threadHeight = $0 }
+                }
+                .frame(height: min(max(threadHeight, 1), Self.stripThreadMaxHeight))
+            }
         }
         .padding(Spacing.cozy)
         .card()
