@@ -50,7 +50,12 @@ struct WorkchatAgents: Equatable {
 
     /// The dialog without the subagent markers.
     static func dialog(_ entries: [SessionChat.Entry]) -> [SessionChat.Entry] {
-        entries.filter { $0.kind != .subagent }
+        entries.filter(isDialog)
+    }
+
+    /// Whether an entry is part of the dialog (not a subagent marker).
+    static func isDialog(_ entry: SessionChat.Entry) -> Bool {
+        entry.kind != .subagent
     }
 
     var badge: Badge? {

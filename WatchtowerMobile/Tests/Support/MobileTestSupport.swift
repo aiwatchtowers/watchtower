@@ -523,3 +523,52 @@ func sleepUntilCancelled() async throws {
     await untilCancelled()
     throw CancellationError()
 }
+
+/// The demo replica with its hub: what a test saves or deletes through
+/// `hub` reaches `store` at the next `sync()` (board #2713, the kept chats).
+struct DemoReplica {
+    let store: ReplicaStore
+    let hub: SecureTransport
+    let hydrator: ReplicaHydrator
+
+    @MainActor
+    static func make(_ test: XCTestCase, now: Date) async throws -> Self {
+        let store = try test.makePoolStore(.demo)
+        let transport = InMemoryCloudTransport()
+        let hub = TestPhone.hub(over: transport, .demo)
+        try await DemoSeed.load(into: hub, now: now)
+        let replica = Self(store: store, hub: hub, hydrator: ReplicaHydrator(transport: transport, store: store))
+        try await replica.sync()
+        return replica
+    }
+
+    func sync() async throws {
+        _ = try await hydrator.hydrateOnce()
+    }
+
+    /// The hub deletes a chat's record; its kept copy stays.
+    func deleteChat(_ recordName: String) async throws {
+        try await hub.delete(recordNames: [recordName], in: .data)
+        try await sync()
+    }
+
+    /// The hub writes session 11's chat again with one more entry (`e6`).
+    func resendChat(now: Date) async throws {
+        var json = DemoSeed.sessionChatPayload(now: now)
+        let added: [String: Any] = ["id": "e6", "kind": "agent", "at": DemoSeed.JSON.stamp(now), "text": "Tests pass."]
+        json["entries"] = (json["entries"] as? [[String: Any]] ?? []) + [added]
+        try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
+        try await sync()
+    }
+}
+
+extension ReplicaStore {
+    /// Drops a chat's kept copy, so the screen has nothing to fall back to.
+    func dropKept(_ recordName: String) async throws {
+        let row = try await reader.read {
+            try Row.fetchOne($0, sql: "SELECT epoch, seq FROM kept_chats WHERE record_name = ?", arguments: [recordName])
+        }
+        let stamp = try XCTUnwrap(row, "no kept copy of \(recordName)")
+        try dropKeptChat(recordName: recordName, epoch: UInt32(stamp["epoch"] as Int64), seq: stamp["seq"])
+    }
+}
