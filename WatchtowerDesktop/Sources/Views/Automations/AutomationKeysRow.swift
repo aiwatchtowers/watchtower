@@ -4,19 +4,22 @@ import WatchtowerCore
 
 /// The automation card's Keys row (spec §3.2, D14): **Record** captures up
 /// to three letter or digit keys by key code through a local key monitor
-/// (no Accessibility permission) — ↩ or a 1.5 s pause ends it, Esc cancels;
+/// on the card's window (no Accessibility permission) — ↩ or a 1.5 s pause
+/// ends it; Esc, a key in another window or the window losing key cancels;
 /// **Clear** removes them. Shown only when the app registers hotkeys
-/// (`AppState.automationKeys`).
+/// (`AppState.automationKeys`), on recipe and runnable built-in cards alike.
 struct AutomationKeysRow: View {
     @Environment(AppState.self) private var appState: AppState?
     let automationID: Int64
-    /// Automation names by id, for "Already starts <name>".
-    let names: () -> [Int64: String]
 
     var body: some View {
-        if let keys = appState?.automationKeys {
-            AutomationKeysRecorderRow(keys: keys, automationID: automationID, names: names)
-                .id(automationID)
+        if let appState, let keys = appState.automationKeys {
+            AutomationKeysRecorderRow(keys: keys, automationID: automationID) {
+                // Automation names by id, for "Already starts <name>".
+                let items = appState.automationsViewModel?.items ?? []
+                return Dictionary(items.map { ($0.id, $0.automation.name) }) { first, _ in first }
+            }
+            .id(automationID)
         }
     }
 }
@@ -28,7 +31,7 @@ private struct AutomationKeysRecorderRow: View {
     let names: () -> [Int64: String]
 
     @State private var recorder: KeySequenceRecorder?
-    @State private var monitor: Any?
+    @State private var monitor = LocalKeyRecorderMonitor()
 
     var body: some View {
         let state = rowState
@@ -39,11 +42,11 @@ private struct AutomationKeysRecorderRow: View {
             }
         }
         .onChange(of: recorder?.isRecording ?? false) { _, recording in
-            if !recording { stopMonitor() }
+            if !recording { monitor.stop() }
         }
         .onDisappear {
             recorder?.cancel()
-            stopMonitor()
+            monitor.stop()
         }
     }
 
@@ -58,24 +61,21 @@ private struct AutomationKeysRecorderRow: View {
     private func record() {
         guard let recorder else { return }
         recorder.start()
-        stopMonitor()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        monitor.onKey = { event in
             switch event.keyCode {
             case 53: recorder.cancel() // Esc
             case 36, 76: recorder.finish() // Return, Enter
-            default: recorder.press(keyCode: event.keyCode)
+            default:
+                recorder.press(keyCode: event.keyCode, modifiers: LocalKeyRecorderMonitor.modifiers(event),
+                               isRepeat: event.isARepeat)
             }
-            return nil
         }
+        monitor.onInterrupt = { recorder.cancel() }
+        monitor.start(window: NSApp.keyWindow, keys: keys)
     }
 
     private func clear() {
         recorder?.clear()
-    }
-
-    private func stopMonitor() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
     }
 }
 
@@ -93,15 +93,15 @@ struct AutomationKeysRowContent: View {
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
             VStack(alignment: .leading, spacing: Spacing.small) {
-                HStack(spacing: Spacing.compact) {
-                    if let leader = state.leader {
-                        KeyCap(text: leader)
-                        Text("then").font(.callout).foregroundStyle(.secondary)
-                    }
-                    if let chips = state.chips {
-                        KeyCap(text: chips)
-                    } else if !state.isRecording {
-                        Text("None").font(.callout).foregroundStyle(.secondary)
+                if state.leader != nil || state.chips != nil {
+                    HStack(spacing: Spacing.compact) {
+                        if let leader = state.leader {
+                            KeyCap(text: leader)
+                            Text("then").font(.callout).foregroundStyle(.secondary)
+                        }
+                        if let chips = state.chips {
+                            KeyCap(text: chips)
+                        }
                     }
                 }
                 if let notice = state.notice {

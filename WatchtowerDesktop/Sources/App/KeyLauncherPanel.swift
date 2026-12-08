@@ -98,24 +98,45 @@ final class KeyLauncherPanelController: NSObject, KeyLauncherPresenting, NSWindo
 
     private func handleKey(_ event: NSEvent) -> Bool {
         guard let model else { return false }
+        switch Self.route(event, model: model) {
+        case .pass:
+            return false
+        case let .handled(action):
+            if let action { perform(action) }
+            return true
+        }
+    }
+
+    enum KeyRoute: Equatable {
+        /// Not the launcher's: a chord such as ⌘W or ⌘Q goes on to the menus.
+        case pass
+        /// Taken, with the model's action if any.
+        case handled(KeyLauncherModel.Action?)
+    }
+
+    /// One key down on the launcher. Esc closes, ↑↓ move (their repeats
+    /// too), ↩ picks, ⌫ removes the last key; a held-down key's other
+    /// repeats are dropped, so a held letter is one key.
+    static func route(_ event: NSEvent, model: KeyLauncherModel) -> KeyRoute {
         switch event.keyCode {
         case 53: // Esc
-            perform(model.cancel())
+            return .handled(model.cancel())
         case 126: // ↑
             model.moveSelection(by: -1)
+            return .handled(nil)
         case 125: // ↓
             model.moveSelection(by: 1)
+            return .handled(nil)
         case 36, 76: // Return, Enter
-            if let action = model.confirm() { perform(action) }
+            return .handled(event.isARepeat ? nil : model.confirm())
         case 51: // ⌫
-            model.backspace()
+            if !event.isARepeat { model.backspace() }
+            return .handled(nil)
         default:
-            // A chord (⌘W, ⌘Q…) is not a launcher key; the menus keep it.
             let flags = event.modifierFlags.intersection([.command, .control, .option])
-            guard flags.isEmpty else { return false }
-            if let action = model.press(keyCode: event.keyCode) { perform(action) }
+            guard flags.isEmpty else { return .pass }
+            return .handled(event.isARepeat ? nil : model.press(keyCode: event.keyCode))
         }
-        return true
     }
 
     private func perform(_ action: KeyLauncherModel.Action) {

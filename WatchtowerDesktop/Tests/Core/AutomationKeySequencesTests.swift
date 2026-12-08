@@ -132,11 +132,42 @@ final class AutomationKeySequencesTests: XCTestCase {
         }
         XCTAssertNil(keys.leader, "a refusal keeps the leader as it was")
 
+        let copy = KeyCombo(keyCode: 8, modifiers: KeyCombo.command) // ⌘C, a standard menu equivalent
+        XCTAssertThrowsError(try keys.setLeader(copy)) { error in
+            XCTAssertEqual(error as? KeySequenceError, .reservedLeader)
+        }
+
         let custom = KeyCombo(keyCode: 40, modifiers: KeyCombo.control | KeyCombo.option) // ⌃⌥K
+        let withMenu = AutomationKeySequences(defaults: defaults, databasePath: path) { [custom] }
+        XCTAssertThrowsError(try withMenu.setLeader(custom), "one of the app's menu items uses it") { error in
+            XCTAssertEqual(error as? KeySequenceError, .reservedLeader)
+        }
         try keys.setLeader(custom)
         XCTAssertEqual(keys.leader, custom)
         try keys.setLeader(.defaultLeader)
         XCTAssertEqual(keys.leader, .defaultLeader)
+    }
+
+    /// A hand-edited stored leader the rules refuse reads as ⌥Space.
+    func testInvalidStoredLeaderReadsAsDefault() {
+        defaults.set(#"{"keyCode":0,"modifiers":0}"#, forKey: AutomationKeySequences.leaderKey)
+        XCTAssertEqual(store().leader, .defaultLeader, "plain A has no ⌘/⌃/⌥")
+        defaults.set(#"{"keyCode":2,"modifiers":6144}"#, forKey: AutomationKeySequences.leaderKey) // ⌃⌥D
+        XCTAssertEqual(store().leader, .defaultLeader, "Quick Capture's chord")
+        defaults.set("garbage", forKey: AutomationKeySequences.leaderKey)
+        XCTAssertEqual(store().leader, .defaultLeader)
+    }
+
+    /// The save check sees every stored sequence, an inactive hand-edited
+    /// one too: `a` (9) lost to `ab` (5), yet `ac` still clashes with it.
+    func testSaveChecksInactiveEntries() {
+        defaults.set(["\(path)|5": "ab", "\(path)|9": "a"], forKey: AutomationKeySequences.sequencesKey)
+        let keys = store()
+        XCTAssertEqual(keys.all(), [5: "ab"])
+        XCTAssertThrowsError(try keys.set("ac", for: 7, names: [9: "Archive"])) { error in
+            XCTAssertEqual(error as? KeySequenceError, .prefix(short: "a", long: "ac", name: "Archive"))
+        }
+        XCTAssertNil(keys.sequence(for: 7))
     }
 
     func testHandEditedDuplicateKeepsLowestID() {
@@ -151,18 +182,25 @@ final class AutomationKeySequencesTests: XCTestCase {
         XCTAssertEqual(keys.sequence(for: 9), "r", "the losing entry stays stored")
     }
 
-    /// The list's read prunes the sequences of automations whose row is gone.
+    /// The list's read prunes the sequences of automations whose row is
+    /// gone, and of removed recipes (`removed_at`; their row stays).
     func testViewModelReadPrunesDeletedAutomations() async throws {
         let (pool, dbPath) = try TestDatabase.createPool()
         defer { TestDatabase.cleanup(path: dbPath) }
-        let (kept, gone) = try await pool.write { db -> (Int64, Int64) in
+        let (kept, gone, removed) = try await pool.write { db -> (Int64, Int64, Int64) in
             (try TestDatabase.insertAutomation(db, slug: "a", name: "A"),
-             try TestDatabase.insertAutomation(db, slug: "b", name: "B"))
+             try TestDatabase.insertAutomation(db, slug: "b", name: "B"),
+             try TestDatabase.insertAutomation(db, slug: "c", name: "C"))
         }
         let keys = store(dbPath)
         try keys.set("a", for: kept, names: [:])
         try keys.set("b", for: gone, names: [:])
-        try await pool.write { db in try db.execute(sql: "DELETE FROM automations WHERE id = ?", arguments: [gone]) }
+        try keys.set("c", for: removed, names: [:])
+        try await pool.write { db in
+            try db.execute(sql: "DELETE FROM automations WHERE id = ?", arguments: [gone])
+            try db.execute(sql: "UPDATE automations SET removed_at = '2026-12-01T09:00:00Z' WHERE id = ?",
+                           arguments: [removed])
+        }
         let noSleep: (Duration) async -> Void = { _ in }
         let vm = AutomationsViewModel(dbPool: pool, cli: AutomationsCLI(runner: FakeCLIRunner()), defaults: defaults,
                                       sleep: noSleep)
@@ -195,6 +233,25 @@ final class AutomationKeySequencesTests: XCTestCase {
         XCTAssertEqual(rec.keys, "/")
         XCTAssertFalse(rec.isRecording)
         XCTAssertEqual(store().sequence(for: 5), "dt", "a refused key saves nothing")
+    }
+
+    /// A key held with ⌘/⌃/⌥ is refused, never saved as the plain key; a
+    /// held letter's repeats are one key.
+    func testChordRefusedAndRepeatIgnored() {
+        let rec = recorder(5, clock: ConnectTestClock())
+        rec.start()
+        rec.press(keyCode: 2, modifiers: KeyCombo.command) // ⌘D
+        XCTAssertEqual(rec.error, .notLetterOrDigit)
+        XCTAssertEqual(rec.keys, "⌘D")
+        XCTAssertFalse(rec.isRecording)
+        XCTAssertNil(store().sequence(for: 5))
+
+        rec.start()
+        rec.press(keyCode: 2)
+        rec.press(keyCode: 2, isRepeat: true)
+        rec.press(keyCode: 2, isRepeat: true)
+        rec.finish()
+        XCTAssertEqual(store().sequence(for: 5), "d")
     }
 
     func testPauseEndsRecording() async {

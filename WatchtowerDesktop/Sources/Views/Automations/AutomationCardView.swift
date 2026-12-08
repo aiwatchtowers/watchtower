@@ -64,9 +64,7 @@ struct AutomationCardView: View {
                     limitsBox
                 }
                 if automation.removedAt == nil {
-                    AutomationKeysRow(automationID: automation.id) {
-                        Dictionary(vm.items.map { ($0.id, $0.automation.name) }) { first, _ in first }
-                    }
+                    AutomationKeysRow(automationID: automation.id)
                 }
                 reports
                 AutomationRunHistoryView(

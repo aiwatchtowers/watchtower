@@ -25,7 +25,7 @@ private struct AutomationLeaderKeyRecorder: View {
 
     @State private var recording = false
     @State private var error: KeySequenceError?
-    @State private var monitor: Any?
+    @State private var monitor = LocalKeyRecorderMonitor()
 
     var body: some View {
         AutomationLeaderKeyContent(status: keys.leaderStatus, recording: recording, error: error,
@@ -33,27 +33,27 @@ private struct AutomationLeaderKeyRecorder: View {
             .onDisappear(perform: stop)
     }
 
+    /// The hotkeys are suspended while it records, so ⌥Space or ⌃⌥D reach it
+    /// (and ⌃⌥D is refused as "Used by Watchtower"); a key repeat is ignored.
     private func record() {
         error = nil
         recording = true
-        stopMonitor()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if event.keyCode == 53, flags.isDisjoint(with: [.command, .control, .option, .shift]) {
+        monitor.onKey = { event in
+            guard !event.isARepeat else { return }
+            let combo = KeyCombo(keyCode: UInt32(event.keyCode), modifiers: LocalKeyRecorderMonitor.modifiers(event))
+            if event.keyCode == 53, combo.modifiers == 0 { // Esc
                 stop()
-                return nil
+                return
             }
-            let combo = KeyCombo(keyCode: UInt32(event.keyCode), modifiers: KeyCombo.modifiers(
-                command: flags.contains(.command), option: flags.contains(.option),
-                control: flags.contains(.control), shift: flags.contains(.shift)))
             do throws(KeySequenceError) {
                 try keys.setLeader(combo)
             } catch {
                 self.error = error
             }
             stop()
-            return nil
         }
+        monitor.onInterrupt = { recording = false }
+        monitor.start(window: NSApp.keyWindow, keys: keys)
     }
 
     private func turnOff() {
@@ -63,12 +63,7 @@ private struct AutomationLeaderKeyRecorder: View {
 
     private func stop() {
         recording = false
-        stopMonitor()
-    }
-
-    private func stopMonitor() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
+        monitor.stop()
     }
 }
 

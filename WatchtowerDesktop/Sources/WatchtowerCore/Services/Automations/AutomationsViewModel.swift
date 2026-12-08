@@ -164,7 +164,8 @@ package final class AutomationsViewModel {
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let cli: AutomationsCLI
     @ObservationIgnored private let failureWatch: AutomationFailureWatch?
-    /// The key launcher's sequences (set with the leader), pruned of deleted automations on each `allIDs` read.
+    /// The key launcher's sequences (set with the leader), pruned on each read to the listed
+    /// automations: a deleted or removed (`removed_at`) recipe loses its keys.
     @ObservationIgnored package var keySequences: AutomationKeySequences?
     @ObservationIgnored private let defaults: UserDefaults
     /// Scopes the per-workspace state in `defaults` (the database path).
@@ -275,7 +276,7 @@ package final class AutomationsViewModel {
             let selected = selectedID
             let expanded = expandedRuns
             let date = now()
-            let failures = failureWatch != nil || keySequences != nil
+            let failures = failureWatch != nil
             let snapshot = try dbPool.read { db in
                 try Snapshot.read(db, now: date, selected: selected, expanded: expanded, failures: failures,
                                   drafts: drafts)
@@ -371,7 +372,7 @@ package final class AutomationsViewModel {
         }
         for (runID, runSteps) in snapshot.steps { steps[runID] = runSteps }
         applyFailures(snapshot.endedRuns, existing: snapshot.allIDs)
-        keySequences?.prune(keeping: snapshot.allIDs)
+        keySequences?.prune(keeping: Set(snapshot.items.map(\.id)))
         // The selection may have moved while the read ran; keep only what matches it.
         if let card = snapshot.card, card.automationID == selectedID {
             runs[card.automationID] = card.runs

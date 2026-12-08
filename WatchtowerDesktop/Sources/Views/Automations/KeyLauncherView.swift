@@ -83,16 +83,22 @@ struct KeyLauncherView: View {
     }
 
     private var rows: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.tight) {
-                ForEach(model.visible) { row in
-                    rowView(row)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: Spacing.tight) {
+                    ForEach(model.visible) { row in
+                        rowView(row).id(row.id)
+                    }
                 }
+                .padding(Spacing.compact)
             }
-            .padding(Spacing.compact)
+            .frame(maxHeight: 360)
+            .fixedSize(horizontal: false, vertical: true)
+            // ↑↓ and typed keys keep the picked row in view, like the Run Automation palette.
+            .onChange(of: model.selection) { _, id in
+                if let id { proxy.scrollTo(id) }
+            }
         }
-        .frame(maxHeight: 360)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func rowView(_ row: KeyLauncherRow) -> some View {

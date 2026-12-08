@@ -129,15 +129,28 @@ package final class AutomationKeySequences {
         for area in KeyboardShortcutCatalog.areas {
             for entry in area.entries { combos.formUnion(chords(entry.keys)) }
         }
-        return combos
+        return combos.union(standardMenuLeaders)
     }()
+
+    /// The standard macOS menu key equivalents (Edit, File, Window, app
+    /// menu): refused even when the menus are not read (`menuShortcuts`).
+    package static let standardMenuLeaders: Set<KeyCombo> = Set(
+        ["⌘C", "⌘V", "⌘X", "⌘A", "⌘Z", "⇧⌘Z", "⌘W", "⌥⌘W", "⌘Q", "⌥⌘Q", "⌘H", "⌥⌘H", "⌘M", "⌥⌘M",
+         "⌘N", "⇧⌘N", "⌘O", "⌘S", "⇧⌘S", "⌥⌘S", "⌘P", "⇧⌘P", "⌘F", "⌥⌘F", "⌃⌘F", "⌘G", "⇧⌘G", "⌘E",
+         "⌘,", "⌘Tab", "⇧⌘Tab", "⌘`", "⇧⌘`", "⌘T", "⌘R", "⌘B", "⌘I", "⌘U", "⌘L", "⌘D", "⌘K", "⌘/",
+         "⌘?", "⌘.", "⌘[", "⌘]", "⌘=", "⌘-", "⌘0", "⌘Space", "⌃Space", "⌃⌘Space", "⌥⌘Space", "⌘Return"]
+            .flatMap(chords)
+    )
 
     private let defaults: UserDefaults
     private let prefix: String
+    /// The app's menu key equivalents, read when a leader is checked (the App reads `NSApp.mainMenu`).
+    private let menuShortcuts: () -> Set<KeyCombo>
 
-    package init(defaults: UserDefaults, databasePath: String) {
+    package init(defaults: UserDefaults, databasePath: String, menuShortcuts: @escaping () -> Set<KeyCombo> = { [] }) {
         self.defaults = defaults
         prefix = "\(databasePath)|"
+        self.menuShortcuts = menuShortcuts
     }
 
     // MARK: - Sequences
@@ -168,7 +181,8 @@ package final class AutomationKeySequences {
 
     /// Saves (or with nil clears) `id`'s sequence. Refused, nothing written:
     /// not 1–3 letters or digits, the sequence of another automation, or a
-    /// prefix of one either way. `names` names the holder in the message.
+    /// prefix of one either way — checked against every stored sequence, a
+    /// hand-edited inactive one too. `names` names the holder in the message.
     package func set(_ seq: String?, for id: Int64, names: [Int64: String]) throws(KeySequenceError) {
         var map = rawMap()
         guard let seq else {
@@ -176,7 +190,7 @@ package final class AutomationKeySequences {
             return
         }
         let normal = try Self.normalized(seq)
-        var others = all()
+        var others = stored()
         others[id] = nil
         if let error = Self.clash(normal, with: others, names: names) { throw error }
         map[key(id)] = normal
@@ -233,21 +247,38 @@ package final class AutomationKeySequences {
 
     // MARK: - Leader
 
-    /// The leader; nil = turned off. Absent or unreadable = ⌥Space.
+    /// The leader; nil = turned off. Absent = ⌥Space; an unreadable or
+    /// refused stored value (a hand edit: no ⌘/⌃/⌥, a Watchtower chord) is
+    /// logged and read as ⌥Space too.
     package var leader: KeyCombo? {
         guard let raw = defaults.string(forKey: Self.leaderKey) else { return .defaultLeader }
         if raw == Self.offValue { return nil }
-        return (try? JSONDecoder().decode(KeyCombo.self, from: Data(raw.utf8))) ?? .defaultLeader
+        guard let combo = try? JSONDecoder().decode(KeyCombo.self, from: Data(raw.utf8)) else {
+            NSLog("AutomationKeySequences: unreadable %@ %@ — using ⌥Space", Self.leaderKey, raw)
+            return .defaultLeader
+        }
+        do throws(KeySequenceError) {
+            try validateLeader(combo)
+        } catch {
+            NSLog("AutomationKeySequences: stored leader %@ refused (%@) — using ⌥Space", combo.display, error.message)
+            return .defaultLeader
+        }
+        return combo
     }
 
-    /// Sets the leader (nil turns it off). Refused: no ⌘/⌃/⌥, or a chord Watchtower uses.
+    /// Refused as a leader: no ⌘/⌃/⌥, or a chord Watchtower or the standard menus use.
+    package func validateLeader(_ combo: KeyCombo) throws(KeySequenceError) {
+        guard combo.hasCommandControlOrOption else { throw .leaderNeedsModifier }
+        guard !Self.reservedLeaders.contains(combo), !menuShortcuts().contains(combo) else { throw .reservedLeader }
+    }
+
+    /// Sets the leader (nil turns it off), refused per `validateLeader`.
     package func setLeader(_ combo: KeyCombo?) throws(KeySequenceError) {
         guard let combo else {
             defaults.set(Self.offValue, forKey: Self.leaderKey)
             return
         }
-        guard combo.hasCommandControlOrOption else { throw .leaderNeedsModifier }
-        guard !Self.reservedLeaders.contains(combo) else { throw .reservedLeader }
+        try validateLeader(combo)
         let data = (try? JSONEncoder().encode(combo)) ?? Data()
         defaults.set(String(data: data, encoding: .utf8), forKey: Self.leaderKey)
     }

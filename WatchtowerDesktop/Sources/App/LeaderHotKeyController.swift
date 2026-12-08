@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import WatchtowerCore
 
@@ -11,11 +11,16 @@ protocol KeyLauncherPresenting: AnyObject {
 }
 
 /// The automation leader hotkey and the key launcher it opens (spec §3.2):
-/// registers the stored leader through the app's hotkey center at launch
-/// and on every change (Settings, another window, hand-edited defaults),
-/// says whether it is live (`leaderStatus`), and toggles the launcher on a
-/// press. `revision` moves when the stored leader or sequences change, so
-/// the card Keys rows and open launchers re-read.
+/// registers the stored leader (exclusive, so a chord another app holds
+/// reads as taken) through the app's hotkey center at launch and on every
+/// change, says whether it is live (`leaderStatus`), and toggles the
+/// launcher on a press. Changes are picked up from the defaults' change
+/// notification (this process: Settings, a card, another window) and, for
+/// a `defaults write` from another process (which posts nothing here), on
+/// each app activation. `revision` moves when the stored leader or
+/// sequences change, so the card Keys rows and an open launcher re-read.
+/// While a key recorder is live (`beginRecording`) every hotkey is
+/// suspended, so its keys reach the recorder and the launcher cannot open.
 @MainActor
 @Observable
 final class LeaderHotKeyController {
@@ -30,7 +35,7 @@ final class LeaderHotKeyController {
     @ObservationIgnored private let registrar: HotKeyRegistering
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var registration: HotKeyRegistration?
-    @ObservationIgnored private var observer: NSObjectProtocol?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var stored: Stored?
     @ObservationIgnored private var isSaving = false
 
@@ -47,19 +52,23 @@ final class LeaderHotKeyController {
 
     /// Registers the leader and follows the defaults' changes. Idempotent.
     func start() {
-        guard observer == nil else { return }
+        guard observers.isEmpty else { return }
         stored = readStored()
         registerLeader()
-        observer = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification, object: defaults, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.defaultsChanged() }
-        }
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.defaultsChanged() }
+            },
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.defaultsChanged() }
+            }
+        ]
     }
 
     func stop() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         registration?.unregister()
         registration = nil
     }
@@ -73,6 +82,19 @@ final class LeaderHotKeyController {
         registerLeader()
     }
 
+    /// A key recorder (a card's Keys row, the Settings leader row) starts:
+    /// every global hotkey is suspended until `endRecording()`.
+    func beginRecording() {
+        launcher?.close()
+        registrar.suspend()
+    }
+
+    /// The recorder ended: the hotkeys are registered again, and the leader's status read anew.
+    func endRecording() {
+        registrar.resume()
+        if !registrar.isSuspended { registerLeader() }
+    }
+
     /// Writes the leader with the defaults' observer muted: `setLeader` registers once itself.
     private func save(_ combo: KeyCombo?) throws(KeySequenceError) {
         isSaving = true
@@ -82,7 +104,7 @@ final class LeaderHotKeyController {
 
     /// The leader was pressed: the launcher opens, or closes when it is up.
     func leaderPressed() {
-        guard let launcher, let leader = leaderStatus.combo else { return }
+        guard !registrar.isSuspended, let launcher, let leader = leaderStatus.combo else { return }
         if launcher.isShown {
             launcher.close()
         } else {
@@ -90,8 +112,8 @@ final class LeaderHotKeyController {
         }
     }
 
-    /// A change of the defaults: when the leader or the sequences moved, the
-    /// leader is registered again and the views re-read.
+    /// The defaults may have changed: when the leader or the sequences
+    /// moved, the leader is registered again and the views re-read.
     func defaultsChanged() {
         guard !isSaving else { return }
         let now = readStored()
@@ -115,7 +137,7 @@ final class LeaderHotKeyController {
             leaderStatus = .off
             return
         }
-        registration = registrar.register(combo) { [weak self] in self?.leaderPressed() }
+        registration = registrar.register(combo, exclusive: true) { [weak self] in self?.leaderPressed() }
         leaderStatus = registration == nil ? .taken(combo) : .active(combo)
     }
 
@@ -123,5 +145,38 @@ final class LeaderHotKeyController {
         Stored(leader: defaults.string(forKey: AutomationKeySequences.leaderKey),
                sequences: (defaults.dictionary(forKey: AutomationKeySequences.sequencesKey) ?? [:])
                    .compactMapValues { $0 as? String })
+    }
+}
+
+/// The app's menu key equivalents as combos, refused as a leader ("Used by Watchtower").
+@MainActor
+enum MenuKeyEquivalents {
+    static func combos(_ menu: NSMenu? = NSApp?.mainMenu) -> Set<KeyCombo> {
+        guard let menu else { return [] }
+        var combos: Set<KeyCombo> = []
+        for item in menu.items {
+            if let combo = combo(item) { combos.insert(combo) }
+            combos.formUnion(Self.combos(item.submenu))
+        }
+        return combos
+    }
+
+    /// An item's key equivalent; an upper-case letter implies ⇧ (AppKit's rule).
+    static func combo(_ item: NSMenuItem) -> KeyCombo? {
+        let key = item.keyEquivalent
+        guard !key.isEmpty else { return nil }
+        let flags = item.keyEquivalentModifierMask
+        let shifted = key.count == 1 && key.uppercased() == key && key.lowercased() != key
+        let name: String = switch key {
+        case " ": "Space"
+        case "\r": "Return"
+        case "\t": "Tab"
+        case "\u{1b}": "Esc"
+        default: key
+        }
+        guard let code = KeyCombo.keyCode(name: name) else { return nil }
+        return KeyCombo(keyCode: UInt32(code), modifiers: KeyCombo.modifiers(
+            command: flags.contains(.command), option: flags.contains(.option),
+            control: flags.contains(.control), shift: flags.contains(.shift) || shifted))
     }
 }

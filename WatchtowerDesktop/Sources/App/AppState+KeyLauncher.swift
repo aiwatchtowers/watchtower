@@ -14,8 +14,14 @@ extension AppState {
     /// and following the defaults; `vm` prunes the sequences of deleted
     /// automations. nil without a hotkey registrar.
     func makeAutomationKeys(_ vm: AutomationsViewModel, databasePath: String) -> LeaderHotKeyController? {
-        guard let registrar = Self.hotKeyRegistrar else { return nil }
-        let sequences = AutomationKeySequences(defaults: .standard, databasePath: databasePath)
+        guard let registrar = Self.hotKeyRegistrar else {
+            NSLog("AppState: no hotkey registrar (a test or a duplicate instance) — the automation leader is not registered")
+            return nil
+        }
+        let sequences = AutomationKeySequences(defaults: .standard, databasePath: databasePath) {
+            // Read when a leader is checked: the Settings row and the leader read, both on the main thread.
+            MainActor.assumeIsolated { MenuKeyEquivalents.combos() }
+        }
         vm.keySequences = sequences
         let keys = LeaderHotKeyController(registrar: registrar, sequences: sequences, defaults: .standard)
         let panel = KeyLauncherPanelController()

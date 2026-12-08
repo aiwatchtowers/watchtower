@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import WatchtowerDesktop
 import WatchtowerCore
@@ -7,11 +8,13 @@ import WatchtowerCore
 private final class FakeRegistrar: HotKeyRegistering {
     final class Registration: HotKeyRegistration {
         let combo: KeyCombo
+        let exclusive: Bool
         let handler: () -> Void
         weak var owner: FakeRegistrar?
 
-        init(combo: KeyCombo, handler: @escaping () -> Void, owner: FakeRegistrar) {
+        init(combo: KeyCombo, exclusive: Bool, handler: @escaping () -> Void, owner: FakeRegistrar) {
             self.combo = combo
+            self.exclusive = exclusive
             self.handler = handler
             self.owner = owner
         }
@@ -24,16 +27,23 @@ private final class FakeRegistrar: HotKeyRegistering {
     var refuse: Set<KeyCombo> = []
     private(set) var live: [Registration] = []
     private(set) var attempts: [KeyCombo] = []
+    private var suspensions = 0
+    var isSuspended: Bool { suspensions > 0 }
 
-    func register(_ combo: KeyCombo, handler: @escaping () -> Void) -> HotKeyRegistration? {
+    func register(_ combo: KeyCombo, exclusive: Bool, handler: @escaping () -> Void) -> HotKeyRegistration? {
         attempts.append(combo)
         guard !refuse.contains(combo) else { return nil }
-        let registration = Registration(combo: combo, handler: handler, owner: self)
+        let registration = Registration(combo: combo, exclusive: exclusive, handler: handler, owner: self)
         live.append(registration)
         return registration
     }
 
+    func suspend() { suspensions += 1 }
+    func resume() { suspensions = max(0, suspensions - 1) }
+
+    /// A Carbon press: nothing reaches a handler while suspended.
     func press(_ combo: KeyCombo) {
+        guard !isSuspended else { return }
         live.first { $0.combo == combo }?.handler()
     }
 }
@@ -180,9 +190,208 @@ final class LeaderHotKeyTests: XCTestCase {
         XCTAssertEqual(registrar.attempts.count, attempts, "a sequence change does not re-register the leader")
         XCTAssertEqual(launcher.shown.last?.visible.map(\.sequence), ["dt"], "the open launcher shows the new rows")
     }
+
+    /// The leader asks for an exclusive registration (a chord another app
+    /// holds fails and reads as taken); Quick Capture's ⌃⌥D does not.
+    func testLeaderIsExclusive() {
+        let registrar = FakeRegistrar()
+        _ = QuickCaptureHotKey.register(on: registrar) {}
+        _ = controller(registrar)
+        XCTAssertEqual(registrar.live.first { $0.combo == .defaultLeader }?.exclusive, true)
+        XCTAssertEqual(registrar.live.first { $0.combo == .quickCapture }?.exclusive, false)
+    }
+
+    /// A write through the real defaults re-registers the leader by itself (the change notification).
+    func testDefaultsWriteIsObserved() throws {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let custom = KeyCombo(keyCode: 40, modifiers: KeyCombo.control | KeyCombo.option)
+        let json = try String(data: JSONEncoder().encode(custom), encoding: .utf8)
+        defaults.set(json, forKey: AutomationKeySequences.leaderKey)
+        XCTAssertEqual(keys.leaderStatus, .active(custom))
+        XCTAssertEqual(registrar.live.map(\.combo), [custom])
+    }
+
+    /// Another process's `defaults write` posts nothing here: the app's
+    /// activation re-reads. (A second defaults object stands in for it: its
+    /// change notification names that object, not the controller's.)
+    func testOutsideChangeIsReadOnActivation() throws {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let outside = try XCTUnwrap(UserDefaults(suiteName: suite))
+        outside.set("off", forKey: AutomationKeySequences.leaderKey)
+        XCTAssertEqual(keys.leaderStatus, .active(.defaultLeader), "not seen yet")
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(keys.leaderStatus, .off)
+        XCTAssertTrue(registrar.live.isEmpty)
+    }
+
+    /// While a key recorder runs, every hotkey is suspended (the leader and
+    /// ⌃⌥D reach the recorder, the launcher cannot open); after it, the
+    /// leader is registered again.
+    func testRecordingSuspendsHotKeys() {
+        let registrar = FakeRegistrar()
+        var captured = 0
+        _ = QuickCaptureHotKey.register(on: registrar) { captured += 1 }
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        let monitor = LocalKeyRecorderMonitor()
+        monitor.begin(windowNumber: 7, keys: keys)
+        XCTAssertTrue(registrar.isSuspended)
+        registrar.press(.defaultLeader)
+        registrar.press(.quickCapture)
+        keys.leaderPressed()
+        XCTAssertTrue(launcher.shown.isEmpty, "no launcher while recording")
+        XCTAssertEqual(captured, 0)
+
+        let attempts = registrar.attempts.count
+        monitor.stop()
+        XCTAssertFalse(registrar.isSuspended)
+        XCTAssertEqual(registrar.attempts.count, attempts + 1, "the leader is registered again")
+        registrar.press(.defaultLeader)
+        XCTAssertEqual(launcher.shown.count, 1)
+    }
+
+    private static func key(_ code: UInt16, window: Int) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code
+        ))
+    }
+
+    /// The recorder takes only its own window's keys; a key in another
+    /// window ends the recording and goes on to that window.
+    func testRecorderTakesOnlyItsWindow() throws {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let monitor = LocalKeyRecorderMonitor()
+        var seen: [UInt16] = []
+        var interrupted = 0
+        monitor.onKey = { seen.append($0.keyCode) }
+        monitor.onInterrupt = { interrupted += 1 }
+        monitor.begin(windowNumber: 7, keys: keys)
+        XCTAssertTrue(monitor.handle(try Self.key(2, window: 7)))
+        XCTAssertEqual(seen, [2])
+        XCTAssertFalse(monitor.handle(try Self.key(17, window: 8)), "left to the other window")
+        XCTAssertEqual(seen, [2])
+        XCTAssertEqual(interrupted, 1)
+        XCTAssertFalse(monitor.isRunning)
+        XCTAssertFalse(registrar.isSuspended, "the hotkeys are back")
+        XCTAssertFalse(monitor.handle(try Self.key(2, window: 7)), "ended")
+    }
+
+    func testMenuKeyEquivalents() {
+        let menu = NSMenu()
+        let copy = NSMenuItem(title: "Copy", action: nil, keyEquivalent: "c")
+        let redo = NSMenuItem(title: "Redo", action: nil, keyEquivalent: "Z")
+        let sub = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
+        sub.submenu = NSMenu()
+        let column = NSMenuItem(title: "Column", action: nil, keyEquivalent: "0")
+        column.keyEquivalentModifierMask = [.command, .option]
+        sub.submenu?.addItem(column)
+        [copy, redo, sub].forEach(menu.addItem)
+        XCTAssertEqual(MenuKeyEquivalents.combos(menu), [
+            KeyCombo(keyCode: 8, modifiers: KeyCombo.command),
+            KeyCombo(keyCode: 6, modifiers: KeyCombo.command | KeyCombo.shift),
+            KeyCombo(keyCode: 29, modifiers: KeyCombo.command | KeyCombo.option)
+        ])
+    }
+
+    func testBuiltinCardShowsKeysWhenRunnableByHand() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("internal/automations/builtin/testdata/show_track_my_threads.json")
+        let detail = try JSONDecoder().decode(BuiltinAutomationDetail.self, from: Data(contentsOf: url))
+        XCTAssertTrue(detail.runNow)
+        XCTAssertTrue(BuiltinAutomationCard.showsKeys(detail))
+        XCTAssertFalse(BuiltinAutomationCard.showsKeys(nil), "not before its detail is read")
+    }
+
+    func testShortcutsListNotesATakenLeader() {
+        XCTAssertFalse(KeyboardShortcutsView.leaderAction(.active(.defaultLeader)).contains("taken"))
+        XCTAssertTrue(KeyboardShortcutsView.leaderAction(.taken(.defaultLeader)).contains("taken by another app"))
+    }
 }
 
-/// The launcher's window joins the current Space and full-screen apps (spec §6).
+/// A fake Carbon: registrations are recorded, nothing global is touched.
+@MainActor
+private final class FakeCarbon {
+    var dispatch: ((UInt32) -> Bool)?
+    private(set) var registered: [UInt32: KeyCombo] = [:]
+    private(set) var exclusive: [UInt32: Bool] = [:]
+    var refuse: Set<KeyCombo> = []
+
+    var carbon: HotKeyCarbon {
+        HotKeyCarbon(
+            install: { [weak self] dispatch in
+                self?.dispatch = dispatch
+                return true
+            },
+            register: { [weak self] combo, id, exclusive in
+                guard let self, !refuse.contains(combo) else { return nil }
+                registered[id] = combo
+                self.exclusive[id] = exclusive
+                return OpaquePointer(bitPattern: Int(id))
+            },
+            unregister: { [weak self] ref in
+                self?.registered[UInt32(Int(bitPattern: UnsafeRawPointer(ref)))] = nil
+            }
+        )
+    }
+}
+
+/// The shared Carbon dispatcher, over a fake Carbon.
+@MainActor
+final class GlobalHotKeyCenterTests: XCTestCase {
+    func testRegisterDispatchUnregister() throws {
+        let fake = FakeCarbon()
+        let center = GlobalHotKeyCenter(carbon: fake.carbon)
+        var pressed = 0
+        let first = try XCTUnwrap(center.register(.defaultLeader, exclusive: true) { pressed += 1 })
+        let id = try XCTUnwrap(fake.registered.first { $0.value == .defaultLeader }?.key)
+        XCTAssertEqual(fake.exclusive[id], true)
+        XCTAssertTrue(center.dispatch(id))
+        XCTAssertEqual(fake.dispatch?(id), true, "the Carbon handler reaches the same dispatch")
+        XCTAssertEqual(pressed, 2)
+        first.unregister()
+        XCTAssertNil(fake.registered[id])
+        XCTAssertFalse(center.dispatch(id))
+        XCTAssertEqual(pressed, 2)
+
+        _ = center.register(.defaultLeader, exclusive: true) {}
+        let again = try XCTUnwrap(fake.registered.first { $0.value == .defaultLeader }?.key)
+        XCTAssertNotEqual(again, id, "an id is never reused")
+        XCTAssertFalse(center.dispatch(id), "a stale id runs nothing")
+    }
+
+    func testRefusedRegistrationIsNil() {
+        let fake = FakeCarbon()
+        fake.refuse = [.defaultLeader]
+        let center = GlobalHotKeyCenter(carbon: fake.carbon)
+        XCTAssertNil(center.register(.defaultLeader, exclusive: true) {})
+    }
+
+    func testSuspendAndResume() {
+        let fake = FakeCarbon()
+        let center = GlobalHotKeyCenter(carbon: fake.carbon)
+        _ = center.register(.quickCapture, exclusive: false) {}
+        center.suspend()
+        center.suspend()
+        XCTAssertTrue(fake.registered.isEmpty, "nothing reaches Carbon while suspended")
+        _ = center.register(.defaultLeader, exclusive: true) {}
+        XCTAssertTrue(fake.registered.isEmpty, "registered on resume")
+        center.resume()
+        XCTAssertTrue(center.isSuspended, "nested")
+        center.resume()
+        XCTAssertEqual(Set(fake.registered.values), [.quickCapture, .defaultLeader])
+    }
+}
+
+/// The launcher's window joins the current Space and full-screen apps
+/// (spec §6), and its keys route to the model.
 @MainActor
 final class KeyLauncherPanelTests: XCTestCase {
     func testJoinsAllSpaces() {
@@ -192,5 +401,43 @@ final class KeyLauncherPanelTests: XCTestCase {
         XCTAssertTrue(panel.canBecomeKey)
         XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
         XCTAssertFalse(panel.isVisible, "never put on screen in a test")
+    }
+
+    private func key(_ code: UInt16, flags: NSEvent.ModifierFlags = [], isRepeat: Bool = false) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: isRepeat, keyCode: code
+        ))
+    }
+
+    private func model() -> KeyLauncherModel {
+        let rows = [("Deploy stage", "ds", Int64(1)), ("Deploy test", "dt", 2)].map { name, seq, id in
+            KeyLauncherRow(row: QuickRunRow(id: id, name: name, group: .personal, kind: .button, asksFirst: false,
+                                            state: .runnable, lastRun: nil), sequence: seq)
+        }
+        return KeyLauncherModel(rows: rows)
+    }
+
+    func testRoute() throws {
+        let model = model()
+        typealias Route = KeyLauncherPanelController.KeyRoute
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(2), model: model), Route.handled(nil))
+        XCTAssertEqual(model.typed, "d")
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(17, isRepeat: true), model: model), Route.handled(nil),
+                       "a repeat is dropped")
+        XCTAssertEqual(model.typed, "d")
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(13, flags: .command), model: model), Route.pass,
+                       "⌘W goes on to the menus")
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(51), model: model), Route.handled(nil))
+        XCTAssertEqual(model.typed, "", "⌫")
+        _ = KeyLauncherPanelController.route(try key(125), model: model)
+        _ = KeyLauncherPanelController.route(try key(125, isRepeat: true), model: model)
+        XCTAssertEqual(model.selection, 2, "↓ repeats move")
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(36, isRepeat: true), model: model), Route.handled(nil))
+        guard case .handled(.activate(let row)) = KeyLauncherPanelController.route(try key(36), model: model) else {
+            return XCTFail("↩ activates the selected row")
+        }
+        XCTAssertEqual(row.id, 2)
+        XCTAssertEqual(KeyLauncherPanelController.route(try key(53), model: model), Route.handled(.close), "Esc")
     }
 }

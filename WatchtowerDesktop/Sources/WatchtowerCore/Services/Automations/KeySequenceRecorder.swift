@@ -78,14 +78,16 @@ package final class KeySequenceRecorder {
         isRecording = true
     }
 
-    /// A key press while recording, by key code; a modifier-only or other
-    /// key that is not a letter or digit ends recording refused.
-    package func press(keyCode: UInt16) {
-        guard isRecording else { return }
-        guard let label = PhysicalKey.label(keyCode: keyCode) else {
+    /// A key press while recording, by key code with its Carbon modifiers:
+    /// a key that is not a letter or digit, or one held with ⌘/⌃/⌥, ends
+    /// recording refused (never saved as the plain key). A key repeat is ignored.
+    package func press(keyCode: UInt16, modifiers: UInt32 = 0, isRepeat: Bool = false) {
+        guard isRecording, !isRepeat else { return }
+        let chord = KeyCombo(keyCode: UInt32(keyCode), modifiers: modifiers)
+        guard !chord.hasCommandControlOrOption, let label = PhysicalKey.label(keyCode: keyCode) else {
             stopTimer()
             isRecording = false
-            keys = KeyCombo.keyName(keyCode)
+            keys = chord.display
             error = .notLetterOrDigit
             return
         }
