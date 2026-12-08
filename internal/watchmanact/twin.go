@@ -575,7 +575,9 @@ func failedReason(lastErr string) string {
 // (watchman.LiveContext), with the session's own instruction
 // (SessionInstructions), and the strong tier decides. An instruction that
 // cannot be read is logged by item id (logf; nil = not logged) and the item
-// is decided without it: the hard limits do not depend on it.
+// is decided without it: the hard limits do not depend on it. An item with
+// the contract fact (Contract) is the exception: the instruction may keep
+// such changes for the owner, so a failed read fails the attempt.
 func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, labeler watchman.Labeler,
 	logf func(format string, args ...any), it watchman.Item) (watchman.Decision, error) {
 	if it.Category == "" {
@@ -595,6 +597,9 @@ func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prom
 	it.Profile, it.Instructions = profile, instr
 	if it.SessionID != 0 {
 		target, session, err := d.WatchmanSessionInstructions(it.SessionID)
+		if err != nil && it.Contract {
+			return watchman.Decision{}, fmt.Errorf("watchman twin: reading the session instruction of a contract change: %w", err)
+		}
 		if err != nil {
 			if logf != nil {
 				logf("watchman twin: item %d decided without its session instruction: %v", it.ItemID, err)
@@ -625,7 +630,7 @@ func sessionInstructions(target, session string) string {
 const watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
 
 // labelParkReason is the park reason when the label call finds a hard limit.
-const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release, a message outside the workbench or an inventory contract)"
+const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release or a message outside the workbench)"
 
 // LabelParked is TwinDeps.Parked over the light-tier label call: the text is
 // one item; its parked flag true, or missing (a reply that could not be
