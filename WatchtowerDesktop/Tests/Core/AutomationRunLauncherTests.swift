@@ -21,6 +21,8 @@ private final class FakeStartFormPresenter: StartFormPresenting {
     func bringForward() {
         broughtForward += 1
     }
+
+    func dismiss() {}
 }
 
 /// Holds the fake CLI's answer until the test opens it — no clock.
@@ -125,6 +127,44 @@ final class AutomationRunLauncherTests: XCTestCase {
         let outcome = try await launcher.run(subject())
         guard case .ran = outcome else { return XCTFail("\(outcome)") }
         XCTAssertEqual(runner.invocations.count, 2)
+    }
+
+    /// Without a form too, each CLI call is bracketed: `onSubmit` before it,
+    /// `onAttemptEnd` after it — queued or refused — so a caller's count of
+    /// calls on their way never leaks.
+    func testFormlessCallIsBracketedBySubmitAndEnd() async throws {
+        let (launcher, runner, _) = launcher()
+        var events: [String] = []
+        let start: @MainActor () -> String? = {
+            events.append("start")
+            return nil
+        }
+        let end: @MainActor (Bool) -> Void = { events.append("end queued=\($0)") }
+
+        _ = try await launcher.run(subject([]), onSubmit: start, onAttemptEnd: end)
+        runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "refused")
+        _ = try? await launcher.run(subject([]), onSubmit: start, onAttemptEnd: end)
+
+        XCTAssertEqual(events, ["start", "end queued=true", "start", "end queued=false"])
+    }
+
+    /// Every refusal is a new scroll request, the same text twice included:
+    /// the form brings each one into view.
+    func testEachRefusalBumpsTheScrollToken() async throws {
+        let (launcher, runner, presenter) = launcher()
+        runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed; run it again")
+        var tokens: [Int] = []
+        presenter?.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+            tokens.append(model.refusals)
+            _ = await submit(model.payload())
+            tokens.append(model.refusals)
+        }
+
+        _ = try await launcher.run(subject())
+
+        XCTAssertEqual(tokens, [1, 2], "two identical refusals, two scroll requests")
     }
 
     /// A press while the form cannot run (a required field empty, a number

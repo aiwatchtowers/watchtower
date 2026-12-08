@@ -135,10 +135,42 @@ package final class AutomationsViewModel {
     package private(set) var details: [Int64: AutomationDetail] = [:]
     /// Why the last `show --json` failed, keyed by automation id.
     package private(set) var detailErrors: [Int64: String] = [:]
+    /// Each card's dry run: "running" while any of its dry-run calls is on
+    /// its way (steps loading included), else the last one that ended.
     /// Keyed by automation id.
-    package private(set) var dryRuns: [Int64: DryRunState] = [:]
-    /// Keyed by automation id.
-    package private(set) var busy: [Int64: Operation] = [:]
+    package var dryRuns: [Int64: DryRunState] {
+        var out = dryRunResults
+        for (id, count) in dryRunCalls where count > 0 { out[id] = .running }
+        return out
+    }
+    /// The last ended dry run per automation (its result or failure).
+    private var dryRunResults: [Int64: DryRunState] = [:]
+    /// What the card is busy with: a change (exclusive), else a dry run or
+    /// a run while any such CLI call is on its way. Keyed by automation id.
+    package var busy: [Int64: Operation] {
+        var out: [Int64: Operation] = [:]
+        for (id, count) in runCalls where count > 0 { out[id] = .running }
+        for (id, count) in dryRunCalls where count > 0 { out[id] = .dryRunning }
+        for (id, reservation) in reservations { out[id] = reservation.operation }
+        out.merge(changes) { _, change in change }
+        return out
+    }
+    /// A card or Inbox press that is still reading its automation: taken at
+    /// once, so a second press finds the card busy; let go when the form
+    /// opens (the form gate takes over) or the press ends, handed to the
+    /// call count when its call is sent.
+    private var reservations: [Int64: Reservation] = [:]
+    private struct Reservation { let operation: Operation; let token: Int }
+    private var nextReservation = 0
+    /// The change (turn on/off, delete, cancel) on its way per automation:
+    /// one at a time, never beside a run's call.
+    private var changes: [Int64: Operation] = [:]
+    /// How many run calls are on their way per automation (card, Inbox,
+    /// palette and tray alike); runs overlap and the CLI coalesces them.
+    private var runCalls: [Int64: Int] = [:]
+    /// How many dry-run calls are on their way per automation, each until
+    /// its steps are read.
+    private var dryRunCalls: [Int64: Int] = [:]
     /// The last failed CLI call's stderr, or a failed read.
     package var lastError: String?
     /// `lastError` came from the list's own read: the next read that works
@@ -160,6 +192,14 @@ package final class AutomationsViewModel {
     /// Quick run's finish watch (`QuickRunCenter` registers itself): each
     /// poll tick checks it, and the poll stays fast while it watches a run.
     @ObservationIgnored package weak var runWatcher: QuickRunCenter?
+    /// The one gate of every manual run (spec §3.1): a recipe with a start
+    /// form shows it first. `AppState` sets the one with the floating panel,
+    /// shared with quick run; without a panel a recipe with a form is refused.
+    @ObservationIgnored package var launcher: AutomationRunLauncher
+    /// Awaited before a card launch reads its automation and before a dry
+    /// run reads its steps: a test holds a read there; the app never sets it.
+    @ObservationIgnored package var beforeRead: @MainActor (Read) async -> Void = { _ in }
+    package enum Read: Sendable { case automation, steps }
 
     @ObservationIgnored private let dbPool: DatabasePool
     @ObservationIgnored private let cli: AutomationsCLI
@@ -199,13 +239,16 @@ package final class AutomationsViewModel {
         self.isOwnerLooking = isOwnerLooking
         self.now = now
         self.sleep = sleep
+        launcher = AutomationRunLauncher(cli: cli, presenter: nil)
     }
 
     /// Built-in `automation`'s card, made on first use and kept after; its
     /// view hands it the newest row (`automation`).
     package func builtinCard(_ automation: Automation) -> BuiltinAutomationCardModel {
         if let card = builtinCards[automation.id] { return card }
-        let card = BuiltinAutomationCardModel(automation: automation, cli: cli)
+        let card = BuiltinAutomationCardModel(automation: automation, cli: cli) { [weak self] in
+            self?.launcher.bringOpenFormForward() ?? false
+        }
         builtinCards[automation.id] = card
         return card
     }
@@ -795,45 +838,185 @@ package final class AutomationsViewModel {
     // MARK: - CLI operations
 
     /// `.failed` when the call failed (`lastError` says why too), `.busy`
-    /// when another call on `id` is in flight (nothing sent).
+    /// when another call on `id` is in flight (nothing sent). A recipe with
+    /// a start form shows it first (`launcher`): the card's Run now and the
+    /// Inbox's Run Now come here. A form closed without Run is `.done` with
+    /// nothing queued; a form already up comes forward instead (D15).
     @discardableResult
     package func runNow(_ id: Int64) async -> AutomationCallResult {
-        await perform(.running, on: id) { cli in _ = try await cli.run(id) }
+        if launcher.bringOpenFormForward() { return .done }
+        return await launchRun(id, snapshot: nil, rerunOf: nil)
     }
 
-    /// Repeats a failed (or interrupted) run: `automations run <id> --rerun-of <run>`.
+    /// Run now of `automation` as its caller read it: the workbench ⚡ menu
+    /// decides "ask first" from this snapshot, and the run uses the same one.
+    @discardableResult
+    package func runNow(_ automation: Automation) async -> AutomationCallResult {
+        if launcher.bringOpenFormForward() { return .done }
+        return await launchRun(automation.id, snapshot: automation, rerunOf: nil)
+    }
+
+    /// Repeats a failed (or interrupted) run: `automations run <id> --rerun-of <run>`;
+    /// a recipe with a start form opens it prefilled from that run's values (D8).
     package func rerun(_ id: Int64, runID: Int64) async {
-        await perform(.running, on: id) { cli in _ = try await cli.run(id, rerunOf: runID) }
+        if launcher.bringOpenFormForward() { return }
+        await launchRun(id, snapshot: nil, rerunOf: runID)
+    }
+
+    /// Quick run's start (palette, tray) of `subject` through the launcher,
+    /// counted like the card's (`callHooks`): a change on its way holds it
+    /// (a form says to wait, a run without one throws `Held`); a run on its
+    /// way does not — a run without a form coalesces in the CLI (AUTO-09),
+    /// one with a form queues its own (D5).
+    package func quickRun(_ subject: StartFormSubject) async throws -> AutomationRunLauncher.Outcome {
+        let hooks = callHooks(subject.id, dry: false) // a quick run is a run (QuickRunCatalog)
+        return try await launcher.run(subject, onSubmit: hooks.start, onAttemptEnd: hooks.end)
+    }
+
+    /// One start's bookkeeping: `start` counts its CLI call (or answers the
+    /// wait message while a change is on its way), `end` uncounts it. A
+    /// dry run the CLI took stays counted until its steps are read
+    /// (`dryRun` lets it go).
+    private func callHooks(
+        _ id: Int64,
+        dry: Bool,
+        reservation: Int? = nil
+    ) -> (start: @MainActor () -> String?, end: @MainActor (Bool) -> Void) {
+        var counted = false
+        let start: @MainActor () -> String? = { [weak self] in
+            guard let self else { return nil }
+            if let change = changes[id] { return Self.waitMessage(change) }
+            if let reservation { unreserve(id, reservation) } // the count takes over
+            if dry { dryRunCalls[id, default: 0] += 1 } else { runCalls[id, default: 0] += 1 }
+            counted = true
+            return nil
+        }
+        let end: @MainActor (Bool) -> Void = { [weak self] queued in
+            guard counted, !(dry && queued) else { return }
+            counted = false
+            self?.endCall(id, dry: dry)
+        }
+        return (start, end)
+    }
+
+    private func reserve(_ id: Int64, _ operation: Operation) -> Int {
+        nextReservation += 1
+        reservations[id] = Reservation(operation: operation, token: nextReservation)
+        return nextReservation
+    }
+
+    private func unreserve(_ id: Int64, _ token: Int) {
+        if reservations[id]?.token == token { reservations[id] = nil }
+    }
+
+    private func endCall(_ id: Int64, dry: Bool) {
+        if dry {
+            dryRunCalls[id] = max(0, (dryRunCalls[id] ?? 0) - 1)
+            if dryRunCalls[id] == 0 { dryRunCalls[id] = nil }
+        } else {
+            runCalls[id] = max(0, (runCalls[id] ?? 0) - 1)
+            if runCalls[id] == 0 { runCalls[id] = nil }
+        }
+    }
+
+    /// A start form's Run while `other` is on its way on the same automation.
+    nonisolated package static func waitMessage(_ other: Operation) -> String {
+        let what = switch other {
+        case .running: "run"
+        case .dryRunning: "dry run"
+        case .enabling: "turn on or off"
+        case .deleting: "delete"
+        case .cancelling: "cancel"
+        }
+        return "Wait for the \(what) to finish, then Run again."
+    }
+
+    /// The automation as it is now; nil when the database does not know it.
+    package func currentAutomation(_ id: Int64) async throws -> Automation? {
+        try await dbPool.read { db in try AutomationQueries.fetchAutomation(db, id: id) }
+    }
+
+    /// `.busy` (nothing sent) while anything is on its way on `id`, as the
+    /// card's disabled buttons show; a quick run is the one that may join a
+    /// run on its way (the CLI coalesces).
+    private func launchRun(_ id: Int64, snapshot: Automation?, rerunOf: Int64?) async -> AutomationCallResult {
+        guard busy[id] == nil else { return .busy }
+        let token = reserve(id, .running)
+        defer { unreserve(id, token) }
+        return await call { _ in
+            _ = try await self.launch(id, snapshot: snapshot, mode: .run, rerunOf: rerunOf, reservation: token)
+        }
     }
 
     /// Runs `automations dry-run` (the owner's click; it works for an
-    /// unconfirmed recipe too) and renders the returned run's steps.
+    /// unconfirmed recipe too), after its start form when it has one, and
+    /// renders the returned run's steps. The card shows "Dry run…" only
+    /// while a dry-run call is on its way: a form closed without Run, or a
+    /// call that ends while another is still on its way, never leaves it
+    /// stuck or overwrites a newer result.
     package func dryRun(_ id: Int64) async {
+        if launcher.bringOpenFormForward() { return }
         guard busy[id] == nil else { return }
-        busy[id] = .dryRunning
-        dryRuns[id] = .running
+        let token = reserve(id, .dryRunning)
+        defer { unreserve(id, token) }
         do {
-            let result = try await cli.dryRun(id)
-            // The run already happened (and spent its tokens): a failed read
-            // of its steps says so, so the owner does not pay for a retry.
-            do {
-                let runSteps = try await dbPool.read { db in try AutomationQueries.fetchSteps(db, runID: result.runID) }
-                dryRuns[id] = .done(
-                    runID: result.runID,
-                    lines: DryRunPresentation.lines(steps: runSteps),
-                    tokens: result.inputTokens + result.outputTokens,
-                    status: result.status
-                )
-            } catch {
-                dryRuns[id] = .failed(Self.stepsUnreadable(status: result.status,
-                                                           tokens: result.inputTokens + result.outputTokens,
-                                                           error: error))
+            if case let .dryRan(result) = try await launch(id, snapshot: nil, mode: .dryRun, rerunOf: nil,
+                                                           reservation: token) {
+                await showDryRun(result, of: id)
+                endCall(id, dry: true) // counted until its steps were read
             }
         } catch {
-            dryRuns[id] = .failed(Self.message(for: error))
+            dryRunResults[id] = .failed(Self.message(for: error))
         }
-        busy[id] = nil
         afterCLICall()
+    }
+
+    /// The run already happened (and spent its tokens): a failed read of
+    /// its steps says so, so the owner does not pay for a retry.
+    private func showDryRun(_ result: AutomationsCLI.DryRunResult, of id: Int64) async {
+        await beforeRead(.steps)
+        do {
+            let runSteps = try await dbPool.read { db in try AutomationQueries.fetchSteps(db, runID: result.runID) }
+            dryRunResults[id] = .done(
+                runID: result.runID,
+                lines: DryRunPresentation.lines(steps: runSteps),
+                tokens: result.inputTokens + result.outputTokens,
+                status: result.status
+            )
+        } catch {
+            dryRunResults[id] = .failed(Self.stepsUnreadable(status: result.status,
+                                                             tokens: result.inputTokens + result.outputTokens,
+                                                             error: error))
+        }
+    }
+
+    /// Runs `id` in `mode` through the launcher: its start form first when
+    /// the recipe has one (`snapshot`, else read now, never from a stale
+    /// list), a rerun's form prefilled from run `rerunOf`'s values. The
+    /// press's `reservation` holds the card through these reads; each CLI
+    /// call is then counted while on its way (`callHooks`), so the card is
+    /// never busy while only the form is up. An id the database does
+    /// not know runs without a form, and the CLI answers for it as before.
+    private func launch(
+        _ id: Int64,
+        snapshot: Automation?,
+        mode: StartFormSubject.Mode,
+        rerunOf: Int64?,
+        reservation: Int
+    ) async throws -> AutomationRunLauncher.Outcome {
+        await beforeRead(.automation)
+        let automation: Automation? = if let snapshot { snapshot } else { try await currentAutomation(id) }
+        let subject = automation.map { StartFormSubject(automation: $0, mode: mode) }
+            ?? StartFormSubject(id: id, name: "", lead: "", inputs: [], mode: mode)
+        var remembered: [String: StartFormValue]?
+        if let rerunOf, !subject.inputs.isEmpty {
+            remembered = try await dbPool.read { db in try AutomationQueries.fetchRuns(db, ids: [rerunOf]) }.first?.input
+        }
+        // A form up frees the card (the form gate holds further presses).
+        if !subject.inputs.isEmpty { unreserve(id, reservation) }
+        let hooks = callHooks(id, dry: mode == .dryRun, reservation: reservation)
+        return try await launcher.run(subject, rerunOf: rerunOf, remembered: remembered,
+                                      onSubmit: hooks.start, onAttemptEnd: hooks.end)
     }
 
     @discardableResult
@@ -855,7 +1038,7 @@ package final class AutomationsViewModel {
         grants[id] = nil
         details[id] = nil
         detailErrors[id] = nil
-        dryRuns[id] = nil
+        dryRunResults[id] = nil
         expandedAsNewest[id] = nil
         return result
     }
@@ -870,16 +1053,17 @@ package final class AutomationsViewModel {
         await perform(.cancelling, on: owner) { cli in try await cli.cancel(runID: runID) }
     }
 
-    /// One CLI call marked busy on `id`; `.busy` (nothing sent) while
-    /// another call on `id` is in flight. A failure leaves the list as it
-    /// was and puts the CLI's stderr in `lastError` and in `.failed`.
+    /// One change (turn on/off, delete, cancel) on `id`, exclusive: `.busy`
+    /// (nothing sent) while another change or any run or dry-run call on
+    /// `id` is on its way. A failure leaves the list as it was and puts the
+    /// CLI's stderr in `lastError` and in `.failed`.
     @discardableResult
     private func perform(
         _ operation: Operation, on id: Int64, _ body: (AutomationsCLI) async throws -> Void
     ) async -> AutomationCallResult {
         guard busy[id] == nil else { return .busy }
-        busy[id] = operation
-        defer { busy[id] = nil }
+        changes[id] = operation
+        defer { changes[id] = nil }
         return await call(body)
     }
 

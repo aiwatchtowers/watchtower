@@ -64,11 +64,17 @@ final class QuickRunCenterTests: XCTestCase {
         try await super.tearDown()
     }
 
-    private func make(_ runner: FakeCLIRunner) -> (QuickRunCenter, AutomationsViewModel) {
+    /// `presenter`: the start form panel of the runs' launcher (none: a
+    /// recipe with a form is refused, as where no panel can show it).
+    private func make(
+        _ runner: FakeCLIRunner,
+        presenter: StartFormPresenting? = nil
+    ) -> (QuickRunCenter, AutomationsViewModel) {
         let now = self.now
         let cli = AutomationsCLI(runner: runner)
         let vm = AutomationsViewModel(dbPool: pool, cli: cli, now: { now }, sleep: { _ in })
-        let center = QuickRunCenter(dbPool: pool, viewModel: vm, cli: cli, notifier: notifier)
+        vm.launcher = AutomationRunLauncher(cli: cli, presenter: presenter)
+        let center = QuickRunCenter(dbPool: pool, viewModel: vm, notifier: notifier)
         return (center, vm)
     }
 
@@ -326,5 +332,367 @@ final class QuickRunCenterTests: XCTestCase {
         try setStatus(runID, "timed_out")
         await center.checkWatched()
         XCTAssertEqual(notifier.notices.map(\.status), [.timedOut])
+    }
+
+    // MARK: - Start form (spec §3.1)
+
+    /// A `confirm: true` button recipe with a start form, as the indexer writes it.
+    private func insertFormRecipe() throws -> Int64 {
+        try pool.write { db in
+            let id = try TestDatabase.insertAutomation(db, slug: "report", name: "ACME report", triggerKind: "button",
+                                                       triggerSpec: #"{"button":{"label":"Report","confirm":true}}"#)
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?",
+                           arguments: [StartFormSample.inputsJSON, id])
+            return id
+        }
+    }
+
+    /// The form is the confirmation: no "Run …?" sheet first, one form, its
+    /// values sent as `--input`, and the run watched from where it started.
+    func testInputsRecipeRunsThroughForm() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let presenter = RecordingStartFormPresenter()
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+        }
+        let (center, _) = make(runner, presenter: presenter)
+        let report = try row(center, id)
+        XCTAssertTrue(report.asksFirst)
+        XCTAssertEqual(report.inputs.map(\.key), ["project", "days"])
+        let runID = try queueRun(id)
+
+        let outcome = await center.activate(report, origin: .palette)
+
+        XCTAssertEqual(outcome, .started(runID: runID))
+        XCTAssertNil(center.pendingConfirm, "no confirm sheet before the form")
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertEqual(presenter.presented.first?.subject.name, "ACME report")
+        XCTAssertEqual(runner.invocations,
+                       [["automations", "run", String(id), "--json", "--input", #"{"days":7,"project":"OPS"}"#]])
+        XCTAssertEqual(center.watched[runID], .init(automationID: id, name: "ACME report", origin: .palette))
+    }
+
+    func testInputsFormCancelledRunsNothing() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(runner, presenter: presenter)
+
+        let outcome = await center.activate(try row(center, id), origin: .palette)
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertEqual(presenter.presented.count, 1)
+        XCTAssertNil(center.lastError)
+        XCTAssertNil(center.pendingConfirm)
+        XCTAssertFalse(center.hasWatchedRuns)
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    private func setInputs(_ id: Int64, _ json: String) throws {
+        try pool.write { db in
+            try db.execute(sql: "UPDATE automations SET inputs_json = ? WHERE id = ?", arguments: [json, id])
+        }
+    }
+
+    /// A form added after the palette read its rows is honoured at ↩: the
+    /// form opens (and is the confirmation), never a bare run or a sheet.
+    func testFormAddedSinceTheListOpensIt() async throws {
+        let id = try insertFormRecipe()
+        try setInputs(id, "[]")
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(FakeCLIRunner(stdout: Self.runJSON(1)), presenter: presenter)
+        let stale = try row(center, id)
+        XCTAssertTrue(stale.inputs.isEmpty)
+        try setInputs(id, StartFormSample.inputsJSON)
+
+        let outcome = await center.activate(stale, origin: .palette)
+
+        XCTAssertEqual(outcome, .cancelled, "the form came up and was closed")
+        XCTAssertEqual(presenter.presented.map { $0.subject.inputs.map(\.key) }, [["project", "days"]])
+        XCTAssertNil(center.pendingConfirm, "the form is the confirmation")
+    }
+
+    /// A `confirm: true` recipe whose form was removed since still asks first.
+    func testFormRemovedSinceTheListStillAsksFirst() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(runner, presenter: presenter)
+        let stale = try row(center, id)
+        XCTAssertFalse(stale.inputs.isEmpty)
+        try setInputs(id, "[]")
+
+        let outcome = await center.activate(stale, origin: .palette)
+
+        XCTAssertEqual(outcome, .askFirst)
+        XCTAssertEqual(center.pendingConfirm?.inputs, [], "the sheet's Run runs the current recipe")
+        XCTAssertEqual(presenter.presented.count, 0)
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// D15: with a form up, a `confirm: true` row brings it forward — no
+    /// "Run …?" sheet over it.
+    func testOpenFormComesForwardBeforeAskFirst() async throws {
+        let formID = try insertFormRecipe()
+        let askID = try await pool.write { db in
+            try TestDatabase.insertAutomation(db, slug: "ask", name: "Ask", triggerKind: "button",
+                                              triggerSpec: #"{"button":{"label":"Ask","confirm":true}}"#)
+        }
+        let presenter = RecordingStartFormPresenter()
+        let (center, _) = make(FakeCLIRunner(stdout: Self.runJSON(1)), presenter: presenter)
+        let ask = try row(center, askID)
+        var second: QuickRunCenter.Outcome?
+        presenter.onPresent = { _, _ in second = await center.activate(ask, origin: .palette) }
+
+        _ = await center.activate(try row(center, formID), origin: .palette)
+
+        XCTAssertEqual(second, .cancelled)
+        XCTAssertEqual(presenter.broughtForward, 1)
+        XCTAssertNil(center.pendingConfirm)
+    }
+
+    /// A `confirm: true` recipe whose form this build cannot read is refused
+    /// up front: no "Run …?" question before the refusal.
+    func testUnreadableFormRefusedBeforeAskFirst() async throws {
+        let id = try insertFormRecipe()
+        try setInputs(id, #"[{"key":"x"}]"#)
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let (center, _) = make(runner, presenter: RecordingStartFormPresenter())
+        let report = try row(center, id)
+        XCTAssertTrue(report.formUnreadable)
+
+        let outcome = await center.activate(report, origin: .palette)
+
+        XCTAssertEqual(outcome, .refused(AutomationRunLauncher.formUnreadableMessage))
+        XCTAssertNil(center.pendingConfirm)
+        XCTAssertEqual(runner.invocations, [])
+    }
+
+    /// A palette or tray form's Run while a turn-off of the same automation
+    /// is on its way sends nothing: the form says to wait, Run works again.
+    func testFormRunWhileAChangeIsOnItsWayWaits() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        let gate = HeldCall()
+        runner.onRun = { args in
+            if args.count > 1, args[1] == "disable" { await gate.hold() }
+        }
+        let presenter = RecordingStartFormPresenter()
+        let (center, vm) = make(runner, presenter: presenter)
+        let report = try row(center, id)
+        var answer: String?
+        presenter.onPresent = { model, submit in
+            let toggle = Task { await vm.setEnabled(id, false) }
+            await gate.untilHeld()
+            model.setText("OPS", for: "project")
+            answer = await submit(model.payload())
+            await gate.release()
+            _ = await toggle.value
+        }
+
+        let outcome = await center.activate(report, origin: .tray)
+
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertTrue(answer?.hasPrefix("Wait for") ?? false, "got \(String(describing: answer))")
+        XCTAssertFalse(runner.invocations.contains { $0.count > 1 && $0[1] == "run" })
+    }
+}
+
+extension QuickRunCenterTests {
+    /// The automation is held only while one Run's CLI call is on its way:
+    /// after a refusal the form stays up with the automation free, and the
+    /// corrected retry in the same form runs.
+    func testRefusedFormRunFreesTheAutomationForTheRetry() async throws {
+        let id = try insertFormRecipe()
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1))
+        runner.shouldThrow = CLIRunnerError.nonZeroExit(code: 1, stderr: "the start form changed; run it again")
+        let presenter = RecordingStartFormPresenter()
+        let (center, vm) = make(runner, presenter: presenter)
+        let report = try row(center, id)
+        let runID = try queueRun(id)
+        var busyAfterRefusal: AutomationsViewModel.Operation?
+        var retry: String? = "not sent"
+        presenter.onPresent = { model, submit in
+            model.setText("OPS", for: "project")
+            _ = await submit(model.payload())
+            busyAfterRefusal = vm.busy[id]
+            runner.shouldThrow = nil
+            retry = await submit(model.payload())
+        }
+
+        let outcome = await center.activate(report, origin: .palette)
+
+        XCTAssertNil(busyAfterRefusal, "a refused attempt frees the automation")
+        XCTAssertNil(retry, "the retry ran")
+        XCTAssertEqual(outcome, .started(runID: runID))
+        XCTAssertNil(vm.busy[id])
+    }
+
+    /// A run already on its way (the card's) does not hold a palette run of
+    /// a recipe without a form: it reaches the CLI, which coalesces it (AUTO-09).
+    func testRunInFlightLetsAFormlessQuickRunCoalesce() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "digest", name: "Digest") }
+        let runner = FakeCLIRunner(stdout: Self.runJSON(1, coalesced: true))
+        let gate = HeldCall()
+        runner.onRun = { args in
+            if args.count > 1, args[1] == "run" { await gate.holdFirst() }
+        }
+        let (center, vm) = make(runner)
+        let digest = try row(center, id)
+        let card = Task { await vm.runNow(id) }
+        await gate.untilHeld()
+        XCTAssertEqual(vm.busy[id], .running)
+
+        let outcome = await center.activate(digest, origin: .palette)
+        await gate.release()
+        _ = await card.value
+
+        XCTAssertEqual(outcome, .coalesced(runID: 1))
+        XCTAssertEqual(runner.invocations.filter { $0.count > 1 && $0[1] == "run" }.count, 2)
+        XCTAssertNil(center.lastError)
+    }
+}
+
+extension QuickRunCenterTests {
+    /// A card run and a palette run of the same recipe overlap: the card is
+    /// busy until the last of the two calls ends, whichever ends first.
+    func testOverlappingRunsKeepTheCardBusyUntilTheLastEnds() async throws {
+        for cardEndsFirst in [true, false] {
+            let id = try await pool.write { db in
+                try TestDatabase.insertAutomation(db, slug: "digest-\(cardEndsFirst)", name: "Digest")
+            }
+            let runner = FakeCLIRunner(stdout: Self.runJSON(1, coalesced: true))
+            let gates = CallGates()
+            runner.onRun = { args in
+                if args.count > 1, args[1] == "run" { await gates.hold() }
+            }
+            let (center, vm) = make(runner)
+            let digest = try row(center, id)
+            let card = Task { await vm.runNow(id) }
+            let palette = Task<QuickRunCenter.Outcome?, Never> {
+                guard await Self.arrived(1, at: gates, unless: { _ = await card.value }) else { return nil }
+                return await center.activate(digest, origin: .palette)
+            }
+            guard await Self.arrived(2, at: gates, unless: { _ = await card.value }, { _ = await palette.value }) else {
+                XCTFail("both calls should reach the CLI (card ends first: \(cardEndsFirst))")
+                await gates.releaseAll()
+                _ = await card.value
+                _ = await palette.value
+                return
+            }
+            XCTAssertNotNil(vm.busy[id])
+
+            let (first, second): (Int, Int) = cardEndsFirst ? (0, 1) : (1, 0)
+            await gates.release(first)
+            if cardEndsFirst { _ = await card.value } else { _ = await palette.value }
+            XCTAssertNotNil(vm.busy[id], "one call still on its way (card ends first: \(cardEndsFirst))")
+            await gates.release(second)
+            if cardEndsFirst { _ = await palette.value } else { _ = await card.value }
+            XCTAssertNil(vm.busy[id], "both ended (card ends first: \(cardEndsFirst))")
+        }
+    }
+
+    /// True once `calls` calls reached the gates; false as soon as one of
+    /// `tasks` ended before that (a call that never comes) — no clock.
+    private static func arrived(
+        _ calls: Int, at gates: CallGates, unless tasks: (@Sendable () async -> Void)...
+    ) async -> Bool {
+        for ended in tasks {
+            Task {
+                await ended()
+                await gates.wakeWaiters()
+            }
+        }
+        await gates.untilHeld(calls)
+        return await gates.arrived >= calls
+    }
+}
+
+/// Holds every call; `release(n)` lets the n-th (from 0) through, and
+/// `untilHeld(k)` returns once k calls wait — signals, no clock.
+private actor CallGates {
+    private var held: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var released: Set<Int> = []
+    private var count = 0
+    private var gaveUp = false
+    private var waiters: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    func hold() async {
+        let index = count
+        count += 1
+        guard !released.contains(index) else { return }
+        await withCheckedContinuation { continuation in
+            held[index] = continuation
+            let ready = waiters.filter { count >= $0.0 }
+            waiters.removeAll { count >= $0.0 }
+            ready.forEach { $0.1.resume() }
+        }
+    }
+
+    func untilHeld(_ calls: Int) async {
+        guard !gaveUp, held.count + released.count < calls else { return }
+        await withCheckedContinuation { waiters.append((calls, $0)) }
+    }
+
+    func release(_ index: Int) {
+        released.insert(index)
+        held.removeValue(forKey: index)?.resume()
+    }
+
+    /// How many calls reached `hold()`.
+    var arrived: Int { count }
+
+    /// Lets every `untilHeld` return, now and later (a call that will
+    /// never come).
+    func wakeWaiters() {
+        gaveUp = true
+        let ready = waiters
+        waiters.removeAll()
+        ready.forEach { $0.1.resume() }
+    }
+
+    /// Lets every call through, held now or later (a failed test's cleanup).
+    func releaseAll() {
+        released.formUnion(0..<(count + 2))
+        let all = held
+        held.removeAll()
+        all.values.forEach { $0.resume() }
+    }
+}
+
+/// One held CLI call: `hold()` waits until `release()`; `untilHeld()`
+/// returns once a call waits — signals, no clock.
+private actor HeldCall {
+    private var held: CheckedContinuation<Void, Never>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var released = false
+    private var calls = 0
+
+    /// Holds only the first call; later ones go straight through.
+    func holdFirst() async {
+        calls += 1
+        if calls == 1 { await hold() }
+    }
+
+    func hold() async {
+        guard !released else { return }
+        await withCheckedContinuation { continuation in
+            held = continuation
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
+    }
+
+    func untilHeld() async {
+        guard held == nil else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        held?.resume()
+        held = nil
     }
 }
