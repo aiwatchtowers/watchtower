@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import WatchtowerE2ETesting
 import XCTest
 @testable import WatchtowerSync
@@ -512,52 +513,81 @@ final class KeptChatsTests: XCTestCase {
 
     // MARK: - Follow-up
 
-    /// A frozen hub's index pass (`keepsChats: false`) still indexes, but keeps no chat and opens no candidate.
-    func testAnIndexPassThatKeepsNoChatsLeavesTheKeptTablesEmpty() async throws {
+    /// After `dropAllKeptChats` the store keeps no chat, whoever writes next (a fetch in flight at the freeze): a
+    /// chat deleted unindexed is not stashed, a pending chat is indexed but not kept.
+    func testAfterTheDropTheStoreKeepsNoChat() async throws {
         let (store, keys) = try lockedStore()
         let sealed = try await seal([chat("s1"), chat("gone", text: "other")])
         try store.apply(batch([sealed[0]], token: 1))
+        try store.dropAllKeptChats()
         try store.apply(batch([sealed[1]], token: 2))
         try store.apply(batch([], deleted: [sealed[1].recordName], token: 3))
-        try store.dropAllKeptChats()
         keys.isLocked = false
 
-        let indexed = try store.indexPending(keepsChats: false)
+        let indexed = try store.indexPending()
         XCTAssertEqual(indexed.map(\.recordName), [SliceKind.sessionChat.recordName(id: "s1")], "the row is still indexed")
         XCTAssertEqual(try keptCount(store), 0)
         XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
     }
 
-    /// A reader holding a snapshot keeps the TRUNCATE checkpoint busy: the rows still go, nothing throws, and the
-    /// call says the WAL was not truncated; with the reader gone it is.
-    func testABusyCheckpointStillDropsTheRowsAndReportsIt() async throws {
+    /// A reader holding a snapshot keeps the TRUNCATE checkpoint busy: the rows still go, nothing throws, the call
+    /// says the WAL was not truncated, and a deferred try (through `keptCheckpointSleep`) truncates it once the
+    /// reader is gone.
+    func testABusyCheckpointStillDropsTheRowsAndTruncatesLater() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kept-busy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("replica.sqlite").path
         let clock = now
-        let store = try ReplicaStore(path: path, opener: TestE2E.opener()) { clock.value }
+        let gate = AsyncStream.makeStream(of: Void.self)
+        let sleeps = OSAllocatedUnfairLock(initialState: [Duration]())
+        let sleep: @Sendable (Duration) async -> Void = { duration in
+            sleeps.withLock { $0.append(duration) }
+            var gates = gate.stream.makeAsyncIterator()
+            _ = await gates.next()
+        }
+        let store = try ReplicaStore(
+            path: path, opener: TestE2E.opener(), keptChatsClock: { clock.value }, keptCheckpointSleep: sleep)
         try await keep(store, [chat("s1")], token: 1)
+
         // Another connection reads inside a transaction on its own thread and holds it until released.
         let reader = try DatabaseQueue(path: path)
         let reading = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let finished = DispatchSemaphore(value: 0)
+        let readerError = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
         DispatchQueue.global().async {
-            try? reader.read { db in
-                _ = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM kept_chats")
+            defer { finished.signal() }
+            do {
+                try reader.read { db in
+                    defer { release.wait() }
+                    _ = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM kept_chats")
+                    reading.signal()
+                }
+            } catch {
+                readerError.withLock { $0 = error }
                 reading.signal()
-                release.wait()
             }
-            finished.signal()
         }
-        reading.wait()
-        let truncated = try store.dropAllKeptChats()
-        release.signal()
-        finished.wait()
-        XCTAssertFalse(truncated, "a reader holds the WAL")
+        XCTAssertEqual(reading.wait(timeout: .now() + 30), .success, "the reader never started")
+        let truncated: Bool
+        do {
+            defer { release.signal() }
+            XCTAssertNil(readerError.withLock { $0 })
+            truncated = try store.dropAllKeptChats()
+        }
+        XCTAssertEqual(finished.wait(timeout: .now() + 30), .success, "the reader never ended")
+        XCTAssertNil(readerError.withLock { $0 })
+        XCTAssertFalse(truncated, "a reader held the WAL")
         XCTAssertEqual(try keptCount(store), 0, "the rows go anyway")
         try reader.close()
-        XCTAssertTrue(try store.dropAllKeptChats())
+
+        let task = try XCTUnwrap(store.deferredWALTruncation.withLock { $0 }, "no deferred truncation")
+        gate.continuation.yield()
+        let later = await task.value
+        XCTAssertTrue(later, "the deferred try truncated the WAL")
+        XCTAssertEqual(sleeps.withLock { $0 }, [.seconds(1)])
+        let walSize = (try? FileManager.default.attributesOfItem(atPath: path + "-wal")[.size] as? Int) ?? 0
+        XCTAssertEqual(walSize, 0, "the WAL is empty")
     }
 }

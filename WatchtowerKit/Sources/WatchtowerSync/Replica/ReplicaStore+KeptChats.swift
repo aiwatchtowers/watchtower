@@ -27,8 +27,12 @@ public enum KeptChats {
     public static let maxAge: TimeInterval = 7 * 24 * 60 * 60
     /// At most this many deleted-before-indexed envelopes wait for an index pass; the oldest go first.
     static let maxCandidates = 100
-    /// How many times `dropAllKeptChats` tries a TRUNCATE checkpoint that a reader blocks.
+    /// How many times `dropAllKeptChats` tries a TRUNCATE checkpoint that a reader blocks, back to back.
     static let checkpointAttempts = 3
+    /// Then how many deferred tries follow, 1 s, 2 s, 4 s … apart (`keptCheckpointSleep`).
+    static let deferredCheckpointTries = 6
+    /// The `replica_meta` key of the latch `dropAllKeptChats` sets: this replica keeps no chat any more.
+    static let stoppedKey = "kept_chats_stopped"
     /// The slice kind that is kept.
     static let kind = SliceKind.sessionChat.rawValue
 }
@@ -135,6 +139,12 @@ extension ReplicaStore {
         return KeptChatStamp(epoch: UInt32(truncatingIfNeeded: row["epoch"] as Int64), seq: row["seq"])
     }
 
+    /// How long a kept copy stamped `keptAt` has left inside `KeptChats.maxAge` by the store's clock (0 or less:
+    /// expired, as its read would say).
+    public func keptChatRemaining(keptAt: Date) -> TimeInterval {
+        keptAt.addingTimeInterval(KeptChats.maxAge).timeIntervalSince(keptChatsClock())
+    }
+
     /// Whether a kept copy stamped `keptAt` is past `KeptChats.maxAge` by the store's clock (what its read would say).
     public func keptChatIsExpired(keptAt: Date) -> Bool {
         keptAt < keptChatsClock().addingTimeInterval(-KeptChats.maxAge)
@@ -151,24 +161,53 @@ extension ReplicaStore {
         }
     }
 
-    /// Deletes every kept chat and every waiting candidate, then checkpoints the WAL (TRUNCATE) so no envelope stays
-    /// in it: the hub was frozen (the Mac removed this phone or revoked its keybox), and FEED-06's copy leaves with
-    /// the hub's data. A checkpoint that a reader blocks (the pragma's `busy` column, not an error) is tried
-    /// `checkpointAttempts` times and then logged; the rows are deleted either way (the cells are zeroed,
-    /// `secure_delete`) and a later checkpoint empties the WAL. Returns whether the WAL was truncated.
+    /// Stops keeping chats for good and deletes every kept chat and waiting candidate, in one transaction, then
+    /// checkpoints the WAL (TRUNCATE) so no envelope stays in it: the hub was frozen (the Mac removed this phone or
+    /// revoked its keybox), and FEED-06's copy leaves with the hub's data. The latch (`replica_meta`) is read inside
+    /// every write that keeps or stashes a chat, so a fetch still in flight keeps nothing after it.
+    ///
+    /// A checkpoint that a reader blocks (the pragma's `busy` column, not an error) is tried `checkpointAttempts`
+    /// times, then again later in the background (`deferredCheckpointTries`, spaced by `keptCheckpointSleep`); the
+    /// rows are deleted either way (their cells zeroed, `secure_delete`). Returns whether the WAL was truncated now.
     @discardableResult
     public func dropAllKeptChats() throws -> Bool {
         try writer.write { db in
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO replica_meta (key, value) VALUES (?, '1')", arguments: [KeptChats.stoppedKey])
             try db.execute(sql: "DELETE FROM kept_chats; DELETE FROM kept_candidates")
         }
+        if try truncateWAL() { return true }
+        logger.notice("kept chats dropped; the WAL checkpoint is busy (a reader), it is tried again later")
+        let task = Task.detached { [self] () -> Bool in
+            for step in 0..<KeptChats.deferredCheckpointTries {
+                await keptCheckpointSleep(.seconds(1 << step))
+                if Task.isCancelled { return false }
+                if (try? truncateWAL()) == true { return true }
+            }
+            logger.error("kept chats dropped; the WAL checkpoint stayed busy, the next checkpoint empties it")
+            return false
+        }
+        deferredWALTruncation.withLock {
+            $0?.cancel()
+            $0 = task
+        }
+        return false
+    }
+
+    /// One round of TRUNCATE checkpoints, back to back; whether one went through.
+    private func truncateWAL() throws -> Bool {
         for _ in 0..<KeptChats.checkpointAttempts {
             let busy = try writer.writeWithoutTransaction { db in
                 try Int.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") ?? 0
             }
             if busy == 0 { return true }
         }
-        logger.notice("kept chats dropped; the WAL checkpoint stayed busy (a reader), the next one empties it")
         return false
+    }
+
+    /// The latch `dropAllKeptChats` set: read inside the write that would keep or stash a chat.
+    static func keptChatsStopped(in db: Database) throws -> Bool {
+        try String.fetchOne(db, sql: "SELECT value FROM replica_meta WHERE key = ?", arguments: [KeptChats.stoppedKey]) != nil
     }
 
     /// Stashes the envelope of a record deleted before it was ever indexed: its name and kind are unknown until it
@@ -177,6 +216,7 @@ extension ReplicaStore {
     /// place under the cap. Ciphertext only; `modified_at` is capped at `now` so a hub clock ahead cannot outlive
     /// the age limit.
     static func stashIfUnindexed(wireName: String, now: Double, in db: Database) throws {
+        guard try !keptChatsStopped(in: db) else { return }
         guard let row = try Row.fetchOne(
             db,
             sql: """
@@ -242,7 +282,7 @@ extension ReplicaStore {
         modifiedAt: Double,
         in db: Database
     ) throws {
-        guard kind == KeptChats.kind else { return }
+        guard kind == KeptChats.kind, try !Self.keptChatsStopped(in: db) else { return }
         if let kept = try Row.fetchOne(db, sql: "SELECT epoch, seq FROM kept_chats WHERE record_name = ?", arguments: [plainName]) {
             let keptVersion = (UInt32(truncatingIfNeeded: kept["epoch"] as Int64), UInt64(bitPattern: kept["seq"] as Int64))
             let newVersion = (UInt32(truncatingIfNeeded: epoch), UInt64(bitPattern: seq))
