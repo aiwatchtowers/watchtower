@@ -398,3 +398,29 @@ func TestShippedSkills_CreateAutomationHasWatchSection(t *testing.T) {
 		}
 	}
 }
+
+// TestShippedSkills_CreateAutomationHasStartFormSection: the authoring skill
+// teaches the start form (`inputs:`), how the script reads it and the default
+// a scheduled recipe needs (#2683, spec §5).
+func TestShippedSkills_CreateAutomationHasStartFormSection(t *testing.T) {
+	var body string
+	for _, s := range Shipped() {
+		if s.Name == "create-automation" {
+			body = s.Content
+		}
+	}
+	_, section, ok := strings.Cut(body, "\n## Start form\n")
+	if !ok {
+		t.Fatal(`create-automation lacks "## Start form"`)
+	}
+	section, _, _ = strings.Cut(section, "\n## ")
+	for _, want := range []string{
+		"inputs:", "trigger.input", "give it a default",
+		"`text`", "`textarea`", "`select`", "`toggle`", "`number`",
+		"4 KiB", "16 KiB", "10 fields", `["7", "14"]`,
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("create-automation's Start form section lacks %q", want)
+		}
+	}
+}

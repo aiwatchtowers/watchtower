@@ -5,9 +5,10 @@ import Foundation
 /// recipe.go`), every string a YAML double-quoted scalar; `splice` swaps the
 /// leading `---…---` block of a recipe and keeps the rest byte-identical.
 /// Comments inside the old frontmatter are not kept (v1 limit, said in the
-/// form, under its fields). Go parses what `render` writes: the shared fixture
-/// `internal/automations/testdata/recipes/swift_written.md` is pinned on both
-/// sides (`RecipeFrontmatterTests`, `TestRecipe_ParsesSwiftWrittenFrontmatter`).
+/// form, under its fields), except inside its `artifacts:` and `inputs:`,
+/// which `splice` carries over verbatim. Go parses what `render` writes: the
+/// shared fixture `internal/automations/testdata/recipes/swift_written.md` is
+/// pinned on both sides (`RecipeFrontmatterTests`, `TestRecipe_ParsesSwiftWrittenFrontmatter`).
 package struct RecipeFrontmatter: Equatable, Sendable {
     package enum Trigger: Equatable, Sendable {
         case schedule(String)
@@ -177,12 +178,49 @@ package struct RecipeFrontmatter: Equatable, Sendable {
 
     /// `recipeText` with its leading frontmatter block replaced by
     /// `render(f)`; the bytes after the closing `---` line are kept as they
-    /// are. A text without a frontmatter block gets one in front.
+    /// are. The old block's `artifacts:` and `inputs:` (the start form), which
+    /// the form does not edit, are carried over verbatim before the closing
+    /// `---`. A text without a frontmatter block gets one in front.
     package static func splice(_ f: Self, into recipeText: String) -> String {
         var f = f
         if f.summary == nil { f.summary = summary(in: recipeText) }
         guard let end = frontmatterEnd(recipeText) else { return render(f) + recipeText }
-        return render(f) + recipeText[end...]
+        let kept = keptKeys(in: recipeText[..<end])
+        let rendered = render(f)
+        guard !kept.isEmpty else { return rendered + recipeText[end...] }
+        return String(rendered.dropLast("---\n".count)) + kept + "---\n" + recipeText[end...]
+    }
+
+    /// Top-level keys `splice` carries over from the old frontmatter.
+    private static let keptKeyNames = ["artifacts", "inputs"]
+
+    /// The `artifacts:`/`inputs:` key lines of a frontmatter block with their
+    /// continuation lines (indented, list items written at column 0, comments
+    /// and blank lines inside), each `\n`-terminated. Blank and column-0
+    /// comment lines after a key's last value line belong to the next key and
+    /// stay out.
+    private static func keptKeys(in block: Substring) -> String {
+        // Split on "\n" alone (a CRLF line keeps its "\r"): a Substring split
+        // would see "\r\n" as one Character and never split it.
+        var lines = block.components(separatedBy: "\n").dropFirst()
+        if lines.last?.isEmpty == true { lines = lines.dropLast() }
+        var out: [String] = []
+        var pending: [String] = []
+        var keeping = false
+        for line in lines.dropLast() {
+            let first = line.first
+            if line.allSatisfy(\.isWhitespace) || first == "#" {
+                if keeping { pending.append(line) }
+            } else if first == " " || first == "\t" || first == "-" {
+                if keeping { out += pending + [line] }
+                pending = []
+            } else {
+                pending = []
+                keeping = keptKeyNames.contains { line.hasPrefix($0 + ":") }
+                if keeping { out.append(line) }
+            }
+        }
+        return out.map { $0 + "\n" }.joined()
     }
 
     /// The top-level `summary:` of the recipe's frontmatter (double-quoted,

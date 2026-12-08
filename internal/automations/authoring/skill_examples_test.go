@@ -78,6 +78,41 @@ func TestCreateAutomationSkill_ExamplesParse(t *testing.T) {
 	}
 }
 
+// TestCreateAutomationSkill_StartFormExampleParses: the Start form section's
+// example is a manual recipe whose form has a select, a textarea, a toggle
+// and a number, and whose script reads trigger.input (#2683, spec §5).
+func TestCreateAutomationSkill_StartFormExampleParses(t *testing.T) {
+	found := false
+	for _, block := range markdownBlocks(createAutomationBody(t)) {
+		if !strings.Contains(block, "\ninputs:\n") {
+			continue
+		}
+		found = true
+		r, err := automations.ParseRecipe("example", []byte(block), automations.Scope{Kind: automations.ScopePersonal})
+		if err != nil {
+			t.Fatalf("the start form example does not parse: %v\n%s", err, block)
+		}
+		if r.Trigger.Kind != automations.TriggerManual {
+			t.Errorf("trigger = %q, want manual", r.Trigger.Kind)
+		}
+		types := map[automations.InputType]bool{}
+		for _, f := range r.Inputs {
+			types[f.Type] = true
+		}
+		for _, want := range []automations.InputType{automations.InputSelect, automations.InputTextarea, automations.InputToggle, automations.InputNumber} {
+			if !types[want] {
+				t.Errorf("the start form example has no %s field", want)
+			}
+		}
+		if !strings.Contains(block, "trigger.input.") {
+			t.Error("the start form example's script does not read trigger.input")
+		}
+	}
+	if !found {
+		t.Fatal("the skill has no example recipe with inputs:")
+	}
+}
+
 func TestCreateAutomationSkill_NamesBothTools(t *testing.T) {
 	body := createAutomationBody(t)
 	for _, want := range []string{"draft_automation", "save_automation", "before `save_automation`"} {

@@ -74,6 +74,45 @@ final class RecipeFrontmatterTests: XCTestCase {
         XCTAssertNil(RecipeFrontmatter.block(in: "---\nname: never closed\n"))
     }
 
+    /// A Form-segment save carries the keys the form does not render —
+    /// `artifacts:` and the start form's `inputs:` — through verbatim, nested
+    /// lists and comments included, before the closing `---` (spec §5).
+    func testSpliceKeepsInputsAndArtifacts() {
+        let artifacts = "artifacts: living\n"
+        let inputs = """
+        inputs:
+          # the project the report is about
+          - key: project
+            label: "Project"
+            type: select
+            options: ["ACME", "Globex"]
+            default: "ACME"
+
+          - key: note
+            label: Note
+            type: textarea
+        """ + "\n"
+        let unindented = "inputs:\n- key: days\n  label: Days\n  type: number\n  min: 1\n"
+        let original = "---\n" + artifacts + "name: Old\n" + inputs
+            + "# a comment above the next key\ntrigger:\n  manual: true\n---\n" + Self.body
+        let spliced = RecipeFrontmatter.splice(Self.sample, into: original)
+        let rendered = RecipeFrontmatter.render(Self.sample)
+        XCTAssertEqual(spliced, String(rendered.dropLast("---\n".count)) + artifacts + inputs + "---\n" + Self.body)
+        XCTAssertEqual(keys(String(RecipeFrontmatter.block(in: spliced) ?? ""), indent: 0),
+                       keys(rendered, indent: 0) + ["artifacts", "inputs"])
+
+        let flat = "---\nname: Old\n" + unindented + "trigger:\n  manual: true\n---\n" + Self.body
+        XCTAssertEqual(RecipeFrontmatter.splice(Self.sample, into: flat),
+                       String(rendered.dropLast("---\n".count)) + unindented + "---\n" + Self.body)
+
+        let crlf = "---\r\nname: Old\r\nartifacts: living\r\ntrigger:\r\n  manual: true\r\n---\r\n" + Self.body
+        XCTAssertEqual(RecipeFrontmatter.splice(Self.sample, into: crlf),
+                       String(rendered.dropLast("---\n".count)) + "artifacts: living\r\n---\n" + Self.body)
+
+        // A second splice keeps them once, not twice.
+        XCTAssertEqual(RecipeFrontmatter.splice(Self.sample, into: spliced), spliced)
+    }
+
     func testQuotesSpecialCharacters() {
         var f = Self.sample
         f.name = "a: b # c"

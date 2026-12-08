@@ -101,6 +101,7 @@ Rules the parser enforces (a violation makes the recipe not runnable):
 | `missed` | `run_once` (default) or `skip`; only meaningful for `schedule` |
 | `concurrency` | integer 1 to 4, default 1 |
 | `artifacts` | `feed` (default: every run files new cards) or `living` (one card per key, kept current; see "Living cards"); `living` needs `outputs: [inbox]` and `concurrency: 1` |
+| `inputs` | optional start form the owner fills before a run; see "Start form" |
 | `permissions` | list, default empty; grammar below |
 | `outputs` | list from `inbox`, `briefing`, `report`, `target`, `slack`, default empty; the only gate for `output.*` |
 | `budget` | `{tokens, minutes}`, default `{tokens: 50000, minutes: 5}`; `1000 <= tokens <= 2000000` (input plus output tokens across `llm` calls), `1 <= minutes <= 60`; budgets are TOKENS, never dollars: a `usd` key is a parse error |
@@ -351,6 +352,94 @@ that is always current, instead of a new card every half hour.
   `output.remove` of the same key wins.
 - Choose living when the owner wants a view that stays current, feed when
   they want a record of each run (a daily summary, a weekly report).
+
+## Start form
+
+When the owner wants to choose something each time they start the automation
+("ask me which project", "let me add a note", "how many days back?"), give the
+recipe a start form: an `inputs:` list in the frontmatter. Run now, the card
+button and the keyboard launcher then open the form first, and the run gets
+the values. Do not add a form the owner did not ask for, and never ask for a
+value the script can find on its own.
+
+Each field is a map:
+
+| Key | Rule |
+|---|---|
+| `key` | required; a lowercase letter, then lowercase letters, digits or `_`, at most 32 characters; unique in the form |
+| `label` | required; what the form shows, 1 to 60 characters on one line |
+| `type` | required; `text` (one line), `textarea` (keeps newlines), `select` (one of `options`), `toggle` (true or false), `number` |
+| `options` | `select` only, and required there: 1 to 20 options, each a quoted string of 1 to 80 characters on one line, no repeats. Quote numbers too: `options: [7, 14]` is refused, write `options: ["7", "14"]` |
+| `default` | optional; it must fit the type: a quoted string for `text`, `textarea` and `select` (for a select, one of `options`), `true` or `false` for a `toggle` (a toggle without one defaults to `false`), a number for a `number` (within `min`/`max`) |
+| `required` | optional, `true` or `false` (default `false`); the form will not start a run while a required field is empty, and an empty text counts as empty. A `toggle` always has a value: never mark it required |
+| `min`, `max` | `number` only, optional bounds |
+
+Limits: at most 10 fields; a text value is at most 4 KiB (4096 bytes, so
+fewer characters in a non-Latin script); all of a form's values together, the
+defaults included, at most 16 KiB. Unknown field keys are a parse error. A
+built-in automation cannot have a start form.
+
+The script reads the values as `trigger.input.<key>`: a string for `text`,
+`textarea` and `select`, a boolean for `toggle`, a number for `number`. An
+optional field the owner left empty that has no default is absent, so read it
+with a fallback: `trigger.input.note ?? ""`. A recipe without `inputs:` has no
+`trigger.input` at all. A dry run (`draft_automation`) uses the defaults.
+
+A form also works with a `schedule`, `event` or `sync` trigger: Run now opens
+the form, and the triggered runs use the defaults, since no one is there to
+fill it. So on those triggers every required field needs a default; without
+one the parser refuses the recipe with "a scheduled run has no one to fill
+<key>; give it a default".
+
+````markdown
+---
+name: Weekly project report
+summary: A project's week, for the project you pick
+trigger:
+  manual: true
+inputs:
+  - key: project
+    label: Project
+    type: select
+    options: ["ACME", "WIDGET"]
+    default: "ACME"
+    required: true
+  - key: focus
+    label: Anything to focus on
+    type: textarea
+  - key: days
+    label: Days to look back
+    type: number
+    default: 7
+    min: 1
+    max: 30
+  - key: briefing
+    label: Also put a short version in the briefing
+    type: toggle
+permissions:
+  - jira:read@*
+  - llm:strong
+outputs: [report, briefing]
+budget: { tokens: 120000, minutes: 10 }
+---
+Asks for a project, an optional focus and how many days back, then writes the
+project's report.
+
+```js
+const project = trigger.input.project;
+const focus = trigger.input.focus ?? "";
+const issues = tool("list_jira_issues", { project: project, limit: 200 });
+const report = llm(
+  "Write a short report on the last " + trigger.input.days + " days of this project: what moved, what is blocked, what is at risk. Name issue keys." +
+    (focus ? " The owner asks you to focus on: " + focus : ""),
+  { input: issues, tier: "strong" }
+);
+output.report({ title: project + " report", body: report });
+if (trigger.input.briefing) {
+  output.briefing({ title: project + " this week", body: report });
+}
+```
+````
 
 ## Designing the look
 
