@@ -206,18 +206,17 @@ review rounds, criteria it serves, changes) · Merging (Project ›) · Journal 
 (Inbox → Watchman filtered by session — a new `session` filter on
 `WatchmanJournalQueries.nights`) · Report ›.
 
-**A session armed without a goal.** Sessions armed before this feature, or with
-the old `watchman arm --session N` flags (kept for scripts), may have no goal
-and no target. For them: the strip button reads `◈ Watchman · since HH:MM ▾`;
-the pane shows the Watchman view with the panel's Goal row as "No goal yet ·
-Set goal…" and, instead of the chat, one card "Set a goal and criteria so
-Watchman knows when it is done" with Set goal… (the sheet's goal part; Save runs
-`HandOver` keeping the existing arming, creating the target when absent, D2a).
-Until a goal exists: no chat, no decision lines (the twin's items stay in the
-journal only), no judge, no goal reached — the session behaves as phase 2 does
-today. D15 binds only hand-overs that carry a goal; it does not refuse the old
-flags. Undo of a Take back re-arms the same session, whose target and goal are
-untouched, so Undo never makes a session goal-less.
+**A session armed without a goal** exists only from before this feature
+(arming rows written by phase 2). No new path makes one: `watchman arm` without
+`--hand-over-file` is refused when the session's target has no goal ("Hand over
+needs a goal and a criterion"), and Undo re-arms a session whose target keeps
+its goal. A legacy goal-less session keeps today's phase 2 look on both the Mac
+and the phone — the strip's `◈ Watchman · since HH:MM ▾` button over the
+terminal or workchat, today's `WorkchatView` on the phone — and its ▾ menu (the
+◈ sheet on the phone) has Goal and criteria…, which opens the approved hand-over
+sheet; its Save runs `HandOver` keeping the arming (creating the target when
+absent, D2a), and from then on the session has the Watchman view. Until then:
+no chat, no decision lines, no judge — exactly phase 2. No new screen.
 
 **Take back** (menu) → `TakeBack`; the strip and pane return; a toast
 "Session is yours · Undo" for 8 s; Undo runs `watchman arm --session N` with
@@ -330,6 +329,7 @@ Grep done for every file and function this spec changes.
 | `TestWATCHMAN06_NoActingImports` (watchman/guard_test.go:166) | no — the new code is in `internal/watchmangoal` | — |
 | `TestWATCHMAN03_SourcesAreOwnerOnly` | no — decision lines in chat do not feed precedents; OK still writes `watchman_items.feedback` | extend to assert a chat OK lands in the journal row |
 | `TestWATCHMAN01_*` | no — hard limits unchanged; goal reached never merges, it only reads the merge state | — |
+| `cmd/watchman_arming_test.go` tests that arm a session or target without a goal | yes — `arm` without a goal is now refused | the fixtures set a goal first (`watchmangoal.Set`) or use `--hand-over-file`; the refusal gets its own test |
 | `TestWatchmanArm_JSONKeysPinned` (cmd) | yes, if the arm JSON gains `goal` | update the pinned keys with the new key (additive) |
 | `TestWatchmanInstruct_RefusedUnderAgent` and arm/disarm refusals | no | add the same for `goal set` |
 | `TestProj14_*` (sessionreport) | no — `Progress` lives outside `sessionreport` and only reads | — |
@@ -358,7 +358,7 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 | Unchanged criteria keep verdicts; changed ones reset | `TestGoalSet_KeepsVerdictOfUnchangedCriterion` |
 | Judge CAS on revision | `TestJudge_OwnerEditMidRunWins` |
 | Evidence refs are checked | `TestJudge_MissingEvidenceStaysOpen` |
-| A goal-less armed session: no chat, no decision lines, no judge; Set goal… creates the target and the goal | `TestDecisionLine_SkippedWithoutGoal`, `TestHandOver_GoalForArmedGoallessSession`, `WatchmanViewTests.testGoallessShowsSetGoalCard` |
+| `arm` without a goal is refused; a legacy goal-less session keeps the phase 2 look, no decision lines, no judge; Goal and criteria… gives it a goal | `TestWatchmanArm_RefusedWithoutGoal`, `TestDecisionLine_SkippedWithoutGoal`, `TestHandOver_GoalForArmedGoallessSession`, `WorkbenchSessionStripTests.testLegacyGoallessKeepsPhase2Pane` |
 | `reached_at` set by goal reached, cleared by an owner write | `TestGoalReached_SetsReachedAt`, `TestGoalSet_ClearsReachedAt` |
 | Judge cap 12 a day; a success resets failures | `TestJudge_DailyCap`, `TestJudge_SuccessResetsFailures` |
 | Judge failure writes nothing, third shows the banner | `TestJudge_FailureWritesNothing`, `TestJudge_ThirdFailureFlags` |
