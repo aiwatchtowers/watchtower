@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,6 +12,7 @@ import (
 	"watchtower/internal/automations"
 	"watchtower/internal/db"
 	"watchtower/internal/inboxfeed"
+	"watchtower/internal/ownerconfirm"
 )
 
 // formRecipeInputs is spec §1's start form; OPTIONS is replaced.
@@ -60,6 +62,7 @@ func TestAutomationsCLI_RunInputInvalidQueuesNothing(t *testing.T) {
 		"array":          {`[]`, "must be a JSON object"},
 		"string":         {`"OPS"`, "must be a JSON object"},
 		"number":         {`7`, "must be a JSON object"},
+		"empty_flag":     {``, "must be a JSON object"},
 		"duplicate_keys": {`{"project":"OPS","project":"WT"}`, `"project" twice`},
 		"too_big":        {`{"note":"` + strings.Repeat("a", automations.MaxInputJSONBytes) + `"}`, "the limit is 16384"},
 	}
@@ -168,6 +171,65 @@ func TestAutomationsCLI_RerunCopyAfterFormChanged(t *testing.T) {
 
 	fixed := int64(runAutomationsJSON(t, "run", idArg(a.ID), "--rerun-of", idArg(r), "--input", `{"project":"WT"}`)["run_id"].(float64))
 	assert.Equal(t, `{"days":7,"dry":true,"project":"WT"}`, *c.runInputOf(t, fixed))
+
+	// The form gained a required field without a default: R's copied
+	// values lack it, so they no longer fit either.
+	owner := "  - key: owner\n    label: Owner\n    type: text\n    required: true\n"
+	a = c.confirmedRecipe(t, "acme", strings.Replace(formRecipe("[WT, OPS]"), "inputs:\n", "inputs:\n"+owner, 1))
+	before = c.runCount(t)
+	_, err = runAutomations(t, "run", idArg(a.ID), "--rerun-of", idArg(r))
+	require.Error(t, err)
+	assert.Equal(t, "the start form changed since run "+idArg(r)+"; pass --input", err.Error())
+	assert.Equal(t, before, c.runCount(t), "nothing queued")
+}
+
+// TestAutomationsCLI_RerunOfRunWithoutInput: a rerun of a run queued with
+// no values (a schedule or reply run) on a recipe with a form takes the
+// defaults, or is refused when a required field has none.
+func TestAutomationsCLI_RerunOfRunWithoutInput(t *testing.T) {
+	c := newAutoCLI(t)
+	a := c.confirmedRecipe(t, "acme", formRecipe("[WT, OPS]"))
+	r, _, err := c.d.EnqueueAutomationRun(db.EnqueueRequest{AutomationID: a.ID, Trigger: db.TriggerSchedule, Now: time.Now()})
+	require.NoError(t, err)
+	require.Nil(t, c.runInputOf(t, r))
+
+	_, err = runAutomations(t, "run", idArg(a.ID), "--rerun-of", idArg(r))
+	require.Error(t, err)
+	assert.Equal(t, "Acme needs its start form: Project", err.Error())
+	assert.Equal(t, 1, c.runCount(t), "nothing queued")
+
+	withDefault := strings.Replace(formRecipe("[WT, OPS]"), "    required: true\n", "    default: WT\n    required: true\n", 1)
+	a = c.confirmedRecipe(t, "acme", withDefault)
+	rerun := int64(runAutomationsJSON(t, "run", idArg(a.ID), "--rerun-of", idArg(r))["run_id"].(float64))
+	assert.Equal(t, `{"days":7,"dry":true,"project":"WT"}`, *c.runInputOf(t, rerun))
+}
+
+// TestAutomationsCLI_DryRunInputRefusals: dry-run refuses --input on a
+// recipe without a form and on a watch recipe with run's wording, and
+// checks the values before the owner is asked to confirm an unconfirmed
+// recipe — bad input never costs a confirmation.
+func TestAutomationsCLI_DryRunInputRefusals(t *testing.T) {
+	c := newAutoCLI(t)
+	plain := c.confirmedRecipe(t, "plain", formRecipeWithout)
+	_, err := runAutomations(t, "dry-run", idArg(plain.ID), "--input", `{}`)
+	require.Error(t, err)
+	assert.Equal(t, "Acme has no start form", err.Error())
+	assert.Empty(t, c.runs(t, plain.ID))
+
+	reqs := withOwnerDesktop(t, ownerconfirm.Reply{Decision: ownerconfirm.Confirmed}, nil)
+	unconfirmed := c.indexRecipe(t, "fresh", formRecipe("[WT, OPS]"))
+	_, err = runAutomations(t, "dry-run", idArg(unconfirmed.ID), "--input", `{"project":"NOPE"}`)
+	require.Error(t, err)
+	assert.Equal(t, "Project must be one of WT, OPS", err.Error())
+	assert.Empty(t, *reqs, "the owner was not asked")
+	assert.Empty(t, c.runs(t, unconfirmed.ID))
+
+	w := newC3CLI(t)
+	_, watch := w.watchedTrack(t, "watch the refund decision")
+	_, err = runAutomations(t, "dry-run", idArg(watch.ID), "--input", `{}`)
+	require.Error(t, err)
+	assert.Equal(t, msgWatchTakesNoInput, err.Error())
+	assert.Empty(t, w.runs(t, watch.ID))
 }
 
 // TestAutomationsCLI_RunInputOnRecipeWithoutForm: --input on a recipe
@@ -279,12 +341,17 @@ func TestAutomationsPreview_Input(t *testing.T) {
 	assert.Equal(t, "OPS", res.DryRun.Outputs[0].Title)
 	assert.Equal(t, 1, c.gen.CallCount())
 
-	for _, bad := range []string{`{"project":"NOPE"}`, `[]`} {
+	// The refusals read as run's (one message text, no prefix).
+	for bad, want := range map[string]string{
+		`{"project":"NOPE"}`: "Project must be one of WT, OPS",
+		`[]`:                 "the start form values must be a JSON object",
+	} {
 		_, err = runAutomationsWithStdin(t, text, "preview", "--stdin", "--json", "--input", bad)
 		require.Error(t, err, bad)
+		assert.Equal(t, want, err.Error())
 	}
 	_, err = runAutomationsWithStdin(t, previewRecipe, "preview", "--stdin", "--json", "--input", `{}`)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "no start form")
+	assert.Equal(t, "Preview test has no start form", err.Error())
 	assert.Equal(t, 1, c.gen.CallCount(), "a refused preview calls no model")
 }

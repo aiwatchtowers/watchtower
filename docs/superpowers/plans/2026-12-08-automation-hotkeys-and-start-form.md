@@ -19,7 +19,7 @@
 - `automations.inputs_json TEXT NOT NULL DEFAULT '[]'`; `automation_runs.input_json TEXT NULL` (`NULL` = no values given), a JSON object ≤ 16384 bytes.
 - New `error_kind` value `input`. Messages, verbatim: missing required `<name> needs its start form: <label>`; snapshot mismatch `the start form changed after this run was queued; run it again`; old phone / tower Run Now without input `Update Watchtower on the iPhone to fill this automation's form`.
 - D5: a run with input is never coalesced; `--input` always wins over `--rerun-of`'s copy (D8); a new form opens with defaults (D10); a rerun form is prefilled by `StartFormPrefill` (D8).
-- `run --json` keys unchanged; `show --json` gains `inputs` (array, `[]`); `runs --json` gains `input` (object or `null`); `validate --json` gains `inputs` (plan addition for the editor's Dry run). Additive only.
+- `run --json` keys unchanged; `show --json` gains `inputs` (array, `[]`); `runs --json` gains `input` (object or `null`); `validate --json` carries the draft's form at `fields.inputs` (Task 2), absent when the draft has no form or does not parse — the editor reads it there; no top-level `inputs` key. Additive only. Names as landed: migrations 00221 (`automation_runs` rebuild, `input_json`) and 00222 (`automations.inputs_json`); `DryRunOptions.Input json.RawMessage`; the stored values are `automations.InputValuesJSON(values)`.
 - Input is never written to the knowledge index or any table other than the run row and its journal.
 - Only Task 6 touches hotkey code (`GlobalHotKey` → `GlobalHotKeyCenter`, leader, key sequences, launcher); the only global hotkeys are the leader and Quick Capture's ⌃⌥D.
 - Public repo: fixtures and shots use neutral samples (`acme`, `ACME`, `example.com`).
@@ -36,12 +36,12 @@
 
 ---
 
-### Task 1: Migration 00218, `input_json`, no-coalesce for input runs
+### Task 1: Migrations 00221 + 00222 (planned as 00218), `input_json`, no-coalesce for input runs
 
 Depends on: none
 
 **Files:**
-- Create: `internal/db/migrations/00218_automation_inputs.sql` (recheck the number; 00217 is the last today)
+- Create: `internal/db/migrations/00218_automation_inputs.sql` (recheck the number; 00217 is the last today) — landed as `00221_automation_inputs.sql` (the `automation_runs` rebuild, `input_json`) and `00222_automation_inputs_column.sql` (`automations.inputs_json`)
 - Create: `internal/db/automation_inputs_migration_test.go`
 - Modify: `internal/db/automation_runs.go` (`EnqueueRequest`, `enqueueRunTx`, `AutomationRun`, scan, `ErrKindInput`), `internal/db/automations.go` (`Automation.InputsJSON`, `scanAutomation`, `withAutomationDefaults`, `UpsertAutomationIndex`), `internal/db/schema.sql`, schema golden, `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift`
 - Test: `internal/db/automation_runs_test.go`
@@ -93,7 +93,7 @@ Depends on: Task 1
   - `type MissingInputError struct{ Label string }` — `Error()` is `needs its start form: <label>`; callers prefix the name (`<name> needs its start form: <label>`).
   - Constants `MaxInputFields = 10`, `MaxInputStringBytes = 4096`, `MaxInputJSONBytes = 16384`.
   - `TriggerInfo.Input map[string]any` — non-nil exactly when the recipe has inputs; `jsObject` writes `"input"` only then.
-  - `DryRunOptions.Input map[string]any` — nil = defaults (no required check: an in-memory draft preview is not a run).
+  - `DryRunOptions.Input json.RawMessage` (as landed; the raw `--input` bytes, validated inside) — nil = defaults (no required check: an in-memory draft preview is not a run).
 
 - [ ] **Step 1: Parser tests** in `inputs_test.go`:
   - `TestRecipe_InputsParse`: the spec §1 example parses to four `InputField`s in order; `dry` has `Default == true`; `note` has `Default == nil`; a toggle without default normalises to `false`; `InputsJSON(r.Inputs)` equals a pinned string.
@@ -133,7 +133,7 @@ Depends on: Task 1
 Depends on: Task 2
 
 **Files:**
-- Modify: `cmd/automations.go` (flags `autoFlags.Input`, `show --json` `inputs`), `cmd/automations_edit.go` (`validate --json` `inputs`), `cmd/automations_run.go` (`queueRun`, `runAutomationsRun`, `runAutomationsDryRun`, `queueBuiltinRun`/`queueWatchRun` refusals), `cmd/automations_list.go` (`runs --json` `input`), `cmd/automations_preview.go` (`--input` → `DryRunOptions.Input` through `authoring.EvaluateDraft`; add the option to `authoring.DraftTarget` or its options struct — the implementer picks the existing carrier), `cmd/sync.go` (`towerActDeps.RunNow` passes `nil` input for now)
+- Modify: `cmd/automations.go` (flags `autoFlags.Input`, `show --json` `inputs`), `cmd/automations_run.go` (`queueRun`, `runAutomationsRun`, `runAutomationsDryRun`, `queueBuiltinRun`/`queueWatchRun` refusals), `cmd/automations_list.go` (`runs --json` `input`), `cmd/automations_preview.go` (`--input` → `DryRunOptions.Input` through `authoring.EvaluateDraft`; add the option to `authoring.DraftTarget` or its options struct — the implementer picks the existing carrier), `cmd/sync.go` (`towerActDeps.RunNow` passes `nil` input for now)
 - Test: `cmd/automations_test.go`, `cmd/automations_preview_test.go`
 
 **Interfaces:**
@@ -150,10 +150,10 @@ Depends on: Task 2
   - `TestAutomationsCLI_DryRunInput`: `dry-run <id> --input '{"project":"OPS"}' --json` runs `return trigger.input` and the run's `input_json` is stored; invalid input → non-zero, no row.
   - `TestAutomationsCLI_ShowJSONKeys`: add `"inputs"`; value `[]` for the existing recipe, the normalised array for §1.
   - `TestAutomationsCLI_RunsStepsOutputsJSONKeys`: add `"input"` (`null` for a run without input).
-  - `TestAutomationsCLI_ValidateJSONKeys`: add `"inputs"` (the draft's normalised schema, `[]` when none or on a parse error) — the editor's Look-step Dry run reads it (Task 5).
+  - `validate --json` is unchanged: the form is already at `fields.inputs` (Task 2; absent without a form or on a parse error, pinned by `TestAutomationsCLI_ValidateJSONFields`) — the editor's Look-step Dry run reads it there (Task 5).
   - `cmd/automations_preview_test.go` `TestAutomationsPreview_Input`: `preview --stdin --json --input '{"project":"OPS"}'` → the result's script return shows `OPS`; invalid input → error before any model call.
 
-- [ ] **Step 2: Run to verify failure** — `go test ./cmd -run 'TestAutomationsCLI_(RunInput|RunWithoutInput|Rerun|DryRunInput|ShowJSONKeys|RunsSteps|ValidateJSONKeys)|TestAutomationsPreview_Input'` → FAIL.
+- [ ] **Step 2: Run to verify failure** — `go test ./cmd -run 'TestAutomationsCLI_(RunInput|RunWithoutInput|Rerun|DryRunInput|ShowJSONKeys|RunsSteps)|TestAutomationsPreview_Input'` → FAIL.
 
 - [ ] **Step 3: Implement.** In `queueRun`, after `notRunnableReason`: parse `a.InputsJSON`; when `input == nil && rerunOf != 0` copy `prev.InputJSON` (skip when the schema is empty); `ValidateInput(schema, input)`; marshal the normalised map (sorted keys) into `EnqueueRequest.InputJSON` for every run of a recipe with inputs — defaults included, so `runs --json` shows what ran and the run is never coalesced; a recipe without inputs keeps `InputJSON == nil`. A copied input that fails validation is refused with `the start form changed since run <R>; pass --input`. `runTrigger` keeps returning the trigger and also returns `prev` so the copy does not read the run twice. `dry-run` validates before `EnqueueAutomationRun` and passes `InputJSON`. Update the one other caller (`cmd/sync.go` RunNow) to pass `nil`.
 
@@ -231,7 +231,7 @@ Depends on: Task 4
   - `AutomationStartFormPanelTests.testJoinsAllSpaces`: the panel's `collectionBehavior` contains `.canJoinAllSpaces` and `.fullScreenAuxiliary`; `testBecomesKey`: `canBecomeKey == true`, and after `present` the panel is the key window with the first field as first responder.
   - `AutomationsViewModelTests.testRunNowWithInputsGoesThroughLauncher` (covers card Run now, workbench ⚡ and the Inbox menu's Run Now, which all call `runNow`), `testRerunPrefillsFromRun` (`rerun(id, runID:)` reads that run's `input` and passes it as `remembered`), `testDryRunWithInputsShowsForm`, `testRunNowWithoutInputsUnchanged`.
   - `WorkbenchHeaderAutomationButtonsTests.testConfirmRecipeWithInputsRunsThroughFormOnly`; `testAuto09_HeaderButtonOnlyQueues` unchanged.
-  - `AutomationEditorCenterTests.testLookDryRunWithInputsShowsForm` — the draft's `inputs` come from the `validate --json` result the editor already holds (Task 3 adds `inputs` to it); Dry run with a non-empty list opens the form and runs `preview … --input`.
+  - `AutomationEditorCenterTests.testLookDryRunWithInputsShowsForm` — the draft's form comes from the `validate --json` result the editor already holds, at `fields.inputs` (absent = no form, or the draft did not parse); Dry run with a non-empty list opens the form and runs `preview … --input`.
 
 - [ ] **Step 2: Run to verify failure** — `make test-swift FILTER='QuickRunCenterTests|TrayRunAutomationMenuTests|AutomationsViewModelTests|WorkbenchHeaderAutomationButtonsTests|AutomationEditorCenterTests|AutomationStartFormPanelTests'` → FAIL.
 
@@ -398,7 +398,7 @@ Depends on: Task 7, Task 4
 Depends on: Task 5, Task 6, Task 7, Task 8, Task 9
 
 **Files:**
-- Modify: `docs/features/automations.md` (section "Start form": schema, `inputs_json`/`input_json`, `ValidateInput` and its four callers, claim-time check, D5/D8/D10/D12, the Mac launcher and panel, the phone sheet, hub/tower params), `docs/features/README.md` (the automations summary names `inputs_json`, `input_json`, migration 00218, `--input`, error_kind `input`), `docs/inventory/automations.md` (AUTO-06: `inputs` is a hashed field, guard `TestApprovalFields_OrderAndCanonicalValues` + `TestApprovalHash_InputsGoldenCanonicalBytes`; AUTO-09: "except a Reply press or a run with input", the hub queues a new run for a recipe with inputs, guard `TestRun_InputIsNeverCoalesced`, `TestAutomationRunWithInputQueuesWhileOneIsActive`), any note that pins the workbench slice or `AutomationRunParams` (`grep -rln 'automation_run\|AutomationRunParams' docs/features`)
+- Modify: `docs/features/automations.md` (section "Start form": schema, `inputs_json`/`input_json`, `ValidateInput` and its four callers, claim-time check, D5/D8/D10/D12, the Mac launcher and panel, the phone sheet, hub/tower params), `docs/features/README.md` (the automations summary names `inputs_json`, `input_json`, migrations 00221 and 00222, `--input`, error_kind `input`), `docs/inventory/automations.md` (AUTO-06: `inputs` is a hashed field, guard `TestApprovalFields_OrderAndCanonicalValues` + `TestApprovalHash_InputsGoldenCanonicalBytes`; AUTO-09: "except a Reply press or a run with input", the hub queues a new run for a recipe with inputs, guard `TestRun_InputIsNeverCoalesced`, `TestAutomationRunWithInputQueuesWhileOneIsActive`), any note that pins the workbench slice or `AutomationRunParams` (`grep -rln 'automation_run\|AutomationRunParams' docs/features`)
 - Create: `docs/guide/features/automations-start-form.md` (follow `docs/guide/WRITING.md`; ≤ 8192 bytes without learn cards), linked from `docs/guide/features/automations.md`, `docs/guide/features/iphone-workbench.md` and the guide index (`docs/guide/README.md`)
 
 - [ ] **Step 1: Write** the docs above; the guide page covers asking the chat for a form, what the form looks like on the Mac and the iPhone, Rerun prefill, scheduled recipes using defaults, and the "Update Watchtower on the iPhone" message.

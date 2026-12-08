@@ -251,10 +251,8 @@ func evaluate(ctx context.Context, d Deps, a draftArgs, opts evalOptions) (*Draf
 		res.Errors = append(res.Errors, err.Error())
 		return res, nil
 	}
-	if opts.input != nil {
-		if _, err := automations.ValidateInput(r.Inputs, opts.input); err != nil {
-			return nil, err
-		}
+	if opts.input != nil && len(r.Inputs) == 0 {
+		return nil, noStartForm(r.Name)
 	}
 	res.OK = true
 	res.Manifest = manifestOf(r, m, a.Slug)
@@ -281,6 +279,10 @@ func evaluate(ctx context.Context, d Deps, a draftArgs, opts evalOptions) (*Draf
 	rep, err := automations.DryRunInMemory(ctx, b, r, automations.DryRunOptions{
 		Budget: draftBudget(r.Budget), ConversationID: opts.conversation, Input: opts.input,
 	})
+	var inputErr *automations.InputError
+	if errors.As(err, &inputErr) {
+		return nil, inputErr // the values the form refuses, worded as `automations run` words them
+	}
 	if err != nil {
 		return nil, fmt.Errorf("draft_automation: %w", err)
 	}
@@ -288,6 +290,15 @@ func evaluate(ctx context.Context, d Deps, a draftArgs, opts evalOptions) (*Draf
 		return nil, err
 	}
 	return res, nil
+}
+
+// noStartForm refuses start-form values for a draft without a form, worded
+// as `automations run` refuses them ("<Name> has no start form").
+func noStartForm(name string) error {
+	if name == "" {
+		name = "this automation"
+	}
+	return fmt.Errorf("%s has no start form", name)
 }
 
 // draftBudget bounds a draft's dry run by the recipe's budget and

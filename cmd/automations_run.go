@@ -280,6 +280,16 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The values are checked first (a pure check): bad input never costs
+	// the owner a confirmation.
+	input := inputFlag(cmd)
+	if input != nil && isWatchRecipe(a) {
+		return errors.New(msgWatchTakesNoInput)
+	}
+	inputJSON, err := runInput(a, input, nil)
+	if err != nil {
+		return err
+	}
 	if !automationConfirmed(a) {
 		if err := refuseUnderAgent("dry-run a recipe that is not confirmed yet"); err != nil {
 			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
@@ -287,10 +297,6 @@ func runAutomationsDryRun(cmd *cobra.Command, args []string) error {
 		if err := confirmWithOwner("dry-run a recipe that is not confirmed yet", recipeConfirmDetail(a)); err != nil {
 			return fmt.Errorf("%w; %s", err, dryRunUnconfirmedHint)
 		}
-	}
-	inputJSON, err := runInput(a, inputFlag(cmd), nil)
-	if err != nil {
-		return err
 	}
 	runID, _, err := database.EnqueueAutomationRun(db.EnqueueRequest{
 		AutomationID: a.ID, Trigger: db.TriggerDryRun, Now: time.Now(), InputJSON: inputJSON,

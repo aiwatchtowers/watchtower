@@ -75,14 +75,23 @@ type DryRunReport struct {
 	Status, Error string
 }
 
+// InputError is DryRunInMemory's refusal of DryRunOptions.Input: Err is
+// ValidateInput's error, and the message is its own, worded as `automations
+// run` words the same refusal.
+type InputError struct{ Err error }
+
+func (e *InputError) Error() string { return e.Err.Error() }
+
+func (e *InputError) Unwrap() error { return e.Err }
+
 // DryRunInMemory dry-runs r without writing any row (P3's draft_automation,
 // AGENT-06): a memory journal, a synthetic run with ID 0, no Waiter (a
 // wait-capable call answers dry_run before it would wait) and a commit buffer
 // that starts empty and is never committed. Backends.DB is touched only by
 // AllowTool's read-only lookups. The error is for an unusable request (no
-// recipe, a manifest that does not parse, start-form values the form
-// refuses); how the script ended is in the
-// report.
+// recipe, a manifest that does not parse, or start-form values the form
+// refuses — an *InputError carrying ValidateInput's message as is); how the
+// script ended is in the report.
 func DryRunInMemory(ctx context.Context, b Backends, r *Recipe, opts DryRunOptions) (*DryRunReport, error) {
 	if r == nil {
 		return nil, errors.New("dry run in memory: no recipe")
@@ -102,7 +111,7 @@ func DryRunInMemory(ctx context.Context, b Backends, r *Recipe, opts DryRunOptio
 	input := inputDefaults(r.Inputs)
 	if opts.Input != nil {
 		if input, err = ValidateInput(r.Inputs, opts.Input); err != nil {
-			return nil, fmt.Errorf("dry run in memory: %w", err)
+			return nil, &InputError{Err: err}
 		}
 	}
 	env := &Env{
