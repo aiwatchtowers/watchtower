@@ -77,6 +77,9 @@ public final class ReplicaStore: Sendable {
     /// store, never per tick.
     private let undecodableHeartbeatLogs = OSAllocatedUnfairLock(initialState: 0)
 
+    /// The clock of the kept chats' stamps and prune (`ReplicaStore+KeptChats.swift`).
+    let keptChatsClock: @Sendable () -> Date
+
     private static let dataTokenKey = "data_change_token"
     /// RelayFeed's cursor (Plan 4 decision 3: the phone's SINGLE relay
     /// consumer). Lives beside the data token in `replica_meta`.
@@ -97,7 +100,15 @@ public final class ReplicaStore: Sendable {
     /// across a suspension (0xdead10cc), and `Database.resumeNotification`
     /// when it has work again. While suspended, a statement that needs a
     /// lock fails with `SQLITE_INTERRUPT` instead of taking it.
-    public init(path: String, opener: any ReplicaOpening, observesSuspension: Bool = false) throws {
+    ///
+    /// `keptChatsClock` stamps and prunes the kept chats (`ReplicaStore+KeptChats.swift`); tests inject one.
+    public init(
+        path: String,
+        opener: any ReplicaOpening,
+        observesSuspension: Bool = false,
+        keptChatsClock: @escaping @Sendable () -> Date = Date.init
+    ) throws {
+        self.keptChatsClock = keptChatsClock
         var configuration = Configuration()
         configuration.observesSuspensionNotifications = observesSuspension
         writer = try DatabasePool(path: path, configuration: configuration)
@@ -110,14 +121,17 @@ public final class ReplicaStore: Sendable {
         }
     }
 
-    private init(writer: any DatabaseWriter, opener: any ReplicaOpening) throws {
+    private init(writer: any DatabaseWriter, opener: any ReplicaOpening, keptChatsClock: @escaping @Sendable () -> Date) throws {
+        self.keptChatsClock = keptChatsClock
         self.writer = writer
         self.opener = opener
         try createSchema()
     }
 
-    public static func inMemory(opener: any ReplicaOpening) throws -> ReplicaStore {
-        try ReplicaStore(writer: DatabaseQueue(), opener: opener)
+    public static func inMemory(
+        opener: any ReplicaOpening, keptChatsClock: @escaping @Sendable () -> Date = Date.init
+    ) throws -> ReplicaStore {
+        try ReplicaStore(writer: DatabaseQueue(), opener: opener, keptChatsClock: keptChatsClock)
     }
 
     /// Entry point for the UI's ValueObservation.
@@ -171,6 +185,7 @@ public final class ReplicaStore: Sendable {
                 \(Self.relaySeenTableSQL);
                 \(Self.latencyTablesSQL);
                 \(Self.dataSeenTableSQL);
+                \(Self.keptChatsTableSQL);
                 """)
             return try upgradeSidecarColumns(db)
         }
@@ -450,6 +465,7 @@ public final class ReplicaStore: Sendable {
                 touchedKinds.formUnion(try Self.sweep(keeping: Set(batch.changed.map(\.recordName)), in: db))
             }
             try Self.bumpKindVersions(touchedKinds, in: db)
+            try pruneKeptChats(in: db)
             if let tokenJSON, !holdToken {
                 try Self.upsertMeta(db, key: Self.dataTokenKey, value: tokenJSON)
             }
@@ -620,6 +636,9 @@ public final class ReplicaStore: Sendable {
                 )
                 guard db.changesCount > 0 else { continue }
                 touchedKinds.insert(frame.kind)
+                try keepIfChat(
+                    kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
+                    envelope: row["payload"], in: db)
                 guard let kind = SliceKind(rawValue: frame.kind) else { continue }
                 indexed.append(AppliedSliceRecord(
                     recordName: frame.id, kind: kind, notifyLevel: frame.notifyLevel,
@@ -627,6 +646,7 @@ public final class ReplicaStore: Sendable {
                 ))
             }
             try Self.bumpKindVersions(touchedKinds, in: db)
+            try pruneKeptChats(in: db)
             return indexed
         }
     }
@@ -679,7 +699,7 @@ public final class ReplicaStore: Sendable {
     /// The opened payload of one row for a single-record read: a locked
     /// keychain throws (locked is its own state, never "absent"); an
     /// envelope that does not open is counted and throws its error.
-    private func openedPayload(wireName: String, payload: Data) throws -> Data {
+    func openedPayload(wireName: String, payload: Data) throws -> Data {
         do {
             return try opener.open(wireName: wireName, envelope: payload).payload
         } catch let error as EnvelopeError {
