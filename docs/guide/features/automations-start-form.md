@@ -57,6 +57,8 @@ The workbench **Automations** tab and Inbox cards open the same form as a sheet.
 - **"Used by macOS" or "Used by Watchtower".** That combination is taken by the system or the app; pick another.
 - **"Taken by another app — record another".** In Settings, another app holds your leader (some assistants use ⌥Space). Record a different one. Until you do, each card's Keys row says "*your leader* is taken by another app — change the leader in Settings".
 - **"The leader key is off".** Turn it on in **Settings**.
+- **"No key sequences yet".** No automation has keys. Press ↩ to open **Automations** and set them on a card.
+- **The launcher shows an error.** The list could not be read; nothing runs from it. Press the leader again in a moment, or open **Automations**.
 - **"Already starts <name>".** Another automation has that sequence.
 - **"Use letter and digit keys".** Only letters and digits can be recorded.
 - **"<Name> needs its start form: <field>".** A run was started without values and a required field has no default. Run it by hand and fill the form.
