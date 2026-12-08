@@ -753,10 +753,14 @@ final class HostedTerminalSessionTests: XCTestCase {
     }
 
     /// A host without `replay_end` sends no ReplayEnd: the quiet period
-    /// alone ends the drop (the older host's path).
+    /// alone ends the drop (the older host's path). The session connection's
+    /// own HelloOK decides, not the control connection's: here the control
+    /// connection greeted a newer host, then an older one took the attach.
     func testWithoutReplayEndTheQuietPeriodEndsTheDrop() async throws {
+        hostFeatures = [SessionHostHello.promptStateFeature, SessionHostHello.replayEndFeature]
+        let client = await connectedClient()
         hostFeatures = [SessionHostHello.promptStateFeature]
-        let session = HostedTerminalSession(client: await connectedClient())
+        let session = HostedTerminalSession(client: client)
         var release: (() -> Void)?
         session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
         let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
