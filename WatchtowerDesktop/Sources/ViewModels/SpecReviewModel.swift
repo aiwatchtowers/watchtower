@@ -93,6 +93,9 @@ final class SpecReviewModel {
     /// Threads along the review chain whose item a re-run dropped, marked or
     /// not: readable under "From the previous run".
     private(set) var orphanThreads: [SpecReviewOrphanThread] = []
+    /// The current result's chapters as thread items (`hd:…`, heading), in
+    /// order; hashed once when the result's chapters change.
+    private(set) var chapterThreads: [(key: String, heading: String)] = []
     /// What **Add to review** made of a thread's proposed finding, by
     /// `proposalKey`: added, or Go's refusal.
     private(set) var proposalStatuses: [String: SpecReviewProposedFinding.Status] = [:]
@@ -164,10 +167,15 @@ final class SpecReviewModel {
             }
             // A finished author loop opens on its disputes (spec 2026-10-26 §6).
             if self.row == nil, row?.loop == .owner { phase = .wrapup }
+            let resultChapters = row?.result?.chapters ?? []
+            if resultChapters != (self.row?.result?.chapters ?? []) {
+                chapterThreads = resultChapters.map { (SpecReviewThreadKey.chapterKey(heading: $0.heading), $0.heading) }
+            }
             self.row = row
             self.marks = marks
             if found != threadFindings { threadFindings = found }
             rootAskID = root
+            reviveThreads()
             if chapterKey == nil || !chapters.contains(where: { $0.key == chapterKey }) {
                 chapterKey = chapters.first?.key
             }
@@ -634,6 +642,9 @@ struct SpecReviewThreadState {
     var loadError: String?
     var context: SpecReviewThreadContext?
     var conversationID: Int64?
+    /// Opened while its item was not current (no reviewer's data, no new
+    /// turns): fetched again once the item is current.
+    var preparedOrphaned = false
     /// How many of this screen's views draw the thread now: each one keeps
     /// its chat marked shown in the app's center, so the idle sweep never
     /// lets go of a thread on screen.
@@ -698,7 +709,7 @@ extension SpecReviewModel {
     var threadItemKeys: [String] {
         var keys = [SpecReviewThreadKey.documentKey] + threadFindings.map(\.key) + (row?.ledger.map(\.item.key) ?? [])
         if let result = row?.result {
-            keys += result.chapters.map { SpecReviewThreadKey.chapterKey(heading: $0.heading) }
+            keys += chapterThreads.map(\.key)
             keys += result.findings.map(\.key) + result.theses.map(\.key)
         }
         return keys
@@ -751,6 +762,24 @@ extension SpecReviewModel {
         threadCenter?.isOpen(threadContextID(key)) ?? threadStates[key]?.isOpen ?? false
     }
 
+    /// A thread opened while its item was not current (a chapter's while
+    /// the next review was queued) holds no reviewer's data and takes no
+    /// turns; once its item is current it is opened again, fetching
+    /// `thread-context`, before it takes a message.
+    fileprivate func reviveThreads() {
+        for (key, state) in threadStates where state.preparedOrphaned && !state.isOpening && !isOrphanedItem(key) {
+            // The views drawing it mark the reopened chat shown again.
+            if let chatKey = state.chatKey {
+                for _ in 0..<state.shownViews { chats?.markHidden(chatKey) }
+            }
+            threadStates[key]?.context = nil
+            threadStates[key]?.preparedOrphaned = false
+            threadStates[key]?.isOpening = true
+            threadStates[key]?.loadError = nil
+            Task { await prepareThread(key) }
+        }
+    }
+
     private func prepareThread(_ key: String) async {
         let askID = ask.id
         let workbenchID = ask.projectID
@@ -778,7 +807,7 @@ extension SpecReviewModel {
                 provider: configuredProvider(),
                 // The chat outlives this screen in the app's center: once the
                 // screen is gone, the item stands as it was when opened.
-                isOrphaned: { [weak self] in self?.isOrphanedItem(key) ?? orphaned },
+                isOrphaned: { [weak self] in orphaned || (self?.isOrphanedItem(key) ?? false) },
                 // The question is the app-lifetime center's: it is filed and
                 // typed even when the reply ends after the drawer closed.
                 onReply: { [weak self] question, finding in
@@ -792,6 +821,7 @@ extension SpecReviewModel {
                 }
             )
             threadStates[key, default: SpecReviewThreadState()].context = context
+            threadStates[key]?.preparedOrphaned = orphaned
             threadStates[key]?.conversationID = conversationID
             threadStates[key]?.isOpening = false
             makeThreadEngine(key)
@@ -1172,8 +1202,8 @@ extension SpecReviewModel {
     /// The thread's conversation title: the item's own line.
     private func threadTitle(_ key: String) -> String {
         if key == SpecReviewThreadKey.documentKey { return "The whole document" }
-        if let chapter = row?.result?.chapters.first(where: { SpecReviewThreadKey.chapterKey(heading: $0.heading) == key }) {
-            return chapter.heading
+        if let heading = chapterThreads.first(where: { $0.key == key })?.heading {
+            return heading
         }
         if let finding = row?.result?.findings.first(where: { $0.key == key }) { return finding.text }
         if let thesis = row?.result?.theses.first(where: { $0.key == key }) { return thesis.text }

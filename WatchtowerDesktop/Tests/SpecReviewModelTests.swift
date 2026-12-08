@@ -962,6 +962,33 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertEqual(model.threadContent(current).persistedMessageCount, 1)
     }
 
+    /// A chapter's thread opened while the review is queued has no data and
+    /// takes no turns; once the result brings its chapter it is opened again
+    /// with `thread-context` fetched (spec 2026-12-08 §4).
+    func testChapterThreadOpenedBeforeTheResultIsFetchedOnceCurrent() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.chapterKey(heading: "Behaviour")
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        XCTAssertTrue(model.isOrphanedItem(key), "no result: no chapters")
+        XCTAssertFalse(model.isOrphanedItem(SpecReviewThreadKey.documentKey), "the document needs no result")
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        await waitUntil { model.threadStates[key]?.context != nil }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        XCTAssertFalse(runner.invocations.contains(fetch), "an orphan fetches nothing")
+        XCTAssertEqual(model.threadStates[key]?.context?.isOrphaned(), true)
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        XCTAssertFalse(model.isOrphanedItem(key))
+        await waitUntil { model.threadStates[key]?.context?.data == "data" }
+        XCTAssertTrue(runner.invocations.contains(fetch))
+        XCTAssertEqual(model.threadStates[key]?.context?.isOrphaned(), false)
+        XCTAssertNotNil(model.threadEngine(key))
+    }
+
     private func assertSentConclusion(verdict: OwnerAskAnswer.Verdict) async throws {
         let answer = try OwnerAskAnswer.decode(try await storedAnswer())
         XCTAssertEqual(answer.verdict, verdict)

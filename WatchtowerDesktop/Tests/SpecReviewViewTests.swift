@@ -282,6 +282,21 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertFalse(titles.contains("Re-run reviewer"), "no Re-run while the reviewer runs")
     }
 
+    /// Before a result (queued, running, failed) the screen offers the whole
+    /// document's thread and no chapter's (spec 2026-12-08 §4); without
+    /// threads, none.
+    func testDocumentThreadIsOfferedBeforeAResult() async throws {
+        let threads = SpecReviewThreads { _ in SpecReviewThreadContent() }
+        for status in ["queued", "running", "failed"] {
+            let model = try await makeModel(status: status, result: "")
+            let screen = SpecReviewView(model: model) {}.environment(\.specReviewThreads, threads)
+            let sections = try screen.inspect().findAll(SpecReviewCardThreadSection.self)
+            XCTAssertEqual(try sections.map { try $0.actualView().key }, [SpecReviewThreadKey.documentKey], status)
+            let bare = try SpecReviewView(model: model) {}.inspect().findAll(SpecReviewCardThreadSection.self)
+            XCTAssertTrue(bare.isEmpty, "\(status): no threads, no Discuss")
+        }
+    }
+
     /// Under the spec review screen only the keys that write the classic
     /// draft stand aside; J / K and the cursor keys still move.
     func testDraftKeysOnlyAreOffUnderTheScreen() {

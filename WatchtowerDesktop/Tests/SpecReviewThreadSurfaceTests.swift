@@ -71,6 +71,17 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         XCTAssertFalse(finding.contains("part of the document"))
     }
 
+    /// Every section header occurs once, whatever the thread is about.
+    func testPromptSectionsOccurOnce() {
+        for key in ["ag:abc", "hd:49a25f9feefa", SpecReviewThreadKey.documentKey] {
+            let prompt = SpecReviewThreadSurface.buildSystemPrompt(context: context(itemKey: key), capabilities: .none)
+            for header in ["=== READING THE FOLDER ===", "=== REVIEW DATA ===", "=== ASKING THE AUTHOR ===",
+                           "=== PROPOSING A FINDING ===", "=== RESPONSE RULES ==="] {
+                XCTAssertEqual(prompt.components(separatedBy: header).count - 1, 1, "\(key): \(header)")
+            }
+        }
+    }
+
     func testDraftOnlyAndPurpose() async throws {
         let conv = try await conversation()
         let spec = SpecReviewThreadSurface.spec(context: context(), conversationID: conv, dbPool: dbManager.dbPool)

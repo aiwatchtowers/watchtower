@@ -238,7 +238,6 @@ enum SpecReviewThreadSurface {
         \(intro(itemKey: context.itemKey))
 
         === READING THE FOLDER ===
-        === READING THE FOLDER ===
         \(reading)
 
         === REVIEW DATA ===
