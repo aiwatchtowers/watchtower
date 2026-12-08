@@ -292,11 +292,6 @@ final class SessionHostClient {
     /// drops: the host that answered last is still the one running.
     private(set) var hostFeatures: [String]?
 
-    /// The connected host ends every attach's replay with ReplayEnd.
-    var sendsReplayEnd: Bool {
-        hostFeatures?.contains(SessionHostHello.replayEndFeature) == true
-    }
-
     /// The host is known to lack `PromptState` (spec 2026-11-18 §5): an
     /// agent message left in a prompt is cleared only by the run's end or a
     /// submit, so the notice offers Dismiss. False while unknown.

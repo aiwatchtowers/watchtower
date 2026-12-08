@@ -45,6 +45,9 @@ final class HostedTerminalSession: TerminalSessionProcess {
     private var requested = false
     /// The host answered Launched or Attached: the connection holds the run.
     private var bound = false
+    /// The host on this connection ends an attach's replay with ReplayEnd
+    /// (its HelloOK lists `replay_end`, #2684).
+    private var hostSendsReplayEnd = false
     /// The current run is over (or none started): its output is ignored.
     private var exited = true
     /// `detach` came before the host reported the run's pid, so the app
@@ -411,30 +414,35 @@ final class HostedTerminalSession: TerminalSessionProcess {
         }
     }
 
+    /// The host reported the run (Launched or Attached): the pane is bound.
+    private func took(_ frame: SessionHostFrame, on transport: any SessionHostTransport) {
+        guard let info = try? frame.decoded(SessionHostSessionInfo.self) else { return }
+        pid = info.exited ? 0 : pid_t(info.pid)
+        launch = info.launch
+        heldLaunch = info.launch
+        isHostWatched = info.watched
+        bound = true
+        hostHeld = true
+        neverStarted = false
+        attachedAt = now()
+        lastRefusal = ""
+        refusals = 0
+        hostLink = .connected
+        if hangUpOnBind, pid > 0 {
+            hangUpOnBind = false
+            client.signalGroup(pid, SIGHUP)
+        }
+        if frame.type == .attached {
+            let sizeLater = !info.exited && nudgeRedraw()
+            endReplayQuiet(after: transport, thenReportSize: sizeLater, endsDrop: !hostSendsReplayEnd)
+        }
+    }
+
     private func received(_ frame: SessionHostFrame, on transport: any SessionHostTransport) {
         guard self.transport === transport, !exited else { return }
         switch frame.type {
         case .launched, .attached:
-            guard let info = try? frame.decoded(SessionHostSessionInfo.self) else { return }
-            pid = info.exited ? 0 : pid_t(info.pid)
-            launch = info.launch
-            heldLaunch = info.launch
-            isHostWatched = info.watched
-            bound = true
-            hostHeld = true
-            neverStarted = false
-            attachedAt = now()
-            lastRefusal = ""
-            refusals = 0
-            hostLink = .connected
-            if hangUpOnBind, pid > 0 {
-                hangUpOnBind = false
-                client.signalGroup(pid, SIGHUP)
-            }
-            if frame.type == .attached {
-                let sizeLater = !info.exited && nudgeRedraw()
-                endReplayQuiet(after: transport, thenReportSize: sizeLater, endsDrop: !client.sendsReplayEnd)
-            }
+            took(frame, on: transport)
         case .replayEnd:
             terminal.dropsTerminalReplies = false
         case .output:
@@ -462,8 +470,13 @@ final class HostedTerminalSession: TerminalSessionProcess {
                 terminal.feed(text: "\r\n[Watchtower] \(message)\r\n")
                 finishRun(code: nil, forget: false)
             }
+        case .helloOK:
+            // This connection's own host, which may not be the one the
+            // control connection last greeted.
+            let features = (try? frame.decoded(SessionHostHello.self))?.features ?? []
+            hostSendsReplayEnd = features.contains(SessionHostHello.replayEndFeature)
         default:
-            break // HelloOK; unknown types are skipped by the decoder
+            break // unknown types are skipped by the decoder
         }
     }
 

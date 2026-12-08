@@ -689,6 +689,9 @@ func TestServer_DetachedSessionGetsTheTerminalQueryAnswers(t *testing.T) {
 	if err := json.Unmarshal(c.expect(Launched), &info); err != nil {
 		t.Fatal(err)
 	}
+	if info.Pid <= 0 {
+		t.Fatalf("launched pid = %d", info.Pid)
+	}
 	t.Cleanup(func() { reap(t, path, info) })
 
 	// Without the answers the probe waits in dd forever and never opens the
@@ -760,6 +763,10 @@ func TestServer_AttachEndsTheReplayBeforeLiveOutput(t *testing.T) {
 	v := dial(t, path)
 	v.send(Attach, AttachReq{Row: 1, Run: "r1"})
 	v.expect(Attached)
+	// A host that never sends ReplayEnd fails the read here, not the package.
+	if deadline, ok := t.Deadline(); ok {
+		_ = v.nc.SetReadDeadline(time.Now().Add(time.Until(deadline) / 2))
+	}
 	var replay strings.Builder
 	for {
 		ft, p := v.read()

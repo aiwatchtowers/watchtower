@@ -733,6 +733,45 @@ final class HostedTerminalSessionTests: XCTestCase {
         XCTAssertTrue(replies.hasSuffix("c"), "the device attributes query is answered: \(replies.debugDescription)")
     }
 
+    /// A fast attach: ReplayEnd and the live query come while the quiet
+    /// period still runs; the query is answered at once.
+    func testReplayEndBeforeTheQuietPeriodEndsAnswersAtOnce() async throws {
+        hostFeatures = [SessionHostHello.replayEndFeature]
+        let session = HostedTerminalSession(client: await connectedClient())
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let transport = try XCTUnwrap(transports.last)
+        transport.push(.json(.attached, info))
+        transport.push(SessionHostFrame(type: .replayEnd, payload: []))
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertEqual(transport.sent(.input).count, 1, "a live query is answered before the quiet period ends")
+        await waitUntil { release != nil }
+        release?()
+    }
+
+    /// A host without `replay_end` sends no ReplayEnd: the quiet period
+    /// alone ends the drop (the older host's path).
+    func testWithoutReplayEndTheQuietPeriodEndsTheDrop() async throws {
+        hostFeatures = [SessionHostHello.promptStateFeature]
+        let session = HostedTerminalSession(client: await connectedClient())
+        var release: (() -> Void)?
+        session.sleep = { _ in await withCheckedContinuation { release = $0.resume } }
+        let info = SessionHostSessionInfo(row: 4, run: "run-a", pid: 777, startedAtMs: 1, exited: false, code: nil)
+        session.attach(info)
+        await session.connecting?.value
+        let transport = try XCTUnwrap(transports.last)
+        transport.push(.json(.attached, info))
+        await waitUntil { release != nil }
+        release?()
+        let view = try terminalView(session)
+        await waitUntil { !view.dropsTerminalReplies }
+        transport.push(SessionHostFrame(type: .output, payload: Array("\u{1b}[c".utf8)))
+        XCTAssertEqual(transport.sent(.input).count, 1, "a live query is answered after the quiet period")
+    }
+
     func testALaunchRefusedByTheHostEndsTheRun() async throws {
         let (session, transport) = try await startedSession()
         var exits: [Int32?] = []
