@@ -220,6 +220,9 @@ final class SessionChatViewModel {
     /// What the open drew from; the kept chat sets `.kept` (Part 3).
     @ObservationIgnored var timingSource = SessionChatOpenTiming.Source.replica
     @ObservationIgnored private var open = OpenMeasurement()
+    @ObservationIgnored private var feedEntriesEmpty = false
+    @ObservationIgnored private var newestLocalID: String?
+    @ObservationIgnored private var shownLocalRows: Set<String> = []
     nonisolated private static let logger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatViewModel")
     nonisolated private static let timingLogger = Logger(subsystem: "WatchtowerMobile", category: "SessionChatTiming")
 
@@ -322,10 +325,28 @@ final class SessionChatViewModel {
         finishOpen(firstFrameMs: elapsedMs(), abandonedMs: nil)
     }
 
-    /// The feed already shows a bubble of this phone's own (a sent or queued
-    /// line) when the record arrives: that is the newest bubble, drawn.
-    func localBubblesAreShown(_ shown: Bool) {
-        if shown { newestBubbleAppeared() }
+    /// The feed's shape as the view lays it out: whether the transcript has
+    /// entries yet, and the newest of this phone's own rows (a sent or queued
+    /// line). With entries the newest entry's bubble decides the first frame;
+    /// without, the newest own row does, once it is on screen.
+    func feedChanged(entriesEmpty: Bool, newestLocalID: String?) {
+        feedEntriesEmpty = entriesEmpty
+        self.newestLocalID = newestLocalID
+        firstFrameFromLocalRow()
+    }
+
+    func localRowAppeared(_ id: String) {
+        shownLocalRows.insert(id)
+        firstFrameFromLocalRow()
+    }
+
+    func localRowDisappeared(_ id: String) {
+        shownLocalRows.remove(id)
+    }
+
+    private func firstFrameFromLocalRow() {
+        guard feedEntriesEmpty, let newest = newestLocalID, shownLocalRows.contains(newest) else { return }
+        newestBubbleAppeared()
     }
 
     private func elapsedMs() -> Int {
@@ -340,6 +361,7 @@ final class SessionChatViewModel {
         guard open.start != nil, !open.finished, open.tapToRecordMs == nil else { return }
         open.tapToRecordMs = elapsedMs()
         open.decodeMs = open.decoded.withLock { $0 }
+        firstFrameFromLocalRow()
     }
 
     private func finishOpen(firstFrameMs: Int?, abandonedMs: Int?) {

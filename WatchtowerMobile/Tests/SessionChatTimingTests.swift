@@ -34,15 +34,35 @@ final class SessionChatTimingTests: XCTestCase {
         }
     }
 
-    /// A patience timer the test holds: it never fires until released.
+    /// A patience timer the test holds: it never fires until released; once
+    /// released, later sleeps return at once, and a cancelled sleep ends.
+    @MainActor
     private final class HeldSleeps {
-        var held: [CheckedContinuation<Void, Never>] = []
+        private(set) var held: [(id: Int, continuation: CheckedContinuation<Void, Never>)] = []
+        private var released = false
+        private var next = 0
+
         func sleep(_ seconds: TimeInterval) async {
-            await withCheckedContinuation { held.append($0) }
+            guard !released else { return }
+            next += 1
+            let id = next
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { held.append((id, $0)) }
+            } onCancel: {
+                Task { @MainActor in self.end(id) }
+            }
         }
+
+        private func end(_ id: Int) {
+            guard let index = held.firstIndex(where: { $0.id == id }) else { return }
+            held.remove(at: index).continuation.resume()
+        }
+
         func releaseAll() {
-            held.forEach { $0.resume() }
+            released = true
+            let all = held
             held = []
+            all.forEach { $0.continuation.resume() }
         }
     }
 
@@ -136,22 +156,47 @@ final class SessionChatTimingTests: XCTestCase {
         sleeps.releaseAll()
     }
 
-    func testALocalBubbleAlreadyShownIsTheFirstFrameWhenTheRecordArrives() async throws {
+    func testWithEntriesOnlyTheNewestEntryMeasuresTheFirstFrame() async throws {
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.03, 100.4, 105], sleeps: sleeps, timings: timings)
+        model.appeared()
+        model.feedChanged(entriesEmpty: false, newestLocalID: "p1")
+        model.localRowAppeared("p1")
+        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        model.localRowAppeared("p1")
+        XCTAssertNil(timings.last, "a queued line does not stand for the entries")
+        model.newestBubbleAppeared()
+        XCTAssertEqual(timings.last?.firstFrameMs, 400)
+        sleeps.releaseAll()
+    }
+
+    func testWithoutEntriesTheNewestOwnRowMustBeOnScreen() async throws {
         let timings = SessionChatOpenTimings()
         let sleeps = HeldSleeps()
         let model = model(try await demoStore(), script: [100, 100.03, 100.04, 105], sleeps: sleeps, timings: timings)
-        model.localBubblesAreShown(true) // before the open began: nothing to measure
         model.appeared()
-        model.localBubblesAreShown(true) // before the record: ignored
-        XCTAssertNil(timings.last)
+        model.feedChanged(entriesEmpty: true, newestLocalID: "p2")
+        model.localRowAppeared("p1") // an older row is not the newest bubble
         try await poll({ model.chat != nil }, "the demo chat never arrived")
-        model.localBubblesAreShown(false)
-        XCTAssertNil(timings.last, "no local bubble: the feed's own newest bubble decides")
-        model.localBubblesAreShown(true)
-        XCTAssertEqual(timings.last?.firstFrameMs, 40)
-        XCTAssertNil(timings.last?.abandonedMs)
+        XCTAssertNil(timings.last)
+        model.localRowAppeared("p2")
+        XCTAssertEqual(timings.last?.firstFrameMs, 40, "the newest row on screen with the record is the first frame")
+        sleeps.releaseAll()
+    }
+
+    func testANewestOwnRowScrolledOffIsNoFirstFrame() async throws {
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(try await demoStore(), script: [100, 100.03, 100.5, 105], sleeps: sleeps, timings: timings)
+        model.appeared()
+        model.feedChanged(entriesEmpty: true, newestLocalID: "p2")
+        model.localRowAppeared("p2")
+        model.localRowDisappeared("p2") // pushed off screen before the record
+        try await poll({ model.chat != nil }, "the demo chat never arrived")
+        XCTAssertNil(timings.last, "the record arrived while the newest row was off screen")
         model.disappeared()
-        XCTAssertNil(timings.last?.abandonedMs, "closing after the first frame is not an abandon")
+        XCTAssertEqual(timings.last?.abandonedMs, 500)
         sleeps.releaseAll()
     }
 
