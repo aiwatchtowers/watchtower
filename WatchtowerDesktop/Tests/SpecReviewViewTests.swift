@@ -240,6 +240,43 @@ final class SpecReviewViewTests: XCTestCase {
     /// Review focus: Send is off until a finding carries a comment, and
     /// Approve with unmarked findings asks first.
     /// A review ask on a test database with a spec review row, and its loaded model.
+    /// A screen with the app's embedded chats (its threads on); nothing
+    /// here opens one.
+    private func makeThreadedModel(status: String) async throws -> SpecReviewModel {
+        let plain = try await makeModel(status: status, result: "")
+        let center = EmbeddedChatCenter { _, _ in preconditionFailure("no thread is opened here") }
+        let model = SpecReviewModel(ask: plain.ask, dbPool: plain.dbPool, cli: WorkbenchCLI(runner: FakeCLIRunner()),
+                                    asks: plain.asks, chats: center)
+        await model.load()
+        return model
+    }
+
+    /// A failed review opens the classic view under the drawer's strip; the
+    /// strip offers the whole document's thread (spec 2026-12-08 §4).
+    func testFailedReviewOffersTheDocumentThreadOnTheDrawerStrip() async throws {
+        for status in ["failed", "running"] {
+            let model = try await makeThreadedModel(status: status)
+            let mode = SpecReviewPresentation.drawerMode(row: model.row, showClassic: true)
+            guard case let .classic(strip?) = mode else { return XCTFail("\(status): \(mode)") }
+            XCTAssertEqual(strip, .status)
+            let sections = try SpecReviewDrawerStrip(model: model, strip: strip) {}
+                .inspect().findAll(SpecReviewCardThreadSection.self)
+            XCTAssertEqual(try sections.map { try $0.actualView().key }, [SpecReviewThreadKey.documentKey], status)
+        }
+        XCTAssertEqual(SpecReviewPresentation.drawerMode(row: row(status: "failed"), showClassic: false), .classic(.status),
+                       "a failed review has no screen: the strip is its only place")
+    }
+
+    /// An open thread's composer starts from the words the screen kept.
+    func testThreadComposerStartsFromTheKeptDraft() throws {
+        var threads = SpecReviewThreads { _ in SpecReviewThreadContent(isOpen: true) }
+        threads.draft = { $0 == SpecReviewThreadKey.documentKey ? "half a question" : "" }
+        let section = SpecReviewCardThreadSection(key: SpecReviewThreadKey.documentKey, visibility: .constant(.auto))
+            .environment(\.specReviewThreads, threads)
+        let view = try section.inspect().find(SpecReviewThreadView.self).actualView()
+        XCTAssertEqual(view.initialDraft, "half a question")
+    }
+
     private func makeModel(status: String, result: String) async throws -> SpecReviewModel {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)

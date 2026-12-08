@@ -85,7 +85,9 @@ struct SpecReviewChaptersView: View {
                         heading
                     } else {
                         SpecReviewPartDiscussHeader(
-                            key: SpecReviewThreadKey.chapterKey(heading: chapter.heading),
+                            // Hashed once per result by the model.
+                            key: model.chapterThreads.first { $0.heading == chapter.heading }?.key
+                                ?? SpecReviewThreadKey.chapterKey(heading: chapter.heading),
                             placeholder: "Ask about this chapter",
                             help: "Ask the assistant about this chapter's text"
                         ) { heading }

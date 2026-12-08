@@ -96,6 +96,14 @@ final class SpecReviewModel {
     /// The current result's chapters as thread items (`hd:…`, heading), in
     /// order; hashed once when the result's chapters change.
     private(set) var chapterThreads: [(key: String, heading: String)] = []
+    /// The words typed in a thread's composer and not sent, by item key:
+    /// they survive the page that drew the thread (the status page giving
+    /// way to the result). Not observed: the composer holds what it shows.
+    @ObservationIgnored private(set) var threadDrafts: [String: String] = [:]
+
+    func setThreadDraft(_ key: String, _ text: String) {
+        threadDrafts[key] = text.isEmpty ? nil : text
+    }
     /// What **Add to review** made of a thread's proposed finding, by
     /// `proposalKey`: added, or Go's refusal.
     private(set) var proposalStatuses: [String: SpecReviewProposedFinding.Status] = [:]
@@ -175,7 +183,6 @@ final class SpecReviewModel {
             self.marks = marks
             if found != threadFindings { threadFindings = found }
             rootAskID = root
-            reviveThreads()
             if chapterKey == nil || !chapters.contains(where: { $0.key == chapterKey }) {
                 chapterKey = chapters.first?.key
             }
@@ -645,6 +652,9 @@ struct SpecReviewThreadState {
     /// Opened while its item was not current (no reviewer's data, no new
     /// turns): fetched again once the item is current.
     var preparedOrphaned = false
+    /// Its `thread-context` was read before the reviewer's result (the
+    /// document's thread): read again once the result is here.
+    var fetchedWithoutResult = false
     /// How many of this screen's views draw the thread now: each one keeps
     /// its chat marked shown in the app's center, so the idle sweep never
     /// lets go of a thread on screen.
@@ -675,7 +685,9 @@ extension SpecReviewModel {
             retry: { [self] in threadEngine($0)?.retry() },
             stop: { [self] in threadEngine($0)?.stop() },
             shown: { [self] in threadShown($0) },
-            hidden: { [self] in threadHidden($0) }
+            hidden: { [self] in threadHidden($0) },
+            draft: { [self] in threadDrafts[$0] ?? "" },
+            setDraft: { [self] in setThreadDraft($0, $1) }
         )
     }
 
@@ -762,18 +774,28 @@ extension SpecReviewModel {
         threadCenter?.isOpen(threadContextID(key)) ?? threadStates[key]?.isOpen ?? false
     }
 
-    /// A thread opened while its item was not current (a chapter's while
-    /// the next review was queued) holds no reviewer's data and takes no
-    /// turns; once its item is current it is opened again, fetching
-    /// `thread-context`, before it takes a message.
-    fileprivate func reviveThreads() {
-        for (key, state) in threadStates where state.preparedOrphaned && !state.isOpening && !isOrphanedItem(key) {
+    /// Whether a prepared thread's context is behind the screen: opened
+    /// while its item was not current (a chapter's while the next review
+    /// was queued: no data, no turns) and the item is current now, or
+    /// fetched before the reviewer's result (the document's) and the result
+    /// is here.
+    private func isStale(_ state: SpecReviewThreadState, key: String) -> Bool {
+        (state.preparedOrphaned && !isOrphanedItem(key)) || (state.fetchedWithoutResult && row?.result != nil)
+    }
+
+    /// Opens a stale thread again (`isStale`): `thread-context` is fetched
+    /// anew; the conversation is found again, never replaced. A thread
+    /// replying now waits for its reply (`loadThreads` runs after it).
+    private func refreshStaleThreads() {
+        for (key, state) in threadStates where state.context != nil && !state.isOpening && isStale(state, key: key) {
+            if threadEngine(key)?.isBusy == true { continue }
             // The views drawing it mark the reopened chat shown again.
             if let chatKey = state.chatKey {
                 for _ in 0..<state.shownViews { chats?.markHidden(chatKey) }
             }
             threadStates[key]?.context = nil
             threadStates[key]?.preparedOrphaned = false
+            threadStates[key]?.fetchedWithoutResult = false
             threadStates[key]?.isOpening = true
             threadStates[key]?.loadError = nil
             Task { await prepareThread(key) }
@@ -783,6 +805,7 @@ extension SpecReviewModel {
     private func prepareThread(_ key: String) async {
         let askID = ask.id
         let workbenchID = ask.projectID
+        let hadResult = row?.result != nil
         do {
             // An orphaned item's thread only shows what it holds: its
             // conversation is looked up, never created, and nothing fetched.
@@ -799,6 +822,12 @@ extension SpecReviewModel {
                     writes: chatWrites)
             }
             let data = orphaned ? "" : try await cli.specReviewThreadContext(askID: askID, itemKey: key)
+            // A load meanwhile brought the result (the last poll): what was
+            // read is stale and the poll has stopped, so read it again now.
+            if (orphaned && !isOrphanedItem(key)) || (!hadResult && row?.result != nil) {
+                await prepareThread(key)
+                return
+            }
             let sessionID = ask.sessionID
             let threadCenter = threadCenter
             let contextID = threadContextID(key)
@@ -822,6 +851,7 @@ extension SpecReviewModel {
             )
             threadStates[key, default: SpecReviewThreadState()].context = context
             threadStates[key]?.preparedOrphaned = orphaned
+            threadStates[key]?.fetchedWithoutResult = !orphaned && !hadResult
             threadStates[key]?.conversationID = conversationID
             threadStates[key]?.isOpening = false
             makeThreadEngine(key)
@@ -902,6 +932,8 @@ extension SpecReviewModel {
         for key in allThreadKeys where threadStates[key] == nil && isThreadOpen(key) {
             openThread(key)
         }
+        // A thread read before its item or the result was current reads again.
+        refreshStaleThreads()
     }
 
     /// What `key`'s thread shows.

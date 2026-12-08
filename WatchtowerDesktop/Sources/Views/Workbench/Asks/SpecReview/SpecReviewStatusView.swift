@@ -44,19 +44,8 @@ struct SpecReviewStatusView: View {
                         .multilineTextAlignment(.center)
                 }
                 if canRun { runButton }
-                // The whole document's thread needs no result (spec
-                // 2026-12-08 §4): queued, running or failed, it is here;
-                // chapters wait for the result.
-                if threads != nil {
-                    SpecReviewPartDiscussHeader(
-                        key: SpecReviewThreadKey.documentKey,
-                        title: "Discuss the document",
-                        placeholder: "Ask about the document",
-                        help: "Ask the assistant about the whole document"
-                    ) {
-                        SectionHeader(title: "The document", systemImage: "doc.text")
-                    }
-                    .padding(.top, Spacing.large)
+                if offersDocumentThread {
+                    documentThread.padding(.top, Spacing.large)
                 }
             }
             .frame(maxWidth: PaneWidth.narrowPage)
@@ -65,7 +54,32 @@ struct SpecReviewStatusView: View {
         }
     }
 
+    /// The whole document's thread needs no result (spec 2026-12-08 §4):
+    /// queued, running or failed, it is here; chapters wait for the
+    /// result, and a finished review has it on its Summary.
+    private var offersDocumentThread: Bool { threads != nil && finished == nil }
+
+    private var documentThread: some View {
+        SpecReviewPartDiscussHeader(
+            key: SpecReviewThreadKey.documentKey,
+            title: "Discuss the document",
+            placeholder: "Ask about the document",
+            help: "Ask the assistant about the whole document"
+        ) {
+            SectionHeader(title: "The document", systemImage: "doc.text")
+        }
+    }
+
     private var strip: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            stripLine
+            if offersDocumentThread { documentThread }
+        }
+        .padding(Spacing.cozy)
+        .card()
+    }
+
+    private var stripLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
             if model.isReviewerActive {
                 ProgressView().controlSize(.mini)
@@ -88,13 +102,25 @@ struct SpecReviewStatusView: View {
                     .controlSize(.small)
             }
         }
-        .padding(Spacing.cozy)
-        .card()
     }
 
     private var runButton: some View {
         Button("Run reviewer") { Task { await model.runReviewer(force: true) } }
             .buttonStyle(.kitSecondary)
             .controlSize(.small)
+    }
+}
+
+/// The drawer's strip above the classic view (`DrawerMode.classic(strip)`)
+/// with the screen's threads: a failed review, or one still running while
+/// the owner reads, offers the whole document's thread there.
+struct SpecReviewDrawerStrip: View {
+    let model: SpecReviewModel
+    let strip: SpecReviewPresentation.Strip
+    let onOpenFindings: () -> Void
+
+    var body: some View {
+        SpecReviewStatusView(model: model, style: .strip, onOpenFindings: strip == .banner ? onOpenFindings : nil)
+            .environment(\.specReviewThreads, model.threads)
     }
 }

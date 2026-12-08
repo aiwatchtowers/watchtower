@@ -989,6 +989,68 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertNotNil(model.threadEngine(key))
     }
 
+    /// The document's thread read before the result reads `thread-context`
+    /// again once the result is here, in the same conversation.
+    func testDocumentThreadReadBeforeTheResultIsReadAgainWithIt() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.documentKey
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        try XCTUnwrap(model.threads).open(key)
+        await waitUntil { model.threadStates[key]?.context != nil }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
+        XCTAssertEqual(model.threadStates[key]?.fetchedWithoutResult, true)
+        let conversation = model.threadStates[key]?.conversationID
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        await waitUntil { model.threadStates[key]?.fetchedWithoutResult == false && model.threadStates[key]?.context != nil }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
+        XCTAssertEqual(model.threadStates[key]?.conversationID, conversation, "the conversation is kept")
+        XCTAssertNotNil(model.threadEngine(key))
+    }
+
+    /// The last poll brings the result while the thread is being opened:
+    /// what was read is read again before the thread is published (no poll
+    /// follows to refresh it).
+    func testResultArrivingWhileAThreadOpensIsReadAgain() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.documentKey
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        let pool = try XCTUnwrap(pool)
+        let id = askID
+        let result = kindsResultJSON()
+        runner.onRun = { _ in
+            guard await model.row?.result == nil else { return }
+            try? await pool.write { d in
+                try d.execute(sql: "UPDATE spec_reviews SET status = 'done', result = ? WHERE ask_id = ?",
+                              arguments: [result, id])
+            }
+            await model.load() // the poll lands mid-fetch
+        }
+        try XCTUnwrap(model.threads).open(key)
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        await waitUntil { model.threadStates[key]?.context != nil }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again with the result")
+        XCTAssertEqual(model.threadStates[key]?.fetchedWithoutResult, false)
+    }
+
+    /// The composer's unsent words are the screen's: a thread drawn again
+    /// (the status page giving way to the result) shows them.
+    func testThreadDraftOutlivesItsView() async throws {
+        let model = try await makeThreadModel(ScriptedAIService())
+        let threads = try XCTUnwrap(model.threads)
+        threads.setDraft(SpecReviewThreadKey.documentKey, "Does it cover a full disk?")
+        XCTAssertEqual(try XCTUnwrap(model.threads).draft(SpecReviewThreadKey.documentKey), "Does it cover a full disk?")
+        XCTAssertEqual(threads.draft("hd:49a25f9feefa"), "")
+        threads.setDraft(SpecReviewThreadKey.documentKey, "")
+        XCTAssertNil(model.threadDrafts[SpecReviewThreadKey.documentKey], "sent or cleared: gone")
+    }
+
     private func assertSentConclusion(verdict: OwnerAskAnswer.Verdict) async throws {
         let answer = try OwnerAskAnswer.decode(try await storedAnswer())
         XCTAssertEqual(answer.verdict, verdict)

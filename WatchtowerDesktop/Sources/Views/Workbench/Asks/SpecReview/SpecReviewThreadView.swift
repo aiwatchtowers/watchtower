@@ -78,6 +78,10 @@ struct SpecReviewThreads {
     /// center while it is on screen.
     var shown: (_ key: String) -> Void = { _ in }
     var hidden: (_ key: String) -> Void = { _ in }
+    /// The composer's unsent words, kept by the screen's model: a thread
+    /// drawn again (another page, after a poll) shows them.
+    var draft: (_ key: String) -> String = { _ in "" }
+    var setDraft: (_ key: String, _ text: String) -> Void = { _, _ in }
 }
 
 extension EnvironmentValues {
@@ -117,6 +121,8 @@ struct SpecReviewCardThreadSection: View {
                             visibility = .hidden
                             threads.hide(key)
                         },
+                        initialDraft: threads.draft(key),
+                        onDraftChange: { threads.setDraft(key, $0) },
                         onRetry: { threads.retry(key) },
                         onStop: { threads.stop(key) },
                         onReopen: { threads.open(key) }
@@ -195,6 +201,10 @@ struct SpecReviewThreadView: View {
     let onSend: (String) -> Bool
     let onAddToReview: (SpecReviewProposedFinding) -> Void
     let onHide: () -> Void
+    /// The unsent words the screen kept for this thread, and where each
+    /// change goes.
+    var initialDraft = ""
+    var onDraftChange: (String) -> Void = { _ in }
     var onRetry: () -> Void = {}
     var onStop: () -> Void = {}
     /// Opens a thread whose opening failed again.
@@ -256,6 +266,9 @@ struct SpecReviewThreadView: View {
         .padding(Spacing.regular)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+        // The unsent words outlive this view: kept by the screen.
+        .onAppear { if draft.isEmpty { draft = initialDraft } }
+        .onChange(of: draft) { _, text in onDraftChange(text) }
     }
 
     @ViewBuilder
