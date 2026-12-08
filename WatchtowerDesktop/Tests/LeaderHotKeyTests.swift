@@ -66,7 +66,7 @@ final class FakeLauncher: KeyLauncherPresenting {
     /// The order of calls, shared with the test's row closures.
     var log: (String) -> Void = { _ in }
 
-    func show(_ model: KeyLauncherModel, leader: KeyCombo) {
+    func show(_ model: KeyLauncherModel) {
         log("show")
         shown.append(model)
         isShown = true
@@ -203,6 +203,21 @@ final class LeaderHotKeyTests: XCTestCase {
         }
         registrar.press(.defaultLeader)
         XCTAssertEqual(launcher.shown.last?.visible.map(\.sequence), ["dt"], "the model on screen has the restored row")
+    }
+
+    /// The leader changes while the launcher is up: the same model shows the new one.
+    func testLeaderChangeUpdatesOpenLauncher() throws {
+        let registrar = FakeRegistrar()
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        registrar.press(.defaultLeader)
+        XCTAssertEqual(launcher.shown.first?.leader, .defaultLeader)
+        let custom = KeyCombo(keyCode: 40, modifiers: KeyCombo.control | KeyCombo.option)
+        try AutomationKeySequences(defaults: defaults, databasePath: "/tmp/acme/watchtower.db").setLeader(custom)
+        keys.defaultsChanged()
+        XCTAssertEqual(launcher.shown.count, 1, "the model on screen is kept")
+        XCTAssertEqual(launcher.shown.first?.leader, custom)
     }
 
     /// A failed read shows its error in the launcher, not "No key sequences yet".

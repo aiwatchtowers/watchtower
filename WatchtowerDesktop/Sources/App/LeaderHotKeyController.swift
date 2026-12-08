@@ -7,7 +7,7 @@ import WatchtowerCore
 @MainActor
 protocol KeyLauncherPresenting: AnyObject {
     var isShown: Bool { get }
-    func show(_ model: KeyLauncherModel, leader: KeyCombo)
+    func show(_ model: KeyLauncherModel)
     /// The shown model's rows were read again: the panel fits them.
     func rowsChanged()
     func close()
@@ -36,8 +36,9 @@ final class LeaderHotKeyController {
     /// Reads the rows again (the automations list); the error when the read failed.
     @ObservationIgnored var reloadLauncherRows: () -> String? = { nil }
     @ObservationIgnored var launcher: KeyLauncherPresenting?
-    /// The model the open launcher shows: a re-read updates it in place (what was typed kept).
-    @ObservationIgnored private var shownModel: KeyLauncherModel?
+    /// The model the open launcher shows (the panel owns it): a re-read or a
+    /// new leader updates it in place (what was typed kept).
+    @ObservationIgnored private weak var shownModel: KeyLauncherModel?
     /// D15: true when a start form is up — it comes forward with "Finish this
     /// form first" and the leader opens nothing (`AppState.bringStartFormForward`).
     @ObservationIgnored var startFormGate: () -> Bool = { false }
@@ -146,9 +147,9 @@ final class LeaderHotKeyController {
         } else if !startFormGate() { // D15: an open start form keeps the keys and comes forward
             // The panel is up (and key) with the last read first, so keys typed
             // right after the leader reach it; then the rows are read again.
-            let model = KeyLauncherModel(rows: launcherRows())
+            let model = KeyLauncherModel(rows: launcherRows(), leader: leader)
             shownModel = model
-            launcher.show(model, leader: leader)
+            launcher.show(model)
             // The read may prune, which re-reads into this same model (`reshowLauncher`).
             let error = reloadLauncherRows()
             guard launcher.isShown, shownModel === model else { return }
@@ -167,7 +168,10 @@ final class LeaderHotKeyController {
         let sequencesMoved = now.sequences != stored?.sequences
         stored = now
         revision += 1
-        if leaderMoved { registerLeader() }
+        if leaderMoved {
+            registerLeader()
+            if let combo = leaderStatus.combo, launcher?.isShown == true { shownModel?.leader = combo }
+        }
         if sequencesMoved { reshowLauncher() }
     }
 

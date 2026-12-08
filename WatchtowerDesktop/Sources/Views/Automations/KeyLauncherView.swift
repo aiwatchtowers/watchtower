@@ -45,7 +45,6 @@ struct KeyLauncherView: View {
     static let emptyText = "No key sequences yet — set Keys on an automation's card"
 
     let model: KeyLauncherModel
-    let leader: KeyCombo
     let onActivate: (QuickRunRow) -> Void
     let onOpenAutomations: () -> Void
 
@@ -71,7 +70,7 @@ struct KeyLauncherView: View {
 
     private var field: some View {
         HStack(spacing: Spacing.regular) {
-            KeyCap(text: leader.display)
+            KeyCap(text: model.leader.display)
             Text(model.typed.map(String.init).joined(separator: " "))
                 .font(.title3.monospaced().weight(.semibold))
             + Text("▏").font(.title3).foregroundColor(.accentColor)

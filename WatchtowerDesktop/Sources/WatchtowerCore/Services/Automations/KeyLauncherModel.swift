@@ -58,6 +58,8 @@ package final class KeyLauncherModel {
         case dimmed
     }
 
+    /// The leader the field shows; follows a leader changed while the launcher is up.
+    package var leader: KeyCombo
     /// Every bound row, sorted by sequence.
     package private(set) var visible: [KeyLauncherRow]
     /// The rows could not be read: the launcher says so instead of "No key sequences yet".
@@ -70,7 +72,8 @@ package final class KeyLauncherModel {
     package private(set) var shakes = 0
 
     /// With `loadError` no row is listed: nothing a key, an arrow or ↩ could run.
-    package init(rows: [KeyLauncherRow], loadError: String? = nil) {
+    package init(rows: [KeyLauncherRow], loadError: String? = nil, leader: KeyCombo = .defaultLeader) {
+        self.leader = leader
         visible = loadError == nil ? rows.sorted { $0.sequence < $1.sequence } : []
         self.loadError = loadError
     }
@@ -78,15 +81,16 @@ package final class KeyLauncherModel {
     /// The rows read again after the panel came up (it shows the last read
     /// first, so it is key before any database read): what was typed stays
     /// while some row still starts with it. A failed read lists no row (the
-    /// rows read before are not run on a stale read).
+    /// rows read before are not run on a stale read). A picked row that is
+    /// still there stays picked; one that went away gives way to the first
+    /// match of what was typed, or to nothing when nothing was typed (an
+    /// arrow pick never falls to an unrelated row ↩ would run).
     package func update(rows: [KeyLauncherRow], loadError: String?) {
         visible = loadError == nil ? rows.sorted { $0.sequence < $1.sequence } : []
         self.loadError = loadError
-        if !matches.isEmpty || typed.isEmpty {
-            if let selection, !matches.contains(where: { $0.id == selection }) { self.selection = matches.first?.id }
-        } else {
-            typed = ""
-            selection = nil
+        if matches.isEmpty { typed = "" }
+        if let selection, !matches.contains(where: { $0.id == selection }) {
+            self.selection = typed.isEmpty ? nil : matches.first?.id
         }
     }
 

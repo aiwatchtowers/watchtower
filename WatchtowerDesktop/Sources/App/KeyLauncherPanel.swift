@@ -49,14 +49,14 @@ final class KeyLauncherPanelController: NSObject, KeyLauncherPresenting, NSWindo
 
     var isShown: Bool { panel != nil }
 
-    func show(_ model: KeyLauncherModel, leader: KeyCombo) {
+    func show(_ model: KeyLauncherModel) {
         close()
         self.model = model
         let panel = KeyLauncherPanel()
         panel.delegate = self
         panel.keyHandler = { [weak self] event in self?.handleKey(event) ?? false }
         let host = NSHostingView(rootView: KeyLauncherView(
-            model: model, leader: leader,
+            model: model,
             onActivate: { [weak self] row in self?.activate(row) },
             onOpenAutomations: { [weak self] in
                 self?.close()

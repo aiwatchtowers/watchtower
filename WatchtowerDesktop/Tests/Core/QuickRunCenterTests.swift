@@ -111,6 +111,17 @@ final class QuickRunCenterTests: XCTestCase {
         XCTAssertNil(center.reload(), "the next good read reports nothing")
     }
 
+    /// The list reads fine but the workbench names do not: reload() reports
+    /// the names' failure, and nothing after the next good read.
+    func testReloadReportsWorkbenchNamesFailure() async throws {
+        let (center, _) = make(FakeCLIRunner())
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE projects RENAME COLUMN name TO name_gone") }
+        let failure = center.reload()
+        XCTAssertEqual(failure?.hasPrefix("Could not read workbenches"), true, failure ?? "nil")
+        try await pool.write { db in try db.execute(sql: "ALTER TABLE projects RENAME COLUMN name_gone TO name") }
+        XCTAssertNil(center.reload(), "the next good read reports nothing")
+    }
+
     func testRunnableRowRunsWithCLIArgs() async throws {
         let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "notes", name: "Notes") }
         let runner = FakeCLIRunner(stdout: Self.runJSON(1))

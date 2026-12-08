@@ -54,7 +54,7 @@ enum KeyLauncherShotFixtures {
         let sequences: [Int64: String] = typed == nil ? [:] : [1: "r", 2: "ds", 3: "dt", 4: "wr", 5: "m"]
         let model = KeyLauncherModel(rows: KeyLauncherRow.rows(rows, sequences: sequences), loadError: loadError)
         for key in typed ?? "" { _ = model.press(keyCode: PhysicalKey.keyCode(label: key) ?? 0) }
-        return KeyLauncherView(model: model, leader: .defaultLeader, onActivate: { _ in }, onOpenAutomations: {})
+        return KeyLauncherView(model: model, onActivate: { _ in }, onOpenAutomations: {})
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 

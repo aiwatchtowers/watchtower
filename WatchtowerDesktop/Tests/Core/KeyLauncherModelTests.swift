@@ -131,6 +131,21 @@ final class KeyLauncherModelTests: XCTestCase {
         XCTAssertNil(model.confirm(), "no Open Automations over a read error")
     }
 
+    /// A re-read keeps a picked row that is still there; an arrow-picked row
+    /// that went away leaves nothing picked (↩ must not run an unrelated recipe).
+    func testUpdateKeepsOrClearsArrowSelection() {
+        let model = model()
+        model.moveSelection(by: 1)
+        model.moveSelection(by: 1)
+        XCTAssertEqual(model.selection, 3)
+        model.update(rows: KeyLauncherRow.rows([release, stage, test], sequences: [1: "r", 2: "ds", 3: "dt"]),
+                     loadError: nil)
+        XCTAssertEqual(model.selection, 3, "the picked row survived")
+        model.update(rows: KeyLauncherRow.rows([release, stage], sequences: [1: "r", 2: "ds"]), loadError: nil)
+        XCTAssertNil(model.selection, "the picked row is gone: nothing is picked")
+        XCTAssertNil(model.confirm())
+    }
+
     func testRowDetail() {
         let rows = KeyLauncherRow.rows([release, stage, mail, Self.row(5, "Notes", state: .running(runID: 9))],
                                        sequences: [1: "r", 2: "ds", 4: "m", 5: "n"])
