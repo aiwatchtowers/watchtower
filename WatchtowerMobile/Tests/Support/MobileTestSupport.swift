@@ -523,3 +523,98 @@ func sleepUntilCancelled() async throws {
     await untilCancelled()
     throw CancellationError()
 }
+
+/// The demo replica with its hub: what a test saves or deletes through
+/// `hub` reaches `store` at the next `sync()` (board #2713, the kept chats).
+struct DemoReplica {
+    let store: ReplicaStore
+    let hub: SecureTransport
+    let hydrator: ReplicaHydrator
+
+    /// `opener` nil is the demo phone's own; a `SpyOpener` counts and refuses opens.
+    @MainActor
+    static func make(_ test: XCTestCase, now: Date, opener: (any ReplicaOpening)? = nil) async throws -> Self {
+        let store = try opener.map { try ReplicaStore(path: test.makeReplicaPath(), opener: $0) } ?? test.makePoolStore(.demo)
+        let transport = InMemoryCloudTransport()
+        let hub = TestPhone.hub(over: transport, .demo)
+        try await DemoSeed.load(into: hub, now: now)
+        let replica = Self(store: store, hub: hub, hydrator: ReplicaHydrator(transport: transport, store: store))
+        try await replica.sync()
+        return replica
+    }
+
+    func sync() async throws {
+        _ = try await hydrator.hydrateOnce()
+    }
+
+    /// The hub deletes a chat's record; its kept copy stays.
+    func deleteChat(_ recordName: String) async throws {
+        try await hub.delete(recordNames: [recordName], in: .data)
+        try await sync()
+    }
+
+    /// The hub writes session 11's chat again with one more entry (`e6`).
+    func resendChat(now: Date) async throws {
+        var json = DemoSeed.sessionChatPayload(now: now)
+        let added: [String: Any] = ["id": "e6", "kind": "agent", "at": DemoSeed.JSON.stamp(now), "text": "Tests pass."]
+        json["entries"] = (json["entries"] as? [[String: Any]] ?? []) + [added]
+        try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
+        try await sync()
+    }
+}
+
+/// The demo phone's opener, counting the opens of each wire name and refusing those of `refused` as an epoch whose
+/// keys were dropped does (`SecureTransportError.keysUnavailable`).
+final class SpyOpener: ReplicaOpening, @unchecked Sendable {
+    private let wrapped: any ReplicaOpening
+    private let lock = NSLock()
+    private var opens: [String: Int] = [:]
+    private var refused: Set<String> = []
+
+    init() throws {
+        let keys = try TestPhone.keys(.demo)
+        wrapped = EnvelopeReplicaOpener(hubID: keys.hubID, deviceID: try keys.store.identity().deviceID, keys: keys.store)
+    }
+
+    func opens(of wireName: String) -> Int { lock.withLock { opens[wireName] ?? 0 } }
+    func dropKeys(of wireName: String) { lock.withLock { _ = refused.insert(wireName) } }
+
+    func verify(wireName: String, envelope: Data) throws -> EnvelopeHeader {
+        try wrapped.verify(wireName: wireName, envelope: envelope)
+    }
+
+    func open(wireName: String, envelope: Data) throws -> InnerFrame {
+        let refuse = lock.withLock {
+            opens[wireName, default: 0] += 1
+            return refused.contains(wireName)
+        }
+        if refuse { throw SecureTransportError.keysUnavailable }
+        return try wrapped.open(wireName: wireName, envelope: envelope)
+    }
+
+    func fixedName(_ wireName: String) -> (kind: String, plainName: String)? { wrapped.fixedName(wireName) }
+
+    func openOwnRelay(wireName: String, envelope: Data) throws -> InnerFrame {
+        try wrapped.openOwnRelay(wireName: wireName, envelope: envelope)
+    }
+
+    func openKeybox(wireName: String, envelope: Data) throws -> Keybox {
+        try wrapped.openKeybox(wireName: wireName, envelope: envelope)
+    }
+}
+
+extension ReplicaStore {
+    /// The wire name a chat's kept copy is bound to.
+    func keptWireName(_ recordName: String) throws -> String? {
+        try reader.read { try String.fetchOne($0, sql: "SELECT wire_name FROM kept_chats WHERE record_name = ?", arguments: [recordName]) }
+    }
+
+    /// Drops a chat's kept copy, so the screen has nothing to fall back to.
+    func dropKept(_ recordName: String) async throws {
+        let row = try await reader.read {
+            try Row.fetchOne($0, sql: "SELECT epoch, seq FROM kept_chats WHERE record_name = ?", arguments: [recordName])
+        }
+        let stamp = try XCTUnwrap(row, "no kept copy of \(recordName)")
+        try dropKeptChat(recordName: recordName, epoch: UInt32(stamp["epoch"] as Int64), seq: stamp["seq"])
+    }
+}

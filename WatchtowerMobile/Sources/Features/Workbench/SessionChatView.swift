@@ -101,6 +101,9 @@ struct SessionChatView: View {
                     WorkchatEntryRow(entry: entry)
                         .onAppear { if entry.id == entries.last?.id { viewModel.newestBubbleAppeared() } }
                 }
+                if let keptAt = viewModel.keptAt {
+                    KeptChatCaption(keptAt: keptAt, waitingTooLong: viewModel.waitingTooLong)
+                }
             }
             .padding(.horizontal, Spacing.large)
             .padding(.vertical, Spacing.regular)
@@ -113,6 +116,34 @@ struct SessionChatView: View {
 enum SessionChatText {
     static let asking = "Asking your tower…"
     static let tooLong = "Your tower has not sent this chat yet. Is it awake?"
+
+    /// Under a kept copy: when the tower wrote it.
+    static func keptAsOf(_ keptAt: Date, now: Date) -> String {
+        "as of \(LastSeen.phrase(keptAt, now: now))"
+    }
+}
+
+/// The "as of" line under the phone's kept copy of a chat, shown until the
+/// tower's fresh one replaces it; past the wait limit with no fresh one, the
+/// "Is it awake?" hint under it (the kept chat stays).
+struct KeptChatCaption: View {
+    let keptAt: Date
+    let waitingTooLong: Bool
+
+    var body: some View {
+        VStack(spacing: Spacing.compact) {
+            TimelineView(.everyMinute) { context in
+                Text(SessionChatText.keptAsOf(keptAt, now: context.date))
+            }
+            if waitingTooLong {
+                Text(SessionChatText.tooLong)
+            }
+        }
+        .font(TypeScale.meta)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
 }
 
 /// The route of a subagent marker.

@@ -240,6 +240,7 @@ final class SessionChatTimingTests: XCTestCase {
         drawn.appeared()
         try await pollBounded({ drawn.chat != nil }, "the demo chat never arrived")
         drawn.newestBubbleAppeared()
+        try await store.dropKept("session_chat-11")
         let wireName = try await store.reader.read {
             try String.fetchOne($0, sql: "SELECT record_name FROM slice_records WHERE plain_name = 'session_chat-11'")
         }
@@ -251,6 +252,102 @@ final class SessionChatTimingTests: XCTestCase {
         try await pollBounded({ drawn.waitingTooLong }, "never waited too long")
         XCTAssertEqual(drawn.waitingTooLongLogs, 0, "the screen's wait restarts; its open already logged a first frame")
         drawn.disappeared()
+    }
+
+    func testAKeptFirstFrameIsTheOpensFirstFrameAndTheRecordCompletesIt() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, kept bubble drawn, record arrived, a later disappear (never recorded).
+        let model = model(demo.store, script: [100, 100.05, 100.8, 105], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        XCTAssertNil(timings.last, "the open waits for the record")
+        try await demo.resendChat(now: now)
+        try await pollBounded({ timings.last != nil }, "the record never completed the open")
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .kept)
+        XCTAssertEqual(timing.firstFrameMs, 50, "the kept copy's frame")
+        XCTAssertEqual(timing.tapToRecordMs, 800, "still the record's arrival")
+        XCTAssertEqual(timing.decodeMs, 7, "the record's decode, not the kept copy's")
+        XCTAssertNil(timing.abandonedMs)
+        // The swapped-in bubbles and a later disappear add nothing: one open per screen.
+        model.newestBubbleAppeared()
+        model.disappeared()
+        XCTAssertEqual(timings.last, timing)
+        sleeps.releaseAll()
+    }
+
+    func testClosingOnAKeptCopyBeforeTheRecordKeepsItsFrame() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(demo.store, script: [100, 100.04, 103], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        model.disappeared()
+        XCTAssertEqual(timings.last, SessionChatOpenTiming(firstFrameMs: 40, abandonedMs: 3000, source: .kept))
+        sleeps.releaseAll()
+    }
+
+    func testARecordBeforeTheKeptFrameIsAReplicaOpen() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(demo.store, script: [100, 100.3, 100.6], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        // The record lands before the kept copy's bubble was drawn.
+        try await demo.resendChat(now: now)
+        try await pollBounded({ model.chat != nil && model.keptAt == nil }, "the record never arrived")
+        model.newestBubbleAppeared()
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .replica)
+        XCTAssertEqual(timing.tapToRecordMs, 300)
+        XCTAssertEqual(timing.firstFrameMs, 600)
+        sleeps.releaseAll()
+    }
+
+    func testARecordGoneBeforeItsBubbleLeavesTheKeptFrame() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        // Reads: appeared, record arrived, kept bubble drawn.
+        let model = model(demo.store, script: [100, 100.02, 100.5], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.chat != nil }, "the demo chat never arrived")
+        // The record goes away before its bubble was drawn: the kept copy is what is on screen.
+        try await demo.deleteChat("session_chat-11")
+        try await pollBounded({ model.keptAt != nil }, "no fall back to the kept copy")
+        model.newestBubbleAppeared()
+        let timing = try XCTUnwrap(timings.last)
+        XCTAssertEqual(timing.source, .kept, "the source is what was drawn")
+        XCTAssertEqual(timing.tapToRecordMs, 20, "still the record's arrival")
+        XCTAssertEqual(timing.decodeMs, 7)
+        XCTAssertEqual(timing.firstFrameMs, 500)
+        sleeps.releaseAll()
+    }
+
+    func testTheWaitLineIsLoggedForAnOpenOnAKeptCopy() async throws {
+        let demo = try await DemoReplica.make(self, now: now)
+        try await demo.deleteChat("session_chat-11")
+        let timings = SessionChatOpenTimings()
+        let sleeps = HeldSleeps()
+        let model = model(demo.store, script: [100, 100.05, 160], sleeps: sleeps, timings: timings)
+        model.appeared()
+        try await pollBounded({ model.keptAt != nil }, "the kept copy never showed")
+        model.newestBubbleAppeared()
+        try await pollBounded({ sleeps.registrations >= 1 }, "no wait for the record")
+        sleeps.releaseAll()
+        try await pollBounded({ model.waitingTooLong }, "never waited too long")
+        XCTAssertEqual(model.waitingTooLongLogs, 1, "the tower not answering is logged under a kept copy too")
+        XCTAssertNil(timings.last, "the open still waits for the record")
+        model.disappeared()
     }
 
     func testTheNextRequestCarriesTheNumbersOnce() async throws {
