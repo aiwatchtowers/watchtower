@@ -923,3 +923,99 @@ func TestSessionChatOpenLogsAWatchThatEndedUnsaved(t *testing.T) {
 		t.Fatalf("lines %v", got)
 	}
 }
+
+// lockProbe is a registry that notes whether the source's lock was held
+// whenever it was asked for the open watches.
+type lockProbe struct {
+	handlers.ChatWatches
+	s    *SessionChatSource
+	free atomic.Int32 // Active calls that found s.mu free
+	held atomic.Int32
+}
+
+func (p *lockProbe) Active(now time.Time) []handlers.ChatWatch {
+	if p.s.mu.TryLock() {
+		p.s.mu.Unlock()
+		p.free.Add(1)
+	} else {
+		p.held.Add(1)
+	}
+	return p.ChatWatches.Active(now)
+}
+
+// The registry snapshot is taken under the source's lock, so a pass cannot
+// prune with a snapshot another pass has outdated.
+func TestSessionChatSnapshotsTheRegistryUnderItsLock(t *testing.T) {
+	r := newChatRig(t)
+	probe := &lockProbe{ChatWatches: r.watches}
+	s := SessionChat(probe, nil, SessionChatOptions{
+		Fetch: func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+			return []sessionfeed.Entry{feedEntry(1, "x")}, nil
+		},
+		Now: r.clock.Now,
+	})
+	probe.s = s
+	ctx := context.Background()
+	s.RequestWatches().Watch(handlers.ChatWatch{SessionID: 7, Expires: r.clock.Now().Add(time.Minute)})
+	s.RunDue(ctx)
+	if _, err := s.Items(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if probe.free.Load() != 0 || probe.held.Load() < 4 {
+		t.Fatalf("registry read with the lock free %d times, held %d", probe.free.Load(), probe.held.Load())
+	}
+}
+
+// A read begun for watch A that ends after watch B took the key over stores
+// nothing and stamps nothing on B.
+func TestSessionChatReadOfAnEndedWatchIsNotTheNewWatchs(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	var s *SessionChatSource
+	calls := 0
+	s = r.source(func(context.Context, int64, string) ([]sessionfeed.Entry, error) {
+		calls++
+		if calls == 1 {
+			r.clock.advance(handlers.ChatWatchLength + time.Second)
+			r.watch(7, "", "") // B opens while A's read is in flight
+			s.takeDue()        // and the pass that installs B's run
+			return []sessionfeed.Entry{feedEntry(1, "from A")}, nil
+		}
+		r.clock.advance(25 * time.Millisecond)
+		return []sessionfeed.Entry{feedEntry(1, "from B")}, nil
+	}, ChatTiming{})
+	ctx := context.Background()
+	r.watch(7, "", "")
+	s.RunDue(ctx)
+	if n := offer(t, s); n != 0 {
+		t.Fatalf("A's read was stored for B: %d entries", n)
+	}
+	if got := lines(); len(got) != 1 || !strings.HasSuffix(got[0], " read=none saved=none") {
+		t.Fatalf("lines %v, want only A's read=none", got)
+	}
+	r.clock.advance(handlers.ChatWatchLength / 10) // past Every, inside B's watch
+	s.RunDue(ctx)
+	offer(t, s)
+	s.Saved(hubslices.KindSessionChat, "7", r.clock.Now(), false)
+	got := lines()
+	if len(got) != 2 || !strings.Contains(got[1], " read_ms=25 entries=1 ") || !strings.Contains(got[1], "saved=ok") {
+		t.Fatalf("lines %v, want B's own read", got)
+	}
+}
+
+// A watch that ends before the runner's first pass still logs its line.
+func TestSessionChatOpenLogsAWatchThatEndedBeforeAnyPass(t *testing.T) {
+	lines := openLog(t)
+	r := newChatRig(t)
+	s := r.source(nil, ChatTiming{})
+	now := r.clock.Now()
+	s.RequestWatches().Watch(handlers.ChatWatch{
+		SessionID: 7, Expires: now.Add(time.Minute), RequestedAt: now.Add(-time.Second), ReceivedAt: now,
+	})
+	r.clock.advance(2 * time.Minute)
+	offer(t, s)
+	got := lines()
+	if len(got) != 1 || got[0] != "hub slices: session chat open: request_age_ms=1000 read=none saved=none" {
+		t.Fatalf("lines %v", got)
+	}
+}
