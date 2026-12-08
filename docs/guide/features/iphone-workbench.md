@@ -7,10 +7,6 @@ On the Watchtower iPhone app, a Workbench session opens as its chat: what you an
 Follow an agent away from your desk, add a line, answer its question.
 
 ## How it works
-
-The phone gets no terminal output. The Mac sends the session's dialog only while the screen is open and five minutes after, refreshing it every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
-
-The phone keeps the last 20 chats, up to 7 days, encrypted on the phone only. A kept chat shows at once with **as of 12 min ago** under it; the fresh one replaces it. A long chat can show its newest 40 messages first while the rest loads.
 <!-- learn
 id: iphone-workchat-reopen
 title: Reopen a recent chat at once
@@ -20,6 +16,10 @@ level: next
 kind: tip
 since: next
 -->
+
+The phone gets no terminal output. The Mac sends the session's dialog only while the screen is open and five minutes after, refreshing it every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.
+
+The phone keeps the last 20 chats, up to 7 days, encrypted on the phone only. A kept chat shows at once with **as of 12 min ago** under it; the fresh one replaces it. A long chat can show its newest 40 messages first while the rest loads.
 
 A Claude Code session takes your line while it works and reads it at its next step. A Codex session takes your line when idle: while it works, the Mac holds the line until Codex stops. If the Mac refuses a line, the line shows the Mac's reason. Writing needs **Type into sessions from this phone** and the Mac's **Allow…**; see [Let the phone do more](iphone.md#let-the-phone-do-more).
 
