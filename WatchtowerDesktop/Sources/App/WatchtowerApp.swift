@@ -322,8 +322,6 @@ struct WatchtowerApp: App {
     /// never mounts one), and a singleton is what makes "the SwiftUI-managed
     /// state" and "the state the delegate initialized" provably identical.
     @State private var appState = AppState.shared
-    /// Settings → Claude plan toggle for the menu bar text; absent = on.
-    @AppStorage(PlanUsageCenter.menuBarKey) private var showPlanUsageInMenuBar = true
     /// Read here — not inside `TrayMenuView`, which has its own copy for the
     /// tray button — so the global hotkey's plain C callback (no SwiftUI
     /// environment of its own) has something to call through `AppState`.
@@ -443,19 +441,6 @@ struct WatchtowerApp: App {
             // this, WindowGroup spawns a brand-new window per open-URL.
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
     }
-
-    /// Template (auto-tinted) tray icon — the app-icon tower glyph, rendered
-    /// monochrome by scripts/generate-menubar-icon.swift. Falls back to the
-    /// old SF Symbol when the processed resource is missing.
-    private static let trayIcon: NSImage = {
-        if let url = AppBundle.resources.url(forResource: "menubar-icon", withExtension: "png"),
-           let img = NSImage(contentsOf: url) {
-            img.isTemplate = true
-            img.size = NSSize(width: 18, height: 18)
-            return img
-        }
-        return NSImage(systemSymbolName: "binoculars", accessibilityDescription: "Watchtower") ?? NSImage()
-    }()
 
     var body: some Scene {
         WindowGroup(id: TrayAppDelegate.mainWindowSceneID) {
@@ -594,14 +579,9 @@ struct WatchtowerApp: App {
                 .environment(appState)
                 .environment(\.dictationCenter, appState.dictationCenter)
         } label: {
-            let usageText = appState.planUsageCenter?.menuBarLabel(showText: showPlanUsageInMenuBar)
-            HStack(spacing: 4) {
-                Image(nsImage: Self.trayIcon)
-                if let usageText {
-                    Text(usageText).monospacedDigit()
-                }
-            }
-            .accessibilityLabel(usageText.map { "Watchtower, \($0)" } ?? "Watchtower")
+            // Its own view: what it reads must not be read in this body
+            // (see `TrayStatusLabel`).
+            TrayStatusLabel(appState: appState)
             // The tray label is always mounted — window-independent — so
             // a login launch that never mounts `rootContent` still wires
             // the ⌃⌥D hotkey / tray "New Voice Idea" opener. Idempotent

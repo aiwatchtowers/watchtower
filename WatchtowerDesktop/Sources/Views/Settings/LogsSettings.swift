@@ -12,7 +12,10 @@ struct LogsSettings: View {
     @State private var fileSizeText: String?
     @State private var loadTask: Task<Void, Never>?
 
-    private let workspaceDir = Self.resolveWorkspaceDir()
+    /// Resolved where it is used, not stored: the Logs window's content is
+    /// built on every `WatchtowerApp.body` pass, and a stored property read
+    /// the config file each time even with the window closed.
+    private var workspaceDir: String? { Self.resolveWorkspaceDir() }
     private let pageSize = 200
     private let loadMoreThreshold = 5
 
