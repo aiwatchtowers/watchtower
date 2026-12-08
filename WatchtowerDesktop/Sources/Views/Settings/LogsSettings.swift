@@ -321,11 +321,15 @@ struct LogsSettings: View {
         }
     }
 
+    /// Opens the log as it is on disk now. The screen's path is the last
+    /// load's: a log that has gone since is loaded again, so the screen
+    /// says it is not there (and Open turns off) instead of nothing happening.
     private func openInEditor() {
-        if let path = logPath(for: selectedLog) {
-            let url = URL(fileURLWithPath: path)
-            NSWorkspace.shared.open(url)
+        guard let path = logPath(for: selectedLog) else {
+            loadLog()
+            return
         }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
     private static func resolveWorkspaceDir() -> String? {
