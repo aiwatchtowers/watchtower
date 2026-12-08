@@ -555,9 +555,16 @@ final class SessionChatViewModel {
         var unopenable: KeptChatStamp?
     }
 
-    /// The decode cache's key of a kept copy, beside the record's own key: one entry per kept envelope.
-    nonisolated static func keptCacheKey(recordName: String, stamp: KeptChatStamp) -> String {
-        "\(recordName)#kept-\(stamp.epoch)-\(stamp.seq)"
+    /// The decode cache's key of a chat's kept copy, beside the record's own key: one entry per chat, which a
+    /// newer kept envelope overwrites.
+    nonisolated static func keptCacheKey(recordName: String) -> String {
+        "\(recordName)#kept"
+    }
+
+    /// The kept entry's version: the envelope's stamp and the chat kind's stamp.
+    struct KeptVersion: Hashable {
+        let stamp: KeptChatStamp
+        let kindVersion: Int64
     }
 
     /// The record when there is one (the record always wins), else the kept
@@ -575,12 +582,13 @@ final class SessionChatViewModel {
         cache: ReplicaDecodeCache = ReplicaDecodeCache(),
         probe: DecodeProbe? = nil
     ) throws -> ShownChat {
-        if let chat = try read(recordName: recordName, from: db, store: store, cache: cache, probe: probe) {
+        let kindVersion = try chatKindVersion(from: db, store: store)
+        if let chat = try readRecord(recordName: recordName, kindVersion: kindVersion, from: db, store: store, cache: cache, probe: probe) {
             return ShownChat(chat: chat)
         }
         guard let stamp = try store.keptChatStamp(recordName: recordName, from: db) else { return ShownChat() }
-        let version = try store.kindVersions([SessionChat.sliceKind], from: db)[SessionChat.sliceKind] ?? 0
-        return try cache.value(keptCacheKey(recordName: recordName, stamp: stamp), version: version) {
+        let version = KeptVersion(stamp: stamp, kindVersion: kindVersion)
+        return try cache.value(keptCacheKey(recordName: recordName), version: version) {
             switch try store.keptChat(recordName: recordName, from: db) {
             case .none:
                 return ShownChat()
@@ -605,8 +613,26 @@ final class SessionChatViewModel {
         cache: ReplicaDecodeCache = ReplicaDecodeCache(),
         probe: DecodeProbe? = nil
     ) throws -> SessionChat? {
-        let versions = try store.kindVersions([SessionChat.sliceKind], from: db)
-        return try cache.value(recordName, version: versions[SessionChat.sliceKind] ?? 0) {
+        try readRecord(
+            recordName: recordName, kindVersion: try chatKindVersion(from: db, store: store),
+            from: db, store: store, cache: cache, probe: probe
+        )
+    }
+
+    nonisolated private static func chatKindVersion(from db: Database, store: ReplicaStore) throws -> Int64 {
+        try store.kindVersions([SessionChat.sliceKind], from: db)[SessionChat.sliceKind] ?? 0
+    }
+
+    /// The record's decode, cached under the chat kind's stamp.
+    nonisolated private static func readRecord(
+        recordName: String,
+        kindVersion: Int64,
+        from db: Database,
+        store: ReplicaStore,
+        cache: ReplicaDecodeCache,
+        probe: DecodeProbe?
+    ) throws -> SessionChat? {
+        try cache.value(recordName, version: kindVersion) {
             guard let payload = try store.payload(forRecordName: recordName, from: db) else { return nil }
             do {
                 let began = probe?.clock()

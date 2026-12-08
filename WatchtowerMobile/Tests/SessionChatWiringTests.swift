@@ -359,8 +359,12 @@ final class SessionChatWiringTests: XCTestCase {
         XCTAssertEqual(opener.opens(of: wire), indexed + 1)
         // A record of another kind (not a chat) is written: the chat kind's stamp holds.
         let other = try XCTUnwrap(try DemoSeed.records(now: now).first { $0.kind != SliceKind.sessionChat.rawValue })
+        let otherKind = try XCTUnwrap(SliceKind(rawValue: other.kind))
+        let kindVersion: () throws -> Int64? = { try store.reader.read { try store.kindVersions([otherKind], from: $0)[otherKind] } }
+        let before = try kindVersion()
         try await demo.hub.save([other])
         try await demo.sync()
+        XCTAssertNotEqual(try kindVersion(), before, "the other kind's write reached the replica")
         XCTAssertEqual(try shown(), first, "still the kept copy")
         XCTAssertEqual(opener.opens(of: wire), indexed + 1, "the kept envelope was opened again")
     }
@@ -390,6 +394,12 @@ final class SessionChatWiringTests: XCTestCase {
         model.disappeared()
         releases.forEach { $0.resume() }
     }
+
+    func testKeptCaptionReadsAsOf() {
+        let now = Date()
+        XCTAssertEqual(SessionChatText.keptAsOf(now.addingTimeInterval(-720), now: now), "as of 12 min ago")
+    }
+
     func testSentLineKeepsItsBubbleUntilTheFeedShowsIt() async throws {
         let store = try await demoStore()
         var releases: [CheckedContinuation<Void, Never>] = []
