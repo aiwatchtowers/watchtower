@@ -270,3 +270,29 @@ func TestCloseStaleAgentActions_NeverAWorkbenchAuditRow(t *testing.T) {
 	assert.Empty(t, closed)
 	assert.Empty(t, getAction(t, d, id).DismissedAt)
 }
+
+// TestCloseStaleAgentActions_NeverASessionAppliedCall (review of #1237): a
+// chat's built-in call or a claude.ai connector call is its session's to
+// settle, and one whose outcome is unknown waits for the owner's Dismiss
+// (AGENT-07) — the sweep leaves both, however old.
+func TestCloseStaleAgentActions_NeverASessionAppliedCall(t *testing.T) {
+	d := openTestDB(t)
+	now := time.Now().UTC()
+	var ids []int64
+	for _, tool := range SessionAppliedTools {
+		for _, status := range []string{"pending", "failed"} {
+			id := insertAction(t, d, AgentAction{Tool: tool, Status: status})
+			_, err := d.Exec(`UPDATE agent_actions SET error = 'session ended while the call ran; outcome unknown' WHERE id = ? AND status = 'failed'`, id)
+			require.NoError(t, err)
+			ageAction(t, d, id, now.Add(-ApprovalMaxWait-24*time.Hour))
+			ids = append(ids, id)
+		}
+	}
+	closed, err := d.CloseStaleAgentActions(now)
+	require.NoError(t, err)
+	assert.Empty(t, closed)
+	for _, id := range ids {
+		row := getAction(t, d, id)
+		assert.Empty(t, row.DismissedAt, row.Tool)
+	}
+}

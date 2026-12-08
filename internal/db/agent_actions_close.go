@@ -72,6 +72,17 @@ func (db *DB) SettleAgentAction(id int64, from []string, reason string) (bool, e
 	return len(closed) == 1, nil
 }
 
+// SessionAppliedTools are the tools whose rows only their chat session
+// runs (tools.Tool.AppliedBySession): the session's own expiry settles them
+// (ExpireSessionCalls), and a call whose outcome is unknown waits for the
+// owner's Dismiss (AGENT-07, ask #342), so CloseStaleAgentActions never
+// touches them. Pinned to the registry by internal/tools/testdata/
+// session_applied_tools.json.
+var SessionAppliedTools = []string{"builtin_tool_call", "claude_ai_connector_call"}
+
+// notSessionApplied keeps SessionAppliedTools' rows out of the sweep.
+var notSessionApplied = `tool NOT IN ('` + strings.Join(SessionAppliedTools, "','") + `')`
+
 // staleAutomationWait keeps out a row an unfinished automation run waits on:
 // the run resolves it (its own pause_timeout_hours), not the sweep.
 const staleAutomationWait = `NOT (context_type = 'automation_run' AND EXISTS (
@@ -90,7 +101,8 @@ const slackWorkspaceGoneClause = `tool = '` + SlackSendTool + `'
 // send pinned to a gone workspace (slackWorkspaceGoneClause), and every one
 // that waited ApprovalMaxWait or longer — a pending row since its proposal,
 // a failed one since its failure. A row an unfinished automation run waits
-// on is left to the run. Each lands as a settled failure: status failed,
+// on is left to the run, and a session-applied call (SessionAppliedTools) to
+// its session and the owner's Dismiss. Each lands as a settled failure: status failed,
 // dismissed_at stamped (Apply refuses it, TransitionAgentAction never moves
 // it, both apps offer it nothing); a pending row gets applied_at and the
 // reason as its error, a failed row keeps its error with the reason
@@ -128,6 +140,7 @@ func (db *DB) closeStale(where, stamp, reason string, appendToFailed bool, where
 		applied_at = CASE WHEN status = 'pending' OR applied_at = '' THEN ? ELSE applied_at END,
 		status = 'failed', dismissed_at = ?
 		WHERE id IN (SELECT id FROM agent_actions WHERE `+AwaitingOwnerClause+` AND `+staleAutomationWait+`
+			AND `+notSessionApplied+`
 			AND `+where+` ORDER BY id LIMIT ?)
 		RETURNING id`, args...)
 	if err != nil {
