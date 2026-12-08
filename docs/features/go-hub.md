@@ -1161,3 +1161,8 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
   final the next hub decided): the work's own echo or a later process's `outcome_unknown`, whichever comes first; the other gets
   `ErrNotDecided`. A deadline answered without a late-echo writer, or whose row cannot be stored, stays
   `outcome_unknown` as before.
+
+## Automation start form (2026-12, #2683)
+
+- **Slice.** Each `workbenchAutomation` in the `workbench` slice carries `inputs`, the recipe's `automations.inputs_json` array as is (`[]` for none, a built-in or a watch recipe). A runnable automation whose forms would pass 256 KiB of wire bytes in one workbench record publishes no form and reads state `form_on_mac` (an older phone shows its unknown state as "Open on the tower").
+- **`automation_run` param `input`** (JSON object, omitted when absent). `applyAutomationRun` validates it with `automations.ValidateInput` and enqueues with it; a recipe with a form never returns the already-active run (a run with input is never coalesced, AUTO-09) and queues a new one. No `input` where a required field has no default: refused `conflict`, "This automation now needs its start form — refresh and try again, or update Watchtower on the iPhone"; values the form no longer takes: `invalid_params` with the validator's message. An offline action is validated when the hub applies it. Guard: `TestAutomationRunWithInputQueuesWhileOneIsActive`. Details: [automations.md](automations.md) "Start form".

@@ -275,7 +275,10 @@ non-runnable when `approval_hash` changed. `approval_hash` covers the script,
 permissions, outputs, scope, the trigger (without a button's cosmetic label;
 its `confirm` counts), the `missed` policy, the budget (tokens and minutes)
 and `concurrency` (ask #294), and `artifacts` when it is `living` (absent
-for feed, so every feed recipe's hash is unchanged; ask #961), so a schedule,
+for feed, so every feed recipe's hash is unchanged; ask #961), and the
+start form `inputs` (the field list, in recipe order, only when the recipe
+has one, so every recipe without a form keeps its hash; never the values a
+run is started with; #2683, ask #2185), so a schedule,
 missed-policy, budget, concurrency or feed → living edit waits for the owner
 like a script edit; a name, `summary`, description
 or button-label edit does not (`summary` since 2026-10-24). A recipe new to the index, or
@@ -386,6 +389,7 @@ code or permissions the owner did not see.
 - 2026-11-03 (Inbox builder A, owner preview, ask #445): `cmd/automations_preview_test.go` — `TestAutomationsCLI_PreviewRefusedUnderAgentMarkers`, `TestAutomationsCLI_PreviewNeedsTheDesktopsConfirmation`; `internal/automations/authoring/draft_test.go` — `TestEvaluateDraft_DryRunsAnUnconfirmedRecipe`
 - 2026-11-03 (Inbox builder A, reply on a changed card): `cmd/automations_reply_test.go` — `TestAutomationsCLI_ReplyRefusedWhenCardChanged`; `internal/automations/executor_reply_card_test.go` — `TestExecutor_ReplyRunOnChangedCardCancelled`, `TestAuto08_ResumedReplyRunIsCheckedForChangedCard`; `internal/db/automation_outputs_press_blocks_test.go` — `TestPressInboxOutputAction_ContentHash`
 - 2026-11-03 (Inbox builder A, `artifacts`): `internal/automations/recipe_test.go` — `TestApprovalHash_ArtifactsIsHashed`; `internal/automations/indexer_test.go` — the `artifacts` case of `TestAuto06_ScheduleBudgetEditNeedsConfirmation`
+- 2026-12-08 (start form, #2683): `internal/automations/recipe_test.go` — `TestApprovalFields_OrderAndCanonicalValues` (`inputs` right after `artifacts`); `internal/automations/inputs_test.go` — `TestApprovalHash_InputsGoldenCanonicalBytes`; `internal/automations/indexer_test.go` — the `inputs` case of `TestAuto06_ScheduleBudgetEditNeedsConfirmation`
 - 2026-10-21 (Inbox Reply): `internal/automations/indexer_test.go` — `TestApprovalHash_InboxReplyIsHashed`; `internal/automations/sdk_output_card_test.go` — `TestOutput_ReplyActionNeedsInboxReply`; `cmd/automations_reply_test.go` — `TestAutomationsCLI_ReplyRefusedWhenNotRunnableOrNoCapability`; `internal/automations/executor_test.go` — `TestExecutor_ReplyRunWithoutCapabilityFails`
 
 **Locked since:** 2026-10-14
@@ -545,8 +549,10 @@ status change.
 **Observable:** The scheduler, the event bus, CLI `run` and the Desktop
 buttons only insert `queued` rows (`db.EnqueueAutomationRun`, the only way to
 create a run; a second trigger of the same kind while one is queued is
-coalesced onto it, except an Inbox Reply press (`trigger='reply'`), which is
-never coalesced: one press is one run); only the daemon's executor runs them. The one exception
+coalesced onto it, except an Inbox Reply press (`trigger='reply'`) and a run
+with start-form input (`input_json` not NULL), which are never coalesced: one
+press is one run; the hub's `automation_run` queues a new run for a recipe
+with a form instead of returning the active one; #2683, ask #2185); only the daemon's executor runs them. The one exception
 is `automations dry-run`, which executes its own `trigger='dry_run'` row in
 the CLI process and writes nothing outside its journal; the daemon never
 picks up a dry-run row. The automation wake is `SIGUSR2`; it never starts a
@@ -585,7 +591,8 @@ a script inline would escape all three.
 **Test guards:**
 - `internal/automations/scheduler_test.go` — `TestAuto09_SchedulerOnlyQueues`
 - `cmd/automations_test.go` — `TestAuto09_RunCommandOnlyQueues`
-- `internal/db/automation_runs_test.go` — `TestRun_CoalescesSecondTrigger`, `TestNextQueued_SkipsDryRun`, `TestRun_ReplyIsNeverCoalesced` (2026-10-21)
+- `internal/db/automation_runs_test.go` — `TestRun_CoalescesSecondTrigger`, `TestNextQueued_SkipsDryRun`, `TestRun_ReplyIsNeverCoalesced` (2026-10-21), `TestRun_InputIsNeverCoalesced` (2026-12-08)
+- `internal/hub/actions/handlers/automation_test.go` — `TestAutomationRunWithInputQueuesWhileOneIsActive` (2026-12-08)
 - `cmd/automations_reply_test.go` — `TestAuto09_ReplyCommandOnlyQueues` (2026-10-21)
 - `internal/db/automation_outputs_press_test.go` — `TestPressInboxOutputAction_OnePressOneRun` (2026-10-21)
 - `WatchtowerDesktop/Tests/Core/InboxReplyPressTests.swift` — `testAuto09_ReplyPressOnlyQueues` (2026-10-21)
