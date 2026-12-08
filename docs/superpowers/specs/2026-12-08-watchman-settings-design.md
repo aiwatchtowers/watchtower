@@ -22,7 +22,7 @@ The owner cannot turn any of these off, for one project or for all of them, and 
 
 | # | Decision | Source |
 |---|---|---|
-| D1 | **Product level** (Settings → a new **Watchman** tab) holds the hard limits, the sleep window and the defaults of the project switches. **Project level** (Watchman sections on the workbench's Agent settings screen) holds on/off, learning, backtest, learned rules, the project goal, the default criteria and the switches. | ask #2226 "split" |
+| D1 | **Product level** (Settings → a new **Watchman** tab) holds the hard limits, the sleep window and the defaults of the project switches. **Project level** (Watchman sections on the workbench's Agent settings screen) holds on/off, learning, backtest, learned rules, the project goal and the switches. | ask #2226 "split" |
 | D2 | A project inherits per key: each switch is **As in product (…)** or its own value. | ask #2226 "inherit" |
 | D3 | Three switches become settings: **Start the next task** (drive, On/Off), **Close tasks already done** (relevance, On/Off) and **Merge approved work** (the merge step) with three values: **Off**, **Into the umbrella** (Watchman lands task branches in the umbrella; the umbrella's PR into main, and a PR with no umbrella, are the owner's), **Into the umbrella and main** (today). The numeric caps (10 starts a day, 3 pings, 3 fix requests, 3 review rounds, 10 relevance checks a pass) stay constants. | ask #2226 "knobs"; the three merge values from the owner in ask #2228: "some want to merge into main themselves, others don't — needs a flexible solution". **New since round 1 — confirm in this review.** |
 | D4 | The switches are separate controls, not one autonomy level. | ask #2226 "level" |
@@ -30,10 +30,10 @@ The owner cannot turn any of these off, for one project or for all of them, and 
 | D6 | The hard limits do not move: `watchman_extra_limits` and `watchman.CheckLimits(extra)` keep their input. #2731's orchestrator reads them as today. | agreed with #385 |
 | D7 | Arming, the session and target instructions, and any session view stay with #2732. #2731 links to the project settings (`vm.openAgentSettingsScreen`) and owns no switch. Its summary and chat are the owner's console and work whatever `enabled` says: `enabled` stops the twin and its actions only. | agreed with #385 and #386 |
 | D8 | The sleep window becomes one product value, learned from the owner's activity pooled over all learned workbenches. An owner-set value always wins over a learned one. | follows D1 |
-| D9 | The phone gets both screens. It edits the switches, on/off, the project goal, the default criteria and the sleep window. Learning, the backtest and the learned rules show as one status line there; the hard limits are read-only. Removing a limit stays a Mac action. | **this spec, not asked in #2226 — confirm in this review** |
+| D9 | The phone gets both screens. It edits the switches, on/off, the project goal and the sleep window. Learning, the backtest and the learned rules show as one status line there; the hard limits are read-only. Removing a limit stays a Mac action. | **this spec, not asked in #2226 — confirm in this review** |
 | D10 | Migration **00222** is this target's; #2731 has 00223, #2732 has 00224 (00218–00221 are taken on main). | #385 confirmed 00223 and #386 confirmed 00224 in their replies after the renumbering |
-| D11 | The project's **default criteria** for Watchman mode live here as the project key `default_criteria`: a JSON array of strings; no row means never asked. The owner in ask #2228: "I think it asks the customer the first time and remembers". #2732 has no finish line of its own: where a handed target's work lands is `auto_merge` (D3). | ask #2228 (both answers), agreed with #386 |
-| D12 | #2732's hand-over sheet writes `auto_merge` and `default_criteria` only at the **first** hand-over on a project, labelled **for this project** ("asks the first time and remembers"). A later hand-over shows them read-only with a link to the project settings, so one hand-over never silently changes the others. | follows D11 (round 1 review), agreed with #386 |
+| D11 | #2732 has no finish line of its own: where a handed target's work lands is `auto_merge` (D3). There are no project default criteria: the owner decided that criteria are written per goal (Watchman drafts them from the target), so this spec stores none. | ask #2228, the owner's later decision relayed by #386 |
+| D12 | #2732's hand-over sheet writes `auto_merge` only at the **first** hand-over on a project, labelled **for this project** (the owner in ask #2228: "asks the first time and remembers"). A later hand-over shows it read-only with a link to the project settings, so one hand-over never silently changes the others. | follows D11 (round 1 review), agreed with #386 |
 | D13 | The project goal is the existing one (#2707: `watchman_instructions` scope `workbench`, written by `watchman instruct --workbench`, read by `readProjectGoal` into the twin's `Project:` line). This spec adds no second instruction; its editor moves from Settings to the project section. | the code (round 1 review) |
 
 ## 3. What each setting does
@@ -49,7 +49,7 @@ Every switch is read **per item**, from the workbench of the target or session i
 
 `enabled` and `watchman_workbenches`: a `watchman_workbenches` row still means "learning has started" (it is written by **Start learning** and by the first `arm`, as today). `enabled='off'` overrides it. With no `enabled` row, the project is On whether or not it has learned, so arming a project that is still learning works as today.
 
-**Validation.** The writer accepts `on`/`off` for the two On/Off switches and `enabled`, `off`/`umbrella`/`all` for `auto_merge`, and a JSON array of at most 20 strings of 300 runes for `default_criteria`. Anything else is refused. The resolver reads an unknown stored value as Off (fail closed).
+**Validation.** The writer accepts `on`/`off` for the two On/Off switches and `enabled`, and `off`/`umbrella`/`all` for `auto_merge`. Anything else is refused. The resolver reads an unknown stored value as Off (fail closed).
 
 **The twin's prompt follows the merge switch.** `sessionInstructions` takes the session's merge mode. It appends today's `watchmanMergesFact` only when Watchman will land this session's branch on its base: the base is the umbrella and the mode is `umbrella` or `all`, or the base is main and the mode is `all`. Otherwise it appends `The owner merges this session's work; the agent does not merge it.`, so `watchman.decide` v7 applies its merge exception only when Watchman really merges. A settings read that fails gives the owner's line (fail closed: no merge exception). The prompt template does not change; the project goal line stays as #2707 made it.
 
@@ -72,8 +72,8 @@ CREATE TABLE watchman_product_settings (
 CREATE TABLE watchman_project_settings (
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     key          TEXT NOT NULL CHECK (key IN
-                   ('enabled','auto_start_next','auto_merge','auto_close_done','default_criteria')),
-    value        TEXT NOT NULL, -- as above; default_criteria a JSON array of strings
+                   ('enabled','auto_start_next','auto_merge','auto_close_done')),
+    value        TEXT NOT NULL, -- as above
     updated_at   TEXT NOT NULL,
     PRIMARY KEY (workbench_id, key)
 );
@@ -96,7 +96,7 @@ The learner (`phaseWatchmanProfile`, weekly) computes the window once per pass f
 
 Both tables are mirrored in `schema.sql` and added to `TestAllTablesExist`; the snapshot and the Swift test schema are regenerated. `internal/workbenchfolders/merge.go` gains `watchman_project_settings` as `opDedupe`: on a workbench merge the surviving workbench keeps its own row per key. The product table has no workbench column.
 
-**One resolver, in `internal/db`.** `db.WatchmanEffectiveSettings(q, workbenchID)` holds the only inheritance SQL (project row, else product row, else default). The claim and the relevance close call it inside their own transactions; the merge job, the drive, the twin, the CLI and the tower command call it directly. `internal/watchman` has no copy, so `TestWATCHMAN06_NoActingImports` is untouched. It returns per key `Value` and `Source` (`project` | `product` | `default`), the effective sleep window with `Pinned`, the learned window, `DefaultCriteria []string` and `CriteriaAsked bool` (project only, not inherited). Nothing is cached: every actor reads it when it acts.
+**One resolver, in `internal/db`.** `db.WatchmanEffectiveSettings(q, workbenchID)` holds the only inheritance SQL (project row, else product row, else default). The claim and the relevance close call it inside their own transactions; the merge job, the drive, the twin, the CLI and the tower command call it directly. `internal/watchman` has no copy, so `TestWATCHMAN06_NoActingImports` is untouched. It returns per key `Value` and `Source` (`project` | `product` | `default`), the effective sleep window with `Pinned`, and the learned window. #2732 tells the first hand-over from a later one by `auto_merge`'s `Source`: `project` means it was set for this project already. Nothing is cached: every actor reads it when it acts.
 
 ## 5. Writers and races
 
@@ -139,7 +139,7 @@ An agent therefore cannot turn its own autonomy up, so a prompt-injected agent c
 
 ## 7. CLI and tower interface
 
-- `watchman settings get [--workbench N] --json` returns the effective settings: `{"workbench_id", "enabled", "auto_start_next", "auto_merge", "auto_close_done", "default_criteria", "criteria_asked", "sleep_window", "sleep_window_pinned", "sleep_window_learned", "sources": {key: source}}`. Without `--workbench`, the product values. The keys are pinned by `TestWatchmanSettings_JSONKeysPinned`.
+- `watchman settings get [--workbench N] --json` returns the effective settings: `{"workbench_id", "enabled", "auto_start_next", "auto_merge", "auto_close_done", "sleep_window", "sleep_window_pinned", "sleep_window_learned", "sources": {key: source}}`. Without `--workbench`, the product values. The keys are pinned by `TestWatchmanSettings_JSONKeysPinned`.
 - `watchman settings set (--product | --workbench N) --key K (--value V | --inherit)` is an owner verb. `--inherit` is project only. `--product --key sleep_window --inherit` is Relearn (deletes the pin).
 - `watchman profile --key sleep_window set|unpin` becomes a thin alias of the product pin, whatever `--workbench` it names; the Desktop calls keep working until Task 5 moves them. `watchman profile` and `watchman status` (JSON and text, `cmd/watchman.go`) fill `sleep_window` and `sleep_window_pinned` from the product value for every workbench, so `TestWatchmanProfile_JSONKeysPinned`, `TestWatchmanStatus_JSONKeysPinned` and `WatchmanStatusDecodingTests` keep their keys. Their fixtures are rewritten to seed the product row.
 - The project goal keeps `watchman instruct --workbench N`.
@@ -162,12 +162,11 @@ Mockup: `docs/design/mockups/watchman-settings/index.html`, rendered as `mockups
 **Mac, Agent settings → Watchman** (new sections on `AgentSettingsScreen`, below "Your instructions"):
 1. *Watchman.* **Watchman on this project** toggle (off asks to confirm, §3). Three pickers in the screen's existing picker row: `As in product (On)` / `On` / `Off`, and for merging `As in product (…)` / `Off` / `Into the umbrella` / `Into the umbrella and main`.
 2. *Goal for Watchman on this project.* The existing goal editor (#2707), moved from Settings (multi-line, 2000-rune limit, Save).
-3. *Default criteria.* One per line, Save; "Not asked yet" until the first hand-over sets them.
-4. *Watchman learning.* The progress line, backtest and learned rules (`WatchmanProfileSection` and the backtest block, moved from Settings for this workbench only).
+3. *Watchman learning.* The progress line, backtest and learned rules (`WatchmanProfileSection` and the backtest block, moved from Settings for this workbench only).
 
 **iPhone.**
 - Settings → **Watchman**: the two toggles and the merge picker, the sleep window (tap to edit), the hard limits as a read-only list with "Edit on your Mac".
-- Workbench → ⋯ → **Watchman**: on/off (with the same confirmation), three pickers, the goal, the default criteria (a list, one row per criterion), and one learning status line.
+- Workbench → ⋯ → **Watchman**: on/off (with the same confirmation), three pickers, the goal, and one learning status line.
 
 Each phone screen uses `WatchmanSettingsModel` (Kit), which reads `watchman.settings` and writes `watchman.settings_set` over the live link.
 
