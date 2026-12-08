@@ -1950,20 +1950,34 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 			}
 		}
 	})
-	t.Run("an unresolved session folder gives the unreadable fact, no park", func(t *testing.T) {
-		e := newTwinEnv(t)
-		res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
-			VALUES (?, ?, 1, 'owner', 'gone')`, e.wb, filepath.Join(t.TempDir(), "unmounted"))
-		e.must(err)
-		folder, err := res.LastInsertId()
-		e.must(err)
-		_, err = e.db.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, folder, e.session)
-		e.must(err)
+	t.Run("an unresolved session folder: only the folder-free detection", func(t *testing.T) {
+		folderless := func(t *testing.T) *twinEnv {
+			e := newTwinEnv(t)
+			res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+				VALUES (?, ?, 1, 'owner', 'gone')`, e.wb, filepath.Join(t.TempDir(), "unmounted"))
+			e.must(err)
+			folder, err := res.LastInsertId()
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, folder, e.session)
+			e.must(err)
+			return e
+		}
+		// An ordinary ask: no fact line, no owner.
+		e := folderless(t)
 		_, itemID := e.question("Which store?")
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
-		if got := e.decided[0]; !strings.HasPrefix(got.Situation, inventoryUnreadableFact) || strings.Join(got.Options, "|") != "SQLite|Files|owner" {
-			t.Fatalf("Decide item = %+v, want the unreadable fact and owner", got)
+		if got := e.decided[0]; strings.Contains(got.Situation, contractFactHead) || strings.Contains(got.Situation, inventoryUnreadableFact) ||
+			strings.Join(got.Options, "|") != "SQLite|Files" {
+			t.Fatalf("Decide item = %+v, want no fact and no owner", got)
+		}
+		// A Swift guard name still gives the fact line, never the unreadable one.
+		e2 := folderless(t)
+		_, itemID = e2.question("Can I relax testProj11_X?")
+		e2.run()
+		wantOutcome(t, e2.item(itemID), OutcomeAnswered)
+		if got := e2.decided[0]; !strings.HasPrefix(got.Situation, contractFactHead) || strings.Join(got.Options, "|") != "SQLite|Files|owner" {
+			t.Fatalf("Decide item = %+v, want the guard-name fact and owner", got)
 		}
 	})
 	t.Run("a free-text owner reply is read in any case", func(t *testing.T) {

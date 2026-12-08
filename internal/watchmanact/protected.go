@@ -65,12 +65,19 @@ func docFact(dir string, readable bool, snapshot string) string {
 	return factLine(why)
 }
 
-// askFact is the fact line of an agent's ask: what docFact finds in its
+// askFact is the fact line of an agent's ask: what ProtectedDoc finds in its
 // whole text (title, summary, changes, questions with their options) with
-// the session folder's inventory, else watchman.MentionsContract's words.
+// the session folder's inventory, else watchman.MentionsContract (a
+// docs/inventory path, the inventory or guard tests in words, a Go or
+// Swift guard name). Unlike a document, an ask never gets the unreadable
+// line: with the folder unresolved or the inventory unreadable only the
+// folder-free detection runs (contract ids need the inventory), so an
+// ordinary question is never offered owner.
 func askFact(dir string, readable bool, text string) string {
-	if fact := docFact(dir, readable, text); fact != "" {
-		return fact
+	if readable {
+		if why, ok := ProtectedDoc(dir, text); ok && why != inventoryUnreadable {
+			return factLine(why)
+		}
 	}
 	if watchman.MentionsContract(text) {
 		return factLine("the ask names one")
