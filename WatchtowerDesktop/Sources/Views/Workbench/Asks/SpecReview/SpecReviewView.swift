@@ -3,11 +3,11 @@ import WatchtowerCore
 
 /// The spec review screen of a review ask (spec 2026-10-25 §7): the header
 /// (title, the reviewer's state, **Read the spec**, **Re-run reviewer**),
-/// then Meaning → Chapters → Wrap-up over the reviewer's findings, shaped
+/// then Summary → Read by chapter → Answer over the reviewer's findings, shaped
 /// like Deep review. While the reviewer has no result the body is its
 /// status page; **Read the spec** (the classic view) is always one click away.
 /// `askContext` is the ask's own header (summary, focus points, what changed,
-/// its questions), shown on Meaning.
+/// its questions), shown on Summary.
 struct SpecReviewView<AskContext: View>: View {
     let model: SpecReviewModel
     let onReadSpec: () -> Void
@@ -21,12 +21,7 @@ struct SpecReviewView<AskContext: View>: View {
             if model.isLoop {
                 loopBody
             } else if let result = SpecReviewPresentation.reviewedResult(model.row) {
-                ReviewPhasePicker(
-                    phase: Binding(get: { model.phase }, set: { model.phase = $0 }),
-                    progress: SpecReviewPresentation.progressLine(model)
-                )
-                .padding(.horizontal, Spacing.medium)
-                .padding(.bottom, Spacing.regular)
+                stepPicker(loop: false, trailing: SpecReviewPresentation.progressLine(model))
                 Divider()
                 phaseBody(result)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,25 +59,14 @@ struct SpecReviewView<AskContext: View>: View {
         }
     }
 
-    /// A finished author loop (spec 2026-10-26 §6): **Decide** (the
-    /// disputes, the author's fixes, Approve) first, then Meaning and the
+    /// A finished author loop (spec 2026-10-26 §6): **Answer** (the
+    /// disputes, the author's fixes, Approve) first, then Summary and the
     /// chapters to read, with no marks. Without a readable result there is
-    /// only Decide.
+    /// only Answer.
     @ViewBuilder
     private var loopBody: some View {
         if let result = SpecReviewPresentation.reviewedResult(model.row) {
-            HStack(spacing: Spacing.cozy) {
-                KitSegmentedPicker(
-                    title: "Phase",
-                    selection: Binding(get: { model.phase }, set: { model.phase = $0 }),
-                    segments: SpecReviewPresentation.loopPhases.map { KitSegment(value: $0.phase, title: $0.title) }
-                )
-                if let line = model.row.flatMap(SpecReviewSummary.loopLine) {
-                    Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            .padding(.horizontal, Spacing.medium)
-            .padding(.bottom, Spacing.regular)
+            stepPicker(loop: true, trailing: model.row.flatMap(SpecReviewSummary.loopLine))
             Divider()
             Group {
                 switch model.phase {
@@ -98,6 +82,27 @@ struct SpecReviewView<AskContext: View>: View {
             SpecReviewLoopView(model: model)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// The step picker with its progress line beside it, in the plain flow
+    /// and in a finished loop alike (only the step order differs).
+    private func stepPicker(loop: Bool, trailing: String?) -> some View {
+        HStack(spacing: Spacing.cozy) {
+            KitSegmentedPicker(
+                title: "Step",
+                selection: Binding(get: { model.phase }, set: { model.phase = $0 }),
+                segments: SpecReviewPresentation.phases(loop: loop).map { KitSegment(value: $0.phase, title: $0.title) }
+            )
+            if let trailing {
+                Text(trailing)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.bottom, Spacing.regular)
     }
 
     @ViewBuilder
@@ -116,8 +121,8 @@ extension SpecReviewView where AskContext == EmptyView {
     }
 }
 
-/// The way forward at the foot of a step, as in Deep review: Meaning →
-/// Chapters, Chapters → Wrap-up.
+/// The way forward at the foot of a step, as in Deep review: Summary →
+/// Read by chapter → Answer.
 struct SpecReviewNextStepButton: View {
     let model: SpecReviewModel
 
@@ -441,24 +446,19 @@ enum SpecReviewPresentation {
         return "\(viewed)/\(chapters.count) chapters viewed · \(marks)"
     }
 
-    /// A finished loop's steps: Decide (the `.wrapup` slot) first, then
-    /// Meaning and Chapters to read.
-    static let loopPhases: [(phase: ReviewPhase, title: String)] = [
-        (.wrapup, "1 Decide"), (.meaning, "2 Meaning"), (.chapters, "3 Chapters")
-    ]
+    /// The steps of the screen: Summary, Read by chapter, Answer. A finished
+    /// loop opens on Answer (the `.wrapup` slot), then Summary and chapters.
+    static func phases(loop: Bool) -> [(phase: ReviewPhase, title: String)] {
+        loop
+            ? [(.wrapup, "1 Answer"), (.meaning, "2 Summary"), (.chapters, "3 Read by chapter")]
+            : [(.meaning, "1 Summary"), (.chapters, "2 Read by chapter"), (.wrapup, "3 Answer")]
+    }
 
     static func nextStep(_ phase: ReviewPhase, loop: Bool = false) -> (phase: ReviewPhase, title: String)? {
-        if loop {
-            switch phase {
-            case .meaning: return (.chapters, "Next: Chapters →")
-            case .chapters: return (.wrapup, "Back to Decide →")
-            case .wrapup: return nil
-            }
-        }
         switch phase {
-        case .meaning: return (.chapters, "Next: Chapters →")
-        case .chapters: return (.wrapup, "Next: Wrap-up →")
-        case .wrapup: return nil
+        case .meaning: (.chapters, "Next: Read by chapter →")
+        case .chapters: loop ? (.wrapup, "Back to Answer →") : (.wrapup, "Next: Answer →")
+        case .wrapup: nil
         }
     }
 

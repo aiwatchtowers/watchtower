@@ -87,6 +87,27 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertEqual(Pres.drawerMode(row: try loopRow(status: "failed", loop: "author"), showClassic: false), .classic(.status))
     }
 
+    func testPhasesPlainOrderAndTitles() {
+        let plain = SpecReviewPresentation.phases(loop: false)
+        XCTAssertEqual(plain.map(\.phase), [.meaning, .chapters, .wrapup])
+        XCTAssertEqual(plain.map(\.title), ["1 Summary", "2 Read by chapter", "3 Answer"])
+    }
+
+    func testPhasesLoopOrderAndTitles() {
+        let loop = SpecReviewPresentation.phases(loop: true)
+        XCTAssertEqual(loop.map(\.phase), [.wrapup, .meaning, .chapters])
+        XCTAssertEqual(loop.map(\.title), ["1 Answer", "2 Summary", "3 Read by chapter"])
+    }
+
+    func testNextStepTitles() {
+        typealias Pres = SpecReviewPresentation
+        XCTAssertEqual(Pres.nextStep(.meaning)?.title, "Next: Read by chapter →")
+        XCTAssertEqual(Pres.nextStep(.chapters)?.title, "Next: Answer →")
+        XCTAssertNil(Pres.nextStep(.wrapup))
+        XCTAssertEqual(Pres.nextStep(.chapters, loop: true)?.title, "Back to Answer →")
+        XCTAssertEqual(Pres.nextStep(.meaning, loop: true)?.title, "Next: Read by chapter →")
+    }
+
     func testGoToMeaningOnlyWhenMeaningHasAResult() throws {
         typealias Pres = SpecReviewPresentation
         func loopRow(status: String, result: String) throws -> SpecReviewRow {
