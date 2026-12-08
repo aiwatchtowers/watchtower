@@ -220,6 +220,24 @@ final class LeaderHotKeyTests: XCTestCase {
         XCTAssertEqual(launcher.shown.first?.leader, custom)
     }
 
+    /// The leader changes while the launcher is up to a chord another app
+    /// holds: the launcher closes (it would show a chord that does not open it).
+    func testTakenLeaderChangeClosesOpenLauncher() throws {
+        let registrar = FakeRegistrar()
+        let custom = KeyCombo(keyCode: 40, modifiers: KeyCombo.control | KeyCombo.option)
+        registrar.refuse = [custom]
+        let keys = controller(registrar)
+        let launcher = FakeLauncher()
+        keys.launcher = launcher
+        registrar.press(.defaultLeader)
+        XCTAssertTrue(launcher.isShown)
+        try AutomationKeySequences(defaults: defaults, databasePath: "/tmp/acme/watchtower.db").setLeader(custom)
+        keys.defaultsChanged()
+        XCTAssertEqual(keys.leaderStatus, .taken(custom))
+        XCTAssertFalse(launcher.isShown, "the launcher closed")
+        XCTAssertEqual(launcher.shown.first?.leader, .defaultLeader, "it never showed the taken chord")
+    }
+
     /// A failed read shows its error in the launcher, not "No key sequences yet".
     func testFailedReadShowsError() {
         let registrar = FakeRegistrar()

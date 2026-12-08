@@ -170,7 +170,8 @@ final class LeaderHotKeyController {
         revision += 1
         if leaderMoved {
             registerLeader()
-            if let combo = leaderStatus.combo, launcher?.isShown == true { shownModel?.leader = combo }
+            // A live new leader shows on the open launcher; a taken one closes it (as off or refused do).
+            if case let .active(combo) = leaderStatus { shownModel?.leader = combo } else { launcher?.close() }
         }
         if sequencesMoved { reshowLauncher() }
     }

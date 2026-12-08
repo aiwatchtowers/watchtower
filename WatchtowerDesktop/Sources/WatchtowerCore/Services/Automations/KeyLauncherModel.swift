@@ -80,7 +80,8 @@ package final class KeyLauncherModel {
 
     /// The rows read again after the panel came up (it shows the last read
     /// first, so it is key before any database read): what was typed stays
-    /// while some row still starts with it. A failed read lists no row (the
+    /// while some row still starts with it, else it is cleared with the row
+    /// it picked. A failed read lists no row (the
     /// rows read before are not run on a stale read). A picked row that is
     /// still there stays picked; one that went away gives way to the first
     /// match of what was typed, or to nothing when nothing was typed (an
@@ -88,8 +89,10 @@ package final class KeyLauncherModel {
     package func update(rows: [KeyLauncherRow], loadError: String?) {
         visible = loadError == nil ? rows.sorted { $0.sequence < $1.sequence } : []
         self.loadError = loadError
-        if matches.isEmpty { typed = "" }
-        if let selection, !matches.contains(where: { $0.id == selection }) {
+        if !typed.isEmpty, matches.isEmpty { // the pick those keys made goes with them
+            typed = ""
+            selection = nil
+        } else if let selection, !matches.contains(where: { $0.id == selection }) {
             self.selection = typed.isEmpty ? nil : matches.first?.id
         }
     }

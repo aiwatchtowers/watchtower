@@ -146,6 +146,19 @@ final class KeyLauncherModelTests: XCTestCase {
         XCTAssertNil(model.confirm())
     }
 
+    /// What was typed stops matching after a re-read: the pick it made goes
+    /// with it, so ↩ runs nothing bound to other keys.
+    func testUpdateClearsPickOfTypedKeysThatNoLongerMatch() {
+        let model = model()
+        _ = model.press(keyCode: code("d"))
+        XCTAssertEqual(model.selection, 2)
+        model.update(rows: KeyLauncherRow.rows([release, stage, mail], sequences: [1: "r", 2: "x", 4: "m"]),
+                     loadError: nil)
+        XCTAssertEqual(model.typed, "")
+        XCTAssertNil(model.selection, "the row picked by d is bound to x now")
+        XCTAssertNil(model.confirm())
+    }
+
     func testRowDetail() {
         let rows = KeyLauncherRow.rows([release, stage, mail, Self.row(5, "Notes", state: .running(runID: 9))],
                                        sequences: [1: "r", 2: "ds", 4: "m", 5: "n"])
