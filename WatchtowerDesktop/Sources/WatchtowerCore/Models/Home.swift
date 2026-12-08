@@ -131,6 +131,11 @@ package enum HomeLink: Equatable, Sendable {
     /// The Watchman tile's Turn On: Settings → Profile → Watchman, where
     /// learning starts.
     case watchmanSettings
+    /// Day's "Calendar ›": the Calendar tab.
+    case calendar
+    /// A workbench's Waiting for You: the Workbench tab on that workbench,
+    /// its sessions panel shown and its oldest ask opened.
+    case workbenchWaiting(projectID: Int64)
 }
 
 /// The Workbench zone's read (`HomeQueries.workbench`): the open asks and the
@@ -159,7 +164,7 @@ extension HomeNumbers {
     /// read at all fails them all.
     package static let fieldNames: Set<String> = [
         "messagesToMe", "messagesSent", "meetings", "meetingHours",
-        "plan5h", "planWeek", "workbenchCreated", "workbenchDone", "meetingsRecorded"
+        "workbenchCreated", "workbenchDone", "meetingsRecorded"
     ]
 }
 
@@ -181,9 +186,11 @@ package struct HomeSnapshot: Equatable, Sendable {
     /// Brief of the day's local half: today's meetings, the targets due, the
     /// next day (before today's brief exists, which comes from the Inbox).
     package let feed: HomeFeed
-    /// The right column's Workbench zone: one block per workbench with a live
-    /// session to look at or an open ask.
-    package let workbench: [HomeWorkbenchBlock]
+    /// Day: today's and tomorrow's timelines, the week, the next meeting.
+    package let day: HomeDay
+    /// The Workbench block's summary: the sessions ready to check, then one
+    /// line per workbench with a live session to look at or an open ask.
+    package let workbenchSummary: HomeWorkbenchSummary
     /// The zone's last row: the coach's proposal, Accept / Decline.
     package let coach: HomeCoachProposal?
     /// The asks or coach read failed, or an ask could not be read.
@@ -192,41 +199,57 @@ package struct HomeSnapshot: Equatable, Sendable {
     package let links: [HomeLinkRow]
     /// A links read failed: the rows still show, their status may be stale.
     package let linksFailed: Bool
-    /// Today in numbers; nil until its own first read lands.
+    /// Numbers for today; nil until a today read lands (and after a switch
+    /// to Today, until the new read lands).
     package let numbers: HomeNumbers?
+    /// Numbers for the week; nil until a week read lands. Read only while
+    /// Numbers shows Week.
+    package let numbersWeek: HomeNumbers?
     /// Last night's (or tonight's) Watchman counts; nil when it did nothing.
     package let watchman: WatchmanNightCounts?
     /// Watchman is on for no workbench: the tile offers Turn On.
     package let watchmanOff: Bool
+    /// Watchman's read threw: "Couldn't read last night." with Retry, never
+    /// the quiet line and never off (C11).
+    package let watchmanFailed: Bool
 
     package init(
         gettingReady: GettingReadyZone,
         firstSync: FirstSyncLine?,
         feed: HomeFeed,
-        workbench: [HomeWorkbenchBlock] = [],
+        // An empty day at the call's clock, for snapshots built without a
+        // calendar read (tests, design shots); HomeCenter always passes one.
+        day: HomeDay = HomeDayBuilder.day(HomeFeedData(), now: Date(), calendar: .current),
+        workbenchSummary: HomeWorkbenchSummary = HomeWorkbenchSummary(),
         coach: HomeCoachProposal? = nil,
         workbenchFailed: Bool = false,
         links: [HomeLinkRow] = [],
         linksFailed: Bool = false,
         numbers: HomeNumbers? = nil,
+        numbersWeek: HomeNumbers? = nil,
         watchman: WatchmanNightCounts? = nil,
-        watchmanOff: Bool = false
+        watchmanOff: Bool = false,
+        watchmanFailed: Bool = false
     ) {
         self.gettingReady = gettingReady
         self.firstSync = firstSync
         self.feed = feed
-        self.workbench = workbench
+        self.day = day
+        self.workbenchSummary = workbenchSummary
         self.coach = coach
         self.workbenchFailed = workbenchFailed
         self.links = links
         self.linksFailed = linksFailed
         self.numbers = numbers
+        self.numbersWeek = numbersWeek
         self.watchman = watchman
         self.watchmanOff = watchmanOff
+        self.watchmanFailed = watchmanFailed
     }
 
-    /// The Workbench zone shows: a block, the coach row or its read error.
+    /// The Workbench block shows: a session or an ask to summarise, the
+    /// coach row or its read error.
     package var showsWorkbench: Bool {
-        !workbench.isEmpty || coach != nil || workbenchFailed
+        !workbenchSummary.isEmpty || coach != nil || workbenchFailed
     }
 }

@@ -22,11 +22,11 @@ action: nav:inbox
 
 The list has three groups, each with its count:
 
-- **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place.
+- **Waiting for you**: approvals, due reminders and the rows that wait on you (a message to answer, an idea to judge). The selected row shows its buttons in place. On **All** only, rows older than 7 days fold under **Older than 7 days** at the end, as on Home's **Older**.
 - **Today**: today's cards, newest first; a dot marks an unread one.
 - **Earlier**: everything older. It starts folded.
 
-A row has a coloured status line (**Needs approval · agent**, **Daily brief**) and a line of reason. The card pane's header has the list toggle, the title, segments (**Card** and **Automation**; the brief has **Today**, **History** and **Automation**) and **⋯**; its status bar names the state and holds buttons.
+The card pane's header has segments (**Card**, **Automation**; the brief adds **Today** and **History**) and **⋯**; its status bar names the state and holds buttons.
 
 ### Folders and the menu
 <!-- learn
@@ -48,7 +48,7 @@ An automation's cards go to its folder, the root unless you moved it. **Move to 
 ### What waits and what doesn't
 <!-- learn: none -->
 
-A folder shows what waits on you, or its unread cards in a quieter number. The sidebar badge sums the waiting numbers of the folders you see; a hidden folder leaves it. An unread report never raises it.
+A folder shows what waits on you, or its unread cards in a quieter number. The sidebar badge, like the iPhone's, counts what has waited under 7 days in the folders you see; a hidden folder leaves it. An unread report never raises it.
 
 The root also holds these entries:
 
@@ -71,7 +71,8 @@ action: nav:inbox
 replaces: [inbox-needs-approval]
 changed: Reject closes a failed action; one unanswered for 7 days or bound for a gone Slack workspace closes itself.
 -->
-**Needs approval** holds every action waiting for you, whatever started it (a reaction, chat, automation, terminal or **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval has **Approve**, **Reject** and **Edit…**; failed, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A row can't approve a Confluence edit: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
+
+**Needs approval** holds every action waiting for you, whatever started it (a reaction, a chat, an automation, a terminal, **Reply…**), and every reminder once due. It can't be moved, renamed, hidden or deleted. An approval card has **Approve**, **Reject** and **Edit…**; after a failure, **Retry** or **Reject** (**Dismiss** where retrying is unsafe). After 7 days, or once its Slack workspace is gone, it closes itself. A reminder has **Done** and **Snooze 1h**. A Confluence edit has no **Approve** in a row: open the card. **View full call** shows a chat's whole call. A proposed recipe has **Open Draft**: your save in the editor marks it done ([details](automations-safety.md)). Nothing outside Watchtower happens before you approve.
 
 ### Waiting for me
 <!-- learn
@@ -224,7 +225,7 @@ changed: Learned Rules moved to the Inbox menu.
 - **"The menu changed — reloaded. Drag again if needed."** Another change came first; nothing moved.
 - **"Couldn't refresh the Inbox: …".** The list stays; **Retry** or **Restart**.
 - **A message you answered is still listed.** A Slack, Jira or Linear row leaves at the next sync after your answer; mail needs **Done**.
-- **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Detection and the brief need an account that identifies you: **Open Connections**.
+- **"Connect Slack, Google, Jira, Linear or an email account so Watchtower knows who you are".** Detection and the brief need one: **Open Connections**.
 - **A reaction did nothing.** Check the emoji is in the dictionary and on, and Slack connected; then **Sync Now**.
 
 Still empty? See [A tab is empty](../troubleshooting/tab-is-empty.md).

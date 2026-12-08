@@ -114,7 +114,7 @@ final class BuiltinCallCardTests: XCTestCase {
     /// The Inbox card carries the rule outcome (`rule_saved`, `rule_error`) as the result keys the shared card reads.
     func testInboxCardReadsTheRuleOutcome() {
         var approval = Approval(tool: BuiltinCallProposal.tool, title: "", summary: "", argsSHA256: "s", status: "approved",
-                                error: "", proposer: "", reason: "", editOnMac: false, target: "", targetNote: "",
+                                error: "", proposer: "", reason: "", editOnMac: false, recipient: "", target: "", targetNote: "",
                                 targetUntil: "", superseded: false, disclosure: "", recipeText: "", diff: [],
                                 recipeClipped: false, argsDisplay: Self.args, argsComplete: true, external: true)
         approval.ruleSaved = true

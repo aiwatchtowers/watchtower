@@ -10,7 +10,7 @@ import XCTest
 final class ChatAgentActionInboxTests: XCTestCase {
     private func approval(args: String?, complete: Bool = true, external: Bool = true, tool: String = "send_slack_message") -> Approval {
         Approval(tool: tool, title: "Send a Slack message", summary: "Release 2.0 is out.", argsSHA256: "args-1", status: "pending",
-                 error: "", proposer: "", reason: "From the release thread", editOnMac: false, target: "", targetNote: "",
+                 error: "", proposer: "", reason: "From the release thread", editOnMac: false, recipient: "", target: "", targetNote: "",
                  targetUntil: "", superseded: false, disclosure: "", recipeText: "", diff: [], recipeClipped: false,
                  argsDisplay: args, argsComplete: args == nil ? nil : complete, external: external)
     }
@@ -245,7 +245,9 @@ final class InboxApprovalServicesTests: XCTestCase {
         let feed = try XCTUnwrap(center.feed)
         let drawn = try XCTUnwrap(feed.cards.first { $0.id == "o812" })
         XCTAssertTrue(center.hidden.isHidden(card: drawn), "the drawn card hides through its target")
-        let list = InboxPhoneList(feed: feed, filter: .all, hidden: center.hidden, now: now, expanding: [], earlierFolded: false)
+        let list = InboxPhoneList(
+            feed: feed, filter: .all, hidden: center.hidden, now: now, expanding: [], earlierFolded: false, olderOpen: false
+        )
         XCTAssertFalse(list.sections.flatMap(\.items).contains { $0.id == "o812" }, "the list no longer draws it")
     }
 

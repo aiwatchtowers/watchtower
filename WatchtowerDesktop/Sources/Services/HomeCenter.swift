@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import Observation
+import OSLog
 import WatchtowerCore
 
 /// Home's non-DB inputs, injectable for tests.
@@ -72,6 +73,60 @@ final class GettingReadyStore {
     }
 }
 
+private let homeSwitchLog = Logger(subsystem: Constants.bundleID, category: "home")
+
+/// Home's switches, per install (C8): `home.waiting.view` (`new` | `older`),
+/// `home.day.view` (`today` | `tomorrow` | `week`) and `home.numbers.view`
+/// (`today` | `week`). A missing key, a value of another type or an unknown
+/// string reads as that switch's default, is logged once per launch (key
+/// name only) and is left in place until the owner's next press overwrites
+/// it. Only the owner's press writes (D8).
+@MainActor
+final class HomeSwitchStore {
+    static let waitingKey = "home.waiting.view"
+    static let dayKey = "home.day.view"
+    static let numbersKey = "home.numbers.view"
+
+    private let defaults: UserDefaults
+    private let log: (String) -> Void
+    /// What the last read or write saw; `write` sets only the keys that differ.
+    private var last: HomeSwitches?
+    /// Keys whose missing or unreadable value was already logged this launch.
+    private var loggedKeys: Set<String> = []
+
+    init(defaults: UserDefaults = .standard, log: @escaping (String) -> Void = HomeSwitchStore.logUnreadable) {
+        self.defaults = defaults
+        self.log = log
+    }
+
+    var switches: HomeSwitches {
+        let read = HomeSwitches(
+            waiting: value(Self.waitingKey, default: .new),
+            day: value(Self.dayKey, default: .today),
+            numbers: value(Self.numbersKey, default: .today))
+        last = read
+        return read
+    }
+
+    func write(_ next: HomeSwitches) {
+        let previous = last ?? switches
+        if next.waiting != previous.waiting { defaults.set(next.waiting.rawValue, forKey: Self.waitingKey) }
+        if next.day != previous.day { defaults.set(next.day.rawValue, forKey: Self.dayKey) }
+        if next.numbers != previous.numbers { defaults.set(next.numbers.rawValue, forKey: Self.numbersKey) }
+        last = next
+    }
+
+    private func value<V: RawRepresentable>(_ key: String, default fallback: V) -> V where V.RawValue == String {
+        if let raw = defaults.object(forKey: key) as? String, let view = V(rawValue: raw) { return view }
+        if loggedKeys.insert(key).inserted { log(key) }
+        return fallback
+    }
+
+    nonisolated static func logUnreadable(_ key: String) {
+        homeSwitchLog.info("no readable Home switch value under \(key, privacy: .public); using its default")
+    }
+}
+
 /// The Home snapshot, app-wide so it survives tab switches, and the only
 /// writer of the Getting ready memory. It re-reads the feed, Workbench and
 /// links tables in one read, and the numbers in a read of their own (a
@@ -90,10 +145,17 @@ final class HomeCenter {
     @ObservationIgnored private let readiness: ReadinessCenter
     @ObservationIgnored private let environment: any HomeEnvironment
     @ObservationIgnored private let store: GettingReadyStore
+    /// Home's switches (D9), app-wide so they survive tab switches; read
+    /// from `switchStore` at init, changed only by `setSwitches`.
+    private(set) var switches: HomeSwitches
+    @ObservationIgnored private let switchStore: HomeSwitchStore
     @ObservationIgnored private let tickInterval: Duration
     /// Today's `usage llm` read behind the numbers' AI spend; not a DB read,
-    /// so it runs only while Home is on screen (`refreshAISpend`).
+    /// so it runs only while Home is on screen with Numbers on Today
+    /// (`refreshAISpend`).
     @ObservationIgnored private let spendUsage: LLMUsageViewModel
+    /// The week's (`--since week`), refreshed only while Numbers shows Week.
+    @ObservationIgnored private let spendUsageWeek: LLMUsageViewModel
     /// The line under the Workbench zone's coach place after a proposal
     /// changed under the owner's press; cleared after 5 s. Held here, not in
     /// the row, because the re-read replaces or removes the row.
@@ -111,8 +173,10 @@ final class HomeCenter {
     @ObservationIgnored private var linksData = HomeLinksData()
     /// Watchman's last night, landed with `data`.
     @ObservationIgnored private var watchman = HomeWatchmanRead()
-    /// The numbers read, on its own; nil until it first lands.
+    /// The numbers reads, on their own, one per range; each nil until a read
+    /// of its range lands. Only the range the switch shows is read.
     @ObservationIgnored private var numbers: HomeNumbers?
+    @ObservationIgnored private var numbersWeek: HomeNumbers?
     /// The pool `beginReading` reads, for `rereadNow`; nil while stopped.
     @ObservationIgnored private var pool: DatabasePool?
     /// The zone showed unready cards during this launch (`GettingReadyPolicy`).
@@ -122,6 +186,9 @@ final class HomeCenter {
     /// Numbers reads issued. Observable so a test can wait on one; no view
     /// reads it.
     private(set) var numbersReads = 0
+    /// Week numbers reads issued (a part of `numbersReads`); tests check that
+    /// only the shown range is read.
+    @ObservationIgnored private(set) var weekNumbersReads = 0
     @ObservationIgnored private var observationTask: Task<Void, Never>?
     @ObservationIgnored private var numbersObservationTask: Task<Void, Never>?
     @ObservationIgnored private var tickTask: Task<Void, Never>?
@@ -144,29 +211,62 @@ final class HomeCenter {
         readiness: ReadinessCenter,
         environment: any HomeEnvironment,
         store: GettingReadyStore,
+        switchStore: HomeSwitchStore,
         tickInterval: Duration = .seconds(30),
-        spendUsage: LLMUsageViewModel? = nil
+        spendUsage: LLMUsageViewModel? = nil,
+        spendUsageWeek: LLMUsageViewModel? = nil
     ) {
         self.readiness = readiness
         self.environment = environment
         self.store = store
+        self.switchStore = switchStore
+        self.switches = switchStore.switches
         self.tickInterval = tickInterval
         self.spendUsage = spendUsage ?? LLMUsageViewModel(period: .today)
+        self.spendUsageWeek = spendUsageWeek ?? LLMUsageViewModel(period: .week)
     }
 
-    /// How often Home re-reads today's AI spend while it is on screen.
+    /// The owner's press on a Home switch: shown at once and remembered. A
+    /// Numbers change reads the new range once; until it lands that range
+    /// shows no numbers, never the other range's.
+    func setSwitches(_ next: HomeSwitches) {
+        let numbersChanged = next.numbers != switches.numbers
+        switches = next
+        switchStore.write(next)
+        guard numbersChanged else { return }
+        switch next.numbers {
+        case .today: numbers = nil
+        case .week: numbersWeek = nil
+        }
+        rebuildSnapshot()
+        guard let pool else { return }
+        let current = generation
+        Task { await rereadNumbers(pool, generation: current) }
+    }
+
+    /// How often Home re-reads the shown period's AI spend while it is on screen.
     static let aiSpendRefreshInterval: TimeInterval = 5 * 60
 
-    /// The numbers' AI spend: today's `page_total` (Watchtower, automations
-    /// and chats), "—" until a read lands and while the latest one failed.
-    var aiSpend: HomeAISpend {
-        LLMUsagePresentation.homeAISpend(report: spendUsage.report, error: spendUsage.error)
+    /// The numbers' AI spend for a view: that period's `page_total`
+    /// (Watchtower, automations and chats), "—" until a read lands and while
+    /// the latest one failed.
+    func aiSpend(_ view: HomeNumbersView) -> HomeAISpend {
+        let usage = spendUsage(view)
+        return LLMUsagePresentation.homeAISpend(report: usage.report, error: usage.error)
     }
 
-    /// Reads today's AI spend now and every five minutes until the calling
-    /// task ends (Home's `.task`: Home left the screen).
+    private func spendUsage(_ view: HomeNumbersView) -> LLMUsageViewModel {
+        switch view {
+        case .today: spendUsage
+        case .week: spendUsageWeek
+        }
+    }
+
+    /// Reads the shown period's AI spend now and every five minutes until the
+    /// calling task ends (Home's `.task`, keyed by the Numbers switch: Home
+    /// left the screen or the switch moved). The other period is not read.
     func refreshAISpend() async {
-        await spendUsage.refreshLoop(every: Self.aiSpendRefreshInterval)
+        await spendUsage(switches.numbers).refreshLoop(every: Self.aiSpendRefreshInterval)
     }
 
     /// Observes the Home tables that exist in this DB — the feed, Workbench
@@ -258,7 +358,7 @@ final class HomeCenter {
             feedValue.failed = Set(FeedSource.allCases)
             linksValue = linksData
             linksValue.failed = true
-            watchmanValue = watchman
+            watchmanValue = HomeWatchmanRead(failed: true)
         }
         guard generation == current, token > landedToken else { return }
         landedToken = token
@@ -270,8 +370,8 @@ final class HomeCenter {
     }
 
     /// Watchman's tile: its night, and whether it is off (no workbench
-    /// learning or learned). A failed read leaves the night out (the journal
-    /// says why) and never reads as off, which would offer Turn On.
+    /// learning or learned). A failed read is flagged (C11): the night is
+    /// left out and it never reads as off, which would offer Turn On.
     nonisolated private static func watchmanNight(_ db: Database, now: Date, calendar: Calendar) -> HomeWatchmanRead {
         var read = HomeWatchmanRead()
         do {
@@ -279,29 +379,37 @@ final class HomeCenter {
             read.off = try !WatchmanJournalQueries.isOn(db)
         } catch {
             NSLog("HomeCenter: reading Watchman's night: %@", error.localizedDescription)
+            read = HomeWatchmanRead(failed: true)
         }
         return read
     }
 
-    /// One numbers read. The pool failing marks every number failed ("—"),
-    /// keeping nothing stale on show.
+    /// One numbers read of the range the switch shows. The pool failing
+    /// marks every number failed ("—"), keeping nothing stale on show. A read
+    /// landing after the switch moved to the other range is dropped.
     private func rereadNumbers(_ pool: DatabasePool, generation current: Int) async {
         numbersToken += 1
         numbersReads += 1
         let token = numbersToken
+        let view = switches.numbers
+        let range: HomeNumbersRange = view == .week ? .week : .today
+        if range == .week { weekNumbersReads += 1 }
         let now = environment.now
         let calendar = environment.calendar
         var value: HomeNumbers
         do {
-            value = try await pool.read { db in HomeNumbersQueries.read(db, now: now, calendar: calendar) }
+            value = try await pool.read { db in HomeNumbersQueries.read(db, now: now, calendar: calendar, range: range) }
         } catch {
-            NSLog("HomeCenter: reading today's numbers: %@", error.localizedDescription)
+            NSLog("HomeCenter: reading the numbers: %@", error.localizedDescription)
             value = HomeNumbers()
             value.failed = HomeNumbers.fieldNames
         }
-        guard generation == current, token > numbersLandedToken else { return }
+        guard generation == current, token > numbersLandedToken, switches.numbers == view else { return }
         numbersLandedToken = token
-        numbers = value
+        switch range {
+        case .today: numbers = value
+        case .week: numbersWeek = value
+        }
         rebuildSnapshot()
     }
 
@@ -338,6 +446,7 @@ final class HomeCenter {
         feedData = HomeFeedData()
         linksData = HomeLinksData()
         numbers = nil
+        numbersWeek = nil
     }
 
     /// Rebuilds from the last reads and the current readiness, owner, allowed
@@ -400,40 +509,48 @@ final class HomeCenter {
         sawUnready = step.sawUnready
         if step.memory != memory { store.memory = step.memory }
         let links = HomeLinksBuilder.links(linksData, allowed: inputs.links, now: now, calendar: calendar)
+        let shown = shownFeedData(feedData, sources: inputs.feedSources)
         return HomeSnapshot(
             gettingReady: step.zone,
             firstSync: inputs.firstSync,
-            feed: makeFeed(feedData, sources: inputs.feedSources, now: now, calendar: calendar),
-            workbench: HomeWorkbenchBuilder.blocks(sessions: inputs.sessions, asks: data.asks),
+            feed: HomeFeedBuilder.feed(shown, now: now, calendar: calendar),
+            day: HomeDayBuilder.day(shown, now: now, calendar: calendar),
+            workbenchSummary: HomeWorkbenchSummary.build(sessions: inputs.sessions, asks: data.asks, now: now),
             coach: data.coach,
             workbenchFailed: data.failed,
             links: links,
             // A failure behind no visible link is not shown.
             linksFailed: linksData.failed && !links.isEmpty,
             numbers: numbers,
+            numbersWeek: numbersWeek,
             watchman: watchman.night,
-            watchmanOff: watchman.off
+            watchmanOff: watchman.off,
+            watchmanFailed: watchman.failed
         )
     }
 
-    /// The one feed build: a source Home may not show leaves no row and no
-    /// failure behind.
-    private func makeFeed(_ data: HomeFeedData, sources: Set<FeedSource>, now: Date, calendar: Calendar) -> HomeFeed {
+    /// The feed read as Home may show it, for the feed and Day builds: a
+    /// source Home may not show leaves no row and no failure behind.
+    private func shownFeedData(_ data: HomeFeedData, sources: Set<FeedSource>) -> HomeFeedData {
         var data = data
         if !sources.contains(.targets) { data.targets = [] }
         if !sources.contains(.calendar) {
             data.events = []
+            data.allDayEvents = []
+            data.nextMeetingEvent = nil
             data.prepEventIDs = []
         }
         data.failed.formIntersection(sources)
-        return HomeFeedBuilder.feed(data, now: now, calendar: calendar)
+        return data
     }
 }
 
-/// Watchman's tile read: last night's counts, and whether Watchman is off.
+/// Watchman's tile read: last night's counts, whether Watchman is off, and
+/// whether the read failed (then neither of the others holds).
 private struct HomeWatchmanRead {
     var night: WatchmanNightCounts?
     var off = false
+    var failed = false
 }
 
 /// Production environment: reads through to AppState, held weakly (AppState

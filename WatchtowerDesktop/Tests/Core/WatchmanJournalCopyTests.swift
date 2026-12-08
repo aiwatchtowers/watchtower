@@ -44,9 +44,22 @@ final class WatchmanJournalCopyTests: XCTestCase {
                        "The agent stopped")
     }
 
+    /// Home's line (Home switches spec §5): singular or plural by count, the
+    /// unsure part only above 0.
     func testHomeRowText() {
-        let counts = WatchmanNightCounts(start: date("2026-11-16T12:00:00Z"), decided: 14, unsure: 2, waiting: 2)
-        XCTAssertEqual(Copy.homeRow(counts), "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you")
+        func line(_ decided: Int, _ unsure: Int) -> String {
+            Copy.homeRow(WatchmanNightCounts(start: date("2026-11-16T12:00:00Z"), decided: decided, unsure: unsure,
+                                             waiting: 2))
+        }
+        XCTAssertEqual(line(0, 0), "Night: 0 decisions")
+        XCTAssertEqual(line(1, 0), "Night: 1 decision")
+        XCTAssertEqual(line(1, 1), "Night: 1 decision · 1 unsure")
+        XCTAssertEqual(line(14, 0), "Night: 14 decisions")
+        XCTAssertEqual(line(14, 2), "Night: 14 decisions · 2 unsure")
+        let parts = Copy.homeRowParts(WatchmanNightCounts(start: date("2026-11-16T12:00:00Z"), decided: 4, unsure: 1,
+                                                          waiting: 0))
+        XCTAssertEqual(parts.decisions, "Night: 4 decisions")
+        XCTAssertEqual(parts.unsure, "1 unsure")
     }
 
     func testGapLine() {

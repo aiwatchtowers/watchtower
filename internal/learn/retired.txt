@@ -6,3 +6,5 @@
 # docs/guide/WRITING.md "Learn cards" has the rules.
 sessions-states sessions-states-idle
 inbox-proposals inbox-needs-approval
+home-feed home-waiting
+home-feed-more home-waiting

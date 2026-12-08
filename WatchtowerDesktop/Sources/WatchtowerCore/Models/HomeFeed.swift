@@ -82,6 +82,8 @@ package struct HomeFeed: Equatable, Sendable {
     package let laterToday: [FeedEvent]
     /// Targets due today or overdue, oldest due first.
     package let due: [FeedDue]
+    /// Targets due tomorrow, in due order: Tomorrow's "Due tomorrow:".
+    package let dueTomorrow: [FeedDue]
     package let nextDay: FeedDay?
     /// A source whose read failed (logged); never an all-clear.
     package let failed: Set<FeedSource>
@@ -90,12 +92,14 @@ package struct HomeFeed: Equatable, Sendable {
         ongoing: FeedEvent?,
         laterToday: [FeedEvent],
         due: [FeedDue] = [],
+        dueTomorrow: [FeedDue] = [],
         nextDay: FeedDay?,
         failed: Set<FeedSource>
     ) {
         self.ongoing = ongoing
         self.laterToday = laterToday
         self.due = due
+        self.dueTomorrow = dueTomorrow
         self.nextDay = nextDay
         self.failed = failed
     }
