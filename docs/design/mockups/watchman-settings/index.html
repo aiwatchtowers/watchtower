@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Watchman settings mockups (#2730)</title>
+<style>
+body{margin:0;padding:24px;background:#1e1e20;color:#e6e6e8;font-family:-apple-system,system-ui,sans-serif;font-size:13px}
+h1{font-size:18px}h2{font-size:14px;color:#a1a1a6;margin:32px 0 8px}
+.note{color:#8e8e93;font-size:12px;max-width:900px;line-height:1.45}
+.row{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
+.win{width:760px;background:#262628;border:1px solid #3a3a3c;border-radius:10px;overflow:hidden}
+.tabs{display:flex;gap:2px;justify-content:center;padding:8px;background:#2c2c2e;border-bottom:.5px solid #3a3a3c;font-size:11px;color:#a1a1a6}
+.tabs span{padding:4px 10px;border-radius:6px}.tabs .on{background:rgba(10,132,255,.2);color:#e6e6e8}
+.page{padding:16px 20px 20px;max-width:640px;margin:0 auto}
+.sec{margin:0 0 24px}.sh{font-size:11px;font-weight:600;color:#a1a1a6;margin:0 0 6px}
+.card{background:rgba(255,255,255,.06);border-radius:8px;padding:4px 12px}
+.sr{display:flex;align-items:flex-start;gap:12px;padding:8px 0}
+.sr .l{flex:1}.sr .c{font-size:11px;color:#8e8e93;margin-top:2px;line-height:1.35}
+.foot{font-size:11px;color:#8e8e93;margin-top:6px}
+.sw{width:26px;height:15px;border-radius:8px;background:#0a84ff;position:relative;flex:none;margin-top:2px}
+.sw:after{content:"";position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff}
+.sw.off{background:#48484a}.sw.off:after{right:auto;left:2px}
+.pk{font-size:11px;padding:2px 8px;border-radius:6px;background:rgba(255,255,255,.07);white-space:nowrap}
+.btn{font-size:11px;padding:3px 9px;border-radius:6px;background:rgba(255,255,255,.07);display:inline-block}
+.q{font-size:11px;color:#0a84ff}
+.chip{font-size:10px;padding:1px 7px;border-radius:9px;border:.5px solid}
+.ok{color:#30d158;border-color:rgba(48,209,88,.4);background:rgba(48,209,88,.12)}
+.info{color:#0a84ff;border-color:rgba(10,132,255,.4);background:rgba(10,132,255,.12)}
+.neu{color:#a1a1a6;border-color:#48484a}
+.field{background:#1c1c1e;border-radius:6px;padding:6px 8px;font-size:12px;color:#d1d1d6;min-height:36px;line-height:1.4}
+.ph{width:300px;height:620px;background:#000;border:1px solid #3a3a3c;border-radius:38px;padding:14px 12px;box-sizing:border-box;font-size:14px}
+.ph .t{font-size:24px;font-weight:700;margin:16px 4px 8px}.ph .bk{color:#0a84ff;font-size:14px}
+.ph .caps{font-size:11px;text-transform:uppercase;color:#8e8e93;margin:14px 6px 6px;letter-spacing:.04em}
+.ph .g{background:#1c1c1e;border-radius:12px;padding:0 12px}
+.ph .r{display:flex;align-items:center;gap:8px;padding:10px 0;border-bottom:.5px solid #38383a}.ph .r:last-child{border:0}
+.ph .r .l{flex:1}.ph .v{color:#8e8e93;font-size:13px}.ph .sub{font-size:11px;color:#8e8e93;margin:6px 6px}
+</style></head><body>
+<h1>Watchman settings — product and project (#2730)</h1>
+<p class="note">Spec: docs/superpowers/specs/2026-12-08-watchman-settings-design.md. Built from the design kit: SettingsSection / SettingRow, small switches, menu pickers, one card fill per group. Sample data only.</p>
+
+<h2>1 · Mac — Settings → Watchman (product)</h2>
+<div class="row"><div class="win">
+<div class="tabs"><span>General</span><span>Connections</span><span>Features</span><span>Meetings</span><span>System</span><span>Mobile</span><span>Profile</span><span class="on">Watchman</span></div>
+<div class="page">
+ <div class="sec"><div class="sh">What Watchman may do on its own</div><div class="card">
+  <div class="sr"><div class="l">Start the next task<div class="c">When a task's work lands, start a session on the next open task of the handed target.</div></div><div class="sw"></div></div>
+  <div class="sr"><div class="l">Merge approved work<div class="c">After its Approve and green CI, merge the PR into the umbrella or main. Off: the PR waits for you.</div></div><div class="sw"></div></div>
+  <div class="sr"><div class="l">Close tasks already done<div class="c">Close a task when main already has the work, citing the commit. Off: the task stays open.</div></div><div class="sw off"></div></div>
+ </div><div class="foot">Defaults for every project. A project can set its own in its Agent settings.</div></div>
+ <div class="sec"><div class="sh">Your sleep window</div><div class="card"><div class="sr"><div class="l">23:30 – 07:15<div class="c">Learned from your activity on all projects.</div></div><span class="btn">Edit</span> <span class="btn">Relearn</span></div></div></div>
+ <div class="sec"><div class="sh">Your hard limits</div><div class="card">
+  <div class="sr"><div class="l">command · <code>terraform apply</code></div><span class="q">Remove</span></div>
+  <div class="sr"><div class="l">tool · <code>mcp__deploy__*</code></div><span class="q">Remove</span></div>
+  <div class="sr"><div class="l q">+ Add a limit</div></div>
+ </div><div class="foot">Built-in limits (main, releases, messages to people, inventory) always apply.</div></div>
+ <div class="sec"><div class="sh">Projects</div><div class="card">
+  <div class="sr"><div class="l">acme-app <span class="chip ok">On</span><div class="c">2 own settings · instruction set</div></div><span class="btn">Open</span></div>
+  <div class="sr"><div class="l">beta-api <span class="chip info">Learning 42%</span><div class="c">As in product</div></div><span class="btn">Open</span></div>
+  <div class="sr"><div class="l">gamma-site <span class="chip neu">Not started</span></div><span class="btn">Start learning</span></div>
+ </div></div>
+</div></div></div>
+
+<h2>2 · Mac — workbench → Agent settings → Watchman (project)</h2>
+<div class="row"><div class="win"><div class="page">
+ <div class="sec"><div class="sh">Watchman</div><div class="card">
+  <div class="sr"><div class="l">Watchman on this project<div class="c">Off: nothing can be handed to Watchman here and every hand-over is taken back. Learning pauses and keeps its data.</div></div><div class="sw"></div></div>
+  <div class="sr"><div class="l">Start the next task</div><span class="pk">As in product (On) ▾</span></div>
+  <div class="sr"><div class="l">Merge approved work<div class="c">Your value. Product: On.</div></div><span class="pk">Off ▾</span></div>
+  <div class="sr"><div class="l">Close tasks already done</div><span class="pk">As in product (Off) ▾</span></div>
+ </div></div>
+ <div class="sec"><div class="sh">Instruction for Watchman on this project</div>
+  <div class="field">Never touch the billing module without asking me. Prefer small PRs.</div>
+  <div class="foot">Read with every decision here, before a target's and a session's instruction. 63 / 2000 · <span class="btn">Save</span></div></div>
+ <div class="sec"><div class="sh">Default criteria</div>
+  <div class="field">make test and make lint-diff green<br>the guide page updated for user-facing changes</div>
+  <div class="foot">One per line. Watchman mode starts every hand-over with these. <span class="btn">Save</span></div></div>
+ <div class="sec"><div class="sh">Watchman learning</div><div class="card">
+  <div class="sr"><div class="l">Learned through 7 Dec · 1 850 decisions<div class="c">Backtest: agrees with you on 86% (last run 6 Dec)</div></div><span class="btn">Run backtest</span></div>
+  <div class="sr"><div class="l">Learned rules — 6 categories<div class="c">scope · review · merge · tests · naming · questions</div></div><span class="q">Show</span></div>
+ </div></div>
+</div></div></div>
+
+<h2>3 · iPhone — Settings → Watchman, Workbench → Watchman</h2>
+<div class="row">
+<div class="ph"><span class="bk">‹ Settings</span><div class="t">Watchman</div>
+ <div class="caps">On its own, by default</div><div class="g">
+  <div class="r"><span class="l">Start the next task</span><div class="sw"></div></div>
+  <div class="r"><span class="l">Merge approved work</span><div class="sw"></div></div>
+  <div class="r"><span class="l">Close tasks already done</span><div class="sw off"></div></div></div>
+ <div class="sub">A project can set its own.</div>
+ <div class="caps">Sleep window</div><div class="g"><div class="r"><span class="l">23:30 – 07:15</span><span class="v">learned ›</span></div></div>
+ <div class="caps">Your hard limits</div><div class="g">
+  <div class="r"><span class="l">terraform apply</span><span class="v">command</span></div>
+  <div class="r"><span class="l">mcp__deploy__*</span><span class="v">tool</span></div></div>
+ <div class="sub">Edit limits on your Mac.</div>
+</div>
+<div class="ph"><span class="bk">‹ acme-app</span><div class="t">Watchman</div>
+ <div class="g"><div class="r"><span class="l">On this project</span><div class="sw"></div></div></div>
+ <div class="caps">On its own</div><div class="g">
+  <div class="r"><span class="l">Start the next task</span><span class="v">As in product ›</span></div>
+  <div class="r"><span class="l">Merge approved work</span><span class="v">Off ›</span></div>
+  <div class="r"><span class="l">Close tasks already done</span><span class="v">As in product ›</span></div></div>
+ <div class="caps">Instruction</div><div class="g"><div class="r"><span class="l v">Never touch the billing module without asking me…</span></div></div>
+ <div class="caps">Default criteria</div><div class="g"><div class="r"><span class="l v">2 criteria ›</span></div></div>
+ <div class="sub">Learned through 7 Dec · backtest 86%</div>
+</div>
+</div>
+</body></html>
