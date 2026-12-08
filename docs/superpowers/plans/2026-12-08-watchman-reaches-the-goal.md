@@ -27,7 +27,7 @@ Verify: `go test ./internal/watchmanact ./internal/watchman ./internal/prompts .
 
 ## Task 2 — project goal (#2707)
 
-**Depends on:** none.
+**Depends on:** Task 1 for step 4 and the merge into the umbrella (steps 1–3, 5, 6 may start at once in a parallel lane).
 
 Files: `internal/db/migrations/00218_watchman_workbench_instruction.sql`, `internal/db/schema.sql`, golden + `WatchtowerDesktop/Tests/Support/TestDatabase+Schema.swift` (`go test ./internal/db/ -run 'TestSchemaGolden|TestDesktopTestSchema' -update`), `internal/db/watchman_instructions.go`, `cmd/watchman_instruct.go`, `internal/watchman/status.go` (+ JSON), `internal/watchmanact/twin.go` (`sessionInstructions`), Swift: `WatchmanInstructionQueries.swift`, `WatchmanCenter.swift`, `Views/Settings/WatchmanSettingsSection.swift` (+ a `WatchmanGoalSection`), `WatchmanSettingsCopy.swift`; docs: `docs/features/watchman.md`, `docs/guide/` Watchman page.
 
