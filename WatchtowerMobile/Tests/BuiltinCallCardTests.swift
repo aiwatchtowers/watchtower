@@ -85,6 +85,32 @@ final class BuiltinCallCardTests: XCTestCase {
         XCTAssertEqual(RelayChatClient.wire(.approveAlways), .approve)
     }
 
+    /// Board #1237: Reject on a failed row that waits on a Retry goes only to a hub that takes Retry and Dismiss
+    /// (`chat_actions`); a settled failure, a no-retry tool's or a session call's failure never; a pending one always.
+    func testRejectOfAFailedRowOnlyToAHubThatTakesIt() {
+        func failed(_ tool: String, dismissedAt: String = "") -> ChatAgentAction {
+            ChatAgentAction(id: 50, tool: tool, external: true, argsJSON: "{}", argsStored: false, argsSHA256: "d",
+                            status: "failed", error: "boom", dismissedAt: dismissedAt)
+        }
+        let retryable = failed("create_jira_issue")
+        XCTAssertTrue(RelayChatClient.mayAnswer(retryable, .reject, retryDismiss: true))
+        XCTAssertFalse(RelayChatClient.mayAnswer(retryable, .reject, retryDismiss: false), "an older hub never asked")
+        XCTAssertFalse(RelayChatClient.mayAnswer(failed("create_jira_issue", dismissedAt: "2026-12-08T09:00:00Z"),
+                                                 .reject, retryDismiss: true), "a settled failure")
+        XCTAssertFalse(RelayChatClient.mayAnswer(failed("propose_inbox_route"), .reject, retryDismiss: true))
+        XCTAssertFalse(RelayChatClient.mayAnswer(failed(BuiltinCallProposal.tool), .reject, retryDismiss: true))
+        XCTAssertFalse(RelayChatClient.mayAnswer(failed(ConnectorCallProposal.tool), .reject, retryDismiss: true))
+        let pending = ChatAgentAction(id: 51, tool: "create_jira_issue", argsJSON: "{}")
+        XCTAssertTrue(RelayChatClient.mayAnswer(pending, .reject, retryDismiss: false))
+
+        let newer = ChatConversationView.approvals(client: center.client, permissions: true, host: .mac, retryDismiss: true,
+                                                   runningTurnID: nil)
+        XCTAssertTrue(newer.rejectsFailures)
+        let older = ChatConversationView.approvals(client: center.client, permissions: true, host: .mac, retryDismiss: false,
+                                                   runningTurnID: nil)
+        XCTAssertFalse(older.rejectsFailures, "the card draws no Reject on a failed row for an older hub")
+    }
+
     /// The Inbox card carries the rule outcome (`rule_saved`, `rule_error`) as the result keys the shared card reads.
     func testInboxCardReadsTheRuleOutcome() {
         var approval = Approval(tool: BuiltinCallProposal.tool, title: "", summary: "", argsSHA256: "s", status: "approved",

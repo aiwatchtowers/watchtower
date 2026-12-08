@@ -33,16 +33,21 @@ final class AgentActionCardDecisionTests: XCTestCase {
     /// screen that may answer; never a pending, approved, settled, no-retry or session-call row, nor a hidden row.
     func testFailedRowOffersRejectBesideRetry() {
         XCTAssertTrue(action().canRejectFailure)
-        XCTAssertTrue(AgentActionCard.offersSettledReject(for: action(), state: nil))
-        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(status: "approved", error: ""), state: nil))
-        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(status: "pending", error: ""), state: nil),
-                       "a pending row's Reject is in its pending buttons")
-        XCTAssertFalse(AgentActionCard.offersSettledReject(
-            for: action(dismissedAt: "2026-12-08T09:00:00Z"), state: nil), "a settled failure is closed already")
-        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(tool: "propose_inbox_route"), state: nil))
-        XCTAssertFalse(AgentActionCard.offersSettledReject(for: unknownOutcome, state: nil))
+        let offers = { (action: ChatAgentAction, state: ChatApprovalState?) in
+            AgentActionCard.offersSettledReject(for: action, services: self.wired, state: state)
+        }
+        XCTAssertTrue(offers(action(), nil))
+        XCTAssertFalse(offers(action(status: "approved", error: ""), nil))
+        XCTAssertFalse(offers(action(status: "pending", error: ""), nil), "a pending row's Reject is in its pending buttons")
+        XCTAssertFalse(offers(action(dismissedAt: "2026-12-08T09:00:00Z"), nil), "a settled failure is closed already")
+        XCTAssertFalse(offers(action(tool: "propose_inbox_route"), nil))
+        XCTAssertFalse(offers(unknownOutcome, nil))
         let hidden = ChatApprovalState(showsButtons: false, canAnswer: true, line: nil)
-        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(), state: hidden))
+        XCTAssertFalse(offers(action(), hidden))
+        var olderHub = wired
+        olderHub.rejectsFailures = false
+        XCTAssertFalse(AgentActionCard.offersSettledReject(for: action(), services: olderHub, state: nil),
+                       "a side that would not take it offers none")
     }
 
     /// A dismissed failed row is settled (a workbench merge closed a chat proposal, Go `db.SettleAgentActionsTx`):

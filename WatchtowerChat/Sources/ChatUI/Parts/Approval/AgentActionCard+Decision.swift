@@ -99,9 +99,12 @@ extension AgentActionCard {
     }
 
     /// Whether a row no longer pending draws Reject beside its offer: a failed row that waits on a Retry
-    /// (`ChatAgentAction.canRejectFailure`, board #1237), on a screen that may answer.
-    public static func offersSettledReject(for action: ChatAgentAction, state: ChatApprovalState?) -> Bool {
-        action.canRejectFailure && availability(state) != .hidden
+    /// (`ChatAgentAction.canRejectFailure`, board #1237), on a screen that may answer and whose answering side takes it
+    /// (`ChatApprovalServices.rejectsFailures`).
+    public static func offersSettledReject(
+        for action: ChatAgentAction, services: ChatApprovalServices, state: ChatApprovalState?
+    ) -> Bool {
+        services.rejectsFailures && action.canRejectFailure && availability(state) != .hidden
     }
 
     public static func availability(_ state: ChatApprovalState?) -> Availability {
@@ -219,7 +222,7 @@ extension AgentActionCard {
                     }
                 } else {
                     settledButtons
-                    if Self.offersSettledReject(for: action, state: state) {
+                    if Self.offersSettledReject(for: action, services: services, state: state) {
                         style.approvalButton(Self.rejectLabel, prominent: false) { services.decide(action, .reject) }
                             .help("Close this card without retrying it")
                             .accessibilityIdentifier("agentAction.rejectFailure")

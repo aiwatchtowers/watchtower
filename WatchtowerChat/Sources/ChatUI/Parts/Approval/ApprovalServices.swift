@@ -120,6 +120,10 @@ public struct ChatApprovalServices {
     /// phone: the relay answer carries no patch.
     public var approveEdited = false
     public var retry: ((ChatAgentAction) -> Void)?
+    /// Reject on a failed row that waits on a Retry (board #1237, `ChatAgentAction.canRejectFailure`): through `decide`
+    /// like a pending Reject. Off where the answering side would not take it (the phone, before its hub says
+    /// `chat_actions`).
+    public var rejectsFailures = true
     /// Dismiss a session call whose outcome is unknown (`ConnectorCallProposal.awaitsDismissal`).
     public var dismiss: ((ChatAgentAction) -> Void)?
     /// Sends a Not delivered press again (`ChatApprovalState.undelivered`, the phone Inbox's outbox).

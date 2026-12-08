@@ -536,14 +536,15 @@ final class RelayChatClient: ChatClient {
     }
 
     /// Whether `decision` may go for `action`: Approve (with a digest to pin) and Reject on a pending action; Retry and
-    /// Dismiss where the card offers them, to a hub that takes them.
+    /// Dismiss where the card offers them, and Reject on a failed row that waits on a Retry (board #1237), to a hub that
+    /// takes them.
     static func mayAnswer(_ action: ChatAgentAction, _ decision: ChatApprovalDecision, retryDismiss: Bool) -> Bool {
         switch decision {
         case .approve: action.isPending && action.approveDigest != nil
         // Only where the card offers a rule: a built-in call whose args reached this phone readable.
         case .approveAlways:
             action.isPending && action.approveDigest != nil && BuiltinCallProposal(action: action)?.alwaysLabel != nil
-        case .reject: action.isPending
+        case .reject: action.isPending || (retryDismiss && action.canRejectFailure)
         case .retry: retryDismiss && AgentActionCard.settledOffer(for: action) == .retry
         case .dismiss: retryDismiss && AgentActionCard.settledOffer(for: action) == .dismiss
         }

@@ -273,11 +273,11 @@ struct ChatConversationView: View {
         runningTurnID: String?,
         builtinAlways: Bool = false
     ) -> ChatApprovalServices {
-        ChatApprovalServices(
+        var services = ChatApprovalServices(
             decide: { action, answer in
                 switch answer {
                 case .approve(nil): Task { await client.decide(action, .approve, permissions: permissions) }
-                case .reject: Task { await client.decide(action, .reject, permissions: permissions) }
+                case .reject: Task { await client.decide(action, .reject, permissions: permissions, retryDismiss: retryDismiss) }
                 // The relay answer carries no patch: an edited approve is never sent as a plain one.
                 case .approve(_?): break
                 }
@@ -290,6 +290,9 @@ struct ChatConversationView: View {
             dismiss: { action in Task { await client.decide(action, .dismiss, permissions: permissions, retryDismiss: retryDismiss) } },
             sessionHoldsCall: { ConnectorCallProposal.sessionHolds($0, runningTurnID: runningTurnID) }
         )
+        // Reject on a failed row only to a hub that takes Retry and Dismiss (`chat_actions`) — an older one never asked.
+        services.rejectsFailures = retryDismiss
+        return services
     }
 
     private func approvals(
