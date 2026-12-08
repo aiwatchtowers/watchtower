@@ -6,13 +6,23 @@ Some automations need a detail per run: which project, a note, how many days bac
 
 ## How it works
 ### The start form
+<!-- learn
+id: automations-start-form
+title: Ask for values on every run
+text: Ask the chat that writes a recipe for a start form; **Run now** then opens it, and **Option-Space** lists your automations by keys.
+area: automations
+level: next
+kind: feature
+since: 0.31.0
+-->
+
 A recipe gets a form from an `inputs:` block in its text. You don't write it yourself. Ask the chat that writes the recipe, for example "I need a start form with a project picker and a note", and the assistant adds the fields. A field is a one-line **text**, a multi-line **textarea**, a **select** (a pick from a list), a **toggle** or a **number** with an optional range. A form has up to 10 fields, and a text value is up to 4 KB.
 
 The form is part of what you confirm, so adding or changing a field asks you to confirm the recipe again. The values you type are not: you can run with different values without a new confirmation.
 
 Every run you start by hand shows the form first: **Run now**, **Dry run**, the Run button in the workbench and the Inbox, the palette, the tray and the keys. If the recipe asks before it runs, the form is that question.
 
-Runs you don't start by hand (a schedule, a sync event) have no one to fill the form, so they use each field's default. For that reason a scheduled or event recipe can't have a required field without a default; the assistant gives it one.
+Runs you don't start by hand (a schedule, a sync event) have no one to fill the form, so they use each field's default. For that reason a scheduled, event or Reply-button recipe can't have a required field without a default; the assistant gives it one. A text field is one line; use a textarea for more.
 
 ### One form at a time
 On the Mac only one form is open. Start another run while it is open and the open form comes forward with **Finish this form first**. Pressing the leader key does the same. Two runs started with values never merge into one, even if the first is still waiting.
@@ -35,17 +45,17 @@ If Watchtower refuses a value, the reason shows under the form and your values s
 **Rerun** on a past run opens the form with that run's values. A value that no longer fits the form (the field was removed, the choice is gone, the number is out of range) falls back to the default.
 
 ### On the iPhone
-The workbench **Automations** tab and Inbox cards open the same form as a sheet. The sheet is the confirmation for a recipe that asks first. If a form is too big to send to the phone, the row says to open it on the tower. If your phone is too old for forms and a required field has no default, the run is refused with a message to update Watchtower on the iPhone.
+The workbench **Automations** tab and Inbox cards open the same form as a sheet. The sheet is the confirmation for a recipe that asks first. If a form is too big to send to the phone, the row says **Run this automation from the Mac** (or **on your tower**). A form the phone can't read blocks **Run**. If your phone is too old for forms and a required field has no default, the run is refused with a message to update Watchtower on the iPhone.
 
 ### Set the keys
 1. Open the automation's card and find **Keys**.
 2. Press **Record**, then press one to three letter or digit keys. **Return**, a 1.5-second pause or the third key ends it; **Esc** cancels.
-3. To change the leader, open **Settings**, then **Automations**, then **Leader key**. You can turn it off there.
+3. To change the leader, open **Settings › General › Automations › Automation leader key** and press **Record**. **Turn off** disables it.
 
 ## When it's empty or wrong
 - **"Use ⌘, ⌃ or ⌥ with a key".** A leader needs one of those modifiers.
 - **"Used by macOS" or "Used by Watchtower".** That combination is taken by the system or the app; pick another.
-- **"Taken by another app — record another".** Another app holds the combination (some assistants use ⌥Space). Record a different leader. Each card's Keys row says the same until you do.
+- **"Taken by another app — record another".** In Settings, another app holds your leader (some assistants use ⌥Space). Record a different one. Until you do, each card's Keys row says "⌥Space is taken by another app — change the leader in Settings".
 - **"The leader key is off".** Turn it on in **Settings**.
 - **"Already starts <name>".** Another automation has that sequence.
 - **"Use letter and digit keys".** Only letters and digits can be recorded.
