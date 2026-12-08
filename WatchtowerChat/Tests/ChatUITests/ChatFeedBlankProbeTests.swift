@@ -119,6 +119,29 @@ final class ChatFeedBlankProbeTests: XCTestCase {
         XCTAssertEqual(budget.repairs, 0)
     }
 
+    /// Rebuilds (#2543) are counted past a pane's appear and disappear: only rows that stay on screen past `settle`
+    /// or another conversation give them back, so a flash or a lifecycle event can never loop them.
+    func testRebuildsComeBackOnlyAfterRowsStayOrAnotherConversation() {
+        let start = ContinuousClock.now
+        func at(_ milliseconds: Int) -> ContinuousClock.Instant { start + .milliseconds(milliseconds) }
+        var budget = ChatFollowingScroll.BlankRepairBudget(cap: 3, settle: .milliseconds(250))
+        budget.observe(blank: true, at: at(0))
+        for _ in 0..<3 { budget.rebuilt() }
+        XCTAssertFalse(budget.canRebuild)
+        budget.restart()
+        XCTAssertFalse(budget.canRebuild, "an appear restarts the jumps, not the rebuilds")
+        budget.observe(blank: false, at: at(10))
+        budget.observe(blank: true, at: at(20))
+        XCTAssertFalse(budget.canRebuild, "a flash of rows is not rows that stayed")
+        budget.observe(blank: false, at: at(30))
+        budget.observe(blank: true, at: at(300))
+        XCTAssertTrue(budget.canRebuild, "rows stayed past settle")
+        for _ in 0..<3 { budget.rebuilt() }
+        budget.newConversation()
+        XCTAssertTrue(budget.canRebuild)
+        XCTAssertTrue(budget.canRepair)
+    }
+
     func testTheLineNamesWhereTheItemsSit() {
         let report = ChatFeedBlankProbe.Report(
             event: .switched, messageCount: 80, follows: true, anchorsBottom: true, compact: false, viewport: viewport,
@@ -467,6 +490,24 @@ final class ChatFeedBlankProbeWiringTests: XCTestCase {
         XCTAssertEqual(rebuilds(), cap)
         XCTAssertLessThanOrEqual(reports.filter { $0.event == .repaired }.count, cap * (cap + 1))
         XCTAssertTrue(reports.filter { $0.event == .rebuilt }.allSatisfy { $0.items.isEmpty && $0.isNotice })
+    }
+
+    /// A switch in the middle of a reflow ends it (#2543, review): the new conversation's own row changes start a
+    /// reflow of their own instead of reading as the reader scrolling away.
+    func testASwitchDuringAReflowLeavesTheNextConversationProtected() {
+        var reports: [ChatFeedBlankProbe.Report] = []
+        let feed = Feed()
+        feed.messages = Self.messages(40)
+        let view = host(Harness(feed: feed, follows: true) { reports.append($0) })
+        drain(view) { !reports.isEmpty }
+        feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 41)
+        drain(view, passes: 20)
+        feed.conversationID = 8
+        feed.messages = Self.messages(40, from: 500)
+        drain(view, passes: 60)
+        feed.messages = Array(feed.messages.dropFirst()) + Self.messages(1, from: 540)
+        drain(view, passes: 60)
+        XCTAssertFalse(reports.contains { $0.event == .unfollowed }, reports.map(\.line).joined(separator: "\n"))
     }
 
     private static func scrollView(in view: NSView) -> NSScrollView? {
