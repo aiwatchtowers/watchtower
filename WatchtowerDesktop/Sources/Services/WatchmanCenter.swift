@@ -442,8 +442,10 @@ final class WatchmanCenter {
         return ""
     }
 
+    /// Blank as Go sees it (`strings.TrimSpace`): a text of only U+200B is
+    /// a goal there, so it is sent, never taken for an empty field.
     nonisolated private static func blank(_ text: String) -> Bool {
-        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        WatchmanArmingCopy.goTrimmed(text).isEmpty
     }
 
     /// The arm behind a sheet: on success it closes and remembers the text;
