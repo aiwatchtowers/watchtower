@@ -21,6 +21,9 @@ final class OwnerAskReviewDocuments {
     /// Located places per ask; `NSNotFound` marks one not in the text.
     @ObservationIgnored private var anchorRanges: [Int64: [CommentAnchor: NSRange]] = [:]
     @ObservationIgnored private var focusRanges: [Int64: [OwnerAskFocus: NSRange]] = [:]
+    /// The spec review's chapters' ranges, per ask, for the chapters they
+    /// were taken on (a re-run of the reviewer may cut new ones).
+    @ObservationIgnored private var chapterRanges: [Int64: (chapters: [SpecReviewResult.Chapter], ranges: [String: NSRange])] = [:]
 
     /// Renders `ask`'s snapshot unless it already is (or is being).
     func renderSnapshot(_ ask: OwnerAsk) async {
@@ -59,6 +62,17 @@ final class OwnerAskReviewDocuments {
         return found
     }
 
+    /// Each spec review chapter's range of the ask's rendered snapshot
+    /// (`SpecReviewChapterText.ranges`), taken once per rendered ask; nil
+    /// until the snapshot is rendered.
+    func chapterRanges(_ chapters: [SpecReviewResult.Chapter], askID: Int64) -> [String: NSRange]? {
+        guard let doc = rendered[askID] else { return nil }
+        if let known = chapterRanges[askID], known.chapters == chapters { return known.ranges }
+        let ranges = SpecReviewChapterText.ranges(of: chapters, in: doc)
+        chapterRanges[askID] = (chapters, ranges)
+        return ranges
+    }
+
     private func touch(_ id: Int64) {
         order.removeAll { $0 == id }
         order.append(id)
@@ -67,6 +81,7 @@ final class OwnerAskReviewDocuments {
             rendered[evicted] = nil
             anchorRanges[evicted] = nil
             focusRanges[evicted] = nil
+            chapterRanges[evicted] = nil
         }
     }
 }

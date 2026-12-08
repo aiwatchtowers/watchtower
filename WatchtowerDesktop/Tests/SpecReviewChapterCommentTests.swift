@@ -1,0 +1,167 @@
+import XCTest
+import GRDB
+@testable import WatchtowerDesktop
+import WatchtowerCore
+import WatchtowerTestSupport
+
+/// Margin comments made in a chapter's text (spec 2026-12-08 §1, D4): the
+/// ask's one draft, anchored on the whole rendered snapshot, so **Read the
+/// spec** shows them and the answer sends each once.
+@MainActor
+final class SpecReviewChapterCommentTests: XCTestCase {
+    private var pool: DatabasePool!
+    private var path: String!
+    private var defaults: UserDefaults!
+    private var askID: Int64 = 0
+    private var projectID: Int64 = 0
+    private var asks: OwnerAsksViewModel!
+
+    private let snapshot = "# Title\nIntro text\n## Behaviour\nMuting lasts twenty-four hours.\n## Limits\nNo more than ten mutes.\n"
+
+    override func setUpWithError() throws {
+        ProviderCatalogFixture.seedShared()
+        (pool, path) = try TestDatabase.createPool()
+        defaults = try XCTUnwrap(UserDefaults(suiteName: "SpecReviewChapterCommentTests-\(UUID().uuidString)"))
+        let snapshot = snapshot
+        (projectID, askID) = try pool.write { d in
+            let p = try TestDatabase.insertWorkbench(d, folder: NSTemporaryDirectory())
+            let id = try TestDatabase.insertOwnerAsk(d, projectID: p, kind: "review", docPath: "spec.md")
+            try d.execute(sql: "UPDATE owner_asks SET doc_snapshot = ? WHERE id = ?", arguments: [snapshot, id])
+            return (p, id)
+        }
+        let bytes = Array(snapshot.utf8)
+        let behaviour = try XCTUnwrap(snapshot.range(of: "## Behaviour")).lowerBound.utf16Offset(in: snapshot)
+        let limits = try XCTUnwrap(snapshot.range(of: "## Limits")).lowerBound.utf16Offset(in: snapshot)
+        let result = """
+            {"summary":"s","chapters":[{"key":"ch:0","heading":"Intro","start":0,"end":\(behaviour)},
+            {"key":"ch:1","heading":"Behaviour","start":\(behaviour),"end":\(limits)},
+            {"key":"ch:2","heading":"Limits","start":\(limits),"end":\(bytes.count)}]}
+            """
+        let id = askID
+        try pool.write { d in
+            try d.execute(sql: """
+                INSERT INTO spec_reviews (ask_id, status, result, queued_at) VALUES (?, 'done', ?, '2026-12-08T10:00:00Z')
+                """, arguments: [id, result])
+        }
+    }
+
+    override func tearDownWithError() throws {
+        pool = nil
+        if let path { try? FileManager.default.removeItem(atPath: path) }
+    }
+
+    private func makeModel() async throws -> SpecReviewModel {
+        let asks = OwnerAsksViewModel(
+            dbPool: pool, terminalCenter: nil, lineDelivery: SessionLineDelivery(terminalCenter: nil), defaults: defaults
+        )
+        self.asks = asks
+        await asks.load(projectID: projectID)
+        let ask = try XCTUnwrap(asks.openAsks[projectID]?.first { $0.id == askID })
+        let model = SpecReviewModel(ask: ask, dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner()), asks: asks,
+                                    chatWrites: .fake(pool)) { _ in await Task.yield() }
+        await model.load()
+        return model
+    }
+
+    /// The full render and each chapter's range of it, as the chapter pane
+    /// takes them.
+    private func rendered(_ model: SpecReviewModel) async throws -> (RenderedDocument, [String: NSRange]) {
+        await asks.reviewDocuments.renderSnapshot(model.ask)
+        let full = try XCTUnwrap(asks.reviewDocuments.rendered[askID])
+        let chapters = try XCTUnwrap(model.row?.result?.chapters)
+        let ranges = try XCTUnwrap(asks.reviewDocuments.chapterRanges(chapters, askID: askID))
+        return (full, ranges)
+    }
+
+    private func storedAnswer() async throws -> OwnerAskAnswer {
+        let id = askID
+        let raw = try await pool.read { d in
+            try String.fetchOne(d, sql: "SELECT answer FROM owner_asks WHERE id = ?", arguments: [id]) ?? ""
+        }
+        return try OwnerAskAnswer.decode(raw)
+    }
+
+    /// A comment saved in a chapter is the ask's draft comment, at its place
+    /// in the whole snapshot, so **Read the spec** shows it there.
+    func testChapterCommentLandsInAskDraft() async throws {
+        let model = try await makeModel()
+        let (full, ranges) = try await rendered(model)
+        let behaviour = try XCTUnwrap(ranges["ch:1"])
+        let slice = SpecReviewChapterText.slice(full, behaviour)
+        let local = (slice.text as NSString).range(of: "twenty-four hours")
+        XCTAssertTrue(SpecReviewChapterDocument.addComment(
+            "Why a day?", selection: local, chapter: behaviour, full: full, askID: askID, asks: asks
+        ))
+        let comments = asks.drafts.askDraft(for: askID).comments
+        XCTAssertEqual(comments.map(\.body), ["Why a day?"])
+        let place = try XCTUnwrap(OwnerAskReviewText.range(of: try XCTUnwrap(comments.first).anchor, in: full))
+        XCTAssertEqual(place, NSRange(location: behaviour.location + local.location, length: local.length))
+        XCTAssertEqual(asks.reviewDocuments.range(of: try XCTUnwrap(comments.first).anchor, askID: askID), place,
+                       "Read the spec places it at the same passage")
+        XCTAssertFalse(SpecReviewChapterDocument.addComment(
+            "empty", selection: NSRange(location: 0, length: 0), chapter: behaviour, full: full, askID: askID, asks: asks
+        ), "an empty selection is no comment")
+        XCTAssertEqual(asks.drafts.askDraft(for: askID).comments.count, 1)
+    }
+
+    func testChapterCommentIsInTheAnswer() async throws {
+        let model = try await makeModel()
+        let (full, ranges) = try await rendered(model)
+        let limits = try XCTUnwrap(ranges["ch:2"])
+        let local = (SpecReviewChapterText.slice(full, limits).text as NSString).range(of: "ten mutes")
+        XCTAssertTrue(SpecReviewChapterDocument.addComment(
+            "Say why ten", selection: local, chapter: limits, full: full, askID: askID, asks: asks
+        ))
+        let sent = await model.send()
+        guard case .delivered = sent else { return XCTFail("sent: \(sent)") }
+        let answer = try await storedAnswer()
+        XCTAssertEqual(answer.comments.filter { $0.body == "Say why ten" }.count, 1)
+        XCTAssertEqual(answer.comments.first { $0.body == "Say why ten" }?.quote, "ten mutes")
+    }
+
+    /// A comment made under Read the spec across two chapters shows in both
+    /// and is sent once.
+    func testCrossChapterCommentSentOnce() async throws {
+        let model = try await makeModel()
+        let (full, ranges) = try await rendered(model)
+        let behaviour = try XCTUnwrap(ranges["ch:1"])
+        let limits = try XCTUnwrap(ranges["ch:2"])
+        let start = (full.text as NSString).range(of: "four hours").location
+        let end = NSMaxRange((full.text as NSString).range(of: "No more"))
+        let span = NSRange(location: start, length: end - start)
+        let anchor = try XCTUnwrap(OwnerAskReviewText.anchor(selection: span, in: full))
+        asks.editDraft(askID) { $0.comments.append(OwnerAskCommentDraft(anchor: anchor, body: "Split these")) }
+        let place = try XCTUnwrap(asks.reviewDocuments.range(of: anchor, askID: askID))
+        XCTAssertNotNil(SpecReviewChapterText.highlight(place, chapter: behaviour), "shown in Behaviour")
+        XCTAssertNotNil(SpecReviewChapterText.highlight(place, chapter: limits), "and in Limits")
+        XCTAssertNil(SpecReviewChapterText.highlight(place, chapter: try XCTUnwrap(ranges["ch:0"])))
+        let sent = await model.send()
+        guard case .delivered = sent else { return XCTFail("sent: \(sent)") }
+        let answer = try await storedAnswer()
+        XCTAssertEqual(answer.comments.filter { $0.body == "Split these" }.count, 1)
+    }
+
+    func testClosedAskChapterIsReadOnly() async throws {
+        let model = try await makeModel()
+        XCTAssertTrue(SpecReviewChapterDocument.isEditable(model.ask))
+        let sent = await model.approve()
+        guard case .delivered = sent else { return XCTFail("approved: \(sent)") }
+        let id = askID
+        let row = try await pool.read { d in
+            try OwnerAsk.fetchOne(d, sql: "SELECT * FROM owner_asks WHERE id = ?", arguments: [id])
+        }
+        let answered = try XCTUnwrap(row)
+        XCTAssertNotNil(answered.answer)
+        XCTAssertFalse(SpecReviewChapterDocument.isEditable(answered))
+    }
+
+    /// The chapters' ranges are taken once per rendered ask, and none
+    /// before the render.
+    func testChapterRangesWaitForTheRender() async throws {
+        let model = try await makeModel()
+        let chapters = try XCTUnwrap(model.row?.result?.chapters)
+        XCTAssertNil(asks.reviewDocuments.chapterRanges(chapters, askID: askID), "not rendered yet")
+        let (_, ranges) = try await rendered(model)
+        XCTAssertEqual(Set(ranges.keys), ["ch:0", "ch:1", "ch:2"])
+    }
+}

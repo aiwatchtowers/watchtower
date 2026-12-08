@@ -98,7 +98,9 @@ final class SpecReviewModel {
     @ObservationIgnored let dbPool: DatabasePool
     @ObservationIgnored private let chatWrites: ChatWrites
     @ObservationIgnored let cli: WorkbenchCLI
-    @ObservationIgnored private let asks: OwnerAsksViewModel
+    /// The ask's draft and rendered snapshot; the chapter text writes its
+    /// margin comments there, as **Read the spec** does.
+    @ObservationIgnored let asks: OwnerAsksViewModel
     /// The app's embedded chats; nil: this screen has no Discuss threads.
     @ObservationIgnored let chats: EmbeddedChatCenter?
     /// The threads' app-lifetime half: open threads, questions to the
