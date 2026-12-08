@@ -2,6 +2,7 @@ package authoring_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -366,6 +367,78 @@ func TestCreateAutomationSkill_StartFormExampleDryRuns(t *testing.T) {
 				t.Errorf("briefing = %q; want %q (outputs %v)", kinds["briefing"], tc.wantReport, kinds)
 			}
 		})
+	}
+}
+
+// llmInputBytes counts s as the skill's inputBytes does: <, >, & and
+// U+2028/2029 as 6 bytes, other non-ASCII as 3.
+func llmInputBytes(s string) int {
+	n := 0
+	for _, r := range s {
+		switch {
+		case r == '<' || r == '>' || r == '&' || r == 0x2028 || r == 0x2029:
+			n += 6
+		case r < 0x80:
+			n++
+		default:
+			n += 3
+		}
+	}
+	return n
+}
+
+// TestCreateAutomationSkill_StartFormExampleCapsBytes: when the projected
+// rows are over 190 KiB (as llm() counts them) though the tool result fits
+// its limit, the start form example halves them: llm() gets fewer rows than
+// the tool returned, and its whole message fits 190 KiB (#2683).
+func TestCreateAutomationSkill_StartFormExampleCapsBytes(t *testing.T) {
+	var example string
+	for _, block := range markdownBlocks(createAutomationBody(t)) {
+		if strings.Contains(block, "\ninputs:\n") {
+			example = block
+		}
+	}
+	r, err := automations.ParseRecipe("example", []byte(example), automations.Scope{Kind: automations.ScopePersonal})
+	if err != nil {
+		t.Fatalf("the start form example does not parse: %v", err)
+	}
+	b := skillExampleBackends(t)
+	gen := b.Generator.(*automationstest.FakeGenerator)
+	updated := time.Now().Add(-30 * time.Hour).UTC().Format(time.RFC3339)
+	summary := strings.Repeat("ж", 160) // 320 bytes as UTF-8, 480 as llm() counts them
+	const total = 400
+	rows := make([]map[string]any, total)
+	for i := range rows {
+		rows[i] = map[string]any{"Key": fmt.Sprintf("ACME-%d", i+1), "Summary": summary, "Status": "In Progress",
+			"AssigneeDisplayName": "Colleague A", "UpdatedAt": updated}
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) >= automations.MaxSDKResultBytes {
+		t.Fatalf("the sample tool result is %d bytes; it must fit %d", len(raw), automations.MaxSDKResultBytes)
+	}
+	b.Registry.(*automationstest.FakeRegistry).ReadResults["list_jira_issues"] = rows
+
+	rep, err := automations.DryRunInMemory(context.Background(), b, r,
+		automations.DryRunOptions{Input: []byte(`{"project":"ACME","days":7}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Status != db.RunSucceeded {
+		t.Fatalf("dry run = %s: %s", rep.Status, rep.Error)
+	}
+	if len(gen.Calls) != 1 {
+		t.Fatalf("llm calls = %d; want 1", len(gen.Calls))
+	}
+	msg := gen.Calls[0].UserMessage
+	got := strings.Count(msg, `"key":"ACME-`)
+	if got == 0 || got >= total {
+		t.Errorf("llm() got %d rows; want fewer than the %d the tool returned", got, total)
+	}
+	if n := llmInputBytes(msg); n > 190*1024 {
+		t.Errorf("llm() message is %d bytes as counted; the cap is %d", n, 190*1024)
 	}
 }
 

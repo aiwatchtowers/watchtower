@@ -80,6 +80,16 @@
     "kept": "inputs:\n  - key: t\n    label: \"Ticket # [1\"\n    type: text\n"
   },
   {
+    "name": "an anchor before a flow mapping",
+    "frontmatter": "---\nname: Old\ninputs: [ &field {key: a, label: A, type: text}\n]\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs: [ &field {key: a, label: A, type: text}\n]\n"
+  },
+  {
+    "name": "a tagged quoted value in a flow mapping",
+    "frontmatter": "---\nname: Old\ninputs: [{key: t, label: !!str \"x ]] y\",\ntype: text}]\ntrigger:\n  manual: true\n---\n",
+    "kept": "inputs: [{key: t, label: !!str \"x ]] y\",\ntype: text}]\n"
+  },
+  {
     "name": "CRLF lines keep their CR",
     "frontmatter": "---\r\nname: Old\r\nartifacts: living\r\ntrigger:\r\n  manual: true\r\n---\r\n",
     "kept": "artifacts: living\r\n"

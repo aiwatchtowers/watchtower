@@ -114,12 +114,16 @@ enum FrontmatterKeptKeys {
         /// The last node was quoted or a closed collection, so a `:` right
         /// after it is a value indicator even without a space (`{"k":"v"}`).
         private var afterJSONNode = false
+        /// Inside a node property (`&anchor`, `!tag`, `!!str`): the node
+        /// starts after it.
+        private var inProperty = false
 
         var isOpen: Bool { depth > 0 || quote != nil }
 
         /// Scans `line` and returns it without a trailing comment.
         mutating func scan(_ line: String) -> Substring {
             if !isOpen { atNodeStart = true }
+            inProperty = false
             let chars = Array(line)
             var spaced = true
             var index = 0
@@ -134,6 +138,7 @@ enum FrontmatterKeptKeys {
                 }
                 if ch.isWhitespace {
                     spaced = true
+                    inProperty = false
                     continue
                 }
                 if ch == "#", spaced { return line.prefix(index - 1) }
@@ -161,6 +166,14 @@ enum FrontmatterKeptKeys {
 
         /// One non-blank character outside a quoted scalar.
         private mutating func scanNode(_ ch: Character, next: Character?) {
+            if inProperty {
+                guard depth > 0, ",[]{}".contains(ch) else { return }
+                inProperty = false
+            }
+            if atNodeStart, ch == "&" || ch == "!" {
+                inProperty = true
+                return
+            }
             let nextEndsPlain = next.map { $0.isWhitespace || (depth > 0 && ",[]{}".contains($0)) } ?? true
             if ch == ":", nextEndsPlain || (depth > 0 && afterJSONNode) {
                 atNodeStart = true
