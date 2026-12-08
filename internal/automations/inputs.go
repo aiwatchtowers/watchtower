@@ -237,7 +237,7 @@ func checkInputString(f InputField, s string) error {
 		return fmt.Errorf("%s must be one of %s", f.Label, strings.Join(f.Options, ", "))
 	case len(s) > MaxInputStringBytes:
 		return fmt.Errorf("%s is %d bytes; the limit is %d", f.Label, len(s), MaxInputStringBytes)
-	case f.Type == InputText && strings.ContainsAny(s, "\r\n"):
+	case f.Type == InputText && multiline(s):
 		return fmt.Errorf("%s must be one line", f.Label)
 	}
 	return nil
@@ -339,7 +339,7 @@ func parseInputField(item *yaml.Node, prefix string) (InputField, error) {
 	if f.Label = strings.TrimSpace(f.Label); utf8.RuneCountInString(f.Label) < 1 || utf8.RuneCountInString(f.Label) > maxInputLabelRunes {
 		return f, &ParseError{Line: fileLine(m["label"]), Msg: fmt.Sprintf("%slabel must be 1-%d characters", prefix, maxInputLabelRunes)}
 	}
-	if strings.ContainsAny(f.Label, "\r\n") {
+	if multiline(f.Label) {
 		return f, &ParseError{Line: fileLine(m["label"]), Msg: prefix + "label must be one line"}
 	}
 	typ, err := inputScalar(m["type"], item, prefix+"type")
@@ -412,7 +412,7 @@ func parseInputOptions(m map[string]*yaml.Node, item *yaml.Node, prefix string, 
 		if err != nil {
 			return err
 		}
-		if c := utf8.RuneCountInString(s); c < 1 || c > maxInputOptionRunes || strings.ContainsAny(s, "\r\n") {
+		if c := utf8.RuneCountInString(s); c < 1 || c > maxInputOptionRunes || multiline(s) {
 			return &ParseError{Line: fileLine(o), Msg: fmt.Sprintf("%s must be 1-%d characters on one line", name, maxInputOptionRunes)}
 		}
 		if slices.Contains(f.Options, s) {
@@ -467,7 +467,7 @@ func inputNumber(n *yaml.Node, name string) (float64, error) {
 // toggle without one defaults to false.
 func parseInputDefault(n *yaml.Node, prefix string, f *InputField) error {
 	name := prefix + "default"
-	if n == nil || (n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null") {
+	if n == nil || isYAMLNull(n) {
 		if f.Type == InputToggle {
 			f.Default = false
 		}
@@ -508,6 +508,27 @@ func parseInputDefault(n *yaml.Node, prefix string, f *InputField) error {
 	return nil
 }
 
+// isYAMLNull reports whether n is a written null: `~`, null/Null/NULL or
+// no value, with or without a !!null tag. A tagged non-null value (`!!null
+// 7`) is not; the type's own check refuses it.
+func isYAMLNull(n *yaml.Node) bool {
+	if n.Kind != yaml.ScalarNode || n.ShortTag() != "!!null" {
+		return false
+	}
+	switch n.Value {
+	case "", "~", "null", "Null", "NULL":
+		return true
+	}
+	return false
+}
+
+// lineBreaks are the characters that break a line on screen: CR, LF, NEL
+// and the Unicode line and paragraph separators.
+const lineBreaks = "\r\n\u0085  "
+
+// multiline reports whether s would show as more than one line.
+func multiline(s string) bool { return strings.ContainsAny(s, lineBreaks) }
+
 func checkInputDefaultString(f *InputField, s, name string) error {
 	switch {
 	case f.Type == InputSelect && !slices.Contains(f.Options, s):
@@ -516,7 +537,7 @@ func checkInputDefaultString(f *InputField, s, name string) error {
 		return errors.New(name + " of a required field cannot be empty")
 	case len(s) > MaxInputStringBytes:
 		return fmt.Errorf("%s is %d bytes; the limit is %d", name, len(s), MaxInputStringBytes)
-	case f.Type == InputText && strings.ContainsAny(s, "\r\n"):
+	case f.Type == InputText && multiline(s):
 		return errors.New(name + " must be one line")
 	}
 	return nil

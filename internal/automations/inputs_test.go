@@ -90,7 +90,9 @@ func TestRecipe_InputsParse(t *testing.T) {
 // so an optional field stays absent from the values, never "".
 func TestRecipe_InputsNullDefaultIsNone(t *testing.T) {
 	r := mustParse(t, inputsRecipe(manualTrigger, "inputs:\n  - {key: note, label: Note, type: text, default: ~}\n"+
-		"  - {key: body, label: Body, type: textarea, default: null}\n  - {key: p, label: P, type: select, options: [A], default: ~}\n"),
+		"  - {key: body, label: Body, type: textarea, default: null}\n  - {key: p, label: P, type: select, options: [A], default: ~}\n"+
+		"  - {key: q, label: Q, type: text, default: NULL}\n  - {key: s, label: S, type: text, default: Null}\n"+
+		"  - key: e\n    label: E\n    type: text\n    default:\n  - key: t\n    label: T\n    type: text\n    default: !!null\n"),
 		Scope{Kind: ScopePersonal})
 	for _, f := range r.Inputs {
 		if f.Default != nil {
@@ -162,6 +164,13 @@ func TestRecipe_InputsRefused(t *testing.T) {
 		{"select default a number", manualTrigger, field("    type: select\n    options: [\"7\"]\n    default: 7\n"), "inputs[0].default must be a string", 10},
 		{"binary option", manualTrigger, field("    type: select\n    options: [!!binary V1Q=]\n"), "inputs[0].options[0] must be a string", 9},
 		{"number option", manualTrigger, field("    type: select\n    options: [7, 14]\n"), "inputs[0].options[0] must be a string", 9},
+		{"tagged null text default", manualTrigger, field("    type: text\n    default: !!null 7\n"), "inputs[0].default must be a string", 9},
+		{"tagged null number default", manualTrigger, field("    type: number\n    default: !!null 7\n"), "inputs[0].default must be a number", 9},
+		{"label with a line separator", manualTrigger, "inputs:\n  - {key: f, label: \"a\\u2028b\", type: text}\n", "inputs[0].label must be one line", 6},
+		{"label with a paragraph separator", manualTrigger, "inputs:\n  - {key: f, label: \"a\\u2029b\", type: text}\n", "inputs[0].label must be one line", 6},
+		{"label with a next line", manualTrigger, "inputs:\n  - {key: f, label: \"a\\u0085b\", type: text}\n", "inputs[0].label must be one line", 6},
+		{"option with a line separator", manualTrigger, field("    type: select\n    options: [\"a\\u2028b\"]\n"), "inputs[0].options[0] must be 1-80 characters on one line", 9},
+		{"text default with a line separator", manualTrigger, field("    type: text\n    default: \"a\\u2028b\"\n"), "inputs[0].default must be one line", 9},
 		{"label with a newline", manualTrigger, "inputs:\n  - {key: f, label: \"a\\nb\", type: text}\n", "inputs[0].label must be one line", 6},
 		{"defaults over 16 KiB", manualTrigger, bigDefaults(4), "inputs: the defaults alone are 16417 bytes as values; the limit is 16384", 6},
 	}
@@ -226,6 +235,8 @@ func TestValidateInput(t *testing.T) {
 		{"multibyte_boundary", schema, []byte(`{"note":"` + emoji + `"}`), map[string]any{"project": "WT", "note": emoji, "dry": true, "days": float64(7)}, ""},
 		{"multibyte_boundary over", schema, []byte(`{"note":"` + emoji + `x"}`), nil, "Note is 4097 bytes; the limit is 4096"},
 		{"text with a newline", text, []byte(`{"line":"a\nb"}`), nil, "Line must be one line"},
+		{"text with a line separator", text, []byte(`{"line":"a b"}`), nil, "Line must be one line"},
+		{"text with a next line", text, []byte(`{"line":"a\u0085b"}`), nil, "Line must be one line"},
 		{"textarea with a newline", text, []byte(`{"body":"a\nb"}`), map[string]any{"body": "a\nb"}, ""},
 		{"too large", text, []byte(`{"body":"` + strings.Repeat("a", MaxInputJSONBytes-10) + `"}`), nil, "the start form values are 16385 bytes; the limit is 16384"},
 		{"empty schema", nil, []byte(`{}`), nil, "this automation has no start form"},
