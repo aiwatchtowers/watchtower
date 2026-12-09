@@ -59,6 +59,7 @@ The header is the session's header, full width over the centre and the asks pane
 1. **Now** card — paragraph, its time and trigger ("14:02, after #58 finished"), a **Refresh** button. Stale or failed → a banner line under it (§7).
 2. **Feed**, newest at the bottom, days folded except today ("▸ Yesterday · 14 events, 3 messages"):
    - **Session group** — one per session with Watchman activity in the window: dot, `#id title`, one-line summary, time span; expands to its items. Items come from `watchman_items` (the twin's journal) and `session_decisions` with `decided_by = 'watchman'`. An *unsure* finished decision shows **OK** / **Correct…** — the same feedback write as the Inbox journal today (`WatchmanFeedbackQueries`), so WATCHMAN-03's journal source keeps reading it. A parked item shows "parked — <reason>" and **Open session**.
+   - **Merge is yours card** — a twin item with `status = 'queued'` and `watchman_items.owner_merge_since IS NOT NULL` (#2730, 00222): the branch is ready and the project's `auto_merge` leaves the merge to the owner; it shows since when and **Open session**. #2730 defers it 30 minutes and closes the item "merged by the owner" after a manual merge; the feed only draws it.
    - **Coach card** — an open `coach_proposals` row with `workbench_id` = this workbench: title, why, **Accept** / **Decline** (the existing owner gestures, `cmd/coach.go accept|decline` through the Desktop).
    - **Owner message** bubble and the orchestrator's **answer**.
    - **Action line** under an answer, one per tool call: ✓ / ⊘ refused / ✗ failed / … queued, a bold verb phrase, links (**Open #62** switches to the Session view on that session), and **undo** where §6.3 allows. A setup edit shows a one-line diff.
@@ -113,7 +114,7 @@ New surface `orchestrator` in `tools.ChatSurfaces()`, `testdata/chat_surfaces.tx
 | `set_instructions` | write | `field: session \| procedure`, whole text; `db.SwapWorkbenchInstruction(before, body)` | swap back if unchanged since |
 | `set_board_columns` | write | whole column set; new `db.ReplaceBoardColumnsIf(projectID, before, in)` (compare-and-replace) | replace back if unchanged since |
 | `set_watchman_setting` | write | `db.SetWatchmanProjectSetting(q, wb, key, value)`, keys from `watchman.ProjectSettingKeys` (today only `auto_merge`). A change toward less owner control (`auto_merge` from `off` toward `umbrella`/`all`) is **not** applied: it becomes a card with **Confirm** in the feed (D20); toward more control it applies at once | set back to `prev` (an undo that loosens is itself a card) |
-| `add_hard_limit` | write | `watchmanact.AddOwnerLimit` (adds the `watchman_extra_limits` row and rewrites the sidecar) — a product-wide limit; the line reads "Limit added, all projects" | `watchmanact.RemoveOwnerLimit` of that id only |
+| `add_hard_limit` | write | `watchmanact.AddOwnerLimit(ctx, workspace, d, kind, pattern)` (the MCP server takes `workspace` from its config; adds the `watchman_extra_limits` row and rewrites the sidecar) — a product-wide limit; the line reads "Limit added, all projects" | `watchmanact.RemoveOwnerLimit(ctx, workspace, d, id)` of that id only |
 | `set_project_goal` | write | `db.SetWatchmanInstruction("workbench", wb, text)` | previous text |
 | `answer_ask` | write | answers an open ask of the workbench through `askanswer.Answerer` (CAS on `status = 'open'`); its applied `agent_actions` row (`tool = 'answer_ask'`, `surface = 'orchestrator'`, the ask id in `args_json`) is the marker the learning sources read | — |
 | `undo` | write | undoes one earlier action of this conversation (§6.3) | — |
@@ -231,6 +232,7 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 | tool results fenced; setup edits undoable with a diff | `TestOrchestratorTools_ResultsFenced`, `TestOrchestratorTools_SetupEditHasUndo` |
 | D13: chat adds a hard limit; undo removes only its own; no remove/edit tool | `TestOrchestratorTools_AddHardLimitUndoOwnOnly`, `TestOrchestratorTools_NoLimitRemoval` |
 | D20: loosening `auto_merge` from the chat is a Confirm card | `TestOrchestratorTools_LooseningMergeNeedsConfirm` |
+| merge-is-yours card drawn from `owner_merge_since` | `OrchestratorFeedQueriesTests.testOwnerMergeCard` |
 | setup card shown until `auto_merge` is set | `OrchestratorFeedViewModelTests.testSetupCardUntilMergeSet` |
 | D16: Now paused, Refresh works | `TestOrchestratorNow_PausedSkips`, `TestOrchestratorNow_RefreshIsOwnerStarted` |
 | D17: Home tile opens the console | `WatchmanHomeRowTests.testJournalOpensConsole` |
