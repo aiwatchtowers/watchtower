@@ -20,11 +20,21 @@ Today, after a night away (Mac running), for the whole data-zone tail:
 After this change, within the first mailbox page (seconds):
 
 - the Mac chip on Now, the Macs list, Settings' Mac row, the board and the chats gate read the Mac as online;
-- the freshness line changes to `Updated yesterday 18:02 · loading from Acme Mac` (secondary tone, not red) until the
-  data-zone heartbeat itself arrives; then the line goes away as today.
+- the freshness line changes, while the phone is actually loading, until the data-zone heartbeat itself arrives;
+  then the line goes away as today:
+
+```
+today, whole tail:   [!↻ red]  Updated yesterday 18:02 · Acme Mac is not sending updates
+after, while loading: [↻ gray] Updated yesterday 18:02 · loading from Acme Mac
+```
+
+  Same place and font as today's line; tone `PhoneTone.secondary` instead of red, glyph
+  `arrow.triangle.2.circlepath` instead of the shared `exclamationmark.arrow.circlepath` (the warning glyph stays
+  with the three warning states). The owner confirms text, tone and glyph in this review (Decisions).
 
 The line keeps saying how old the screen's data is — the stale data never looks fresh — but it stops blaming the Mac.
-A Mac really gone still shows `is not sending updates`: the copy only ever carries the Mac's own last stamp.
+A Mac really gone still shows `is not sending updates`: the copy only ever carries the Mac's own last stamp. A load
+that is stuck or keeps failing turns back to the red line (see `catchingUp` below).
 
 ## Design
 
@@ -56,12 +66,19 @@ heartbeat — and never anything else the heartbeat carries.
 
 - `SecureTransport.phoneRelayKinds` gains `heartbeat`, opened only as `.relayToPhone` (sealed under this phone's
   hub → phone key). A `heartbeat` sealed phone → hub is dropped and reported like any unknown kind.
+- **Recognising the copy before opening.** Every sealed relay record carries the outer kind `wt`; the real kind is
+  inside the cipher. The copy is recognised by its wire name instead: the hub names it as any relay record
+  (`secure.wireName`: plain `heartbeat` → kind `heartbeat`, id `""`), so the phone computes the same name once per
+  link, `KeyDerivation.recordName(metaKey: PhoneKeyProvider.metaKey(), zone: .relay, kind: "heartbeat", id: "")`,
+  and compares `record.recordName` with it. No meta key (keys locked) → nothing is recognised: the record goes the
+  normal path at the fetch end. Test: `SecureTransportTests.testHeartbeatCopyWireNameMatchesTheHub` (an `interop`
+  fixture sealed by the Go hub).
 - **Key epochs.** A copy is replaceable — the next restamp rewrites it — so it never holds the mailbox up:
   - in an epoch above the phone's newest (`epochKeysPending`): `relayChanges` drops that one record (reported
     once per wire name) instead of throwing, so the feed neither waits nor parks for it;
   - in an epoch the phone will never hold (`epochGone`): dropped and reported, and not counted toward `epochGone`,
     so it never triggers `requeueUnechoedAfterDrop` (the resend of every unechoed action);
-  - the kind is read from the envelope's record kind before opening (as `filterDataSignals` reads `record.kind`).
+  - both rules key on the copy's wire name above, never on the outer kind.
 - `RelayFeed.route` for `.heartbeat` stores the stamp: `ReplicaStore.noteMailboxHeartbeat(updatedAt:)` writes one
   replica meta row (`mailbox_heartbeat_at`), kept only if newer than the stored one, and in the same transaction
   bumps the `heartbeat` row of `slice_kind_versions` (`bumpKindVersions`), so every screen observing that kind
@@ -70,10 +87,14 @@ heartbeat — and never anything else the heartbeat carries.
   it with `updatedAt` = the newer of the record's own `updatedAt` and `mailbox_heartbeat_at`, and the record's own
   stamp kept in a new non-wire field `dataUpdatedAt`. Every field other than `updatedAt` (capabilities, accounts,
   `stuck_since`, background AI, `lastPublishAt`) is the data-zone record's. No data-zone heartbeat yet (first
-  link) → nil, as today: a mailbox stamp alone does not invent a heartbeat. `heartbeatAge` uses the same read.
+  link) → nil, as today: a mailbox stamp alone does not invent a heartbeat.
+- `heartbeatAge` keeps its narrow read (`HeartbeatStamp`, `updated_at` only, so a field a future Mac drops never
+  turns the Mac offline) and takes the newer of that stamp and `mailbox_heartbeat_at`. Guard
+  `testLivenessNeedsOnlyUpdatedAt` still passes unchanged.
 - **Mid-pull read.** `HostedRelayTransport` fires `pageBufferedHandler` for mailbox pages too, now with the zone
   (`(CloudZoneID) -> Void`). `RelayFeed.peekHeartbeat()` reads the buffered relay-zone changes from the feed's
-  token without moving it, opens only records of kind `heartbeat`, and calls `noteMailboxHeartbeat`. Errors:
+  token without moving it, opens only the record whose wire name is the copy's (above), and calls
+  `noteMailboxHeartbeat`. Errors:
   a locked keychain (`keysUnavailable`) or any other error ends the peek quietly — no wait mark, no park, the
   token untouched; the fetch end routes the record as today. Echoes, controls and uploads are not consumed
   mid-pull: they still wait for the fetch's end (`pollFresh`).
@@ -81,17 +102,30 @@ heartbeat — and never anything else the heartbeat carries.
 
 ### Phone — app
 
-- The six heartbeat reads (`HubSession.readHeartbeat`, `HubSession+RecordingHandover`, `AppRoot`,
-  `SettingsViewModel`, `WorkbenchReplicaModel`, `PhoneRecordingsModel`) call `store.heartbeat(from:)` instead of
+- Five heartbeat reads (`HubSession.readHeartbeat`, `HubSession+RecordingHandover`, `SettingsViewModel`,
+  `WorkbenchReplicaModel`, `PhoneRecordingsModel`) call `store.heartbeat(from:)` instead of
   `SettingsSnapshot.decode(HeartbeatPayload.self, …)`. So the Mac chip (`MacStatus.of`, `NowModel`,
-  `MacStatusRow`), the Macs list (`HubListModel`, `HubRegistry.noteHeartbeat`), the board, the chats gate and the
-  freshness line all see the merged `updatedAt`.
+  `MacStatusRow`), the Macs list (`HubListModel`, `HubRegistry.noteHeartbeat` via `session.heartbeat`), the board,
+  the chats gate and the freshness line all see the merged `updatedAt`.
+- **The removal check stays on the data zone.** `AppRoot.checkLink` feeds `LinkingViewModel.evaluate(…heartbeat:)`,
+  which takes a heartbeat newer than the link (`updatedAt > linkedAt`) as proof the data after linking has arrived,
+  and with a missing grant may freeze the Mac as removed and wipe its saved chats. A mailbox stamp proves nothing
+  about the data zone, so that read keeps the data-only decode, and the check reads `dataUpdatedAt` wherever it
+  gets a merged payload. Test: `LinkingViewModelTests.testMailboxStampNeverCountsAsDataAfterLink` — a relinked
+  phone with an old replica, a fresh mailbox stamp, no grant yet, two checks 30 s apart: the Mac is not frozen.
 - `HubSession`, on a relay-zone page, runs `peekHeartbeat` (same `isActive` and coalescing guards as the data-page
   path), then `readHeartbeat()`. The models re-read on their own through the `heartbeat` kind version.
-- `ReplicaFreshness` gains a state `catchingUp`: the merged `updatedAt` is fresh (Mac online) but `dataUpdatedAt`
-  is `heartbeatStaleAfter` old or more. Text `Updated <published> · loading from <Mac>`, secondary tone. Order:
-  offline > stale (merged stamp old) > catchingUp > stuck. `stuck` is only judged while `dataUpdatedAt` is fresh,
-  so yesterday's `stuck_since` can never show `is not sending some updates` in place of `catchingUp`.
+- `HubSession` gains `pullingSince: Date?` (observed): set when a fetch cycle starts if not set yet, cleared only
+  when a cycle ends successfully. A failed or cancelled cycle leaves it, so a streak of failing cycles counts from
+  its first attempt and hits the cap; a phone sent to the background mid-load keeps it too, so the cap counts across
+  the gap rather than restarting.
+- `ReplicaFreshness` gains a state `catchingUp`: the merged `updatedAt` is fresh (Mac online), `dataUpdatedAt` is
+  `heartbeatStaleAfter` old or more, **and** a load is running — `pullingSince` set and under
+  `catchUpLimit` (10 min) old. Text `Updated <published> · loading from <Mac>`, tone and glyph as in "What the
+  owner sees". With no load running, or a load past the cap (a held resync, a cycle that never ends, a streak of
+  failing cycles), the state is `stale` — the red line, as today. Order: offline > stale > catchingUp > stuck. `stuck` is only judged
+  while `dataUpdatedAt` is fresh, so yesterday's `stuck_since` can never show `is not sending some updates` in place
+  of `catchingUp`.
 
 ### Writers and races
 
@@ -101,6 +135,7 @@ heartbeat — and never anything else the heartbeat carries.
 | `mailbox_heartbeat_at` | `RelayFeed.route` (fetch end) and `RelayFeed.peekHeartbeat` (mid-pull), both on the `RelayFeed` actor, so one at a time | the newer stamp; an older one is a no-op |
 | `slice_kind_versions.heartbeat` | the hydrator (data-zone heartbeat applied) and `noteMailboxHeartbeat` | each bump is an increment in its own write transaction; both only mean "re-read" |
 | data-zone `heartbeat` row | the hydrator, as today | unchanged |
+| `HubSession.pullingSince` | the session's fetch cycle only, on the main actor (cycles never overlap: `fetchCycles` / the loop's single task) | set-if-nil at start, nil on success |
 | the time shown | reader: `ReplicaStore.heartbeat(from:)` | the newer of the two stamps |
 | `HeartbeatSource` payload/stamp | the publisher's cycle; `Stamped()` read by the copier under the source's mutex | the copier reads the latest stamp at its turn; a stamp it misses is copied at the next notify |
 
@@ -136,8 +171,10 @@ heartbeat — and never anything else the heartbeat carries.
 
 ### Screen tests
 
-- `ReplicaFreshnessTests`: `testCatchingUpWhenMacFreshButDataOld` (text and tone), `testStaleWinsOverCatchingUp`,
-  `testOldStuckSinceNeverShownWhileCatchingUp`.
+- `ReplicaFreshnessTests`: `testCatchingUpWhenMacFreshButDataOld` (text, tone, glyph), `testStaleWinsOverCatchingUp`,
+  `testOldStuckSinceNeverShownWhileCatchingUp`, `testNoLoadRunningIsStaleNotCatchingUp`,
+  `testLoadPastTheCapIsStale`.
+- `HubSessionTests.testPullingSinceSurvivesFailedCyclesAndClearsOnSuccess` (fake transport, test clock).
 - `PushLaunchSocketTests` (app, fake relay bed): with the data pull held after its first page and a copy in the
   mailbox, `ReplicaFreshness` reads `catchingUp` (not `stale`) and `MacStatus.of` reads online — asserted on the
   values the Now chip and the line are built from, not on `isDesktopReachable`.
@@ -151,6 +188,9 @@ heartbeat — and never anything else the heartbeat carries.
   `testHeartbeatNeverSeenMeansUnreachable`, `testUndecodable*`: unchanged, still pass (no mailbox stamp in them).
 - `RelayFeedTests` epoch tests (pending wait, park, `epochGone` requeue): unchanged and still pass — they use
   action/control records, whose handling does not change.
+- `RelayFeedTests.testLivenessNeedsOnlyUpdatedAt`: unchanged and still passes — `heartbeatAge` keeps its narrow
+  `updated_at`-only read.
+- `LinkingViewModelTests` removal-check cases: unchanged and still pass — the check keeps the data-only heartbeat.
 - `ReplicaEnvelopeTests.testHeartbeatAndKeyboxAreIndexedByNameWithoutOpening`: data zone only, unchanged.
 - `ReplicaFreshnessTests` (existing stale/stuck/offline cases): unchanged and still pass — with no mailbox stamp
   the merged `updatedAt` equals `dataUpdatedAt`, so `catchingUp` never fires.
@@ -167,12 +207,15 @@ heartbeat — and never anything else the heartbeat carries.
    the runtime's `OnSaved` composition, the four hub failure tests; `interop` contract fixture for the sealed copy.
 2. Kit: `SecureTransport` kind and epoch rules, `noteMailboxHeartbeat` with the kind-version bump,
    `ReplicaStore.heartbeat(from:)` with `dataUpdatedAt`, `heartbeatAge` on it, `RelayFeed.route` and
-   `peekHeartbeat`, the transport's zone-tagged page handler; the Kit tests above.
-3. App: the six reads switch to `store.heartbeat(from:)`; `ReplicaFreshness.catchingUp`; `HubSession` runs
-   `peekHeartbeat` + `readHeartbeat` on a relay-zone page; `ReplicaFreshnessTests` and the `PushLaunchSocketTests`
-   case.
-4. Docs: `relay-client.md` (a "Heartbeat copy in the mailbox" bullet), `go-hub.md` heartbeat section, the guide
-   page on the freshness line (`loading from <Mac>`).
+   `peekHeartbeat`, the copy's wire name (checked against the Go hub's `interop` fixture), the transport's
+   zone-tagged page handler; the Kit tests above.
+3. App: the five reads switch to `store.heartbeat(from:)`, the removal check stays data-only;
+   `HubSession.pullingSince`; `ReplicaFreshness.catchingUp` with its cap, tone and glyph; `HubSession` runs
+   `peekHeartbeat` + `readHeartbeat` on a relay-zone page; `ReplicaFreshnessTests`, the `LinkingViewModelTests` case
+   and the `PushLaunchSocketTests` case.
+4. Docs: `mobile-companion.md` (the freshness line's states gain `catchingUp`), `relay-client.md` (a "Heartbeat
+   copy in the mailbox" bullet), `go-hub.md` heartbeat section, the guide page on the freshness line
+   (`loading from <Mac>`).
 
 ## Decisions
 
@@ -183,5 +226,6 @@ heartbeat — and never anything else the heartbeat carries.
 - Relay route only, no copy on CloudKit — this spec: CloudKit's `RelayZone` is one zone shared by every phone, so a
   per-phone copy has no place there, and the long overnight tail this fixes is the relay pull's (seq log, paged,
   attachments one by one). If CloudKit phones show the same lag, that is a new target.
-- While the Mac is alive but the data is old, the line says `loading from <Mac>` in the secondary tone — this spec;
-  the owner reviews the wording here.
+- While the Mac is alive, the data is old and a load runs (under 10 min), the line says `loading from <Mac>` in
+  the secondary tone with the `arrow.triangle.2.circlepath` glyph — proposed in this spec, the owner confirms text,
+  tone and glyph in this review.
