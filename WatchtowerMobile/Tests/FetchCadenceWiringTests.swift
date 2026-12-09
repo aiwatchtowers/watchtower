@@ -456,6 +456,36 @@ final class FetchCadenceWiringTests: XCTestCase {
         XCTAssertNotEqual(wired.env.heartbeat?.macName, "Pulled Mac", "nothing applied in the background; the fetch's end does it")
     }
 
+    func testAPulledPageWaitsWhileAResyncSweepIsPending() async throws {
+        let wired = try await makeWired()
+        _ = try wired.env.store.adoptRoute("cloudkit")
+        XCTAssertTrue(try wired.env.store.adoptRoute("relay"))
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+
+        await wired.env.applyPulledPage()
+
+        XCTAssertNotEqual(wired.env.heartbeat?.macName, "Pulled Mac", "a sweep's load waits for its end, not re-read per page")
+    }
+
+    func testAPushWhosePagesLandedMidPullStillReportsNewData() async throws {
+        let wired = try await makeWired()
+        wired.remote.holding = true
+        let push = Task { await wired.env.handlePush(inForeground: true) }
+        try await poll({ wired.remote.heldCount == 1 }, "the push fetch is not running")
+
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: Date()))
+        try await hub.save([
+            CloudRecordFactory.record(for: SliceRecord(kind: .briefing, id: "paged", modifiedAt: Date(), payload: Data("{}".utf8)))
+        ])
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        await wired.env.applyPulledPage()
+        XCTAssertEqual(wired.env.heartbeat?.macName, "Pulled Mac")
+
+        wired.remote.release()
+        let outcome = await push.value
+        XCTAssertEqual(outcome, .newData, "what the page applies took in is the push's data")
+    }
+
     // MARK: - Push completion deadline
 
     func testAPushWhoseFetchEndsFirstCompletesOnce() async throws {

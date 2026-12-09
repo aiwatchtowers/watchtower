@@ -138,7 +138,9 @@ public actor ReplicaHydrator {
         // here: nothing of the batch is stored and the token is kept (F15).
         let applied = try store.applyCounting(batch, loadComplete: loadComplete)
         let stored = applied?.stored
-        if applied?.tokenSaved == true {
+        // Not while a load still runs (#2758): a later page may hold a newer version of a consumed record whose
+        // download already replaced the same stash file but is not buffered yet, so the consumed path would look free.
+        if applied?.tokenSaved == true, loadComplete {
             // Consumer-driven compaction of the CONSUMED data-zone buffer (see
             // CompactingTransport's retention note): safe here because the
             // replica is the ONLY data-zone consumer on this device and its

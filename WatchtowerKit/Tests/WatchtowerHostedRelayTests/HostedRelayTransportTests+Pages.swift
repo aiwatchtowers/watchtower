@@ -78,4 +78,17 @@ extension HostedRelayTransportTests {
 
         XCTAssertEqual(pages.withLock { $0 }, [], "an empty page is not announced")
     }
+
+    func testARelayZonePageIsNotAnnounced() async throws {
+        let (mac, phone) = try await hub()
+        try await macSave(mac, mailbox(mac, phone), "m")
+        let store = try TransportStore.inMemory()
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
+        let pages = await recordPages(transport, store: store)
+
+        try await transport.pull()
+
+        XCTAssertEqual(try store.changes(in: .relay, since: nil).changed.map(\.recordName), ["m"], "the mailbox page is stored")
+        XCTAssertEqual(pages.withLock { $0 }, [], "the replica reads only the data zone")
+    }
 }

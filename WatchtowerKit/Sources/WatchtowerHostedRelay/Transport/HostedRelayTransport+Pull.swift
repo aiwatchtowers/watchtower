@@ -192,7 +192,8 @@ extension HostedRelayTransport {
             if !changed.isEmpty || !deleted.isEmpty {
                 buffered = true
                 // After the page's transaction: the stored page is what the phone may show while the rest downloads.
-                pageBufferedHandler?()
+                // The data zone only: the replica reads nothing else, and the relay feed waits for the pull's end.
+                if zone == .data { pageBufferedHandler?() }
             }
             since = page.newSeq
             if !page.more { break }

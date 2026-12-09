@@ -353,6 +353,46 @@ final class ReplicaTests: XCTestCase {
         XCTAssertEqual(calls[0].keepSince, try XCTUnwrap(store.storedToken()).value)
     }
 
+    /// A spy whose load the test says is still running (a relay pull mid-way, #2758).
+    private actor LoadingCompactSpyTransport: CompactingTransport, InitialLoadReporting {
+        private let inner = InMemoryCloudTransport()
+        private(set) var compactCalls = 0
+        var complete = false
+        func finish() { complete = true }
+        func save(_ records: [CloudRecord]) async throws { try await inner.save(records) }
+        func delete(recordNames: [String], in zone: CloudZoneID) async throws {
+            try await inner.delete(recordNames: recordNames, in: zone)
+        }
+        func changes(in zone: CloudZoneID, since token: CloudChangeToken?) async throws -> CloudChangeBatch {
+            try await inner.changes(in: zone, since: token)
+        }
+        func compact(in zone: CloudZoneID, keepSince token: CloudChangeToken) async throws { compactCalls += 1 }
+        func dataLoadComplete() async -> Bool { complete }
+    }
+
+    /// A page applied while the pull still reads (#2758) is stored but not compacted: a later page's download may
+    /// already have replaced a consumed record's stash file. The first cycle after the load compacts.
+    func testHydrateMidLoadAppliesButDoesNotCompact() async throws {
+        let transport = LoadingCompactSpyTransport()
+        try await transport.save([
+            dataRecord(kind: .target, id: "1", payload: try RowPayloadCoder.payload(from: targetRow(id: 1, text: "page")))
+        ])
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
+        let hydrator = ReplicaHydrator(transport: transport, store: store)
+        _ = try await hydrator.hydrateOnce()
+        XCTAssertEqual(try store.fetchAll(ProbeRow.self, kind: .target).first?.text, "page")
+        var calls = await transport.compactCalls
+        XCTAssertEqual(calls, 0, "no compaction while the load runs")
+
+        await transport.finish()
+        try await transport.save([
+            dataRecord(kind: .target, id: "2", payload: try RowPayloadCoder.payload(from: targetRow(id: 2, text: "last")))
+        ])
+        _ = try await hydrator.hydrateOnce()
+        calls = await transport.compactCalls
+        XCTAssertEqual(calls, 1, "the cycle after the load compacts")
+    }
+
     // MARK: - Pull hook
 
     func testPullHookRunsBeforeChangesAreRead() async throws {
