@@ -74,12 +74,12 @@ CREATE TABLE watchman_project_settings (
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     key          TEXT NOT NULL,
     value        TEXT NOT NULL,
-    updated_at   TEXT NOT NULL,   -- RFC 3339 UTC
+    updated_at   TEXT NOT NULL,   -- UTC, fixed-width nanoseconds (2006-01-02T15:04:05.000000000Z; sorts as text)
     PRIMARY KEY (workbench_id, key)
 );
 ```
 
-The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since TEXT` (NULL = not waiting on the owner), `ADD COLUMN owner_merge_card TEXT` (the card's facts, §3; cleared with the marker), `ADD COLUMN owner_merge_ask TEXT` (`check` | `settle` | NULL, the owner's gesture) and `ALTER TABLE watchman_extra_limits ADD COLUMN added_via TEXT` (`chat` | `cli` | NULL for rows from before, shown as "added <date>"), which the section's "added from the chat 9 Dec" reads. Mirrored in `schema.sql`, added to `TestAllTablesExist`, snapshot and Swift test schema regenerated. `internal/workbenchfolders/merge.go` gains the table: first one `UPDATE` sets the survivor's `auto_merge` to the stricter of the two (D15), then `opDedupe`.
+The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since TEXT` (NULL = not waiting on the owner), `ADD COLUMN owner_merge_card TEXT` (the card's facts, §3; cleared with the marker), `ADD COLUMN owner_merge_ask TEXT` (`check` | `settle` | NULL, the owner's gesture), `ADD COLUMN owner_merge_ask_at TEXT` (the gesture's token, unique per write) and `ALTER TABLE watchman_extra_limits ADD COLUMN added_via TEXT` (`chat` | `cli` | NULL for rows from before, shown as "added <date>"), which the section's "added from the chat 9 Dec" reads. Mirrored in `schema.sql`, added to `TestAllTablesExist`, snapshot and Swift test schema regenerated. `internal/workbenchfolders/merge.go` gains the table: first one `UPDATE` sets the survivor's `auto_merge` to the stricter of the two (D15), then `opDedupe`.
 
 **One resolver, in `internal/db`:** `db.WatchmanEffectiveSettings(q, workbenchID)` returns per key `Value` and `Source` (`project` | `default`), `LastSaved` (the newest project row's `auto_merge`, for D6) and `Armed` (the workbench has an armed session or target, for D6's exception). The card's pre-fill is computed once, in Go (`PreFill`), so the Mac and the phone show the same value. `db.SetWatchmanProjectSetting(q, workbenchID, key, value) (prev string, err error)` writes one key; `prev` is what the chat's undo writes back (`""` = no row, so undo deletes it). `internal/watchman` has no copy, so `TestWATCHMAN06_NoActingImports` is untouched. Nothing is cached.
 
@@ -92,7 +92,7 @@ The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since
 | `watchman_project_settings` | The owner: the card and the section (Mac via CLI `watchman settings set`, phone via tower `watchman.settings_set`), #2732's first hand-over sheet, #2731's chat tool (D8) | Last write per key. A write names one key. |
 | Project goal | The owner: CLI `watchman instruct --workbench` (the Mac card and section), tower `watchman.settings_set` with a goal (the phone), #2732's hand-over sheet | Last write; one row per workbench, as today. |
 | `watchman_extra_limits` | The owner: the section (remove), the chat (add; undo of its own add), CLI `watchman limits` | Last write. The UNIQUE (kind, pattern) makes a repeated add return the same id, so `AddOwnerLimit` also returns `created bool`; the chat offers undo only when `created`, so an undo never removes a limit the owner already had. |
-| `watchman_items` owner-merge columns | The leased merge pass writes `owner_merge_since`, `owner_merge_card` and clears `owner_merge_ask`; the owner's gesture writes only `owner_merge_ask` and `not_before` | The pass settles; a gesture is a conditional write on the marker, refused once the pass cleared it. A gesture racing a running pass is not lost: the pass clears only the `ask` value it read (compare-and-clear), so a later one is served next pass. |
+| `watchman_items` owner-merge columns | The leased merge pass writes `owner_merge_since`, `owner_merge_card` and clears `owner_merge_ask`/`owner_merge_ask_at`; the owner's gesture writes only those two and `not_before` | The pass settles; a gesture is a conditional write on the marker, refused once the pass cleared it. A gesture racing a running pass is not lost: the pass clears only the token (`ask` + `ask_at`) it read (compare-and-clear), so a later one is served next pass. |
 | `auto_merge` vs the merge job | The owner vs the merge step | Checked before the merge and again in `NoteWatchmanMergeCall`. A merge already sent to GitHub completes. |
 
 **Only the owner writes.** Three gates, one per path:
