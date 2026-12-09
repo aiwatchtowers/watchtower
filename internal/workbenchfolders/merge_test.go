@@ -723,41 +723,50 @@ func TestMergePinsWatchmanItemsToBsHome(t *testing.T) {
 // (no row is all, the loosest).
 func TestMergeWorkbench_WatchmanSettingsStricterWins(t *testing.T) {
 	ctx := context.Background()
+	const fromAt, intoAt = "2026-12-09T09:00:00.000000000Z", "2026-12-09T10:00:00.000000000Z"
 	for _, tc := range []struct {
 		name       string
-		from, into string // "" = no row
-		want       string // "" = no row on the survivor
+		from, into string // "-" = no row; "" is a stored empty value
+		want       string // "-" = no row on the survivor
+		wantAt     string // the survivor row's updated_at: the winner's own
 	}{
-		{"from stricter", "off", "all", "off"},
-		{"into stricter", "all", "umbrella", "umbrella"},
-		{"from umbrella into all", "umbrella", "all", "umbrella"},
-		{"equal", "umbrella", "umbrella", "umbrella"},
-		{"only from", "off", "", "off"},
-		{"only into", "", "umbrella", "umbrella"},
-		{"only from, all", "all", "", "all"},
-		{"garbled from reads off", "bogus", "all", "off"},
-		{"neither", "", "", ""},
+		{"from stricter", "off", "all", "off", fromAt},
+		{"into stricter", "all", "umbrella", "umbrella", intoAt},
+		{"from umbrella into all", "umbrella", "all", "umbrella", fromAt},
+		{"equal", "umbrella", "umbrella", "umbrella", intoAt},
+		{"only from", "off", "-", "off", fromAt},
+		{"only into", "-", "umbrella", "umbrella", intoAt},
+		{"only from, all", "all", "-", "all", fromAt},
+		{"garbled from reads off", "bogus", "all", "off", fromAt},
+		{"empty into reads off", "umbrella", "", "off", intoAt},
+		{"neither", "-", "-", "-", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := testDB(t)
 			a := bench(t, d, "acme-web", dir(t, "acme-web"))
 			b := bench(t, d, "tools", dir(t, "tools"))
-			for wb, v := range map[int64]string{b: tc.from, a: tc.into} {
-				if v == "" {
+			for _, r := range []struct {
+				wb    int64
+				v, at string
+			}{{b, tc.from, fromAt}, {a, tc.into, intoAt}} {
+				if r.v == "-" {
 					continue
 				}
 				_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at)
-					VALUES (?, 'auto_merge', ?, '2026-12-09T10:00:00Z')`, wb, v)
+					VALUES (?, 'auto_merge', ?, ?)`, r.wb, r.v, r.at)
 				require.NoError(t, err)
 			}
 			_, err := Merge(ctx, d, b, a, nil)
 			require.NoError(t, err)
 			s, err := db.WatchmanEffectiveSettings(d, a)
 			require.NoError(t, err)
-			if tc.want == "" {
+			if tc.want == "-" {
 				assert.Equal(t, db.WatchmanSetting{Value: "all", Source: "default"}, s.Values["auto_merge"])
 			} else {
 				assert.Equal(t, db.WatchmanSetting{Value: tc.want, Source: "project"}, s.Values["auto_merge"])
+				var at string
+				require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_project_settings WHERE workbench_id = ? AND key = 'auto_merge'`, a).Scan(&at))
+				assert.Equal(t, tc.wantAt, at, "a merge is not a save: LastSaved must not move")
 			}
 			assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, b))
 		})

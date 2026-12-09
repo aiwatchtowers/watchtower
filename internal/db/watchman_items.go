@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -58,10 +59,11 @@ type WatchmanItem struct {
 	// Owner-merge (00222, #2730): since when the merge waits for the owner
 	// because the project's auto_merge stops it (nil = it does not), the
 	// card's facts as the last pass saw them, and the owner's pending gesture
-	// (check | settle, "" = none). Written by watchman_owner_merge.go only.
+	// with when he made it (zero = none). Written by watchman_owner_merge.go
+	// only.
 	OwnerMergeSince *time.Time
 	OwnerMergeCard  *OwnerMergeCard
-	OwnerMergeAsk   string
+	OwnerMergeAsk   OwnerMergeAsk
 }
 
 // WatchmanOutcome is what a finished item records.
@@ -89,7 +91,7 @@ const (
 		unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at,
 		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0),
 		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at, COALESCE(workbench_folder_id, 0),
-		owner_merge_since, owner_merge_card, COALESCE(owner_merge_ask, '')`
+		owner_merge_since, owner_merge_card, COALESCE(owner_merge_ask, ''), COALESCE(owner_merge_ask_at, '')`
 )
 
 func wmNullTime(t *time.Time) any {
@@ -128,7 +130,7 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 		&unsure, &it.ParkReason, &it.Delivery, &round, &it.CostUSD, &it.Error, &created, &decided,
 		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves,
 		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt, &it.WorkbenchFolderID,
-		&ownerSince, &ownerCard, &it.OwnerMergeAsk); err != nil {
+		&ownerSince, &ownerCard, &it.OwnerMergeAsk.Ask, &it.OwnerMergeAsk.At); err != nil {
 		return nil, err
 	}
 	it.SessionID, it.TargetID, it.RoundID = sess.Int64, tgt.Int64, round.Int64
@@ -151,9 +153,13 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 		}
 	}
 	if ownerCard.Valid && ownerCard.String != "" {
-		it.OwnerMergeCard = new(OwnerMergeCard)
-		if err := json.Unmarshal([]byte(ownerCard.String), it.OwnerMergeCard); err != nil {
-			return nil, fmt.Errorf("parsing watchman owner-merge card %q: %w", ownerCard.String, err)
+		// A garbled card must not stop the queue: it reads as none, and the
+		// next pass rewrites it.
+		var card OwnerMergeCard
+		if err := json.Unmarshal([]byte(ownerCard.String), &card); err != nil {
+			slog.Warn("watchman: unreadable owner-merge card", "item", it.ID, "err", err)
+		} else {
+			it.OwnerMergeCard = &card
 		}
 	}
 	return &it, nil
@@ -950,19 +956,17 @@ func (db *DB) AddWatchmanExtraLimit(kind, pattern, via string) (id int64, create
 	if via != "chat" && via != "cli" {
 		return 0, false, fmt.Errorf("watchman extra limit added via %q, want chat or cli", via)
 	}
-	res, err := db.Exec(`INSERT INTO watchman_extra_limits (kind, pattern, created_at, added_via) VALUES (?, ?, ?, ?)
-		ON CONFLICT(kind, pattern) DO NOTHING`, kind, pattern, wmTime(time.Now()), via)
-	if err != nil {
-		return 0, false, fmt.Errorf("adding watchman extra limit: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	switch err := db.QueryRow(`INSERT INTO watchman_extra_limits (kind, pattern, created_at, added_via) VALUES (?, ?, ?, ?)
+		ON CONFLICT(kind, pattern) DO NOTHING RETURNING id`, kind, pattern, wmTime(time.Now()), via).Scan(&id); {
+	case err == nil:
+		return id, true, nil
+	case !errors.Is(err, sql.ErrNoRows):
 		return 0, false, fmt.Errorf("adding watchman extra limit: %w", err)
 	}
 	if err := db.QueryRow(`SELECT id FROM watchman_extra_limits WHERE kind = ? AND pattern = ?`, kind, pattern).Scan(&id); err != nil {
 		return 0, false, fmt.Errorf("reading watchman extra limit: %w", err)
 	}
-	return id, n > 0, nil
+	return id, false, nil
 }
 
 // DeleteWatchmanExtraLimit removes one added limit; false when it was gone.

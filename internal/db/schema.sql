@@ -4183,7 +4183,8 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
     owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00222); NULL = not waiting on the owner
     owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
-    owner_merge_ask   TEXT,  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
+    owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
+    owner_merge_ask_at TEXT,  -- merge: when the owner made the gesture (UTC, nanoseconds); with owner_merge_ask the token a pass compares before clearing it
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
@@ -4244,7 +4245,7 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
     pattern    TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    added_via  TEXT,   -- 'chat' | 'cli' | NULL for rows from before 00222
+    added_via  TEXT CHECK (added_via IN ('chat','cli')),   -- 'chat' | 'cli' | NULL for rows from before 00222
     UNIQUE (kind, pattern)
 );
 
@@ -4256,7 +4257,7 @@ CREATE TABLE IF NOT EXISTS watchman_project_settings (
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     key          TEXT NOT NULL,
     value        TEXT NOT NULL,
-    updated_at   TEXT NOT NULL,   -- RFC 3339 UTC
+    updated_at   TEXT NOT NULL,   -- UTC, fixed-width nanoseconds (sorts as text)
     PRIMARY KEY (workbench_id, key)
 );
 

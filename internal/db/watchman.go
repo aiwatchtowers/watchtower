@@ -73,6 +73,11 @@ type WatchmanBacktestRow struct {
 
 func wmTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
+// wmNanoTime is t in UTC with fixed-width nanoseconds: unlike RFC3339Nano it
+// keeps trailing zeros, so two values compare as text in time order. Used
+// where one second is too coarse (a settings save, an owner's gesture).
+func wmNanoTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+
 // UpsertWatchmanPrecedents inserts or updates precedents keyed by
 // (workbench_id, source, source_key) inside tx; a row never moves to
 // another workbench.

@@ -97,9 +97,17 @@ type WatchmanSettings struct {
 }
 
 // WatchmanEffectiveSettings reads workbenchID's settings through q (a *DB or
-// a caller's transaction).
+// a caller's transaction). A workbench that does not exist is
+// ErrWorkbenchNotFound, never the defaults.
 func WatchmanEffectiveSettings(q Querier, workbenchID int64) (WatchmanSettings, error) {
 	ctx := context.Background()
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)`, workbenchID).Scan(&exists); err != nil {
+		return WatchmanSettings{}, fmt.Errorf("reading workbench %d: %w", workbenchID, err)
+	}
+	if !exists {
+		return WatchmanSettings{}, fmt.Errorf("workbench %d: %w", workbenchID, ErrWorkbenchNotFound)
+	}
 	out := WatchmanSettings{Values: make(map[string]WatchmanSetting, len(WatchmanProjectSettingKeys))}
 	for key, def := range watchmanProjectSettingDefault {
 		out.Values[key] = WatchmanSetting{Value: def, Source: "default"}
@@ -161,29 +169,63 @@ func validWatchmanWrite(key, value string) error {
 
 // SetWatchmanProjectSetting writes one key of workbenchID through q; value ""
 // deletes the row (the default returns). prev is the stored value before ("" =
-// no row), what an undo writes back.
+// no row), what an undo writes back. The read and the write share one
+// transaction: q's own when it is a *sql.Tx, else a new BEGIN IMMEDIATE one.
 func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string) (prev string, err error) {
 	if err := validWatchmanWrite(key, value); err != nil {
 		return "", err
 	}
 	ctx := context.Background()
-	switch err := q.QueryRowContext(ctx, `SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`,
-		workbenchID, key).Scan(&prev); {
-	case errors.Is(err, sql.ErrNoRows):
-	case err != nil:
-		return "", fmt.Errorf("reading Watchman setting %s of workbench %d: %w", key, workbenchID, err)
-	}
-	if value == "" {
-		_, err = q.ExecContext(ctx, `DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`, workbenchID, key)
-	} else {
-		_, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT(workbench_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-			workbenchID, key, value, wmTime(time.Now()))
-	}
+	err = inTx(q, func(q Querier) error {
+		switch err := q.QueryRowContext(ctx, `SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`,
+			workbenchID, key).Scan(&prev); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("reading Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		}
+		var err error
+		if value == "" {
+			_, err = q.ExecContext(ctx, `DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`, workbenchID, key)
+		} else {
+			_, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+				ON CONFLICT(workbench_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+				workbenchID, key, value, wmNanoTime(time.Now()))
+		}
+		if err != nil {
+			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return "", fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		return "", err
 	}
 	return prev, nil
+}
+
+// inTx runs fn in one transaction: q itself when it is a *sql.Tx (the
+// caller's), else a new one on q's *DB or *sql.DB (BEGIN IMMEDIATE, see
+// db.Open). Any other Querier is refused rather than run without one.
+func inTx(q Querier, fn func(Querier) error) error {
+	var begin func() (*sql.Tx, error)
+	switch q := q.(type) {
+	case *sql.Tx:
+		return fn(q)
+	case *DB:
+		begin = q.Begin
+	case *sql.DB:
+		begin = q.Begin
+	default:
+		return fmt.Errorf("no transaction on a %T", q)
+	}
+	tx, err := begin()
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // SetWatchmanProjectSettingIf writes value only while the stored value is
@@ -194,7 +236,7 @@ func SetWatchmanProjectSettingIf(q Querier, workbenchID int64, key, expect, valu
 		return false, err
 	}
 	ctx := context.Background()
-	now := wmTime(time.Now())
+	now := wmNanoTime(time.Now())
 	var res sql.Result
 	switch {
 	case expect == "" && value == "":

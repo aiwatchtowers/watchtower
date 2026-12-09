@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"watchtower/internal/db"
 )
@@ -244,30 +244,32 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 }
 
 // stricterWatchmanSettings writes from's Watchman setting onto into for each
-// key both benches store where from's is stricter (an unlisted value reads as
-// the strictest), so the opDedupe that follows keeps the stricter one: a merge
-// never lets Watchman do more (D15). A key only from stores moves with the
+// key both benches store where from's is stricter, so the opDedupe that
+// follows keeps the stricter one: a merge never lets Watchman do more (D15).
+// Both are stored rows, ranked as stored: "" or an unlisted value reads as the
+// strictest. The row keeps from's updated_at — a merge is not a save, so it
+// must not become the last saved value. A key only from stores moves with the
 // dedupe: it is never looser than into's missing row, the loosest.
 func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64) error {
-	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, i.value FROM watchman_project_settings f
+	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, f.updated_at, i.value FROM watchman_project_settings f
 		JOIN watchman_project_settings i ON i.workbench_id = ? AND i.key = f.key
 		WHERE f.workbench_id = ?`, into, from)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	type pick struct{ key, value string }
+	type pick struct{ key, value, at string }
 	var picks []pick
 	for rows.Next() {
-		var key, fromV, intoV string
-		if err := rows.Scan(&key, &fromV, &intoV); err != nil {
+		var key, fromV, fromAt, intoV string
+		if err := rows.Scan(&key, &fromV, &fromAt, &intoV); err != nil {
 			return err
 		}
-		fromRank, listed := db.WatchmanSettingRank(key, fromV)
-		intoRank, _ := db.WatchmanSettingRank(key, intoV)
+		vals, listed := db.WatchmanProjectSettingKeys[key]
+		fromRank, intoRank := max(slices.Index(vals, fromV), 0), max(slices.Index(vals, intoV), 0)
 		if listed && fromRank < intoRank {
 			// The value as read: a garbled one lands as the strictest listed.
-			picks = append(picks, pick{key, db.WatchmanProjectSettingKeys[key][fromRank]})
+			picks = append(picks, pick{key, vals[fromRank], fromAt})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -279,7 +281,7 @@ func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64)
 	}
 	for _, p := range picks {
 		if _, err := tx.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
-			WHERE workbench_id = ? AND key = ?`, p.value, time.Now().UTC().Format(time.RFC3339), into, p.key); err != nil {
+			WHERE workbench_id = ? AND key = ?`, p.value, p.at, into, p.key); err != nil {
 			return err
 		}
 	}

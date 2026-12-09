@@ -13,7 +13,7 @@ func putProjectSetting(t *testing.T, d *DB, wb int64, key, value string, at time
 	t.Helper()
 	_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(workbench_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-		wb, key, value, wmTime(at))
+		wb, key, value, wmNanoTime(at))
 	require.NoError(t, err)
 }
 
@@ -81,6 +81,55 @@ func TestWatchmanEffectiveSettings_PreFillLastSaved(t *testing.T) {
 	assert.Equal(t, "off", s.PreFill)
 	assert.Equal(t, "Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below.", s.PreFillHint)
 	assert.Equal(t, WatchmanSetting{Value: "all", Source: "default"}, s.Values["auto_merge"])
+}
+
+// Saves in one second still order: updated_at is sub-second, and the later
+// update of the older row wins (codex#5).
+func TestWatchmanSettings_LastSavedSubSecond(t *testing.T) {
+	d := openTestDB(t)
+	a, b, c := newTestWorkbench(t, d), newTestWorkbench(t, d), newTestWorkbench(t, d)
+	putProjectSetting(t, d, a, "auto_merge", "off", time.Date(2026, 12, 9, 10, 0, 0, 200_000_000, time.UTC))
+	putProjectSetting(t, d, b, "auto_merge", "all", time.Date(2026, 12, 9, 10, 0, 0, 500_000_000, time.UTC))
+	assert.Equal(t, "all", effective(t, d, c).LastSaved)
+	putProjectSetting(t, d, a, "auto_merge", "umbrella", time.Date(2026, 12, 9, 10, 0, 0, 700_000_000, time.UTC))
+	assert.Equal(t, "umbrella", effective(t, d, c).LastSaved)
+
+	// The writers store the same sub-second form.
+	_, err := SetWatchmanProjectSetting(d, b, "auto_merge", "off")
+	require.NoError(t, err)
+	_, err = SetWatchmanProjectSetting(d, a, "auto_merge", "all")
+	require.NoError(t, err)
+	assert.Equal(t, "all", effective(t, d, c).LastSaved)
+	var at string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_project_settings WHERE workbench_id = ?`, a).Scan(&at))
+	parsed, err := time.Parse(time.RFC3339Nano, at)
+	require.NoError(t, err)
+	assert.Equal(t, wmNanoTime(parsed), at, "fixed-width, so the text sorts as the time")
+}
+
+// A workbench that does not exist is an error, never the defaults (F3).
+func TestWatchmanEffectiveSettings_NoWorkbench(t *testing.T) {
+	d := openTestDB(t)
+	_, err := WatchmanEffectiveSettings(d, 9999)
+	require.ErrorIs(t, err, ErrWorkbenchNotFound)
+}
+
+// The read and the write of a setting share one transaction on a *DB and a
+// *sql.DB too (codex#3).
+func TestSetWatchmanProjectSetting_OwnTx(t *testing.T) {
+	d := openTestDB(t)
+	wb := newTestWorkbench(t, d)
+	_, err := SetWatchmanProjectSetting(d.DB, wb, "auto_merge", "off")
+	require.NoError(t, err)
+	prev, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella")
+	require.NoError(t, err)
+	assert.Equal(t, "off", prev)
+	// A failed write rolls back with nothing half-done.
+	_, err = d.Exec(`CREATE TRIGGER wps_refuse BEFORE UPDATE ON watchman_project_settings BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	require.NoError(t, err)
+	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "all")
+	require.Error(t, err)
+	assert.Equal(t, "umbrella", effective(t, d, wb).Values["auto_merge"].Value)
 }
 
 func TestSetWatchmanProjectSetting_PrevAndUndo(t *testing.T) {
@@ -207,6 +256,14 @@ func TestAddWatchmanExtraLimit_CreatedAndVia(t *testing.T) {
 	ls, err := d.WatchmanExtraLimits()
 	require.NoError(t, err)
 	require.Len(t, ls, 1)
+	assert.Equal(t, id, ls[0].ID, "created returns the inserted id")
+	other, created, err := d.AddWatchmanExtraLimit("command", "make deploy", "cli")
+	require.NoError(t, err)
+	assert.True(t, created)
+	assert.NotEqual(t, id, other)
+	ok, err := d.DeleteWatchmanExtraLimit(other)
+	require.NoError(t, err)
+	require.True(t, ok)
 	assert.Equal(t, "chat", ls[0].AddedVia, "the first add's via is kept")
 
 	// A row from before 00222 has no via.
@@ -218,4 +275,6 @@ func TestAddWatchmanExtraLimit_CreatedAndVia(t *testing.T) {
 	assert.Empty(t, ls[1].AddedVia)
 	_, _, err = d.AddWatchmanExtraLimit("command", "make deploy", "slack")
 	require.Error(t, err, "via is chat or cli")
+	_, err = d.Exec(`INSERT INTO watchman_extra_limits (kind, pattern, created_at, added_via) VALUES ('tool', 'x', '2026-12-01T09:00:00Z', 'slack')`)
+	require.Error(t, err, "the CHECK refuses another via")
 }

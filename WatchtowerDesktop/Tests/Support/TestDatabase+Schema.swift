@@ -2516,7 +2516,7 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
     pattern    TEXT NOT NULL,
-    created_at TEXT NOT NULL, added_via TEXT,
+    created_at TEXT NOT NULL, added_via TEXT CHECK (added_via IN ('chat', 'cli')),
     UNIQUE (kind, pattern)
 );
 CREATE TABLE IF NOT EXISTS "watchman_precedents" (
@@ -2673,7 +2673,7 @@ CREATE TABLE IF NOT EXISTS "watchman_items" (
     fix_head      TEXT NOT NULL DEFAULT '',
     fix_requests  INTEGER NOT NULL DEFAULT 0,
     fix_requested_at TEXT,
-    workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT,  -- merge: the item's repository, read once at queue time (NULL = the home folder)
+    workbench_folder_id INTEGER, owner_merge_since TEXT, owner_merge_card TEXT, owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle')), owner_merge_ask_at TEXT,  -- merge: the item's repository, read once at queue time (NULL = the home folder)
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE TABLE IF NOT EXISTS watchman_relevance (
@@ -2774,7 +2774,7 @@ CREATE TABLE IF NOT EXISTS watchman_project_settings (
     workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     key          TEXT NOT NULL,
     value        TEXT NOT NULL,
-    updated_at   TEXT NOT NULL,   -- RFC 3339 UTC
+    updated_at   TEXT NOT NULL,   -- UTC, fixed-width nanoseconds (sorts as text)
     PRIMARY KEY (workbench_id, key)
 );
 CREATE VIEW IF NOT EXISTS tracker_issues AS
