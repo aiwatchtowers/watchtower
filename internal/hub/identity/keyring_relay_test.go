@@ -866,6 +866,43 @@ func TestPhoneEpochIsTheAckedEpochWhileRetained(t *testing.T) {
 	}
 }
 
+// PhoneHoldsSealEpoch is false only where PhoneEpoch falls back to a current
+// epoch keyed for the phone that it is not known to hold (#2771: the
+// heartbeat copy is skipped there rather than stall the phone's relay feed).
+func TestPhoneHoldsSealEpochOnlyWhenKnown(t *testing.T) {
+	st := openStore(t)
+	c := newClock()
+	k := newKeyring(t, st, c)
+	setTransport(t, st, "relay")
+	p := linkRelayPhone(t, st, 0x12)
+	dev := func() state.Device { d, _, _ := st.Device(p.id.String()); return d }
+	ack := func(e uint32) {
+		t.Helper()
+		if err := st.WithTx(context.Background(), func(tx *sql.Tx) error { return state.AckEpoch(tx, p.id.String(), e) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holds := func(want bool, why string) {
+		t.Helper()
+		got, err := k.PhoneHoldsSealEpoch(dev())
+		if err != nil || got != want {
+			t.Fatalf("%s: holds %v err %v, want %v", why, got, err, want)
+		}
+	}
+	holds(true, "never offered: static keys for any epoch")
+	ack(1)
+	p.offer(t, st, 1)
+	holds(true, "an offer with no keys in the current epoch")
+	if err := k.Rotate(ReasonManual); err != nil {
+		t.Fatal(err)
+	}
+	holds(true, "acked epoch 1 retained")
+	c.advance(PreviousEpochGrace)
+	holds(false, "acked epoch past retention, current keyed for the phone")
+	ack(2)
+	holds(true, "acked the current epoch")
+}
+
 // countingErasure counts the secure_delete transactions and checkpoints the
 // erasure issues.
 func countingErasure(t *testing.T) (secureDeletes, checkpoints *int) {

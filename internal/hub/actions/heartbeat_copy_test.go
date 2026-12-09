@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"watchtower/internal/hub/hubtest"
+	"watchtower/internal/hub/identity"
 	"watchtower/internal/hub/secure"
 	"watchtower/internal/hub/transport"
 	"watchtower/internal/hub/transport/memfake"
@@ -15,17 +16,26 @@ import (
 )
 
 // saveLog is the memfake with every save recorded and the saves into one
-// zone failing (failZone, "" = none).
+// zone failing (failZone, "" = none) with failErr (nil = ErrUnavailable).
+// after, when set, runs after each save.
 type saveLog struct {
 	*memfake.Fake
 	saves    []transport.SaveItem
 	failZone string
+	failErr  error
+	after    func()
 }
 
 func (s *saveLog) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
 	s.saves = append(s.saves, items...)
+	if s.after != nil {
+		defer s.after()
+	}
 	for _, it := range items {
 		if it.Record.Zone() == s.failZone {
+			if s.failErr != nil {
+				return nil, s.failErr
+			}
 			return nil, transport.ErrUnavailable
 		}
 	}
@@ -138,5 +148,97 @@ func TestCopyHeartbeat_PausedWritesNothing(t *testing.T) {
 	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
 	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
 		t.Fatalf("paused: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
+	}
+}
+
+// A relay processor that is not the active one (the hub moved to iCloud
+// between the runtime's check and the copy) writes nothing: the copy
+// checks under the pass lock, as a pass does.
+func TestCopyHeartbeat_StandbyWritesNothing(t *testing.T) {
+	w := switchedWorld(t, transport.KindRelay, transport.KindCloudKit, "")
+	log := &saveLog{Fake: w.fake}
+	w.use(log)
+	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
+		t.Fatalf("on standby: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
+	}
+}
+
+// A copy refused with ENTITLEMENT_INACTIVE is reported to the switcher as a
+// queued mailbox write's is (sim rule 16), on the refusal or the save error.
+func TestCopyHeartbeat_EntitlementRefusalGoesToTheSwitcher(t *testing.T) {
+	w := relayWorld(t)
+	sw := w.proc.cfg.Switch.(*fakeSwitch)
+	other := w.addPhone()
+	log := &saveLog{Fake: w.fake, failZone: other.Zone(), failErr: transport.ErrEntitlementInactive}
+	w.use(log)
+	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	if written != 1 || failed != 1 || !errors.Is(err, transport.ErrEntitlementInactive) {
+		t.Fatalf("written %d failed %d err %v", written, failed, err)
+	}
+	if len(sw.inactive) != 1 || sw.inactive[0] != other.ID().String() {
+		t.Fatalf("reported %v, want only %s", sw.inactive, other.ID())
+	}
+}
+
+// A pause asked for during the batch (a switch's PauseFor, which waits on
+// the pass lock) stops it before the next phone: the copy is a pass's write
+// as PauseFor sees it.
+func TestCopyHeartbeat_PauseMidBatchStopsTheBatch(t *testing.T) {
+	w := newWorld(t, transport.KindRelay)
+	w.addPhone()
+	w.addPhone()
+	log := &saveLog{Fake: w.fake}
+	// PauseFor's first step; its wait on the pass lock would block here.
+	log.after = func() { w.proc.paused.Store(true) }
+	w.use(log)
+	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	if err != nil || written != 1 || failed != 0 || len(log.saves) != 1 {
+		t.Fatalf("paused mid-batch: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
+	}
+}
+
+// A phone whose acked epoch left retention while the current epoch holds
+// relay keys for it is not known to hold the epoch its copy would be sealed
+// in: its copy is skipped (an old Kit would wait on it as epochKeysPending
+// and hold its mailbox), not counted as failed. Once it acks the current
+// epoch it gets copies again.
+func TestCopyHeartbeat_SkipsAPhoneNotKnownToHoldTheEpoch(t *testing.T) {
+	w := relayWorld(t)
+	if _, err := w.phone.AckEpoch(1); err != nil {
+		t.Fatal(err)
+	}
+	w.settle()
+	if err := w.keys.Rotate(identity.ReasonManual); err != nil { // epoch 2, keys for the offer
+		t.Fatal(err)
+	}
+	log := &saveLog{Fake: w.fake}
+	w.use(log)
+	if written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now()); err != nil || written != 1 || failed != 0 {
+		t.Fatalf("acked epoch retained: written %d failed %d err %v", written, failed, err)
+	}
+	w.advance(identity.PreviousEpochGrace)
+	log.saves = nil
+	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
+		t.Fatalf("acked epoch gone: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
+	}
+	// The phone reads epoch 2's keybox, then acks it.
+	kk, err := w.keys.KeyboxKeysFor(w.phone.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.phone.Keep(kk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.phone.AckEpoch(2); err != nil {
+		t.Fatal(err)
+	}
+	w.settle()
+	if d := w.device(w.phone); d.AckedEpoch != 2 {
+		t.Fatalf("acked %d, want 2", d.AckedEpoch)
+	}
+	if written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now()); err != nil || written != 1 || failed != 0 {
+		t.Fatalf("acked the current epoch: written %d failed %d err %v", written, failed, err)
 	}
 }

@@ -10,27 +10,30 @@ import (
 	"testing/synctest"
 	"time"
 
+	"watchtower/internal/hub/slices"
 	"watchtower/internal/hub/transport"
 )
 
-// copyRig is a HeartbeatCopier over a settable stamp and a copy whose
-// answer the test sets, with every copy's stamp and every log line kept.
+// copyRig is a HeartbeatCopier over a copy whose answer the test sets,
+// with every copy's stamp and every log line kept.
 type copyRig struct {
 	c *HeartbeatCopier
 
-	mu      sync.Mutex
-	stamp   time.Time
-	copies  []time.Time
-	failed  int
-	err     error
-	hold    chan struct{} // non-nil: each copy waits for it
-	entered chan struct{} // a copy started (buffered)
-	lines   []string
+	mu     sync.Mutex
+	copies []time.Time
+	failed int
+	err    error
+	hold   chan struct{} // non-nil: each copy waits for it
+	// cancelled: a copy whose context ended fails with its error, as the
+	// processor's save does.
+	cancelled bool
+	entered   chan struct{} // a copy started (buffered)
+	lines     []string
 }
 
 func newCopyRig() *copyRig {
 	r := &copyRig{entered: make(chan struct{}, 16)}
-	r.c = NewHeartbeatCopier(r.stamped, r.copy)
+	r.c = NewHeartbeatCopier(r.copy)
 	r.c.logf = func(format string, args ...any) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
@@ -39,25 +42,13 @@ func newCopyRig() *copyRig {
 	return r
 }
 
-func (r *copyRig) stamped() time.Time {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.stamp
-}
-
-func (r *copyRig) setStamp(at time.Time) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.stamp = at
-}
-
 func (r *copyRig) answer(failed int, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.failed, r.err = failed, err
 }
 
-func (r *copyRig) copy(_ context.Context, at time.Time) (int, int, error) {
+func (r *copyRig) copy(ctx context.Context, at time.Time) (int, int, error) {
 	r.mu.Lock()
 	hold := r.hold
 	r.mu.Unlock()
@@ -68,6 +59,9 @@ func (r *copyRig) copy(_ context.Context, at time.Time) (int, int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.copies = append(r.copies, at)
+	if r.cancelled && ctx.Err() != nil {
+		return 0, 1, ctx.Err()
+	}
 	return 1, r.failed, r.err
 }
 
@@ -97,9 +91,9 @@ func (r *copyRig) run() (stop func()) {
 	}
 }
 
-// notify notifies and lets the copier finish what it took.
-func (r *copyRig) notify() {
-	r.c.Notify()
+// notify notifies a saved stamp and lets the copier finish what it took.
+func (r *copyRig) notify(at time.Time) {
+	r.c.Notify(at)
 	synctest.Wait()
 }
 
@@ -109,16 +103,14 @@ func TestHeartbeatCopy_NotifyNeverBlocksThePublisher(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newCopyRig()
 		r.hold = make(chan struct{})
-		r.setStamp(stamp0)
 		stop := r.run()
 		defer stop()
-		r.c.Notify()
+		r.c.Notify(stamp0)
 		<-r.entered // the first copy runs and waits
 		latest := stamp0
 		for i := range 100 {
 			latest = stamp0.Add(time.Duration(i+1) * time.Minute)
-			r.setStamp(latest)
-			r.c.Notify() // returns at once: a blocked send would hang the bubble
+			r.c.Notify(latest) // returns at once: a blocked send would hang the bubble
 		}
 		r.mu.Lock()
 		close(r.hold)
@@ -138,15 +130,13 @@ func TestHeartbeatCopy_NotifyNeverBlocksThePublisher(t *testing.T) {
 func TestHeartbeatCopy_DataSavedCopyFailedKeepsDataTruth(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newCopyRig()
-		r.setStamp(stamp0)
 		r.answer(0, transport.ErrUnavailable)
 		stop := r.run()
 		defer stop()
-		r.notify()
+		r.notify(stamp0)
 		next := stamp0.Add(15 * time.Minute)
-		r.setStamp(next)
 		r.answer(0, nil)
-		r.notify()
+		r.notify(next)
 		got := r.copied()
 		if len(got) != 2 || !got[1].Equal(next) {
 			t.Fatalf("copies %v: the restamp after a failed copy was not copied", got)
@@ -157,17 +147,15 @@ func TestHeartbeatCopy_DataSavedCopyFailedKeepsDataTruth(t *testing.T) {
 func TestHeartbeatCopy_WrittenAfterRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newCopyRig()
-		r.setStamp(stamp0)
 		stop := r.run()
-		r.notify()
+		r.notify(stamp0)
 		stop()
 		// A new copier (the hub restarted) copies on its first notify: it
 		// keeps no state of what the last one wrote.
 		again := newCopyRig()
-		again.setStamp(stamp0)
 		stop = again.run()
 		defer stop()
-		again.notify()
+		again.notify(stamp0)
 		if got := again.copied(); len(got) != 1 || !got[0].Equal(stamp0) {
 			t.Fatalf("after a restart: copies %v", got)
 		}
@@ -179,7 +167,7 @@ func TestHeartbeatCopy_NoStampNoCopy(t *testing.T) {
 		r := newCopyRig()
 		stop := r.run()
 		defer stop()
-		r.notify()
+		r.notify(time.Time{})
 		if got := r.copied(); len(got) != 0 {
 			t.Fatalf("copied %v before the heartbeat was built", got)
 		}
@@ -189,21 +177,20 @@ func TestHeartbeatCopy_NoStampNoCopy(t *testing.T) {
 func TestHeartbeatCopy_LogsOncePerFailureStreak(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newCopyRig()
-		r.setStamp(stamp0)
 		stop := r.run()
 		defer stop()
 		r.answer(0, errors.New("relay down"))
 		for range 3 {
-			r.notify()
+			r.notify(stamp0)
 		}
 		if n := len(r.logLines()); n != 1 {
 			t.Fatalf("%d lines for one failing streak: %q", n, r.logLines())
 		}
 		r.answer(0, nil)
-		r.notify() // a clean copy ends the streak
+		r.notify(stamp0) // a clean copy ends the streak
 		r.answer(1, nil)
 		for range 3 {
-			r.notify()
+			r.notify(stamp0)
 		}
 		lines := r.logLines()
 		if len(lines) != 2 {
@@ -215,9 +202,9 @@ func TestHeartbeatCopy_LogsOncePerFailureStreak(t *testing.T) {
 			}
 		}
 		r.answer(0, nil)
-		r.notify()
+		r.notify(stamp0)
 		r.answer(0, errors.New("relay down"))
-		r.notify()
+		r.notify(stamp0)
 		if n := len(r.logLines()); n != 3 {
 			t.Fatalf("%d lines after a clean copy and a failure, want 3", n)
 		}
@@ -228,14 +215,13 @@ func TestHeartbeatCopy_StopWaitsForTheCopyInFlight(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newCopyRig()
 		r.hold = make(chan struct{})
-		r.setStamp(stamp0)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			r.c.Run(ctx)
 		}()
-		r.c.Notify()
+		r.c.Notify(stamp0)
 		<-r.entered
 		cancel()
 		synctest.Wait()
@@ -248,6 +234,79 @@ func TestHeartbeatCopy_StopWaitsForTheCopyInFlight(t *testing.T) {
 		<-done
 		if got := r.copied(); len(got) != 1 {
 			t.Fatalf("copies %v", got)
+		}
+	})
+}
+
+// The copy carries the stamp of the heartbeat that saved (read at OnSaved),
+// never a newer one built since whose save is pending or failed.
+func TestHeartbeatCopy_CopiesTheSavedStampNotANewerBuiltOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newCopyRig()
+		built := stamp0
+		saved := onSavedWith(nil, func() time.Time { return built }, r.c.Notify)
+		saved(slices.KindHeartbeat, "heartbeat", stamp0, false)
+		built = stamp0.Add(15 * time.Minute) // built, its save not done
+		stop := r.run()
+		defer stop()
+		synctest.Wait()
+		if got := r.copied(); len(got) != 1 || !got[0].Equal(stamp0) {
+			t.Fatalf("copies %v, want the saved stamp %v only", got, stamp0)
+		}
+	})
+}
+
+// Notifies pending together copy the newest saved stamp, whatever their order.
+func TestHeartbeatCopy_PendingNotifiesCopyTheNewestSaved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newCopyRig()
+		later := stamp0.Add(15 * time.Minute)
+		r.c.Notify(later)
+		r.c.Notify(stamp0)
+		stop := r.run()
+		defer stop()
+		synctest.Wait()
+		if got := r.copied(); len(got) != 1 || !got[0].Equal(later) {
+			t.Fatalf("copies %v, want %v once", got, later)
+		}
+	})
+}
+
+// A notify still pending when the hub stops is not copied on the ended context.
+func TestHeartbeatCopy_PendingNotifyAtShutdownCopiesNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 20 { // select picks at random between a ready ctx and channel
+			r := newCopyRig()
+			r.c.Notify(stamp0)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			r.c.Run(ctx)
+			if got := r.copied(); len(got) != 0 {
+				t.Fatalf("copied %v on an ended context", got)
+			}
+		}
+	})
+}
+
+// A copy cut by the hub's stop is not a failure to log.
+func TestHeartbeatCopy_CopyCutByShutdownLogsNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newCopyRig()
+		r.hold = make(chan struct{})
+		r.cancelled = true
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.c.Run(ctx)
+		}()
+		r.c.Notify(stamp0)
+		<-r.entered
+		cancel()
+		close(r.hold)
+		<-done
+		if lines := r.logLines(); len(lines) != 0 {
+			t.Fatalf("logged %q for a copy cut by the stop", lines)
 		}
 	})
 }

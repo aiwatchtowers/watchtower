@@ -708,6 +708,32 @@ func (k *Keyring) PhoneEpoch(dev state.Device) (uint32, error) {
 	return k.AckedEpochRetained(dev)
 }
 
+// PhoneHoldsSealEpoch reports whether dev is known to hold the epoch
+// PhoneEpoch seals its records in: false only for a phone that offered a
+// relay key, with relay keys in the current epoch, whose acked epoch is
+// neither the current one nor retained. PhoneEpoch then falls back to the
+// current epoch, whose keybox may not have reached the phone, and a record
+// sealed there waits in its relay feed (epochKeysPending) until it does.
+// A writer that may skip a record (the heartbeat copy, #2771) asks first.
+func (k *Keyring) PhoneHoldsSealEpoch(dev state.Device) (bool, error) {
+	if dev.KXOffer == nil {
+		return true, nil
+	}
+	current, err := k.CurrentEpoch()
+	if err != nil {
+		return false, err
+	}
+	_, keyed, err := k.st.EpochRelayKeys(current, dev.ID)
+	if err != nil {
+		return false, err
+	}
+	if !keyed || dev.AckedEpoch == current {
+		return true, nil
+	}
+	acked, err := k.AckedEpochRetained(dev)
+	return acked != 0, err
+}
+
 // AcceptsRelayEpoch accepts the current epoch and every retained one
 // (Retained: each retired epoch at most PreviousEpochGrace after it was
 // retired, D10 and ask #843). false for a device without usable relay

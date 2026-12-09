@@ -114,6 +114,13 @@ func newWorld(t *testing.T, kind transport.Kind) *world {
 			}
 			return w.keys.PhoneEpoch(d)
 		},
+		HoldsSealEpoch: func(device string) (bool, error) { // the runtime's wiring
+			d, ok, err := st.Device(device)
+			if err != nil || !ok {
+				return false, err
+			}
+			return w.keys.PhoneHoldsSealEpoch(d)
+		},
 	})
 	w.tr = tr
 	w.phone = w.addPhone()

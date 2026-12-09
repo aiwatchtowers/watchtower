@@ -115,10 +115,11 @@ func TestRuntime_OnSavedKeepsTheChatsCall(t *testing.T) {
 	}
 	var chat []call
 	notified := 0
+	now := time.Now()
+	stamp := func() time.Time { return now }
 	saved := onSavedWith(func(k slices.Kind, _ string, _ time.Time, unchanged bool) {
 		chat = append(chat, call{k, unchanged})
-	}, func() { notified++ })
-	now := time.Now()
+	}, stamp, func(time.Time) { notified++ })
 	saved(slices.KindHeartbeat, "heartbeat", now, false)
 	saved(slices.KindHeartbeat, "heartbeat", now, true)
 	saved(slices.Kind("session_chat"), "s1", now, false)
@@ -136,7 +137,7 @@ func TestRuntime_OnSavedKeepsTheChatsCall(t *testing.T) {
 	}
 	// No chat: the copier still hears the restamp.
 	notified = 0
-	onSavedWith(nil, func() { notified++ })(slices.KindHeartbeat, "heartbeat", now, false)
+	onSavedWith(nil, stamp, func(time.Time) { notified++ })(slices.KindHeartbeat, "heartbeat", now, false)
 	if notified != 1 {
 		t.Fatalf("%d notifies without a chat", notified)
 	}

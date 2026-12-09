@@ -377,7 +377,7 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		HubRelayID: h.relayID, Clock: o.Clock, Links: h.center,
 		Nudge: func(kinds []string) { pub.PublishNow(toKinds(kinds)...) },
 		Hello: h.cloudKitHello, HelloWanted: h.center.WantsHellos, Contact: h.noteContact, Latency: h.lat,
-		EpochFor: h.phoneEpoch,
+		EpochFor: h.phoneEpoch, HoldsSealEpoch: h.phoneHoldsSealEpoch,
 	}
 	if o.Desktop != nil {
 		// One processor per transport, the switcher their Switch; the
@@ -446,8 +446,8 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		chatSaved = h.wiring.set.Chat.Saved
 	}
 	// The heartbeat's copy in each relay phone's mailbox (#2771).
-	copier := NewHeartbeatCopier(hb.(slices.HeartbeatStamper).Stamped, h.copyHeartbeat)
-	pc.OnSaved = onSavedWith(chatSaved, copier.Notify)
+	copier := NewHeartbeatCopier(h.copyHeartbeat)
+	pc.OnSaved = onSavedWith(chatSaved, hb.(slices.HeartbeatStamper).Stamped, copier.Notify)
 	pub = slices.NewPublisher(pc)
 	h.pub = pub
 	if h.sw != nil {

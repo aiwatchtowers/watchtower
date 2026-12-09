@@ -64,6 +64,11 @@ type Config struct {
 	// key gets its acked epoch while the hub retains it); 0, or nil, the
 	// current one. An explicit epoch (SealControlFor's) wins.
 	EpochFor func(device string) (uint32, error)
+	// HoldsSealEpoch, when set, reports whether a phone is known to hold the
+	// epoch EpochFor seals it in (identity.Keyring.PhoneHoldsSealEpoch); nil,
+	// every phone. Only the heartbeat copy asks: it skips a phone that may
+	// not, where an echo or a control is written anyway.
+	HoldsSealEpoch func(device string) (bool, error)
 }
 
 // Latency is the processor's side of the latency samples (measure.Recorder):

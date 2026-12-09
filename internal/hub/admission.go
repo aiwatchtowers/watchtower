@@ -242,6 +242,17 @@ func (h *hubRuntime) phoneEpoch(device string) (uint32, error) {
 	return h.kr.PhoneEpoch(d)
 }
 
+// phoneHoldsSealEpoch is the processors' HoldsSealEpoch: whether a phone is
+// known to hold the epoch phoneEpoch seals it in
+// (identity.Keyring.PhoneHoldsSealEpoch). An unknown device holds nothing.
+func (h *hubRuntime) phoneHoldsSealEpoch(device string) (bool, error) {
+	d, ok, err := h.st.Device(device)
+	if err != nil || !ok {
+		return false, err
+	}
+	return h.kr.PhoneHoldsSealEpoch(d)
+}
+
 // followAccount stamps the phones st lists and follows the vouch state.
 func (h *hubRuntime) followAccount(st *relayv1.AccountState) {
 	h.markAdmitted(phoneIDs(st))
