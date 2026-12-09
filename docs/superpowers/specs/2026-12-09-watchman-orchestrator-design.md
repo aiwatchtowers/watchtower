@@ -29,9 +29,9 @@ The same tab exists on the iPhone, over the relay.
 | D10 | Placement: the workbench header capsule becomes **Session \| Board \| Watchman**, the tab opens in the centre pane; the sessions panel and the asks panel stay. Files leaves the capsule: a file tab appears only while a file is open and closes with ✕. | owner, ask #2260 |
 | D11 | Structure: the feed is the main screen; the gear opens **Project setup**. | ask #2260 |
 | D12 | Into the console move: Agent Settings whole (it becomes Project setup), board column editing, the Watchman journal (out of the Inbox; the Inbox keeps only "waiting for you"), the coach's project suggestions. | ask #2260 |
-| D13 | The chat edits the project setup on command at once, with an undo line in the feed. Product-level settings (global instructions, hard limits) are never touched from the chat. | ask #2260 |
+| D13 | The chat edits the project setup on command at once, with an undo line in the feed. Product-level settings are never touched from the chat, with one exception: the chat may **add** a hard limit (it applies to all projects; undo removes only the limit that action added; built-in limits are never removed; the owner removes others in Settings). | ask #2260; hard limits by chat — ask #2299 (#2730's design) |
 | D14 | On the phone the setup is read-only in v1; the feed and the chat are full. | ask #2260; drawn so on the approved mockup (#2263) |
-| D15 | With the project's Watchman `enabled = off` the console and its chat keep working; `enabled` stops only the twin and its actions. | #2730 D7 |
+| D15 | The project has no Watchman on/off switch: the console and its chat always work. The only project key is `auto_merge` (`off \| umbrella \| all`); the sleep window is gone. | ask #2299 (#2730) |
 | D16 | The Now paragraph is a background model call: with background AI paused it is not rebuilt by itself (the card says "paused — Refresh to update"); Refresh still works, being the owner's gesture. | this spec — follows the background-AI-consent contract; **for the owner to confirm in this review** |
 | D17 | The Home Watchman tile keeps its look; its "Journal ›" (whose target, the Inbox journal, moves per D12) opens the Watchman tab of the workbench with the newest twin item. | this spec — consequence of D12; **for the owner to confirm in this review** |
 | D18 | A phone turn that waited in the relay queue more than 10 minutes runs read-only when the Mac wakes (answer with the state + "say it again to act"); a fresh one acts. | this spec — safety for a stale command; **for the owner to confirm in this review** |
@@ -53,7 +53,7 @@ Built from the design kit (`docs/design/desktop-style-guide.md`); each new scree
 
 ### 4.2 The tab
 
-The header is the session's header, full width over the centre and the asks panel (owner, via #2730: "the top as close to the workbench as possible, one design"): ◫ · name · ⓘ · the capsule · on the right ϟ ▥ ◧ ⋯ Go to ⌘K. The second row is the session's status row: state on the left, buttons on the right in the Workchat/Report/Review style. A `KitPaneStrip` under the header: Watchman state (`on`/`off` from `WatchmanEffectiveSettings`), the count of sessions handed to it, the merge setting, the sleep window when #2730 keeps one (the mockup's "nights 00–07"; dropped if ask #2270 removes it), a ⋯ menu with **Clear chat** (§6.1), and **⚙ Project setup**. Screens not on the mockup (the Kanban header's "Columns…" link, the Inbox without the journal, the Home tile) are one-line changes to existing screens and get design shots in their tasks. Below, a centred column (max 760 pt):
+The header is the session's header, full width over the centre and the asks panel (owner, via #2730: "the top as close to the workbench as possible, one design"): ◫ · name · ⓘ · the capsule · on the right ϟ ▥ ◧ ⋯ Go to ⌘K. The second row is the session's status row: state on the left, buttons on the right in the Workchat/Report/Review style. A `KitPaneStrip` under the header: the count of sessions handed to the Watchman, the effective merge setting (`WatchmanEffectiveSettings`), a ⋯ menu with **Clear chat** (§6.1), and **⚙ Project setup**. Screens not on the mockup (the Kanban header's "Columns…" link, the Inbox without the journal, the Home tile) are one-line changes to existing screens and get design shots in their tasks. Above the feed, #2730's one-time `WatchmanProjectSetupCard(workbenchID:)` (who merges + project goal, Save) while `auto_merge` has no project value; it never blocks the feed. Below, a centred column (max 760 pt):
 
 1. **Now** card — paragraph, its time and trigger ("14:02, after #58 finished"), a **Refresh** button. Stale or failed → a banner line under it (§7).
 2. **Feed**, newest at the bottom, days folded except today ("▸ Yesterday · 14 events, 3 messages"):
@@ -69,7 +69,7 @@ A `WorkbenchPageScreen.projectSetup` replaces `agentSettings` (`WorkbenchesViewM
 
 - **Workflow** — today's `AgentSettingsScreen` content moved as is: methodology, "Your instructions — this workbench" (session instructions, target procedure, preview sheet), the automations section, the `workflow.md` row.
 - **Board** — the column editor moved from the Kanban header (`WorkbenchBoardViewModel+Columns`): name, status, description, drag order, add, hide. The board keeps only dragging cards; its header gets a "Columns…" link to this section.
-- **Watchman** — #2730's `WatchmanProjectSettingsSection(workbenchID:)`, then **Project goal** (edits `watchman_instructions` scope `workbench`), then a link "Hard limits, sleep window, defaults → Settings → Watchman".
+- **Watchman** — #2730's `WatchmanProjectSettingsSection(workbenchID:)`, then **Project goal** (edits `watchman_instructions` scope `workbench`), then a link "Hard limits, product default → Settings → Watchman".
 
 ✕ in the strip returns to the feed.
 
@@ -111,12 +111,13 @@ New surface `orchestrator` in `tools.ChatSurfaces()`, `testdata/chat_surfaces.tx
 | `move_target` | write | status and board column (`db.SetTargetColumnTx` + the status update the board uses) | previous status/column |
 | `set_instructions` | write | `field: session \| procedure`, whole text; `db.SwapWorkbenchInstruction(before, body)` | swap back if unchanged since |
 | `set_board_columns` | write | whole column set; new `db.ReplaceBoardColumnsIf(projectID, before, in)` (compare-and-replace) | replace back if unchanged since |
-| `set_watchman_setting` | write | `db.SetWatchmanProjectSetting(wb, key, value)`, keys from #2730's list | set back to `prev` |
+| `set_watchman_setting` | write | `db.SetWatchmanProjectSetting(q, wb, key, value)`, keys from `watchman.ProjectSettingKeys` (today only `auto_merge`) | set back to `prev` |
+| `add_hard_limit` | write | `db.AddWatchmanHardLimit(q, text)` — a product-wide limit; the line reads "Limit added, all projects" | `db.RemoveWatchmanHardLimit(q, id)` of that id only |
 | `set_project_goal` | write | `db.SetWatchmanInstruction("workbench", wb, text)` | previous text |
 | `answer_ask` | write | answers an open ask of the workbench through `askanswer.Answerer` (CAS on `status = 'open'`); its applied `agent_actions` row (`tool = 'answer_ask'`, `surface = 'orchestrator'`, the ask id in `args_json`) is the marker the learning sources read | — |
 | `undo` | write | undoes one earlier action of this conversation (§6.3) | — |
 
-Not on this surface: shell, file write, merge/push/release/TestFlight, product settings (`owner_instructions`, `watchman_extra_limits`, product keys), `coach accept|decline` (owner buttons in the feed), arming of another workbench's sessions.
+Not on this surface: shell, file write, merge/push/release/TestFlight, product settings (`owner_instructions`, product keys, removing or editing any hard limit), `coach accept|decline` (owner buttons in the feed), arming of another workbench's sessions.
 
 **Trust.** Migration 00223 seeds `tool_trust (tool, 'orchestrator', 'execute')` for the write tools above (`INSERT OR IGNORE`); `TrustSurfaces` gains `orchestrator`. External tools on this surface resolve `ask` as everywhere (AGENT-03). Every call is an `agent_actions` row with `surface = 'orchestrator'`, `context_type`/`context_id` set.
 
@@ -164,11 +165,12 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 
 | Data | Writers | Who wins |
 |---|---|---|
-| `watchman_arming` | owner (Desktop/CLI/phone), orchestrator, #2730's `enabled = off` take-back-all | one transaction each (#2732); last committed wins; owner and orchestrator are both the owner (D4); `armed_by` tells them apart |
+| `watchman_arming` | owner (Desktop/CLI/phone), orchestrator | one transaction each (#2732); last committed wins; owner and orchestrator are both the owner (D4); `armed_by` tells them apart |
 | goal + criteria | owner UI, goal chat, orchestrator, judge | `Revision` CAS (#2732); the stale writer re-reads |
 | session/procedure instructions | Project setup, Settings, orchestrator, coach accept | `SwapWorkbenchInstruction(before, …)`: the stale writer gets "changed meanwhile" |
 | board columns | Project setup, orchestrator | `ReplaceBoardColumnsIf(before, …)` |
-| project Watchman settings | Project setup, CLI, orchestrator, phone (read-only in v1) | last write wins (all are the owner); undo CAS protects an undo from overwriting a newer value |
+| project Watchman settings (`auto_merge`) | Project setup, setup card, CLI, orchestrator | last write wins (all are the owner); undo CAS protects an undo from overwriting a newer value |
+| hard limits (`watchman_extra_limits`) | Settings → Watchman (add/remove), orchestrator `add_hard_limit` (add only) | each add is its own row, so adds never collide; an undo removes by its own id — if the owner removed it first, the undo is a no-op ⊘ "already removed" |
 | an open ask | owner, twin, orchestrator `answer_ask` | `status = 'open'` CAS (WATCHMAN-02): first stored answer wins; the twin loses to both |
 | a session's input | owner typing, `message_session`, twin | `sessionmsg` never types over the owner; the orchestrator's line waits |
 | target status/column | board drag, agents' `update_target`, orchestrator | last write wins (existing behaviour); the feed shows the result |
@@ -226,7 +228,8 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 | Inbox keeps only waiting cards | `ActionStripTests.testNoJournalSection` |
 | fresh state each turn | `TestOrchestratorPrompt_BriefPerTurn` |
 | tool results fenced; setup edits undoable with a diff | `TestOrchestratorTools_ResultsFenced`, `TestOrchestratorTools_SetupEditHasUndo` |
-| D15: console and chat work with `enabled = off` | `TestOrchestratorTurn_WorksWithWatchmanOff`, `OrchestratorFeedViewModelTests.testShownWhenWatchmanOff` |
+| D13: chat adds a hard limit; undo removes only its own; no remove/edit tool | `TestOrchestratorTools_AddHardLimitUndoOwnOnly`, `TestOrchestratorTools_NoLimitRemoval` |
+| setup card shown until `auto_merge` is set | `OrchestratorFeedViewModelTests.testSetupCardUntilMergeSet` |
 | D16: Now paused, Refresh works | `TestOrchestratorNow_PausedSkips`, `TestOrchestratorNow_RefreshIsOwnerStarted` |
 | D17: Home tile opens the console | `WatchmanHomeRowTests.testJournalOpensConsole` |
 | board header "Columns…" opens Project setup → Board | `WorkbenchBoardViewTests.testColumnsLinkOpensSetup` |
