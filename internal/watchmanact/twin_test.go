@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1045,6 +1046,11 @@ func TestAnswerFromDecision(t *testing.T) {
 	}}
 	one := asks.Payload{Questions: two.Questions[:1]}
 	multi := asks.Payload{Questions: []asks.Question{{ID: "m", Question: "Formats?", Multi: true, Options: []asks.Option{{Label: "CSV"}, {Label: "JSON"}}}}}
+	ownerQ := asks.Payload{Questions: []asks.Question{{ID: "o", Question: "Q1", Options: []asks.Option{{Label: "Owner"}, {Label: "Agent"}}}}}
+	yesQ := asks.Payload{Questions: []asks.Question{{ID: "y", Question: "Ship?", Options: []asks.Option{{Label: "Yes"}, {Label: "yes"}, {Label: "No"}}}}}
+	ownerTwo := asks.Payload{Questions: []asks.Question{ownerQ.Questions[0], {ID: "q2", Question: "Q2"}}}
+	yesTwo := asks.Payload{Questions: []asks.Question{yesQ.Questions[0], {ID: "q2", Question: "Q2"}}}
+	yesMulti := asks.Payload{Questions: []asks.Question{{ID: "ym", Question: "Ship?", Multi: true, Options: []asks.Option{{Label: "Yes"}, {Label: "yes"}, {Label: "No"}}}}}
 	cases := []struct {
 		name   string
 		p      asks.Payload
@@ -1060,6 +1066,21 @@ func TestAnswerFromDecision(t *testing.T) {
 		{"a line naming no question", two, "Files\nWhich store? Really: Yes", nil},
 		{"a question twice", two, "Which store?: Files\nWhich store?: SQLite\nWhich store? Really: Yes", nil},
 		{"empty", one, " ", nil},
+		// An option named in another case is that option, in its spelling,
+		// only when exactly one folds equal (spec 2026-12-08-watchman-held-handover §5a).
+		{"an option in another case", ownerQ, "owner", []asks.QuestionAnswer{{ID: "o", Labels: []string{"Owner"}}}},
+		// Two options folding equal make the answer a bad reply, refused —
+		// never stored as "Other", for one question or one of several.
+		{"two fold-equal options", yesQ, "YES", nil},
+		{"two fold-equal options, one question of several", yesTwo, "Ship?: YES\nQ2: later", nil},
+		{"two fold-equal options in a multi-choice part", yesMulti, "YES, No", nil},
+		{"a fold-equal part beside free text", yesMulti, "YES, but only in staging", []asks.QuestionAnswer{
+			{ID: "ym", Labels: []string{}, Other: "YES, but only in staging"}}},
+		{"an exact option beside a fold-equal one", yesTwo, "Ship?: yes\nQ2: later", []asks.QuestionAnswer{
+			{ID: "y", Labels: []string{"yes"}}, {ID: "q2", Labels: []string{}, Other: "later"}}},
+		{"multi labels in another case", multi, "csv, Json", []asks.QuestionAnswer{{ID: "m", Labels: []string{"CSV", "JSON"}}}},
+		{"per question in another case", ownerTwo, "Q1: owner\nQ2: later", []asks.QuestionAnswer{
+			{ID: "o", Labels: []string{"Owner"}}, {ID: "q2", Labels: []string{}, Other: "later"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -1146,6 +1167,64 @@ func TestLiveDecide_CategorisesAQuestionFirst(t *testing.T) {
 	l.labels = []watchman.Label{{Category: "nonsense"}}
 	if _, err := LiveDecide(context.Background(), d, gen, nil, l, nil, watchman.Item{WorkbenchID: wb, Situation: "Which store?"}); err == nil {
 		t.Fatal("an item with no usable category was decided")
+	}
+}
+
+// The light-tier label call categorises the plain situation; only the model
+// reads the contract fact, first (spec 2026-12-08-watchman-held-handover §3).
+func TestLiveDecide_LabelsWithoutTheFact(t *testing.T) {
+	d := db.OpenTestDB(t)
+	wb, err := d.CreateWorkbench("acme", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &fakeLabeler{labels: []watchman.Label{{Category: "design"}}}
+	gen := &replyGenerator{reply: `{"choice":"SQLite","rationale":"r","precedent_ids":[],"confidence":"low","category":"design","importance":"low","handoff":"none"}`}
+	fact := factLine("the ask names one")
+	if _, err := LiveDecide(context.Background(), d, gen, nil, l, nil, watchman.Item{WorkbenchID: wb, Situation: "Can I relax the guard tests?",
+		Fact: fact, Contract: true, Options: []string{"SQLite", "Files"}, DecidedBefore: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if len(l.items) != 1 || l.items[0].Situation != "Can I relax the guard tests?" {
+		t.Fatalf("labelled %+v, want the plain situation", l.items)
+	}
+	b, err := json.Marshal(fact + "\n\nCan I relax the guard tests?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(gen.users) != 1 || !strings.Contains(gen.users[0], `"situation":`+string(b)) {
+		t.Fatalf("model input %q, want the fact first in the situation", gen.users)
+	}
+}
+
+// A multi-question ask carrying the contract fact: one question answered
+// owner parks it like the owner choice, before any mapping (spec
+// 2026-12-08-watchman-held-handover §6).
+func TestTwin_MultiQuestionOwnerAnswerParks(t *testing.T) {
+	payload := `{"questions":[{"id":"o","question":"Q1","options":[{"label":"Owner"},{"label":"Agent"}]},{"id":"q2","question":"Q2"}]}`
+	e := newTwinEnv(t)
+	askID, itemID := e.fileAsk(asks.KindQuestion, "Who relaxes the guard tests?", payload, "ask")
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		return decision("Q1: owner\nQ2: tomorrow"), nil
+	}
+	e.run()
+	if got := e.decided[0]; got.Fact == "" || !got.Contract || len(got.Options) != 0 {
+		t.Fatalf("Decide item = %+v, want a free-text contract item", got)
+	}
+	e.wantParkedTwo(askID, itemID, reasonGoalLeavesToOwner)
+	if _, ans := e.askAnswer(askID); len(ans.Answers[0].Labels) != 0 {
+		t.Fatalf("answer = %+v, want owner never mapped onto the option", ans)
+	}
+
+	// Without the fact the same reply is a plain answer, the option in its
+	// own spelling.
+	e2 := newTwinEnv(t)
+	askID, itemID = e2.fileAsk(asks.KindQuestion, "Who reviews the export?", payload, "ask")
+	e2.decideFn = e.decideFn
+	e2.run()
+	wantOutcome(t, e2.item(itemID), OutcomeAnswered)
+	if _, ans := e2.askAnswer(askID); len(ans.Answers) != 2 || !slices.Equal(ans.Answers[0].Labels, []string{"Owner"}) || ans.Answers[1].Other != "tomorrow" {
+		t.Fatalf("answer = %+v, want Owner and tomorrow", ans)
 	}
 }
 
@@ -1883,7 +1962,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		_, itemID := e.question("Which store?")
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
-		if got := e.decided[0]; strings.Join(got.Options, "|") != "SQLite|Files" || strings.Contains(got.Situation, contractFactHead) {
+		if got := e.decided[0]; strings.Join(got.Options, "|") != "SQLite|Files" || strings.Contains(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want the ask's own options and no fact line", got)
 		}
 	})
@@ -1894,7 +1973,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
 		got := e.decided[0]
-		if strings.Join(got.Options, "|") != "Merge|Wait|owner" || !strings.HasPrefix(got.Situation, contractFactHead) {
+		if strings.Join(got.Options, "|") != "Merge|Wait|owner" || !strings.HasPrefix(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want Merge/Wait/owner and the fact line first", got)
 		}
 		if strings.Contains(strings.Join(e.labelled, "\n"), contractFactHead) {
@@ -1931,7 +2010,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		askID, itemID := e.fileAsk(asks.KindQuestion, "Guard tests", payload, "ask")
 		e.decideFn = owner
 		e.run()
-		if got := e.decided[0]; len(got.Options) != 0 || !strings.HasPrefix(got.Situation, contractFactHead) {
+		if got := e.decided[0]; len(got.Options) != 0 || !strings.HasPrefix(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want free text with the fact line", got)
 		}
 		e.wantParked(askID, itemID, reasonGoalLeavesToOwner)
@@ -1954,7 +2033,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Fix the code"), nil }
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
-		if got := e.decided[0]; strings.Join(got.Options, "|") != "Relax the guard tests|Fix the code|owner" || !strings.HasPrefix(got.Situation, contractFactHead) {
+		if got := e.decided[0]; strings.Join(got.Options, "|") != "Relax the guard tests|Fix the code|owner" || !strings.HasPrefix(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want the fact from the option", got)
 		}
 
@@ -1964,8 +2043,8 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		e2.must(err)
 		e2.run()
 		wantOutcome(t, e2.item(itemID), OutcomeAnswered)
-		if got := e2.decided[0]; !strings.HasPrefix(got.Situation, contractFactHead) {
-			t.Fatalf("situation = %q, want the fact from the changes", got.Situation)
+		if got := e2.decided[0]; !strings.HasPrefix(got.ModelSituation(), contractFactHead) {
+			t.Fatalf("situation = %q, want the fact from the changes", got.ModelSituation())
 		}
 	})
 	t.Run("the focus and the raw option fields are read", func(t *testing.T) {
@@ -1991,7 +2070,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 				}
 				e.run()
 				wantOutcome(t, e.item(itemID), OutcomeAnswered)
-				got := e.decided[0].Situation
+				got := e.decided[0].ModelSituation()
 				if c.want == "" && strings.Contains(got, contractFactHead) || c.want != "" && !(strings.HasPrefix(got, contractFactHead) && strings.Contains(got, c.want)) {
 					t.Fatalf("situation = %q, want fact %q", got, c.want)
 				}
@@ -2016,7 +2095,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Yes"), nil }
 			e.run()
 			wantOutcome(t, e.item(itemID), OutcomeAnswered)
-			got := e.decided[0].Situation
+			got := e.decided[0].ModelSituation()
 			if want == "" && strings.Contains(got, contractFactHead) || want != "" && !(strings.HasPrefix(got, contractFactHead) && strings.Contains(got, want)) {
 				t.Fatalf("%q: situation = %q, want fact %q", text, got, want)
 			}
@@ -2039,7 +2118,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		_, itemID := e.question("Which store?")
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeAnswered)
-		if got := e.decided[0]; strings.Contains(got.Situation, contractFactHead) || strings.Contains(got.Situation, inventoryUnreadableFact) ||
+		if got := e.decided[0]; strings.Contains(got.ModelSituation(), contractFactHead) || strings.Contains(got.ModelSituation(), inventoryUnreadableFact) ||
 			strings.Join(got.Options, "|") != "SQLite|Files" {
 			t.Fatalf("Decide item = %+v, want no fact and no owner", got)
 		}
@@ -2048,7 +2127,7 @@ func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
 		_, itemID = e2.question("Can I relax testProj11_X?")
 		e2.run()
 		wantOutcome(t, e2.item(itemID), OutcomeAnswered)
-		if got := e2.decided[0]; !strings.HasPrefix(got.Situation, contractFactHead) || strings.Join(got.Options, "|") != "SQLite|Files|owner" {
+		if got := e2.decided[0]; !strings.HasPrefix(got.ModelSituation(), contractFactHead) || strings.Join(got.Options, "|") != "SQLite|Files|owner" {
 			t.Fatalf("Decide item = %+v, want the guard-name fact and owner", got)
 		}
 	})

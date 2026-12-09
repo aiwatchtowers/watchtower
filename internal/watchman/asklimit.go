@@ -56,8 +56,10 @@ func AskParkedBy(text string) (HardLimit, bool) {
 // contractRes name a behavior contract or a guard test in an ask's text: a
 // docs/inventory path, the inventory, a behavior contract or a guard test
 // in words, a guard test's name (Test<Module>NN_, Swift's test<Module>NN_).
+// Words are joined by spaces or tabs only: the ask's fields are joined by
+// "\n", so a phrase never spans two fields.
 var contractRes = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)docs/inventory\b|\b(behaviou?r[- ]inventory|behaviou?r\s+contracts?|inventory\s+contract|guard\s+tests?)\b`),
+	regexp.MustCompile(`(?i)docs/inventory\b|\b(behaviou?r[- ]inventory|behaviou?r[ \t]+contracts?|inventory[ \t]+contract|guard[ \t]+tests?)\b`),
 	// Any non-alphanumeric on the left: Markdown emphasis (_Test…_) counts.
 	regexp.MustCompile(`(?:^|[^A-Za-z0-9])[Tt]est[A-Z][A-Za-z]*[0-9]{2}_`),
 }

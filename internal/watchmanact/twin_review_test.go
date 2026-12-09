@@ -156,7 +156,7 @@ func (e *reviewEnv) wantParkedReview(itemID int64, reason string) {
 // session (spec 2026-12-08 §3), verbatim.
 func codeParkLine(reason string) string {
 	return "Watchman: the review of your changes waits for the owner (" + reason +
-		"). finish_session passes now — call it, with handover_ask_id for anything left."
+		"). finish_session passes now — call it unless you already did, with handover_ask_id for anything left."
 }
 
 func docParkLine(askID int64, reason string) string {
@@ -755,8 +755,8 @@ func TestTwin_ReviewDocLoopReopenedReleases(t *testing.T) {
 func TestWATCHMAN01_TwinDecidesContractChange(t *testing.T) {
 	wantFact := func(t *testing.T, it watchman.Item, why string) {
 		t.Helper()
-		if !strings.Contains(it.Situation, contractFactHead) || !strings.Contains(it.Situation, why) {
-			t.Fatalf("situation lacks the contract fact (%q):\n%s", why, it.Situation)
+		if !strings.Contains(it.ModelSituation(), contractFactHead) || !strings.Contains(it.ModelSituation(), why) {
+			t.Fatalf("situation lacks the contract fact (%q):\n%s", why, it.ModelSituation())
 		}
 	}
 	t.Run("review_code touching docs/inventory", func(t *testing.T) {
@@ -1030,7 +1030,7 @@ func TestTwin_ReviewDocUsesTheDocFoldersInventory(t *testing.T) {
 	approved := func(e *twinEnv, itemID int64, want string) {
 		e.t.Helper()
 		wantOutcome(e.t, e.item(itemID), OutcomeApproved)
-		s := e.decided[0].Situation
+		s := e.decided[0].ModelSituation()
 		if want == "" && strings.Contains(s, contractFactHead) || want != "" && !strings.Contains(s, want) {
 			e.t.Fatalf("situation = %q, want fact %q", s, want)
 		}
@@ -1116,7 +1116,7 @@ func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
 		e := newReviewEnv(t)
 		e.queueReview()
 		e.run()
-		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges}) || strings.Contains(got.Situation, contractFactHead) {
+		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges}) || strings.Contains(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want approve/changes and no fact line", got)
 		}
 	})
@@ -1137,12 +1137,34 @@ func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
 			t.Fatalf("ReviewOptions changed to %q", ReviewOptions)
 		}
 	})
-	t.Run("review_code: the fact line comes right after the first line", func(t *testing.T) {
-		place := ReviewPlace{Paths: []string{"docs/inventory/x.md"}, Overview: strings.Repeat("long overview ", 4000)}
-		s := reviewSituation(strings.Repeat("summary ", 4000), place, contractFact(place))
-		lines := strings.SplitN(s, "\n\n", 3)
-		if len(lines) < 2 || !strings.HasPrefix(lines[1], contractFactHead) {
-			t.Fatalf("second paragraph = %q, want the fact line", lines[1])
+	t.Run("review_code: the fact leads the model's situation, never clipped", func(t *testing.T) {
+		// Spec 2026-12-08-watchman-held-handover §3: the fact moves to Fact,
+		// out of the clipped situation; the model reads it first.
+		e := newReviewEnv(t)
+		e.place.Paths = []string{"docs/inventory/x.md"}
+		e.place.Overview = strings.Repeat("long overview ", 4000)
+		e.queueReview()
+		e.run()
+		got := e.decided[0]
+		if got.Fact != contractFact(e.place) || !got.Contract || strings.Contains(got.Situation, contractFactHead) ||
+			!strings.HasPrefix(got.ModelSituation(), contractFactHead) {
+			t.Fatalf("Decide item fact %q, situation head %q, want the fact apart and first for the model", got.Fact, watchman.Clip(got.Situation, 80))
+		}
+	})
+	t.Run("review_code: the fact is redacted as the situation is", func(t *testing.T) {
+		// The fact left the Redact-ed situation; it is redacted on its own, so
+		// the model sees the bytes it saw before (fix round 1 of #2727).
+		e := newReviewEnv(t)
+		e.place.Paths = []string{"docs/inventory/token=Abc123def456ghi.md"} // leak-check:allow
+		e.queueReview()
+		e.run()
+		got := e.decided[0]
+		raw := contractFact(e.place)
+		if !strings.Contains(raw, "Abc123def456ghi") {
+			t.Fatalf("fact %q does not name the path; the test needs another shape", raw)
+		}
+		if got.Fact != watchman.Redact(raw) || strings.Contains(got.Fact, "Abc123def456ghi") || !got.Contract {
+			t.Fatalf("Decide item fact %q, want %q", got.Fact, watchman.Redact(raw))
 		}
 	})
 	t.Run("review_doc without the fact keeps two options", func(t *testing.T) {
@@ -1154,7 +1176,7 @@ func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
 		}
 		e.run()
 		wantOutcome(t, e.item(itemID), OutcomeApproved)
-		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges}) || strings.Contains(got.Situation, contractFactHead) {
+		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges}) || strings.Contains(got.ModelSituation(), contractFactHead) {
 			t.Fatalf("Decide item = %+v, want approve/changes and no fact line", got)
 		}
 	})
@@ -1165,7 +1187,7 @@ func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
 		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return docDecision(ChoiceOwner), nil }
 		e.run()
 		if got := e.decided[0]; !slices.Equal(got.Options, []string{ReviewApprove, ReviewChanges, ChoiceOwner}) ||
-			!strings.Contains(got.Situation, "TestProj14_") {
+			!strings.Contains(got.ModelSituation(), "TestProj14_") {
 			t.Fatalf("Decide item = %+v, want approve/changes/owner and the guard-test fact", got)
 		}
 		it := e.item(itemID)
@@ -1369,5 +1391,82 @@ func TestTwin_ReviewParkLineLostStallPings(t *testing.T) {
 				t.Fatalf("lines = %q, want the stall ping last", lines)
 			}
 		})
+	}
+}
+
+// A document review whose author loop reopens while the twin decides is not
+// parked: the park re-reads the spec review and releases the item, decided
+// again once the loop ends (spec 2026-12-08-watchman-held-handover §4).
+func TestTwin_ReviewDocParkReleasedWhenLoopReopened(t *testing.T) {
+	e := newTwinEnv(t)
+	askID, itemID := e.reviewAsk(planDoc + "\nRename TestProj14_FinishGate.\n")
+	e.specReview(askID, "done", "", specResult(t))
+	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
+		e.specReview(askID, "done", "author", specResult(t))
+		return docDecision(ChoiceOwner), nil
+	}
+	e.run()
+	it := e.item(itemID)
+	if it.State != "queued" || it.Outcome != "" || it.ParkReason != "" || it.Attempts != 0 {
+		t.Fatalf("item = %s/%q park %q attempts %d, want released unspent", it.State, it.Outcome, it.ParkReason, it.Attempts)
+	}
+	if lines := e.lines(); len(lines) != 0 {
+		t.Fatalf("lines = %q, want nothing told", lines)
+	}
+	if status, _ := e.askAnswer(askID); status != "open" {
+		t.Fatalf("ask = %s, want open", status)
+	}
+
+	// A spec review that cannot be read still parks (fail closed).
+	e2 := newTwinEnv(t)
+	askID, itemID = e2.reviewAsk(planDoc + "\nRename TestProj14_FinishGate.\n")
+	e2.specReview(askID, "done", "", specResult(t))
+	was := readSpecReview
+	t.Cleanup(func() { readSpecReview = was })
+	reads := 0
+	readSpecReview = func(d *db.DB, id int64) (*db.SpecReview, error) {
+		reads++
+		if reads > 1 {
+			return nil, errors.New("spec review unreadable")
+		}
+		return was(d, id)
+	}
+	e2.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return docDecision(ChoiceOwner), nil }
+	e2.run()
+	if got := e2.item(itemID); got.Outcome != OutcomeParked || got.ParkReason != reasonGoalLeavesToOwner {
+		t.Fatalf("item = %s/%q park %q, want parked", got.State, got.Outcome, got.ParkReason)
+	}
+	if reads != 2 {
+		t.Fatalf("spec review reads = %d, want the decide's and the park's", reads)
+	}
+}
+
+// finishParked on the last attempt (a park whose write failed, then failed
+// again) still finishes the item parked, tells the session and records the
+// delivery (spec 2026-12-08-watchman-held-handover §6).
+func TestTwin_FinishParkedOnLastAttemptTellsAndRecords(t *testing.T) {
+	e := newReviewEnv(t)
+	itemID := e.queueReview()
+	it, err := e.db.LeaseArmedWatchmanItem(time.Now(), LeaseFor, nil)
+	e.must(err)
+	if it == nil || it.ID != itemID {
+		t.Fatalf("leased %+v", it)
+	}
+	j := &job{t: e.twin, parent: context.Background(), it: *it, lease: *it.LeaseUntil}
+	j.it.Attempts = MaxAttempts
+	o := j.outcome(OutcomeParked)
+	o.ParkReason = reasonPRBaseUnknown
+	j.parked = &o
+	j.fail(context.Background(), errors.New("the park's write failed"))
+	got := e.item(itemID)
+	wantOutcome(t, got, OutcomeParked)
+	if got.ParkReason != reasonPRBaseUnknown {
+		t.Fatalf("park reason = %q", got.ParkReason)
+	}
+	if lines := e.lines(); len(lines) != 1 || lines[0] != codeParkLine(reasonPRBaseUnknown) {
+		t.Fatalf("lines = %q, want the park line", lines)
+	}
+	if got.Delivery != askanswer.DeliverySubmitted {
+		t.Fatalf("delivery = %q, want submitted", got.Delivery)
 	}
 }
