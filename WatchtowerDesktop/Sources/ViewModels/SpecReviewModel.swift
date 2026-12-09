@@ -1147,21 +1147,25 @@ extension SpecReviewModel {
         guard let chats, let state = threadStates[key], let context = state.context,
               let conversationID = state.conversationID else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
-        _ = chats.engine(for: spec)
-        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns)
+        let chat = chats.engine(for: spec)
+        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, chat: chat)
         guard let threadCenter, !context.isOrphaned() else { return nil }
         // A follow-up turn (an author's answer) never runs on a stale
         // context: the center gets no chat, the thread reads again, and its
         // registration then (`makeThreadEngine`) sends the follow-up.
         return Task {
-            await threadCenter.register(thread: context.contextID) { [weak self, weak threadCenter] in
+            // A screen installed later keeps its resolver: the center skips
+            // a registration whose `turns` are no longer installed.
+            await threadCenter.register(thread: context.contextID, turns: context.turns) { [weak self, weak threadCenter] in
                 // Another screen's context is in the chat now (one that
                 // never registers: an orphaned, read-only thread; or one
                 // that registers its own resolver): this resolver hands out
-                // no chat, so no follow-up runs on its older context and an
-                // orphaned thread never starts a turn. The screen whose
-                // context is installed wins; this one's follow-up waits
-                // until it reclaims the chat (`remakeThreadEngine`).
+                // no chat for a turn, so no follow-up runs on its older
+                // context and an orphaned thread never starts a turn. The
+                // screen whose context is installed wins; this one's
+                // follow-up waits until it reclaims the chat
+                // (`remakeThreadEngine`). Watchtower's lines do not come
+                // here first: they go to the installed chat (`noteInstalled`).
                 guard threadCenter?.isInstalled(thread: context.contextID, turns: context.turns) == true else { return nil }
                 if let self, let state = threadStates[key], state.context == nil || isStale(state, key: key) {
                     // Folded or busy, it is still read again for this turn.

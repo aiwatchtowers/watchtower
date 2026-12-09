@@ -139,6 +139,15 @@ final class SpecReviewThreadCenter {
     /// `SpecReviewThreadContext` a screen last installed in it. A closed
     /// drawer's late reading can install an older one over a newer screen's.
     @ObservationIgnored private var installed: [String: ObjectIdentifier] = [:]
+    /// The chat each thread's context was last installed in, held weakly:
+    /// Watchtower's lines (`tell`) go there whoever's context it runs on —
+    /// a line is no turn, so it needs no ownership; the idle sweep letting
+    /// the chat go sends them to `engines` or `pendingNotices` instead.
+    @ObservationIgnored private var installedChats: [String: WeakChat] = [:]
+
+    private struct WeakChat {
+        weak var chat: EmbeddedChatEngine?
+    }
 
     private struct PendingQuestion {
         let id: Int64
@@ -177,7 +186,16 @@ final class SpecReviewThreadCenter {
     /// (`followUpNow`): the screen's Send waits for it, so it never waits
     /// on another thread's line being typed into a session — the poll
     /// started here does that.
-    func register(thread: String, engine: @escaping @MainActor () -> EmbeddedChatEngine?) async {
+    ///
+    /// `turns` names the context the registering screen installed: when
+    /// another screen installed its own since (`noteInstalled`), this late
+    /// registration changes nothing — the resolver it brings could never
+    /// hand out the chat, and it would replace the installed screen's. The
+    /// screen installed last wins; nil (tests) always registers.
+    func register(
+        thread: String, turns: SpecReviewThreadTurns? = nil, engine: @escaping @MainActor () -> EmbeddedChatEngine?
+    ) async {
+        if let turns, !isInstalled(thread: thread, turns: turns) { return }
         engines[thread] = engine
         watched.insert(thread)
         if let notices = pendingNotices.removeValue(forKey: thread) {
@@ -219,7 +237,8 @@ final class SpecReviewThreadCenter {
     /// follow-up of each question that closed. Not private: tests drive it.
     func poll() async {
         var readNumber = nextRead()
-        var rows = await read()
+        var readThreads = pollThreads()
+        var rows = await read(readThreads)
         guard let before = rows else { return }
         var closed = false
         for pending in undelivered.values.sorted(by: { $0.id < $1.id }) {
@@ -253,7 +272,8 @@ final class SpecReviewThreadCenter {
         }
         if closed {
             readNumber = nextRead()
-            rows = await read()
+            readThreads = pollThreads()
+            rows = await read(readThreads)
         }
         guard let all = rows else { return }
         // A thread read again since (`followUpNow`) keeps that newer read:
@@ -262,16 +282,27 @@ final class SpecReviewThreadCenter {
         for (_, threadRows) in byThread {
             for row in threadRows where row.state != .open { followUp(row, in: threadRows) }
         }
-        watched = Set(all.filter { $0.state == .open }.map(\.thread)).union(undelivered.values.map(\.thread))
+        // Which threads the next poll reads, per thread under the same
+        // check: a thread this poll did not read (registered meanwhile) or
+        // one read again since keeps what that newer pass set. Writers of
+        // `watched`: `register` and `askAuthor` add, this pass reconciles.
+        let open = Set(all.filter { $0.state == .open }.map(\.thread)).union(undelivered.values.map(\.thread))
+        for thread in readThreads where publishedRead[thread, default: 0] <= readNumber {
+            if open.contains(thread) { watched.insert(thread) } else { watched.remove(thread) }
+        }
     }
 
     func start() {
         startPolling()
     }
 
-    /// A screen installed its context (`turns`) in `thread`'s chat.
-    func noteInstalled(thread: String, turns: SpecReviewThreadTurns) {
+    /// A screen installed its context (`turns`) in `thread`'s chat, `chat`:
+    /// Watchtower's lines for the thread go there from now on, the ones
+    /// kept while no chat was known first.
+    func noteInstalled(thread: String, turns: SpecReviewThreadTurns, chat: EmbeddedChatEngine) {
         installed[thread] = ObjectIdentifier(turns)
+        installedChats[thread] = WeakChat(chat: chat)
+        for notice in pendingNotices.removeValue(forKey: thread) ?? [] { chat.appendLocal(role: "system", text: notice) }
     }
 
     /// Whether `thread`'s chat runs on the context whose `turns` these are.
@@ -296,6 +327,10 @@ final class SpecReviewThreadCenter {
             rows = try await dbPool.read { db in try SpecReviewThreadQueries.questions(db, threads: [thread]) }
         } catch {
             NSLog("SpecReviewThread: reading a thread's questions failed: %@", "\(error)")
+            // Said in the thread at once (once per streak, as the poll does):
+            // a registration's failed read shows now, not a poll later.
+            if !failing { tell(thread, Self.readFailedNotice(error.localizedDescription)) }
+            failing = true
             return
         }
         guard publish(rows, thread: thread, read: readNumber) else { return }
@@ -325,10 +360,16 @@ final class SpecReviewThreadCenter {
         return true
     }
 
-    /// The watched threads' questions; nil when the read failed: logged
-    /// and said in each watched thread once per streak of failures.
-    private func read() async -> [SpecReviewQuestionRow]? {
-        let threads = Array(watched.union(undelivered.values.map(\.thread)))
+    /// The threads a poll reads: the watched ones and those with a line
+    /// still to type.
+    private func pollThreads() -> Set<String> {
+        watched.union(undelivered.values.map(\.thread))
+    }
+
+    /// `threads`' questions; nil when the read failed: logged and said in
+    /// each of them once per streak of failures.
+    private func read(_ threadSet: Set<String>) async -> [SpecReviewQuestionRow]? {
+        let threads = Array(threadSet)
         guard !threads.isEmpty else { return [] }
         do {
             let rows = try await dbPool.read { db in try SpecReviewThreadQueries.questions(db, threads: threads) }
@@ -345,9 +386,11 @@ final class SpecReviewThreadCenter {
     }
 
     /// A line from Watchtower in the thread: in its chat when one is
-    /// loaded, else when the thread next registers.
+    /// loaded — the installed one first, whoever's context it runs on (a
+    /// read-only thread's too) — else when a context is next installed or
+    /// the thread next registers.
     private func tell(_ thread: String, _ notice: String) {
-        if let engine = engines[thread]?() {
+        if let engine = installedChats[thread]?.chat ?? engines[thread]?() {
             engine.appendLocal(role: "system", text: notice)
         } else {
             pendingNotices[thread, default: []].append(notice)

@@ -48,6 +48,14 @@ final class GatedDelivery: SpecReviewQuestionDelivering {
     }
 }
 
+/// A flag on Observation: a test waits for a task's end, or for something
+/// else, with `untilObserved`.
+@MainActor
+@Observable
+final class TaskDone {
+    var isSet = false
+}
+
 /// Files every question at once and keeps the ask each was filed against,
 /// on Observation.
 @MainActor

@@ -519,18 +519,110 @@ final class SpecReviewThreadCenterTests: XCTestCase {
     /// A thread's registration reads that thread only: it is done while
     /// another thread's line still waits to be typed into a session.
     func testRegisterDoesNotWaitForAnotherThreadsDelivery() async throws {
-        let parked = ParkedDelivery()
+        let gated = GatedDelivery()
+        center = makeCenter(delivery: gated)
+        let other = SpecReviewThreadKey.contextID(workbenchID: project, rootAskID: askID, itemKey: "bs:1")
+        let (center, ask, session) = (try XCTUnwrap(center), askID, session)
+        let asking = Task {
+            await center.askAuthor(askID: ask, sessionID: session, itemKey: "bs:1", thread: other, question: "Per user?")
+        }
+        await waitUntil { gated.waiting == 1 } // the other thread's line is parked
+
+        let make = try await engineMaker(chats)
+        let registered = TaskDone()
+        let thread = thread
+        let registering = Task {
+            await center.register(thread: thread, engine: make)
+            registered.isSet = true
+        }
+        // Done — or, the defect, parked typing the other thread's line too.
+        await waitUntil { registered.isSet || gated.waiting > 1 }
+        XCTAssertEqual(gated.waiting, 1, "the registration typed nothing")
+        XCTAssertTrue(registered.isSet)
+        gated.open()
+        await registering.value
+        await asking.value
+    }
+
+    /// A poll read some threads, then parked typing a line; meanwhile
+    /// another thread registered and its read published an open question.
+    /// The poll, done at last, keeps that thread watched — it did not read
+    /// it — so the author's answer still gets its follow-up.
+    func testAPollKeepsAThreadRegisteredMeanwhileWatched() async throws {
+        let parked = ParkedDelivery() // holds the first try, parks the second
         center = makeCenter(delivery: parked)
         let other = SpecReviewThreadKey.contextID(workbenchID: project, rootAskID: askID, itemKey: "bs:1")
         await center.askAuthor(askID: askID, sessionID: session, itemKey: "bs:1", thread: other, question: "Per user?")
         let polling = Task { await center.poll() }
-        await waitUntil { parked.park.parked } // the other thread's line is parked
+        await waitUntil { parked.park.parked } // read `other` only, parked in the delivery
 
+        let id = try await pool.write { [askID, item, thread] d in
+            try d.execute(sql: """
+                INSERT INTO spec_review_questions (ask_id, thread, item_key, question, state, created_at)
+                VALUES (?, ?, ?, 'Per day?', 'open', '2026-11-08T10:00:00Z')
+                """, arguments: [askID, thread, item])
+            return d.lastInsertedRowID
+        }
         let make = try await engineMaker(chats)
-        await center.register(thread: thread, engine: make) // returns while the delivery stays parked
-        XCTAssertEqual(parked.calls, 2, "the registration typed nothing")
+        await center.register(thread: thread, engine: make)
+        XCTAssertEqual(center.questions[thread]?.first?.state, .open)
         parked.park.open()
         await polling.value
+        XCTAssertTrue(center.awaitsAnswer(thread), "the older poll did not drop it")
+        guard center.awaitsAnswer(thread) else { return } // unwatched, the poll below would never read it
+
+        try await setState(id, "answered", answer: "Per channel")
+        await center.poll()
+        await waitUntil { self.ai.calls.count == 1 }
+        XCTAssertTrue(ai.calls[0].prompt.contains("Per channel"))
+        ai.emit(.text("Done."), .turnComplete("Done."), .done)
+        ai.finish()
+        await make()?.finished()
+    }
+
+    /// Two screens installed their contexts in the thread's chat; the older
+    /// one's registration runs last. It changes nothing: the installed
+    /// screen's resolver stays, and the author's answer gets its follow-up.
+    func testALateRegistrationKeepsTheInstalledScreensResolver() async throws {
+        let make = try await engineMaker(chats)
+        let engine = try XCTUnwrap(make())
+        let (older, newer) = (SpecReviewThreadTurns(), SpecReviewThreadTurns())
+        center.noteInstalled(thread: thread, turns: older, chat: engine)
+        center.noteInstalled(thread: thread, turns: newer, chat: engine)
+        await center.register(thread: thread, turns: newer, engine: make)
+        await center.register(thread: thread, turns: older) { nil } // late; its context is not installed
+
+        try await pool.write { [askID, item, thread] d in
+            try d.execute(sql: """
+                INSERT INTO spec_review_questions (ask_id, thread, item_key, question, answer, state, created_at)
+                VALUES (?, ?, ?, 'Per user?', 'Per channel', 'answered', '2026-11-08T10:00:00Z')
+                """, arguments: [askID, thread, item])
+        }
+        await center.followUpNow(thread: thread)
+        XCTAssertTrue(engine.isBusy, "the follow-up runs in the installed screen's chat")
+        guard engine.isBusy else { return }
+        await waitUntil { self.ai.calls.count == 1 }
+        ai.emit(.text("Done."), .turnComplete("Done."), .done)
+        ai.finish()
+        await engine.finished()
+    }
+
+    /// A read-only screen (its finding dropped by a re-run) installed its
+    /// context and registers no resolver; the earlier screen's resolver
+    /// hands out no chat. A line typed meanwhile still tells the owner, in
+    /// the chat on screen.
+    func testANoticeReachesTheInstalledChatOfAReadOnlyThread() async throws {
+        let make = try await engineMaker(chats)
+        let engine = try XCTUnwrap(make())
+        let (earlier, readOnly) = (SpecReviewThreadTurns(), SpecReviewThreadTurns())
+        center.noteInstalled(thread: thread, turns: earlier, chat: engine)
+        await center.register(thread: thread, turns: earlier) { nil } // its context is no longer installed below
+        center.noteInstalled(thread: thread, turns: readOnly, chat: engine)
+        delivery.answers = [.typed]
+        await askAuthor()
+        await engine.finished()
+        XCTAssertTrue(systemRows(engine).contains(SpecReviewThreadCenter.typedNotice))
+        XCTAssertTrue(ai.calls.isEmpty, "a line, not a turn")
     }
 
     // MARK: - Open threads
