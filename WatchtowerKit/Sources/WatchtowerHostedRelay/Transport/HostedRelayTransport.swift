@@ -77,7 +77,12 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     var eventHandler: (@Sendable (TransportEvent) -> Void)?
     var accountResetHandler: (@Sendable () -> Void)?
     var engineFetchedHandler: (@Sendable () -> Void)?
-    var pageBufferedHandler: (@Sendable () -> Void)?
+    var pageBufferedHandler: (@Sendable (CloudZoneID) -> Void)?
+    var progressHandler: (@Sendable () -> Void)?
+    /// Per zone, the highest `recordSeq` whose attachment download was reported as progress, under the store's resync
+    /// generation it was reached in (`HostedRelayTransport+Pull.swift`, #2771). In memory: a new process starts over,
+    /// as the store's generations do.
+    var progressMarks: [CloudZoneID: (generation: UInt64, seq: UInt64)] = [:]
 
     /// Binds `store` to the relay Mac `macDeviceID` first: a store bound to CloudKit or to
     /// another Mac throws `TransportStoreError.boundToAnotherRoute` before any request.
@@ -280,9 +285,14 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
         engineFetchedHandler = handler
     }
 
-    /// Fired after each page a pull stored that changed or deleted anything (#2758).
-    public func setPageBufferedHandler(_ handler: (@Sendable () -> Void)?) async {
+    /// Fired after each page a pull stored that changed or deleted anything (#2758), with the page's zone (#2771).
+    public func setPageBufferedHandler(_ handler: (@Sendable (CloudZoneID) -> Void)?) async {
         pageBufferedHandler = handler
+    }
+
+    /// Fired after each attachment a pull downloaded past the zone's progress mark (#2771).
+    public func setProgressHandler(_ handler: (@Sendable () -> Void)?) async {
+        progressHandler = handler
     }
 
     // MARK: - The socket
