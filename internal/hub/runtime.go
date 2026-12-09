@@ -414,7 +414,8 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		// PROJ-16: a phone whose typing is taken away fails its held lines.
 		h.center.OnRevoke(h.wiring.handlers.Revoked)
 	}
-	srcs := []slices.Source{slices.GrantSource(h.center), slices.HeartbeatSource(h.heartbeat(st, name))}
+	hb := slices.HeartbeatSource(h.heartbeat(st, name))
+	srcs := []slices.Source{slices.GrantSource(h.center), hb}
 	if h.wiring != nil {
 		srcs = append(srcs, h.wiring.set.Sources...)
 	}
@@ -440,9 +441,13 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 		},
 	}
 	h.withAlerts(&pc)
+	var chatSaved func(slices.Kind, string, time.Time, bool)
 	if h.wiring != nil && h.wiring.set.Chat != nil {
-		pc.OnSaved = h.wiring.set.Chat.Saved
+		chatSaved = h.wiring.set.Chat.Saved
 	}
+	// The heartbeat's copy in each relay phone's mailbox (#2771).
+	copier := NewHeartbeatCopier(hb.(slices.HeartbeatStamper).Stamped, h.copyHeartbeat)
+	pc.OnSaved = onSavedWith(chatSaved, copier.Notify)
 	pub = slices.NewPublisher(pc)
 	h.pub = pub
 	if h.sw != nil {
@@ -477,10 +482,14 @@ func newHubRuntime(ctx context.Context, s *supervisor, mode, name string) (*hubR
 	}
 	h.startPusher(hctx)
 	h.trace("publisher")
-	h.wg.Add(4)
+	h.wg.Add(5)
 	go func() {
 		defer h.wg.Done()
 		_ = pub.Run(hctx)
+	}()
+	go func() {
+		defer h.wg.Done()
+		copier.Run(hctx)
 	}()
 	go func() {
 		defer h.wg.Done()
