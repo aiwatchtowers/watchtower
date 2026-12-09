@@ -4184,7 +4184,7 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00222); NULL = not waiting on the owner
     owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
     owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
-    owner_merge_ask_at TEXT,  -- merge: when the owner made the gesture (UTC, nanoseconds); with owner_merge_ask the token a pass compares before clearing it
+    owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);

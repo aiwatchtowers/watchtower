@@ -1,7 +1,9 @@
 package db
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +30,8 @@ import (
 //     gesture with it: there is nothing left to answer.
 
 // OwnerMergeAsk is the owner's pending gesture as a pass read it: Ask is
-// check | settle, At its sub-second stamp; the zero value is none. A pass
+// check | settle, At its token (time plus a random suffix, unique per write;
+// compared for equality only); the zero value is none. A pass
 // hands it back to NoteWatchmanOwnerMergeNotLanded and NoteWatchmanOwnerMerge,
 // which compare it with the stored gesture before they clear or defer it.
 type OwnerMergeAsk struct {
@@ -60,6 +63,15 @@ type OwnerMergeCard struct {
 	Title       string `json:"title"`
 	HasCI       bool   `json:"has_ci"`
 	NotLandedAt string `json:"not_landed_at,omitempty"`
+}
+
+// ownerMergeToken is a gesture's owner_merge_ask_at: its time, then 8 random
+// bytes in hex, so two writes at one clock value still differ. Only equality
+// is ever read from it.
+func ownerMergeToken(now time.Time) string {
+	var b [8]byte
+	_, _ = rand.Read(b[:]) // crypto/rand.Read never fails (Go 1.24+)
+	return wmNanoTime(now) + "#" + hex.EncodeToString(b[:])
 }
 
 // ownerMergeAskIs holds when the stored gesture is the token given as its two
@@ -133,13 +145,15 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 			return err
 		}
 		if stored.Valid && stored.String != "" {
-			// A garbled card is rewritten whole (scanWatchmanItem reads it
-			// as none); only its not_landed_at is lost.
+			// A card that does not decode whole is rewritten whole
+			// (scanWatchmanItem reads it as none) and loses its
+			// not_landed_at: a partial decode is not trusted.
 			var old OwnerMergeCard
 			if err := json.Unmarshal([]byte(stored.String), &old); err != nil {
 				slog.Warn("watchman: rewriting an unreadable owner-merge card", "item", item, "err", err)
+			} else {
+				card.NotLandedAt = old.NotLandedAt
 			}
-			card.NotLandedAt = old.NotLandedAt
 		}
 		raw, err := json.Marshal(card)
 		if err != nil {
@@ -183,11 +197,13 @@ func (db *DB) ClearWatchmanOwnerMerge(item int64, lease time.Time) (bool, error)
 
 // NoteWatchmanOwnerMergeNotLanded records that the owner's "I merged it" found
 // nothing at at, and clears the pending gesture only when it still is served
-// (the token the pass read; the zero value clears nothing). It leaves
-// not_before and the state to the pass's following defer. False when the
-// lease is gone or the marker is not set.
+// (the token the pass read; the zero value clears nothing). A garbled card is
+// replaced by one holding only not_landed_at (the pass's next stamp fills the
+// facts). It leaves not_before and the state to the pass's following defer.
+// False when the lease is gone or the marker is not set.
 func (db *DB) NoteWatchmanOwnerMergeNotLanded(item int64, lease, at time.Time, served OwnerMergeAsk) (bool, error) {
-	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_card = json_set(owner_merge_card, '$.not_landed_at', ?),
+	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_card = CASE WHEN json_valid(owner_merge_card)
+			THEN json_set(owner_merge_card, '$.not_landed_at', ?1) ELSE json_object('not_landed_at', ?1) END,
 		owner_merge_ask = CASE WHEN `+ownerMergeAskIs+` THEN NULL ELSE owner_merge_ask END,
 		owner_merge_ask_at = CASE WHEN `+ownerMergeAskIs+` THEN NULL ELSE owner_merge_ask_at END
 		WHERE owner_merge_since IS NOT NULL AND owner_merge_card IS NOT NULL AND `+watchmanLeaseHeld,
@@ -211,13 +227,14 @@ func (db *DB) RequestWatchmanOwnerMergeCheck(item int64, ask string, now time.Ti
 	switch ask {
 	case "check":
 	case "settle":
-		extra = ` AND json_extract(owner_merge_card, '$.pr') = 0 AND json_extract(owner_merge_card, '$.not_landed_at') IS NOT NULL`
+		extra = ` AND json_valid(owner_merge_card) AND json_extract(owner_merge_card, '$.pr') = 0
+			AND json_extract(owner_merge_card, '$.not_landed_at') IS NOT NULL`
 	default:
 		return false, fmt.Errorf("owner-merge ask %q, want check or settle", ask)
 	}
 	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_ask = ?, owner_merge_ask_at = ?, not_before = ?
 		WHERE id = ? AND state IN ('queued', 'deciding') AND owner_merge_since IS NOT NULL`+extra,
-		ask, wmNanoTime(now), wmTime(now), item)
+		ask, ownerMergeToken(now), wmTime(now), item)
 	if err != nil {
 		return false, fmt.Errorf("requesting an owner-merge %s of watchman item %d: %w", ask, item, err)
 	}

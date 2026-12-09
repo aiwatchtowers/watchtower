@@ -14,8 +14,8 @@ CREATE TABLE watchman_project_settings (
 -- A merge item stopped at the owner-merge gate: since when (NULL = not
 -- waiting on the owner), the card's facts (JSON: pr, base, branch, title,
 -- has_ci, not_landed_at; cleared with the marker), the owner's gesture
--- (check | settle | NULL) and when he made it (sub-second UTC; with the
--- gesture it is the token a pass compares before it clears the gesture).
+-- (check | settle | NULL) with its token (UTC time + '#' + random hex, unique
+-- per write; a pass compares it for equality before it clears the gesture).
 ALTER TABLE watchman_items ADD COLUMN owner_merge_since TEXT;
 ALTER TABLE watchman_items ADD COLUMN owner_merge_card TEXT;
 ALTER TABLE watchman_items ADD COLUMN owner_merge_ask TEXT CHECK (owner_merge_ask IN ('check', 'settle'));

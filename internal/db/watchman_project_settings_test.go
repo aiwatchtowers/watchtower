@@ -94,17 +94,20 @@ func TestWatchmanSettings_LastSavedSubSecond(t *testing.T) {
 	putProjectSetting(t, d, a, "auto_merge", "umbrella", time.Date(2026, 12, 9, 10, 0, 0, 700_000_000, time.UTC))
 	assert.Equal(t, "umbrella", effective(t, d, c).LastSaved)
 
-	// The writers store the same sub-second form.
-	_, err := SetWatchmanProjectSetting(d, b, "auto_merge", "off")
+	// The writers store now in the same sub-second form.
+	_, err := SetWatchmanProjectSetting(d, b, "auto_merge", "off", time.Date(2026, 12, 9, 10, 0, 1, 100_000_000, time.UTC))
 	require.NoError(t, err)
-	_, err = SetWatchmanProjectSetting(d, a, "auto_merge", "all")
+	at2 := time.Date(2026, 12, 9, 10, 0, 1, 900_000_000, time.UTC)
+	_, err = SetWatchmanProjectSetting(d, a, "auto_merge", "all", at2)
 	require.NoError(t, err)
 	assert.Equal(t, "all", effective(t, d, c).LastSaved)
 	var at string
 	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_project_settings WHERE workbench_id = ?`, a).Scan(&at))
-	parsed, err := time.Parse(time.RFC3339Nano, at)
+	assert.Equal(t, "2026-12-09T10:00:01.900000000Z", at, "fixed-width, so the text sorts as the time")
+	applied, err := SetWatchmanProjectSettingIf(d, b, "auto_merge", "off", "umbrella", time.Date(2026, 12, 9, 10, 0, 2, 0, time.UTC))
 	require.NoError(t, err)
-	assert.Equal(t, wmNanoTime(parsed), at, "fixed-width, so the text sorts as the time")
+	require.True(t, applied)
+	assert.Equal(t, "umbrella", effective(t, d, c).LastSaved, "the If writer stamps its now too")
 }
 
 // A workbench that does not exist is an error, never the defaults (F3).
@@ -114,20 +117,21 @@ func TestWatchmanEffectiveSettings_NoWorkbench(t *testing.T) {
 	require.ErrorIs(t, err, ErrWorkbenchNotFound)
 }
 
-// The read and the write of a setting share one transaction on a *DB and a
-// *sql.DB too (codex#3).
+// Smoke test of the transaction paths (*sql.DB, *DB, rollback): it does not
+// prove the read and the write are atomic — SQLite's single writer makes a
+// deterministic two-writer test impractical here.
 func TestSetWatchmanProjectSetting_OwnTx(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	_, err := SetWatchmanProjectSetting(d.DB, wb, "auto_merge", "off")
+	_, err := SetWatchmanProjectSetting(d.DB, wb, "auto_merge", "off", ownerMergeNow)
 	require.NoError(t, err)
-	prev, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella")
+	prev, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella", ownerMergeNow)
 	require.NoError(t, err)
 	assert.Equal(t, "off", prev)
 	// A failed write rolls back with nothing half-done.
 	_, err = d.Exec(`CREATE TRIGGER wps_refuse BEFORE UPDATE ON watchman_project_settings BEGIN SELECT RAISE(ABORT, 'refused'); END`)
 	require.NoError(t, err)
-	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "all")
+	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "all", ownerMergeNow)
 	require.Error(t, err)
 	assert.Equal(t, "umbrella", effective(t, d, wb).Values["auto_merge"].Value)
 }
@@ -135,17 +139,17 @@ func TestSetWatchmanProjectSetting_OwnTx(t *testing.T) {
 func TestSetWatchmanProjectSetting_PrevAndUndo(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	prev, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "off")
+	prev, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "off", ownerMergeNow)
 	require.NoError(t, err)
 	assert.Empty(t, prev, "a first write has no previous value")
 	assert.Equal(t, WatchmanSetting{Value: "off", Source: "project"}, effective(t, d, wb).Values["auto_merge"])
 
-	prev, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella")
+	prev, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella", ownerMergeNow)
 	require.NoError(t, err)
 	assert.Equal(t, "off", prev)
 
 	// The undo of the first write writes back "" and deletes the row.
-	prev, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "")
+	prev, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "", ownerMergeNow)
 	require.NoError(t, err)
 	assert.Equal(t, "umbrella", prev)
 	assert.Equal(t, WatchmanSetting{Value: "all", Source: "default"}, effective(t, d, wb).Values["auto_merge"])
@@ -157,13 +161,13 @@ func TestSetWatchmanProjectSetting_PrevAndUndo(t *testing.T) {
 func TestSetWatchmanProjectSetting_RejectsUnknown(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	_, err := SetWatchmanProjectSetting(d, wb, "foo", "off")
+	_, err := SetWatchmanProjectSetting(d, wb, "foo", "off", ownerMergeNow)
 	require.Error(t, err)
-	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "maybe")
+	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "maybe", ownerMergeNow)
 	require.Error(t, err)
-	_, err = SetWatchmanProjectSetting(d, wb, "foo", "")
+	_, err = SetWatchmanProjectSetting(d, wb, "foo", "", ownerMergeNow)
 	require.Error(t, err)
-	_, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "", "maybe")
+	_, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "", "maybe", ownerMergeNow)
 	require.Error(t, err)
 	var n int
 	require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM watchman_project_settings`).Scan(&n))
@@ -173,31 +177,31 @@ func TestSetWatchmanProjectSetting_RejectsUnknown(t *testing.T) {
 func TestSetWatchmanProjectSettingIf_StaleRefused(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	_, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella")
+	_, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella", ownerMergeNow)
 	require.NoError(t, err)
-	applied, err := SetWatchmanProjectSettingIf(d, wb, "auto_merge", "off", "all")
+	applied, err := SetWatchmanProjectSettingIf(d, wb, "auto_merge", "off", "all", ownerMergeNow)
 	require.NoError(t, err)
 	assert.False(t, applied)
 	assert.Equal(t, "umbrella", effective(t, d, wb).Values["auto_merge"].Value)
 
 	// The undo whose line is current applies; an undo to "" deletes the row.
-	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "umbrella", "off")
+	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "umbrella", "off", ownerMergeNow)
 	require.NoError(t, err)
 	assert.True(t, applied)
 	assert.Equal(t, "off", effective(t, d, wb).Values["auto_merge"].Value)
-	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "umbrella", "")
+	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "umbrella", "", ownerMergeNow)
 	require.NoError(t, err)
 	assert.False(t, applied, "stale undo of a delete")
-	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "off", "")
+	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "off", "", ownerMergeNow)
 	require.NoError(t, err)
 	assert.True(t, applied)
 	assert.Equal(t, "default", effective(t, d, wb).Values["auto_merge"].Source)
 
 	// expect "" = no row: an insert only while there is none.
-	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "", "off")
+	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "", "off", ownerMergeNow)
 	require.NoError(t, err)
 	assert.True(t, applied)
-	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "", "umbrella")
+	applied, err = SetWatchmanProjectSettingIf(d, wb, "auto_merge", "", "umbrella", ownerMergeNow)
 	require.NoError(t, err)
 	assert.False(t, applied)
 	assert.Equal(t, "off", effective(t, d, wb).Values["auto_merge"].Value)
@@ -206,8 +210,8 @@ func TestSetWatchmanProjectSettingIf_StaleRefused(t *testing.T) {
 func TestWatchmanSettings_LastWriteWinsPerKey(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
-	for _, v := range []string{"off", "all", "umbrella"} {
-		_, err := SetWatchmanProjectSetting(d, wb, "auto_merge", v)
+	for i, v := range []string{"off", "all", "umbrella"} {
+		_, err := SetWatchmanProjectSetting(d, wb, "auto_merge", v, ownerMergeNow.Add(time.Duration(i)*time.Second))
 		require.NoError(t, err)
 	}
 	assert.Equal(t, WatchmanSetting{Value: "umbrella", Source: "project"}, effective(t, d, wb).Values["auto_merge"])
@@ -220,9 +224,9 @@ func TestWatchmanSettings_CascadeOnWorkbenchDelete(t *testing.T) {
 	d := openTestDB(t)
 	wb := newTestWorkbench(t, d)
 	keep := newTestWorkbench(t, d)
-	_, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "off")
+	_, err := SetWatchmanProjectSetting(d, wb, "auto_merge", "off", ownerMergeNow)
 	require.NoError(t, err)
-	_, err = SetWatchmanProjectSetting(d, keep, "auto_merge", "umbrella")
+	_, err = SetWatchmanProjectSetting(d, keep, "auto_merge", "umbrella", ownerMergeNow)
 	require.NoError(t, err)
 	_, err = d.Exec(`DELETE FROM projects WHERE id = ?`, wb)
 	require.NoError(t, err)
@@ -238,12 +242,14 @@ func TestSetWatchmanProjectSetting_InTx(t *testing.T) {
 	wb := newTestWorkbench(t, d)
 	tx, err := d.Begin()
 	require.NoError(t, err)
-	_, err = SetWatchmanProjectSetting(tx, wb, "auto_merge", "off")
+	_, err = SetWatchmanProjectSetting(tx, wb, "auto_merge", "off", ownerMergeNow)
 	require.NoError(t, err)
 	require.NoError(t, tx.Rollback())
 	assert.Equal(t, "default", effective(t, d, wb).Values["auto_merge"].Source)
 }
 
+// Smoke test of created/id/via; it does not prove the RETURNING path closes
+// the insert race (no deterministic two-writer test on SQLite here).
 func TestAddWatchmanExtraLimit_CreatedAndVia(t *testing.T) {
 	d := openTestDB(t)
 	id, created, err := d.AddWatchmanExtraLimit("command", "terraform apply", "chat")

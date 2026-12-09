@@ -171,7 +171,8 @@ func validWatchmanWrite(key, value string) error {
 // deletes the row (the default returns). prev is the stored value before ("" =
 // no row), what an undo writes back. The read and the write share one
 // transaction: q's own when it is a *sql.Tx, else a new BEGIN IMMEDIATE one.
-func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string) (prev string, err error) {
+// now stamps updated_at.
+func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string, now time.Time) (prev string, err error) {
 	if err := validWatchmanWrite(key, value); err != nil {
 		return "", err
 	}
@@ -189,7 +190,7 @@ func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string) 
 		} else {
 			_, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
 				ON CONFLICT(workbench_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-				workbenchID, key, value, wmNanoTime(time.Now()))
+				workbenchID, key, value, wmNanoTime(now))
 		}
 		if err != nil {
 			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
@@ -203,21 +204,22 @@ func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string) 
 }
 
 // inTx runs fn in one transaction: q itself when it is a *sql.Tx (the
-// caller's), else a new one on q's *DB or *sql.DB (BEGIN IMMEDIATE, see
-// db.Open). Any other Querier is refused rather than run without one.
+// caller's), (*DB).WithTx on a *DB, else a new one on a *sql.DB (BEGIN
+// IMMEDIATE, see db.Open). Any other Querier is refused rather than run
+// without one.
 func inTx(q Querier, fn func(Querier) error) error {
-	var begin func() (*sql.Tx, error)
+	var sqlDB *sql.DB
 	switch q := q.(type) {
 	case *sql.Tx:
 		return fn(q)
 	case *DB:
-		begin = q.Begin
+		return q.WithTx(func(tx *sql.Tx) error { return fn(tx) })
 	case *sql.DB:
-		begin = q.Begin
+		sqlDB = q
 	default:
 		return fmt.Errorf("no transaction on a %T", q)
 	}
-	tx, err := begin()
+	tx, err := sqlDB.Begin()
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
 	}
@@ -231,12 +233,12 @@ func inTx(q Querier, fn func(Querier) error) error {
 // SetWatchmanProjectSettingIf writes value only while the stored value is
 // still expect ("" = no row; value "" deletes it) — an undo that must not
 // overwrite a newer change (D8). applied is false when it was not expect.
-func SetWatchmanProjectSettingIf(q Querier, workbenchID int64, key, expect, value string) (applied bool, err error) {
+func SetWatchmanProjectSettingIf(q Querier, workbenchID int64, key, expect, value string, now time.Time) (applied bool, err error) {
 	if err := validWatchmanWrite(key, value); err != nil {
 		return false, err
 	}
 	ctx := context.Background()
-	now := wmNanoTime(time.Now())
+	stamp := wmNanoTime(now)
 	var res sql.Result
 	switch {
 	case expect == "" && value == "":
@@ -248,13 +250,13 @@ func SetWatchmanProjectSettingIf(q Querier, workbenchID int64, key, expect, valu
 		return n == 0, nil
 	case expect == "":
 		res, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT(workbench_id, key) DO NOTHING`, workbenchID, key, value, now)
+			ON CONFLICT(workbench_id, key) DO NOTHING`, workbenchID, key, value, stamp)
 	case value == "":
 		res, err = q.ExecContext(ctx, `DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = ? AND value = ?`,
 			workbenchID, key, expect)
 	default:
 		res, err = q.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
-			WHERE workbench_id = ? AND key = ? AND value = ?`, value, now, workbenchID, key, expect)
+			WHERE workbench_id = ? AND key = ? AND value = ?`, value, stamp, workbenchID, key, expect)
 	}
 	if err != nil {
 		return false, fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)

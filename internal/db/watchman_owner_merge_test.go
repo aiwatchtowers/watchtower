@@ -1,6 +1,7 @@
 package db
 
 import (
+	"regexp"
 	"testing"
 	"time"
 
@@ -55,6 +56,14 @@ func stamped(t *testing.T, d *DB, it *WatchmanItem, card OwnerMergeCard) {
 	require.True(t, ok)
 }
 
+// isToken asserts tok is a gesture of ask made at when: the stamp, then a
+// random suffix that makes every write's token unique.
+func isToken(t *testing.T, tok OwnerMergeAsk, ask string, when time.Time) {
+	t.Helper()
+	assert.Equal(t, ask, tok.Ask)
+	assert.Regexp(t, `^`+regexp.QuoteMeta(wmNanoTime(when))+`#[0-9a-f]{16}$`, tok.At)
+}
+
 var taskCard = OwnerMergeCard{Base: "feature/billing", Branch: "wt/42-x", Title: "Task", HasCI: true}
 
 func TestNoteWatchmanMergeCall_LeaseLostVsRefused(t *testing.T) {
@@ -66,14 +75,14 @@ func TestNoteWatchmanMergeCall_LeaseLostVsRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, MergeCallLeaseLost, res)
 
-	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "off")
+	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "off", ownerMergeNow)
 	require.NoError(t, err)
 	res, err = d.NoteWatchmanMergeCall(it.ID, *it.LeaseUntil, mark, []string{"all"})
 	require.NoError(t, err)
 	assert.Equal(t, MergeCallRefused, res)
 	assert.Empty(t, readItem(t, d, it.ID).Error, "a refused call leaves the error column alone")
 
-	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella")
+	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "umbrella", ownerMergeNow)
 	require.NoError(t, err)
 	res, err = d.NoteWatchmanMergeCall(it.ID, *it.LeaseUntil, mark, []string{"all"})
 	require.NoError(t, err)
@@ -82,7 +91,7 @@ func TestNoteWatchmanMergeCall_LeaseLostVsRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, MergeCallMarked, res, "a task into its umbrella")
 
-	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "")
+	_, err = SetWatchmanProjectSetting(d, wb, "auto_merge", "", ownerMergeNow)
 	require.NoError(t, err)
 	res, err = d.NoteWatchmanMergeCall(it.ID, *it.LeaseUntil, mark, []string{"all"})
 	require.NoError(t, err)
@@ -234,7 +243,7 @@ func TestRequestWatchmanOwnerMergeCheck_RaceWithPass(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	gesture := readItem(t, d, it.ID).OwnerMergeAsk
-	assert.Equal(t, OwnerMergeAsk{Ask: "check", At: wmNanoTime(at(11))}, gesture)
+	isToken(t, gesture, "check", at(11))
 
 	// The pass read no ask: its not-landed write leaves the gesture.
 	ok, err = d.NoteWatchmanOwnerMergeNotLanded(it.ID, *it.LeaseUntil, at(12), none)
@@ -304,7 +313,7 @@ func TestRequestWatchmanOwnerMergeCheck_SameVerbRetapDuringPass(t *testing.T) {
 
 	it = releaseLease(t, d, at(5))
 	served := it.OwnerMergeAsk
-	require.Equal(t, OwnerMergeAsk{Ask: "check", At: wmNanoTime(at(5))}, served)
+	isToken(t, served, "check", at(5))
 	ok, err = d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(6))
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -312,7 +321,7 @@ func TestRequestWatchmanOwnerMergeCheck_SameVerbRetapDuringPass(t *testing.T) {
 	ok, err = d.NoteWatchmanOwnerMergeNotLanded(it.ID, *it.LeaseUntil, at(7), served)
 	require.NoError(t, err)
 	require.True(t, ok)
-	assert.Equal(t, OwnerMergeAsk{Ask: "check", At: wmNanoTime(at(6))}, readItem(t, d, it.ID).OwnerMergeAsk, "the re-tap survives")
+	isToken(t, readItem(t, d, it.ID).OwnerMergeAsk, "check", at(6)) // the re-tap survives
 	_, ok, err = d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, taskCard, served, at(17), at(7))
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -418,4 +427,77 @@ func TestOwnerMergeAskCheck(t *testing.T) {
 	require.Error(t, err)
 	_, err = d.Exec(`UPDATE watchman_items SET owner_merge_ask = 'settle' WHERE id = ?`, it.ID)
 	require.NoError(t, err)
+}
+
+// Two taps of one verb at the same clock value are two gestures: the pass
+// that served the first does not clear the second (codex#3).
+func TestRequestWatchmanOwnerMergeCheck_SameNowUniqueToken(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	stamped(t, d, it, taskCard)
+	ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(5))
+	require.NoError(t, err)
+	require.True(t, ok)
+	it = releaseLease(t, d, at(5))
+	served := it.OwnerMergeAsk
+	ok, err = d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(5))
+	require.NoError(t, err)
+	require.True(t, ok)
+	second := readItem(t, d, it.ID).OwnerMergeAsk
+	isToken(t, second, "check", at(5))
+	assert.NotEqual(t, served, second)
+	ok, err = d.NoteWatchmanOwnerMergeNotLanded(it.ID, *it.LeaseUntil, at(6), served)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, second, readItem(t, d, it.ID).OwnerMergeAsk)
+}
+
+// A garbled card does not stop the not-landed write: the result is recorded
+// on a fresh card and the served gesture cleared.
+func TestNoteWatchmanOwnerMergeNotLanded_GarbledCard(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	stamped(t, d, it, taskCard)
+	ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "check", at(5))
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = d.Exec(`UPDATE watchman_items SET owner_merge_card = '{not json' WHERE id = ?`, it.ID)
+	require.NoError(t, err)
+	it = releaseLease(t, d, at(5))
+	ok, err = d.NoteWatchmanOwnerMergeNotLanded(it.ID, *it.LeaseUntil, at(6), it.OwnerMergeAsk)
+	require.NoError(t, err)
+	require.True(t, ok)
+	got := readItem(t, d, it.ID)
+	require.NotNil(t, got.OwnerMergeCard)
+	assert.Equal(t, wmTime(at(6)), got.OwnerMergeCard.NotLandedAt)
+	assert.Equal(t, none, got.OwnerMergeAsk)
+}
+
+// Settle on a garbled card is refused, not an SQL error.
+func TestRequestWatchmanOwnerMergeCheck_SettleGarbledCard(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	stamped(t, d, it, taskCard)
+	_, err := d.Exec(`UPDATE watchman_items SET owner_merge_card = '{not json' WHERE id = ?`, it.ID)
+	require.NoError(t, err)
+	ok, err := d.RequestWatchmanOwnerMergeCheck(it.ID, "settle", at(5))
+	require.NoError(t, err)
+	assert.False(t, ok)
+	assert.Equal(t, none, readItem(t, d, it.ID).OwnerMergeAsk)
+}
+
+// A stored card that is JSON but does not decode (a wrongly typed field)
+// loses its not_landed_at with the rewrite: only a card read whole carries it
+// forward (codex#2).
+func TestNoteWatchmanOwnerMerge_UndecodableCardDropsNotLanded(t *testing.T) {
+	d := openTestDB(t)
+	_, it := leasedMergeItem(t, d)
+	stamped(t, d, it, taskCard)
+	_, err := d.Exec(`UPDATE watchman_items SET owner_merge_card = '{"pr":"seven","not_landed_at":"2026-12-09T10:05:00Z"}' WHERE id = ?`, it.ID)
+	require.NoError(t, err)
+	it = releaseLease(t, d, at(10))
+	_, ok, err := d.NoteWatchmanOwnerMerge(it.ID, *it.LeaseUntil, taskCard, none, at(20), at(10))
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, taskCard, *readItem(t, d, it.ID).OwnerMergeCard)
 }
