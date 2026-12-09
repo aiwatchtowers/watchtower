@@ -14,7 +14,7 @@ text: The phone keeps your latest chats; one reopens at once with **as of** unde
 area: iphone
 level: next
 kind: tip
-since: next
+since: 0.30.3
 -->
 
 The phone gets no terminal output. The Mac sends the session's dialog only while the screen is open and five minutes after, refreshing it every few seconds while the agent works. You see your lines, the agent's text and Watchtower's notes, no tool calls; the newest 300 entries, with **N earlier messages — open on the tower** above them.

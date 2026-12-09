@@ -15,7 +15,7 @@ text: Write a workbench's **Goal** in Settings → Profile → Watchman; every s
 area: development
 level: power
 kind: feature
-since: next
+since: 0.30.3
 -->
 
 The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. A failed save shows why and keeps your text. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
