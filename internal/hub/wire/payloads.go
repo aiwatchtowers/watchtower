@@ -146,6 +146,14 @@ type HeartbeatAccount struct {
 	Status string `json:"status"`
 }
 
+// HeartbeatStamp is the heartbeat's copy in a relay phone's mailbox (#2771,
+// record and kind "heartbeat", sealed hub → phone): only the stamp of the
+// data zone's Heartbeat, so a phone that reads its mailbox's tail first learns
+// the Mac is alive before it catches the data tail up.
+type HeartbeatStamp struct {
+	UpdatedAt Time `json:"updated_at"`
+}
+
 // Heartbeat is the hub's liveness record (record name "heartbeat").
 type Heartbeat struct {
 	UpdatedAt     Time               `json:"updated_at"`

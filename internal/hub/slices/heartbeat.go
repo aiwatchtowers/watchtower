@@ -100,6 +100,20 @@ type heartbeatSource struct {
 
 func (*heartbeatSource) Kind() Kind { return KindHeartbeat }
 
+// HeartbeatStamper is what HeartbeatSource's source also is: the UpdatedAt of
+// the heartbeat it built last, for the copy in each relay phone's mailbox
+// (#2771).
+type HeartbeatStamper interface {
+	Stamped() time.Time
+}
+
+// Stamped is the UpdatedAt of the payload built last (zero before the first).
+func (h *heartbeatSource) Stamped() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.stamped
+}
+
 func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

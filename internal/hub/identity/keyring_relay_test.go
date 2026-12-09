@@ -866,6 +866,48 @@ func TestPhoneEpochIsTheAckedEpochWhileRetained(t *testing.T) {
 	}
 }
 
+// PhoneHeldEpoch names the current epoch for a phone with no offer, and for
+// one that offered a key its acked epoch while it is current or retained,
+// nothing otherwise, whatever keys the current epoch holds for the phone
+// (#2771: a Kit with ephemeral state waits on an epoch it does not hold).
+func TestPhoneHeldEpochIsTheAckedOneWhileItSeals(t *testing.T) {
+	st := openStore(t)
+	c := newClock()
+	k := newKeyring(t, st, c)
+	setTransport(t, st, "relay")
+	p := linkRelayPhone(t, st, 0x12)
+	dev := func() state.Device { d, _, _ := st.Device(p.id.String()); return d }
+	ack := func(e uint32) {
+		t.Helper()
+		if err := st.WithTx(context.Background(), func(tx *sql.Tx) error { return state.AckEpoch(tx, p.id.String(), e) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	held := func(wantEpoch uint32, wantOK bool, why string) {
+		t.Helper()
+		e, ok, err := k.PhoneHeldEpoch(dev())
+		if err != nil || ok != wantOK || e != wantEpoch {
+			t.Fatalf("%s: epoch %d ok %v err %v, want %d %v", why, e, ok, err, wantEpoch, wantOK)
+		}
+	}
+	held(1, true, "no offer: static, the current epoch")
+	p.offer(t, st, 1)
+	held(0, false, "offer, no ack read")
+	ack(1)
+	held(1, true, "offer with the current epoch acked")
+	if err := k.Rotate(ReasonManual); err != nil { // epoch 2, keys for the offer
+		t.Fatal(err)
+	}
+	held(1, true, "acked epoch retained")
+	if err := k.Rotate(ReasonManual); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(PreviousEpochGrace)
+	held(0, false, "acked epoch past retention")
+	ack(3)
+	held(3, true, "acked the current epoch again")
+}
+
 // countingErasure counts the secure_delete transactions and checkpoints the
 // erasure issues.
 func countingErasure(t *testing.T) (secureDeletes, checkpoints *int) {
