@@ -1063,7 +1063,8 @@ final class OwnerAsksViewModel {
     /// drawer's answer, a Quick ask's tap or Reply (spec 2026-10-10 Part
     /// 9.1) and the phone's answer (mobile POC spec §6.2), PROJ-12: the
     /// answer as it would be stored (`OwnerAskAnswer.normalized`; a draft's
-    /// comes back unchanged), the guarded write, then `SessionLineDelivery`.
+    /// comes back unchanged), the guarded write, then `SessionLineDelivery`
+    /// into the session the row names at the write (not the card's).
     /// Nothing is written while an answer to it is running (`busy`), for an
     /// answer Go's reader would refuse (`invalid`, the reason in
     /// `answerErrors`), for an ask no longer open (`notOpen`: the
@@ -1092,8 +1093,11 @@ final class OwnerAsksViewModel {
             answerErrors[askID] = "This answer cannot be sent: \(problem.message)"
             return .invalid(problem.message)
         }
+        // The session the row names at the write, not the card's: a stall
+        // restart may have carried the ask to its replacement meanwhile.
+        let sessionAtWrite: Int64?
         do {
-            try await dbPool.write { db in
+            sessionAtWrite = try await dbPool.write { db in
                 try OwnerAskQueries.answer(db, askID: askID, projectID: projectID, with: answer)
             }
         } catch AskAnswerError.notOpen {
@@ -1111,13 +1115,13 @@ final class OwnerAsksViewModel {
         var delivery = Delivery.noSession
         // Never typed, held or queued for an automation's ask, whatever
         // session it names (Go files it with none).
-        if let sessionID = ask.sessionID, ask.automationRunID == nil {
+        if let sessionID = sessionAtWrite, ask.automationRunID == nil {
             delivery = await lineDelivery.deliverLine(line, key: .ask(askID), sessionID: sessionID) { [weak self] event in
                 self?.heldAnswerTried(event, askID: askID, sessionID: sessionID)
             }
         }
         answerNotices[askID] = .delivered(delivery)
-        if delivery != .noSession, let sessionID = ask.sessionID {
+        if delivery != .noSession, let sessionID = sessionAtWrite {
             showHint(delivery, sessionID: sessionID)
             if drawerAskIDs[projectID] == askID { closeDrawer(projectID: projectID) }
             onDelivered?(projectID, sessionID, delivery)

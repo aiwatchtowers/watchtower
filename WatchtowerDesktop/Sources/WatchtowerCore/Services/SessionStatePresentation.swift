@@ -94,6 +94,43 @@ package enum SessionStatePresentation {
         }
     }
 
+    /// The session strip's status chip (spec 2026-12-09
+    /// workbench-header-compact §3): a word or two beside the glyph — the
+    /// full caption is the chip's tooltip and accessibility label.
+    package static func shortCaption(for state: State) -> String {
+        switch state.kind {
+        case .working: "Working"
+        case .background: backgroundShort(state)
+        case .waitingOnAsk: state.oldestAskID.map { "Ask #\($0)" } ?? "Waiting for you"
+        case .readyToCheck:
+            (state.asksAreOnlyReviews ? "Review" : "Check") + (state.oldestAskID.map { " #\($0)" } ?? "")
+        case .needsApproval: "Approval"
+        case .specReview: state.specReviewRound > 0 ? "Spec · round \(state.specReviewRound)" : "Spec review"
+        case .finished: "Finished"
+        case .stopped: "Idle"
+        case .subSessionsWorking: "Sub-sessions"
+        case .failed: "Error"
+        case .running: "Running"
+        case .notStarted: "Not running"
+        }
+    }
+
+    private static func backgroundShort(_ state: State) -> String {
+        switch (state.backgroundAgents, state.backgroundShells) {
+        case (1, _): "1 agent"
+        case (2..., _): "\(state.backgroundAgents) agents"
+        case (_, 1): "1 task"
+        case (_, 2...): "\(state.backgroundShells) tasks"
+        default: "Agents"
+        }
+    }
+
+    /// The chip's tooltip: the full caption, then why a session is not
+    /// watched.
+    package static func chipHelp(for state: State) -> String {
+        [caption(for: state), watchIssueHelp(for: state)].compactMap(\.self).joined(separator: "\n")
+    }
+
     /// A parent whose turn ended while its sub-sessions work (PROJ-11,
     /// spec 2026-11-18 §6.5); Go's hub caption is the same.
     package static let subSessionsWorkingCaption = "Sub-sessions working"

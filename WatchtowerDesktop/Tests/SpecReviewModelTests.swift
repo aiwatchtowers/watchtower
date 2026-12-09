@@ -9,17 +9,17 @@ import WatchtowerChatText
 
 @MainActor
 final class SpecReviewModelTests: XCTestCase {
-    private var pool: DatabasePool!
+    var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
-    private var runner: FakeCLIRunner!
-    private var askID: Int64 = 0
+    var runner: FakeCLIRunner!
+    var askID: Int64 = 0
     private var asks: OwnerAsksViewModel!
-    private var projectID: Int64 = 0
+    var projectID: Int64 = 0
     /// The AI services' call counts on Observation, for `waitUntil`.
     private var aiCounters: [CallCountingAI] = []
 
-    private let snapshot = "# Title\nIntro text\n## Behaviour\nMuting lasts twenty-four hours\n"
+    let snapshot = "# Title\nIntro text\n## Behaviour\nMuting lasts twenty-four hours\n"
 
     override func setUpWithError() throws {
         // Whether a thread reads the reviewer's folder is the provider's
@@ -50,7 +50,7 @@ final class SpecReviewModelTests: XCTestCase {
         """
     }
 
-    private func setRow(status: String, result: String = "") throws {
+    func setRow(status: String, result: String = "") throws {
         let id = askID
         try pool.write { d in
             try d.execute(sql: """
@@ -447,7 +447,7 @@ final class SpecReviewModelTests: XCTestCase {
     }
 
     /// A review ask with questions: Send and Approve say why they are off
-    /// until the questions are answered (on Meaning), then the answer
+    /// until the questions are answered (on Summary), then the answer
     /// carries the picks.
     func testReviewAskWithQuestionsIsAnsweredFromTheScreen() async throws {
         let id = askID
@@ -460,7 +460,7 @@ final class SpecReviewModelTests: XCTestCase {
         let model = try await makeModel()
         await model.load()
         XCTAssertTrue(model.hasQuestions)
-        XCTAssertEqual(model.answerBlocker, "Answer the ask's questions on Meaning first")
+        XCTAssertEqual(model.answerBlocker, "Answer the ask's questions on Summary first")
         asks.editDraft(askID) { $0.picks["q1"] = ChatQuestionAnswer.Entry(labels: ["Yes"]) }
         XCTAssertNil(model.answerBlocker)
         let sent = await model.approve()
@@ -666,7 +666,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// Waits until `condition` holds, re-checking on every change of the
     /// observable state it reads and on every AI call — no deadline.
-    private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
+    func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
         let counters = aiCounters
         await untilObserved {
             counters.forEach { _ = $0.count }
@@ -691,7 +691,7 @@ final class SpecReviewModelTests: XCTestCase {
     }
 
     /// Every kind of card one review can hold.
-    private func kindsResultJSON() -> String {
+    func kindsResultJSON() -> String {
         let end = snapshot.utf8.count
         return """
         {"summary":"s","chapters":[{"key":"ch:0","heading":"Title","start":0,"end":19},
@@ -720,7 +720,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// A model with the app's embedded chats over `ai`; the same chats on
     /// every call, as the app's center (a new screen keeps them).
-    private func makeThreadModel(
+    func makeThreadModel(
         _ ai: ScriptedAIService,
         threads: SpecReviewThreadCenter? = nil,
         sleep: @escaping (Duration) async throws -> Void = { _ in try await parkUntilTaskCancelled() },
@@ -745,7 +745,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// A thread on `ag:2` with one exchange in it (the owner's question and
     /// `reply`), its turn ended.
-    private func discussedModel(
+    func discussedModel(
         _ ai: ScriptedAIService,
         reply: String = "It holds.",
         threads: SpecReviewThreadCenter? = nil,
@@ -758,8 +758,8 @@ final class SpecReviewModelTests: XCTestCase {
         await model.load()
         let threads = try XCTUnwrap(model.threads)
         threads.open("ag:2")
-        await waitUntil { model.threadEngine("ag:2") != nil }
-        XCTAssertTrue(threads.send("ag:2", "Why per channel?"))
+        await waitUntil { model.threadEngine("ag:2") != nil && model.threadStates["ag:2"]?.preparing == nil }
+        guard threads.send("ag:2", "Why per channel?") else { XCTFail("send refused"); throw CancellationError() }
         await waitUntil { ai.calls.count == 1 }
         ai.emit(.text(reply), .turnComplete(reply), .done)
         ai.finish()
@@ -935,6 +935,682 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertTrue(model.threadContent("bs:gone").isOrphaned)
     }
 
+    /// The whole document's thread and a current chapter's (keyed by its
+    /// heading) are live items; a chapter the re-run renamed leaves its
+    /// thread under "From the previous run" (spec 2026-12-08 §4).
+    func testDocumentAndChapterThreadsAreItems() async throws {
+        try setRow(status: "done", result: kindsResultJSON())
+        let current = SpecReviewThreadKey.chapterKey(heading: "Behaviour")
+        let renamed = SpecReviewThreadKey.chapterKey(heading: "Old behaviour")
+        for (key, title) in [(SpecReviewThreadKey.documentKey, "The whole document"), (current, "Behaviour"),
+                             (renamed, "Old behaviour")] {
+            let conversation = try await SpecReviewThreadSurface.conversationID(
+                workbenchID: projectID, rootAskID: askID, itemKey: key, title: title, dbPool: pool)
+            try await pool.write { d in
+                try d.execute(sql: """
+                    INSERT INTO chat_messages (conversation_id, role, text, created_at, status) VALUES (?, 'user', 'Why?', 0, 'complete')
+                    """, arguments: [conversation])
+            }
+        }
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        XCTAssertFalse(model.isOrphanedItem(SpecReviewThreadKey.documentKey))
+        XCTAssertFalse(model.isOrphanedItem(current))
+        XCTAssertTrue(model.isOrphanedItem(renamed))
+        XCTAssertEqual(model.orphanThreads, [SpecReviewOrphanThread(key: renamed, title: "Old behaviour")])
+        XCTAssertEqual(model.threadContent(SpecReviewThreadKey.documentKey).persistedMessageCount, 1)
+        XCTAssertEqual(model.threadContent(current).persistedMessageCount, 1)
+    }
+
+    /// A chapter's thread opened while the review is queued has no data and
+    /// takes no turns; once the result brings its chapter it is opened again
+    /// with `thread-context` fetched (spec 2026-12-08 §4).
+    func testChapterThreadOpenedBeforeTheResultIsFetchedOnceCurrent() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.chapterKey(heading: "Behaviour")
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        XCTAssertTrue(model.isOrphanedItem(key), "no result: no chapters")
+        XCTAssertFalse(model.isOrphanedItem(SpecReviewThreadKey.documentKey), "the document needs no result")
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        model.threadShown(key) // drawn on screen
+        await waitUntil { model.threadStates[key]?.context != nil }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        XCTAssertFalse(runner.invocations.contains(fetch), "an orphan fetches nothing")
+        XCTAssertEqual(model.threadStates[key]?.context?.isOrphaned(), true)
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        XCTAssertFalse(model.isOrphanedItem(key))
+        await waitUntil { model.threadStates[key]?.context?.data == "data" }
+        XCTAssertTrue(runner.invocations.contains(fetch))
+        XCTAssertEqual(model.threadStates[key]?.context?.isOrphaned(), false)
+        XCTAssertNotNil(model.threadEngine(key))
+    }
+
+    /// The document's thread read before the result reads `thread-context`
+    /// again once the result is here, in the same conversation.
+    func testDocumentThreadReadBeforeTheResultIsReadAgainWithIt() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.documentKey
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        try XCTUnwrap(model.threads).open(key)
+        model.threadShown(key) // drawn on screen
+        await waitUntil { model.threadStates[key]?.context != nil }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
+        XCTAssertEqual(model.threadStates[key]?.fetchedFor, model.row?.resultFingerprint, "read with no result")
+        let conversation = model.threadStates[key]?.conversationID
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        await waitUntil {
+            model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
+        }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
+        XCTAssertEqual(model.threadStates[key]?.conversationID, conversation, "the conversation is kept")
+        XCTAssertNotNil(model.threadEngine(key))
+    }
+
+    /// Re-run reviewer: a context read with the previous result is read
+    /// again once the new result is stored.
+    func testThreadReadsAgainAfterARerunStoresANewResult() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "done", result: resultJSON())
+        let key = SpecReviewThreadKey.documentKey
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        try XCTUnwrap(model.threads).open(key)
+        model.threadShown(key) // drawn on screen
+        await waitUntil { model.threadStates[key]?.context != nil }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        await waitUntil {
+            model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
+        }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "the new run's data")
+    }
+
+    /// The result lands while the thread replies; a plain reply (no block,
+    /// so no `loadThreads`) still leaves the thread refreshed once it ends.
+    func testStaleThreadIsReadAgainAfterAPlainReply() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.documentKey
+        let ai = ScriptedAIService()
+        let model = try await makeThreadModel(ai)
+        await model.load()
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        model.threadShown(key) // drawn on screen
+        await waitUntil { model.threadEngine(key) != nil && model.threadStates[key]?.preparing == nil }
+        guard threads.send(key, "Does it cover a full disk?") else { return XCTFail("send refused") }
+        await waitUntil { ai.calls.count == 1 }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1, "not while it replies")
+        ai.emit(.text("No."), .turnComplete("No."), .done)
+        ai.finish()
+        await waitUntil {
+            model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
+        }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
+    }
+
+    /// A thread not on screen is not woken by a re-run's new result: it
+    /// reads again when it is opened.
+    func testFoldedThreadIsReadAgainOnlyWhenOpened() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "done", result: resultJSON())
+        let key = SpecReviewThreadKey.documentKey
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        await waitUntil { model.threadStates[key]?.context != nil }
+        threads.hide(key) // folded, not drawn
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load()
+        XCTAssertNotNil(model.threadStates[key]?.context, "left as it was")
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1, "not woken")
+
+        threads.open(key)
+        await waitUntil {
+            model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
+        }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again on opening")
+    }
+
+    /// The race: the thread's turn waits in the queue when the result lands
+    /// (the after-turn wait is scheduled), and Stop withdraws it, firing
+    /// `onTurnDropped`, before the wait runs. The wait must not park for a
+    /// next turn that never comes: the thread is still read again. (An
+    /// unconditional waiter hangs here.)
+    func testTurnEndedBeforeTheWaitStillRefreshes() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.documentKey
+        let gate = EmbeddedStreamGate(limit: 1)
+        XCTAssertTrue(gate.tryAcquire(UUID()), "another chat holds the only slot")
+        let pool = try XCTUnwrap(pool)
+        let ai = ScriptedAIService()
+        threadCenter = EmbeddedChatCenter(gate: gate) { spec, gate in
+            guard case .database(let conversationID) = spec.persistence else { preconditionFailure("database chat") }
+            return EmbeddedChatEngine(spec: spec, store: DatabaseEmbeddedChatStore(dbPool: pool, conversationID: conversationID),
+                                      aiService: ai, gate: gate)
+        }
+        let model = try await makeThreadModel(ai)
+        await model.load()
+        let threads = try XCTUnwrap(model.threads)
+        threads.open(key)
+        model.threadShown(key)
+        await waitUntil { model.threadEngine(key) != nil && model.threadStates[key]?.preparing == nil }
+        guard threads.send(key, "Does it cover a full disk?") else { return XCTFail("send refused") }
+        await waitUntil { model.threadEngine(key)?.isQueued == true }
+
+        try setRow(status: "done", result: kindsResultJSON())
+        await model.load() // queued, so busy: the wait is scheduled, not run
+        XCTAssertEqual(model.threadStates[key]?.refreshAfterTurn, true)
+        threads.stop(key) // withdrawn now: onTurnDropped fires before the wait listens
+        XCTAssertEqual(model.threadEngine(key)?.isBusy, false)
+        await waitUntil {
+            model.threadStates[key]?.context != nil && model.threadStates[key]?.fetchedFor == model.row?.resultFingerprint
+        }
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
+        XCTAssertEqual(ai.calls.count, 0, "the withdrawn turn never ran")
+    }
+
+    /// Fix on a folded thread read with the previous run's result: the
+    /// thread reads the new result before the conclusion turn starts.
+    func testFixOnAFoldedStaleThreadReadsTheNewResultFirst() async throws {
+        let ai = ScriptedAIService()
+        let model = try await discussedModel(ai)
+        model.hideThread("ag:2")
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=ag:2"]
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
+
+        try setRow(status: "done", result: kindsResultJSON() + " ") // a re-run's new result
+        await model.load()
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1, "folded: not woken")
+
+        let fixing = Task { await model.fix(key: "ag:2") }
+        await waitUntil { ai.calls.count == 2 }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again before the turn")
+        XCTAssertEqual(model.threadStates["ag:2"]?.fetchedFor, model.row?.resultFingerprint)
+        ai.emit(.text("Make it per user."), .turnComplete("Make it per user."), .done)
+        ai.finish()
+        await fixing.value
+    }
+
+    // MARK: - One reading per thread: Fix, the owner's send and the author's follow-up join it
+
+    func threadFetch(_ key: String) -> [String] {
+        ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+    }
+
+    /// An author question on `key`'s thread, as Go stores it: open, or
+    /// answered with `answer`.
+    func addQuestion(key: String, answer: String? = nil) throws {
+        let id = askID
+        let thread = SpecReviewThreadKey.contextID(workbenchID: projectID, rootAskID: askID, itemKey: key)
+        try pool.write { d in
+            try d.execute(sql: """
+                INSERT INTO spec_review_questions (ask_id, thread, item_key, question, answer, state, created_at)
+                VALUES (?, ?, ?, 'Per user?', ?, ?, '2026-11-08T10:00:00Z')
+                """, arguments: [id, thread, key, answer ?? "", answer == nil ? "open" : "answered"])
+        }
+    }
+
+    func answerQuestions(_ answer: String) throws {
+        try pool.write { d in
+            try d.execute(sql: "UPDATE spec_review_questions SET state = 'answered', answer = ?", arguments: [answer])
+        }
+    }
+
+    /// Fix pressed while the shown thread reads the re-run's result (its
+    /// context cleared, the fetch in flight): Fix waits for that reading
+    /// instead of failing with "the thread could not be opened".
+    func testFixDuringAThreadRefreshWaitsForIt() async throws {
+        let ai = ScriptedAIService()
+        let model = try await discussedModel(ai)
+        model.threadShown("ag:2")
+        let park = FetchPark()
+        let fetch = threadFetch("ag:2")
+        runner.onRun = { args in if args == fetch { await park.hold() } }
+
+        try setRow(status: "done", result: kindsResultJSON() + " ") // a re-run's new result
+        await model.load() // shown and idle: read again now
+        await waitUntil { park.parked }
+        XCTAssertNil(model.threadStates["ag:2"]?.context, "mid-read")
+        let fixing = Task { await model.fix(key: "ag:2") }
+        await waitUntil { model.fixDrafts["ag:2"]?.isDrafting == true }
+        park.open()
+        // Bounded by what it watches: a failed Fix ends drafting.
+        await waitUntil { ai.calls.count == 2 || model.fixDrafts["ag:2"]?.isDrafting == false }
+        XCTAssertEqual(ai.calls.count, 2, "the conclusion turn ran")
+        XCTAssertEqual(model.threadStates["ag:2"]?.fetchedFor, model.row?.resultFingerprint)
+        ai.emit(.text("Make it per user."), .turnComplete("Make it per user."), .done)
+        ai.finish()
+        await fixing.value
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.text, "Make it per user.")
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.couldNotDraft, false)
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2)
+    }
+
+    /// Fix on a folded stale thread whose author answered meanwhile: the
+    /// reading registers the thread, its follow-up turn runs first, and the
+    /// conclusion is drafted after it — never sent into a busy thread.
+    func testFixAfterAnAuthorAnswerLetsTheFollowUpRunFirst() async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(pool)
+        let threads = SpecReviewThreadCenter(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner(stdout: Data("1".utf8))),
+                                             delivery: SessionLineDelivery(terminalCenter: nil), pollInterval: .seconds(3600))
+        defer { threads.stop() }
+        let model = try await discussedModel(ai, threads: threads)
+        model.hideThread("ag:2")
+        try addQuestion(key: "ag:2", answer: "Per channel")
+        try setRow(status: "done", result: kindsResultJSON() + " ")
+        await model.load()
+
+        let fixing = Task { await model.fix(key: "ag:2") }
+        await waitUntil { ai.calls.count == 2 || model.fixDrafts["ag:2"]?.isDrafting == false }
+        XCTAssertTrue(ai.calls.last?.prompt.contains("The author answered your question") == true,
+                      "the follow-up runs first: \(ai.calls.last?.prompt ?? "none")")
+        ai.emit(.text("Then per channel."), .turnComplete("Then per channel."), .done)
+        ai.finish()
+        await waitUntil { ai.calls.count == 3 || model.fixDrafts["ag:2"]?.isDrafting == false }
+        XCTAssertTrue(ai.calls.last?.prompt.hasSuffix(SpecReviewModel.conclusionPrompt) == true, "then the conclusion")
+        ai.emit(.text("Keep it per channel."), .turnComplete("Keep it per channel."), .done)
+        ai.finish()
+        await fixing.value
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.text, "Keep it per channel.")
+    }
+
+    /// The author answers while a folded thread is busy and its context is
+    /// behind the new result: the follow-up waits for the turn, the thread is
+    /// read again though nobody shows it, and the follow-up then runs.
+    func testFollowUpOnAFoldedBusyStaleThreadIsDelivered() async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(pool)
+        let threads = SpecReviewThreadCenter(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner(stdout: Data("1".utf8))),
+                                             delivery: SessionLineDelivery(terminalCenter: nil), pollInterval: .seconds(3600))
+        defer { threads.stop() }
+        try addQuestion(key: "ag:2") // open: the center watches the thread
+        let model = try await discussedModel(ai, threads: threads)
+        let surface = try XCTUnwrap(model.threads)
+        guard surface.send("ag:2", "And per user?") else { return XCTFail("send refused") }
+        await waitUntil { ai.calls.count == 2 }
+        model.hideThread("ag:2") // folded while it replies
+        try setRow(status: "done", result: kindsResultJSON() + " ")
+        await model.load()
+        try answerQuestions("Per channel")
+        await threads.poll() // the answer lands: the thread is busy and stale
+        XCTAssertEqual(model.threadStates["ag:2"]?.refreshForDelivery, true)
+        XCTAssertEqual(ai.calls.count, 2, "not into the running turn")
+
+        ai.emit(.text("Maybe."), .turnComplete("Maybe."), .done)
+        ai.finish()
+        // Bounded: on a regression the thread ends idle with nothing pending.
+        await waitUntil {
+            ai.calls.count == 3 || (model.threadEngine("ag:2")?.isBusy == false
+                && model.threadStates["ag:2"]?.refreshAfterTurn == false && model.threadStates["ag:2"]?.preparing == nil)
+        }
+        XCTAssertEqual(ai.calls.count, 3, "the follow-up ran")
+        XCTAssertTrue(ai.calls.last?.prompt.contains("The author answered your question") == true)
+        XCTAssertEqual(model.threadStates["ag:2"]?.fetchedFor, model.row?.resultFingerprint, "with the new result")
+        ai.emit(.text("Per channel then."), .turnComplete("Per channel then."), .done)
+        ai.finish()
+        await model.threadEngine("ag:2")?.finished()
+    }
+
+    /// The owner's question right after a re-run, before the thread read
+    /// the new result: it is not sent against the old context; the reading
+    /// starts, and the send goes through once it is done.
+    func testSendToAStaleThreadIsRefusedAndReadsAgain() async throws {
+        let ai = ScriptedAIService()
+        let model = try await discussedModel(ai)
+        let surface = try XCTUnwrap(model.threads)
+        let fetch = threadFetch("ag:2")
+        try setRow(status: "done", result: kindsResultJSON() + " ")
+        await model.load() // not drawn: not woken by the load
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 1)
+
+        XCTAssertFalse(surface.send("ag:2", "And per user?"), "refused: the context is behind")
+        XCTAssertEqual(ai.calls.count, 1)
+        // Bounded by what it watches: a send that went through starts a turn.
+        await waitUntil {
+            ai.calls.count == 2 || (model.threadStates["ag:2"]?.preparing == nil
+                && model.threadStates["ag:2"]?.fetchedFor == model.row?.resultFingerprint)
+        }
+        XCTAssertEqual(ai.calls.count, 1, "nothing sent against the old context")
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again")
+        guard surface.send("ag:2", "And per user?") else { return XCTFail("send refused") }
+        await waitUntil { ai.calls.count == 2 }
+        ai.emit(.text("No."), .turnComplete("No."), .done)
+        ai.finish()
+        await model.threadEngine("ag:2")?.finished()
+    }
+
+    /// The review failed: a thread's proposal cannot be added (no chapter
+    /// would show it, no mark would send it); the card says why and the
+    /// press adds nothing.
+    func testAddToReviewIsOffWhenTheReviewFailed() async throws {
+        let ai = ScriptedAIService()
+        let reply = """
+            It is missing.
+
+            ```watchtower-finding
+            {"kind": "missing", "severity": "minor", "title": "Ends at midnight", "text": "t", \
+            "quote": {"source": "document", "text": "Mute ends at midnight"}, "where": null}
+            ```
+            """
+        let model = try await discussedModel(ai, reply: reply)
+        XCTAssertTrue(model.canAddToReview)
+        try setRow(status: "failed")
+        await model.load()
+        XCTAssertFalse(model.canAddToReview)
+        guard case let .finding(_, shown)? = model.threadContent("ag:2").entries.last else {
+            return XCTFail("no proposal: \(model.threadContent("ag:2").entries.map(\.id))")
+        }
+        XCTAssertEqual(shown.status, .refused(SpecReviewModel.noResultToAddTo))
+        let before = runner.invocations.count
+        await model.addToReview(shown, thread: "ag:2")
+        XCTAssertFalse(runner.invocations.dropFirst(before).contains { $0.contains("add-finding") }, "nothing sent to Go")
+        let card = try SpecReviewProposedFindingCard(finding: shown) {}.inspect()
+        XCTAssertNoThrow(try card.find(text: SpecReviewModel.noResultToAddTo))
+        XCTAssertThrowsError(try card.find(button: "Add to review"))
+    }
+
+    /// Add to review is on only where an added finding reaches the owner's
+    /// marks: a review still running, or a done one with a result to show it
+    /// in — not a done row whose result is empty or unreadable.
+    func testAddToReviewNeedsARunningReviewOrAResult() async throws {
+        let model = try await makeModel()
+        let cases: [(status: String, result: String, can: Bool)] = [
+            ("queued", "", true), ("running", "", true), ("done", kindsResultJSON(), true),
+            ("done", "", false), ("done", "{not json", false), ("failed", "", false), ("skipped", "", false)
+        ]
+        for item in cases {
+            try setRow(status: item.status, result: item.result)
+            await model.load()
+            XCTAssertEqual(model.canAddToReview, item.can, "\(item.status) \(item.result.prefix(9))")
+        }
+    }
+
+    /// Fix on a thread discussed earlier that this drawer never opened (the
+    /// ask reopened, the thread folded): the thread is read, and the
+    /// conclusion drafted.
+    func testFixOnAThreadThisDrawerNeverOpenedDraftsTheConclusion() async throws {
+        let ai = ScriptedAIService()
+        let earlier = try await discussedModel(ai)
+        earlier.hideThread("ag:2")
+        let model = try await makeThreadModel(ai)
+        await model.load()
+        XCTAssertNil(model.threadStates["ag:2"], "not opened in this drawer")
+        guard model.threadContent("ag:2").persistedMessageCount == 2 else { return XCTFail("no thread on the card") }
+        let fixing = Task { await model.fix(key: "ag:2") }
+        // Bounded by what it watches: a failed Fix ends drafting.
+        await waitUntil { ai.calls.count == 2 || model.fixDrafts["ag:2"]?.isDrafting == false }
+        XCTAssertTrue(ai.calls.last?.prompt.hasSuffix(SpecReviewModel.conclusionPrompt) == true, "the conclusion turn ran")
+        ai.emit(.text("Make it per user."), .turnComplete("Make it per user."), .done)
+        ai.finish()
+        await fixing.value
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.text, "Make it per user.")
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.couldNotDraft, false)
+    }
+
+    /// Fix on a folded thread whose chat the idle sweep let go: the chat is
+    /// made again — read again first when a re-run made it stale — and the
+    /// conclusion drafted.
+    func testFixOnASweptThreadBringsItBackAndDrafts() async throws {
+        try await fixOnASweptThread(stale: false)
+    }
+
+    func testFixOnASweptStaleThreadReadsItAgainAndDrafts() async throws {
+        try await fixOnASweptThread(stale: true)
+    }
+
+    private func fixOnASweptThread(stale: Bool) async throws {
+        let ai = ScriptedAIService()
+        let model = try await discussedModel(ai)
+        model.hideThread("ag:2")
+        let chatKey = try XCTUnwrap(model.threadStates["ag:2"]?.chatKey)
+        threadCenter?.release(chatKey) // the idle sweep
+        XCTAssertNil(model.threadEngine("ag:2"))
+        if stale { try setRow(status: "done", result: kindsResultJSON() + " ") }
+        await model.load() // the thread's message count: Fix drafts only on a card with a thread
+        guard model.threadContent("ag:2").persistedMessageCount == 2 else { return XCTFail("no thread on the card") }
+        let fixing = Task { await model.fix(key: "ag:2") }
+        await waitUntil { ai.calls.count == 2 || model.fixDrafts["ag:2"]?.isDrafting == false }
+        XCTAssertTrue(ai.calls.last?.prompt.hasSuffix(SpecReviewModel.conclusionPrompt) == true, "the conclusion turn ran")
+        XCTAssertEqual(runner.invocations.filter { $0 == threadFetch("ag:2") }.count, stale ? 2 : 1)
+        XCTAssertEqual(model.threadStates["ag:2"]?.fetchedFor, model.row?.resultFingerprint)
+        ai.emit(.text("Make it per user."), .turnComplete("Make it per user."), .done)
+        ai.finish()
+        await fixing.value
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.text, "Make it per user.")
+    }
+
+    /// Once the chat is back, Send is refused until its registration's pass (maybe a follow-up) is done.
+    func testOwnerSendWaitsForTheRegistrationPass() async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(pool)
+        let threads = SpecReviewThreadCenter(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner(stdout: Data("1".utf8))),
+                                             delivery: SessionLineDelivery(terminalCenter: nil), pollInterval: .seconds(3600))
+        defer { threads.stop() }
+        let model = try await discussedModel(ai, threads: threads)
+        try addQuestion(key: "ag:2") // Go's row (id 1) for the question filed below, open
+        let thread = SpecReviewThreadKey.contextID(workbenchID: projectID, rootAskID: askID, itemKey: "ag:2")
+        await threads.askAuthor(askID: askID, sessionID: nil, itemKey: "ag:2", thread: thread, question: "Per user?")
+        try answerQuestions("Only per channel.") // stored; no poll yet
+        model.threadShown("ag:2")
+        let park = FetchPark() // the registration's pass parks after the chat is installed
+        threads.beforeThreadRead = { _ in await park.hold() }
+        try setRow(status: "done", result: kindsResultJSON() + " ")
+        await model.load() // drawn: read again, then its registration's pass
+        await waitUntil { park.parked }
+        XCTAssertEqual(model.threadStates["ag:2"]?.isOpening, false, "the context is read; only the pass runs")
+        let surface = try XCTUnwrap(model.threads)
+        guard !surface.send("ag:2", "And per user?") else { park.open(); return XCTFail("refused until the pass is done") }
+        park.open()
+        await waitUntil { model.threadStates["ag:2"]?.preparing == nil }
+        XCTAssertFalse(model.threadContent("ag:2").isReading)
+        await waitUntil { ai.calls.count == 2 }
+        XCTAssertTrue(ai.calls[1].prompt.contains("Only per channel."), "the pass sent the author's answer first")
+        ai.emit(.text("Per channel."), .turnComplete("Per channel."), .done)
+        ai.finish()
+        await waitUntil { model.threadEngine("ag:2")?.isBusy == false } // the follow-up turn ended
+        guard surface.send("ag:2", "And per user?") else { return XCTFail("send refused") }
+        await waitUntil { ai.calls.count == 3 }
+        ai.emit(.text("No."), .turnComplete("No."), .done)
+        ai.finish()
+        await model.threadEngine("ag:2")?.finished()
+    }
+
+    /// A chat made again after the idle sweep — the thread unfolded, or
+    /// drawn again — is a reading until its registration's pass is done:
+    /// Send is blocked meanwhile, so an author's follow-up runs first. That pass reads this thread only:
+    /// another thread's line, parked on its way into a session, does not hold this thread's Send.
+    func testSendWaitsForTheRegistrationOfAnUnfoldedSweptThread() async throws {
+        try await sendAfterTheChatIsMadeAgain { $0.openThread("ag:2") }
+    }
+
+    func testSendWaitsForTheRegistrationOfASweptThreadDrawnAgain() async throws {
+        try await sendAfterTheChatIsMadeAgain { $0.threadShown("ag:2") }
+    }
+
+    private func sendAfterTheChatIsMadeAgain(_ bringBack: (SpecReviewModel) -> Void) async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(pool)
+        let delivery = GatedDelivery()
+        let threads = SpecReviewThreadCenter(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner(stdout: Data("1".utf8))),
+                                             delivery: delivery, pollInterval: .seconds(3600))
+        defer { threads.stop() }
+        let model = try await discussedModel(ai, threads: threads)
+        model.hideThread("ag:2")
+        threadCenter?.release(try XCTUnwrap(model.threadStates["ag:2"]?.chatKey)) // the idle sweep
+        XCTAssertNil(model.threadEngine("ag:2"))
+        try addQuestion(key: "bs:1") // Go's row for another thread's question
+        let other = SpecReviewThreadKey.contextID(workbenchID: projectID, rootAskID: askID, itemKey: "bs:1")
+        let (ask, center) = (askID, threads)
+        let asking = Task { await center.askAuthor(askID: ask, sessionID: 1, itemKey: "bs:1", thread: other, question: "Per user?") }
+        await waitUntil { delivery.waiting == 1 } // its line is parked on its way into the session
+        bringBack(model) // the chat is made again; its registration's pass runs
+        XCTAssertNotNil(model.threadEngine("ag:2"), "the chat is back")
+        XCTAssertTrue(model.threadContent("ag:2").isReading, "Send is blocked")
+        let surface = try XCTUnwrap(model.threads)
+        XCTAssertFalse(surface.send("ag:2", "And per user?"), "refused until the pass is done")
+        XCTAssertEqual(ai.calls.count, 1)
+        // Done — or, the defect, parked typing the other thread's line too.
+        await waitUntil { model.threadStates["ag:2"]?.preparing == nil || delivery.waiting > 1 }
+        XCTAssertEqual(delivery.waiting, 1, "the pass typed nothing")
+        let sent = surface.send("ag:2", "And per user?")
+        delivery.open()
+        await asking.value
+        guard sent else { return XCTFail("send refused while another thread's line was parked") }
+        await waitUntil { ai.calls.count == 2 }
+        ai.emit(.text("No."), .turnComplete("No."), .done)
+        ai.finish()
+        await model.threadEngine("ag:2")?.finished()
+    }
+
+    /// Fix in a new drawer — the ask after a re-run — while the thread
+    /// still replies to the earlier one: this drawer's context goes in only
+    /// once that turn ended, so its question is filed against the earlier
+    /// ask; then the conclusion is drafted.
+    func testFixInANewDrawerWaitsForTheEarlierTurn() async throws {
+        let ai = ScriptedAIService()
+        let pool = try XCTUnwrap(pool)
+        let filing = RecordingFiling()
+        let threads = SpecReviewThreadCenter(dbPool: pool, cli: filing,
+                                             delivery: SessionLineDelivery(terminalCenter: nil), pollInterval: .seconds(3600))
+        defer { threads.stop() }
+        let earlier = try await discussedModel(ai, threads: threads)
+        let earlierAsk = askID
+        guard try XCTUnwrap(earlier.threads).send("ag:2", "And per user?") else { return XCTFail("send refused") }
+        await waitUntil { ai.calls.count == 2 }
+
+        let (project, snapshot) = (projectID, snapshot)
+        askID = try await pool.write { d in
+            let id = try TestDatabase.insertOwnerAsk(d, projectID: project, kind: "review", docPath: "spec.md")
+            try d.execute(sql: "UPDATE owner_asks SET doc_snapshot = ?, previous_ask_id = ? WHERE id = ?",
+                          arguments: [snapshot, earlierAsk, id])
+            return id
+        }
+        try setRow(status: "done", result: kindsResultJSON())
+        let model = try await makeThreadModel(ai, threads: threads)
+        await model.load()
+        XCTAssertEqual(model.rootAskID, earlierAsk, "the same thread")
+        guard model.threadContent("ag:2").persistedMessageCount > 0 else { return XCTFail("no thread on the card") }
+        let fixing = Task { await model.fix(key: "ag:2") }
+        await waitUntil {
+            model.threadStates["ag:2"]?.waitsForOtherTurn == true || model.threadStates["ag:2"]?.context != nil
+        }
+        XCTAssertNil(model.threadStates["ag:2"]?.context, "not installed while the earlier turn runs")
+
+        let reply = "Maybe.\n\n```watchtower-ask-author\n{\"question\": \"Per user?\"}\n```"
+        ai.emit(.text(reply), .turnComplete(reply), .done)
+        ai.finish()
+        await waitUntil { ai.calls.count == 3 || model.fixDrafts["ag:2"]?.isDrafting == false }
+        XCTAssertTrue(ai.calls.last?.prompt.hasSuffix(SpecReviewModel.conclusionPrompt) == true, "the conclusion turn ran")
+        await waitUntil { !filing.askIDs.isEmpty }
+        XCTAssertEqual(filing.askIDs, [earlierAsk], "filed against the ask its turn started on")
+        ai.emit(.text("Per user."), .turnComplete("Per user."), .done)
+        ai.finish()
+        await fixing.value
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.text, "Per user.")
+    }
+
+    /// Fix times out while the thread is still being read: the conclusion
+    /// is given up, and the reading that ends later starts no turn.
+    func testATimedOutFixNeverDraftsLater() async throws {
+        let ai = ScriptedAIService()
+        let earlier = try await discussedModel(ai)
+        earlier.hideThread("ag:2")
+        let sleeps = HandOpenedSleeps()
+        let model = try await makeThreadModel(ai) { _ in await sleeps.sleep() }
+        await model.load()
+        guard model.threadContent("ag:2").persistedMessageCount == 2 else { return XCTFail("no thread on the card") }
+        let park = FetchPark()
+        let fetch = threadFetch("ag:2")
+        runner.onRun = { args in if args == fetch { await park.hold() } }
+        let fixing = Task { await model.fix(key: "ag:2") }
+        await waitUntil { park.parked }
+        await sleeps.untilCalled(1) // the conclusion's timeout
+        sleeps.open()
+        await fixing.value
+        XCTAssertEqual(model.fixDrafts["ag:2"]?.couldNotDraft, true, "given up")
+        XCTAssertTrue(model.draftingConclusions.contains("ag:2"), "the cancelled work still waits for the read")
+
+        park.open()
+        // Bounded by what it watches: a conclusion that ran anyway is a call.
+        await waitUntil { ai.calls.count == 2 || !model.draftingConclusions.contains("ag:2") }
+        XCTAssertEqual(ai.calls.count, 1, "no conclusion turn after the timeout")
+    }
+
+    /// Each chapter carries its thread key, hashed once by the model; Other
+    /// has none.
+    func testChaptersCarryTheirThreadKeys() async throws {
+        try setRow(status: "done", result: resultJSON())
+        let model = try await makeModel()
+        await model.load()
+        let keys = Dictionary(uniqueKeysWithValues: model.chapters.map { ($0.key, $0.threadKey) })
+        XCTAssertEqual(keys["ch:0"], SpecReviewThreadKey.chapterKey(heading: "Title"))
+        XCTAssertEqual(keys["ch:1"], SpecReviewThreadKey.chapterKey(heading: "Behaviour"))
+        XCTAssertEqual(keys[SpecReviewChapterVM.otherKey], "")
+    }
+
+    /// The last poll brings the result while the thread is being opened:
+    /// what was read is read again before the thread is published (no poll
+    /// follows to refresh it).
+    func testResultArrivingWhileAThreadOpensIsReadAgain() async throws {
+        runner = FakeCLIRunner(stdout: Data("data".utf8))
+        try setRow(status: "queued")
+        let key = SpecReviewThreadKey.documentKey
+        let model = try await makeThreadModel(ScriptedAIService())
+        await model.load()
+        let pool = try XCTUnwrap(pool)
+        let id = askID
+        let result = kindsResultJSON()
+        runner.onRun = { _ in
+            guard await model.row?.result == nil else { return }
+            try? await pool.write { d in
+                try d.execute(sql: "UPDATE spec_reviews SET status = 'done', result = ? WHERE ask_id = ?",
+                              arguments: [result, id])
+            }
+            await model.load() // the poll lands mid-fetch
+        }
+        try XCTUnwrap(model.threads).open(key)
+        let fetch = ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
+        await waitUntil { model.threadStates[key]?.context != nil }
+        XCTAssertEqual(runner.invocations.filter { $0 == fetch }.count, 2, "read again with the result")
+        XCTAssertEqual(model.threadStates[key]?.fetchedFor, model.row?.resultFingerprint)
+    }
+
+    /// The composer's unsent words are the screen's: a thread drawn again
+    /// (the status page giving way to the result) shows them.
+    func testThreadDraftOutlivesItsView() async throws {
+        let model = try await makeThreadModel(ScriptedAIService())
+        let threads = try XCTUnwrap(model.threads)
+        threads.setDraft(SpecReviewThreadKey.documentKey, "Does it cover a full disk?")
+        XCTAssertEqual(try XCTUnwrap(model.threads).draft(SpecReviewThreadKey.documentKey), "Does it cover a full disk?")
+        XCTAssertEqual(threads.draft("hd:49a25f9feefa"), "")
+        threads.setDraft(SpecReviewThreadKey.documentKey, "")
+        XCTAssertNil(model.threadDrafts[SpecReviewThreadKey.documentKey], "sent or cleared: gone")
+    }
+
     private func assertSentConclusion(verdict: OwnerAskAnswer.Verdict) async throws {
         let answer = try OwnerAskAnswer.decode(try await storedAnswer())
         XCTAssertEqual(answer.verdict, verdict)
@@ -1084,20 +1760,20 @@ final class SpecReviewModelTests: XCTestCase {
         let first = try await makeThreadModel(ai, threads: threads)
         await first.load()
         try XCTUnwrap(first.threads).open("ag:2")
-        await waitUntil { first.threadEngine("ag:2") != nil }
+        await waitUntil { first.threadEngine("ag:2") != nil && first.threadStates["ag:2"]?.preparing == nil }
         XCTAssertTrue(first.threadContent("ag:2").isOpen)
 
         let reopened = try await makeThreadModel(ai, threads: threads)
         await reopened.load()
         XCTAssertTrue(reopened.threadContent("ag:2").isOpen)
-        await waitUntil { reopened.threadEngine("ag:2") != nil }
+        await waitUntil { reopened.threadEngine("ag:2") != nil && reopened.threadStates["ag:2"]?.preparing == nil }
         try XCTUnwrap(reopened.threads).hide("ag:2")
         let third = try await makeThreadModel(ai, threads: threads)
         await third.load()
         XCTAssertFalse(third.threadContent("ag:2").isOpen, "Hide folds it for next time too")
     }
 
-    private var threadCenter: EmbeddedChatCenter?
+    var threadCenter: EmbeddedChatCenter?
 
     func testDiscussRunsOnTheReviewersDataAndShowsTheBlocks() async throws {
         runner = FakeCLIRunner(stdout: Data("```document\nMuting lasts twenty-four hours\n```".utf8))
@@ -1109,14 +1785,14 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertFalse(model.threadContent("ag:2").isOpen)
 
         threads.open("ag:2")
-        await waitUntil { model.threadStates["ag:2"]?.context != nil }
+        await waitUntil { model.threadStates["ag:2"]?.context != nil && model.threadStates["ag:2"]?.preparing == nil }
         XCTAssertEqual(runner.invocations.last,
                        ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=ag:2"])
         XCTAssertTrue(model.threadContent("ag:2").isOpen)
         threads.open("ag:2")
         XCTAssertEqual(runner.invocations.count, 1, "the data is fetched once")
 
-        XCTAssertTrue(threads.send("ag:2", "Why per channel?"))
+        guard threads.send("ag:2", "Why per channel?") else { return XCTFail("send refused") }
         await waitUntil { ai.calls.count == 1 }
         let call = try XCTUnwrap(ai.calls.first)
         XCTAssertEqual(call.toolMode?.surface, "main", "a `main` tool-mode chat on claude (spec 2026-12-03 §1, D2)")
@@ -1173,7 +1849,7 @@ final class SpecReviewModelTests: XCTestCase {
         let center = try XCTUnwrap(threadCenter)
         threads.shown("ag:2")
         threads.open("ag:2")
-        await waitUntil { model.threadEngine("ag:2") != nil }
+        await waitUntil { model.threadEngine("ag:2") != nil && model.threadStates["ag:2"]?.preparing == nil }
         let later = Date().addingTimeInterval(301)
 
         center.sweep(now: later)

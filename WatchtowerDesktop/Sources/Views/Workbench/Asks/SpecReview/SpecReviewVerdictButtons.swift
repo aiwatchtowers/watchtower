@@ -16,7 +16,7 @@ struct SpecReviewVerdictButtons: View {
             if let blocker {
                 Text(blocker).font(.caption).foregroundStyle(Tone.warning).lineLimit(2)
                 if SpecReviewPresentation.showsGoToMeaning(row: model.row, hasQuestions: model.hasQuestions) {
-                    Button("Go to Meaning") { model.phase = .meaning }.buttonStyle(.kitQuiet)
+                    Button("Go to Summary") { model.phase = .meaning }.buttonStyle(.kitQuiet)
                 }
             }
             if model.isAnswering { ProgressView().controlSize(.small) }

@@ -81,6 +81,30 @@ final class PushLaunchSocketTests: XCTestCase {
         XCTAssertEqual(bed.sockets.mostOpenAtOnce, 1)
     }
 
+    /// #2758: a pull of many pages shows each stored page while the rest still downloads, through the transport's page
+    /// handler the session registers at its start. Sockets are refused, so every read goes over the gated HTTPS.
+    func testAStoredPageShowsWhileThePullStillReads() async throws {
+        let gate = DataPageGate()
+        let bed = try await Bed.make(self, on: .relay, relayHTTP: gate.wrap) { _ in NoSocketDialer() }
+        addTeardownBlock { gate.release() }
+        let session = try bed.session()
+        await session.waitForBoot()
+        var limits = bed.fake.limits
+        limits.changesPageBytes = 1
+        bed.fake.limits = limits
+        try await bed.publishBriefings(["first", "second"], on: .relay)
+
+        gate.holdSecondPage()
+        let fetch = Task { await session.refresh(.pull) }
+        try await poll({ gate.isHolding }, "the pull asked for its second page")
+        try await poll({ self.has(bed, session, "first") }, "the first page is on screen while the pull waits")
+        XCTAssertFalse(has(bed, session, "second"))
+
+        gate.release()
+        _ = await fetch.value
+        XCTAssertTrue(has(bed, session, "second"), "the rest lands at the pull's end")
+    }
+
     func testAForegroundLaunchConnectsAsToday() async throws {
         let bed = try await Bed.make(self, on: .relay)
         let session = try bed.session()
@@ -267,5 +291,73 @@ private final class DataReadGate: @unchecked Sendable {
         func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
             try await inner.get(url, to: file, maxBytes: maxBytes, headers: headers)
         }
+    }
+}
+
+/// The relay's HTTP with a data zone's second page read held, once armed, until `release()` (#2758).
+private final class DataPageGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads: Int?
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    var isHolding: Bool { lock.withLock { waiter != nil } }
+
+    func wrap(_ inner: any RelayHTTP) -> any RelayHTTP {
+        Wrapped(inner: inner, gate: self)
+    }
+
+    /// The next data-zone read passes; the one after it waits.
+    func holdSecondPage() {
+        lock.withLock { reads = 0 }
+    }
+
+    func release() {
+        let parked = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            released = true
+            defer { waiter = nil }
+            return waiter
+        }
+        parked?.resume()
+    }
+
+    fileprivate func asking(_ body: Data) async {
+        guard let request = try? Relay_V1_Request(serializedBytes: body), case .changes(let changes)? = request.op,
+              changes.zone.hasPrefix("data/") else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let parked = lock.withLock {
+                guard let count = reads, !released else { return false }
+                reads = count + 1
+                guard count == 1 else { return false }
+                waiter = continuation
+                return true
+            }
+            if !parked { continuation.resume() }
+        }
+    }
+
+    private struct Wrapped: RelayHTTP {
+        let inner: any RelayHTTP
+        let gate: DataPageGate
+
+        func post(_ url: URL, body: Data, headers: [String: String]) async throws -> (status: Int, body: Data) {
+            await gate.asking(body)
+            return try await inner.post(url, body: body, headers: headers)
+        }
+
+        func put(_ url: URL, file: URL, headers: [String: String]) async throws -> Int {
+            try await inner.put(url, file: file, headers: headers)
+        }
+
+        func get(_ url: URL, to file: URL, maxBytes: Int64, headers: [String: String]) async throws -> Int {
+            try await inner.get(url, to: file, maxBytes: maxBytes, headers: headers)
+        }
+    }
+}
+
+/// A relay socket that never opens: every op goes over HTTPS.
+private struct NoSocketDialer: RelaySocketDialer {
+    func dial(_ url: URL, headers: [String: String]) async throws -> any RelaySocket {
+        throw URLError(.cannotConnectToHost)
     }
 }
