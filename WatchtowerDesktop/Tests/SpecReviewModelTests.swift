@@ -1416,14 +1416,14 @@ final class SpecReviewModelTests: XCTestCase {
         await threads.askAuthor(askID: askID, sessionID: nil, itemKey: "ag:2", thread: thread, question: "Per user?")
         try answerQuestions("Only per channel.") // stored; no poll yet
         model.threadShown("ag:2")
-        let park = FetchPark(), fetch = threadFetch("ag:2") // the reading parks before its pass
-        runner.onRun = { args in if args == fetch { await park.hold() } }
+        let park = FetchPark() // the registration's pass parks after the chat is installed
+        threads.beforeThreadRead = { _ in await park.hold() }
         try setRow(status: "done", result: kindsResultJSON() + " ")
         await model.load() // drawn: read again, then its registration's pass
         await waitUntil { park.parked }
-        XCTAssertTrue(model.threadContent("ag:2").isReading, "Send is blocked")
+        XCTAssertEqual(model.threadStates["ag:2"]?.isOpening, false, "the context is read; only the pass runs")
         let surface = try XCTUnwrap(model.threads)
-        XCTAssertFalse(surface.send("ag:2", "And per user?"), "refused until the pass is done")
+        guard !surface.send("ag:2", "And per user?") else { park.open(); return XCTFail("refused until the pass is done") }
         park.open()
         await waitUntil { model.threadStates["ag:2"]?.preparing == nil }
         XCTAssertFalse(model.threadContent("ag:2").isReading)

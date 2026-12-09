@@ -124,8 +124,14 @@ final class SpecReviewThreadCenter {
     @ObservationIgnored private var pendingNotices: [String: [String]] = [:]
     /// Threads with a question being filed.
     @ObservationIgnored private var filing: Set<String> = []
-    /// A read error is logged once per streak of failures.
-    @ObservationIgnored private var failing = false
+    /// Threads told their read failed, until their own next successful
+    /// read: each thread hears of a streak once, whichever read (a poll or
+    /// `followUpNow`) failed first for it. Writers: both reads, on the main
+    /// actor; a success removes only the threads it read.
+    @ObservationIgnored private var failing: Set<String> = []
+    /// Tests only: runs before `followUpNow` reads, so a test can hold a
+    /// registration's pass with the chat already installed. nil in the app.
+    @ObservationIgnored var beforeThreadRead: (@MainActor (String) async -> Void)?
     /// Numbers each read of the questions, taken as it starts.
     @ObservationIgnored private var readCounter = 0
     /// The number of the read each thread's `questions` came from. Two
@@ -141,12 +147,21 @@ final class SpecReviewThreadCenter {
     @ObservationIgnored private var installed: [String: ObjectIdentifier] = [:]
     /// The chat each thread's context was last installed in, held weakly:
     /// Watchtower's lines (`tell`) go there whoever's context it runs on —
-    /// a line is no turn, so it needs no ownership; the idle sweep letting
-    /// the chat go sends them to `engines` or `pendingNotices` instead.
+    /// a line is no turn, so it needs no ownership. Used only while it is
+    /// still its center's loaded engine for its key: one the idle sweep let
+    /// go (maybe still draining) is never shown again, so its lines go to
+    /// `engines` or `pendingNotices` instead.
     @ObservationIgnored private var installedChats: [String: WeakChat] = [:]
 
     private struct WeakChat {
         weak var chat: EmbeddedChatEngine?
+        weak var chats: EmbeddedChatCenter?
+
+        /// The chat while its center still holds it for its key.
+        @MainActor var live: EmbeddedChatEngine? {
+            guard let chat, let loaded = chats?.loaded(chat.spec.key), loaded === chat else { return nil }
+            return chat
+        }
     }
 
     private struct PendingQuestion {
@@ -299,9 +314,11 @@ final class SpecReviewThreadCenter {
     /// A screen installed its context (`turns`) in `thread`'s chat, `chat`:
     /// Watchtower's lines for the thread go there from now on, the ones
     /// kept while no chat was known first.
-    func noteInstalled(thread: String, turns: SpecReviewThreadTurns, chat: EmbeddedChatEngine) {
+    func noteInstalled(
+        thread: String, turns: SpecReviewThreadTurns, chat: EmbeddedChatEngine, in chats: EmbeddedChatCenter
+    ) {
         installed[thread] = ObjectIdentifier(turns)
-        installedChats[thread] = WeakChat(chat: chat)
+        installedChats[thread] = WeakChat(chat: chat, chats: chats)
         for notice in pendingNotices.removeValue(forKey: thread) ?? [] { chat.appendLocal(role: "system", text: notice) }
     }
 
@@ -322,6 +339,7 @@ final class SpecReviewThreadCenter {
     /// the next poll reads it again.
     func followUpNow(thread: String) async {
         let readNumber = nextRead()
+        await beforeThreadRead?(thread)
         let rows: [SpecReviewQuestionRow]
         do {
             rows = try await dbPool.read { db in try SpecReviewThreadQueries.questions(db, threads: [thread]) }
@@ -329,10 +347,10 @@ final class SpecReviewThreadCenter {
             NSLog("SpecReviewThread: reading a thread's questions failed: %@", "\(error)")
             // Said in the thread at once (once per streak, as the poll does):
             // a registration's failed read shows now, not a poll later.
-            if !failing { tell(thread, Self.readFailedNotice(error.localizedDescription)) }
-            failing = true
+            if failing.insert(thread).inserted { tell(thread, Self.readFailedNotice(error.localizedDescription)) }
             return
         }
+        failing.remove(thread)
         guard publish(rows, thread: thread, read: readNumber) else { return }
         for row in rows where row.state != .open { followUp(row, in: rows) }
     }
@@ -373,14 +391,12 @@ final class SpecReviewThreadCenter {
         guard !threads.isEmpty else { return [] }
         do {
             let rows = try await dbPool.read { db in try SpecReviewThreadQueries.questions(db, threads: threads) }
-            failing = false
+            failing.subtract(threads)
             return rows
         } catch {
-            if !failing {
-                NSLog("SpecReviewThread: read failed: %@", "\(error)")
-                for thread in threads.sorted() { tell(thread, Self.readFailedNotice(error.localizedDescription)) }
-            }
-            failing = true
+            let fresh = threads.sorted().filter { failing.insert($0).inserted }
+            if !fresh.isEmpty { NSLog("SpecReviewThread: read failed: %@", "\(error)") }
+            for thread in fresh { tell(thread, Self.readFailedNotice(error.localizedDescription)) }
             return nil
         }
     }
@@ -390,7 +406,7 @@ final class SpecReviewThreadCenter {
     /// read-only thread's too) — else when a context is next installed or
     /// the thread next registers.
     private func tell(_ thread: String, _ notice: String) {
-        if let engine = installedChats[thread]?.chat ?? engines[thread]?() {
+        if let engine = installedChats[thread]?.live ?? engines[thread]?() {
             engine.appendLocal(role: "system", text: notice)
         } else {
             pendingNotices[thread, default: []].append(notice)

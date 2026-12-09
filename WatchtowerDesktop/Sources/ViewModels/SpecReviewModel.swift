@@ -1148,7 +1148,7 @@ extension SpecReviewModel {
               let conversationID = state.conversationID else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
         let chat = chats.engine(for: spec)
-        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, chat: chat)
+        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns, chat: chat, in: chats)
         guard let threadCenter, !context.isOrphaned() else { return nil }
         // A follow-up turn (an author's answer) never runs on a stale
         // context: the center gets no chat, the thread reads again, and its

@@ -159,7 +159,10 @@ final class SpecReviewThreadCenterTests: XCTestCase {
     }
 
     /// The thread's chat in `chats`, as a findings screen makes it.
-    private func engineMaker(_ chats: EmbeddedChatCenter) async throws -> @MainActor () -> EmbeddedChatEngine? {
+    private func engineMaker(
+        _ chats: EmbeddedChatCenter, item: String? = nil
+    ) async throws -> @MainActor () -> EmbeddedChatEngine? {
+        let item = item ?? self.item
         let conversation = try await SpecReviewThreadSurface.conversationID(
             workbenchID: project, rootAskID: askID, itemKey: item, title: "Mute is per channel", dbPool: pool)
         let context = SpecReviewThreadContext(workbenchID: project, rootAskID: askID, askID: askID, itemKey: item,
@@ -587,8 +590,8 @@ final class SpecReviewThreadCenterTests: XCTestCase {
         let make = try await engineMaker(chats)
         let engine = try XCTUnwrap(make())
         let (older, newer) = (SpecReviewThreadTurns(), SpecReviewThreadTurns())
-        center.noteInstalled(thread: thread, turns: older, chat: engine)
-        center.noteInstalled(thread: thread, turns: newer, chat: engine)
+        center.noteInstalled(thread: thread, turns: older, chat: engine, in: chats)
+        center.noteInstalled(thread: thread, turns: newer, chat: engine, in: chats)
         await center.register(thread: thread, turns: newer, engine: make)
         await center.register(thread: thread, turns: older) { nil } // late; its context is not installed
 
@@ -615,14 +618,69 @@ final class SpecReviewThreadCenterTests: XCTestCase {
         let make = try await engineMaker(chats)
         let engine = try XCTUnwrap(make())
         let (earlier, readOnly) = (SpecReviewThreadTurns(), SpecReviewThreadTurns())
-        center.noteInstalled(thread: thread, turns: earlier, chat: engine)
+        center.noteInstalled(thread: thread, turns: earlier, chat: engine, in: chats)
         await center.register(thread: thread, turns: earlier) { nil } // its context is no longer installed below
-        center.noteInstalled(thread: thread, turns: readOnly, chat: engine)
+        center.noteInstalled(thread: thread, turns: readOnly, chat: engine, in: chats)
         delivery.answers = [.typed]
         await askAuthor()
         await engine.finished()
         XCTAssertTrue(systemRows(engine).contains(SpecReviewThreadCenter.typedNotice))
         XCTAssertTrue(ai.calls.isEmpty, "a line, not a turn")
+    }
+
+    /// The thread's chat was installed, then let go by the center: a line
+    /// for the read-only thread waits and shows in the chat a reopen
+    /// installs, not in the released engine.
+    func testANoticeSkipsAnInstalledChatTheCenterLetGo() async throws {
+        let make = try await engineMaker(chats)
+        let released = try XCTUnwrap(make())
+        center.noteInstalled(thread: thread, turns: SpecReviewThreadTurns(), chat: released, in: chats)
+        chats.release(released.spec.key)
+        delivery.answers = [.typed]
+        await askAuthor()
+        await released.finished()
+        XCTAssertFalse(systemRows(released).contains(SpecReviewThreadCenter.typedNotice), "never shown again")
+
+        let reopened = try XCTUnwrap(make())
+        XCTAssertFalse(reopened === released)
+        center.noteInstalled(thread: thread, turns: SpecReviewThreadTurns(), chat: reopened, in: chats)
+        await reopened.finished()
+        XCTAssertTrue(systemRows(reopened).contains(SpecReviewThreadCenter.typedNotice))
+    }
+
+    /// A read failure is told once per thread per streak: `followUpNow`
+    /// failing for A does not silence a failing poll for B, A hears of it
+    /// once, and each thread's own good read ends its streak.
+    func testAReadFailureIsToldOncePerThread() async throws {
+        let (makeA, makeB) = (try await engineMaker(chats), try await engineMaker(chats, item: "bs:1"))
+        let other = SpecReviewThreadKey.contextID(workbenchID: project, rootAskID: askID, itemKey: "bs:1")
+        let (engineA, engineB) = (try XCTUnwrap(makeA()), try XCTUnwrap(makeB()))
+        await center.register(thread: thread, engine: makeA)
+        await center.register(thread: other, engine: makeB)
+        func failures(_ engine: EmbeddedChatEngine) async -> Int {
+            await engine.finished() // a line lands once its row is queued
+            return systemRows(engine).filter { $0.hasPrefix("Couldn't read the questions") }.count
+        }
+
+        try await renameQuestions(from: "spec_review_questions", to: "srq_away") // every read fails
+        await center.followUpNow(thread: thread)
+        await center.poll()
+        var (a, b) = (await failures(engineA), await failures(engineB))
+        XCTAssertEqual(a, 1, "A: once, from followUpNow")
+        XCTAssertEqual(b, 1, "B: its own notice, from the poll")
+
+        try await renameQuestions(from: "srq_away", to: "spec_review_questions")
+        await center.followUpNow(thread: thread) // A's streak ends; B's does not
+        try await renameQuestions(from: "spec_review_questions", to: "srq_away")
+        await center.poll()
+        (a, b) = (await failures(engineA), await failures(engineB))
+        XCTAssertEqual(a, 2, "a new streak for A")
+        XCTAssertEqual(b, 1, "B is still in its streak")
+        try await renameQuestions(from: "srq_away", to: "spec_review_questions")
+    }
+
+    private func renameQuestions(from: String, to: String) async throws {
+        try await pool.write { d in try d.execute(sql: "ALTER TABLE \(from) RENAME TO \(to)") }
     }
 
     // MARK: - Open threads
