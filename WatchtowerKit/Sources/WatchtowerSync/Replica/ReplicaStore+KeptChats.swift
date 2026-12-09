@@ -41,6 +41,17 @@ public struct KeptChat: Equatable, Sendable {
     public let keptAt: Date
 }
 
+/// A kept row's replay counter, read without opening it.
+public struct KeptChatStamp: Hashable, Sendable {
+    public let epoch: UInt32
+    public let seq: Int64
+
+    public init(epoch: UInt32, seq: Int64) {
+        self.epoch = epoch
+        self.seq = seq
+    }
+}
+
 extension ReplicaStore {
     /// Deleted-before-indexed envelopes waiting for `indexPending` to open them (see `stashDeletedUnindexed`).
     static let keptCandidatesTableSQL = """
@@ -105,6 +116,19 @@ extension ReplicaStore {
             recordName: recordName, payload: payload, epoch: epoch, seq: seq,
             keptAt: Date(timeIntervalSince1970: row["kept_at"])
         ))
+    }
+
+    /// The stamp of the kept copy `keptChat(recordName:from:)` would open, without opening it (no key lookup, no
+    /// signature check, no decryption); nil for none or a row past `KeptChats.maxAge`. A reader keys its decode cache
+    /// with it and opens the envelope only on a miss. From an ALREADY-OPEN database.
+    public func keptChatStamp(recordName: String, from db: Database) throws -> KeptChatStamp? {
+        let cutoff = keptChatsClock().addingTimeInterval(-KeptChats.maxAge).timeIntervalSince1970
+        guard let row = try Row.fetchOne(
+            db,
+            sql: "SELECT epoch, seq FROM kept_chats WHERE record_name = ? AND kept_at >= ?",
+            arguments: [recordName, cutoff]
+        ) else { return nil }
+        return KeptChatStamp(epoch: UInt32(truncatingIfNeeded: row["epoch"] as Int64), seq: row["seq"])
     }
 
     /// Deletes the kept copy of `recordName` that read `.unopenable(epoch:seq:)`; a row replaced since (another

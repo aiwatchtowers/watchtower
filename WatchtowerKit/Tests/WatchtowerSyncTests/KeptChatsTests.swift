@@ -195,6 +195,29 @@ final class KeptChatsTests: XCTestCase {
         XCTAssertEqual(try read(store, "s1"), .none)
     }
 
+    func testTheStampReadsWithoutOpeningAndFollowsTheAgeLimit() async throws {
+        let keys = try TestE2E.phoneStore()
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener(store: keys)) { [now] in now.value }
+        let name = SliceKind.sessionChat.recordName(id: "s1")
+        func stamp() throws -> KeptChatStamp? { try store.reader.read { try store.keptChatStamp(recordName: name, from: $0) } }
+        XCTAssertNil(try stamp(), "none kept")
+        // One hub, so the second record's seq is above the first's.
+        let hub = TestE2E.hubTransport(TestE2E.hub())
+        try store.apply(batch([try await hub.seal(chat("s1"))], token: 1))
+        try store.indexPending()
+        let first = try XCTUnwrap(try stamp())
+        try store.apply(batch([try await hub.seal(chat("s1", text: "newer"))], token: 2))
+        try store.indexPending()
+        guard case .kept(let kept) = try read(store, "s1") else { return XCTFail("not kept") }
+        XCTAssertGreaterThan(kept.seq, first.seq, "the newer record replaced the kept one")
+        XCTAssertEqual(try stamp(), KeptChatStamp(epoch: kept.epoch, seq: kept.seq), "the stamp follows it")
+        // A locked keychain would make an open throw: the stamp needs no key.
+        keys.isLocked = true
+        XCTAssertEqual(try stamp(), KeptChatStamp(epoch: kept.epoch, seq: kept.seq))
+        now.value = start.addingTimeInterval(KeptChats.maxAge + 1)
+        XCTAssertNil(try stamp(), "past the age limit, as the open read")
+    }
+
     func testKeptAtIsTheHubsWriteTimeNotTheIndexTime() async throws {
         let store = try makeStore()
         let older = chat("old", at: start.addingTimeInterval(-100))

@@ -306,6 +306,10 @@ struct WorkchatView: View {
             WorkchatEntryRow(entry: entry)
                 .onAppear { if entry.id == model.entries.last?.id { chat.newestBubbleAppeared() } }
         }
+        // The phone's kept copy until the tower's fresh one replaces it in place.
+        if let keptAt = chat.keptAt {
+            KeptChatCaption(keptAt: keptAt, waitingTooLong: chat.waitingTooLong)
+        }
     }
 
     @ViewBuilder
