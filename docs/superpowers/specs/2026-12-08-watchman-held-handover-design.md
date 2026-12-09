@@ -43,14 +43,30 @@ The final review of #2705 left more tails on the same code:
 `checkStall` reads the session row and subtracts the open asks that are the asks of the session's
 **held** handover items before `sessionstate.Resolve`. The asks are counted by kind, so
 `OpenQuestionAsks` drops with `OpenAsks`. This uses a new query,
-`db.WatchmanHeldHandoverOpenAsks(sessionID) (all, questions int, err error)`:
+`db.WatchmanHeldHandoverOpenAsks(ctx, sessionID) (WatchmanHeldAsks, error)`, one statement that
+counts the session's open asks (outside the spec review's author loop, as `sessionstate.Load`
+does) and, among them, the held ones, so the held counts always belong to the open counts beside
+them:
 
 ```sql
-SELECT a.kind FROM watchman_items i
-JOIN owner_asks a ON i.ref_kind = 'ask' AND a.id = i.ref_id
-WHERE i.session_id = ? AND i.kind = 'handover' AND i.state IN ('queued','deciding')
-  AND i.error = <WatchmanHandoverHeld> AND a.status = 'open'
+SELECT COUNT(*), SUM(a.kind = 'question'),
+       SUM(<held>), SUM(a.kind = 'question' AND <held>)
+FROM owner_asks a
+WHERE a.session_id = ? AND a.status = 'open' AND NOT <in the spec review's author loop>
+-- <held>: EXISTS (SELECT 1 FROM watchman_items i
+--   WHERE i.ref_kind = 'ask' AND i.ref_id = a.id AND i.session_id = a.session_id
+--     AND i.kind = 'handover' AND i.state IN ('queued','deciding')
+--     AND i.error = <WatchmanHandoverHeld>)
 ```
+
+The subtraction applies only to a row whose own counts match the query's. The same adjustment is
+handed to `Answerer.SubmitLineNow` (its `adjust` parameter), so the re-reads before the paste and
+before the Return resolve the session as the tick did.
+
+`watchmanAskWaitsSQL` (`internal/db/watchman_items.go`) is the separate predicate for whether a held
+handover's ask still waits for the finish: the ask `open`, or `answered`/`delivered` with a done
+`answered` non-handover twin item of that ask. `watchmanNotHeld` and the restart's
+`moveHeldHandoversTx` use it.
 
 A session with no other open ask then resolves `stopped` when its hook says `waiting`. From there it
 goes through the existing path: `WatchmanSessionItemsPending`, which still counts a finish review that

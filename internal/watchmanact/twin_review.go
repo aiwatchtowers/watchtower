@@ -537,9 +537,9 @@ func reviewSituation(summary string, place ReviewPlace) string {
 // against), or a head whose tree is not the reviewed one (uncommitted
 // changes). Every park and the Approve itself wait until the place is
 // checked again (placeStill): a tree that moved is reviewed again, never
-// parked on what it no longer is. The Approve queues the round's merge item in its own
-// transaction (spec 2026-12-01-watchman-autofinish §1): a crash leaves both
-// or neither.
+// parked on what it no longer is. The Approve queues the round's merge item
+// in its own transaction (spec 2026-12-01-watchman-autofinish §1): a crash
+// leaves both or neither.
 func (j *job) approveRound(ctx context.Context, round *db.ReviewRound, place ReviewPlace) {
 	park, why := protectedPlace(place)
 	if park == "" {
