@@ -78,8 +78,8 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="setup">
 <div class="tt"><span class="dot d-p"></span>Two things for acme-web</div>
 <div class="sub">Asked once per project. The Watchman already watches and learns here; this only shapes how it drives the sessions you hand it. It never releases and never writes to people.</div>
-<div class="q">Who merges finished work?</div>
-<div class="segm"><span>I do</span><span class="on">Watchman, into the umbrella</span><span>Watchman, also into main</span></div>
+<div class="q">Who merges finished work? <small>A big piece of work is split into tasks; each task is merged into the feature's own branch, and that branch is merged into main once at the end.</small></div>
+<div class="segm"><span>I merge everything</span><span class="on">Watchman merges tasks, I merge into main</span><span>Watchman merges everything</span></div>
 <div class="q">Goal for this project <small>Optional. What it steers toward on every decision here.</small></div>
 <div class="ta">e.g. Never touch billing without asking me. Prefer small PRs.</div>
 <div class="go"><span class="btn p">Save</span><span class="hint">Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below.</span></div>
@@ -96,13 +96,13 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="sp"><div class="wb">‹ acme-web ⌄</div><div class="h">Sessions</div><div class="ss"><div class="t"><span class="dot d-p"></span>Invoice PDF</div><div class="m">Watchman · 2/3</div></div></div>
 <div class="ctr">
 <div class="hdr"><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div></div>
-<div class="strip"><span class="dot d-p"></span><b>Watchman</b> · merges into the umbrella · 1 limit<span class="r"><span class="pill">⚙ Project setup</span></span></div>
+<div class="strip"><span class="dot d-p"></span><b>Watchman</b> · merges tasks, you merge into main · 1 limit<span class="r"><span class="pill">⚙ Project setup</span></span></div>
 <div class="feed"><div class="col">
-<div class="act"><span class="ok">✓</span><span><b>Setup saved</b> · merges into the umbrella · goal set · <a class="ref">undo</a></span></div>
+<div class="act"><span class="ok">✓</span><span><b>Setup saved</b> · Watchman merges tasks, you merge into main · goal set · <a class="ref">undo</a></span></div>
 <div class="own">never run terraform apply, anywhere</div>
 <div class="act"><span class="ok">✓</span><span><b>Limit added, all projects:</b> <span class="mono">command · terraform apply</span> — I stop and ask you instead · <a class="ref">undo</a></span></div>
 <div class="own">here I'll merge myself</div>
-<div class="act"><span class="ok">✓</span><span><b>Merge on acme-web:</b> into the umbrella → you · <a class="ref">undo</a></span></div>
+<div class="act"><span class="ok">✓</span><span><b>Merge on acme-web:</b> now you merge everything · <a class="ref">undo</a></span></div>
 </div></div>
 <div class="cmp">Ask about the project, nudge a session, change the setup…</div>
 </div>
@@ -120,7 +120,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <h3>Workflow · Board</h3><div class="sc"><div class="sr"><div class="l" style="color:var(--mut)">#2731's sections</div></div></div>
 <h3>Watchman</h3>
 <div class="sc">
-<div class="sr"><div class="l">Who merges<small>I do · into the umbrella · also into main</small></div><span class="pill">Into the umbrella ⌄</span></div>
+<div class="sr"><div class="l">Who merges<small>I merge everything · Watchman merges tasks, I merge into main · Watchman merges everything</small></div><span class="pill">Watchman merges tasks ⌄</span></div>
 <div class="sr"><div class="l">Goal<small>Never touch billing without asking me. Prefer small PRs.</small></div><span class="btn">Edit</span></div>
 <div class="sr"><div class="l">Limits, all projects<small><span class="mono">terraform apply</span> · added from the chat 9 Dec. Built-in: main, releases, messages to people, inventory.</small></div><span class="ref">Remove</span></div>
 <div class="sr"><div class="l">Learning<small>1 850 decisions · agrees with you on 86% (backtest 6 Dec)</small></div><span class="btn">Run backtest</span></div>
@@ -138,7 +138,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="bd"><div class="setup">
 <div class="tt"><span class="dot d-p"></span>Two things for acme-web</div>
 <div class="q">Who merges?</div>
-<div class="segm"><span>I do</span><span class="on">Umbrella</span><span>+ main</span></div>
+<div class="segm"><span>Me</span><span class="on">Tasks: Watchman</span><span>All: Watchman</span></div>
 <div class="q">Goal <small>Optional</small></div>
 <div class="ta">e.g. Never touch billing…</div>
 <div class="go"><span class="btn p">Save</span></div></div></div>
