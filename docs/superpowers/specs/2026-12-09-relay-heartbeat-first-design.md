@@ -122,7 +122,12 @@ heartbeat — and never anything else the heartbeat carries.
   - set to now on every buffered page (data or mailbox; the same `pageBufferedHandler` the apply uses) and on every
     attachment downloaded within a page: `HostedRelayTransport` gains `progressHandler: (() -> Void)?`, called by
     `incoming(_:zone:)` after each download (a page holds up to 500 records and fetches their attachments one by
-    one before it is buffered, so a page alone can take minutes on a slow network);
+    one before it is buffered, so a page alone can take minutes on a slow network). Only new ground counts: the
+    transport keeps a per-zone high-water `recordSeq` of the attachments it reported, and calls the handler only
+    for a record past it. A page that fails on one attachment every cycle (a 404 on a live record fails the whole
+    page, the cursor stays and nothing downloaded is reused) re-downloads the same records, reports nothing, and
+    the cap fires as for any stuck load. The high-water mark is cleared with the zone's token (a resync reads the
+    zone from the start again, and that is real progress);
   - cleared when a cycle ends successfully.
   A cycle that fails, or a new cycle starting while it is set, does not touch it: a streak of failing cycles that
   deliver no page counts from its last real progress and hits the cap.
@@ -186,6 +191,8 @@ heartbeat — and never anything else the heartbeat carries.
   `testNoPageForTheCapIsStale`, `testSlowLoadThatKeepsDeliveringPagesStaysCatchingUp`.
 - `HubSessionTests` (fake transport, test clock): `testLoadProgressMovesOnEveryPage`, `testLoadProgressMovesOnEveryAttachmentWithinAPage` (a page of
   attachments, each download 2 min on the test clock: `catchingUp` throughout),
+  `testRefetchedAttachmentsAfterAFailedPageAreNotProgress` (page of 3, the 3rd fails every cycle, cycles every
+  2 min: `stale` after 5 min), `testResyncResetsTheProgressMark`,
   `testFailedCyclesWithoutPagesHitTheCap`, `testForegroundAfterANightRestartsTheGrace` (a cycle cut by the
   background at 18:00, foreground at 08:00: `catchingUp`, not `stale`), `testLoadProgressClearsOnSuccess`.
 - `PushLaunchSocketTests` (app, fake relay bed): with the data pull held after its first page and a copy in the
