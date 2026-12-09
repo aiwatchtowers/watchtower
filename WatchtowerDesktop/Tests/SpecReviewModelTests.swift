@@ -9,13 +9,13 @@ import WatchtowerChatText
 
 @MainActor
 final class SpecReviewModelTests: XCTestCase {
-    private var pool: DatabasePool!
+    var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
     private var runner: FakeCLIRunner!
-    private var askID: Int64 = 0
+    var askID: Int64 = 0
     private var asks: OwnerAsksViewModel!
-    private var projectID: Int64 = 0
+    var projectID: Int64 = 0
     /// The AI services' call counts on Observation, for `waitUntil`.
     private var aiCounters: [CallCountingAI] = []
 
@@ -666,7 +666,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// Waits until `condition` holds, re-checking on every change of the
     /// observable state it reads and on every AI call — no deadline.
-    private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
+    func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
         let counters = aiCounters
         await untilObserved {
             counters.forEach { _ = $0.count }
@@ -720,7 +720,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// A model with the app's embedded chats over `ai`; the same chats on
     /// every call, as the app's center (a new screen keeps them).
-    private func makeThreadModel(
+    func makeThreadModel(
         _ ai: ScriptedAIService,
         threads: SpecReviewThreadCenter? = nil,
         sleep: @escaping (Duration) async throws -> Void = { _ in try await parkUntilTaskCancelled() },
@@ -745,7 +745,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// A thread on `ag:2` with one exchange in it (the owner's question and
     /// `reply`), its turn ended.
-    private func discussedModel(
+    func discussedModel(
         _ ai: ScriptedAIService,
         reply: String = "It holds.",
         threads: SpecReviewThreadCenter? = nil,
@@ -1162,7 +1162,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// An author question on `key`'s thread, as Go stores it: open, or
     /// answered with `answer`.
-    private func addQuestion(key: String, answer: String? = nil) throws {
+    func addQuestion(key: String, answer: String? = nil) throws {
         let id = askID
         let thread = SpecReviewThreadKey.contextID(workbenchID: projectID, rootAskID: askID, itemKey: key)
         try pool.write { d in

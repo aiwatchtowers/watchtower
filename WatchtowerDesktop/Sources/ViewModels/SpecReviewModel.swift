@@ -684,6 +684,10 @@ struct SpecReviewThreadState {
     /// earlier drawer, the ask before a re-run) before it installs its own
     /// context: that turn ends on the context it started with.
     var waitsForOtherTurn = false
+    /// The chat that turn runs in, while the reading waits for it: shown,
+    /// reported busy and stopped through `threadEngine` (the owner left the
+    /// drawer and came back mid-reply); Send stays blocked by `preparing`.
+    var otherTurnChat: EmbeddedChatKey?
     /// How many of this screen's views draw the thread now: each one keeps
     /// its chat marked shown in the app's center, so the idle sweep never
     /// lets go of a thread on screen.
@@ -784,8 +788,9 @@ extension SpecReviewModel {
         } else if state.context != nil {
             // Read with another result while it was not on screen.
             refreshIfStale(key)
-            // The idle sweep let a hidden thread's chat go: back in the center.
-            if threadStates[key]?.context != nil { remakeThreadEngine(key) }
+            // The idle sweep let a hidden thread's chat go: back in the
+            // center. A loaded chat stays as it is: no reading, Send at once.
+            if threadStates[key]?.context != nil, threadEngine(key) == nil { remakeThreadEngine(key) }
         }
     }
 
@@ -1053,19 +1058,23 @@ extension SpecReviewModel {
                                       conversationID: conversationID)
         while chats.loaded(chatKey)?.isBusy == true {
             threadStates[key]?.waitsForOtherTurn = true
+            threadStates[key]?.otherTurnChat = chatKey
             // Held weakly: a chat the center lets go ends the wait.
             weak var engine = chats.loaded(chatKey)
             _ = await Self.nextOutcome(of: engine)
             await engine?.finished()
         }
         threadStates[key]?.waitsForOtherTurn = false
+        threadStates[key]?.otherTurnChat = nil
     }
 
     /// The thread's chat in the app's center, once it was opened; nil
     /// after the idle sweep let a hidden one go (opening it again brings it
-    /// back). Read only — the view body never creates an engine.
+    /// back). While the reading waits for another screen's turn, that turn's
+    /// chat (`otherTurnChat`). Read only — the view body never creates an
+    /// engine.
     func threadEngine(_ key: String) -> EmbeddedChatEngine? {
-        guard let chats, let chatKey = threadStates[key]?.chatKey else { return nil }
+        guard let chats, let chatKey = threadStates[key]?.chatKey ?? threadStates[key]?.otherTurnChat else { return nil }
         return chats.loaded(chatKey)
     }
 
