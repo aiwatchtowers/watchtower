@@ -56,6 +56,8 @@ public actor ReplicaHydrator {
     /// The currently-running cycle, if any. Concurrent `hydrateOnce` callers
     /// await this instead of starting their own — see `hydrateOnce`.
     private var inFlight: Task<(applied: Int, deleted: Int), Error>?
+    /// A cycle saved the token while a load still ran: the first cycle after the load compacts, new batch or not.
+    private var compactionOwed = false
     /// Told when a caller joins the running cycle instead of starting one; tests replace it.
     private var onJoin: @Sendable () -> Void = {}
     /// Told when `hydrateFresh` waits out the running cycle instead of joining it; tests replace it.
@@ -140,7 +142,9 @@ public actor ReplicaHydrator {
         let stored = applied?.stored
         // Not while a load still runs (#2758): a later page may hold a newer version of a consumed record whose
         // download already replaced the same stash file but is not buffered yet, so the consumed path would look free.
-        if applied?.tokenSaved == true, loadComplete {
+        // Owed till then: per-page applies consume most pages mid-load, and the cycle after it may find nothing new.
+        if applied?.tokenSaved == true { compactionOwed = true }
+        if compactionOwed, loadComplete, let floor = try? store.storedToken() {
             // Consumer-driven compaction of the CONSUMED data-zone buffer (see
             // CompactingTransport's retention note): safe here because the
             // replica is the ONLY data-zone consumer on this device and its
@@ -150,7 +154,8 @@ public actor ReplicaHydrator {
             // Hygiene only; a failure must not fail an already-applied cycle.
             if let compacting = transport as? any CompactingTransport {
                 do {
-                    try await compacting.compact(in: .data, keepSince: batch.newToken)
+                    try await compacting.compact(in: .data, keepSince: floor)
+                    compactionOwed = false
                 } catch {
                     logger.warning("data-zone compaction failed (will retry next cycle): \(error.localizedDescription, privacy: .public)")
                 }

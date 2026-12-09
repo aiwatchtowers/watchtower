@@ -372,7 +372,7 @@ final class ReplicaTests: XCTestCase {
 
     /// A page applied while the pull still reads (#2758) is stored but not compacted: a later page's download may
     /// already have replaced a consumed record's stash file. The first cycle after the load compacts.
-    func testHydrateMidLoadAppliesButDoesNotCompact() async throws {
+    func testHydrateMidLoadAppliesAndCompactsOnceTheLoadEnds() async throws {
         let transport = LoadingCompactSpyTransport()
         try await transport.save([
             dataRecord(kind: .target, id: "1", payload: try RowPayloadCoder.payload(from: targetRow(id: 1, text: "page")))
@@ -384,13 +384,14 @@ final class ReplicaTests: XCTestCase {
         var calls = await transport.compactCalls
         XCTAssertEqual(calls, 0, "no compaction while the load runs")
 
+        // The last page was consumed mid-load: the cycle after the load finds nothing new and still compacts, once.
         await transport.finish()
-        try await transport.save([
-            dataRecord(kind: .target, id: "2", payload: try RowPayloadCoder.payload(from: targetRow(id: 2, text: "last")))
-        ])
         _ = try await hydrator.hydrateOnce()
         calls = await transport.compactCalls
-        XCTAssertEqual(calls, 1, "the cycle after the load compacts")
+        XCTAssertEqual(calls, 1, "the cycle after the load compacts what the load consumed")
+        _ = try await hydrator.hydrateOnce()
+        calls = await transport.compactCalls
+        XCTAssertEqual(calls, 1, "nothing owed after that")
     }
 
     // MARK: - Pull hook
