@@ -35,7 +35,10 @@ final class KitFixtureTests: XCTestCase {
     func testRelayRecordKindsAreFrozen() {
         XCTAssertEqual(
             RelayRecordKind.allCases.map(\.rawValue),
-            ["action", "heartbeat", "recording_upload", "chat_attachment", "device", "hello", "control"]
+            [
+                "action", "heartbeat", "recording_upload", "chat_attachment", "workbench_upload", "device", "hello",
+                "control"
+            ]
         )
     }
 
@@ -57,7 +60,8 @@ final class KitFixtureTests: XCTestCase {
                 "state_unknown", "cannot_type", "claude_not_found", "codex_not_found",
                 "expired", "cancelled", "outcome_unknown",
                 "unsupported_in_poc", "wrong_hub", "write_failed", "not_pending", "not_working",
-                "answer_on_mac", "not_supported", "conversation_busy", "attachment_missing", "changed"
+                "answer_on_mac", "not_supported", "conversation_busy", "attachment_missing", "changed",
+                "upload_pending"
             ]
         )
     }

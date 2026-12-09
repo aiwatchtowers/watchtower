@@ -1825,6 +1825,91 @@
       }
     }
   ],
+  "workbench_upload": [
+    {
+      "name": "pending",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "pending",
+        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "pending",
+        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "kit": {
+        "status": "pending"
+      }
+    },
+    {
+      "name": "applied",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "applied",
+        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "size": 20480,
+        "status": "applied",
+        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "kit": {
+        "status": "applied"
+      }
+    },
+    {
+      "name": "failed_not_an_image",
+      "json": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "error_message": "Only images (PNG, JPEG, GIF, WebP) can be attached here.",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "reason": "invalid_params",
+        "size": 20480,
+        "status": "failed",
+        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "expect": {
+        "device_id": "BBBBBBBB-0000-4000-8000-000000000002",
+        "error_message": "Only images (PNG, JPEG, GIF, WebP) can be attached here.",
+        "hub_id": "AAAAAAAA-0000-4000-8000-000000000001",
+        "mime": "image\/png",
+        "name": "shot.png",
+        "reason": "invalid_params",
+        "size": 20480,
+        "status": "failed",
+        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "workbench_id": 7
+      },
+      "kit": {
+        "status": "failed",
+        "reason": "invalid_params"
+      }
+    }
+  ],
   "transport_switched": [
     {
       "name": "switched_with_keybox",

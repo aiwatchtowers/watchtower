@@ -45,6 +45,7 @@ type fixture struct {
 	} `json:"encoding"`
 	Heartbeat         []contractCase `json:"heartbeat"`
 	UploadEcho        []contractCase `json:"upload_echo"`
+	WorkbenchUpload   []contractCase `json:"workbench_upload"`
 	TransportSwitched []contractCase `json:"transport_switched"`
 	SwitchRejected    []contractCase `json:"transport_switch_rejected"`
 	Action            []contractCase `json:"action"`
@@ -328,6 +329,40 @@ func TestHubContractFixture_RecordingSwitch(t *testing.T) {
 				require.Equal(t, c.Kit["reason"], *echo.Reason)
 			}
 			require.Equal(t, c.Kit["keeps_audio"], echo.Status != wire.StatusReceived)
+		})
+	}
+}
+
+// TestHubContractFixture_WorkbenchUpload: the workbench_upload record the
+// phone writes and the hub echoes (phone image paste spec §3): every key the
+// phone wrote kept, the status and the closed reason.
+func TestHubContractFixture_WorkbenchUpload(t *testing.T) {
+	raw, err := os.ReadFile("../../../WatchtowerKit/Tests/Fixtures/link/hub_contract_cases.json")
+	require.NoError(t, err)
+	var f fixture
+	require.NoError(t, json.Unmarshal(raw, &f))
+	require.ElementsMatch(t, []string{"pending", "applied", "failed_not_an_image"}, names(f.WorkbenchUpload))
+	for _, c := range f.WorkbenchUpload {
+		t.Run(c.Name, func(t *testing.T) {
+			var m map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(c.JSON, &m))
+			out, err := wire.Marshal(m)
+			require.NoError(t, err)
+			require.Equal(t, compact(t, c.Expect), string(out))
+			var echo struct {
+				UploadID string  `json:"upload_id"`
+				Status   string  `json:"status"`
+				Reason   *string `json:"reason"`
+			}
+			require.NoError(t, json.Unmarshal(out, &echo))
+			require.NotEmpty(t, echo.UploadID)
+			require.Equal(t, c.Kit["status"], echo.Status)
+			if c.Kit["reason"] == nil {
+				require.Nil(t, echo.Reason, "no reason key")
+			} else {
+				require.NotNil(t, echo.Reason)
+				require.Equal(t, c.Kit["reason"], *echo.Reason)
+			}
 		})
 	}
 }

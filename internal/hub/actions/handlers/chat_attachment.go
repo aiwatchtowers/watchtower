@@ -75,20 +75,28 @@ func (h *Handlers) IntakeChatAttachment(ctx context.Context, in actions.ChatAtta
 // openChatFile downloads the sealed asset beside the chat files and opens it
 // in memory; the sealed copy is removed either way.
 func (h *Handlers) openChatFile(ctx context.Context, c *ChatDeps, in actions.ChatAttachmentIntake, d secure.AssetDescriptor) ([]byte, *actions.Outcome) {
+	return openSealedUpload(ctx, "hub chat: the chat files folder is unavailable", c.FilesDir, in.UploadID, in.Download, d)
+}
+
+// openSealedUpload downloads an upload's sealed asset into dir as
+// .<id>.sealed and opens it in memory; the sealed copy is removed either way
+// (a crash leaves it to SweepRecordingTemps). dirGone is logged when dir
+// cannot be made.
+func openSealedUpload(ctx context.Context, dirGone, dir, id string, download func(context.Context, string) error, d secure.AssetDescriptor) ([]byte, *actions.Outcome) {
 	fail := func(reason, msg string) *actions.Outcome {
 		out := failed(reason, msg)
 		return &out
 	}
-	if c.FilesDir == "" {
+	if dir == "" {
 		return nil, fail(reasonWriteFailed, chatFileWriteFailed)
 	}
-	if err := os.MkdirAll(c.FilesDir, 0o700); err != nil {
-		log.Printf("hub chat: the chat files folder is unavailable")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		log.Print(dirGone)
 		return nil, fail(reasonWriteFailed, chatFileWriteFailed)
 	}
-	sealed := filepath.Join(c.FilesDir, "."+in.UploadID+".sealed")
+	sealed := filepath.Join(dir, "."+id+".sealed")
 	defer func() { _ = os.Remove(sealed) }()
-	if err := in.Download(ctx, sealed); err != nil {
+	if err := download(ctx, sealed); err != nil {
 		return nil, fail(reasonNotFound, chatFileMissingMessage)
 	}
 	st, err := os.Stat(sealed)

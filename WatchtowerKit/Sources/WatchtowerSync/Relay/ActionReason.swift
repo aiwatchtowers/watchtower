@@ -47,6 +47,9 @@ public enum ActionReason: String, Codable, CaseIterable, Sendable {
     case attachmentMissing = "attachment_missing"
     /// A chat action answer whose `args_sha256` no longer matches the action's args: "The action changed".
     case changed
+    /// An image the workbench action names has not reached the tower yet (phone image paste spec §3): the phone
+    /// keeps the draft and sends the action again.
+    case uploadPending = "upload_pending"
 }
 
 /// The reasons a chat action can fail with that the chat screens treat specially (iPhone chat spec §4.5). Every other

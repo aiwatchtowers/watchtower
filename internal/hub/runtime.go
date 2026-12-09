@@ -1370,6 +1370,7 @@ func (h *hubRuntime) housekeeping(ctx context.Context) {
 		}
 	}
 	pruneRecordingJobs(h.sup.o, h.st)
+	sweepPhoneUploads(h.sup.o)
 	for _, p := range h.processors() {
 		if rep, err := p.Hygiene(ctx); err != nil {
 			log.Printf("hub: hygiene failed (%s)", errClass(err))

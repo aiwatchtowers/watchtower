@@ -23,7 +23,8 @@ import os
 public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingTransport {
     private static let hubRelayKinds: Set<String> = [
         RelayRecordKind.action.rawValue, RelayRecordKind.recordingUpload.rawValue,
-        RelayRecordKind.chatAttachment.rawValue, RelayRecordKind.device.rawValue
+        RelayRecordKind.chatAttachment.rawValue, RelayRecordKind.workbenchUpload.rawValue,
+        RelayRecordKind.device.rawValue
     ]
     /// The phone also seals and opens `control` (both directions); the Swift hub keeps dropping it as `unknownKind`.
     private static let phoneRelayKinds = hubRelayKinds.union([RelayRecordKind.control.rawValue])
