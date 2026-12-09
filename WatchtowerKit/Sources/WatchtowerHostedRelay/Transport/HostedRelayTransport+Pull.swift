@@ -244,15 +244,17 @@ extension HostedRelayTransport {
     /// A server record as the buffer keeps it (R7: the writer's clock is `serverAt`; no author),
     /// its attachment downloaded to the stash first, except an attachment this device uploaded
     /// itself (a recording: nothing on the phone reads it back) or one gone by the download
-    /// (`download` answers nil): those records are kept without a file (#1469). Each download is progress
-    /// (`reportProgress`) when it is new ground.
+    /// (`download` answers nil): those records are kept without a file (#1469). Each attachment that came back is
+    /// progress (`reportProgress`) when it is new ground; a gone one downloaded nothing and is not.
     private func incoming(_ record: Relay_V1_Record, zone: CloudZoneID) async throws -> CloudRecord {
         guard !record.attachmentID.isEmpty,
               try !store.isRelayOwnAttachment(record.attachmentID, name: record.name, zone: zone) else {
             return Self.cloudRecord(record, zone: zone)
         }
+        // Read before the download: a resync starting while it runs makes this download the old pass's.
+        let generation = store.relayResyncGeneration(zone)
         let asset = try await download(record, zone: zone)
-        reportProgress(record.recordSeq, zone: zone)
+        if asset != nil { reportProgress(record.recordSeq, zone: zone, generation: generation) }
         return Self.cloudRecord(record, zone: zone, asset: asset)
     }
 
@@ -260,9 +262,11 @@ extension HostedRelayTransport {
     /// on one attachment keeps its cursor, so the next pull downloads the same records again: below the mark, they
     /// are not progress, and a page stuck that way reports nothing. The mark starts over once per resync start
     /// (the store's `relayResyncGeneration`), never per pull: a resync reads the zone from 0 again, which is real
-    /// progress, while a resync still pending after a failed page keeps its generation and its mark.
-    private func reportProgress(_ seq: UInt64, zone: CloudZoneID) {
-        let generation = store.relayResyncGeneration(zone)
+    /// progress, while a resync still pending after a failed page keeps its generation and its mark. `generation` is
+    /// the one the download started under: when a resync started meanwhile, the download belongs to the pass it
+    /// replaced and is dropped, the new pass's mark untouched.
+    private func reportProgress(_ seq: UInt64, zone: CloudZoneID, generation: UInt64) {
+        guard generation == store.relayResyncGeneration(zone) else { return }
         var mark = progressMarks[zone] ?? (generation: generation, seq: 0)
         if mark.generation != generation { mark = (generation, 0) }
         guard seq > mark.seq else { return }

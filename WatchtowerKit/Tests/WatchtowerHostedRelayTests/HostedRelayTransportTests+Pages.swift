@@ -282,4 +282,75 @@ extension HostedRelayTransportTests {
         XCTAssertEqual(progressCount(calls), 3 + 2, "the pending resync keeps its mark: its second pass is not progress")
         XCTAssertTrue(try store.relayResyncPending(.data), "the resync is still owed")
     }
+
+    func testAGoneAttachmentIsNotProgress() async throws {
+        var http: InterceptingRelayHTTP?
+        let (mac, phone) = try await hub { base in
+            let intercepting = InterceptingRelayHTTP(base)
+            http = intercepting
+            return intercepting
+        }
+        let intercepting = try XCTUnwrap(http)
+        let zone = dataZone(mac)
+        try await macSaveWithAttachments(mac, zone, ["a"])
+        let gone = try await macUpload(mac, zone, Data("b".utf8))
+        try await macSave(mac, zone, "b", attachmentID: gone)
+        // The relay answers NOT_FOUND for b's attachment: gone, b is kept without a file.
+        intercepting.answer { request in
+            guard case .getDownload(let download) = request.op, download.attachmentID == gone else { return nil }
+            var error = Relay_V1_Error()
+            error.code = .notFound
+            var response = Relay_V1_Response()
+            response.error = error
+            return response
+        }
+        let store = try TransportStore(path: try storePath())
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
+        let calls = await recordProgress(transport)
+
+        try await transport.pull()
+
+        XCTAssertEqual(progressCount(calls), 1, "only a's download came back")
+        let mark = await transport.progressMarks[.data]
+        XCTAssertEqual(mark?.seq, 1, "the gone record does not raise the mark")
+
+        try await macSaveWithAttachments(mac, zone, ["c"])
+        try await transport.pull()
+        XCTAssertEqual(progressCount(calls), 2, "a later real download past the mark counts")
+    }
+
+    func testADownloadThatOutlivesItsResyncIsNotProgress() async throws {
+        var http: InterceptingRelayHTTP?
+        let (mac, phone) = try await hub { base in
+            let intercepting = InterceptingRelayHTTP(base)
+            http = intercepting
+            return intercepting
+        }
+        let intercepting = try XCTUnwrap(http)
+        try await macSaveWithAttachments(mac, dataZone(mac), ["a", "b", "c"])
+        let store = try TransportStore(path: try storePath())
+        let (transport, _) = try await makeTransport(phone, mac: mac, store: store)
+        let calls = await recordProgress(transport)
+        try await transport.pull()
+        try await transport.readFromStart(.data)
+        let started = store.relayResyncGeneration(.data)
+        // A new resync starts while the third blob GET is in flight.
+        let gets = OSAllocatedUnfairLock(initialState: 0)
+        intercepting.download { [store] _ in
+            let count = gets.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if count == 3 { try? store.beginRelayResync(.data) }
+            return nil
+        }
+
+        try await transport.pull()
+
+        XCTAssertEqual(store.relayResyncGeneration(.data), started + 1, "the resync started mid-download")
+        XCTAssertEqual(progressCount(calls), 3 + 2, "the download that finished under the new resync is dropped")
+        let mark = await transport.progressMarks[.data]
+        XCTAssertEqual(mark?.generation, started, "the new resync's mark is untouched")
+        XCTAssertEqual(mark?.seq, 2)
+    }
 }
