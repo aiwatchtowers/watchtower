@@ -81,7 +81,7 @@ A `WorkbenchPageScreen.projectSetup` replaces `agentSettings` (`WorkbenchesViewM
 
 ## 5. iPhone UI
 
-`WorkbenchView.Segment` gains `watchman` (always shown). It renders the same Now card, feed and composer from the hub slice `orchestrator_feed` and the chat kinds (§6.6). The navigation bar's ⚙ opens **Project setup** read-only: instructions and procedure as text, columns as a list, Watchman settings as values, and the line "Change it on the Mac or ask the Watchman in the chat". With the Mac away the feed shows the hub's "last seen" banner and a sent message shows "Waiting for your Mac — sent when it wakes" (the relay queue, as for every phone action).
+`WorkbenchView.Segment` gains `watchman` (always shown). It renders the same Now card, feed and composer from the hub slice `orchestrator_feed` and the chat kinds (§6.6). The navigation bar's ⚙ opens **Project setup** read-only: instructions and procedure as text, columns as a list, Watchman settings as values (the `auto_merge` picker is #2730's and writes through its `watchman.settings_set`, `Grant: permissions`; everything else read-only), and the line "Change it on the Mac or ask the Watchman in the chat". With the Mac away the feed shows the hub's "last seen" banner and a sent message shows "Waiting for your Mac — sent when it wakes" (the relay queue, as for every phone action).
 
 ## 6. Go
 
@@ -144,7 +144,7 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 
 ### 6.6 Tower and hub
 
-- Tower commands (registered in `internal/tower/commands`, `make gen-interface`): `orchestrator.feed`, `orchestrator.now_refresh`, `orchestrator.undo`, `orchestrator.clear`, `orchestrator.setup` (read: instructions, procedure, columns, Watchman settings, goal).
+- Tower commands (registered in `internal/tower/commands`, `make gen-interface`): `orchestrator.feed`, `orchestrator.now_refresh`, `orchestrator.undo`, `orchestrator.clear`, `orchestrator.setup` (read: instructions, procedure, columns, the project goal, and the Watchman block #2730 asked for — `auto_merge` with its source (`project|default`) and last-saved value, hard limits read-only, and #2730's learning line — all read through `db.WatchmanEffectiveSettings`; #2730 dropped its own `watchman.settings` read for this).
 - Hub: slice `orchestrator_feed` (per workbench, pushed on the same events that dirty Now plus chat writes); chat turns over the shared compose kinds keyed by `context_type` (§6.1); `chat_turn` stays in `NonIdempotentKinds`, so a resent turn after a lost ack is not run twice.
 
 ## 7. Failures
