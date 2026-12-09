@@ -17,3 +17,22 @@
     <div style="color:#d66;margin-top:6px;opacity:.9">(on a failed save: the CLI's error, the text kept)</div>
   </div>
 </div>
+
+<h2>Save refused (#2727)</h2>
+<p class="subtitle">A Save that writes nothing shows a WriteErrorBanner above the field; the typed text stays in the field.</p>
+
+<div class="mockup">
+  <div class="mockup-header">Watchman · acme</div>
+  <div class="mockup-body" style="font-size:13px;line-height:1.5">
+    <div style="font-weight:600;margin-bottom:4px">Goal</div>
+    <div style="border:1px solid #d66;border-radius:6px;padding:6px 8px;margin-bottom:6px;color:#d66">
+      ⚠ The goal changed since you opened it (a workbench merge or another save). Your text is kept below — Reload shows the saved goal.
+      <button class="mock-button" style="margin-left:8px">Reload</button>
+    </div>
+    <div style="border:1px solid #555;border-radius:6px;padding:8px;min-height:72px;margin-bottom:6px">
+      Finish the ticket: green CI, merged PR, board done.
+    </div>
+    <div style="display:flex;justify-content:flex-end"><button class="mock-button">Save</button></div>
+    <div style="opacity:.7;margin-top:10px">The other banner text, for a merged or deleted workbench: "This workbench was merged or deleted — the goal was not saved."</div>
+  </div>
+</div>

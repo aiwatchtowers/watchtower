@@ -22,9 +22,11 @@ type WorkbenchFolder struct {
 	RemovedAt       sql.NullString
 }
 
-// Querier runs a single-row read on a *DB or inside a caller's *sql.Tx.
+// Querier runs statements on a *DB or inside a caller's *sql.Tx.
 type Querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
 // workbenchFolderOwnerQuery reads a folder row's workbench (checkOwnedBy).

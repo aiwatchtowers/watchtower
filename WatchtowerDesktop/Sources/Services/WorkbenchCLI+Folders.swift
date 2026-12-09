@@ -15,6 +15,9 @@ enum WorkbenchRefusalCode: String, CaseIterable, Equatable, Sendable {
     /// `locate` of a folder still at its stored path: nothing to repoint.
     case folderPresent = "folder_present"
     case sessionsRunning = "sessions_running"
+    /// A merge whose two Watchman goals together are over the goal limit
+    /// (#2727 §2); the merge offer shows it like `sessions_running`.
+    case goalTooLong = "goal_too_long"
     case lastFolder = "last_folder"
     case limit
     case tooLong = "too_long"

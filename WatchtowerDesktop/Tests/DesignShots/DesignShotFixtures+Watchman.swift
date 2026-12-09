@@ -48,6 +48,8 @@ enum WatchmanShotFixtures {
         case journalDrivePark = "journal-drive-park"
         case settingsGoal = "settings-goal"
         case settingsGoalError = "settings-goal-error"
+        case settingsGoalChanged = "settings-goal-changed"
+        case settingsGoalBenchGone = "settings-goal-bench-gone"
 
         /// A zero height means "as tall as the content".
         var size: NSSize {
@@ -61,7 +63,8 @@ enum WatchmanShotFixtures {
             case .stripArmed, .stripUnarmed: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
             case .settingsResults, .settingsNeverRun, .settingsRunning, .settingsFailed, .settingsRelabelling,
-                 .settingsAddLimit, .settingsProfileEdit, .settingsGoal, .settingsGoalError: NSSize(width: 640, height: 0)
+                 .settingsAddLimit, .settingsProfileEdit, .settingsGoal, .settingsGoalError, .settingsGoalChanged,
+                 .settingsGoalBenchGone: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
             case .targetPanelArmed, .targetPanelUnarmed: NSSize(width: 380, height: 0)
             case .settingsNotLearned: NSSize(width: 640, height: 0)
@@ -120,6 +123,12 @@ enum WatchmanShotFixtures {
                 WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
                     errors: [.goal(workbench: 1): WatchmanSettingsCopy.saveFailed(WatchmanShotFixtures.goalSaveError)],
                     goals: [1: WatchmanShotFixtures.goal]))
+            case .settingsGoalChanged:
+                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
+                    goals: [1: WatchmanShotFixtures.goal]), goalRefusals: [1: .changed])
+            case .settingsGoalBenchGone:
+                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
+                    goals: [1: WatchmanShotFixtures.goal]), goalRefusals: [1: .benchGone])
             }
         }
     }
@@ -510,9 +519,11 @@ private struct WatchmanSettingsShot: View {
     let json: String
     var editing = WatchmanEditingData()
     var draft: WatchmanSettingsDraft?
+    var goalRefusals: [Int64: WatchmanGoalRefusal] = [:]
 
     var body: some View {
-        WatchmanSettingsContent(state: .of(WatchmanStatusFixtures.status(json)), editing: editing, draft: draft)
+        WatchmanSettingsContent(state: .of(WatchmanStatusFixtures.status(json)), editing: editing, draft: draft,
+                                goalRefusals: goalRefusals)
             .padding(Spacing.page)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .detailBackground()

@@ -169,14 +169,14 @@ func TestFinishWatchmanItem_NeverTouchesFeedback(t *testing.T) {
 
 func TestWatchmanExtraLimitsAndGaps(t *testing.T) {
 	d := openTestDB(t)
-	id, err := d.AddWatchmanExtraLimit("command", "terraform apply")
+	id, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
-	again, err := d.AddWatchmanExtraLimit("command", "terraform apply")
+	again, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
 	require.Equal(t, id, again)
 	ls, err := d.WatchmanExtraLimits()
 	require.NoError(t, err)
-	require.Equal(t, []WatchmanExtraLimit{{ID: id, Kind: "command", Pattern: "terraform apply"}}, ls)
+	require.Equal(t, []WatchmanExtraLimit{{ID: id, Kind: "command", Pattern: "terraform apply", AddedVia: "cli"}}, ls)
 	ok, err := d.DeleteWatchmanExtraLimit(id)
 	require.NoError(t, err)
 	require.True(t, ok)

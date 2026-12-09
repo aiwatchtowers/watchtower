@@ -262,17 +262,57 @@ public struct SessionChatRequestParams: ActionParams {
     /// The subagent marker's tool_use id (the CLI's `--subagent` selector);
     /// sent with `subagentID` or not at all.
     public let toolUseID: String?
+    /// The numbers of the phone's last finished chat open, sent once so the
+    /// Mac's log holds them (additive; an older hub ignores the key).
+    public let lastOpen: SessionChatOpenTiming?
 
-    public init(sessionID: Int64, subagentID: String? = nil, toolUseID: String? = nil) {
+    public init(sessionID: Int64, subagentID: String? = nil, toolUseID: String? = nil, lastOpen: SessionChatOpenTiming? = nil) {
         self.sessionID = sessionID
         self.subagentID = subagentID
         self.toolUseID = toolUseID
+        self.lastOpen = lastOpen
     }
 
     enum CodingKeys: String, CodingKey {
         case sessionID = "sessionId"
         case subagentID = "subagentId"
         case toolUseID = "toolUseId"
+        case lastOpen
+    }
+}
+
+/// How one chat screen open went on the phone, in whole milliseconds (spec
+/// 2026-12-08 Part 1): integers and one enum, no text. A nil number did not
+/// happen (no record yet, the screen stayed open).
+public struct SessionChatOpenTiming: Codable, Hashable, Sendable {
+    /// Where the chat the screen drew came from.
+    public enum Source: String, Codable, Hashable, Sendable {
+        case replica
+        case kept
+    }
+
+    /// Screen open to the first record (`chat` non-nil).
+    public let tapToRecordMs: Int?
+    /// Decoding that record.
+    public let decodeMs: Int?
+    /// Screen open to the first appearance of the newest bubble.
+    public let firstFrameMs: Int?
+    /// Screen open to its close, when it closed before the first frame.
+    public let abandonedMs: Int?
+    public let source: Source
+
+    public init(
+        tapToRecordMs: Int? = nil,
+        decodeMs: Int? = nil,
+        firstFrameMs: Int? = nil,
+        abandonedMs: Int? = nil,
+        source: Source
+    ) {
+        self.tapToRecordMs = tapToRecordMs
+        self.decodeMs = decodeMs
+        self.firstFrameMs = firstFrameMs
+        self.abandonedMs = abandonedMs
+        self.source = source
     }
 }
 

@@ -95,7 +95,7 @@ func TestWatchmanLimits_RefusedUnderAgent(t *testing.T) {
 	agentsFixture(t)
 	var path string
 	d := openAgentsTestMain(t, &path)
-	id, err := d.AddWatchmanExtraLimit("command", "terraform apply")
+	id, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
 	t.Setenv(agentEnvMarkers[0], "1")
 	for _, args := range [][]string{

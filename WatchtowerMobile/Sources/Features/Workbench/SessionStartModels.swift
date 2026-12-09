@@ -151,7 +151,10 @@ enum StartStage: Equatable {
     }
 }
 
-/// The progress the start sheet draws: three steps, then Open session.
+/// The progress the start sheet draws: two steps, then Open session. Each step is a real wait: "Sent" until the
+/// tower's `received` echo, "Starting <agent>" from it until the session record is live with a state. The hub
+/// answers `applied` only after its launch watch, in the cycle that also publishes the session record, so a step
+/// between `applied` and open would never show on its own (#2724): `pickedUp`, `starting` and `unconfirmed` share it.
 struct StartProgressModel: Equatable {
     struct Step: Equatable, Identifiable {
         /// `waiting`: the step is not confirmed and nothing is in progress on the phone (check the tower).
@@ -181,12 +184,11 @@ struct StartProgressModel: Equatable {
         let reached: Int
         switch stage {
         case .sent: reached = 0
-        case .pickedUp: reached = 1
-        case .starting, .unconfirmed: reached = 2
-        case .open, .ended: reached = 3
+        case .pickedUp, .starting, .unconfirmed: reached = 1
+        case .open, .ended: reached = 2
         case .failed: reached = -1
         }
-        let titles = [SessionStartText.sent, SessionStartText.pickedUp, SessionStartText.starting(agentName)]
+        let titles = [SessionStartText.sent, SessionStartText.starting(agentName)]
         steps = titles.enumerated().map { index, title in
             let reachedState: Step.State = stage.isUnconfirmed ? .waiting : .current
             return Step(title: title, state: index < reached ? .done : (index == reached ? reachedState : .todo))
@@ -200,7 +202,7 @@ struct StartProgressModel: Equatable {
             current = notice
         } else {
             isEnded = false
-            current = reached >= 0 && reached < titles.count ? titles[reached] : (reached == 3 ? SessionStartText.openSession : "")
+            current = reached >= 0 && reached < titles.count ? titles[reached] : (reached == titles.count ? SessionStartText.openSession : "")
         }
         waitingLine = stage == .sent && !macOnline ? BoardWriteText.waitingForMac : nil
         if case let .open(sessionID) = stage {

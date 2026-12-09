@@ -143,7 +143,7 @@ func TestSidecar_CarriesTheOwnersLimits(t *testing.T) {
 func TestRefreshSidecar_WritesTheOwnersLimits(t *testing.T) {
 	ws := t.TempDir()
 	d := db.OpenTestDB(t)
-	_, err := d.AddWatchmanExtraLimit("command", "terraform apply")
+	_, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
 	_, err = RefreshSidecar(context.Background(), ws, d)
 	require.NoError(t, err)

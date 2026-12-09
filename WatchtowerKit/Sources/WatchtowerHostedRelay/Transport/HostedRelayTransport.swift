@@ -77,6 +77,7 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     var eventHandler: (@Sendable (TransportEvent) -> Void)?
     var accountResetHandler: (@Sendable () -> Void)?
     var engineFetchedHandler: (@Sendable () -> Void)?
+    var pageBufferedHandler: (@Sendable () -> Void)?
 
     /// Binds `store` to the relay Mac `macDeviceID` first: a store bound to CloudKit or to
     /// another Mac throws `TransportStoreError.boundToAnotherRoute` before any request.
@@ -277,6 +278,11 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// Fired after a pull that buffered anything.
     public func setEngineFetchedHandler(_ handler: (@Sendable () -> Void)?) async {
         engineFetchedHandler = handler
+    }
+
+    /// Fired after each page a pull stored that changed or deleted anything (#2758).
+    public func setPageBufferedHandler(_ handler: (@Sendable () -> Void)?) async {
+        pageBufferedHandler = handler
     }
 
     // MARK: - The socket

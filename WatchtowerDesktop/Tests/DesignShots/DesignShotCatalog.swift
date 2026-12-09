@@ -589,6 +589,13 @@ enum DesignShotCatalog {
             DesignShot(name: "spec-review-thread-folded", size: NSSize(width: 620, height: 0)) {
                 SpecReviewShotFixtures.threadCard("folded")
             },
+            // Discuss on a chapter and on the whole document (spec 2026-12-08 §4).
+            DesignShot(name: "spec-review-chapter-thread", size: NSSize(width: 900, height: 1000)) {
+                SpecReviewShotFixtures.partThread(.chapters)
+            },
+            DesignShot(name: "spec-review-document-thread", size: NSSize(width: 900, height: 1000)) {
+                SpecReviewShotFixtures.partThread(.meaning)
+            },
             DesignShot(name: "spec-review-buttons-findings", size: NSSize(width: 620, height: 0)) {
                 SpecReviewShotFixtures.findingKinds()
             },
@@ -783,6 +790,7 @@ enum DesignShotCatalog {
             + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
             + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
             + WorkbenchShellShotFixtures.shots // The workbench terminal session's states (spec 2026-11-27).
+            + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
             + WatchmanTuningShotFixtures.shots // Watchman tuning spec (#2134), design only.
@@ -790,6 +798,7 @@ enum DesignShotCatalog {
             + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.
             + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
             + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
+            + SpecReviewReadableMockShotFixtures.shots // Readable spec review screen (#2685), design only.
             + SessionDecisionsMockShotFixtures.shots // Session decisions journal (#2640), design only.
             + SessionDecisionsBuiltShotFixtures.shots // The same list as built (#2640 T6), against the mockups.
             + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.
@@ -854,6 +863,7 @@ enum DesignShotFixtures {
         ClosedAsksShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WorkbenchShellShotFixtures.cleanUp()
+        WorkbenchStripChipShotFixtures.cleanUp()
         IPhoneChatShotFixtures.cleanUp()
         WorkchatPolishRealShotFixtures.cleanUp()
         cleanUpIdeaRows()
