@@ -334,23 +334,24 @@ extension HostedRelayTransportTests {
         try await transport.pull()
         try await transport.readFromStart(.data)
         let started = store.relayResyncGeneration(.data)
-        // A new resync starts while the third blob GET is in flight.
+        // A new resync starts while the page's second blob GET is in flight: that download and the third, both of
+        // the old pass's page, are not the new pass's progress.
         let gets = OSAllocatedUnfairLock(initialState: 0)
         intercepting.download { [store] _ in
             let count = gets.withLock { count -> Int in
                 count += 1
                 return count
             }
-            if count == 3 { try? store.beginRelayResync(.data) }
+            if count == 2 { try? store.beginRelayResync(.data) }
             return nil
         }
 
         try await transport.pull()
 
         XCTAssertEqual(store.relayResyncGeneration(.data), started + 1, "the resync started mid-download")
-        XCTAssertEqual(progressCount(calls), 3 + 2, "the download that finished under the new resync is dropped")
+        XCTAssertEqual(progressCount(calls), 3 + 1, "the old page's downloads after the resync started are dropped")
         let mark = await transport.progressMarks[.data]
-        XCTAssertEqual(mark?.generation, started, "the new resync's mark is untouched")
-        XCTAssertEqual(mark?.seq, 2)
+        XCTAssertEqual(mark?.generation, started, "the new resync has no mark")
+        XCTAssertEqual(mark?.seq, 1)
     }
 }
