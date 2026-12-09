@@ -53,9 +53,6 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
     private var knownNames: [String: String] = [:]
     /// "<wire name>|<reason>" already reported: another phone's records come back on every full read.
     private var reported: Set<String> = []
-    /// `heartbeatCopyWireName()` under the meta key it was derived from (a link's meta key; a re-link builds a new
-    /// provider and so a new transport).
-    private var heartbeatCopyName: (metaKey: Data, wireName: String)?
     /// The check behind `waitsForKeybox`, read without a hop to this actor.
     private static let alwaysWaits: @Sendable () -> Bool = { true }
     private let waitsForKeyboxCheck = OSAllocatedUnfairLock<@Sendable () -> Bool>(initialState: alwaysWaits)
@@ -131,18 +128,14 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
     /// The wire name of the hub's heartbeat copy in this phone's mailbox (#2771): one record per link, named as any
     /// relay record (plain `heartbeat` → kind `heartbeat`, id `""`) under the link's meta key, so it is recognised
     /// without opening. nil when the meta key is unavailable (keys locked, no link): then nothing is recognised and
-    /// the record takes the normal path. The provider's other errors propagate.
+    /// the record takes the normal path. The provider's other errors propagate. Derived on each call, never cached:
+    /// only exception paths ask, and a cache would keep key-derived state past the key store's lock wipe.
     public func heartbeatCopyWireName() throws -> String? {
         let metaKey: SymmetricKey
         do { metaKey = try keys.metaKey() } catch SecureTransportError.keysUnavailable, KeyStoreError.locked {
             return nil
         }
-        let raw = metaKey.withUnsafeBytes { Data($0) }
-        if let cached = heartbeatCopyName, cached.metaKey == raw { return cached.wireName }
-        let name = KeyDerivation.recordName(
-            metaKey: metaKey, zone: .relay, kind: RelayRecordKind.heartbeat.rawValue, id: "")
-        heartbeatCopyName = (raw, name)
-        return name
+        return KeyDerivation.recordName(metaKey: metaKey, zone: .relay, kind: RelayRecordKind.heartbeat.rawValue, id: "")
     }
 
     /// Whether `record` is the hub's heartbeat copy, by wire name (never by the outer kind, always `wt`).

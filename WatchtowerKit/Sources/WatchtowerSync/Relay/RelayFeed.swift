@@ -571,7 +571,9 @@ public actor RelayFeed {
     /// one sealed in an epoch whose keys are gone) is counted in the log and skipped. One sealed in an epoch whose keybox
     /// has not come stays, unhandled, and keeps the drain `incomplete`. A throw (a locked keychain, the
     /// transport unreachable) leaves the rest for a later pass. An `applied` echo settled here fires
-    /// `onActionApplied` once, after the deletes, as a poll does.
+    /// `onActionApplied` once, after the deletes, as a poll does. The hub's heartbeat copy (#2771) is never handled
+    /// nor deleted (the hub overwrites it; a delete would race its next upsert) and, opened or not, never holds the
+    /// drain.
     public func drainMailbox(
         over side: SecureTransport, keepingDeviceRecord: Bool = false, handler: @escaping SideHandler
     ) async throws -> DrainOutcome {
@@ -587,6 +589,8 @@ public actor RelayFeed {
         var complete = scan.pending == 0
         var appliedEcho = false
         for record in scan.opened {
+            // Only the hub's h2p copy opens as `heartbeat` (SecureTransport).
+            if record.kind == RelayRecordKind.heartbeat.rawValue { continue }
             if record.sealed?.envelopeClass == .relayToPhone {
                 let handled = try await handleLeft(record, handler: handler)
                 appliedEcho = appliedEcho || handled.appliedEcho
