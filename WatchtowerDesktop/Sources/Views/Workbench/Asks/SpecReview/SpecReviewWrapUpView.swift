@@ -24,6 +24,7 @@ struct SpecReviewWrapUpView: View {
                 if groups.isEmpty {
                     Text("The reviewer raised no findings.").font(.callout).foregroundStyle(.secondary)
                 }
+                SpecReviewMarginCommentList(model: model)
                 if !model.orphans.isEmpty || !model.orphanThreads.isEmpty { orphanList }
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),
@@ -152,5 +153,35 @@ private struct SpecReviewOrphanThreadSection: View {
 
     var body: some View {
         SpecReviewCardThreadSection(key: key, visibility: $visibility)
+    }
+}
+
+/// The owner's margin comments — made in a chapter or under **Read the
+/// spec** — read-only on the Answer step, a plain review's and a finished
+/// loop's alike: the answer sends each once with the marks. Nothing
+/// without any.
+struct SpecReviewMarginCommentList: View {
+    let model: SpecReviewModel
+
+    static let title = "Your comments in the text"
+
+    var body: some View {
+        let comments = model.marginComments
+        if !comments.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                SectionHeader(title: Self.title, systemImage: "text.bubble", count: comments.count)
+                ForEach(Array(comments.enumerated()), id: \.offset) { _, comment in
+                    VStack(alignment: .leading, spacing: Spacing.tight) {
+                        Text("“\(comment.quote)”")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                        Text(comment.body).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .kitRow(isSelected: false)
+                }
+            }
+        }
     }
 }

@@ -14,7 +14,7 @@ struct SpecReviewChaptersView: View {
         let chapters = model.chapters
         HSplitView {
             list(chapters)
-                .frame(minWidth: PaneWidth.sideListMin, idealWidth: PaneWidth.sideListIdeal, maxWidth: PaneWidth.sideListMax)
+                .frame(minWidth: PaneWidth.sideListMin, idealWidth: PaneWidth.sideListIdeal, maxWidth: PaneWidth.sideListIdeal)
             detail(chapters.first { $0.key == model.chapterKey } ?? chapters.first)
                 .frame(minWidth: PaneWidth.detailMin, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -65,14 +65,31 @@ struct SpecReviewChaptersView: View {
         .accessibilityAddTraits(.isButton)
     }
 
+    /// Each chapter's range of the ask's full render, taken once per
+    /// rendered ask; empty until the render is done.
+    private var chapterRanges: [String: NSRange] {
+        guard let chapters = model.row?.result?.chapters else { return [:] }
+        let level = SpecReviewChapterText.chapterLevel(docType: model.ask.docType)
+        return model.asks.reviewDocuments.chapterRanges(chapters, askID: model.ask.id, level: level) ?? [:]
+    }
+
     @ViewBuilder
     private func detail(_ chapter: SpecReviewChapterVM?) -> some View {
         if let chapter {
             ScrollView {
                 VStack(alignment: .leading, spacing: Spacing.medium) {
-                    Text(chapter.heading.isEmpty ? "Untitled" : chapter.heading).font(.headline)
-                    if !chapter.excerpt.isEmpty {
-                        SpecReviewExcerpt(text: String(chapter.excerpt))
+                    let heading = Text(chapter.heading.isEmpty ? "Untitled" : chapter.heading).font(.headline)
+                    // Other holds findings outside every chapter: no text,
+                    // no heading in the document, so no Discuss.
+                    if chapter.key == SpecReviewChapterVM.otherKey {
+                        heading
+                    } else {
+                        SpecReviewPartDiscussHeader(
+                            key: chapter.threadKey,
+                            placeholder: "Ask about this chapter",
+                            help: "Ask the assistant about this chapter's text"
+                        ) { heading }
+                        SpecReviewChapterDocument(asks: model.asks, ask: model.ask, chapter: chapter, range: chapterRanges[chapter.key])
                     }
                     if chapter.findings.isEmpty {
                         Text("The reviewer found nothing to raise in this chapter.")
@@ -99,7 +116,9 @@ struct SpecReviewChaptersView: View {
                 .padding(Spacing.large)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .id(chapter.key)
+            // A re-run can give the same key to other text (chapters shift):
+            // the pane's state (scroll, fitted height, drafts) starts over.
+            .id(SpecReviewChapterText.paneIdentity(key: chapter.key, start: chapter.start, end: chapter.end))
         } else {
             Text("No chapters").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -119,30 +138,6 @@ struct SpecReviewChaptersView: View {
     }
 }
 
-/// The chapter's text, folded until the owner opens it.
-private struct SpecReviewExcerpt: View {
-    let text: String
-    @State private var expanded = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            Text(text)
-                .font(.caption.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Spacing.regular)
-                .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.control))
-        } label: {
-            Text(expanded ? "Section text" : firstLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-        }
-    }
-
-    private var firstLine: String {
-        let line = text.split(separator: "\n").dropFirst().first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        return line.map { "Section text — \($0)" } ?? "Section text"
-    }
-}
-
 /// One lens question: the answer, the reviewer's note, and the buttons its
 /// kind offers (spec 2026-11-08 §2) — a concern's are a finding's, an
 /// answered check's **Discuss** and **Checked**; one the reviewer found not
@@ -156,10 +151,8 @@ struct SpecReviewCheckCard: View {
     var body: some View {
         let badge = SpecReviewPresentation.checkBadge(answer: check.answer)
         VStack(alignment: .leading, spacing: Spacing.small) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                SpecReviewChips(severity: check.severity, kind: badge)
-                Text(check.question).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }
+            FlowLayout(spacing: Spacing.small) { SpecReviewChips(severity: check.severity, kind: badge) }
+            Text(check.question).font(.callout).fixedSize(horizontal: false, vertical: true)
             if !check.note.isEmpty {
                 Text(check.note).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

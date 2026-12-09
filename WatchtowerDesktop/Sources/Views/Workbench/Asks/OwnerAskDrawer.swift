@@ -437,18 +437,14 @@ struct OwnerAskDrawer: View {
         if mode == .loading {
             Color.clear
         } else if let specReview, mode == .review {
-            // The ask's own header and questions sit on Meaning: the answer
+            // The ask's own header and questions sit on Summary: the answer
             // the screen sends carries their answers (and the margin
             // comments made under Read the spec).
             SpecReviewView(model: specReview, onReadSpec: { showClassic = true }, askContext: { topSections })
                 .environment(\.specReviewThreads, specReview.threads)
         } else {
             if let specReview, case let .classic(strip?) = mode {
-                SpecReviewStatusView(
-                    model: specReview,
-                    style: .strip,
-                    onOpenFindings: strip == .banner ? { showClassic = false } : nil
-                )
+                SpecReviewDrawerStrip(model: specReview, strip: strip) { showClassic = false }
                 .padding(.horizontal, Spacing.medium)
                 .padding(.vertical, Spacing.regular)
                 Divider()

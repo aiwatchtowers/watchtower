@@ -589,6 +589,13 @@ enum DesignShotCatalog {
             DesignShot(name: "spec-review-thread-folded", size: NSSize(width: 620, height: 0)) {
                 SpecReviewShotFixtures.threadCard("folded")
             },
+            // Discuss on a chapter and on the whole document (spec 2026-12-08 §4).
+            DesignShot(name: "spec-review-chapter-thread", size: NSSize(width: 900, height: 1000)) {
+                SpecReviewShotFixtures.partThread(.chapters)
+            },
+            DesignShot(name: "spec-review-document-thread", size: NSSize(width: 900, height: 1000)) {
+                SpecReviewShotFixtures.partThread(.meaning)
+            },
             DesignShot(name: "spec-review-buttons-findings", size: NSSize(width: 620, height: 0)) {
                 SpecReviewShotFixtures.findingKinds()
             },
@@ -790,6 +797,7 @@ enum DesignShotCatalog {
             + AskExplainMockShotFixtures.shots // "Not clear?" on an ask (#2355), design only.
             + AskExplainBuiltShotFixtures.shots // "Not clear?" on each ask item, as built (#2412).
             + AskExplainItemsMockShotFixtures.shots // "Not clear?" on each ask item (#2412), design only.
+            + SpecReviewReadableMockShotFixtures.shots // Readable spec review screen (#2685), design only.
             + SessionDecisionsMockShotFixtures.shots // Session decisions journal (#2640), design only.
             + SessionDecisionsBuiltShotFixtures.shots // The same list as built (#2640 T6), against the mockups.
             + WorkchatAgentsShotFixtures.shots // The same states on the built views (#2065), against the mockups.

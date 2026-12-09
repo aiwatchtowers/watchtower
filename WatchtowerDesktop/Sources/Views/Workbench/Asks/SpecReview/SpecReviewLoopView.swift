@@ -39,6 +39,7 @@ struct SpecReviewLoopView: View {
                 disputed
                 unanswered
                 fixed
+                SpecReviewMarginCommentList(model: model)
                 CommentTextEditor(
                     text: Binding(get: { model.note }, set: { model.note = $0 }),
                     placeholder: "Note for the author (optional)",
