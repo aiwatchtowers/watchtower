@@ -3,6 +3,9 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,13 +39,117 @@ type SessionWindows interface {
 // empty) or one subagent's (both set), watched until Expires. RequestedAt
 // (the phone's created_at) and ReceivedAt (the hub's clock when the request
 // arrived) are the request that opened the watch, for the open timing line
-// only; zero when unknown.
+// only; zero when unknown. LastOpen is the phone's numbers of its previous
+// chat open, carried by this request (nil: none sent, or malformed).
 type ChatWatch struct {
 	SessionID          int64
 	AgentID, ToolUseID string
 	Expires            time.Time
 	RequestedAt        time.Time
 	ReceivedAt         time.Time
+	LastOpen           *ChatOpenTiming
+}
+
+// ChatOpenTiming is session_chat_request's optional `last_open` param: how
+// the phone's previous chat open went, in whole milliseconds (the Kit's
+// SessionChatOpenTiming). Numbers and one enum only, never text; a nil
+// number did not happen. It is logged, never stored.
+type ChatOpenTiming struct {
+	TapToRecordMS, DecodeMS, FirstFrameMS, AbandonedMS *int64
+	// Source is where the screen's chat came from: "replica" or "kept"
+	// ("" when not sent).
+	Source string
+}
+
+// LastOpenLine starts the line that logs a phone's last open on its own,
+// when no watch's open line carries it (a repeat inside a live watch, a
+// request that opens no watch).
+const LastOpenLine = "hub slices: session chat last open:"
+
+// Fields is t as last_open_* log fields, each only when sent, every one
+// with a leading space ("" for nil): numbers and the source enum, no text.
+func (t *ChatOpenTiming) Fields() string {
+	if t == nil {
+		return ""
+	}
+	var out string
+	for _, f := range []struct {
+		name string
+		v    *int64
+	}{
+		{"tap_to_record_ms", t.TapToRecordMS}, {"decode_ms", t.DecodeMS},
+		{"first_frame_ms", t.FirstFrameMS}, {"abandoned_ms", t.AbandonedMS},
+	} {
+		if f.v != nil {
+			out += fmt.Sprintf(" last_open_%s=%d", f.name, *f.v)
+		}
+	}
+	if t.Source != "" {
+		out += " last_open_source=" + t.Source
+	}
+	return out
+}
+
+// lastOpenSources is ChatOpenTiming.Source's enum.
+var lastOpenSources = []string{"replica", "kept"}
+
+// Why a `last_open` param was dropped, logged once per class.
+const (
+	lastOpenNotObject = "not_object"
+	lastOpenBadNumber = "bad_number"
+	lastOpenBadSource = "bad_source"
+)
+
+// lastOpenParam is params.last_open: nil when missing, null or empty; a
+// malformed value is nil with the class it failed on. Unknown keys are
+// ignored (a newer phone may add one).
+func lastOpenParam(r actions.Request) (*ChatOpenTiming, string) {
+	if isNull(r, "last_open") {
+		return nil, ""
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(r.Action.Params["last_open"], &raw); err != nil || raw == nil {
+		return nil, lastOpenNotObject
+	}
+	var t ChatOpenTiming
+	for name, dst := range map[string]**int64{
+		"tap_to_record_ms": &t.TapToRecordMS, "decode_ms": &t.DecodeMS,
+		"first_frame_ms": &t.FirstFrameMS, "abandoned_ms": &t.AbandonedMS,
+	} {
+		v, ok := raw[name]
+		if !ok || string(v) == "null" {
+			continue
+		}
+		var n int64
+		if err := json.Unmarshal(v, &n); err != nil || n < 0 {
+			return nil, lastOpenBadNumber
+		}
+		*dst = &n
+	}
+	if v, ok := raw["source"]; ok && string(v) != "null" {
+		if err := json.Unmarshal(v, &t.Source); err != nil || !slices.Contains(lastOpenSources, t.Source) {
+			return nil, lastOpenBadSource
+		}
+	}
+	if t == (ChatOpenTiming{}) {
+		return nil, ""
+	}
+	return &t, ""
+}
+
+// dropLastOpen logs a malformed `last_open` once per class for the hub's
+// life: the request goes on without it.
+func (h *Handlers) dropLastOpen(class string) {
+	h.mu.Lock()
+	first := !h.lastOpenDropped[class]
+	if h.lastOpenDropped == nil {
+		h.lastOpenDropped = map[string]bool{}
+	}
+	h.lastOpenDropped[class] = true
+	h.mu.Unlock()
+	if first {
+		log.Printf("hub actions: session_chat_request: dropping a malformed last_open (%s)", class)
+	}
 }
 
 // ChatWatches is the in-memory registry of the chats the phone asked for
@@ -115,8 +222,11 @@ func (r *ChatWatchRegistry) DropAll() {
 }
 
 // sessionChatRequest is `session_chat_request` (entity the session id,
-// params {session_id?, subagent_id?, tool_use_id?}: the subagent's two ids
-// come together or not at all; session_id, when sent, must be the entity).
+// params {session_id?, subagent_id?, tool_use_id?, last_open?}: the
+// subagent's two ids come together or not at all; session_id, when sent,
+// must be the entity; last_open is the phone's previous open's timing,
+// logged by the session_chat source and dropped when malformed, never a
+// refusal).
 // Opens or extends the 5-minute watch of the session's chat (or one
 // subagent's), counted from when the phone asked: a request older than the
 // watch applies without one. Idempotent: a re-run only extends the watch.
@@ -151,6 +261,10 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 	if (agentID == "") != (toolUseID == "") {
 		return failed(reasonInvalidParams, "subagent_id and tool_use_id come together")
 	}
+	lastOpen, malformed := lastOpenParam(r)
+	if malformed != "" {
+		h.dropLastOpen(malformed)
+	}
 	known := false
 	if h.d.Windows != nil {
 		var err error
@@ -167,6 +281,10 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 	now := h.d.Clock()
 	age := now.Sub(r.Action.CreatedAt.Time)
 	if age >= ChatWatchLength || h.d.ChatWatches == nil {
+		// No watch, so no open line: the phone sent these numbers once.
+		if lastOpen != nil {
+			log.Print(LastOpenLine + lastOpen.Fields())
+		}
 		return applied(nil)
 	}
 	// The timing starts at the dispatcher's receipt, before this handler's
@@ -177,7 +295,7 @@ func (h *Handlers) applySessionChatRequest(ctx context.Context, r actions.Reques
 	}
 	remaining := min(ChatWatchLength, ChatWatchLength-age)
 	h.d.ChatWatches.Watch(ChatWatch{SessionID: sessionID, AgentID: agentID, ToolUseID: toolUseID, Expires: now.Add(remaining),
-		RequestedAt: r.Action.CreatedAt.Time, ReceivedAt: received})
+		RequestedAt: r.Action.CreatedAt.Time, ReceivedAt: received, LastOpen: lastOpen})
 	return applied(nil)
 }
 

@@ -236,6 +236,9 @@ type Handlers struct {
 	tuneMu     sync.Mutex
 	tuneConvs  map[int64]*sync.Mutex
 	tuneStarts map[string]int64
+	// lastOpenDropped is the malformed last_open classes already logged
+	// (under mu).
+	lastOpenDropped map[string]bool
 }
 
 // Register adds every handler kind of this plan to d and returns the set;
