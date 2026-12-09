@@ -35,7 +35,9 @@ final class GoSealedEnvelopeTests: XCTestCase {
     func testEveryGoSealedRecordOpensInTheKit() throws {
         let k = try E2EFixtureKeys()
         let file = try JSONDecoder().decode(File.self, from: Data(contentsOf: Self.url))
-        XCTAssertEqual(Set(file.cases.keys), ["data", "alert", "relayToPhone", "keybox", "keyboxRelayKX", "alertPush", "chatAnswerPush"])
+        XCTAssertEqual(
+            Set(file.cases.keys),
+            ["data", "alert", "relayToPhone", "keybox", "keyboxRelayKX", "alertPush", "chatAnswerPush", "heartbeatCopy"])
         let metaKey = SymmetricKey(data: E2EFixtureKeys.metaKeyBytes)
         let hubToPhone = try KeyDerivation.relayKey(
             agreementPrivate: k.hubKX, peerPublic: k.devKX.publicKey, linkNonce: k.linkNonce,
@@ -88,6 +90,22 @@ final class GoSealedEnvelopeTests: XCTestCase {
                     name)
             }
         }
+    }
+
+    /// #2771: the hub's heartbeat copy is an h2p `heartbeat` named like any relay record (plain `heartbeat` → kind
+    /// `heartbeat`, id `""`) and carries only `updated_at`.
+    func testTheGoSealedHeartbeatCopyIsAHeartbeatWithItsTime() throws {
+        let file = try JSONDecoder().decode(File.self, from: Data(contentsOf: Self.url))
+        let item = try XCTUnwrap(file.cases["heartbeatCopy"])
+        XCTAssertEqual(item.class, EnvelopeClass.relayToPhone.rawValue)
+        XCTAssertEqual(item.kind, RelayRecordKind.heartbeat.rawValue)
+        XCTAssertEqual(item.id, "heartbeat")
+        XCTAssertEqual(
+            item.wireName,
+            KeyDerivation.recordName(
+                metaKey: SymmetricKey(data: E2EFixtureKeys.metaKeyBytes), zone: .relay, kind: "heartbeat", id: ""))
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(hex: item.payload)) as? [String: Any])
+        XCTAssertEqual(Set(object.keys), ["updated_at"])
     }
 
     /// The ordered action name the Kit builds is the one the Go hub reads and echoes (`relayToPhone` is the

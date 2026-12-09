@@ -4,8 +4,8 @@ import Foundation
 /// rawValues are wire format — never rename existing cases.
 public enum RelayRecordKind: String, CaseIterable {
     case action
-    /// Wire compatibility only: the heartbeat moved to DataZone (mobile POC
-    /// spec §4.1), so no current writer emits a relay-zone heartbeat.
+    /// The heartbeat itself lives in DataZone (mobile POC spec §4.1). In RelayZone this kind is only the hub's
+    /// sealed copy of its heartbeat time in each relay phone's mailbox (#2771), opened hub → phone only.
     case heartbeat
     case recordingUpload = "recording_upload"
     /// A chat attachment the phone uploads to the hub (`chatupload-<upload_id>`, iPhone chat spec §4.5).
