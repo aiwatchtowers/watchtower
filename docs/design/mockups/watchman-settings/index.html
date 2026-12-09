@@ -90,6 +90,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="ta">e.g. Never touch billing without asking me. Prefer small PRs.</div>
 <div class="go"><span class="btn p">Save</span><span class="hint">Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below.</span></div>
 </div>
+<p class="note">Variant — the project already has sessions handed over (before this update): the picker shows <b>Watchman merges everything</b> selected, and the hint reads <i>"Now: Watchman merges everything, as before. Pick another and Save to change it."</i></p>
 </div></div>
 <div class="cmp">Ask about the project, nudge a session, change the setup…</div>
 </div>
@@ -113,7 +114,8 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="act"><span class="ok">✓</span><span><b>Already a limit:</b> <span class="mono">command · terraform apply</span> · nothing changed</span></div>
 <div class="own">ok, let Watchman merge everything here</div>
 <div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">?</span><span><b>Watchman merges everything on acme-web</b>, main included. This gives it more freedom, so it waits for your tap.<br><span class="btn p">Confirm</span> <span class="btn">Cancel</span></span></div>
-<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">⏳</span><span><b>PR #412 is approved and green.</b> Merging into main is yours on this project. · <a class="ref">Open PR</a></span></div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">⏳</span><span><b>PR #412 is approved and green.</b> Merging into main is yours on this project. · <a class="ref">Open PR</a> · <a class="ref">I merged it</a></span></div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">⏳</span><span><b>Task "Invoice PDF" is approved.</b> Merging it into the feature branch is yours: <span class="mono">git merge wt/invoice-pdf</span> · <a class="ref">Copy</a> · <a class="ref">I merged it</a></span></div>
 </div></div>
 <div class="cmp">Ask about the project, nudge a session, change the setup…</div>
 </div>
@@ -135,7 +137,9 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="sr"><div class="l">Goal<small>Never touch billing without asking me. Prefer small PRs.</small></div><span class="btn">Edit</span></div>
 <div class="sr"><div class="l">Limits, all projects<small><span class="mono">terraform apply</span> · added from the chat 9 Dec. Built-in: main, releases, messages to people, inventory.</small></div><span class="ref">Remove</span></div>
 <div class="sr"><div class="l">Learning<small>1 850 decisions · agrees with you on 86% (backtest 6 Dec)</small></div><span class="btn">Run backtest</span></div>
+<div class="sr"><div class="l">Learned rules<small>"Prefers small PRs" · pinned &nbsp;·&nbsp; "Answers spec reviews within a day"</small></div><span class="ref">Edit</span>&nbsp;<span class="ref">Unpin</span></div>
 </div>
+<p class="note">Not started yet on a project: the Learning row reads <i>"Not learning on this project yet"</i> with a <b>Start learning</b> button, and there are no rules.</p>
 </div></div>
 </div>
 <div class="askp">Asks panel — unchanged</div>
