@@ -119,16 +119,19 @@ heartbeat — and never anything else the heartbeat carries.
   - set to now when the app comes to the foreground (scene active) and when a fetch cycle starts while it is nil —
     a fresh grace for the first page; a load cut by the background or one failed cycle last evening never carries
     its old time into the morning;
-  - set to now on every buffered page (data or mailbox; the same `pageBufferedHandler` the apply uses);
+  - set to now on every buffered page (data or mailbox; the same `pageBufferedHandler` the apply uses) and on every
+    attachment downloaded within a page: `HostedRelayTransport` gains `progressHandler: (() -> Void)?`, called by
+    `incoming(_:zone:)` after each download (a page holds up to 500 records and fetches their attachments one by
+    one before it is buffered, so a page alone can take minutes on a slow network);
   - cleared when a cycle ends successfully.
   A cycle that fails, or a new cycle starting while it is set, does not touch it: a streak of failing cycles that
   deliver no page counts from its last real progress and hits the cap.
 - `ReplicaFreshness` gains a state `catchingUp`: the merged `updatedAt` is fresh (Mac online), `dataUpdatedAt` is
   `heartbeatStaleAfter` old or more, **and** the load is moving — `loadProgressAt` set and under `catchUpLimit`
   (5 min) old. The cap counts from the last page, not from the start, so a long tail or a slow network that keeps
-  delivering pages stays `catchingUp` for as long as it takes; 5 min without a single page is far past a healthy
-  page (seconds) or one large attachment. Text `Updated <published> · loading from <Mac>`, tone and glyph as in
-  "What the owner sees". With no load, or a load with no page for 5 min (a held resync, a hung cycle, failing
+  delivering pages stays `catchingUp` for as long as it takes; 5 min with neither a page nor an attachment is far past
+  a healthy page (seconds) or one large attachment. Text `Updated <published> · loading from <Mac>`, tone and glyph as in
+  "What the owner sees". With no load, or a load with no page and no attachment for 5 min (a held resync, a hung cycle, failing
   cycles), the state is `stale` — the red line, as today. Order: offline > stale > catchingUp > stuck. `stuck` is
   only judged while `dataUpdatedAt` is fresh, so yesterday's `stuck_since` can never show `is not sending some
   updates` in place
@@ -181,7 +184,8 @@ heartbeat — and never anything else the heartbeat carries.
 - `ReplicaFreshnessTests`: `testCatchingUpWhenMacFreshButDataOld` (text, tone, glyph), `testStaleWinsOverCatchingUp`,
   `testOldStuckSinceNeverShownWhileCatchingUp`, `testNoLoadRunningIsStaleNotCatchingUp`,
   `testNoPageForTheCapIsStale`, `testSlowLoadThatKeepsDeliveringPagesStaysCatchingUp`.
-- `HubSessionTests` (fake transport, test clock): `testLoadProgressMovesOnEveryPage`,
+- `HubSessionTests` (fake transport, test clock): `testLoadProgressMovesOnEveryPage`, `testLoadProgressMovesOnEveryAttachmentWithinAPage` (a page of
+  attachments, each download 2 min on the test clock: `catchingUp` throughout),
   `testFailedCyclesWithoutPagesHitTheCap`, `testForegroundAfterANightRestartsTheGrace` (a cycle cut by the
   background at 18:00, foreground at 08:00: `catchingUp`, not `stale`), `testLoadProgressClearsOnSuccess`.
 - `PushLaunchSocketTests` (app, fake relay bed): with the data pull held after its first page and a copy in the
@@ -217,7 +221,7 @@ heartbeat — and never anything else the heartbeat carries.
 2. Kit: `SecureTransport` kind and epoch rules, `noteMailboxHeartbeat` with the kind-version bump,
    `ReplicaStore.heartbeat(from:)` with `dataUpdatedAt`, `heartbeatAge` on it, `RelayFeed.route` and
    `peekHeartbeat`, the copy's wire name (checked against the Go hub's `interop` fixture), the transport's
-   zone-tagged page handler; the Kit tests above.
+   zone-tagged page handler and attachment `progressHandler`; the Kit tests above.
 3. App: the five reads switch to `store.heartbeat(from:)`, the removal check stays data-only;
    `HubSession.loadProgressAt`; `ReplicaFreshness.catchingUp` with its cap, tone and glyph; `HubSession` runs
    `peekHeartbeat` + `readHeartbeat` on a relay-zone page; `ReplicaFreshnessTests`, the `LinkingViewModelTests` case
