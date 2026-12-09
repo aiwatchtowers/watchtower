@@ -86,7 +86,7 @@ The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since
 **Only the owner writes.** Three gates, one per path:
 - CLI: `watchman settings set` is an owner verb, refused under an AI agent's markers (`refuseUnderAgent`), like `arm` and `limits`. The Desktop runs it from its own environment, never a session terminal's.
 - Tower, Mac socket: an owner gesture is accepted only from the signed Desktop (AGENT-07).
-- Tower, phone: `watchman.settings_set` is registered with `tower.Register` and `Grant: permissions` (not through `inboxfeed`'s `screen()`, which refuses every transport but the socket); `watchman.settings` (read) needs no grant beyond pairing.
+- Tower, phone: `watchman.settings_set` is registered with `tower.Register` and `Grant: permissions` (not through `inboxfeed`'s `screen()`, which refuses every transport but the socket).
 
 #2731's chat tool lives on the orchestrator surface only, never in a session's MCP. A new `TestMCP_NoWatchmanSettingsWrite` (Task 3, `cmd/mcp_test.go`) pins that no tool registered for workbench sessions writes `watchman_project_settings` or `watchman_extra_limits`. Loosening from the chat needs the owner's Confirm (D8).
 
@@ -119,7 +119,7 @@ The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since
 - `watchman settings get --workbench N --json`: `{"workbench_id", "auto_merge", "sources": {key: source}, "last_saved": {"auto_merge"}}`, keys pinned by `TestWatchmanSettings_JSONKeysPinned`.
 - `watchman settings set --workbench N --key K (--value V | --inherit)`: owner verb; prints the previous value.
 - `watchman limits add|remove|list` unchanged on the outside, now through `AddOwnerLimit`/`RemoveOwnerLimit`.
-- Tower commands in `internal/watchmanact` (registered from `internal/tower/commands`): `watchman.settings` (read: settings, goal, limits, learning line; no grant) and `watchman.settings_set` (one key, or the goal; `Grant: permissions`, `Idempotent`, `ChangeTables: watchman_project_settings, watchman_instructions`). The phone reads limits only. Then `make gen-interface` with golden round-trip testdata.
+- Tower commands in `internal/watchmanact` (registered from `internal/tower/commands`): `watchman.settings_set` (one key, or the goal; `Grant: permissions`, `Idempotent`, `ChangeTables: watchman_project_settings, watchman_instructions`). The phone **reads** through #2731's `orchestrator.setup` (settings with sources, goal, limits, learning line), so there is no separate read command; the Mac reads through GRDB. The phone writes only through `watchman.settings_set` and reads limits only. Then `make gen-interface` with golden round-trip testdata.
 
 ## 8. Screens
 
