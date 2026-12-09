@@ -326,4 +326,53 @@ final class SpecReviewChapterTextTests: XCTestCase {
         XCTAssertNotEqual(SpecReviewChapterText.paneIdentity(key: "ch:3", start: 10, end: 20),
                           SpecReviewChapterText.paneIdentity(key: "ch:3", start: 30, end: 40))
     }
+
+    /// Text after an unplaced chapter's HTML block, up to the next placed
+    /// chapter, stays in the chapter before it: every top-level block is in
+    /// one chapter's range, so a comment there shows on a page.
+    func testTextAfterAnUnplacedChapterStaysWithThePreviousOne() throws {
+        let doc = "## A\n\nAlpha.\n\n<div>\n## Ghost\n</div>\n\nGhost text.\n\n## B\n\nBeta.\n"
+        XCTAssertEqual(bytes(doc, 20..<28), "## Ghost")
+        XCTAssertEqual(bytes(doc, 50..<54), "## B")
+        let full = DocumentRendering.render(doc)
+        let ranges = SpecReviewChapterText.ranges(of: try chapters([
+            ("ch:1", "A", 0, 20), ("ch:2", "Ghost", 20, 50), ("ch:3", "B", 50, doc.utf8.count)
+        ]), source: doc, in: full)
+        XCTAssertNil(ranges["ch:2"])
+        let a = try XCTUnwrap(ranges["ch:1"])
+        XCTAssertTrue(text(full, a)?.contains("Ghost text.") == true, text(full, a) ?? "")
+        XCTAssertEqual(NSMaxRange(a), headingOffset(full, "B"), "A runs up to B, not into it")
+    }
+
+    /// cmark ends a line at CR, LF or CRLF: a lone CR before a chapter still
+    /// puts the chapter on the line its heading is drawn from.
+    func testLoneCarriageReturnCountsAsALine() throws {
+        let doc = "## A\r\rAlpha.\n\n## B\n\nBeta.\n"
+        XCTAssertEqual(bytes(doc, 14..<18), "## B")
+        let full = DocumentRendering.render(doc)
+        let ranges = SpecReviewChapterText.ranges(of: try chapters([
+            ("ch:1", "A", 0, 14), ("ch:2", "B", 14, doc.utf8.count)
+        ]), source: doc, in: full)
+        XCTAssertEqual(ranges["ch:2"]?.location, headingOffset(full, "B"))
+        XCTAssertEqual(ranges["ch:1"].map(NSMaxRange), headingOffset(full, "B"))
+    }
+
+    /// A long plan: every chapter gets exactly its own text.
+    func testLongPlanChaptersEachHoldTheirOwnText() throws {
+        var doc = ""
+        var items: [(key: String, heading: String, start: Int, end: Int)] = []
+        for index in 1...2000 {
+            let start = doc.utf8.count
+            doc += "## C\(index)\n\nBody \(index).\n\n"
+            items.append(("ch:\(index)", "C\(index)", start, doc.utf8.count))
+        }
+        let full = DocumentRendering.render(doc)
+        let ranges = SpecReviewChapterText.ranges(of: try chapters(items), source: doc, in: full)
+        XCTAssertEqual(ranges.count, 2000)
+        for index in [1, 2, 999, 2000] {
+            let shown = try XCTUnwrap(text(full, ranges["ch:\(index)"]))
+            XCTAssertTrue(shown.hasPrefix("C\(index)") && shown.contains("Body \(index).")
+                          && !shown.contains("Body \(index + 1)."), shown)
+        }
+    }
 }

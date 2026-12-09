@@ -60,9 +60,10 @@ public indirect enum MarkdownInline: Hashable, Sendable {
     case softBreak
 }
 
-/// A top-level block and the 1-based source line it starts on.
+/// A top-level block and the 1-based source line it starts on; nil when
+/// cmark gave the block no range (prose running straight into a table).
 public struct MarkdownSourceBlock: Sendable {
-    public let line: Int
+    public let line: Int?
     public let block: MarkdownBlock
 }
 
@@ -95,8 +96,8 @@ public enum MarkdownDocument {
     /// whole documents, rendered once by their owner.
     public static func parseWithLines(_ text: String) -> [MarkdownSourceBlock] {
         Document(parsing: text).children.compactMap { node in
-            guard let block = block(node), let line = node.range?.lowerBound.line else { return nil }
-            return MarkdownSourceBlock(line: line, block: block)
+            guard let block = block(node) else { return nil }
+            return MarkdownSourceBlock(line: node.range?.lowerBound.line, block: block)
         }
     }
 

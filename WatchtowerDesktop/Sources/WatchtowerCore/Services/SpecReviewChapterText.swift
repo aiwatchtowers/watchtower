@@ -53,30 +53,27 @@ package enum SpecReviewChapterText {
     /// render drew from that line, never by its title: a quoted `> ## Tests`
     /// or a deeper subheading of the same title is not a chapter, and a
     /// heading that renders unlike Go's text (trailing `#`s, links) still
-    /// matches. A chapter runs to where the next one starts in the render:
-    /// its heading, or — the next one unplaced — the first top-level block
-    /// on or after its line, so its text never joins the previous chapter.
-    /// The Intro runs from 0. A chapter whose line drew no heading at
-    /// `level` is left out (its pane shows its own excerpt).
+    /// matches. A chapter runs to the next placed chapter's heading, so it
+    /// never takes in another chapter's heading. The Intro runs from 0. A
+    /// chapter whose line drew no heading at `level` (its `## ` line inside
+    /// an HTML block) is left out — its pane shows its own excerpt — and its
+    /// text stays with the placed chapter before it, so every block is on
+    /// some chapter's page.
     package static func ranges(
         of chapters: [SpecReviewResult.Chapter], source: String, in full: RenderedDocument, level: Int = 2
     ) -> [String: NSRange] {
         let lines = sourceLines(at: chapters.map(\.start), in: source)
-        let length = full.text.utf16.count
         let headingAt = Set(full.headings.filter { $0.level == level }.map(\.offset))
         let blockAt = Dictionary(full.blockStarts.map { ($0.line, $0.offset) }) { first, _ in first }
-        func begins(_ line: Int) -> Int { full.blockStarts.first { $0.line >= line }?.offset ?? length }
+        let starts: [(key: String, start: Int)] = chapters.indices.compactMap { index in
+            if chapters[index].key == introKey { return (introKey, 0) }
+            guard let offset = blockAt[lines[index]], headingAt.contains(offset) else { return nil }
+            return (chapters[index].key, offset)
+        }
         var out: [String: NSRange] = [:]
-        for (index, chapter) in chapters.enumerated() {
-            let start: Int
-            if chapter.key == introKey {
-                start = 0
-            } else {
-                guard let offset = blockAt[lines[index]], headingAt.contains(offset) else { continue }
-                start = offset
-            }
-            let end = index + 1 < chapters.count ? begins(lines[index + 1]) : length
-            out[chapter.key] = NSRange(location: start, length: max(0, end - start))
+        for (index, chapter) in starts.enumerated() {
+            let end = index + 1 < starts.count ? starts[index + 1].start : full.text.utf16.count
+            out[chapter.key] = NSRange(location: chapter.start, length: max(0, end - chapter.start))
         }
         return out
     }
@@ -88,12 +85,20 @@ package enum SpecReviewChapterText {
     }
 
     /// The 1-based source line each UTF-8 byte offset is on (Go's chapter
-    /// starts).
+    /// starts), counted as cmark counts them: a line ends at LF, CR or CRLF.
     private static func sourceLines(at offsets: [Int], in source: String) -> [Int] {
         // Byte offset of each line's first byte; line n starts at lineStarts[n - 1].
+        let bytes = Array(source.utf8)
         var lineStarts = [0]
-        for (index, byte) in source.utf8.enumerated() where byte == UInt8(ascii: "\n") {
-            lineStarts.append(index + 1)
+        var index = 0
+        while index < bytes.count {
+            if bytes[index] == UInt8(ascii: "\r"), index + 1 < bytes.count, bytes[index + 1] == UInt8(ascii: "\n") {
+                index += 1 // CRLF: one line end, at its LF
+            }
+            if bytes[index] == UInt8(ascii: "\n") || bytes[index] == UInt8(ascii: "\r") {
+                lineStarts.append(index + 1)
+            }
+            index += 1
         }
         return offsets.map { offset in
             // The last line starting at or before `offset`.

@@ -883,12 +883,17 @@ extension SpecReviewModel {
     /// screen's result: waits for a reading in flight, for a running turn
     /// (an author's follow-up included), and reads a stale thread again,
     /// until all hold at once. The caller acts on it in the same main-actor
-    /// step, so no follow-up slips in between. Nil when it cannot be opened
-    /// or its chat was let go.
+    /// step, so no follow-up slips in between. A thread this screen never
+    /// opened (discussed before the drawer opened) is read; one whose chat
+    /// the idle sweep let go gets it back. Nil when it cannot be opened, or
+    /// once the caller's task is cancelled (the conclusion timed out).
     func freshIdleEngine(_ key: String) async -> EmbeddedChatEngine? {
         var opened = false
+        var madeAgain = false
         while true {
-            guard let state = threadStates[key] else { return nil }
+            if Task.isCancelled { return nil }
+            // No state: never opened on this screen; `startPreparing` adds it.
+            let state = threadStates[key] ?? SpecReviewThreadState()
             if let preparing = state.preparing {
                 await preparing.value
                 opened = true
@@ -903,7 +908,19 @@ extension SpecReviewModel {
             // Held weakly across the waits: a chat the center lets go ends
             // the wait (`nextOutcome`) instead of being kept alive by it.
             weak var engine = threadEngine(key)
-            guard let busy = engine?.isBusy else { return nil }
+            guard let busy = engine?.isBusy else {
+                // The idle sweep let it go: a stale thread reads again (which
+                // makes its chat), a current one gets its chat back with its
+                // registration's pass (an author's follow-up runs first).
+                if isStale(state, key: key) {
+                    if refreshIfStale(key) == nil { return nil }
+                } else {
+                    if madeAgain { return nil }
+                    madeAgain = true
+                    await makeThreadEngine(key)?.value
+                }
+                continue
+            }
             if busy {
                 _ = await Self.nextOutcome(of: engine)
                 await engine?.finished()
@@ -917,11 +934,13 @@ extension SpecReviewModel {
         }
     }
 
-    /// The owner's message: refused while the thread reads again, or when
-    /// it holds another result than the screen (that reading is started) —
-    /// it must not be answered against the old text. The composer keeps it.
+    /// The owner's message: refused while the thread reads again — until
+    /// its registration's pass is done too, which may bring the author's
+    /// answer as a follow-up the message must come after — or when it holds
+    /// another result than the screen (that reading is started): it must
+    /// not be answered against the old text. The composer keeps it.
     func sendToThread(_ key: String, _ text: String) -> Bool {
-        guard let state = threadStates[key], !state.isOpening else { return false }
+        guard let state = threadStates[key], !state.isOpening, state.preparing == nil else { return false }
         if isStale(state, key: key) {
             refreshIfStale(key)
             return false
@@ -1088,6 +1107,7 @@ extension SpecReviewModel {
         content.isOpen = isThreadOpen(key)
         guard let state = threadStates[key] else { return content }
         content.isOpening = state.isOpening
+        content.isReading = state.isOpening || state.preparing != nil
         content.loadError = state.loadError
         guard let engine = threadEngine(key) else { return content }
         content.isQueued = engine.isQueued
@@ -1118,14 +1138,15 @@ extension SpecReviewModel {
             .joined(separator: "\u{1F}")
     }
 
-    /// Why **Add to review** is off: the reviewer failed or was skipped,
-    /// so there are no chapters to show an added finding in and no mark to
-    /// send it to the author with.
+    /// Why **Add to review** is off: the review has no result (failed,
+    /// skipped, or stored one that cannot be read), so there are no chapters
+    /// to show an added finding in and no mark to send it to the author with.
     static let noResultToAddTo = "Can't add it: the review has no result. Write it in the comment field instead."
 
     /// Whether an added finding would reach the owner's marks: the review is
-    /// done, or still running (the finding waits for its chapters).
-    var canAddToReview: Bool { row?.status != .failed && row?.status != .skipped }
+    /// still running (the finding waits for its chapters), or done with a
+    /// result read.
+    var canAddToReview: Bool { isReviewerActive || (row?.status == .done && row?.result != nil) }
 
     /// Added (this screen's press, or the same finding stored on the ask),
     /// refused with Go's words, else proposed — or refused outright while
@@ -1263,14 +1284,16 @@ extension SpecReviewModel {
     }
 
     /// The conclusion, or nil when the turn failed, never started, or
-    /// `conclusionTimeout` passed first.
+    /// `conclusionTimeout` passed first. The timeout cancels the work: a
+    /// conclusion still waiting for the thread never starts its turn.
     private func withConclusionTimeout(_ work: @escaping @MainActor () async -> String?) async -> String? {
         let once = OnceResume<String?>()
         return await withCheckedContinuation { continuation in
             once.continuation = continuation
-            Task { @MainActor in once.resume(await work()) }
+            let drafting = Task { @MainActor in once.resume(await work()) }
             Task { @MainActor [sleep, conclusionTimeout] in
                 try? await sleep(conclusionTimeout)
+                drafting.cancel()
                 once.resume(nil)
             }
         }

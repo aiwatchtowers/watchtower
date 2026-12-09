@@ -42,6 +42,9 @@ struct SpecReviewThreadContent {
     var isQueued = false
     /// The thread is being opened (its conversation and the reviewer's data).
     var isOpening = false
+    /// It is read (opened, or read again) and its registration's pass —
+    /// which may bring the author's answer — is not done: Send waits.
+    var isReading = false
     /// Opening the thread failed; **Retry** opens it again.
     var loadError: String?
 
@@ -263,7 +266,7 @@ struct SpecReviewThreadView: View {
                     isStreaming: content.isReplying || content.isQueued,
                     // While it reads again the owner keeps typing; Send waits.
                     config: ChatComposerFieldConfig(placeholder: placeholder, autoFocus: autoFocus,
-                                                    sendBlocked: content.isOpening),
+                                                    sendBlocked: content.isReading),
                     onSend: send,
                     onStop: onStop
                 )

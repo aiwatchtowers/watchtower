@@ -104,7 +104,8 @@ package enum DocumentRendering {
     package static func render(_ markdown: String) -> RenderedDocument {
         var out = Builder()
         for item in MarkdownDocument.parseWithLines(markdown) {
-            out.blockStarts.append(DocumentBlockStart(line: item.line, offset: out.length))
+            // A block with no source line keeps its text, not a start.
+            if let line = item.line { out.blockStarts.append(DocumentBlockStart(line: line, offset: out.length)) }
             render(item.block, into: &out, depth: 0)
         }
         return out.document
