@@ -104,6 +104,9 @@ final class SpecReviewModel {
     @ObservationIgnored private(set) var threadDrafts: [String: String] = [:]
     /// Numbers each thread reading (`SpecReviewThreadState.preparingID`).
     @ObservationIgnored var preparingCounter = 0
+    /// The items whose Fix conclusion is still being drafted — past its
+    /// timeout too, until the cancelled work has stopped.
+    private(set) var draftingConclusions: Set<String> = []
 
     func setThreadDraft(_ key: String, _ text: String) {
         threadDrafts[key] = text.isEmpty ? nil : text
@@ -666,7 +669,8 @@ struct SpecReviewThreadState {
     /// (`SpecReviewRow.resultFingerprint`, nil: no row): another one (the
     /// result arrived, a re-run stored a new one) reads it again.
     var fetchedFor: Int?
-    /// The reading in flight (`startPreparing`): it ends once the thread is
+    /// The reading in flight (`startPreparing`, or a chat made again after
+    /// the idle sweep, `remakeThreadEngine`): it ends once the thread is
     /// published and its registration's pass sent any pending follow-up.
     /// Fix and the owner's send wait for it instead of finding no chat.
     var preparing: Task<Void, Never>?
@@ -676,6 +680,10 @@ struct SpecReviewThreadState {
     /// That refresh runs even when the thread is not drawn: an author's
     /// follow-up waits for it (a display-only one skips a folded thread).
     var refreshForDelivery = false
+    /// The reading waits for a turn its chat runs for another screen (an
+    /// earlier drawer, the ask before a re-run) before it installs its own
+    /// context: that turn ends on the context it started with.
+    var waitsForOtherTurn = false
     /// How many of this screen's views draw the thread now: each one keeps
     /// its chat marked shown in the app's center, so the idle sweep never
     /// lets go of a thread on screen.
@@ -721,7 +729,7 @@ extension SpecReviewModel {
         threadStates[key, default: SpecReviewThreadState()].shownViews += 1
         guard let chatKey = threadStates[key]?.chatKey else { return }
         // Drawn again after the sweep let it go (a card scrolled back).
-        if chats?.loaded(chatKey) == nil { makeThreadEngine(key) }
+        if chats?.loaded(chatKey) == nil { remakeThreadEngine(key) }
         chats?.markShown(chatKey)
     }
 
@@ -777,7 +785,7 @@ extension SpecReviewModel {
             // Read with another result while it was not on screen.
             refreshIfStale(key)
             // The idle sweep let a hidden thread's chat go: back in the center.
-            if threadStates[key]?.context != nil { makeThreadEngine(key) }
+            if threadStates[key]?.context != nil { remakeThreadEngine(key) }
         }
     }
 
@@ -865,16 +873,35 @@ extension SpecReviewModel {
     /// follow-up, so whoever waits for it then sees that turn as busy.
     @discardableResult
     private func startPreparing(_ key: String) -> Task<Void, Never> {
-        preparingCounter += 1
-        let id = preparingCounter
         threadStates[key, default: SpecReviewThreadState()].isOpening = true
         threadStates[key]?.loadError = nil
-        let task = Task { [weak self] in
+        return trackPreparing(key) { [weak self] in
             let registering = await self?.prepareThread(key)
             await registering?.value
+        }
+    }
+
+    /// The chat made again after the idle sweep (`makeThreadEngine`), its
+    /// registration's pass tracked as a reading: Send waits for it as for
+    /// `startPreparing`'s, so an author's follow-up it brings runs first.
+    @discardableResult
+    private func remakeThreadEngine(_ key: String) -> Task<Void, Never>? {
+        guard let registering = makeThreadEngine(key) else { return nil }
+        return trackPreparing(key) { await registering.value }
+    }
+
+    /// Runs `work` as `key`'s `preparing`, after any reading still in
+    /// flight: the thread is ready once both have ended.
+    private func trackPreparing(_ key: String, _ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        preparingCounter += 1
+        let id = preparingCounter
+        let previous = threadStates[key]?.preparing
+        let task = Task { [weak self] in
+            await previous?.value
+            await work()
             if self?.threadStates[key]?.preparingID == id { self?.threadStates[key]?.preparing = nil }
         }
-        threadStates[key]?.preparing = task
+        threadStates[key, default: SpecReviewThreadState()].preparing = task
         threadStates[key]?.preparingID = id
         return task
     }
@@ -917,7 +944,7 @@ extension SpecReviewModel {
                 } else {
                     if madeAgain { return nil }
                     madeAgain = true
-                    await makeThreadEngine(key)?.value
+                    remakeThreadEngine(key) // its pass is `preparing`, awaited next
                 }
                 continue
             }
@@ -969,6 +996,7 @@ extension SpecReviewModel {
                     writes: chatWrites)
             }
             let data = orphaned ? "" : try await cli.specReviewThreadContext(askID: askID, itemKey: key)
+            await waitForOtherTurn(key, conversationID: conversationID)
             // A load meanwhile brought another result (the last poll, a
             // re-run): what was read is stale and no poll may follow, so
             // read it again now.
@@ -1012,6 +1040,25 @@ extension SpecReviewModel {
             threadStates[key]?.loadError = "Couldn't open the discussion: \(error.localizedDescription)"
             return nil
         }
+    }
+
+    /// Waits while the thread's chat in the app's center runs a turn — one
+    /// started for another screen (an earlier drawer, the ask before a
+    /// re-run): installing this screen's context swaps the chat's spec, and
+    /// that turn's end (its question to the author, filed against its ask)
+    /// must run on the context it started with.
+    private func waitForOtherTurn(_ key: String, conversationID: Int64?) async {
+        guard let chats, let conversationID else { return }
+        let chatKey = EmbeddedChatKey(contextType: SpecReviewThreadKey.contextType, contextID: threadContextID(key),
+                                      conversationID: conversationID)
+        while chats.loaded(chatKey)?.isBusy == true {
+            threadStates[key]?.waitsForOtherTurn = true
+            // Held weakly: a chat the center lets go ends the wait.
+            weak var engine = chats.loaded(chatKey)
+            _ = await Self.nextOutcome(of: engine)
+            await engine?.finished()
+        }
+        threadStates[key]?.waitsForOtherTurn = false
     }
 
     /// The thread's chat in the app's center, once it was opened; nil
@@ -1224,7 +1271,7 @@ extension SpecReviewModel {
         await mark(key, .comment)
         guard marks[key]?.state == .comment, chats != nil, !isOrphanedItem(key), hasThread(key) else { return }
         setFixDraft(key, SpecReviewFixDraft())
-        let conclusion = await withConclusionTimeout { [weak self] in await self?.draftConclusion(key) }
+        let conclusion = await withConclusionTimeout(key)
         guard var draft = fixDrafts[key] else { return }
         draft.isDrafting = false
         if let conclusion {
@@ -1286,11 +1333,17 @@ extension SpecReviewModel {
     /// The conclusion, or nil when the turn failed, never started, or
     /// `conclusionTimeout` passed first. The timeout cancels the work: a
     /// conclusion still waiting for the thread never starts its turn.
-    private func withConclusionTimeout(_ work: @escaping @MainActor () async -> String?) async -> String? {
+    /// `draftingConclusions` holds `key` until the work has stopped.
+    private func withConclusionTimeout(_ key: String) async -> String? {
         let once = OnceResume<String?>()
+        draftingConclusions.insert(key)
         return await withCheckedContinuation { continuation in
             once.continuation = continuation
-            let drafting = Task { @MainActor in once.resume(await work()) }
+            let drafting = Task { @MainActor [weak self] in
+                let text = await self?.draftConclusion(key)
+                self?.draftingConclusions.remove(key)
+                once.resume(text)
+            }
             Task { @MainActor [sleep, conclusionTimeout] in
                 try? await sleep(conclusionTimeout)
                 drafting.cancel()
@@ -1312,7 +1365,8 @@ extension SpecReviewModel {
         // main-actor step, so nothing slips in before it.
         weak var engine = await freshIdleEngine(key)
         guard let idle = engine, let turns = threadStates[key]?.context?.turns else {
-            return failed("the thread could not be opened")
+            // Cancelled: the conclusion timed out while it waited.
+            return failed(Task.isCancelled ? "timed out" : "the thread could not be opened")
         }
         turns.concluding = true
         idle.sendHidden(Self.conclusionPrompt)
