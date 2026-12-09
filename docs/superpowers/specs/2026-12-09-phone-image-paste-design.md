@@ -17,22 +17,24 @@ The Mac is not changed (no image field in the Mac's new-target sheet).
 
 ## Decisions
 
-- Sources everywhere: clipboard + photo library + camera, through the chat's existing attach menu — ask #2286.
-- Clipboard through SwiftUI `PasteButton` (no "Allow Paste?" prompt per paste); no long-press paste into the text field — ask #2286.
+- Sources everywhere: clipboard + photo library + camera — ask #2286.
+- Clipboard the iOS way: long-press in the text field → the system **Paste**, the image lands inside the field as a thumbnail (as in Messages); a user-initiated Paste shows no "Allow Paste?" prompt. Replaces the `PasteButton` row of ask #2286 after the owner rejected the first mockups ("не iPhone way") — conversation 2026-12-09, mockups ask #2293 round 2.
+- Photo Library and Camera from a round **+** left of the field (a system menu); the chat's + keeps Files — conversation 2026-12-09.
 - Start session: image paths go into the first prompt — ask #2286.
 - Phone only; the Mac's sheets are not touched — ask #2286.
 - One new upload kind shared by workchat, start and target (not three) — conversation (plan on #2761, approved with ask #2286).
 
 ## 1. Phone UI (all four places)
 
-- `ChatAttachmentMenu` gains a **Paste** row: a `PasteButton(supportedContentTypes: [.image])`. iOS shows it enabled only when the clipboard holds an image. The menu takes a `imagesOnly` flag: the workchat, start and target sheets hide **Files** (images only, since only images reach these places).
-- Picked bytes go through `ChatAttachmentPrep.prepare` (HEIC → JPEG, an image over 5 MB downsized), then into a strip of thumbnails with ✕ and, on a failed upload, Retry — the chat's `ComposerAttachment` pills, reused.
-- At most 4 images per send / start / target create (the library picker's `maxSelectionCount: 4`; a 5th is refused with "Up to 4 images").
+- **Paste:** a new iOS text view `PastingTextView` (`WatchtowerChat/Sources/ChatUI/Platform/iOS/`, a `UITextView` subclass, the phone twin of the Mac's `PastingTextView`). Its edit menu offers Paste when the pasteboard has an image or text (`hasImages`/`hasStrings`, which read no content and show no prompt); Paste with an image hands each image's bytes to `onPasteData` — the shared composer's existing hook — and inserts no text; a text-only Paste stays the system's. The phone's chat composer field, the workchat field, the start sheet's brief and the target sheet's intent all use it.
+- **+ button** left of the field: a system `Menu` with Photo Library (`PhotosPicker`, `maxSelectionCount` = 4 minus the images already in) and Camera; the chat's + also keeps Files. The three workbench places are images only.
+- Picked or pasted bytes go through `ChatAttachmentPrep.prepare` (HEIC → JPEG, an image over 5 MB downsized), then into the field as rounded thumbnails above the text: ✕ removes; uploading shows a ring; a failed upload shows a red badge, a tap gives Retry / Remove. Send / Start / Add stays disabled until every image is uploaded.
+- At most 4 images per send / start / target create: at 4 the + (and the sheets' photo/camera buttons) are disabled and "Up to 4 images" shows; a paste that would pass 4 takes the first ones that fit and shows the same line.
 - The chat (§2) needs nothing else. The three workbench places use the new upload (§3).
 
 ## 2. Chat: Paste only
 
-`ChatConversationView` handles the menu's new `.paste` source: `PasteButton` hands the image's `Data` (through `Transferable`), then `attach(data:fileName: "Pasted image.<ext>")`. Wire and Go are unchanged.
+The phone's `ChatComposerTextInput` becomes the iOS `PastingTextView`; `ChatConversationView` passes `onPasteData` → `attach(data:fileName: "Pasted image.<ext>")`. The chat's pills are already thumbnails with ✕. Wire and Go are unchanged.
 
 ## 3. New upload kind `workbench_upload`
 
@@ -52,6 +54,7 @@ Modelled on `chat_attachment` (`internal/hub/actions/chat_attachment.go`, `handl
 | Action arrives before its upload is applied | consumer answers `failed` `upload_pending` (retryable); phone sends uploads first and enqueues the action only after every upload echo is `applied`, so this is the out-of-order relay case only | `TestSessionInputWithAPendingUploadIsRetryable` |
 | Upload refused (not an image, too large) | `failed` with the message; phone's pill shows it with Retry/✕; Send stays disabled while a pill is failed | Kit `WorkbenchUploadTests`, phone `WorkbenchImageStripTests` |
 | Hub restarts between upload and action | the file and the ledger row survive; the action finds it | `TestAnUploadSurvivesAHubRestart` |
+| Hub stops mid-apply of the consumer action | `outcome_unknown` (the three kinds are non-idempotent, never replayed); the files may already be moved, so the phone marks every image of the draft for re-upload and the next Send uploads them again under new ids | phone `testOutcomeUnknownReuploadsBeforeResend` |
 
 **Writers of `phone_uploads/`:** only the hub's intake (create) and the consumers/sweep (move/remove). A consumer claims a file by `os.Rename` into its destination: two actions naming one id (phone resend) — the first rename wins, the second sees the file gone and answers from the ledger of its own action (resends of the same action are already deduplicated by the action ledger, so this is a different action reusing an id → `invalid_params`).
 
