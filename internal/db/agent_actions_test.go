@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
@@ -228,4 +229,57 @@ func TestAgentActionIDsAfter_OnlyNewerRowsOfTheContext(t *testing.T) {
 	got, err = d.AgentActionIDsAfter("automation_run", "9", 0)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{}, got, "none is an empty list, not nil")
+}
+
+// SettleAgentActionsTx is a terminal close: the pending and approved rows it
+// names become failed with the reason, applied_at and dismissed_at stamped;
+// they no longer wait on the owner (AwaitingOwnerClause), no transition
+// (a Retry's claim) moves them again, and the hook hears of them only
+// through NotifyActionsChanged after the commit. An executing row and a row
+// not named are untouched.
+func TestSettleAgentActionsTx_ClosesForGood(t *testing.T) {
+	d := openTestDB(t)
+	h := recordHook(t, d)
+	insert := func(status string) int64 {
+		id, err := d.InsertAgentAction(AgentAction{Tool: "update_target", ArgsJSON: `{}`, Status: status})
+		require.NoError(t, err)
+		return id
+	}
+	pending, approved, executing := insert("pending"), insert("approved"), insert("executing")
+	insert("pending") // not named: still waits
+	h.take()
+	awaiting := func() int {
+		var n int
+		require.NoError(t, d.QueryRow(`SELECT COUNT(*) FROM agent_actions WHERE `+AwaitingOwnerClause).Scan(&n))
+		return n
+	}
+	require.Equal(t, 2, awaiting())
+
+	var closed []int64
+	var notify func()
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		closed, notify, err = d.SettleAgentActionsTx(tx, []int64{pending, approved, executing}, []string{"pending", "approved"}, "merged")
+		return err
+	}))
+	assert.Equal(t, []int64{pending, approved}, closed)
+	assert.Empty(t, h.take(), "nothing notifies inside the transaction")
+	notify()
+	assert.Equal(t, []string{ActionRef(pending), ActionRef(approved)}, h.take())
+
+	for _, id := range closed {
+		row, err := d.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, "failed", row.Status)
+		assert.Equal(t, "merged", row.Error)
+		assert.NotEmpty(t, row.AppliedAt)
+		assert.NotEmpty(t, row.DismissedAt)
+		ok, err := d.TransitionAgentAction(id, []string{"approved", "failed"}, "executing", "", row.Error)
+		require.NoError(t, err)
+		assert.False(t, ok, "a settled row is never claimed again")
+	}
+	assert.Equal(t, 1, awaiting(), "only the row not named still waits")
+	row, err := d.GetAgentAction(executing)
+	require.NoError(t, err)
+	assert.Equal(t, "executing", row.Status)
 }

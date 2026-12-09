@@ -29,6 +29,15 @@ final class AgentActionCardDecisionTests: XCTestCase {
                        "a superseded button row offers no Retry")
     }
 
+    /// A dismissed failed row is settled (a workbench merge closed a chat proposal, Go `db.SettleAgentActionsTx`):
+    /// no Retry, whatever its tool.
+    func testDismissedFailedRowOffersNoRetry() {
+        let settled = action(tool: "update_target", error: "workbench 2 (tools) was merged into workbench 1 (acme)",
+                             dismissedAt: "2026-12-04T09:00:00Z")
+        XCTAssertFalse(settled.canRetry)
+        XCTAssertEqual(AgentActionCard.settledOffer(for: settled), .none)
+    }
+
     /// A failed propose_inbox_route offers Dismiss, never Retry (FOLDER-02, Go `Tool.NoRetry`), beside "Ask Tune to
     /// propose it again." — on the Mac and the phone alike (one shared rule); once dismissed it offers nothing. An
     /// approved one whose apply never started still runs.
@@ -110,6 +119,15 @@ final class AgentActionCardDecisionTests: XCTestCase {
                                                  state: busy), "Retrying…")
         XCTAssertNil(AgentActionCard.shownLine(for: action(), services: wired, offersRetry: true, state: nil))
         XCTAssertEqual(AgentActionCard.availability(busy), .disabled, "a press on its way turns the settled row off too")
+    }
+
+    /// A chat's built-in call (#2595) keeps its own digest-pinned Approve; only a connector call waits on its session.
+    func testBuiltinCallHasAnIndividualApprove() {
+        let builtin = action(tool: ChatAgentAction.builtinToolCallTool, status: "pending", error: "")
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: builtin, editsSlack: false), .plain)
+        XCTAssertEqual(AgentActionCard.statusLabel(for: builtin, sessionHolds: false), "Awaiting your approval")
+        let connector = action(tool: ConnectorCallProposal.tool, status: "pending", error: "")
+        XCTAssertEqual(AgentActionCard.pendingApproval(for: connector, editsSlack: false), .session)
     }
 }
 

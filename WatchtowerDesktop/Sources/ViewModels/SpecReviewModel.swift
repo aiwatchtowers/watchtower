@@ -1222,6 +1222,7 @@ extension SpecReviewModel {
         guard let engine = threadEngine(key) else { return content }
         content.isQueued = engine.isQueued
         content.isReplying = engine.isBusy
+        content.actionFeed = engine.actionFeed
         let contextID = threadContextID(key)
         let retryID = engine.canRetry && !engine.isBusy
             ? engine.messages.last { $0.message.role == "assistant" }?.id : nil

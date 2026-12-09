@@ -82,11 +82,12 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         }
     }
 
-    func testDraftOnlyAndPurpose() async throws {
+    func testMainToolModeAndPurpose() async throws {
         let conv = try await conversation()
         let spec = SpecReviewThreadSurface.spec(context: context(), conversationID: conv, dbPool: dbManager.dbPool)
-        XCTAssertEqual(spec.toolAccess, .draftOnly, "a thread never acts (AGENT-04)")
+        XCTAssertEqual(spec.toolAccess, .actions(surface: "main"), "the main chat's tools (spec 2026-12-03 §1, D2)")
         XCTAssertTrue(spec.ownerInstructions)
+        XCTAssertTrue(spec.feedDrawsActionCards, "the panel draws its approval cards (#2595 carryover 1)")
         XCTAssertEqual(spec.key, EmbeddedChatKey(contextType: "spec_review_thread", contextID: "3:7:da:abc",
                                                  conversationID: conv))
         XCTAssertEqual(spec.runOptions(), ChatRunOptions(provider: "claude", purpose: "spec_review.discuss",
@@ -96,7 +97,10 @@ final class SpecReviewThreadSurfaceTests: XCTestCase {
         let engine = makeSurfaceEngine(spec, dbPool: dbManager.dbPool, ai: ai)
         await turn(engine, ai, "Why?", reply: "Because.")
         let call = try XCTUnwrap(ai.calls.first)
-        XCTAssertNil(call.toolMode, "draft-only (AGENT-04)")
+        XCTAssertEqual(call.toolMode, ChatToolMode(surface: "main", conversationID: conv,
+                                                   turnID: try XCTUnwrap(call.toolMode?.turnID),
+                                                   contextType: "spec_review_thread", contextID: "3:7:da:abc"),
+                       "claude has the chat gate: the folder and the tools")
         XCTAssertEqual(call.purpose, "spec_review.discuss")
         XCTAssertNil(call.readFolder, "the CLI finds the reviewer's folder")
         XCTAssertEqual(call.readFolderAskID, 9)

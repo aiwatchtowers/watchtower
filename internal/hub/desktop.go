@@ -10,6 +10,7 @@ package hub
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -256,32 +257,42 @@ func adoptionOf(st *state.Store) (string, error) {
 	return AdoptionInProgress, nil
 }
 
-// statusFacts are the status fields read from the sidecar: the adoption,
-// the identity store (a headless or test hub's is the file) and the last
-// transport switch.
-func statusFacts(st *state.Store, desktop bool) (adoption, ident, switchedAt, switchedBy string, err error) {
+type transportStatus struct {
+	kind, switchedAt, switchedBy string
+}
+
+// statusFacts reads the desktop facts and one snapshot of the transport
+// and its last switch. A status published across a switch must carry the
+// attribution from the same snapshot as the active transport.
+func statusFacts(st *state.Store, desktop bool) (adoption, ident string, sw transportStatus, err error) {
 	if adoption, err = adoptionOf(st); err != nil {
-		return "", "", "", "", err
+		return "", "", transportStatus{}, err
 	}
 	ident = identity.IdentityStoreFile
 	if desktop {
 		if ident, _, err = st.Meta(identity.MetaIdentityStore); err != nil {
-			return "", "", "", "", err
+			return "", "", transportStatus{}, err
 		}
 	}
-	raw, ok, err := st.Meta(switcher.MetaSwitchedAt)
+	err = st.ReadTx(context.Background(), func(tx *sql.Tx) error {
+		var err error
+		if sw.kind, _, err = state.MetaTx(tx, switcher.MetaTransport); err != nil {
+			return err
+		}
+		raw, _, err := state.MetaTx(tx, switcher.MetaSwitchedAt)
+		if err != nil {
+			return err
+		}
+		if secs, err := strconv.ParseFloat(raw, 64); err == nil {
+			sw.switchedAt = time.Unix(0, int64(secs*1e9)).UTC().Format(time.RFC3339)
+		}
+		sw.switchedBy, _, err = state.MetaTx(tx, switcher.MetaSwitchedBy)
+		return err
+	})
 	if err != nil {
-		return "", "", "", "", err
+		return "", "", transportStatus{}, err
 	}
-	if ok && raw != "" {
-		if secs, perr := strconv.ParseFloat(raw, 64); perr == nil {
-			switchedAt = time.Unix(0, int64(secs*1e9)).UTC().Format(time.RFC3339)
-		}
-	}
-	if switchedBy, _, err = st.Meta(switcher.MetaSwitchedBy); err != nil {
-		return "", "", "", "", err
-	}
-	return adoption, ident, switchedAt, switchedBy, nil
+	return adoption, ident, sw, nil
 }
 
 func fileExists(path string) bool {
@@ -325,8 +336,8 @@ func FillOffFacts(s *Status, dir string, desktop bool) {
 		return
 	}
 	defer func() { _ = st.Close() }()
-	if a, ident, at, by, err := statusFacts(st, desktop); err == nil {
-		s.Adoption, s.Identity, s.SwitchedAt, s.SwitchedBy = a, ident, at, by
+	if a, ident, sw, err := statusFacts(st, desktop); err == nil {
+		s.Adoption, s.Identity, s.SwitchedAt, s.SwitchedBy = a, ident, sw.switchedAt, sw.switchedBy
 	}
 }
 

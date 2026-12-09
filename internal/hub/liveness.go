@@ -22,13 +22,13 @@ const (
 )
 
 // livenessKinds are the kinds a change of the running sessions republishes.
-var livenessKinds = []slices.Kind{"terminal_session", "session_timeline", "permission_request", slices.KindSessionChat, slices.KindAskAlert}
+var livenessKinds = []slices.Kind{"workbench", "terminal_session", "session_timeline", "permission_request", slices.KindSessionChat, slices.KindAskAlert}
 
 // runLister is a session port that can list this workspace's running
-// sessions in one call without starting a host (sessionstart.Port.Runs): the
+// sessions in one call without starting a host (sessionstart.Port.RunsWithPrompts): the
 // same host list the handlers' Live reads.
 type runLister interface {
-	Runs(ctx context.Context) (map[int64]time.Time, error)
+	RunsWithPrompts(ctx context.Context) (map[int64]time.Time, map[int64]bool, error)
 }
 
 // liveness is the sources' view of the running sessions: the last list of
@@ -37,7 +37,7 @@ type runLister interface {
 // clears the view at once: nothing live, not settled (no expiry is decided on
 // a list that did not happen); no phone linked is the same empty view.
 type liveness struct {
-	list     func(context.Context) (map[int64]time.Time, error)
+	list     func(context.Context) (map[int64]time.Time, map[int64]bool, error)
 	active   func() bool
 	every    time.Duration
 	gap      time.Duration
@@ -56,7 +56,7 @@ func newLiveness(l runLister, active func() bool, every time.Duration, onChange 
 	if active == nil {
 		active = func() bool { return true }
 	}
-	return &liveness{list: l.Runs, active: active, every: every, gap: min(livenessGap, every), onChange: onChange,
+	return &liveness{list: l.RunsWithPrompts, active: active, every: every, gap: min(livenessGap, every), onChange: onChange,
 		kickc: make(chan struct{}, 1)}
 }
 
@@ -64,7 +64,10 @@ func newLiveness(l runLister, active func() bool, every time.Duration, onChange 
 func (l *liveness) get() sources.Liveness {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return sources.Liveness{Runs: maps.Clone(l.cur.Runs), Settled: l.cur.Settled}
+	return sources.Liveness{
+		Runs: maps.Clone(l.cur.Runs), Settled: l.cur.Settled,
+		CodexPermissionPrompts: maps.Clone(l.cur.CodexPermissionPrompts),
+	}
 }
 
 // kick asks for a list soon.
@@ -82,11 +85,11 @@ func (l *liveness) refresh(ctx context.Context) {
 		l.set(sources.Liveness{})
 		return
 	}
-	runs, err := l.list(ctx)
+	runs, prompts, err := l.list(ctx)
 	if err != nil && ctx.Err() != nil {
 		return
 	}
-	next := sources.Liveness{Runs: runs, Settled: true}
+	next := sources.Liveness{Runs: runs, CodexPermissionPrompts: prompts, Settled: true}
 	class := ""
 	switch {
 	case errors.Is(err, sessionstart.ErrHostNotRunning):
@@ -115,7 +118,7 @@ func (l *liveness) note(class string) {
 
 func (l *liveness) set(next sources.Liveness) {
 	l.mu.Lock()
-	changed := next.Settled != l.cur.Settled ||
+	changed := next.Settled != l.cur.Settled || !maps.Equal(l.cur.CodexPermissionPrompts, next.CodexPermissionPrompts) ||
 		!maps.EqualFunc(l.cur.Runs, next.Runs, func(a, b time.Time) bool { return a.Equal(b) })
 	l.cur = next
 	l.mu.Unlock()

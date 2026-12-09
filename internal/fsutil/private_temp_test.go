@@ -93,6 +93,7 @@ func TestSweepStaleTemp_AllPrefixes(t *testing.T) {
 		write("wt-chat-mcp-a.json", old),
 		write("wt-chat-image-a.png", old), // a killed codex turn's --image copy
 		write("wt-mcp-a.json", old),
+		write(PRBodyTempPrefix+"123", old), // a killed daemon's PR body file
 	}
 	fresh := write(SystemPromptTempPrefix+"fresh.txt", now)
 	turn := write("wt-chat-turn-x.txt", old)     // lives for a whole session

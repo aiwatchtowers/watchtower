@@ -69,9 +69,9 @@ final class AppState {
     /// `homeEnvironmentOverride` and `homeDefaultsOverride`, set before first
     /// use, replace the live environment and `.standard` in tests.
     @ObservationIgnored private(set) lazy var homeCenter = HomeCenter(
-        readiness: readinessCenter,
-        environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
-        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard)
+        readiness: readinessCenter, environment: homeEnvironmentOverride ?? LiveHomeEnvironment(appState: self),
+        store: GettingReadyStore(defaults: homeDefaultsOverride ?? .standard),
+        switchStore: HomeSwitchStore(defaults: homeDefaultsOverride ?? .standard)
     )
     @ObservationIgnored private(set) lazy var homeInbox = makeHomeInbox() // Waiting for you (`AppState+HomeInbox`)
 
@@ -1826,7 +1826,7 @@ final class AppState {
         vm.attachmentStore = WorkchatAttachmentStore(root: URL(fileURLWithPath: dbPool.path).deletingLastPathComponent()
             .appendingPathComponent("workchat-attachments", isDirectory: true))
         vm.tower = screenTower
-        wireAskExplain(vm.asks, hasCLI: cliRunner != nil)
+        wireWorkbenchChats(vm, hasCLI: cliRunner != nil)
         vm.readDefaultAgent = { ConfigService.readWorkbenchDefaultAgent() } // Settings → Workbench → Default agent (#399, D1)
         vm.goSessionStart = cliRunner == nil ? nil : GoSessionStartWait() // Go starts new sessions (Go hub 3 Task 8)
         vm.managedPolicy = { [managedPolicy] in managedPolicy.policy }
@@ -1851,7 +1851,7 @@ final class AppState {
         let reports = SessionReportCenter(runner: cliRunner ?? UnresolvedCLIRunner())
         reports.isTabOnScreen = { [weak vm] in vm?.isTabOnScreen() ?? false }
         reports.watchedWorkbenchID = { [weak vm] in vm?.selectedWorkbenchID }
-        reports.agentState = { [weak agentStates] id in agentStates?.statuses[id]?.state }
+        reports.agentState = { [weak agentStates] id in agentStates?.displayStatuses[id]?.state }
         vm.sessionReports = reports
         vm.watchman = watchmanCenter
         vm.sessionCleanup = SessionCleanupCenter.forWorkbenches(runner: cliRunner, terminals: terminalCenter)

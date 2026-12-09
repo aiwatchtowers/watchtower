@@ -62,6 +62,37 @@ func waitingCounts(t tree, artifacts map[int64][]output, refs map[int64][]ref, w
 	return out
 }
 
+// waitingOlderCounts is the part of each folder's waiting count that is
+// older (waitingCounts over the same inputs): the older open approvals
+// (olderApprovals) in Needs approval (the root on a tree without it), plus,
+// outside Needs approval, the artifacts' waiting rows whose record is older.
+func waitingOlderCounts(t tree, artifacts map[int64][]output, refs map[int64][]ref, waits, older map[ref]bool,
+	olderApprovals int,
+) map[int64]int {
+	out := map[int64]int{}
+	for _, f := range t.folders {
+		if f.Kind == api.FolderApprovals {
+			continue
+		}
+		for _, o := range artifacts[f.ID] {
+			out[f.ID] += olderRows(refs[o.ID], waits, older)
+		}
+	}
+	out[t.approvalsID()] += olderApprovals
+	return out
+}
+
+// olderRows counts the refs that wait on the owner and are older.
+func olderRows(refs []ref, waits, older map[ref]bool) int {
+	n := 0
+	for _, r := range refs {
+		if waits[r] && older[r] {
+			n++
+		}
+	}
+	return n
+}
+
 // artifactCount is one artifact's share of its folder's count: 1 while
 // unread when its document has no row ref, else its rows that wait on the
 // owner, whatever its read state.

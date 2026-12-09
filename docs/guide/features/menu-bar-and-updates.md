@@ -98,7 +98,7 @@ since: 0.26.3
 -->
 
 1. Click **Update Available** at the bottom of the sidebar, **Update to <version> available…** in the menu, or the notification. Each opens the **Software Update** window with the release notes.
-2. Press **Update Now**. The window shows the download's progress, then installs and restarts. **Later** closes it; the update stays on offer.
+2. Press **Update Now**. The window shows the download's progress and how much has arrived ("Downloading... 12.3 / 120.3 MB"), then installs and restarts. **Later** closes it; the update stays on offer.
 3. If a recording or transcription is running, it stops at **Ready to install**; press **Install & Restart** when it ends.
 4. If it says **Update installed — restart Watchtower to finish**, press **Restart Now**.
 
@@ -112,7 +112,8 @@ Settings → System → **Update** does the same: **Check for Updates** checks o
 - **"Sync daemon not running" and Sync Now is greyed out.** The daemon stopped, usually after Quit. Launch Watchtower again, which starts it. If it keeps failing, the error appears under the line.
 - **"Install & Restart" is greyed out.** A recording or transcription is in progress. Finish it, then install.
 - **No update shows.** Your build may have no update channel ("distributed out of band"), or you are already on the latest. Press **Check for Updates** to see.
-- **"Update error".** The message under it says why (a failed download or a checksum mismatch). **Retry** checks again.
+- **"Update error".** The message under it says why. If the download failed, **Retry** downloads it again; otherwise it checks again.
+- **"The download stalled".** No data arrived for a minute, so Watchtower stopped waiting. Check your internet connection, then press **Retry**. A slow download that keeps moving is never stopped.
 - **Watchtower did not reopen after the update.** It retries for a few seconds after quitting. If it stays closed, launch it from Applications; the update is installed.
 - **The Software Update window keeps coming back and will not close.** The update is required. Press **Update Now**; if a recording is running, finish it first, then **Install & Restart**.
 - **Window closed but you wanted Watchtower gone.** Use **Quit Watchtower**, not the red button.

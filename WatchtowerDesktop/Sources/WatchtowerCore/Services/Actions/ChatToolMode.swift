@@ -10,19 +10,34 @@ package struct ChatToolMode: Equatable, Sendable {
     package let turnID: String
     package let contextType: String?
     package let contextID: String?
+    /// The workbench a chat with no context works on (`--chat-workbench`):
+    /// set only by the New automation chat made for a workbench. Go reads a
+    /// workbench from every other chat's context itself.
+    package let workbenchID: Int64?
 
-    package init(surface: String, conversationID: Int64, turnID: String, contextType: String? = nil, contextID: String? = nil) {
+    package init(
+        surface: String,
+        conversationID: Int64,
+        turnID: String,
+        contextType: String? = nil,
+        contextID: String? = nil,
+        workbenchID: Int64? = nil
+    ) {
         self.surface = surface
         self.conversationID = conversationID
         self.turnID = turnID
         self.contextType = contextType
         self.contextID = contextID
+        self.workbenchID = workbenchID
     }
 
     package var cliArgs: [String] {
         var args = ["--tools", "chat", "--surface", surface, "--conversation", String(conversationID), "--turn", turnID]
         if let contextType, let contextID {
             args += ["--context-type", contextType, "--context-id", contextID]
+        }
+        if let workbenchID {
+            args += ["--chat-workbench", String(workbenchID)]
         }
         return args
     }

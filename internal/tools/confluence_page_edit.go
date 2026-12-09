@@ -111,7 +111,7 @@ func NewEditConfluencePage(factory ConfluencePageClientFactory) *Tool {
 		InputSchema: mustWriteSchema[editConfluencePageArgs]("edit_confluence_page"),
 		Access:      AccessWrite,
 		External:    true,
-		Surfaces:    []string{"main", "target"},
+		Surfaces:    AllChatSurfaces(),
 		Validate: func(_ context.Context, d *db.DB, raw json.RawMessage) error {
 			_, _, _, err := openConfluenceEdit(d, factory, raw)
 			return err

@@ -18,6 +18,7 @@ extension ChatRoutingCatalog {
 extension ProviderCapabilities {
     /// The part of the row the chat's routing pill, composer and fallback card read.
     package var chatCaps: ChatProviderCaps {
-        ChatProviderCaps(images: images, pdfs: pdfs, readFolder: readsFolder, claudeAITools: claudeAITools)
+        let gate: Bool? = chatGateKnown ? chatGate : nil // swiftlint:disable:this discouraged_optional_boolean
+        return ChatProviderCaps(images: images, pdfs: pdfs, readFolder: readsFolder, claudeAITools: claudeAITools, chatGate: gate)
     }
 }

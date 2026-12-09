@@ -330,6 +330,37 @@ final class AgentTextHighlightTests: XCTestCase {
         XCTAssertEqual(AgentTextHighlightRender.scan(base).map(\.span.kind), [.pullRequest(1124), .ask(990), .ref(12)])
     }
 
+    /// A link whose text ends in `PR` / `ask` before a code ref is the phrase too: ``[PR](url) `#7` `` does not open
+    /// target #7. A link with other text leaves the code ref opening.
+    func testARefInCodeAfterAPhraseLinkIsThePhrase() {
+        let base = runText(
+            "See [PR](https://example.com/pull/7) `#7`, the [ask](https://example.com/a) `#9` and [docs](https://example.com) `#5`"
+        )
+        XCTAssertEqual(AgentTextHighlightRender.scan(base).map(\.span.kind), [.pullRequest(7), .ask(9), .ref(5)])
+        let text = AgentTextHighlightRender.highlighted(base, clickable: true) { _ in false }
+        XCTAssertNil(attributes(of: "#7", in: text)[.agentHighlight])
+        XCTAssertEqual(kind(of: "#5", in: text), .ref(5))
+    }
+
+    /// Code text before code counts as a phrase word too; a long run before the phrase word does not hide it.
+    func testARefInCodeAfterPhraseCodeOrALongRunIsThePhrase() {
+        let long = String(repeating: "a long sentence before it, ", count: 4)
+        let base = runText("see `PR` `#12`, then `#13` `#14`; \(long)ask `#15`")
+        XCTAssertEqual(AgentTextHighlightRender.scan(base).map(\.span.kind), [.pullRequest(12), .ref(13), .ref(14), .ask(15)])
+    }
+
+    /// The text read before inline code is bounded and cut on whole characters; a phrase word far back does not count.
+    func testTheTextBeforeCodeIsBounded() {
+        let string = ("PR " + String(repeating: "👍", count: 40) + " ") as NSString
+        let before = AgentTextHighlightRender.textBefore(string.length, in: string)
+        XCTAssertLessThanOrEqual((before as NSString).length, AgentTextHighlightRender.phraseLookback)
+        let marks = ("x" + String(repeating: "\u{0301}", count: 500) + " ") as NSString
+        XCTAssertEqual(AgentTextHighlightRender.textBefore(marks.length, in: marks), " ", "a long character cut is left out")
+        XCTAssertFalse(before.contains("PR"))
+        XCTAssertEqual(before.unicodeScalars.filter { $0.properties.isEmoji }.count, before.count - 1, "no half emoji")
+        XCTAssertEqual(AgentTextHighlightRender.textBefore(0, in: string), "")
+    }
+
     /// Final review A4: `clickable` is part of the memo key — the same run rendered clickable and not differs.
     func testClickableIsPartOfTheMemoKey() {
         let base = runText("Merged #4242 today")

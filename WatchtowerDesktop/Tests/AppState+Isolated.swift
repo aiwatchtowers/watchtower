@@ -71,14 +71,26 @@ extension AppState {
         }
     }
 
-    /// The suite `isolated()` hands out. scripts/swift-test-sharded.sh runs
-    /// the suite as concurrent processes and gives each its own
-    /// WATCHTOWER_TEST_SHARD: preferences are shared across processes, so one
-    /// fixed name would let a shard's `isolated()` empty another's live suite.
-    static var isolatedSuiteName: String {
+    /// The suite `isolated()` hands out. Preferences are shared across
+    /// processes, and several test processes run at once: the shards of one
+    /// run (scripts/swift-test-sharded.sh, WATCHTOWER_TEST_SHARD) and the
+    /// gates of other worktrees on the same machine, whose shard numbers
+    /// repeat. One fixed name would let another process's `isolated()` empty
+    /// this one's live suite (a flaky "inspector flag gone" in
+    /// WorkbenchesViewModelDeleteTests), so the name carries the pid, and an
+    /// exit hook removes the plist.
+    static let isolatedSuiteName: String = {
         let shard = ProcessInfo.processInfo.environment["WATCHTOWER_TEST_SHARD"].map { ".shard\($0)" } ?? ""
-        return "WatchtowerDesktopTests.onboarding" + shard
-    }
+        let name = "WatchtowerDesktopTests.onboarding\(shard).pid\(ProcessInfo.processInfo.processIdentifier)"
+        atexit {
+            let name = AppState.isolatedSuiteName
+            UserDefaults.standard.removePersistentDomain(forName: name)
+            UserDefaults.standard.synchronize()
+            let plist = NSHomeDirectory() + "/Library/Preferences/\(name).plist"
+            try? FileManager.default.removeItem(atPath: plist)
+        }
+        return name
+    }()
 
     static var isolatedDefaults: UserDefaults {
         UserDefaults(suiteName: isolatedSuiteName) ?? .standard

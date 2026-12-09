@@ -202,6 +202,11 @@ type Options struct {
 	// (inbox.feed) and writes (inbox.act, as the hub) go through it. nil =
 	// no Inbox on the phone and no inbox capability in the heartbeat.
 	Tower *tower.Tower
+	// SessionTitle names a session the phone started without a target after
+	// its brief (the daemon's `terminal title` code, #2720): only over the
+	// provisional title, an owner call. nil = the hub names none (the Mac's
+	// title poll does once the session is opened there).
+	SessionTitle func(ctx context.Context, sessionID int64, brief string) error
 
 	// Test seams (zero = production).
 	newTransport func(ctx context.Context, id identity.Identity, st *state.Store, zones []string) (transport.Transport, error)
@@ -749,10 +754,11 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
 	st.Impl, st.HubID, st.Phones = impl, hubID, len(devices)
-	var err error
-	if st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy, err = statusFacts(s.st, s.o.Desktop != nil); err != nil {
+	adoption, ident, sw, err := statusFacts(s.st, s.o.Desktop != nil)
+	if err != nil {
 		log.Printf("hub: reading the status facts failed (%s)", errClass(err))
 	}
+	st.Adoption, st.Identity, st.SwitchedAt, st.SwitchedBy = adoption, ident, sw.switchedAt, sw.switchedBy
 	switch h := s.hub; {
 	case mode == policy.MobileOff:
 		st.Reason = ReasonPolicyOff
@@ -770,7 +776,12 @@ func (s *supervisor) refreshStatus(mode string, on bool) {
 		if h.isPaused() || h.iCloudPaused() {
 			st.State = StatePaused
 		}
-		st.RelayDeviceID, st.Transport = h.relayID, string(h.tr.Kind())
+		st.RelayDeviceID = h.relayID
+		if h.sw != nil && sw.kind != "" {
+			st.Transport = sw.kind
+		} else {
+			st.Transport = string(h.tr.Kind())
+		}
 		st.Bridge = h.bridgeState()
 		st.CloudKit = h.cloudKitStatus()
 		st.Relay, st.PayingPhones, st.MailboxFullPhones = h.relayFacts(devices, devErr == nil)

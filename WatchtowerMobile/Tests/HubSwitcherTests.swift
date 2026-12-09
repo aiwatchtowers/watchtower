@@ -154,21 +154,21 @@ final class HubSwitcherTests: XCTestCase {
 
     // MARK: - The switch
 
-    /// A switch from the list resets navigation to the root: the Calendar
-    /// stack empties, the tab stays.
+    /// A switch from the list resets navigation to the root: the Apps stack
+    /// (Settings → Towers pushed) empties, the tab stays.
     func testActivatingAnotherHubResetsNavigationToTheRoot() throws {
         let base = try makeBase()
         let hubA = try makeSession(TestHub.acme, base: base)
         let hubB = try makeSession(TestHub.home, base: base)
         let env = try makeEnvironment([hubA, hubB])
-        env.navigation.tab = .calendar
-        env.navigation.calendarPath = [.recordings, .recap(7)]
+        env.navigation.showTowerSettings(hubID: TestHub.acme, detail: true)
+        XCTAssertEqual(env.navigation.appsPath.count, 3)
 
         env.activate(TestHub.home)
 
         XCTAssertEqual(env.activeHubID, TestHub.home)
-        XCTAssertEqual(env.navigation.calendarPath, [])
-        XCTAssertEqual(env.navigation.tab, .calendar, "the tab is kept")
+        XCTAssertTrue(env.navigation.appsPath.isEmpty)
+        XCTAssertEqual(env.navigation.tab, .apps, "the tab is kept")
     }
 
     /// A row's pick, run once the list is gone, puts that hub on screen; the

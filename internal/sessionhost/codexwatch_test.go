@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"watchtower/internal/db"
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/sessionfeed"
@@ -715,4 +717,39 @@ func TestCodexWatch_FailingStoreRetriesTheMark(t *testing.T) {
 			t.Fatalf("row-read lines = %d; want 1", n)
 		}
 	})
+}
+
+func TestCodexWatchCorroboratesErrorBeforeReplacingApproval(t *testing.T) {
+	const turnID = "01a10000-0000-7000-8000-000000000003"
+	f := newWatchFixture(t)
+	root := filepath.Join(f.w.codexHome, "sessions")
+	require.NoError(t, os.MkdirAll(root, 0o700))
+	f.path = filepath.Join(root, filepath.Base(f.path))
+	f.store.row.TranscriptPath = f.path
+	f.store.row.State, f.store.row.ApprovalTurnID = "approval", turnID
+	f.w.launchAt = f.store.row.StateAt.Add(-time.Second)
+	head := fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q}}`, wSessionID)
+	failed := fmt.Sprintf(`{"timestamp":%q,"type":"event_msg","payload":{"type":"task_complete","turn_id":%q,"error":{"codex_error_info":"other"}}}`, f.now.Format(time.RFC3339Nano), turnID)
+	f.write(head, failed)
+	f.tick(0)
+	require.Empty(t, f.store.turns, "old host or CLI")
+	f.w.reportedError = func() bool { return false }
+	f.tick(0)
+	require.Empty(t, f.store.turns, "a live permission dialog wins")
+	f.w.reportedError = func() bool { return true }
+	f.store.row.ApprovalTurnID = wSessionID
+	f.tick(0)
+	require.Empty(t, f.store.turns, "error signal has no authority for another turn")
+	f.store.row.ApprovalTurnID = turnID
+	f.write(head, failed, `{"type":"event_msg","payload":{"type":"task_started"}}`)
+	f.tick(0)
+	require.Empty(t, f.store.turns, "a later turn started")
+	f.write(head, failed)
+	f.w.launchAt = f.now
+	f.tick(0)
+	require.Empty(t, f.store.turns, "previous run")
+	f.w.launchAt = f.store.row.StateAt.Add(-time.Second)
+	f.tick(0)
+	require.Len(t, f.store.turns, 1)
+	require.Equal(t, turnID, f.store.turns[0].TurnID)
 }

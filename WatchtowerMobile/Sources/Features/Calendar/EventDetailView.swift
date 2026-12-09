@@ -173,8 +173,8 @@ struct EventDetailView: View {
                 .disabled(!env.canStartCapture)
             }
         case let .openRecap(id):
-            // A link, not a calendarPath append: the event detail is also
-            // pushed on Now's stack, and the recap opens on the stack it is on.
+            // A link, not a path append: the event detail is pushed on the
+            // Apps stack and the Inbox's, and the recap opens on the stack it is on.
             NavigationLink(value: CalendarRoute.recap(id)) {
                 Text(action.title)
             }

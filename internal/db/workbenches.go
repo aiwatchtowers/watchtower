@@ -415,7 +415,19 @@ func methodologyValue(s string) sql.NullString { return sql.NullString{String: s
 // transaction, so the delete is all-or-nothing (PROJ-02). The folder install
 // is removed by the caller.
 func (db *DB) DeleteWorkbench(id int64) error {
-	return db.WithTx(func(tx *sql.Tx) error {
+	_, err := db.DeleteWorkbenchChats(id)
+	return err
+}
+
+// DeleteWorkbenchChats is DeleteWorkbench returning the chats the delete
+// took with it (its code questions, spec review threads, "Not clear?"
+// chats and reviewer threads' chats): the caller removes their own chat-work folders after the commit.
+func (db *DB) DeleteWorkbenchChats(id int64) (chats []int64, err error) {
+	err = db.WithTx(func(tx *sql.Tx) error {
+		var err error
+		if chats, err = workbenchChatsTx(tx, id); err != nil {
+			return err
+		}
 		res, err := tx.Exec(`DELETE FROM projects WHERE id = ?`, id)
 		if err != nil {
 			return fmt.Errorf("deleting workbench %d: %w", id, err)
@@ -432,8 +444,45 @@ func (db *DB) DeleteWorkbench(id int64) error {
 		if err := deleteWorkbenchSpecReviewThreads(tx, id); err != nil {
 			return err
 		}
-		return deleteWorkbenchAskExplainChats(tx, id)
+		if err := deleteWorkbenchAskExplainChats(tx, id); err != nil {
+			return err
+		}
+		return deleteWorkbenchSessionDecisionDiscussChats(tx, id)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return chats, nil
+}
+
+// workbenchChatsTx are the ids of workbench id's code questions, spec
+// review threads, "Not clear?" chats and reviewer threads' chats (the
+// chats its delete takes).
+func workbenchChatsTx(tx *sql.Tx, id int64) ([]int64, error) {
+	prefix := strconv.FormatInt(id, 10) + ":"
+	// Its reviewer threads' chats go by cascade (review_reviewer_threads_ad).
+	rows, err := tx.Query(`SELECT id FROM chat_conversations
+		WHERE context_type IN ('code_question', ?, ?) AND substr(context_id, 1, length(?)) = ?
+		UNION SELECT c.id FROM review_reviewer_threads r
+		JOIN chat_conversations c ON c.id = r.conversation_id AND c.context_type = 'review_reviewer'
+		WHERE r.project_id = ?`,
+		SpecReviewThreadContextType, AskExplainContextType, prefix, prefix, id)
+	if err != nil {
+		return nil, fmt.Errorf("deleting workbench %d: reading its chats: %w", id, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []int64
+	for rows.Next() {
+		var c int64
+		if err := rows.Scan(&c); err != nil {
+			return nil, fmt.Errorf("deleting workbench %d: reading its chats: %w", id, err)
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("deleting workbench %d: reading its chats: %w", id, err)
+	}
+	return out, nil
 }
 
 // deleteWorkbenchAskExplainChats drops a workbench's "Not clear?" chats on its

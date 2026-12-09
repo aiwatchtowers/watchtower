@@ -230,6 +230,27 @@ final class WorkbenchesViewModelPanelSectionsTests: XCTestCase {
         XCTAssertEqual(vm.panelOrderedSessions(projectID: projectID).map(\.id), [c.id, a.id, b.id])
     }
 
+    /// The switcher's order is worked out without the rows' place lines
+    /// (it is read on every render): it is still the panel's own order,
+    /// row for row, with a drag, a finished group and place lines in play.
+    func testTheOrderWithoutPlaceLinesIsThePanelsSearchOrder() async throws {
+        let a = try await insertSession("Session A")
+        let b = try await insertSession("Session B")
+        let c = try await insertSession("Session C")
+        let d = try await insertSession("Session D")
+        let vm = makeVM()
+        await page(vm)
+        vm.moveSessions(vm.orderedSessions(projectID: projectID), projectID: projectID, from: [0], to: 4)
+        await setStates([
+            stateRow(a, finishedAt: "2026-10-12T09:00:00.000Z"), stateRow(c, finishedAt: "2026-10-12T10:00:00.000Z")
+        ])
+        let panel = vm.panelSections(projectID: projectID).searchRows
+        XCTAssertEqual(panel.count, 4)
+        XCTAssertTrue(panel.allSatisfy { $0.place != nil }, "the panel's rows carry their place lines")
+        XCTAssertEqual(Set(panel.map(\.session.id)), [a.id, b.id, c.id, d.id])
+        XCTAssertEqual(vm.panelOrderedSessions(projectID: projectID).map(\.id), panel.map(\.session.id))
+    }
+
     /// PROJ-11(b): a session strip's sessions menu — the page's session
     /// switcher — lists the main rows, then every finished one (folded in
     /// the panel or not), as Go to… does.

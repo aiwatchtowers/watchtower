@@ -30,6 +30,24 @@ final class EmbeddedChatReplayTests: XCTestCase {
             """)
     }
 
+    /// Go's `boundConversation` list and this copy read the same shared
+    /// list (`TestHistoryUnreadable_GoMatchesTheSharedList` checks Go's).
+    func testHistoryUnreadableMatchesTheSharedList() throws {
+        struct Fixture: Decodable {
+            let contextTypes: [String]
+            enum CodingKeys: String, CodingKey { case contextTypes = "context_types" }
+        }
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // …/Tests/Core/Chat
+            .deletingLastPathComponent()  // …/Tests/Core
+            .deletingLastPathComponent()  // …/Tests
+            .deletingLastPathComponent()  // …/WatchtowerDesktop
+            .deletingLastPathComponent()  // the repository
+            .appendingPathComponent("internal/tools/testdata/history_unreadable_context_types.json")
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        XCTAssertEqual(EmbeddedChatReplay.historyUnreadableContextTypes, Set(fixture.contextTypes))
+    }
+
     func testTheFirstTurnHasNothingToReplay() {
         let messages = [message("user", "Explain this.", turn: "t1"), message("assistant", "", turn: "t1", status: "partial")]
         XCTAssertNil(EmbeddedChatReplay.block(messages: messages, before: "t1", prompt: "Explain this."))

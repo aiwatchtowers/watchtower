@@ -1281,6 +1281,13 @@ func startChatEngine(ctx context.Context, cfg *config.Config, logger *log.Logger
 	if err := eng.Start(ctx); err != nil {
 		logger.Printf("chat: the startup sweep failed (%s)", chatStartClass(err))
 	}
+	// The own folders of chats deleted while no delete could remove them
+	// (a crash mid-delete, a run that outlived the delete's wait).
+	if n, err := sweepChatWorkDirs(write); err != nil {
+		logger.Printf("chat: the work folder sweep failed (%s)", chatStartClass(err))
+	} else if n > 0 {
+		logger.Printf("chat: removed %d work folder(s) of deleted chats", n)
+	}
 	// chat.sock lives until stop, not until ctx: the hub stops first.
 	srvCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	served := make(chan struct{})
@@ -1361,20 +1368,40 @@ func wireWatchmanTwin(d *daemon.Daemon, cfg *config.Config, database *db.DB) (cl
 		DB: database, Sessions: port,
 		Held: watchmanact.FileHeldStore{Dir: cfg.WorkspaceDir()}, HeldKey: watchmanHeldKey,
 	})
-	d.SetWatchmanTwin(answerer, port.Live, func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error) {
+	start, stop, startIn := watchmanStarts(port)
+	d.SetWatchmanTwin(answerer, port.Live, start, stop, startIn, watchmanSessionFeed(database))
+	return func() { _ = port.Close() }
+}
+
+// watchmanPort is the session port's two calls the twin's starts use.
+type watchmanPort interface {
+	Start(context.Context, handlers.StartRequest) (handlers.StartResult, error)
+	StopLaunch(context.Context, int64, uint64) error
+}
+
+// watchmanStarts is the twin's three session closures over port: start (a
+// session for a target with a brief), stop (one launch of a session; a run
+// that changed maps to watchmanact.ErrRunChanged) and startIn (a start at a
+// place: directory, agent and workbench folder).
+func watchmanStarts(port watchmanPort) (start func(context.Context, int64, int64, string) (int64, error),
+	stop func(context.Context, int64, uint64) error,
+	startIn func(context.Context, watchmanact.StartPlace) (int64, error)) {
+	start = func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error) {
 		res, err := port.Start(ctx, handlers.StartRequest{Workbench: workbenchID, Target: &targetID, Brief: brief})
 		return res.SessionID, err
-	}, func(ctx context.Context, sessionID int64, launch uint64) error {
+	}
+	stop = func(ctx context.Context, sessionID int64, launch uint64) error {
 		err := port.StopLaunch(ctx, sessionID, launch)
 		if errors.Is(err, sessionstart.ErrRunChanged) {
 			return watchmanact.ErrRunChanged
 		}
 		return err
-	}, func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
+	}
+	startIn = func(ctx context.Context, p watchmanact.StartPlace) (int64, error) {
 		res, err := port.Start(ctx, handlers.StartRequest{Workbench: p.WorkbenchID, Target: &p.TargetID, Brief: p.Brief, Dir: p.Dir, Agent: p.Agent, FolderID: p.FolderID})
 		return res.SessionID, err
-	}, watchmanSessionFeed(database))
-	return func() { _ = port.Close() }
+	}
+	return start, stop, startIn
 }
 
 // openTowerReads opens the tower's read handle (tower.OpenReads). A handle
@@ -1521,6 +1548,9 @@ func startGoHub(ctx context.Context, cfg *config.Config, database *db.DB, tw *to
 	o.ChatTools = buildToolRegistry(cfg, database)
 	o.ChatEngine = eng
 	o.ChatRouting = chatRoutingCatalog(cfg)
+	// A session the phone starts without a target is named after its brief
+	// here: the Mac names only the runs its window holds (#2720).
+	o.SessionTitle = daemonSessionTitle(cfg, database)
 	// The Inbox Tune chat from the phone: each turn is this daemon's own
 	// binary as a composed `ai query` child, in the daemon's workspace, on
 	// its --config and the database the hub reads.

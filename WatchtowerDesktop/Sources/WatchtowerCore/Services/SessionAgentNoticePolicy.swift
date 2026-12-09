@@ -78,7 +78,9 @@ package struct SessionAgentNoticePolicy: Sendable {
     /// needs approval, failed, stopped or finished, reached by a hook write
     /// of the current run; nil for anything else.
     private static func transition(_ status: SessionAgentStatus?) -> String? {
-        guard let status, let kind = announcedKind(status), let at = status.at else { return nil }
+        guard let status, let kind = announcedKind(status) else { return nil }
+        if status.permissionPromptOnScreen { return "codex-permission-prompt" }
+        guard let at = status.at else { return nil }
         return "\(kind)@\(at)"
     }
 

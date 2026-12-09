@@ -3,10 +3,12 @@ import WatchtowerCore
 
 /// `briefings`, `dayPlan`, `ideas` and `tracks` were destinations until the
 /// one Inbox (C1); `search` and `boards` until the Connections tab (#899:
-/// Search is gone, the boards are in Connections → Jira). A stored raw value
-/// of theirs decodes to nil (a `sidebar.hiddenItems` entry is ignored), and a
-/// `watchtower-nav://` link naming one of the first four opens the matching
-/// legacy entry of the Inbox's root (`InboxRoute.aliasHosts`); the other two are not links.
+/// Search is gone, the boards are in Connections → Jira); `workload`,
+/// `blockers`, `projectMap` and `releases` until the EXECUTION section was
+/// dropped. A stored raw value of theirs decodes to nil (a
+/// `sidebar.hiddenItems` entry is ignored), and a `watchtower-nav://` link
+/// naming one of the first four opens the matching legacy entry of the
+/// Inbox's root (`InboxRoute.aliasHosts`); the others are not links.
 enum SidebarDestination: String, CaseIterable, Identifiable {
     case home
     case chat
@@ -21,10 +23,6 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
     case digests
     case people
     case memory
-    case workload
-    case blockers
-    case projectMap
-    case releases
     case statistics
     case connections
     case usage
@@ -45,10 +43,6 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         case .digests: "Digests"
         case .people: "People"
         case .memory: "Memory"
-        case .workload: "Workload"
-        case .blockers: "Blockers"
-        case .projectMap: "Project Map"
-        case .releases: "Releases"
         case .statistics: "Statistics"
         case .connections: "Connections"
         case .usage: "Usage"
@@ -69,10 +63,6 @@ enum SidebarDestination: String, CaseIterable, Identifiable {
         case .digests: "doc.text.magnifyingglass"
         case .people: "person.2"
         case .memory: "archivebox"
-        case .workload: "gauge.with.dots.needle.33percent"
-        case .blockers: "exclamationmark.triangle"
-        case .projectMap: "map"
-        case .releases: "shippingbox"
         case .statistics: "chart.bar.xaxis"
         case .connections: "powerplug"
         case .usage: "chart.bar"
@@ -127,9 +117,6 @@ extension SidebarDestination {
     var requiredSources: [SidebarSource]? {
         switch self {
         case .calendar: [.calendar]
-        case .workload, .projectMap, .releases: [.jira]
-        // Blockers read Jira and Linear through `tracker_issues`.
-        case .blockers: [.jira, .linear]
         // Catch-Up also surfaces tracker mentions and meeting items. The
         // Inbox has no source gate: it also holds the briefings, day plans,
         // tracks and ideas (C1), whose own tabs never had one. With Slack

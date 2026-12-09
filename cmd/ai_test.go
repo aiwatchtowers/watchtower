@@ -447,6 +447,24 @@ func TestWithOwnerInstructions_NoTextsUnchanged(t *testing.T) {
 	}
 }
 
+// A negative --chat-workbench is refused before the config or the provider,
+// as mcp refuses it (#2595 final review M-4).
+func TestAIQuery_RefusesANegativeChatWorkbench(t *testing.T) {
+	origFlagConfig := flagConfig
+	flagConfig = filepath.Join(t.TempDir(), "does-not-exist.yaml")
+	t.Cleanup(func() { flagConfig = origFlagConfig })
+	resetSystemPromptFlags(t)
+	oldTools, oldEvents, oldWB := aiFlagTools, aiFlagEvents, aiFlagChatWorkbench
+	t.Cleanup(func() { aiFlagTools, aiFlagEvents, aiFlagChatWorkbench = oldTools, oldEvents, oldWB })
+	aiFlagTools, aiFlagEvents, aiFlagChatWorkbench = "chat", "v1", -1
+	setAIChatFlags(t, "main", 0, "", "", "")
+
+	out := captureStdout(t, func() {
+		require.NoError(t, runAIQuery(aiQueryCmd, []string{"hi"}))
+	})
+	assert.Contains(t, out, "--chat-workbench must be a workbench id, got -1")
+}
+
 // An unknown --surface is refused before the config, the provider or an MCP
 // child is touched: the config path here does not exist, so any later check
 // would report a config error instead.

@@ -59,7 +59,7 @@ func (f *fixture) count(t *testing.T, table string) int {
 func skillEdit(over map[string]any) map[string]any {
 	a := map[string]any{"destination": coach.DestClaudeSkillUser, "skill": "a", "kind": "add",
 		"replace": "Check the board.", "title": "Check the board first", "why": "The owner asked twice.",
-		"metric": "corrections"}
+		"metric": "corrections", "signal": "none"}
 	for k, v := range over {
 		if v == nil {
 			delete(a, k)
@@ -331,4 +331,43 @@ func TestProposeTuningEdit_RefusedOnMain(t *testing.T) {
 	require.Error(t, err)
 	assert.Zero(t, f.count(t, "agent_actions"))
 	assert.Zero(t, f.count(t, "coach_proposals"))
+}
+
+func TestProposeTuningEdit_Signal(t *testing.T) {
+	f := proposeFixture(t)
+	_, err := f.propose(0, skillEdit(map[string]any{"signal": nil}))
+	var ve *tools.ValidationError
+	require.ErrorAs(t, err, &ve)
+	assert.Contains(t, err.Error(), `missing properties: ["signal"]`, "the schema requires it")
+	_, err = f.propose(0, skillEdit(map[string]any{"signal": "speed"}))
+	require.ErrorAs(t, err, &ve)
+	assert.Zero(t, f.count(t, "coach_proposals"))
+
+	rc, err := f.propose(0, skillEdit(map[string]any{"signal": "denied", "signal_arg": "git"}))
+	require.NoError(t, err)
+	require.Equal(t, "applied", rc.Status, rc.Message)
+	ps, err := f.d.ListCoachProposals("open")
+	require.NoError(t, err)
+	require.Len(t, ps, 1)
+	assert.Equal(t, "denied", ps[0].Signal)
+	assert.Equal(t, "git", ps[0].SignalArg)
+}
+
+// The schema makes signal a required enum of the catalogue; signal_arg is
+// optional.
+func TestProposeTuningEdit_SignalSchema(t *testing.T) {
+	raw, err := json.Marshal(ProposalTools(Deps{})[0].InputSchema)
+	require.NoError(t, err)
+	var s struct {
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			Enum []string `json:"enum"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &s))
+	assert.Contains(t, s.Required, "signal")
+	assert.NotContains(t, s.Required, "signal_arg")
+	assert.Equal(t, []string{"repeat_runs", "fail_streaks", "serial_subagents", "owner_wait", "compactions",
+		"repeat_reads", "denied", "interrupts", "spec_findings", "none"}, s.Properties["signal"].Enum)
+	assert.Contains(t, s.Properties, "signal_arg")
 }

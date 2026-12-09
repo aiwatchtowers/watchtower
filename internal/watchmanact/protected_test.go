@@ -3,6 +3,7 @@ package watchmanact
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -81,6 +82,10 @@ func TestProtectedDoc(t *testing.T) {
 		{"shorthand is two ids", "Go hub (PROJ-12/21 on the hub): its phone behaviour is unchanged", true},
 		{"spec §13 block", spec13(t), true},
 		{"guard test name", "Rename TestWATCHMAN01_X later.", true},
+		{"Swift guard test name", "Rename testProj11_Panel later.", true},
+		{"a word ending in test is no guard name", "The latestProj11_ build.", false},
+		{"guard name in underscore emphasis", "Rename _TestProj14_FinishGate_ later.", true},
+		{"guard name in star emphasis", "Rename *testProj11_Panel* later.", true},
 		{"inventory path", "Edit docs/inventory/x.md.", true},
 		{"no contract ids", "# Plan\n\n- Task 1: add the export button\n- Task 2: tests", false},
 		{"unknown prefix", "See ACME-12 and FOO-0x.", false},
@@ -170,5 +175,27 @@ func TestProtectedChange(t *testing.T) {
 				t.Fatal("a protected change names its reason")
 			}
 		})
+	}
+}
+
+// TestWithOwner_AgentOwnerOptionAnyCase: an agent's own option labelled
+// "Owner" (any case) is the reserved choice already, so no second owner is
+// appended; without the fact or options nothing is added.
+func TestWithOwner_AgentOwnerOptionAnyCase(t *testing.T) {
+	fact := factLine("the ask names one")
+	for _, c := range []struct {
+		opts []string
+		fact string
+		want []string
+	}{
+		{[]string{"keep", "Owner"}, fact, []string{"keep", "Owner"}},
+		{[]string{"keep", " OWNER "}, fact, []string{"keep", " OWNER "}},
+		{[]string{"keep", "change"}, fact, []string{"keep", "change", ChoiceOwner}},
+		{[]string{"keep", "change"}, "", []string{"keep", "change"}},
+		{nil, fact, nil},
+	} {
+		if got := withOwner(c.opts, c.fact); !slices.Equal(got, c.want) {
+			t.Errorf("withOwner(%q, %q) = %q, want %q", c.opts, c.fact, got, c.want)
+		}
 	}
 }

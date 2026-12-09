@@ -107,10 +107,17 @@ func TestCOACH01_DestinationsAreNeverRepoFiles(t *testing.T) {
 	}
 
 	// A model that names a repository file as the destination is dropped.
+	// Positive control: the same reply naming a weekly destination is kept,
+	// so the drops below are the destination's.
+	reply := func(dest string) string {
+		return `{"proposals":[{"title":"t","why":"w","destination":"` + dest + `","workbench_id":0,"prompt_id":"",` +
+			`"kind":"add","find":"","replace":"Keep it short.","metric":"corrections","signal":"none","evidence":["s1","s2","s3"]}]}`
+	}
+	kept, err := Validate(reply(DestSession), proposeInputs())
+	require.NoError(t, err)
+	require.Len(t, kept, 1, "the control reply is valid")
 	for _, dest := range []string{"repo_claude_md", "CLAUDE.md", ".watchtower/workflow.md", ".claude/skills/x/SKILL.md"} {
-		raw := `{"proposals":[{"title":"t","why":"w","destination":"` + dest + `","workbench_id":0,"prompt_id":"",` +
-			`"kind":"add","find":"","replace":"Keep it short.","metric":"corrections","evidence":["s1","s2","s3"]}]}`
-		got, err := Validate(raw, proposeInputs())
+		got, err := Validate(reply(dest), proposeInputs())
 		require.NoError(t, err)
 		assert.Empty(t, got, dest)
 	}
@@ -274,10 +281,17 @@ func TestCOACH01_RepoFilesOnlyInTheWorkbenchFolder(t *testing.T) {
 	for dest := range want {
 		in.Texts = append(in.Texts, CurrentText{Destination: dest, WorkbenchID: 1, Text: "Run tests.", Budget: 1000})
 	}
+	reply := func(dest string) string {
+		return `{"proposals":[{"title":"t","why":"w","destination":"` + dest + `","workbench_id":1,"prompt_id":"",` +
+			`"kind":"add","find":"","replace":"Keep it short.","metric":"corrections","signal":"none","evidence":["s1","s2","s3"]}]}`
+	}
+	// Positive control: the same reply naming the workbench's procedure is
+	// kept, so the drops below are the destination's.
+	kept, err := Validate(reply(DestProcedure), in)
+	require.NoError(t, err)
+	require.Len(t, kept, 1, "the control reply is valid")
 	for dest := range want {
-		raw := `{"proposals":[{"title":"t","why":"w","destination":"` + dest + `","workbench_id":1,"prompt_id":"",` +
-			`"kind":"add","find":"","replace":"Keep it short.","metric":"corrections","evidence":["s1","s2","s3"]}]}`
-		got, err := Validate(raw, in)
+		got, err := Validate(reply(dest), in)
 		require.NoError(t, err)
 		assert.Empty(t, got, dest)
 	}

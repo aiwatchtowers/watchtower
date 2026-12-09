@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/aiconsent"
 	"watchtower/internal/chat"
 	"watchtower/internal/config"
 	"watchtower/internal/db"
@@ -133,7 +135,11 @@ func runTerminalTitle(cmd *cobra.Command, args []string) error {
 	if owner == "" {
 		return enc.Encode(terminalTitleResult{})
 	}
-	title, err := generateTerminalTitle(cmd, cfg, database, owner)
+	ctx := cmd.Context()
+	if ctx == nil { // RunE invoked directly (tests)
+		ctx = context.Background()
+	}
+	title, err := generateTerminalTitle(ctx, cmd.ErrOrStderr(), database, terminalTitleGeneratorFactory(cfg), owner)
 	if err != nil {
 		return err
 	}
@@ -169,18 +175,15 @@ func openTerminalTitleDB() (*config.Config, *db.DB, error) {
 	return cfg, database, nil
 }
 
-// generateTerminalTitle asks the light-tier model for a title of the owner's
-// messages; an empty answer is an error.
-func generateTerminalTitle(cmd *cobra.Command, cfg *config.Config, database *db.DB, owner string) (string, error) {
+// generateTerminalTitle asks gen (the light tier) for a title of the owner's
+// messages; an empty answer, or one that replies instead of naming, is an
+// error.
+func generateTerminalTitle(ctx context.Context, stderr io.Writer, database *db.DB, gen digest.Generator, owner string) (string, error) {
 	tmpl, _, err := prompts.Resolve(prompts.New(database, nil), prompts.TerminalTitle, "")
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "terminal title: using the default prompt: %v\n", err)
+		fmt.Fprintf(stderr, "terminal title: using the default prompt: %v\n", err)
 	}
-	ctx := cmd.Context()
-	if ctx == nil { // RunE invoked directly (tests)
-		ctx = context.Background()
-	}
-	reply, _, _, err := terminalTitleGeneratorFactory(cfg).Generate(digest.WithSource(ctx, "terminal.title"), tmpl, owner, "")
+	reply, _, _, err := gen.Generate(digest.WithSource(ctx, "terminal.title"), tmpl, owner, "")
 	if err != nil {
 		return "", fmt.Errorf("generating the title: %w", err)
 	}
@@ -192,6 +195,51 @@ func generateTerminalTitle(cmd *cobra.Command, cfg *config.Config, database *db.
 		return "", fmt.Errorf("the model answered instead of naming the session (%d words)", n)
 	}
 	return title, nil
+}
+
+// daemonTerminalTitleGenerator is the daemon's generator for the phone's
+// session titles: the consent check runs per call (the daemon process is
+// background), so the caller marks the call aiconsent.WithOwnerStarted.
+var daemonTerminalTitleGenerator = func(cfg *config.Config) digest.Generator {
+	return routedGenerator(cfg, checkedGenerator(cfg), nil, 0)
+}
+
+// daemonSessionTitle is the hub's Options.SessionTitle (#2720): it names a
+// session the phone started without a target after the phone's brief — the
+// owner's first message, so no transcript is read — only over the
+// provisional title ('auto'): an owner rename and an earlier AI title (the
+// Mac's poll, if it got there first) are kept. The start is the owner's
+// gesture, so the call is an owner call in this background process.
+func daemonSessionTitle(cfg *config.Config, database *db.DB) func(ctx context.Context, sessionID int64, brief string) error {
+	return func(ctx context.Context, sessionID int64, brief string) error {
+		brief = strings.TrimSpace(brief)
+		if brief == "" {
+			return nil
+		}
+		sess, err := sessionagent.LoadSession(database, sessionID)
+		if err != nil {
+			return err
+		}
+		if _, isAgent := agentkind.Parse(sess.Kind); !isAgent || sess.TitleSource != "auto" {
+			return nil
+		}
+		// The Mac's path reads at most terminalTitleOwnerChars of the owner's
+		// text; the phone's brief may be longer.
+		if r := []rune(brief); len(r) > terminalTitleOwnerChars {
+			brief = string(r[:terminalTitleOwnerChars])
+		}
+		title, err := generateTerminalTitle(aiconsent.WithOwnerStarted(ctx), io.Discard, database,
+			daemonTerminalTitleGenerator(cfg), brief)
+		if err != nil {
+			return err
+		}
+		// A call the hub's close or the deadline cut writes nothing late.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, err = database.SetTerminalSessionAITitle(sessionID, title)
+		return err
+	}
 }
 
 // terminalTitleMaxWords bounds an accepted name: the prompt asks for 3 to 6

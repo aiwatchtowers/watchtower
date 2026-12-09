@@ -569,7 +569,7 @@ func TestRelevance_StartForTargetSweeps(t *testing.T) {
 		return r.verdict, nil
 	}
 	leaf := r.leaf("Add the export", "")
-	require.True(t, e.start(e.req(0)))
+	require.True(t, e.mustStart(e.req(0)))
 	assert.Empty(t, r.seq, "no fetch or call on the start path")
 	assert.Equal(t, 1, e.calls)
 	r.pass()

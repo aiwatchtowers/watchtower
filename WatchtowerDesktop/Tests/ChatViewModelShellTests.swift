@@ -1,6 +1,7 @@
 import ChatUI
 import ChatWire
 import GRDB
+import WatchtowerChatText
 import XCTest
 @testable import WatchtowerCore
 @testable import WatchtowerDesktop
@@ -12,6 +13,8 @@ final class RecordingChatClient: ChatClient, @unchecked Sendable {
     private var recorded: [ChatOperation] = []
     /// Answers by operation; nil applies it with no result.
     var answer: @Sendable (ChatOperation) -> ChatEcho? = { _ in nil }
+    /// Awaited before an operation is answered (a test holds a turn's echo back with it).
+    var beforeAnswer: @Sendable (ChatOperation) async -> Void = { _ in }
 
     var ops: [ChatOperation] { lock.withLock { recorded } }
 
@@ -55,6 +58,7 @@ final class RecordingChatClient: ChatClient, @unchecked Sendable {
         }
         ready.forEach { $0.resume() }
         if down { throw Dropped() }
+        await beforeAnswer(op)
         return answer(op) ?? .applied(.none)
     }
 
@@ -172,6 +176,24 @@ final class ChatViewModelShellTests: XCTestCase {
     }
 
     /// Switching chats keeps each chat's draft for it.
+    /// A chat left with quotes, a file, a mention and a skill in its field gets them all back (the file stays on the
+    /// engine for its send).
+    func testEachChatKeepsItsWholeDraft() {
+        vm.select(conversationID: 4)
+        vm.composer.draft = "See @Anna"
+        vm.composer.quotes = [ChatQuoteDraft(quote: "the plan", comment: "")]
+        vm.composer.mentions = [ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")]
+        vm.composer.skill = "review"
+        vm.composer.absorb(ChatComposerDraft(attachments: [ChatComposerAttachment(id: 41, name: "plan.pdf")]))
+        let kept = vm.composer.keptDraft
+        vm.select(conversationID: 5)
+        XCTAssertEqual(vm.composer.keptDraft, ChatComposerDraft())
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.keptDraft, kept)
+        XCTAssertEqual(vm.composer.attachments.map(\.id), [41])
+        XCTAssertFalse(client.ops.contains { if case .attachDiscard = $0 { true } else { false } })
+    }
+
     func testEachChatKeepsItsDraft() {
         vm.select(conversationID: 4)
         vm.composer.draft = "for four"
@@ -180,6 +202,136 @@ final class ChatViewModelShellTests: XCTestCase {
         vm.composer.draft = "for five"
         vm.select(conversationID: 4)
         XCTAssertEqual(vm.composer.draft, "for four")
+    }
+
+    /// A message sent while the answer runs queues (nothing goes to the engine); leaving the chat puts it back into
+    /// that chat's kept draft, never into the next chat.
+    func testAQueuedMessageGoesBackToItsChatsDraftWhenTheChatIsLeft() async {
+        vm.select(conversationID: 4)
+        vm.conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
+            messages: []
+        )))
+        vm.composer.draft = "and then?"
+        await vm.sendDraft()
+        XCTAssertTrue(client.turns.isEmpty, "queued, not sent")
+        XCTAssertEqual(vm.composer.queued.map(\.preview), ["and then?"])
+        vm.composer.draft = "typed"
+        vm.select(conversationID: 5)
+        XCTAssertEqual(vm.composer.draft, "")
+        XCTAssertTrue(vm.composer.queued.isEmpty)
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and then?\n\ntyped")
+        XCTAssertTrue(client.turns.isEmpty)
+    }
+
+    /// The queued send is on its way when the chat is left and the engine refuses it: the message lands in the left
+    /// chat's kept draft (and in the field when that chat is on screen again).
+    func testARefusedQueuedSendOnItsWayLandsInTheLeftChatsDraft() async {
+        let release = AsyncStream<Void>.makeStream()
+        client.beforeAnswer = { op in
+            guard case .turn = op else { return }
+            for await _ in release.stream { return }
+        }
+        client.answer = { op in
+            if case .turn = op { return .refused(code: "invalid", message: "No.") }
+            return nil
+        }
+        vm.select(conversationID: 4)
+        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "partial", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
+            messages: [reply]
+        )))
+        vm.composer.draft = "and then?"
+        await vm.sendDraft()
+        let done = ChatFeed.Message(id: 2, role: "assistant", text: "Done.", status: "complete", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [done])))
+        await client.sent(1) { if case .turn = $0 { true } else { false } }
+        vm.select(conversationID: 5)
+        release.continuation.yield()
+        release.continuation.finish()
+        for _ in 0..<1_000 { await Task.yield() }
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and then?", "the refused message is the left chat's draft")
+    }
+
+    /// The queued send's answer is lost and the chat is left while it waits: the message lands in the left chat's
+    /// kept draft under its key, so Send there is answered with the first turn if the engine took it.
+    func testAnUnansweredQueuedSendKeepsItsKeyInTheLeftChatsDraft() async {
+        vm.select(conversationID: 4)
+        let reply = ChatFeed.Message(id: 2, role: "assistant", text: "", status: "partial", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(ChatFeed(
+            conversation: ChatFeed.Conversation(id: 4, title: "Plan", lease: ChatFeed.Lease(owner: "desktop", turnID: "t1")),
+            messages: [reply]
+        )))
+        vm.composer.draft = "and then?"
+        await vm.sendDraft()
+        client.disconnected = true
+        let done = ChatFeed.Message(id: 2, role: "assistant", text: "Done.", status: "complete", createdAt: Date())
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [done])))
+        await client.sent(2) { if case .turn = $0 { true } else { false } }
+        for _ in 0..<100 { await Task.yield() }
+        vm.select(conversationID: 5)
+        for _ in 0..<1_000 { await Task.yield() }
+        client.disconnected = false
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and then?")
+        await vm.sendDraft()
+        let keys = client.turns.map(\.clientKey)
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(Set(keys).count, 1, "the send from the kept draft reuses the lost send's key")
+    }
+
+    /// A Send still on its way when the owner switches chats is applied afterwards: the kept draft loses exactly that
+    /// message and its files (now the engine's), and keeps what was typed after it.
+    func testASendAppliedAfterSwitchingChatsLeavesOnlyWhatFollowedIt() async {
+        let release = AsyncStream<Void>.makeStream()
+        client.beforeAnswer = { op in
+            guard case .turn = op else { return }
+            for await _ in release.stream { return }
+        }
+        vm.select(conversationID: 4)
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [])))
+        vm.composer.absorb(ChatComposerDraft(text: "Ship it", attachments: [ChatComposerAttachment(id: 31, name: "plan.pdf")]))
+        let anna = ChatCompose.Mention(kind: "person", id: "U1", label: "Anna")
+        vm.composer.draft = "Ship it @Anna"
+        vm.composer.mentions = [anna]
+        vm.composer.skill = "plan"
+        let send = Task { await vm.sendDraft() }
+        await client.sent(1) { if case .turn = $0 { true } else { false } }
+        vm.composer.draft = "Ship it @Anna\n\nand more"
+        vm.select(conversationID: 5)
+        release.continuation.yield()
+        release.continuation.finish()
+        await send.value
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "and more")
+        XCTAssertTrue(vm.composer.attachments.isEmpty, "the sent file is the engine's now")
+        XCTAssertTrue(vm.composer.mentions.isEmpty, "the sent mention went with it")
+        XCTAssertNil(vm.composer.skill, "the sent skill went with it")
+        XCTAssertEqual(client.turns.count, 1)
+    }
+
+    /// The same, with the chat on screen again before the answer: its field loses the sent message.
+    func testASendAppliedAfterReturningToTheChatLeavesItsField() async {
+        let release = AsyncStream<Void>.makeStream()
+        client.beforeAnswer = { op in
+            guard case .turn = op else { return }
+            for await _ in release.stream { return }
+        }
+        vm.select(conversationID: 4)
+        vm.conversation.store.apply(.snapshot(feed(4, messages: [])))
+        vm.composer.draft = "Ship it"
+        let send = Task { await vm.sendDraft() }
+        await client.sent(1) { if case .turn = $0 { true } else { false } }
+        vm.select(conversationID: 5)
+        vm.select(conversationID: 4)
+        XCTAssertEqual(vm.composer.draft, "Ship it")
+        release.continuation.yield()
+        release.continuation.finish()
+        await send.value
+        XCTAssertEqual(vm.composer.draft, "")
     }
 
     /// The feed caps a reply's text at 40 000 characters; the Mac shows the whole stored answer.

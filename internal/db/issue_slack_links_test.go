@@ -116,7 +116,7 @@ func TestGetIssueSlackLinksByKeys_AnyKeyOneTracker(t *testing.T) {
 	assert.Empty(t, none)
 }
 
-// The Jira-only readers (track and digest issue lists, decision counts) never
+// The Jira-only readers (track and digest issue lists, track links) never
 // pick up a Linear link that shares a key with a Jira issue.
 func TestJiraLinkReaders_IgnoreLinearLinks(t *testing.T) {
 	d := openTestDB(t)
@@ -138,9 +138,6 @@ func TestJiraLinkReaders_IgnoreLinearLinks(t *testing.T) {
 	byDigest, err := d.GetJiraIssuesForDigest(digest)
 	require.NoError(t, err)
 	assert.Empty(t, byDigest)
-	n, err := d.GetJiraDecisionCountByIssueKeys([]string{"ABC-1"})
-	require.NoError(t, err)
-	assert.Zero(t, n)
 	trackLinks, err := d.GetJiraSlackLinksByTrackID(track)
 	require.NoError(t, err)
 	assert.Empty(t, trackLinks)

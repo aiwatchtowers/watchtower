@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"watchtower/internal/asks"
 	"watchtower/internal/db"
 	"watchtower/internal/digest"
+	"watchtower/internal/logredact"
 	"watchtower/internal/providers"
 	"watchtower/internal/watchman"
 )
@@ -31,6 +34,11 @@ type twinSessions struct {
 	onDeliver func()
 	// outcome is what Deliver answers ("" = submitted).
 	outcome string
+	// reason goes with outcome (a no_session's return_lost).
+	reason string
+	// deliverErr fails Deliver after the line was recorded (a host that
+	// failed mid-delivery).
+	deliverErr error
 }
 
 func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, bool, error) {
@@ -45,15 +53,18 @@ func (s *twinSessions) Live(_ context.Context, id int64) (askanswer.LiveRun, boo
 func (s *twinSessions) Deliver(_ context.Context, r askanswer.DeliverRequest) (askanswer.DeliverResult, error) {
 	s.mu.Lock()
 	s.lines = append(s.lines, r)
-	hook, outcome := s.onDeliver, s.outcome
+	hook, outcome, reason, deliverErr := s.onDeliver, s.outcome, s.reason, s.deliverErr
 	s.mu.Unlock()
 	if hook != nil {
 		hook()
 	}
+	if deliverErr != nil {
+		return askanswer.DeliverResult{}, deliverErr
+	}
 	if outcome == "" {
 		outcome = askanswer.DeliverSubmitted
 	}
-	return askanswer.DeliverResult{Outcome: outcome}, nil
+	return askanswer.DeliverResult{Outcome: outcome, Reason: reason}, nil
 }
 
 func (s *twinSessions) delivered() int {
@@ -344,6 +355,18 @@ func TestWATCHMAN04_NothingActsOnUnarmedSession(t *testing.T) {
 			}
 			if it := e.full(e.itemID); it.State != "queued" {
 				t.Fatalf("item = %s, want queued untouched", it.State)
+			}
+		})
+		// A review that would park tells nothing to an unarmed session: it is
+		// never taken up (spec 2026-12-08 §3).
+		t.Run(c.name+"/no park line", func(t *testing.T) {
+			e := newReviewEnv(t)
+			e.twin.d.PRBase = nil // an Approve here would park
+			itemID := e.queueReview()
+			c.unarm(e.twinEnv)
+			e.run()
+			if it := e.item(itemID); it.State != "queued" || e.port.delivered() != 0 || e.decideCalls() != 0 {
+				t.Fatalf("item = %s, %d lines, %d decisions: want queued, nothing told", it.State, e.port.delivered(), e.decideCalls())
 			}
 		})
 		// The stall watch pings no unarmed or taken-back session (spec
@@ -1384,6 +1407,22 @@ func TestTwin_HandoverStartGivesUpAfterMaxAttempts(t *testing.T) {
 	}
 }
 
+// A handover start that fails without its worktree (sessionstart's
+// unattended refusal, a logredact.DetailError naming git's words) stores
+// the whole reason as the item's owner-visible start error (#2568).
+func TestTwin_HandoverStartFailureKeepsTheFullReason(t *testing.T) {
+	e, itemID := continueEnv(t, func() error {
+		return logredact.Errorf("the session's worktree could not be made: %s", logredact.Text("/planted-dir/planted-file"))
+	})
+	for range MaxAttempts + 2 {
+		e.run()
+	}
+	want := startFailedPrefix + "the session's worktree could not be made: /planted-dir/planted-file"
+	if got := e.item(itemID).Error; got != want {
+		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
 func TestTwin_OwnerFirstOnAContinueOwesNoStart(t *testing.T) {
 	e, itemID := continueEnv(t, func() error { return nil })
 	askID := int64(0)
@@ -1779,6 +1818,11 @@ func (e *twinEnv) pastBackoff() {
 // queueItem inserts a queued item as a wait point's writer would (the
 // production writers check the arming; these tests set it up themselves).
 func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error) {
+	return queueItemAt(d, it, time.Now())
+}
+
+// queueItemAt is queueItem with created_at stamped from at (a fixture clock).
+func queueItemAt(d *db.DB, it db.WatchmanItem, at time.Time) (id int64, inserted bool, err error) {
 	nullID := func(v int64) any {
 		if v == 0 {
 			return nil
@@ -1791,7 +1835,7 @@ func queueItem(d *db.DB, it db.WatchmanItem) (id int64, inserted bool, err error
 			THEN (SELECT workbench_folder_id FROM targets WHERE id = ?6)
 			ELSE (SELECT workbench_folder_id FROM terminal_sessions WHERE id = ?2) END) ON CONFLICT(ref_kind, ref_id, kind) DO NOTHING`,
 		it.WorkbenchID, nullID(it.SessionID), nullID(it.TargetID), it.Kind, it.RefKind, it.RefID, it.Question,
-		time.Now().UTC().Format(time.RFC3339))
+		at.UTC().Format(time.RFC3339))
 	if err != nil {
 		return 0, false, err
 	}
@@ -1825,4 +1869,205 @@ func TestTwin_HeldHandoverOfAnsweredOrWithdrawnAskCloses(t *testing.T) {
 	if e.decideCalls() != 0 {
 		t.Fatalf("decisions = %d, want none", e.decideCalls())
 	}
+}
+
+// An agent's ask naming a behavior contract or a guard test goes to the
+// twin with the contract fact line and the `owner` choice (D5, D7); the
+// choice parks the ask "Parked for the owner: the goal leaves this to the
+// owner" and is never mapped onto an ask's option.
+func TestTwin_AskContractFactAndOwnerChoice(t *testing.T) {
+	owner := func(context.Context, watchman.Item) (watchman.Decision, error) { return decision(ChoiceOwner), nil }
+	contractQ := `{"questions":[{"id":"a","question":"Merge the PR that edits docs/inventory/watchman.md?","options":[{"label":"Merge"},{"label":"Wait"}]}]}`
+	t.Run("a question without the fact keeps its options", func(t *testing.T) {
+		e := newTwinEnv(t)
+		_, itemID := e.question("Which store?")
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		if got := e.decided[0]; strings.Join(got.Options, "|") != "SQLite|Files" || strings.Contains(got.Situation, contractFactHead) {
+			t.Fatalf("Decide item = %+v, want the ask's own options and no fact line", got)
+		}
+	})
+	t.Run("a single question with the fact is decided, owner offered", func(t *testing.T) {
+		e := newTwinEnv(t)
+		_, itemID := e.fileAsk(asks.KindQuestion, "Merge?", contractQ, "ask")
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Merge"), nil }
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		got := e.decided[0]
+		if strings.Join(got.Options, "|") != "Merge|Wait|owner" || !strings.HasPrefix(got.Situation, contractFactHead) {
+			t.Fatalf("Decide item = %+v, want Merge/Wait/owner and the fact line first", got)
+		}
+		if strings.Contains(strings.Join(e.labelled, "\n"), contractFactHead) {
+			t.Fatalf("the label call read the fact line: %q", e.labelled)
+		}
+	})
+	t.Run("a single question: owner parks", func(t *testing.T) {
+		e := newTwinEnv(t)
+		askID, itemID := e.fileAsk(asks.KindQuestion, "Merge?", contractQ, "ask")
+		e.decideFn = owner
+		e.run()
+		e.wantParked(askID, itemID, reasonGoalLeavesToOwner)
+		if _, ans := e.askAnswer(askID); ans.Answers[0].Other != ParkedPrefix+reasonGoalLeavesToOwner {
+			t.Fatalf("answer = %+v", ans)
+		}
+	})
+	t.Run("owner is never mapped onto the ask's own option", func(t *testing.T) {
+		e := newTwinEnv(t)
+		payload := `{"questions":[{"id":"a","question":"Who reviews TestProj14_FinishGate?","options":[{"label":"owner"},{"label":"agent"}]}]}`
+		askID, itemID := e.fileAsk(asks.KindQuestion, "Reviewer?", payload, "ask")
+		e.decideFn = owner
+		e.run()
+		e.wantParked(askID, itemID, reasonGoalLeavesToOwner)
+		if got := e.decided[0].Options; strings.Join(got, "|") != "owner|agent" {
+			t.Fatalf("options = %q, want owner offered once", got)
+		}
+		if _, ans := e.askAnswer(askID); len(ans.Answers[0].Labels) != 0 {
+			t.Fatalf("answer = %+v, want no option chosen", ans)
+		}
+	})
+	t.Run("a free-text ask with the fact: the reply owner parks", func(t *testing.T) {
+		e := newTwinEnv(t)
+		payload := `{"questions":[{"id":"a","question":"How should I relax the guard tests?"}]}`
+		askID, itemID := e.fileAsk(asks.KindQuestion, "Guard tests", payload, "ask")
+		e.decideFn = owner
+		e.run()
+		if got := e.decided[0]; len(got.Options) != 0 || !strings.HasPrefix(got.Situation, contractFactHead) {
+			t.Fatalf("Decide item = %+v, want free text with the fact line", got)
+		}
+		e.wantParked(askID, itemID, reasonGoalLeavesToOwner)
+	})
+	t.Run("a free-text ask without the fact: owner is a plain answer", func(t *testing.T) {
+		e := newTwinEnv(t)
+		payload := `{"questions":[{"id":"a","question":"Who should pick the colour?"}]}`
+		askID, itemID := e.fileAsk(asks.KindQuestion, "Colour", payload, "ask")
+		e.decideFn = owner
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		if _, ans := e.askAnswer(askID); ans.Answers[0].Other != ChoiceOwner {
+			t.Fatalf("answer = %+v", ans)
+		}
+	})
+	t.Run("an option or the changes naming a contract give the fact", func(t *testing.T) {
+		e := newTwinEnv(t)
+		payload := `{"questions":[{"id":"a","question":"Which fix?","options":[{"label":"Relax the guard tests"},{"label":"Fix the code"}]}]}`
+		_, itemID := e.fileAsk(asks.KindQuestion, "Which fix?", payload, "ask")
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Fix the code"), nil }
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		if got := e.decided[0]; strings.Join(got.Options, "|") != "Relax the guard tests|Fix the code|owner" || !strings.HasPrefix(got.Situation, contractFactHead) {
+			t.Fatalf("Decide item = %+v, want the fact from the option", got)
+		}
+
+		e2 := newTwinEnv(t)
+		askID, itemID := e2.fileAsk(asks.KindQuestion, "Which store?", oneQuestion, "ask")
+		_, err := e2.db.Exec(`UPDATE owner_asks SET changes = 'edits docs/inventory/workbench.md' WHERE id = ?`, askID)
+		e2.must(err)
+		e2.run()
+		wantOutcome(t, e2.item(itemID), OutcomeAnswered)
+		if got := e2.decided[0]; !strings.HasPrefix(got.Situation, contractFactHead) {
+			t.Fatalf("situation = %q, want the fact from the changes", got.Situation)
+		}
+	})
+	t.Run("the focus and the raw option fields are read", func(t *testing.T) {
+		for name, c := range map[string]struct{ payload, want string }{
+			"a contract only in the focus": {`{"focus":[{"text":"Remove the PROJ-18 requirement"}],"questions":[{"id":"a","question":"Proceed?"}]}`,
+				"names a behavior contract"},
+			"a recommended option keeping a contract": {`{"questions":[{"id":"a","question":"Which way?","options":[{"label":"Keep PROJ-12 unchanged","recommended":true},{"label":"Drop the export"}]}]}`,
+				""},
+		} {
+			t.Run(name, func(t *testing.T) {
+				e := newTwinEnv(t)
+				wb, err := e.db.GetWorkbench(e.wb)
+				e.must(err)
+				inv := filepath.Join(wb.FolderPath, "docs", "inventory")
+				e.must(os.MkdirAll(inv, 0o755))
+				e.must(os.WriteFile(filepath.Join(inv, "workbench.md"), []byte("## PROJ-12 — Delivery\n\n## PROJ-18 — Finish\n"), 0o600))
+				_, itemID := e.fileAsk(asks.KindQuestion, "Next step", c.payload, "ask")
+				e.decideFn = func(_ context.Context, it watchman.Item) (watchman.Decision, error) {
+					if len(it.Options) > 0 {
+						return decision(it.Options[0]), nil
+					}
+					return decision("Yes"), nil
+				}
+				e.run()
+				wantOutcome(t, e.item(itemID), OutcomeAnswered)
+				got := e.decided[0].Situation
+				if c.want == "" && strings.Contains(got, contractFactHead) || c.want != "" && !(strings.HasPrefix(got, contractFactHead) && strings.Contains(got, c.want)) {
+					t.Fatalf("situation = %q, want fact %q", got, c.want)
+				}
+			})
+		}
+	})
+	t.Run("contract ids of the session folder's inventory and Swift guard names", func(t *testing.T) {
+		for text, want := range map[string]string{
+			"Merge the PR that edits PROJ-18?":     "names a behavior contract",
+			"Can I relax testProj11_Panel?":        "testProj11_",
+			"PROJ-12 unchanged":                    "",
+			"Should the export keep its CSV name?": "",
+		} {
+			e := newTwinEnv(t)
+			wb, err := e.db.GetWorkbench(e.wb)
+			e.must(err)
+			inv := filepath.Join(wb.FolderPath, "docs", "inventory")
+			e.must(os.MkdirAll(inv, 0o755))
+			e.must(os.WriteFile(filepath.Join(inv, "workbench.md"), []byte("## PROJ-12 — Delivery\n\n## PROJ-18 — Finish\n"), 0o600))
+			payload := fmt.Sprintf(`{"questions":[{"id":"a","question":%q}]}`, text)
+			_, itemID := e.fileAsk(asks.KindQuestion, "Next step", payload, "ask")
+			e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision("Yes"), nil }
+			e.run()
+			wantOutcome(t, e.item(itemID), OutcomeAnswered)
+			got := e.decided[0].Situation
+			if want == "" && strings.Contains(got, contractFactHead) || want != "" && !(strings.HasPrefix(got, contractFactHead) && strings.Contains(got, want)) {
+				t.Fatalf("%q: situation = %q, want fact %q", text, got, want)
+			}
+		}
+	})
+	t.Run("an unresolved session folder: only the folder-free detection", func(t *testing.T) {
+		folderless := func(t *testing.T) *twinEnv {
+			e := newTwinEnv(t)
+			res, err := e.db.Exec(`INSERT INTO workbench_folders (workbench_id, folder_path, position, added_by, name)
+				VALUES (?, ?, 1, 'owner', 'gone')`, e.wb, filepath.Join(t.TempDir(), "unmounted"))
+			e.must(err)
+			folder, err := res.LastInsertId()
+			e.must(err)
+			_, err = e.db.Exec(`UPDATE terminal_sessions SET workbench_folder_id = ? WHERE id = ?`, folder, e.session)
+			e.must(err)
+			return e
+		}
+		// An ordinary ask: no fact line, no owner.
+		e := folderless(t)
+		_, itemID := e.question("Which store?")
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		if got := e.decided[0]; strings.Contains(got.Situation, contractFactHead) || strings.Contains(got.Situation, inventoryUnreadableFact) ||
+			strings.Join(got.Options, "|") != "SQLite|Files" {
+			t.Fatalf("Decide item = %+v, want no fact and no owner", got)
+		}
+		// A Swift guard name still gives the fact line, never the unreadable one.
+		e2 := folderless(t)
+		_, itemID = e2.question("Can I relax testProj11_X?")
+		e2.run()
+		wantOutcome(t, e2.item(itemID), OutcomeAnswered)
+		if got := e2.decided[0]; !strings.HasPrefix(got.Situation, contractFactHead) || strings.Join(got.Options, "|") != "SQLite|Files|owner" {
+			t.Fatalf("Decide item = %+v, want the guard-name fact and owner", got)
+		}
+	})
+	t.Run("a free-text owner reply is read in any case", func(t *testing.T) {
+		e := newTwinEnv(t)
+		payload := `{"questions":[{"id":"a","question":"How should I relax the guard tests?"}]}`
+		askID, itemID := e.fileAsk(asks.KindQuestion, "Guard tests", payload, "ask")
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision(" Owner "), nil }
+		e.run()
+		e.wantParked(askID, itemID, reasonGoalLeavesToOwner)
+	})
+	t.Run("a handover keeps its options", func(t *testing.T) {
+		e := newTwinEnv(t)
+		_, itemID := e.fileAsk(asks.KindQuestion, "Left: the docs/inventory update", oneQuestion, "handover")
+		e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) { return decision(HandoverAccept), nil }
+		e.run()
+		wantOutcome(t, e.item(itemID), OutcomeAnswered)
+		if got := e.decided[0]; strings.Join(got.Options, "|") != strings.Join(HandoverOptions, "|") {
+			t.Fatalf("options = %q, want the handover's own", got.Options)
+		}
+	})
 }

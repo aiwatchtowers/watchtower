@@ -145,40 +145,6 @@ final class EmptyStateTabWiringTests: XCTestCase {
         }
     }
 
-    func testWorkloadEmptyOffersConnectJira() throws {
-        let view = WorkloadView.emptyState(hasEntries: false, context: withReadiness(.needsSource(.jira)))
-        XCTAssertNoThrow(try view.inspect().find(text: try copy(.workload).title))
-        XCTAssertNoThrow(try view.inspect().find(button: "Connect Jira"))
-        XCTAssertThrowsError(try view.inspect().find(text: "No workload data"))
-        // Entries hidden by the search or a signal filter: not "no data".
-        let filtered = WorkloadView.emptyState(hasEntries: true, context: context)
-        XCTAssertNoThrow(try filtered.inspect().find(text: "No matches"))
-    }
-
-    func testJiraTabsEmptyUseSharedState() throws {
-        try assertSharedState(BlockerMapView.emptyState(context: context), .blockers)
-        try assertSharedState(ProjectMapView.emptyState(isFiltered: false, context: context), .projectMap)
-        try assertSharedState(ReleaseDashboardView.emptyState(isFiltered: false, context: context), .releases)
-
-        // Jira data present: no blockers is good news, said in the tab's own words.
-        XCTAssertNoThrow(try BlockerMapView.emptyState(context: withReadiness(.ready)).inspect().find(text: "No blockers"))
-        // Blockers read Linear too: Linear data alone is enough, and a
-        // Linear-only install is not asked to connect Jira.
-        var linearOnly = EmptyStateContext()
-        linearOnly.readiness = { $0 == .linear ? .ready : .needsSource(.jira) }
-        XCTAssertNoThrow(try BlockerMapView.emptyState(context: linearOnly).inspect().find(text: "No blockers"))
-        var linearSyncing = EmptyStateContext()
-        linearSyncing.readiness = { $0 == .linear ? .scheduled(.nextCycle(minutes: 15)) : .needsSource(.jira) }
-        let syncing = BlockerMapView.emptyState(context: linearSyncing)
-        XCTAssertThrowsError(try syncing.inspect().find(button: "Connect Jira"))
-        XCTAssertNoThrow(try syncing.inspect().find(text: "Within ~15 min"))
-        // A search that hides everything keeps its own state.
-        let searched = ProjectMapView.emptyState(isFiltered: true, context: context)
-        XCTAssertNoThrow(try searched.inspect().find(text: "No matching epics"))
-        let searchedReleases = ReleaseDashboardView.emptyState(isFiltered: true, context: context)
-        XCTAssertNoThrow(try searchedReleases.inspect().find(text: "No matching releases"))
-    }
-
     func testTargetsEmptyUsesSharedState() throws {
         var created = false
         let view = TargetsListView.emptyState(context: context) { created = true }

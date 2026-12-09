@@ -361,6 +361,12 @@ func recordCodexHookState(stderr io.Writer, row db.TerminalSession, in hookEvent
 	turn, subagentToolRun := toolRunTurnOf(in)
 	turn.cwd = hookCwd(in.Event, in.AgentID, in.Cwd)
 	turn.transcriptPath = ""
+	if in.Event == "PermissionRequest" {
+		turn.codexPermissionRequest = true
+		if terminal.IsSessionID(in.TurnID) {
+			turn.approvalTurnID = in.TurnID
+		}
+	}
 	switch {
 	case in.Event == "Interrupt":
 		err = recordCodexStopState(database, row, in, at)
@@ -473,6 +479,10 @@ func toolRunTurnOf(in hookEvent) (turn hookTurn, subagent bool) {
 // hook start times alone would let an ended turn's tool event turn the
 // stop's "waiting" back into "working". The zero value is every other event.
 type hookTurn struct {
+	codexPermissionRequest bool
+	approvalTurnID         string
+	failedApproval         *db.CodexWatchRow
+
 	toolRun bool // a main-thread tool event other than an interrupted one
 	// notOverApproval holds a main-thread tool start back over "needs
 	// approval" (board #988, ask #525): only a tool that ran — PostToolUse
@@ -682,7 +692,7 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 	failure *db.AgentFailure, prompt bool, at time.Time, turn hookTurn) error {
 	rowID := row.ID
 	switch {
-	case repeatsAgentState(row, state, failure, prompt, turn.background, turn.shells) && !interruptMovesTurnEnd(row, turn):
+	case !turn.codexPermissionRequest && repeatsAgentState(row, state, failure, prompt, turn.background, turn.shells) && !interruptMovesTurnEnd(row, turn):
 		var reportErr error
 		if turn.stop && turn.background.Valid {
 			reportErr = writeBackgroundReport(database, rowID, workbenchID, sessionID, at, nil, nil, turn.lock)
@@ -702,7 +712,7 @@ func recordAgentStateOver(database *db.DB, row *db.TerminalSession, workbenchID 
 func writeAgentState(database *db.DB, row *db.TerminalSession, workbenchID int64, sessionID, state, onlyFrom string,
 	failure *db.AgentFailure, prompt bool, at time.Time, turn hookTurn) error {
 	order := db.AgentOrder{Stop: turn.stop, Background: turn.background, Shells: turn.shells, KeepShells: turn.idle, Cwd: turn.cwd, NotOverApproval: turn.notOverApproval,
-		ToolRun: turn.toolRun, Interrupt: turn.interrupt}
+		ToolRun: turn.toolRun, Interrupt: turn.interrupt, ApprovalTurnID: turn.approvalTurnID, FailedApproval: turn.failedApproval}
 	var noteErr error
 	if turn.toolRun || turn.interrupt {
 		order.SeenTurnEnd = row.TurnEnd

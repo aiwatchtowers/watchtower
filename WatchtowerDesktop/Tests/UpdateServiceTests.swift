@@ -1,6 +1,7 @@
 import Foundation
 import Security
 import Testing
+import WatchtowerCore
 @testable import WatchtowerDesktop
 
 @Suite("UpdateService Pure Helpers")
@@ -50,15 +51,33 @@ struct UpdateServicePureTests {
     }
 
     @Test("flavored build never consults the public release feed")
-    func flavoredBuildSkipsUpdateCheck() async {
+    @MainActor
+    func flavoredBuildSkipsUpdateCheck() async throws {
         // A flavored build carries a different baked-in credential set; picking
         // up a public-feed release would silently swap it for the default one.
-        let svc = await UpdateService()
-        await MainActor.run {
-            svc.buildFlavor = "b2"
+        let svc = UpdateService()
+        svc.buildFlavor = "b2"
+        let suite = "wt-update-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        svc.defaults = defaults
+        // Traps instead of the live feed and the system notification center:
+        // a regression fails here instead of fetching the real latest release
+        // and crashing the test process on a real announcement.
+        var consulted = 0
+        var announced: [String] = []
+        svc.fetchCheck = {
+            consulted += 1
+            return .found(.init(version: "v99.0.0", notes: "", downloadURL: URL(fileURLWithPath: "/tmp/new.zip")))
+        }
+        svc.announce = {
+            announced.append($0)
+            return true
         }
         await svc.checkForUpdates()
-        await MainActor.run { #expect(svc.state == .idle) }
+        #expect(svc.state == .idle)
+        #expect(consulted == 0, "a flavored build must not consult any release feed")
+        #expect(announced.isEmpty)
     }
 
     @Test("isUpdateAvailable reflects state")
@@ -769,9 +788,13 @@ struct UpdateServicePeriodicTests {
     }
 
     @Test("the loop skips the check while busy, re-arms on the interval, and clears itself on exit")
-    func loopSleepsOnInterval() async {
+    func loopSleepsOnInterval() async throws {
+        let (defaults, suite) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let svc = UpdateService()
         svc.buildFlavor = ""
+        // What's New reads and writes its memo; never the test host's own.
+        svc.defaults = defaults
         // Each pass starts with What's New; never the network here.
         svc.fetchInstalledNotes = { _ in "" }
         var fetches = 0
@@ -817,9 +840,18 @@ struct UpdateServicePeriodicTests {
     }
 
     @Test("a result arriving after the user moved on is dropped")
-    func lateResultIsDropped() async {
+    func lateResultIsDropped() async throws {
+        let (defaults, suite) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
         let svc = UpdateService()
         svc.buildFlavor = ""
+        svc.defaults = defaults
+        // Never the system notification center, even if the result leaked through.
+        var announced: [String] = []
+        svc.announce = {
+            announced.append($0)
+            return true
+        }
         let url = URL(fileURLWithPath: "/tmp/new.zip")
         svc.fetchCheck = {
             svc.state = .downloading(progress: 0.1)
@@ -827,6 +859,7 @@ struct UpdateServicePeriodicTests {
         }
         await svc.checkForUpdates()
         #expect(svc.state == .downloading(progress: 0.1))
+        #expect(announced.isEmpty)
     }
 
     @Test("an update is announced once per version, across service instances")
@@ -1490,5 +1523,223 @@ final class UpdateServiceRequiredVersionTests {
         #expect(svc.state == ready)
         #expect(svc.requiredMinVersion == "0.30.0")
         #expect(presented == 2)
+    }
+}
+
+@Suite("UpdateService Download")
+@MainActor
+struct UpdateServiceDownloadTests {
+    private let url = URL(fileURLWithPath: "/tmp/watchtower-test-update.zip")
+
+    /// A service on a throwaway cache folder and its own defaults suite,
+    /// never announcing or opening a window; the caller runs `cleanup`.
+    private func service() throws -> (UpdateService, cleanup: () -> Void) {
+        let svc = UpdateService()
+        svc.buildFlavor = ""
+        let suite = "wt-update-download-tests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        svc.defaults = defaults
+        svc.announce = { _ in true }
+        svc.presentUpdateWindow = { true }
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("update-download-\(UUID().uuidString)", isDirectory: true)
+        svc.cacheDir = dir
+        svc.log = { _ in }
+        svc.state = .available(version: "v99.0.0", notes: "n", downloadURL: url)
+        return (svc, {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suite)
+        })
+    }
+
+    /// A zip holding one `Fake.app` folder, written to `destination`.
+    nonisolated private static func writeAppZip(to destination: URL) throws {
+        let fm = FileManager.default
+        let source = fm.temporaryDirectory.appendingPathComponent("update-src-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: source) }
+        try fm.createDirectory(at: source.appendingPathComponent("Fake.app"), withIntermediateDirectories: true)
+        let ditto = Process()
+        ditto.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        ditto.arguments = ["-c", "-k", source.path, destination.path]
+        try ditto.run()
+        ditto.waitUntilExit()
+        #expect(ditto.terminationStatus == 0)
+    }
+
+    @Test("the download's bytes reach the state, mapped onto the bar's first 80 %")
+    func progressReachesTheState() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        var seen: [UpdateService.UpdateState] = []
+        svc.fetchDownload = { _, destination, onProgress in
+            var progress = UpdateDownloadProgress(start: .now)
+            _ = progress.record(received: 30_000_000, expected: 120_000_000, at: .now)
+            await onProgress(progress)
+            seen.append(svc.state)
+            try Self.writeAppZip(to: destination)
+            _ = progress.record(received: 120_000_000, expected: 120_000_000, at: .now)
+            return progress
+        }
+        await svc.downloadUpdate()
+        #expect(seen == [.downloading(progress: 0.2, received: 30_000_000, expected: 120_000_000)])
+        guard case .readyToInstall(let app) = svc.state else {
+            Issue.record("expected .readyToInstall, got \(svc.state)")
+            return
+        }
+        #expect(app.lastPathComponent == "Fake.app")
+    }
+
+    @Test("a stalled download ends in the stall error, and Retry downloads the same offer again")
+    func stallThenRetryRestartsTheDownload() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        var requested: [URL] = []
+        var checks = 0
+        svc.fetchCheck = {
+            checks += 1
+            return .upToDate
+        }
+        svc.fetchDownload = { url, destination, _ in
+            requested.append(url)
+            if requested.count == 1 { throw UpdateDownloader.Stalled() }
+            try Self.writeAppZip(to: destination)
+            return UpdateDownloadProgress(start: .now)
+        }
+
+        await svc.downloadUpdate()
+        #expect(svc.state == .error(UpdateWindowCopy.downloadStalled))
+
+        await svc.retryAfterError()
+        #expect(requested == [url, url])
+        #expect(checks == 0, "Retry restarts the download, not a check")
+        guard case .readyToInstall = svc.state else {
+            Issue.record("expected .readyToInstall, got \(svc.state)")
+            return
+        }
+    }
+
+    @Test("Retry after a check error (no failed download) checks again")
+    func retryWithoutAFailedDownloadChecks() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        svc.fetchDownload = { _, _, _ in
+            Issue.record("no download expected")
+            return UpdateDownloadProgress(start: .now)
+        }
+        svc.fetchCheck = { .found(.init(version: "v99.0.0", notes: "n", downloadURL: url)) }
+        svc.state = .error("offline")
+        await svc.retryAfterError()
+        #expect(svc.state == .available(version: "v99.0.0", notes: "n", downloadURL: url))
+    }
+
+    @Test("a check after a failed download drops it: Retry no longer re-downloads that offer")
+    func aCheckDropsTheFailedDownload() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        var downloads = 0
+        svc.fetchDownload = { _, _, _ in
+            downloads += 1
+            throw URLError(.networkConnectionLost)
+        }
+        svc.fetchCheck = { .failed("offline") }
+        await svc.downloadUpdate()
+        await svc.checkForUpdates()
+        #expect(svc.state == .error("offline"))
+        await svc.retryAfterError()
+        #expect(downloads == 1)
+    }
+
+    @Test("the download's final byte counts carry into the extract step, even with no report on the way")
+    func finalCountsCarryIntoExtraction() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        svc.fetchDownload = { _, destination, _ in
+            // Not a zip: extraction fails, and its log line sees the 0.9 state.
+            try Data("not a zip".utf8).write(to: destination)
+            var progress = UpdateDownloadProgress(start: .now)
+            _ = progress.record(received: 500, expected: 500, at: .now)
+            return progress
+        }
+        var atFailure: [UpdateService.UpdateState] = []
+        svc.log = { _ in atFailure.append(svc.state) }
+        await svc.downloadUpdate()
+        #expect(atFailure == [.downloading(progress: 0.9, received: 500, expected: 500)])
+        #expect(svc.isDownloadRetryPending, "an extract failure is logged and offers the download Retry")
+    }
+
+    @Test("the background check leaves a failed download's error and its Retry alone")
+    func backgroundCheckKeepsTheDownloadRetry() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        svc.fetchInstalledNotes = { _ in "" }
+        var checks = 0
+        svc.fetchCheck = {
+            checks += 1
+            return .found(.init(version: "v99.0.0", notes: "n", downloadURL: url))
+        }
+        var downloads = 0
+        svc.fetchDownload = { _, destination, _ in
+            downloads += 1
+            if downloads == 1 { throw UpdateDownloader.Stalled() }
+            try Self.writeAppZip(to: destination)
+            return UpdateDownloadProgress(start: .now)
+        }
+        await svc.downloadUpdate()
+        #expect(svc.isDownloadRetryPending)
+
+        svc.startPeriodicChecks { _ in throw CancellationError() }
+        await svc.periodicTask?.value
+        #expect(checks == 0)
+        #expect(svc.state == .error(UpdateWindowCopy.downloadStalled))
+
+        await svc.retryAfterError()
+        #expect(downloads == 2)
+        #expect(!svc.isDownloadRetryPending)
+    }
+
+    @Test("a manual check drops the pending download Retry")
+    func manualCheckDropsTheDownloadRetry() async throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        svc.fetchCheck = { .failed("offline") }
+        svc.fetchDownload = { _, _, _ in throw UpdateDownloader.Stalled() }
+        await svc.downloadUpdate()
+        #expect(svc.isDownloadRetryPending)
+        await svc.checkForUpdates()
+        #expect(!svc.isDownloadRetryPending)
+    }
+
+    @Test("late or backward progress reports never rewind the state")
+    func lateReportsAreDropped() throws {
+        let (svc, cleanup) = try service()
+        defer { cleanup() }
+        var older = UpdateDownloadProgress(start: .now)
+        _ = older.record(received: 10, expected: 100, at: .now)
+        var newer = older
+        _ = newer.record(received: 50, expected: 100, at: .now)
+
+        svc.state = .downloading(progress: 0)
+        svc.publishDownload(newer)
+        svc.publishDownload(older)
+        #expect(svc.state == .downloading(progress: 0.4, received: 50, expected: 100))
+
+        svc.state = .downloading(progress: 0.9, received: 100, expected: 100)
+        svc.publishDownload(newer)
+        #expect(svc.state == .downloading(progress: 0.9, received: 100, expected: 100))
+
+        svc.state = .error("x")
+        svc.publishDownload(newer)
+        #expect(svc.state == .error("x"))
+    }
+
+    @Test("a stall or an idle timeout reads as a stall; other errors keep their text")
+    func downloadErrorMessages() {
+        #expect(UpdateService.downloadErrorMessage(UpdateDownloader.Stalled()) == UpdateWindowCopy.downloadStalled)
+        #expect(UpdateService.downloadErrorMessage(URLError(.timedOut)) == UpdateWindowCopy.downloadStalled)
+        let lost = UpdateService.downloadErrorMessage(URLError(.networkConnectionLost))
+        #expect(lost.hasPrefix("Download failed: "))
+        #expect(UpdateService.downloadErrorMessage(UpdateDownloader.Refused(status: 404))
+            == UpdateWindowCopy.downloadRefused(status: 404))
     }
 }

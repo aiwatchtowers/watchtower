@@ -152,7 +152,7 @@ extension AppState {
     /// Whether the Add Google Account sheet may ask for Gmail: the build's
     /// baked Google client is not Watchtower's shared app.
     var sharedGoogleOffersGmail: Bool {
-        CompanyConnectionsPresentation.sharedGoogleOffersGmail(buildFlavor: UpdateService.bundleFlavor)
+        CompanyConnectionsPresentation.sharedGoogleOffersGmail(buildFlavor: BuildFlavor.bundle)
     }
 
     /// Email → Add Account → **Connect Gmail** where the sheet cannot ask for

@@ -155,11 +155,12 @@ struct SystemSettings: View {
                     .buttonStyle(.kitPrimary)
                 }
 
-            case .downloading(let progress):
+            case let .downloading(progress, received, expected):
                 HStack {
-                    ProgressView(value: progress)
+                    ProgressView(value: UpdateDownloadProgress.barValue(progress: progress, expected: expected))
                         .frame(maxWidth: 200)
-                    Text("Downloading...")
+                    Text(UpdateWindowCopy.downloading(received: received, expected: expected))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
 
@@ -201,7 +202,7 @@ struct SystemSettings: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("Retry") {
-                        Task { await service.checkForUpdates() }
+                        Task { await service.retryAfterError() }
                     }
                 }
             }

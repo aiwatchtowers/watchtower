@@ -10,6 +10,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"watchtower/internal/db"
+	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/wire"
 	"watchtower/internal/inboxfeed"
 	"watchtower/internal/tools"
@@ -56,6 +57,23 @@ func TestChatActionAnswer_RetryOfASessionCallIsRefused(t *testing.T) {
 	}
 	if c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id) != "failed" {
 		t.Fatal("the session call moved")
+	}
+}
+
+// The chat's Retry of a settled row (a chat proposal a workbench merge
+// closed) is refused changed before any apply: never answered "approved".
+func TestChatActionAnswer_RetryOfASettledRowIsRefused(t *testing.T) {
+	c := newChatEnv(t, false)
+	const reason = "workbench 2 (tools) was merged into workbench 1 (acme); ask the chat again"
+	id := c.failedChatAction("fake_send", reason)
+	if _, err := c.db.Exec(`UPDATE agent_actions SET dismissed_at = '2026-12-04T09:00:00Z' WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	out := c.run("chat_action_answer", c.answer(id, "retry"))
+	wantOutcome(t, out, wire.StatusFailed, reasonChanged)
+	c.h.WaitChat()
+	if got := c.scalar(`SELECT error FROM agent_actions WHERE id = ?`, id); got != reason {
+		t.Fatalf("error %q", got)
 	}
 }
 
@@ -199,5 +217,120 @@ func TestChatActionAnswer_RetryWhileTheHubStopsRunsNothing(t *testing.T) {
 	c.h.WaitChat()
 	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "failed" {
 		t.Fatalf("status %q", got)
+	}
+}
+
+// builtinCall inserts a chat's pending builtin_tool_call (#2595) whose card
+// offers the Allow always rule alwaysKey ("" = none) and returns its id and
+// args hash; the env's registry learns the tool.
+func (c *chatEnv) builtinCall(alwaysKey string) (int64, string) {
+	c.t.Helper()
+	if _, known := c.reg.Get(tools.BuiltinToolCallTool); !known {
+		if err := c.reg.Register(tools.NewBuiltinToolCall()); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	b, err := json.Marshal(tools.StoredBuiltinCall{Tool: "Bash", Input: json.RawMessage(`{"command":"git log --oneline -5"}`),
+		Cwd: "/work/acme", TurnID: "T", AlwaysKey: alwaysKey, AlwaysLabel: "Allow always “git log”", Reason: "runs a command"})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	id, err := c.db.InsertAgentAction(db.AgentAction{Tool: tools.BuiltinToolCallTool, ArgsJSON: string(b), Surface: "chat",
+		ConversationID: c.conversation(), TurnID: "T", Status: "pending"})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return id, tools.ArgsSHA256(string(b))
+}
+
+func (c *chatEnv) allowAlways(id int64, sum string) actions.Outcome {
+	c.t.Helper()
+	return c.run("chat_action_answer", map[string]any{"action_id": id, "decision": "approve", "args_sha256": sum, "always": true})
+}
+
+// Allow always from the phone (#2595): the approve lands with the rule in
+// one write, the rule's outcome on the row; the session-applied call is not
+// run by the hub (its chat runs it).
+func TestChatActionAnswer_AlwaysWritesRuleThenApproves(t *testing.T) {
+	c := newChatEnv(t, false)
+	id, sum := c.builtinCall("Bash\x00git log")
+	out := c.allowAlways(id, sum)
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if out.Result["status"] != "approved" {
+		t.Fatalf("result %+v", out.Result)
+	}
+	c.h.WaitChat()
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "approved" {
+		t.Fatalf("status %q: the hub must not run a session call", got)
+	}
+	if got := c.scalar(`SELECT result_json FROM agent_actions WHERE id = ?`, id); got != `{"rule":"saved"}` {
+		t.Fatalf("result_json %q", got)
+	}
+	if got := c.scalar(`SELECT tool || ' ' || pattern FROM chat_tool_rules`); got != "Bash git log" {
+		t.Fatalf("rule %q", got)
+	}
+}
+
+// A rule that cannot be saved still allows the call once; the error is on
+// the row (the card's "Allowed once — the rule was not saved: …") and in
+// the answer.
+func TestChatActionAnswer_AlwaysRuleErrorOnRow(t *testing.T) {
+	c := newChatEnv(t, false)
+	id, sum := c.builtinCall("no separator")
+	out := c.allowAlways(id, sum)
+	wantOutcome(t, out, wire.StatusApplied, "")
+	if out.Result["status"] != "approved" || out.Result["rule_error"] == nil {
+		t.Fatalf("result %+v", out.Result)
+	}
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "approved" {
+		t.Fatalf("status %q", got)
+	}
+	var stored map[string]string
+	if err := json.Unmarshal([]byte(c.scalar(`SELECT result_json FROM agent_actions WHERE id = ?`, id)), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored["rule_error"] == "" || stored["rule"] != "" {
+		t.Fatalf("result_json %+v", stored)
+	}
+	if got := c.scalar(`SELECT COUNT(*) FROM chat_tool_rules`); got != "0" {
+		t.Fatalf("%s rules", got)
+	}
+}
+
+// Allow always needs the permissions grant like any approve (Review Focus
+// 5): refused, nothing written — no approval, no rule.
+func TestChatActionAnswer_AlwaysNeedsPermissionsGrant(t *testing.T) {
+	c := newChatEnv(t, false)
+	id, sum := c.builtinCall("Bash\x00git log")
+	c.setGrant("permissions_allowed", false)
+	wantOutcome(t, c.allowAlways(id, sum), wire.StatusFailed, reasonDeviceNotAllowed)
+	if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "pending" {
+		t.Fatalf("status %q", got)
+	}
+	if got := c.scalar(`SELECT COUNT(*) FROM chat_tool_rules`); got != "0" {
+		t.Fatalf("%s rules", got)
+	}
+}
+
+// always on a card that offers no rule (a compound command), on a reject,
+// or on another tool is refused before anything is written; a stale hash is
+// refused changed and saves no rule.
+func TestChatActionAnswer_AlwaysRefusedWithoutARule(t *testing.T) {
+	c := newChatEnv(t, false)
+	none, noneSum := c.builtinCall("")
+	wantOutcome(t, c.allowAlways(none, noneSum), wire.StatusFailed, reasonInvalidParams)
+	send, sendSum := c.chatAction("fake_send", "pending")
+	wantOutcome(t, c.allowAlways(send, sendSum), wire.StatusFailed, reasonInvalidParams)
+	keyed, _ := c.builtinCall("Bash\x00git log")
+	wantOutcome(t, c.run("chat_action_answer", map[string]any{"action_id": keyed, "decision": "reject", "always": true}),
+		wire.StatusFailed, reasonInvalidParams)
+	wantOutcome(t, c.allowAlways(keyed, "deadbeef"), wire.StatusFailed, reasonChanged)
+	for _, id := range []int64{none, send, keyed} {
+		if got := c.scalar(`SELECT status FROM agent_actions WHERE id = ?`, id); got != "pending" {
+			t.Fatalf("action %d status %q", id, got)
+		}
+	}
+	if got := c.scalar(`SELECT COUNT(*) FROM chat_tool_rules`); got != "0" {
+		t.Fatalf("%s rules", got)
 	}
 }

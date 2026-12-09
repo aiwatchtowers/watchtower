@@ -47,6 +47,9 @@ struct SpecReviewThreadContent {
     var isReading = false
     /// Opening the thread failed; **Retry** opens it again.
     var loadError: String?
+    /// The thread chat's approval cards (#2595: a built-in call it holds, a write it proposes), drawn under the
+    /// thread's rows; nil before the thread's chat exists.
+    var actionFeed: AgentActionFeed?
 
     /// "thread · N": the owner's and the assistant's messages.
     var messageCount: Int {
@@ -235,6 +238,11 @@ struct SpecReviewThreadView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(content.entries) { row($0) }
+            if let feed = content.actionFeed {
+                // The thread's rows are its own (no stored reply carries a card), so every card shows here, settled
+                // ones too: a past decision and its rule line stay readable when the thread opens again.
+                EmbeddedChatActionCards(feed: feed, turnID: "", takesUnattached: false, messages: [], takesAll: true)
+            }
             if let error = content.loadError {
                 HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -280,6 +288,7 @@ struct SpecReviewThreadView: View {
         .padding(Spacing.regular)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+        .showsActionCards(of: content.actionFeed)
         // The unsent words outlive this view: kept by the screen.
         .onAppear { if draft.isEmpty { draft = initialDraft } }
     }

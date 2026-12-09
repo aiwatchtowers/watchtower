@@ -3,13 +3,87 @@ import XCTest
 import SwiftUI
 import ViewInspector
 @testable import WatchtowerDesktop
-import WatchtowerCore
+@testable import WatchtowerCore
 import WatchtowerChatText
 import WatchtowerTestSupport
 @testable import ChatUI
 
 @MainActor
 final class SessionChatViewTests: XCTestCase {
+    private func session(_ kind: TerminalSession.Kind = .codex) -> TerminalSession {
+        TerminalSession(id: 1, projectID: 1, kind: kind, title: "", titleSource: .auto, targetID: nil,
+                        folderPath: "/tmp", claudeSessionID: nil, createdAt: "", lastActiveAt: "")
+    }
+
+    private func status(_ kind: SessionSwitcherPresentation.State.Kind, marked: Bool = false, at: String? = nil)
+        -> SessionAgentStatus {
+        SessionAgentStatus(sessionID: 1, workbenchID: 1, workbenchName: nil, title: "", state: .live(kind),
+                           at: at, runMarked: marked)
+    }
+
+    func testFreshCodexKeepsTheTerminalWhileTypingThroughStartupAndALateStatusRead() {
+        var row = session()
+        let marked = status(.running, marked: true)
+        let working = status(.working, at: "2026-12-05T07:00:00Z")
+        // A short first turn can start and stop between successive reads.
+        let stopped = status(.stopped, at: "2026-12-05T07:00:01Z")
+        func location(_ status: SessionAgentStatus?, shown: Bool = false, draft: Bool = false) -> SessionChatView.StartupInput? {
+            SessionChatView.StartupInput.location(session: row, live: true, status: status, terminalVisible: false,
+                                                  terminalAlreadyShown: shown, hasDraft: draft)
+        }
+
+        XCTAssertEqual(location(nil), .inWorkchat, "a fresh session can start before its first poll or hook")
+        XCTAssertEqual(location(marked, shown: true, draft: true), .inWorkchat, "SessionStart can arrive mid-word")
+        row.claudeSessionID = "known"
+        XCTAssertEqual(location(nil, shown: true, draft: true), .inWorkchat, "the session row can arrive first")
+        XCTAssertEqual(location(working, shown: true, draft: true), .inWorkchat, "preserve a partially typed message")
+        XCTAssertNil(location(working, shown: true), "Return or clearing the draft releases the terminal")
+        XCTAssertNil(location(stopped, shown: true), "a quick turn never strands the owner in Terminal")
+        XCTAssertNil(location(working, draft: true), "a draft typed in another pane never reopens a settled Workchat")
+        XCTAssertEqual(location(nil), .loading, "no transient terminal while an established session's status loads")
+    }
+
+    func testClearingOrSubmittingTheNativeDraftWakesTheStartupView() {
+        let center = TerminalCenter()
+        let submitOrClear: [() -> Void] = [{ center.ownerInput(1, [0x0D]) }, { center.clearPromptDraft(1) }]
+        for release in submitOrClear {
+            center.ownerInput(1, Array("x".utf8))
+            let changed = expectation(description: "draft change")
+            withObservationTracking {
+                XCTAssertEqual(center.drafts[1]?.holdsText, true)
+            } onChange: {
+                changed.fulfill()
+            }
+            release()
+            wait(for: [changed], timeout: 1)
+            XCTAssertNotEqual(center.drafts[1]?.holdsText, true)
+        }
+    }
+
+    func testFirstInputUsesOnlyTheVisibleTerminalOfTheSameRunAndSession() {
+        let chat = WorkspacePane.sessionChat(1)
+        var layout = WorkspaceLayout.default
+        layout.primary = .session(1)
+        layout.secondary = chat
+
+        func location(_ kind: TerminalSession.Kind = .codex, live: Bool = true) -> SessionChatView.StartupInput? {
+            SessionChatView.StartupInput.location(session: session(kind), live: live, status: nil,
+                                                  terminalVisible: layout.showsOtherMode(of: chat),
+                                                  terminalAlreadyShown: false, hasDraft: false)
+        }
+
+        XCTAssertEqual(location(), .inTerminalPane)
+        layout.expanded = chat
+        XCTAssertEqual(location(), .inWorkchat, "the zero-width terminal has been detached")
+        layout.expanded = nil
+        layout.primary = .session(2)
+        XCTAssertEqual(location(), .inWorkchat, "another session owns that terminal")
+        XCTAssertNil(location(live: false), "the host exited")
+        XCTAssertEqual(location(), .inWorkchat, "a restarted run with no hook gets its own terminal")
+        XCTAssertNil(location(.claude))
+        XCTAssertNil(location(.shell))
+    }
+
     private func event(_ type: String = "task") -> SessionFeedEntry {
         SessionFeedEntry(id: "e1", kind: "event", text: "Body of the notice", title: "Background task finished",
                          eventType: type)
@@ -210,6 +284,11 @@ final class SessionChatViewTests: XCTestCase {
         XCTAssertEqual(got2, .copy("67a59755a"))
         let got3 = await action("make test", .command)
         XCTAssertEqual(got3, .copy("make test"))
+        for (text, kind) in [("ask #990", AgentTextHighlights.Kind.ask(990)), ("PR #12", .pullRequest(12)),
+                             ("2026-11-16", .time)] {
+            let got = await action(text, kind)
+            XCTAssertEqual(got, .nothing, "colour-only \(text) opens nothing")
+        }
         let got4 = await action("a/b.go", .path)
         XCTAssertEqual(got4, .nothing, "not looked up yet")
 

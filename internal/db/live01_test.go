@@ -163,7 +163,9 @@ var displayOnlyReadersAt = map[string]string{
 	"workbenchfolders/merge.go:chatContextsStep": "the merge step that runs reKeyChats; reads no text",
 	"tools/chat_history.go:boundConversation":    "reads the bound conversation's context_type to refuse isolated threads; no text. The chat-history tools hand a chat its own rows for its next answer, like ActiveChatPath",
 	"db/chat_lease.go:MarkChatTurnSessionLost":   "writes the error code of a dead hub turn's reply; reads no text",
-	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's context_id by id to route its queued draft's key; no text",
+	"db/ask_explain.go:askExplainDraftKeyTx":     "reads an ask explain chat's or a session decision Discuss chat's context_id by id to route its queued draft's key; no text",
+	// A deleted workbench's session decision Discuss chats.
+	"db/session_decision_discuss.go:deleteWorkbenchSessionDecisionDiscussChats": "delete only",
 	// internal/hub chat_answer push: ids, status and the conversation title only.
 	"hub/chat_turn_watch.go:send":           "the chat_answer push reads a conversation title, never message text into a store",
 	"hub/chat_turn_watch.go:pendingActions": "the chat_answer push: pending action ids of main chats, no text",
@@ -241,6 +243,7 @@ var displayOnlyReadersAt = map[string]string{
 	"chatstore/commands.go:chatDeleteEmptyCodeQuestions":  "deletes empty code questions",
 	"chatstore/commands.go:emptyCodeQuestionsTx":          "ids of code questions with no message, no text",
 	"db/meeting_transcripts.go:DeleteMeetingTranscriptTx": "deletes a recording's meeting chat (meetings.delete), no text read",
+	"db/workbenches.go:workbenchChatsTx":                  "ids of the workbench's chats it deletes, no text read",
 	// The phone's chat (iPhone chat spec §4.6): the hub's chat slices and the
 	// Go port of the Mac's ⌘K search show chat text on the phone and store
 	// nothing (the slices live in memory and the sealed relay records only).

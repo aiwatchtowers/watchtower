@@ -1794,7 +1794,8 @@ final class SpecReviewModelTests: XCTestCase {
         guard threads.send("ag:2", "Why per channel?") else { return XCTFail("send refused") }
         await waitUntil { ai.calls.count == 1 }
         let call = try XCTUnwrap(ai.calls.first)
-        XCTAssertNil(call.toolMode, "draft-only (AGENT-04)")
+        XCTAssertEqual(call.toolMode?.surface, "main", "a `main` tool-mode chat on claude (spec 2026-12-03 §1, D2)")
+        XCTAssertEqual(call.toolMode?.contextType, "spec_review_thread")
         XCTAssertEqual(call.purpose, "spec_review.discuss")
         XCTAssertNil(call.readFolder)
         XCTAssertEqual(call.readFolderAskID, askID, "the CLI reads the folder this ask's reviewer read")

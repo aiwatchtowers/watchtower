@@ -147,4 +147,15 @@ final class ChatAgentActionTests: XCTestCase {
         XCTAssertFalse(action.argsClipped)
         XCTAssertEqual(ActionSummaryLines.summaryLines(for: action), ["x"])
     }
+
+    /// A chat's built-in call (`builtin_tool_call`, #2595) is session-applied like a connector call: an approved one
+    /// waits for its chat session and offers no Retry, a failed one is never re-run.
+    func testBuiltinToolCallIsSessionApplied() {
+        for status in ["approved", "failed"] {
+            let action = ChatAgentAction(id: 1, tool: ChatAgentAction.builtinToolCallTool, status: status)
+            XCTAssertTrue(action.isSessionApplied, status)
+            XCTAssertFalse(action.canRetry, status)
+        }
+        XCTAssertTrue(ChatAgentAction(id: 2, tool: "create_jira_issue", status: "approved").canRetry)
+    }
 }

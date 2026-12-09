@@ -57,6 +57,7 @@ var lookupByID = map[string]allowedRead{
 	"internal/db/review_agent.go:DB.TerminalAgentWorking":                      {1, "one row's agent state by id"},
 	"internal/db/session_report.go:DB.SessionLeafOwners":                       {1, "session report history: who last stamped each leaf (spec §4)"},
 	"internal/db/session_report.go:DB.SessionBindings":                         {1, "session report history: target bindings (spec §4)"},
+	"internal/db/session_report.go:DB.TerminalSessionFinished":                 {1, "finished_at of the row a Watchman item holds by id (a park line is skipped for a finished session)"},
 	"internal/db/session_ticket.go:DB.SessionTicket":                           {1, "one row's target by id"},
 	"internal/db/session_folder.go:DB.SessionFolderPath":                       {2, "one row's bench folder by id (both column variants)"},
 	"internal/db/session_folder.go:DB.SessionFolderID":                         {1, "one row's bench folder by id"},

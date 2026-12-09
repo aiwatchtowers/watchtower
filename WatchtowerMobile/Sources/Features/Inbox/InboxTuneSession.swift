@@ -47,6 +47,18 @@ final class InboxTuneSession: Identifiable {
         self.conversation = conversation
         composer = ChatComposerModel(conversation: conversation)
         conversation.onConversationCreated = { [weak self] id in self?.adopted(id) }
+        // As the Chats tab's screens (`ChatsCenter.conversation`): a queued message on its way when the sheet closed
+        // comes back unsent into the chat's open composer or its kept draft (with its key); a Send applied after the
+        // sheet closed leaves only its key there (the coordinator settled the kept text). The closures outlive the
+        // session while a send of the composer is on its way.
+        composer.onLateReturn = { [weak center, weak conversation, weak composer] returned in
+            guard let id = conversation?.conversationID else { return }
+            center?.keepLateReturn(returned, conversation: id, from: composer)
+        }
+        composer.onLateApplied = { [weak center, weak conversation, weak composer] sent in
+            guard let id = conversation?.conversationID else { return }
+            center?.dropLateApplied(sent, conversation: id, from: composer, openFollowsKeptDraft: true)
+        }
     }
 
     /// The chat's id is known: the composer takes its kept draft (what was typed, or a send a relaunch gave back
@@ -55,19 +67,30 @@ final class InboxTuneSession: Identifiable {
         // What was typed while the chat opened goes beside the kept draft (as a relaunch's restore merges), and is kept.
         // No send runs here: Send only ever starts the chat while it is not open (`send`).
         let typed = composer.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kept = center?.drafts.draft(id).text ?? ""
-        let merged = typed.isEmpty ? kept : kept.isEmpty || kept == composer.draft ? composer.draft : kept + "\n\n" + composer.draft
-        composer.draft = merged
-        followed = merged
+        let keptDraft = center?.drafts.draft(id) ?? ChatDraft()
+        let kept = keptDraft.text
+        if typed.isEmpty {
+            // Into an empty field the kept draft comes whole, with the key of a queued message that came back
+            // unanswered: a Send of it repeats that key.
+            composer.absorb(ChatComposerDraft(text: kept, clientKey: keptDraft.clientKey))
+        } else if !kept.isEmpty, kept != composer.draft {
+            composer.draft = kept + "\n\n" + composer.draft
+        }
+        followed = composer.draft
         keepDraft()
+        registerComposer()
         updateHold()
     }
 
     /// A conversation's kept draft changed (`ChatDraftStore.onChange`): the composer follows it while it still shows
     /// the text it last took, so a restore merges in and an applied send leaves, and what the owner typed since stays.
+    /// Not while this composer's own send is on its way: it settles its own field when the send is applied, and the
+    /// coordinator's settle of the kept draft (no composer on screen: the sheet blocked) is the same removal, so
+    /// following it too would cut the field twice. One remover per copy: the composer for the field, the coordinator
+    /// for the kept draft.
     func draftChanged(_ id: Int64) {
         guard id == conversation.conversationID, let kept = center?.drafts.draft(id).text else { return }
-        if composer.draft == followed, composer.draft != kept { composer.draft = kept }
+        if composer.inFlightKey == nil, composer.draft == followed, composer.draft != kept { composer.draft = kept }
         followed = kept
         updateHold()
     }
@@ -120,23 +143,37 @@ final class InboxTuneSession: Identifiable {
         conversation.conversationID.flatMap { center?.drafts.draft($0).notice }
     }
 
-    /// The composer's text, kept with the chat (the next edit clears a relaunch's notice).
+    /// The composer's text, kept with the chat with the key of an unanswered send it is exactly (the next edit clears
+    /// a relaunch's notice).
     func keepDraft() {
         guard let id = conversation.conversationID else { return }
-        center?.keepDraft(id, text: composer.draft, quotes: [])
+        center?.keepDraft(id, text: composer.draft, quotes: [], clientKey: composer.keptDraft.clientKey)
     }
 
-    /// The sheet is on screen (or left it): the conversation's subscriptions follow.
+    /// The sheet is on screen (or left it): the conversation's subscriptions follow. Closing it leaves the chat, as
+    /// leaving a Chats tab screen does: the queued messages go back into the field, kept as the chat's draft, and
+    /// nothing more is queued or sent from this composer.
     func setVisible(_ visible: Bool) {
         self.visible = visible
         if visible, content == .chat { conversation.start() } else { conversation.stop() }
         registerComposer()
+        if visible {
+            composer.rejoin()
+        } else {
+            composer.leave()
+            keepDraft()
+        }
     }
 
-    /// While the chat is on screen its composer settles its own field after a send; otherwise (closed, or blocked
-    /// with no composer shown) an applied send settles the kept draft.
+    /// While the chat is on screen its composer settles its own field after a send and takes the chat's late returns;
+    /// otherwise (closed, or blocked with no composer shown) an applied send settles the kept draft.
     private func registerComposer() {
-        if visible, content == .chat { center?.composerAppeared(composer) } else { center?.composerDisappeared(composer) }
+        guard visible, content == .chat else {
+            center?.composerDisappeared(composer)
+            return
+        }
+        center?.composerAppeared(composer)
+        if let id = conversation.conversationID { center?.register(composer, for: id) }
     }
 
     static func content(_ inputs: ChatsGateInputs) -> InboxTuneContent {

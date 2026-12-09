@@ -123,6 +123,7 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	if h.f.Chat != nil {
 		if on, reason := h.f.Chat(); on {
 			caps.Chat, caps.ChatActions = "on", wire.ChatActionsRetryDismiss
+			caps.BuiltinAlways = wire.BuiltinAlwaysOn
 			if h.f.InboxTune != nil && h.f.InboxTune() {
 				caps.InboxTune = wire.InboxTuneOn
 			}
@@ -132,7 +133,7 @@ func (h *heartbeatSource) Items(ctx context.Context) ([]Item, error) {
 	}
 	if h.f.Inbox != nil {
 		if h.f.Inbox() {
-			caps.Inbox = wire.InboxOn
+			caps.Inbox, caps.BuiltinAlways = wire.InboxOn, wire.BuiltinAlwaysOn
 		} else {
 			caps.Inbox, caps.InboxReason = wire.InboxPolicyOff, wire.InboxOffPolicy
 		}

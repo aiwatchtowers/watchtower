@@ -7,7 +7,8 @@ import WatchtowerDesign
 extension AgentActionCard {
     /// How a pending row offers Approve.
     public enum PendingApproval: Equatable {
-        /// A session-applied call: Approve while the chat session holds it and the card can read it.
+        /// A claude.ai connector call: Approve while the chat session holds it and the card can read it. A chat's
+        /// built-in call (`builtin_tool_call`), session-applied too, keeps the digest-pinned individual Approve.
         case session
         /// A Slack send the owner can edit: Approve & send once a workspace is chosen and the text is sendable.
         case slack(SlackSendProposal)
@@ -35,7 +36,7 @@ extension AgentActionCard {
     }
 
     public static func pendingApproval(for action: ChatAgentAction, editsSlack: Bool) -> PendingApproval {
-        if action.isSessionApplied { return .session }
+        if action.tool == ConnectorCallProposal.tool { return .session }
         // AGENT-07: an approve pins the digest of the args the owner saw. A card with none (a payload from a daemon
         // that sends no digest) offers no Approve rather than hash its display text.
         guard action.approveDigest != nil else { return .none }
@@ -53,7 +54,8 @@ extension AgentActionCard {
     /// The line beside Dismiss: what the owner does next for a failed no-retry row (ask Tune again), else check the
     /// connector whose call's outcome is unknown.
     public static func dismissNote(for action: ChatAgentAction) -> String {
-        action.awaitsNoRetryDismissal ? ChatAgentAction.askAgainNote : ConnectorCallProposal.dismissNote
+        if action.tool == BuiltinCallProposal.tool { return BuiltinCallProposal.dismissNote }
+        return action.awaitsNoRetryDismissal ? ChatAgentAction.askAgainNote : ConnectorCallProposal.dismissNote
     }
 
     /// The settled offer this card draws: none where its capability is not wired (the phone has no Retry or Dismiss).
@@ -177,7 +179,7 @@ extension AgentActionCard {
     }
 
     @ViewBuilder
-    func decision(connector: ConnectorCallProposal?) -> some View {
+    func decision(connector: ConnectorCallProposal?, builtin: BuiltinCallProposal? = nil) -> some View {
         let custom = services.decisionOverride?(action)
         switch Self.decisionRowKind(for: action, state: state, hasOverride: custom != nil) {
         case .undelivered:
@@ -185,7 +187,7 @@ extension AgentActionCard {
         case .custom:
             custom
         case .standard:
-            decisionRow(connector: connector)
+            decisionRow(connector: connector, builtin: builtin)
             if let line = Self.shownLine(for: action, services: services, offersRetry: offersRetry, state: state) {
                 Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(4)
             }
@@ -193,16 +195,22 @@ extension AgentActionCard {
     }
 
     @ViewBuilder
-    private func decisionRow(connector: ConnectorCallProposal?) -> some View {
+    private func decisionRow(connector: ConnectorCallProposal?, builtin: BuiltinCallProposal?) -> some View {
         let availability = Self.availability(state)
         HStack {
             // A claimed row is being executed by another process: there is nothing the owner can decide about it
             // until it lands. (A session call whose session is gone will not land: no spinner.)
             if action.isExecuting {
-                if !action.isSessionApplied || sessionHolds { ProgressView().controlSize(.small) }
+                if action.tool != ConnectorCallProposal.tool || sessionHolds { ProgressView().controlSize(.small) }
             } else {
                 if action.isPending {
-                    if availability != .hidden { pendingButtons(connector: connector) }
+                    if availability != .hidden {
+                        if action.tool == BuiltinCallProposal.tool {
+                            builtinButtonRow(builtin)
+                        } else {
+                            pendingButtons(connector: connector)
+                        }
+                    }
                 } else {
                     settledButtons
                 }

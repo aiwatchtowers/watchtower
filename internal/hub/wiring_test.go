@@ -592,8 +592,8 @@ func (p livePort) Live(_ context.Context, id int64) (handlers.LiveRun, bool, err
 	return handlers.LiveRun{SessionID: id, Run: 1, Agent: "claude", StartedAt: p.at}, true, nil
 }
 
-func (p livePort) Runs(context.Context) (map[int64]time.Time, error) {
-	return map[int64]time.Time{p.session: p.at}, nil
+func (p livePort) RunsWithPrompts(context.Context) (map[int64]time.Time, map[int64]bool, error) {
+	return map[int64]time.Time{p.session: p.at}, nil, nil
 }
 
 // TestSourcesSeeTheSessionHostsLiveness: the sources' liveness is the

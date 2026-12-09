@@ -9,6 +9,7 @@ package connectorpolicy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -37,10 +38,17 @@ func (v Verdict) String() string {
 
 // Decision is the verdict plus the reason the model (Deny) or the owner (Ask)
 // sees. UpdatedInput, when non-nil, replaces the call's input on Allow.
+// For a built-in Ask, AlwaysKey ("<tool>\x00<pattern>", see AlwaysKey) is
+// the rule an Allow always press writes and AlwaysLabel its button; both
+// are empty when no Allow always is offered. TouchesCredentials marks a
+// call naming a secret path (the card says so, and no rule covers it).
 type Decision struct {
-	Verdict      Verdict
-	Reason       string
-	UpdatedInput json.RawMessage
+	Verdict            Verdict
+	Reason             string
+	UpdatedInput       json.RawMessage
+	AlwaysKey          string
+	AlwaysLabel        string
+	TouchesCredentials bool
 }
 
 // Call is one can_use_tool request.
@@ -87,10 +95,21 @@ type Policy struct {
 	// bare id or its claude.ai link). A Docs write to any other doc asks:
 	// only the owner's own new private doc is free (ask #236).
 	OwnDoc func(id string) bool
+	// Builtin turns on the chat built-in branch (#2595); nil keeps the
+	// claude.ai-only table, which denies every other built-in.
+	Builtin *BuiltinContext
 }
 
 // Decide classifies one call. Rules apply in order, first match wins.
 func (p Policy) Decide(c Call) Decision {
+	if c.Server == "" && p.Builtin != nil && c.Tool != "Artifact" {
+		if p.PathCheck != nil && (c.Tool == "Write" || c.Tool == "Edit" || c.Tool == "Read") {
+			if d, decided := p.decidePublishFile(c); decided {
+				return d
+			}
+		}
+		return p.decideBuiltin(c)
+	}
 	if c.Server == "" {
 		switch c.Tool {
 		case "Write", "Edit", "Read":
@@ -124,6 +143,47 @@ func (p Policy) Decide(c Call) Decision {
 		return Decision{Verdict: Allow, Reason: "read-only connector tool"}
 	}
 	return Decision{Verdict: Ask, Reason: "connector tool that may change data"}
+}
+
+// ErrOutsidePublishDir is PathCheck's answer for a path that names no
+// place inside the publish dir (internal/chat's PublishDir.Check returns
+// it). Only that answer lets a claude.ai-mode file tool fall through to
+// the chat's built-in table; any other refusal is a denial.
+var ErrOutsidePublishDir = errors.New("outside the publish folder")
+
+// decidePublishFile decides a claude.ai-mode file tool by PathCheck's own
+// answer, never by re-reading the path's text: inside and safe → Allow;
+// refused for any reason but ErrOutsidePublishDir → Deny. Outside (or a
+// ".." the built-in table then walks and cards) falls through — after the
+// walked and written spellings are put to PathCheck too, so /private/var
+// for /var or a link into the dir cannot skip its refusal.
+func (p Policy) decidePublishFile(c Call) (Decision, bool) {
+	in, err := parseObject(c.Input)
+	if err != nil {
+		return deny("%s input: %v", c.Tool, err), true
+	}
+	path, ok, err := in.str("file_path")
+	if err != nil || !ok {
+		return deny("%s has no file_path", c.Tool), true
+	}
+	refused := func(err error) bool { return err != nil && !errors.Is(err, ErrOutsidePublishDir) }
+	if !hasDotDot(path) {
+		err := p.PathCheck(path)
+		if err == nil {
+			return Decision{Verdict: Allow, Reason: "inside the publish dir"}, true
+		}
+		if refused(err) {
+			return deny("%s may only use files inside %s", c.Tool, p.PublishDir), true
+		}
+	}
+	if s := p.Builtin.locate(path); s.err == nil {
+		for _, sp := range []string{s.lexical, s.resolved} {
+			if refused(p.PathCheck(sp)) {
+				return deny("%s may only use files inside %s", c.Tool, p.PublishDir), true
+			}
+		}
+	}
+	return Decision{}, false
 }
 
 // decideFileTool confines the file built-ins to the publish dir.

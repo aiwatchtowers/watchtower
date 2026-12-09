@@ -221,14 +221,7 @@ struct TargetChatPane: View {
     }
 
     private func agentActionCard(_ action: AgentAction) -> some View {
-        MacAgentActionCard(
-            action: action,
-            inFlight: chatVM.actionFeed.inFlight.contains(action.id),
-            onApprove: { Task { await chatVM.actionFeed.approve(action.id, shownArgs: action.argsJSON) } },
-            onReject: { Task { await chatVM.actionFeed.reject(action.id) } },
-            onRetry: { Task { await chatVM.actionFeed.retry(action.id) } },
-            gestureError: chatVM.actionFeed.rowErrors[action.id]
-        )
+        MacAgentActionCard.targetChat(action, feed: chatVM.actionFeed)
     }
 }
 
@@ -368,7 +361,8 @@ struct TargetChatProposals: View {
     @ViewBuilder
     private func agentActionCards(forTurn turn: String) -> some View {
         let cards = chatVM.actionFeed.cards(forTurn: turn)
-        if cards.filter(\.isPending).count >= 2 {
+        // The rows Approve all covers, so a Slack send (approved on its own card) never counts.
+        if chatVM.actionFeed.bulkApprovable(forTurn: turn).count >= 2 {
             Button("Approve all") { Task { await chatVM.actionFeed.approveAllPending(forTurn: turn) } }
                 .font(.caption)
         }
@@ -378,14 +372,31 @@ struct TargetChatProposals: View {
     }
 
     private func agentActionCard(_ action: AgentAction) -> some View {
-        MacAgentActionCard(
+        MacAgentActionCard.targetChat(action, feed: chatVM.actionFeed)
+    }
+}
+
+extension MacAgentActionCard {
+    /// The target chat's registry card — one builder for a turn's cards and an interrupted turn's. It approves with
+    /// the owner's edits (`--patch`), so a `send_slack_message` card offers the message editor and the workspace
+    /// picker that Needs approval and the main chat do — what the target block of `AgentToolsContract` promises.
+    static func targetChat(_ action: AgentAction, feed: AgentActionFeed) -> MacAgentActionCard {
+        var card = MacAgentActionCard(
             action: action,
-            inFlight: chatVM.actionFeed.inFlight.contains(action.id),
-            onApprove: { Task { await chatVM.actionFeed.approve(action.id, shownArgs: action.argsJSON) } },
-            onReject: { Task { await chatVM.actionFeed.reject(action.id) } },
-            onRetry: { Task { await chatVM.actionFeed.retry(action.id) } },
-            gestureError: chatVM.actionFeed.rowErrors[action.id]
+            inFlight: feed.inFlight.contains(action.id),
+            onApprove: { Task { await feed.approve(action.id, shownArgs: action.argsJSON) } },
+            onReject: { Task { await feed.reject(action.id) } },
+            onRetry: { Task { await feed.retry(action.id) } },
+            gestureError: feed.rowErrors[action.id]
         )
+        card.onApproveEdited = { patch in Task { await feed.approve(action.id, shownArgs: action.argsJSON, patch: patch) } }
+        card.onApproveAlways = {
+            Task { await feed.approveAlways(action.id, digest: AgentActionFeed.argsSHA256(action.argsJSON)) }
+        }
+        // A failed card's Dismiss (a built-in call that expired, a connector call whose outcome is unknown).
+        card.onDismiss = { Task { await feed.dismiss(action.id) } }
+        card.workbenchName = { [names = feed.workbenchNames] in names[$0] }
+        return card
     }
 }
 

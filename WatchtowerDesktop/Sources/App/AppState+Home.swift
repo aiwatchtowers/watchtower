@@ -92,7 +92,19 @@ extension AppState {
         case .usageWatchtower: openUsageWatchtower()
         case .watchmanJournal: openInbox(InboxRoute(entry: .watchman))
         case .watchmanSettings: openWatchmanSettings()
+        case .calendar: selectedDestination = .calendar
+        case .workbenchWaiting(let projectID): openWorkbenchWaiting(projectID: projectID)
         }
+    }
+
+    /// The Workbench tab on `projectID`, with its Waiting for You shown
+    /// (`WorkbenchesViewModel.showWaitingForYou`); the plain tab before the
+    /// Workbench view model exists.
+    private func openWorkbenchWaiting(projectID: Int64) {
+        selectedDestination = .workbench
+        guard let vm = workbenchesViewModel else { return }
+        vm.selectedWorkbenchID = projectID
+        Task { await vm.showWaitingForYou(projectID: projectID) }
     }
 
     /// Settings → Profile scrolled to Watchman (Home's Watchman tile Turn On).
@@ -118,12 +130,15 @@ extension AppState {
     }
 
     /// A Getting ready card's Open: the Inbox entry of a feature whose cards
-    /// live there, Connections → Jira for Jira, else the feature's tab.
+    /// live there, Connections → Jira (Boards) for Jira, Connections →
+    /// Linear for Linear, else the feature's tab.
     private func openFeature(_ feature: ReadinessFeature) {
         if let route = InboxRoute.forFeature(feature, today: Self.inboxToday()) {
             openInbox(route)
         } else if feature == .jira {
             openJiraBoards()
+        } else if feature == .linear {
+            openConnections(.linear)
         } else if let destination = Self.homeDestination(for: feature) {
             selectedDestination = destination
         }
@@ -206,7 +221,7 @@ extension AppState {
         case .knowledgeIndex: .chat
         case .calendar: .calendar
         case .jira: .connections
-        case .linear: .blockers
+        case .linear: .connections
         }
     }
 }

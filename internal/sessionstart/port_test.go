@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"watchtower/internal/agentkind"
+	"watchtower/internal/askanswer"
 	"watchtower/internal/db"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/actions/handlers"
@@ -85,6 +86,28 @@ func (w *world) startedSession(p *Port) (int64, sessionhost.SessionInfo) {
 		db.AgentStateStamp(time.Now().Add(time.Second)), res.SessionID)
 	require.NoError(w.t, err)
 	return res.SessionID, info
+}
+
+func TestLiveRunSnapshotReportsOnlyAnUnambiguousCodexScreen(t *testing.T) {
+	manual, working := true, false
+	old := sessionhost.SessionInfo{Row: 8, Scope: "work", Agent: "codex", Launch: 1, StartedAtMs: 100, CodexPermissionPrompt: &manual}
+	current := old
+	current.Launch, current.StartedAtMs, current.CodexPermissionPrompt = 2, 200, &working
+	for _, order := range [][]sessionhost.SessionInfo{{old, current}, {current, old}} {
+		runs, prompts := liveRunSnapshot(order, "work")
+		assert.Equal(t, time.UnixMilli(200), runs[8])
+		assert.Empty(t, prompts, "two live panes for the row")
+	}
+	old.Exited = true
+	foreign := current
+	foreign.Scope, foreign.CodexPermissionPrompt = "other", &manual
+	runs, prompts := liveRunSnapshot([]sessionhost.SessionInfo{old, current, foreign}, "work")
+	assert.Equal(t, time.UnixMilli(200), runs[8])
+	assert.Equal(t, map[int64]bool{8: false}, prompts, "only this launch owns the screen")
+
+	current.CodexPermissionPrompt = nil
+	_, prompts = liveRunSnapshot([]sessionhost.SessionInfo{old, current}, "work")
+	assert.Empty(t, prompts, "relaunch before first status or an older host")
 }
 
 // waitPasteMode returns once the host has read the session's bracketed-paste
@@ -490,4 +513,21 @@ func TestPortRunsNeverStartsAHost(t *testing.T) {
 	}
 	_, err = os.Stat(mark)
 	assert.True(t, os.IsNotExist(err), "Runs started a session host (stat: %v)", err)
+}
+
+// An error before the request reaches the host (here: the port closed, so
+// the session cannot be read) wraps askanswer.ErrDeliverNotSent: nothing was
+// pasted. The host's own error after the request went does not.
+func TestPortDeliverMarksErrorsBeforeTheHost(t *testing.T) {
+	w := newWorld(t)
+	p := w.port()
+	sid, info := w.startedSession(p)
+	_, err := p.Deliver(context.Background(), handlers.DeliverRequest{SessionID: sid, Run: info.Launch, Text: "\n"})
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, askanswer.ErrDeliverNotSent, "the host answered: the line may count as sent")
+
+	require.NoError(t, p.Close())
+	_, err = p.Deliver(context.Background(), handlers.DeliverRequest{SessionID: sid, Run: info.Launch, Text: "x"})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, askanswer.ErrDeliverNotSent)
 }

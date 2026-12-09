@@ -21,6 +21,7 @@ final class TerminalMetalTests: XCTestCase {
         PalettedTerminalView.metalUnavailable = false
         PalettedTerminalView.startMetal = { try $0.setUseMetal(true) }
         PalettedTerminalView.redrawMetal = { $0.setNeedsDisplay($0.bounds) }
+        PalettedTerminalView.isInLiveResize = { $0.inLiveResize }
     }
 
     private func window() -> NSWindow {
@@ -99,6 +100,35 @@ final class TerminalMetalTests: XCTestCase {
         try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
         XCTAssertTrue(view.subviews.first is MTKView, "\(view.subviews.map { type(of: $0) })")
         XCTAssertEqual(view.subviews.filter { $0 is MTKView }.count, 1)
+    }
+
+    func testClickOnMetalCellsAfterSelectingTextFocusesTerminal() throws {
+        let host = window()
+        let content = try XCTUnwrap(host.contentView)
+        let view = terminal()
+        content.addSubview(view)
+        // Exercise the same hit target on runners without a GPU.
+        if !view.isUsingMetalRenderer {
+            view.addSubview(MTKView(frame: view.bounds, device: nil))
+        }
+        let text = NSTextView(frame: NSRect(x: 300, y: 0, width: 100, height: 100))
+        text.isEditable = false
+        text.string = "Passage"
+        content.addSubview(text)
+        XCTAssertTrue(host.makeFirstResponder(text))
+        text.selectAll(nil)
+        XCTAssertEqual(text.selectedRange(), NSRange(location: 0, length: 7))
+
+        let point = NSPoint(x: 120, y: 100)
+        let hit = try XCTUnwrap(content.hitTest(point))
+        XCTAssertTrue(hit === view)
+        let click = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+                                                     timestamp: 0, windowNumber: host.windowNumber, context: nil,
+                                                     eventNumber: 1, clickCount: 1, pressure: 1))
+        // A window that has never been ordered in does not dispatch mouse
+        // events via sendEvent. Deliver the press to its actual hit target.
+        hit.mouseDown(with: click)
+        XCTAssertTrue(host.firstResponder === view)
     }
 
     /// Any Metal view SwiftTerm adds later (a window rebind, GPU recovery)
@@ -203,6 +233,194 @@ final class TerminalMetalTests: XCTestCase {
         holder = nil
         NotificationCenter.default.post(name: name, object: nil)
         XCTAssertEqual(fired, 1)
+    }
+
+    // MARK: Owed Metal frame (#2554)
+
+    /// Every redraw of `view`'s own Metal views through the seam (the seam
+    /// is process-wide), with the Metal view's bounds at that moment.
+    private func recordRedraws(of view: NSView) -> () -> [NSRect] {
+        var bounds: [NSRect] = []
+        PalettedTerminalView.redrawMetal = { [weak view] metal in
+            if let view, metal.superview === view { bounds.append(metal.bounds) }
+        }
+        return { bounds }
+    }
+
+    private func metalTerminalInAWindow() throws -> PalettedTerminalView {
+        let view = terminal()
+        window().contentView?.addSubview(view)
+        try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
+        return view
+    }
+
+    /// A terminal shrunk to nothing and laid out again asks for a frame at
+    /// its new size: SwiftTerm's own request alone leaves it blank.
+    func testRedrawAfterEmptyToSizedFrame() throws {
+        let view = try metalTerminalInAWindow()
+        view.setFrameSize(.zero)
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        view.setFrameSize(NSSize(width: 400, height: 300))
+        drainMainQueue()
+        XCTAssertTrue(redraws().contains { !$0.isEmpty }, "\(redraws())")
+    }
+
+    /// A stopped session's text is replayed before any window; its host's
+    /// container is still 0×0 when the terminal goes in. Once the container
+    /// is laid out, a frame with the text is drawn at a real size.
+    func testReplayedTextDrawsOnceLaidOut() throws {
+        let view = terminal()
+        view.feedOutput(Array("replayed".utf8)[...])
+        let container = TerminalContainerView(frame: .zero)
+        let host = window()
+        host.contentView?.addSubview(container)
+        TerminalHostAttachment.attach(view, to: container)
+        try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
+        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        drainMainQueue()
+        let before = metal.bounds
+        let redraws = recordRedraws(of: view)
+        container.setFrameSize(NSSize(width: 600, height: 450))
+        drainMainQueue()
+        let inset = TerminalHostAttachment.contentFrame(in: container.bounds)
+        XCTAssertEqual(view.frame, inset)
+        XCTAssertFalse(inset.isEmpty)
+        XCTAssertEqual(metal.bounds.size, inset.size, "the Metal view follows the laid-out terminal")
+        XCTAssertNotEqual(metal.bounds, before, "laid out at a new size")
+        XCTAssertTrue(redraws().contains(metal.bounds), "a frame at the laid-out size: \(redraws())")
+        XCTAssertEqual(view.getTerminal().getLine(row: 0)?.translateToString(trimRight: true), "replayed")
+    }
+
+    /// The same replay where the terminal already has exactly the size its
+    /// host later gives it: its attach-time frame was drawn while the host
+    /// was 0×0, and laying the host out changes no size — a frame is still
+    /// asked for, at the final bounds.
+    func testReplayedTextAtTheHostsSizeDrawsOnceLaidOut() throws {
+        let hostSize = NSSize(width: 600, height: 450)
+        let inset = TerminalHostAttachment.contentFrame(in: NSRect(origin: .zero, size: hostSize))
+        let view = PalettedTerminalView(frame: inset)
+        view.feedOutput(Array("replayed".utf8)[...])
+        let container = TerminalContainerView(frame: .zero)
+        window().contentView?.addSubview(container)
+        TerminalHostAttachment.attach(view, to: container)
+        try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
+        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        drainMainQueue()
+        XCTAssertFalse(view.metalFrameOwed, "the attach-time frame was paid")
+        let redraws = recordRedraws(of: view)
+        container.setFrameSize(hostSize)
+        drainMainQueue()
+        XCTAssertEqual(view.frame, inset, "laid out at the size it had")
+        XCTAssertFalse(metal.bounds.isEmpty)
+        XCTAssertTrue(redraws().contains(metal.bounds), "a frame at the final bounds: \(redraws())")
+    }
+
+    /// A redraw asked for while the view has no size is kept, not dropped,
+    /// and paid on its first size.
+    func testRedrawWhileEmptyIsOwedNotDropped() throws {
+        let view = try metalTerminalInAWindow()
+        view.setFrameSize(.zero)
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        view.syncFocusWithWindow()
+        XCTAssertTrue(view.metalFrameOwed)
+        XCTAssertTrue(redraws().isEmpty, "an empty view draws nothing")
+        view.setFrameSize(NSSize(width: 400, height: 300))
+        XCTAssertFalse(view.metalFrameOwed)
+        drainMainQueue()
+        XCTAssertFalse(redraws().isEmpty)
+        XCTAssertTrue(redraws().allSatisfy { !$0.isEmpty }, "\(redraws())")
+    }
+
+    /// One owed frame is paid once: now and on the next main-queue turn,
+    /// and a later resize between real sizes pays nothing more through us.
+    func testOwedFrameClearedAfterPaying() throws {
+        let view = try metalTerminalInAWindow()
+        view.setFrameSize(.zero)
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        view.requestMetalFrame()
+        XCTAssertTrue(view.metalFrameOwed)
+        view.setFrameSize(NSSize(width: 400, height: 300))
+        drainMainQueue()
+        XCTAssertFalse(view.metalFrameOwed)
+        XCTAssertEqual(redraws().count, 2, "now and on the next turn")
+        view.setFrameSize(NSSize(width: 400, height: 300))
+        drainMainQueue()
+        XCTAssertEqual(redraws().count, 2, "paid already")
+    }
+
+    /// The next-turn half of a frame finds the view emptied meanwhile: it
+    /// owes the frame again rather than drawing into nothing.
+    func testNextTurnRedrawOfAnEmptiedViewIsOwedAgain() throws {
+        let view = try metalTerminalInAWindow()
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        view.requestMetalFrame()
+        XCTAssertEqual(redraws().count, 1)
+        view.setFrameSize(.zero)
+        drainMainQueue()
+        XCTAssertEqual(redraws().count, 1, "nothing drawn at zero size")
+        XCTAssertTrue(view.metalFrameOwed)
+    }
+
+    /// A live window resize is left to SwiftTerm's own coalesced redraws:
+    /// its steps ask for no frame of ours, its end asks for one.
+    func testLiveResizeAsksForOneFrameAtItsEnd() throws {
+        let view = try metalTerminalInAWindow()
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        PalettedTerminalView.isInLiveResize = { _ in true }
+        for width in stride(from: 410, through: 450, by: 10) {
+            view.setFrameSize(NSSize(width: CGFloat(width), height: 300))
+        }
+        XCTAssertTrue(redraws().isEmpty, "\(redraws())")
+        PalettedTerminalView.isInLiveResize = { _ in false }
+        view.viewDidEndLiveResize()
+        let metal = try XCTUnwrap(view.subviews.first { $0 is MTKView })
+        XCTAssertEqual(metal.bounds.size, NSSize(width: 450, height: 300))
+        XCTAssertEqual(redraws(), [metal.bounds], "one frame now, at the final size")
+    }
+
+    /// An app unhide (a terminal opened while the app was hidden) and a
+    /// backing scale change each ask for a frame.
+    func testUnhideAndBackingChangeRedraw() throws {
+        let view = try metalTerminalInAWindow()
+        drainMainQueue()
+        let redraws = recordRedraws(of: view)
+        NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: NSApp)
+        XCTAssertEqual(redraws().count, 1, "app unhide")
+        view.viewDidChangeBackingProperties()
+        XCTAssertEqual(redraws().count, 2, "backing change")
+        XCTAssertTrue(redraws().allSatisfy { !$0.isEmpty }, "\(redraws())")
+
+        view.removeFromSuperview()
+        drainMainQueue()
+        let afterLeaving = redraws().count
+        NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: NSApp)
+        XCTAssertEqual(redraws().count, afterLeaving, "still observing after leaving the window")
+    }
+
+    /// Switching sessions quickly: SwiftUI empties a laid-out container for
+    /// a moment and sizes it again; the terminal is never set to zero.
+    func testQuickSwitchNeverZeroesFrame() throws {
+        let view = terminal()
+        let container = TerminalContainerView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        window().contentView?.addSubview(container)
+        TerminalHostAttachment.attach(view, to: container)
+        try XCTSkipUnless(view.isUsingMetalRenderer, "Metal does not start on this machine")
+        let laidOut = view.frame
+        XCTAssertFalse(laidOut.isEmpty)
+        let redraws = recordRedraws(of: view)
+
+        container.setFrameSize(.zero)
+        XCTAssertEqual(view.frame, laidOut, "an empty container leaves the frame as it was")
+        container.setFrameSize(NSSize(width: 500, height: 350))
+        XCTAssertEqual(view.frame, TerminalHostAttachment.contentFrame(in: container.bounds))
+        drainMainQueue()
+        XCTAssertTrue(redraws().allSatisfy { !$0.isEmpty }, "\(redraws())")
+        XCTAssertFalse(view.metalFrameOwed)
     }
 
     /// Outside Metal the margin is the layer's colour as before; a clear

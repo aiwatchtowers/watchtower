@@ -57,7 +57,7 @@ public struct ChatConversationView: View {
         }
         .task(id: conversation.messages.first?.id) { await conversation.followFocus() }
         .onDisappear { conversation.stop() }
-        .task(id: conversation.messages.last?.id) { await conversation.markRead() }
+        .task(id: conversation.readKey) { await conversation.markRead() }
     }
 
     private var feedContext: ChatFeedContext {

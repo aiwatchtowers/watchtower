@@ -1,7 +1,7 @@
 ---
 name: watchtower-flow
 description: Use in a folder bound to a Watchtower workbench (the watchtower-workbench MCP server is connected) whenever a feature is agreed, a spec or plan is written or revised, a plan is executed task by task, or a group of targets is worked. Watchtower's default methodology, on top of the watchtower-workbench skill.
-x-watchtower-pack: v14
+x-watchtower-pack: v15
 ---
 
 # Watchtower Flow
@@ -54,3 +54,5 @@ Questions and decisions are asks, not comments. No progress chatter, no "startin
 The owner's own review is the diff reviewer's round: when one arrives `approved` (`Review round #N approved …`), the branch is accepted — finish it (PR and merge, targets `done`, cleanup, `finish_session`) without asking for another review.
 
 In a session handed to Watchman, merge a task branch into its umbrella locally and push the umbrella, as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI.
+
+A decision you write into a plan's ledger is also recorded with `record_decision` (see "Decisions" in the workbench skill).

@@ -394,7 +394,7 @@ func TestAccept_CreatedAgentsMDStatusFailureLeavesEmpty(t *testing.T) {
 	w, err := a.writeDestination(p, cur, "Run tests.\n", applyNow)
 	require.NoError(t, err)
 	require.NoError(t, d.DecideCoachProposal(id, "open", "declined", applyNow))
-	require.ErrorIs(t, d.MarkCoachAccepted(id, w.result, "", "", nil, 0, applyNow), db.ErrCoachStateChanged)
+	require.ErrorIs(t, d.MarkCoachAccepted(id, w.result, "", "", db.CoachBaseline{}, applyNow), db.ErrCoachStateChanged)
 	require.NoError(t, w.undo())
 	fi, err := os.Stat(path)
 	require.NoError(t, err, "never removed")
@@ -408,7 +408,7 @@ func TestWriteCut_CodexDestinationReadsCodexHome(t *testing.T) {
 	writeFile(t, filepath.Join(ch, "AGENTS.md"), "Be brief.\nRun tests.\n")
 	p := db.CoachProposal{ID: 1, Destination: DestCodexAgentsMDUser, BeforeText: "Be brief.\n",
 		AfterText: "Be brief.\nRun tests.\n", Title: "t", Metric: "corrections"}
-	wrote, err := writeCut(d.DB, d.al, home, p, applyNow)
+	wrote, err := writeCut(d.DB, d.al, home, p, 0, applyNow)
 	require.NoError(t, err)
 	require.True(t, wrote, "the cut reads $CODEX_HOME/AGENTS.md, not <home>/.codex")
 	open, err := d.ListCoachProposals("open")

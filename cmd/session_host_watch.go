@@ -46,10 +46,10 @@ func openCodexWatchStore(dbPath string) (sessionhost.CodexWatchStore, error) {
 // checked it), (board #959,
 // ask #499 option A) through the hooks' own path: a failed turn is the
 // StopFailure's write (`waiting` with agent_failed_at and the
-// codex_error_info), an aborted one the Interrupt's plain `waiting`, both
-// only over `working` and stamped with the rollout line's time, so the
-// session host's watch and the app's bridge reporting the same turn write
-// once, and a prompt that started a newer turn wins.
+// codex_error_info), an aborted one the Interrupt's plain `waiting`.
+// Both replace working and take the rollout line's time. Only the host's
+// corroborated failure of the pending approval turn may replace approval.
+// A concurrent new turn wins; the bridge still writes only over working.
 func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.CodexTurn) error {
 	if turn.At.IsZero() {
 		return nil
@@ -62,6 +62,12 @@ func recordCodexPull(database *db.DB, row db.CodexWatchRow, turn sessionfeed.Cod
 	if !ok {
 		return nil
 	}
-	return recordAgentEvent(database, row.ID, row.WorkbenchID, ev,
-		agentStateWrite{state: agentStateWaiting, onlyFrom: agentStateWorking, at: turn.At})
+	write := agentStateWrite{state: agentStateWaiting, onlyFrom: agentStateWorking, at: turn.At}
+	if row.State == agentStateApproval {
+		if !turn.Failed || row.ApprovalTurnID == "" || row.ApprovalTurnID != turn.TurnID {
+			return nil
+		}
+		write.onlyFrom, write.turn.failedApproval = agentStateApproval, &row
+	}
+	return recordAgentEvent(database, row.ID, row.WorkbenchID, ev, write)
 }

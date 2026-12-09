@@ -70,6 +70,9 @@ public protocol ChatUIStyle {
     /// The note on a failed external proposal about what a Retry re-sends. The default is the Mac's orange; the
     /// phone draws it in the secondary tone (orange there means only "waiting for you", mobile Inbox spec §12.4).
     func approvalRetryNote(_ text: String) -> AnyView
+    /// The tone of an answered action's row in a reply's "Worked" list (`ActionRow`): its icon and status. The default
+    /// is the shared tokens; the phone draws its own tones, as on its card's header.
+    func approvalRowTone(_ kind: ChatApprovalHeader.Kind) -> Color
 
     // MARK: The routing pill (#1822 T17). The defaults draw the phone's look; the Mac's DesignKitChatStyle its own.
 
@@ -90,6 +93,9 @@ public struct ChatApprovalHeader {
     public let external: Bool
     /// Waiting for the owner (orange on the phone), done, failed, or neither.
     public let kind: Kind
+    /// The small label before the title: in the chat feed the kind's title ("Run a command") when the title is the
+    /// action's headline and says something else (spec 2026-12-06-chat-compact-action-cards goal 5); nil draws none.
+    public var label: String?
 
     public enum Kind: Equatable, Sendable { case waiting, done, failed, neutral }
 }
@@ -287,7 +293,12 @@ extension ChatUIStyle {
         case .neutral: .secondary
         }
         return AnyView(HStack(alignment: .firstTextBaseline, spacing: Spacing.regular) {
-            Text(header.title).font(.callout.weight(.semibold)).lineLimit(2)
+            VStack(alignment: .leading, spacing: Spacing.tight) {
+                if let label = header.label {
+                    Text(label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Text(header.title).font(.callout.weight(.semibold)).lineLimit(2)
+            }
             Spacer(minLength: Spacing.regular)
             Text(header.status)
                 .font(.caption)
@@ -302,6 +313,15 @@ extension ChatUIStyle {
 
     public func approvalRetryNote(_ text: String) -> AnyView {
         AnyView(Text(text).font(.caption).foregroundStyle(Tone.warning))
+    }
+
+    public func approvalRowTone(_ kind: ChatApprovalHeader.Kind) -> Color {
+        switch kind {
+        case .waiting: Tone.warning
+        case .done: Tone.success
+        case .failed: Tone.error
+        case .neutral: .secondary
+        }
     }
 
     public func approvalSlackText(_ text: String) -> AnyView {

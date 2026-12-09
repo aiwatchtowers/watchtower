@@ -184,6 +184,36 @@ final class AgentActionFeedTests: XCTestCase {
         XCTAssertEqual(runner.invocations, [["actions", "approve", "5", "--args-sha256", digest, "--json"]])
     }
 
+    /// Allow always on a built-in call (#2595): `actions approve --always`, pinned to the digest the card showed; through
+    /// the tower (the Inbox's feed) it is `approveAlways`, never a plain approve.
+    func testApproveAlwaysRunsApproveWithAlways() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        let runner = FakeCLIRunner(stdout: Data(#"{"ok":true,"applied_ok":true,"error":""}"#.utf8))
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: runner)
+        await feed.approveAlways(5, digest: Self.emptyDigest)
+        XCTAssertEqual(runner.invocations, [["actions", "approve", "5", "--args-sha256", Self.emptyDigest, "--always", "--json"]])
+        var sent: [AgentActionFeed.TowerDecision] = []
+        feed.towerDecide = { decision, _ in sent.append(decision); return nil }
+        await feed.approveAlways(6, digest: Self.emptyDigest)
+        XCTAssertEqual(sent, [.approveAlways(argsSHA256: Self.emptyDigest)])
+        XCTAssertEqual(runner.invocations.count, 1, "the tower path runs no CLI")
+    }
+
+    /// A refused Allow always (the CLI's failure) stays on its card as an approve's error, so the card's Allow becomes
+    /// Retry and the row keeps its pending state.
+    func testApproveAlwaysFailureIsAnApproveError() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: FakeCLIRunner(error: CLIRunnerError.nonZeroExit(code: 1, stderr: "no")))
+        await feed.approveAlways(5, digest: Self.emptyDigest)
+        XCTAssertEqual(feed.rowErrors[5]?.isApprove, true)
+        XCTAssertEqual(feed.rowErrors[5]?.isApproveAlways, true, "its Retry presses Allow always again")
+        XCTAssertFalse(feed.inFlight.contains(5))
+        await feed.approve(5, shownArgs: "{}")
+        XCTAssertEqual(feed.rowErrors[5]?.isApproveAlways, false, "a failed plain Allow retries as Allow")
+    }
+
     func testApproveAllPendingForTurn() async throws {
         let (pool, path) = try makePool()
         defer { TestDatabase.cleanup(path: path) }
@@ -202,6 +232,27 @@ final class AgentActionFeedTests: XCTestCase {
         // Each approve pins its own row's args (the helper's default args_json).
         let rowDigest = "ae3502b2c65f899b87e330edd820df7aa85833a72544f9208cc8ffee35fe7e91"
         XCTAssertEqual(runner.invocations.map { Array($0[3...4]) }, [["--args-sha256", rowDigest], ["--args-sha256", rowDigest]])
+    }
+
+    /// A Slack send is approved on its own card (its text edits and workspace pick ride that Approve's `--patch`):
+    /// Approve all leaves it pending instead of approving the stored draft.
+    func testApproveAllLeavesSlackSendsToTheirOwnCard() async throws {
+        let (pool, path) = try makePool()
+        defer { TestDatabase.cleanup(path: path) }
+        try await pool.write { db in
+            try TestDatabase.insertAgentAction(db, turnID: "t")
+            try TestDatabase.insertAgentAction(db, tool: "send_slack_message", external: true,
+                                               argsJSON: #"{"text":"draft"}"#, turnID: "t")
+            try TestDatabase.insertAgentAction(db, tool: "create_jira_issue", external: true, turnID: "t")
+        }
+        let runner = FakeCLIRunner(stdout: Data(#"{"ok":true,"applied_ok":true,"error":""}"#.utf8))
+        let feed = AgentActionFeed(dbPool: pool, cliRunner: runner)
+        feed.start(conversationID: 1)
+        await waitForRows(feed, count: 3)
+        XCTAssertEqual(feed.bulkApprovable(forTurn: "t").map(\.id).sorted(), [1, 3])
+        await feed.approveAllPending(forTurn: "t")
+        XCTAssertEqual(runner.invocations.map { $0[2] }.sorted(), ["1", "3"], "the Slack send waits for its own Approve")
+        feed.stop()
     }
 
     // MARK: - Cross-process writes

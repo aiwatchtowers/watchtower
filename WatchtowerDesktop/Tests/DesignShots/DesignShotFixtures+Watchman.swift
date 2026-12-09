@@ -46,6 +46,8 @@ enum WatchmanShotFixtures {
         case journalMerge = "journal-merge"
         case journalRelevance = "journal-relevance"
         case journalDrivePark = "journal-drive-park"
+        case settingsGoal = "settings-goal"
+        case settingsGoalError = "settings-goal-error"
 
         /// A zero height means "as tall as the content".
         var size: NSSize {
@@ -59,7 +61,7 @@ enum WatchmanShotFixtures {
             case .stripArmed, .stripUnarmed: NSSize(width: 760, height: 0)
             case .armFirstTime: NSSize(width: 460, height: 0)
             case .settingsResults, .settingsNeverRun, .settingsRunning, .settingsFailed, .settingsRelabelling,
-                 .settingsAddLimit, .settingsProfileEdit: NSSize(width: 640, height: 0)
+                 .settingsAddLimit, .settingsProfileEdit, .settingsGoal, .settingsGoalError: NSSize(width: 640, height: 0)
             case .trayMenu: NSSize(width: 340, height: 0)
             case .targetPanelArmed, .targetPanelUnarmed: NSSize(width: 380, height: 0)
             case .settingsNotLearned: NSSize(width: 640, height: 0)
@@ -111,10 +113,22 @@ enum WatchmanShotFixtures {
             case .targetPanelUnarmed: WatchmanArmingShotFixture.targetPanel(armed: false)
             case .settingsNotLearned: WatchmanSettingsShot(json: WatchmanStatusFixtures.learning)
             case .settingsRelabelling: WatchmanSettingsShot(json: WatchmanStatusFixtures.relabelling, editing: WatchmanStatusFixtures.editing())
+            case .settingsGoal:
+                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
+                    goals: [1: WatchmanShotFixtures.goal], goalSavedAt: [1: WatchmanShotFixtures.goalSavedAt]))
+            case .settingsGoalError:
+                WatchmanSettingsShot(json: WatchmanStatusFixtures.results, editing: WatchmanStatusFixtures.editing(
+                    errors: [.goal(workbench: 1): WatchmanSettingsCopy.saveFailed(WatchmanShotFixtures.goalSaveError)],
+                    goals: [1: WatchmanShotFixtures.goal]))
             }
         }
     }
 
+    /// The goal frames' stored project goal, its save time and a refused save.
+    static let goal = "Finish the ticket: green CI, merged PR, board done.\n"
+        + "Changes to behavior contracts are mine: choose owner for them."
+    static let goalSavedAt = Date(timeIntervalSince1970: 1_765_182_720)
+    static let goalSaveError = "refused under an AI agent (CLAUDECODE is set)"
     /// The add-limit frame's line: a tool name with blanks, refused before the CLI.
     static let addLimitError = WatchmanSettingsCopy.limitToolBlanks
     /// The profile-edit frame's draft: ux_text's learned lines and one more.
@@ -125,7 +139,12 @@ enum WatchmanShotFixtures {
     static var shots: [DesignShot] {
         Frame.allCases.map { frame in
             DesignShot(name: "watchman-\(frame.rawValue)", size: frame.size) { AnyView(frame.view) }
-        }
+        } + [
+            // Undo pressed after the task moved: awaited, not spun.
+            DesignShot(name: "watchman-journal-undo-nothing", prepare: {
+                AnyView(JournalShot(model: try await JournalFixture.undoNothing()))
+            }, size: NSSize(width: 1000, height: 0))
+        ]
     }
 }
 
@@ -276,6 +295,24 @@ private enum JournalFixture {
         }
         vm.daemon = daemon
         vm.scope = scope
+        return vm
+    }
+
+    /// Undo pressed on the relevance close after the task moved: Go wrote
+    /// nothing, the action line says so, and the reread card has no Undo.
+    static func undoNothing() async throws -> WatchmanJournalViewModel {
+        var actions = WatchmanJournalViewModel.Actions.none
+        actions.undo = { _ in false }
+        let reread = WatchmanJournalViewModel.Snapshot(
+            nights: [night("2026-11-16T12:00:00Z", decided: [relevance])], deciding: [], precedents: precedents)
+        let now = morning
+        let vm = WatchmanJournalViewModel(read: { reread }, now: { now }, calendar: calendar, actions: actions)
+        vm.apply(.success(.init(nights: [relevanceNight], deciding: [], precedents: precedents)))
+        await vm.undo(relevance.id)
+        guard vm.actionError == WatchmanJournalCopy.undoNothing, vm.page?.decided.first?.canUndo == false else {
+            throw CocoaError(.featureUnsupported, userInfo: [NSDebugDescriptionErrorKey:
+                "undo-nothing fixture: line \(vm.actionError ?? "nil"), Undo still offered"])
+        }
         return vm
     }
 }

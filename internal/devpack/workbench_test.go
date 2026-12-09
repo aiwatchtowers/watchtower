@@ -122,7 +122,7 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 }
 
 // Spec 2026-10-03-workbench-session-report Part 5: the skill teaches
-// finishing a session (pack v3); the marker is now v24 (v4: spec 2026-10-08,
+// finishing a session (pack v3); the marker is now v26 (v4: spec 2026-10-08,
 // Working a target / Working a group; v5: board #499, in_progress from the
 // first prompt; v6: spec 2026-10-10-owner-asks-v2 Part 7, Asking the owner;
 // v7: spec 2026-10-12-codex-workbench-agent §6.5, both agents' tool spellings;
@@ -141,12 +141,13 @@ func TestWorkbenchSkill_AsksReplaceDocuments(t *testing.T) {
 // v20: spec 2026-11-08, answer_review_question and the thread question line;
 // v21: board #1025, the overview in the background on a big branch;
 // v22: Watchman approve merge rule; v23: board #2003, the multi-folder tools
-// and the agent-message rule; v24: Watchman merges the PR itself, the agent no longer does).
+// and the agent-message rule; v24: Watchman merges the PR itself, the agent no longer does; v25: record_decision;
+// v26: board #1170, the gist of a reply in bold).
 func TestWorkbenchSkill_TeachesFinishingASession(t *testing.T) {
 	_, body := WorkbenchSkill()
 	content := string(body)
-	if !strings.Contains(content, "\n"+MarkerKey+": v24\n") {
-		t.Fatalf("the skill must carry %s: v24", MarkerKey)
+	if !strings.Contains(content, "\n"+MarkerKey+": v26\n") {
+		t.Fatalf("the skill must carry %s: v26", MarkerKey)
 	}
 	start := strings.Index(content, "## Finishing a session")
 	if start < 0 {
@@ -256,11 +257,11 @@ func TestWorkbenchSkill_AskingTheOwnerTeachesLevelsAndDiscipline(t *testing.T) {
 	}
 }
 
-// DEV-04 across every previous version (v1..v23 → v24): a copy we wrote
+// DEV-04 across every previous version (v1..v25 → v26): a copy we wrote
 // and the owner never touched is upgraded; an edited one is kept,
 // byte-identical, as drifted.
 func TestWorkbenchSkill_UpgradesAnUneditedPreviousVersionAndKeepsAnEditedOne(t *testing.T) {
-	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md"} {
+	for _, fixture := range []string{"watchtower-workbench-v1.md", "watchtower-workbench-v2.md", "watchtower-workbench-v3.md", "watchtower-workbench-v4.md", "watchtower-workbench-v5.md", "watchtower-workbench-v6.md", "watchtower-workbench-v7.md", "watchtower-workbench-v8.md", "watchtower-workbench-v9.md", "watchtower-workbench-v10.md", "watchtower-workbench-v11.md", "watchtower-workbench-v12.md", "watchtower-workbench-v13.md", "watchtower-workbench-v14.md", "watchtower-workbench-v15.md", "watchtower-workbench-v16.md", "watchtower-workbench-v17.md", "watchtower-workbench-v18.md", "watchtower-workbench-v19.md", "watchtower-workbench-v20.md", "watchtower-workbench-v21.md", "watchtower-workbench-v22.md", "watchtower-workbench-v23.md", "watchtower-workbench-v24.md", "watchtower-workbench-v25.md"} {
 		prev, err := os.ReadFile(filepath.Join("testdata", fixture))
 		if err != nil {
 			t.Fatal(err)
@@ -310,7 +311,8 @@ func assertUpgradeLayout(t *testing.T, fixture, folder string, want State, rep W
 		fixture == "watchtower-workbench-v16.md" || fixture == "watchtower-workbench-v17.md" ||
 		fixture == "watchtower-workbench-v18.md" || fixture == "watchtower-workbench-v19.md" ||
 		fixture == "watchtower-workbench-v20.md" || fixture == "watchtower-workbench-v21.md" ||
-		fixture == "watchtower-workbench-v22.md" || fixture == "watchtower-workbench-v23.md"
+		fixture == "watchtower-workbench-v22.md" || fixture == "watchtower-workbench-v23.md" ||
+		fixture == "watchtower-workbench-v24.md" || fixture == "watchtower-workbench-v25.md"
 	if want == StateUpdated || splitCore {
 		if rep.Flow.State != StateInstalled || rep.SingleFileLayout {
 			t.Fatalf("%s %s: flow %+v single=%v, want the preset installed", want, fixture, rep.Flow, rep.SingleFileLayout)
@@ -936,5 +938,16 @@ func TestWorkbenchSkill_WatchmanMergeRule(t *testing.T) {
 	rule := "In a session handed to Watchman, merge a task branch into its umbrella locally and push the umbrella, as before, but never merge a PR yourself: finish the session; Watchman merges the PR into the default branch (and the umbrella into it) after its Approve and green CI."
 	if !strings.Contains(string(core), rule) {
 		t.Errorf("the core skill lacks the Watchman merge rule")
+	}
+}
+
+// Pack v26 (board #1170): the session chat shows the gist of a reply in bold.
+func TestWorkbenchSkillV26_GistOfAReplyInBold(t *testing.T) {
+	_, body := WorkbenchSkill()
+	section := skillSection(t, string(body), "Your replies")
+	for _, want := range []string{"in **bold**", "one phrase or sentence per message", "never whole paragraphs", "no bold headings"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the Your replies section never says %q", want)
+		}
 	}
 }

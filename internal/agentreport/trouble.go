@@ -42,8 +42,9 @@ type TroubleReport struct {
 	RateLimited         int             `json:"rate_limited"`
 	FactsSessions       int             `json:"facts_sessions"`
 
-	denials    []denialAgg      // every denial row, uncut (T2)
-	interrupts []sessionTrouble // every session with interrupts or rejections, uncut (T3)
+	denials    []denialAgg                     // every denial row, uncut (T2)
+	measured   []agentlogdb.AgentReportSession // the sessions measured (with the v2 facts)
+	interrupts []sessionTrouble                // every session with interrupts or rejections, uncut (T3)
 }
 
 // ErrorClassRow is one error class: its count, the tool that failed with it
@@ -117,6 +118,7 @@ func Trouble(sessions []agentlogdb.AgentReportSession, events map[string][]agent
 			continue
 		}
 		r.FactsSessions++
+		r.measured = append(r.measured, s)
 		ended[s.SessionUUID] = s.EndedAt
 		st := sessionTrouble{sid: s.SessionUUID}
 		turn := map[string]time.Time{}        // per lane: when the current turn started
@@ -359,7 +361,7 @@ func deniedCalls(in HintInput) []Hint {
 	var ms int64
 	sessions := map[string]int{}
 	for _, d := range in.Trouble.denials {
-		if d.Kind == DenialAutoBlocked || d.Kind == DenialRule {
+		if t2Kind(d.Kind) {
 			count[d.verb] += d.Count
 			safe[d.verb] = d.safe
 		}
@@ -370,7 +372,7 @@ func deniedCalls(in HintInput) []Hint {
 	}
 	n := 0
 	for _, d := range in.Trouble.denials {
-		if (d.Kind == DenialAutoBlocked || d.Kind == DenialRule) && slices.Contains(verbs, d.verb) {
+		if t2Kind(d.Kind) && slices.Contains(verbs, d.verb) {
 			n += d.Count
 			ms += d.ms
 			for sid, c := range d.sessions {
@@ -395,6 +397,10 @@ func deniedCalls(in HintInput) []Hint {
 	}
 	return []Hint{h}
 }
+
+// t2Kind says whether T2 counts a denial of kind:
+// one by auto mode or a permission rule.
+func t2Kind(kind string) bool { return kind == DenialAutoBlocked || kind == DenialRule }
 
 // T3: the sessions where the owner stopped or rejected the agent
 // InterruptMin+ times, in one hint naming the worst first; the estimate is

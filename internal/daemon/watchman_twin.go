@@ -53,7 +53,17 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 	stop func(ctx context.Context, sessionID int64, launch uint64) error,
 	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
 	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) {
-	d.watchmanTwin = watchmanact.NewTwin(watchmanact.TwinDeps{
+	d.watchmanTwin = watchmanact.NewTwin(d.watchmanTwinDeps(a, live, start, stop, startIn, feed))
+}
+
+// watchmanTwinDeps is SetWatchmanTwin's wiring, apart from the Twin it feeds
+// so a test can read what is wired.
+func (d *Daemon) watchmanTwinDeps(a *askanswer.Answerer, live func(ctx context.Context, sessionID int64) (askanswer.LiveRun, bool, error),
+	start func(ctx context.Context, workbenchID, targetID int64, brief string) (int64, error),
+	stop func(ctx context.Context, sessionID int64, launch uint64) error,
+	startIn func(ctx context.Context, p watchmanact.StartPlace) (int64, error),
+	feed func(ctx context.Context, sessionID int64, n int) ([]string, error)) watchmanact.TwinDeps {
+	return watchmanact.TwinDeps{
 		DB:       d.db,
 		Answerer: a,
 		Decide: func(ctx context.Context, it watchman.Item) (watchman.Decision, error) {
@@ -88,7 +98,7 @@ func (d *Daemon) SetWatchmanTwin(a *askanswer.Answerer, live func(ctx context.Co
 			return watchmanact.LiveRelevance(d.watchmanTwinGenerator(ctx), prompts.New(d.db, nil))(ctx, in)
 		},
 		WakeRelevance: d.wakeWatchmanRelevance,
-	})
+	}
 }
 
 // liveOnTarget is the start path's one-live-session-per-target check

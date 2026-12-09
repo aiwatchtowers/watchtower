@@ -238,17 +238,26 @@ func buildToolRegistry(cfg *config.Config, database *db.DB) *tools.Registry {
 	// (#737): recorded and run only by that chat session, never listed on any
 	// surface (Tool.AppliedBySession).
 	regTools = append(regTools, tools.NewClaudeAIConnectorCall())
+	// A Claude Code built-in call (a command, an edit, a fetch) held by a
+	// chat's permission gate (#2595): recorded and run only by that chat
+	// process, never listed on any surface (Tool.AppliedBySession).
+	regTools = append(regTools, tools.NewBuiltinToolCall())
 	// The Inbox's track-action press (spec 2026-10-22 §6.2, gap 17): the
 	// inbox surface only, which no MCP server or chat mounts; `actions
 	// propose --approve` is its one way in.
 	regTools = append(regTools, tools.NewApplyTrackAction())
-	// The workbench tools (surface "project" only, spec 2026-10-02 A1):
-	// mounted by `mcp --workbench N`, which applies them directly under
-	// Binding.DirectApply (DEV-06).
+	// The workbench tools (spec 2026-10-02 A1): mounted by `mcp --workbench
+	// N`, which applies them directly under Binding.DirectApply (DEV-06), and
+	// — all but the ones acting for the calling terminal session — by every
+	// chat as proposals, bound to the chat's workbench or naming one by
+	// workbench_id (spec 2026-12-03-chat-workbench-parity-design §1);
+	// list_workbenches finds the id.
 	regTools = append(regTools, tools.WorkbenchTools(tools.WorkbenchDeps{
 		Files: workbenchfiles.New(cfg.WorkspaceDir()), LaunchSpecReview: specReviewLauncher(cfg),
 		WakeWatchman: watchmanWaitPointWake(cfg), Sessions: workbenchSessionDeps(cfg),
+		OwnerTurns: sessionOwnerTurns(database),
 	})...)
+	regTools = append(regTools, tools.NewListWorkbenches())
 	// Every migrated read tool. Chat mode dispatches these through the registry's
 	// read branch; the runtime-B loop calls them in-process. Dev-mode MCP mounts
 	// the same list via tools.NewReadRegistry.

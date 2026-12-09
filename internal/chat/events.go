@@ -68,6 +68,14 @@ const (
 	// CodeWorkDirUnsafe: the chat's working folder is not private (a symlink
 	// or another user's directory) — the owner must delete it.
 	CodeWorkDirUnsafe = "workdir_unsafe"
+	// CodeWorkbenchFolderUnavailable: the chat's workbench folder is there
+	// but cannot be used (no access, a disk not mounted, gone mid-session):
+	// the owner restores access or reopens the chat — never deletes it.
+	CodeWorkbenchFolderUnavailable = "workbench_folder_unavailable"
+	// CodeToolsUnverified: a reply with no text whose recorded tool calls
+	// could not be read (the Mac's embedded engine). A pre-approved tool may
+	// already have run, so the turn is never retried.
+	CodeToolsUnverified = "tools_unverified"
 )
 
 // Reasons a composed Tune turn (`ai query --persist --compose

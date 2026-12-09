@@ -145,7 +145,8 @@ type Twin struct {
 	drives map[int64]*driveMemo
 	// stalls is the stall watch's memory between ticks (stallMemo).
 	stalls map[int64]*stallMemo
-	// targetStarts holds the targets a startForTarget is running for.
+	// targetStarts holds the leaves and the armed targets a startForTarget
+	// is running for (lockStarts).
 	targetStarts sync.Map
 	// merging runs one merge pass at a time: two items on one branch never
 	// both read the PR open and both merge it.
@@ -355,6 +356,9 @@ type job struct {
 	// answered: a handover whose ask the twin already answered as a
 	// question; its decision finishes the item without writing the ask.
 	answered bool
+	// folderMoved: mergeOwed found a final merge item's target moved to
+	// another folder (supersede marks it).
+	folderMoved bool
 }
 
 func (j *job) now() time.Time { return j.t.d.Clock() }
@@ -451,6 +455,75 @@ func (j *job) finishAlone(o db.WatchmanOutcome) bool {
 	return err == nil
 }
 
+// finishParked finishes the item with the park o without an answer, in a
+// transaction that first checks the review is still the twin's
+// (parkStillOwnTx), and settles it (parkSettled): once finished, a review's
+// session is told (tellReviewPark).
+func (j *job) finishParked(ctx context.Context, o db.WatchmanOutcome) {
+	err := j.t.d.DB.WithTx(func(tx *sql.Tx) error {
+		if err := j.parkStillOwnTx(tx); err != nil {
+			return err
+		}
+		return j.finishTx(tx, o)
+	})
+	j.parkSettled(ctx, err, o)
+}
+
+// parkStillOwnTx re-reads, inside a park's transaction, whether the review
+// is still the twin's to park: a document review's ask still open (else
+// errAskClosed), a code review's key still the session's last sent round
+// (else errReviewKeyMoved: the owner sent or approved a round meanwhile, and
+// the finish gate keys off his round now). Other kinds pass.
+func (j *job) parkStillOwnTx(tx *sql.Tx) error {
+	switch j.it.Kind {
+	case "review_doc":
+		open, err := j.t.d.DB.OwnerAskOpenTx(tx, j.it.RefID)
+		if err != nil {
+			return err
+		}
+		if !open {
+			return errAskClosed
+		}
+	case "review_code":
+		last, err := j.t.d.DB.LastSentReviewRoundTx(tx, j.it.WorkbenchID, j.it.SessionID)
+		if err != nil {
+			return err
+		}
+		if !j.refIs(last) {
+			return errReviewKeyMoved
+		}
+	}
+	return nil
+}
+
+// parkSettled settles a park's write: written → the session is told; the
+// owner first (an ask closed: the lost-race path, WATCHMAN-02; a review key
+// moved: owner_first) → nothing told; a kind changed → released; another
+// failure is logged (finishAlone's rule).
+func (j *job) parkSettled(ctx context.Context, err error, o db.WatchmanOutcome) {
+	switch {
+	case err == nil:
+		j.tellReviewPark(ctx, o.ParkReason)
+	case errors.Is(err, errAskClosed):
+		j.lostRace(o)
+	case errors.Is(err, errReviewKeyMoved):
+		j.finishAlone(j.outcome(OutcomeOwnerFirst))
+	case errors.Is(err, errKindChanged):
+		j.release()
+	default:
+		log.Printf("watchman twin: item %d: finishing: %v", j.it.ID, err)
+	}
+}
+
+var (
+	// errAskClosed: a document review's ask was answered or withdrawn
+	// before its park was written.
+	errAskClosed = errors.New("the review's ask is no longer open")
+	// errReviewKeyMoved: the session sent a round after the one a code
+	// review's park was keyed to.
+	errReviewKeyMoved = errors.New("the review's key is no longer the session's last sent round")
+)
+
 // lostRace closes an item whose answer lost the compare-and-set: the owner
 // answered first (journalled, nothing delivered, a park's reason and text
 // dropped) — or the ask was withdrawn or superseded meanwhile: before any
@@ -512,7 +585,7 @@ func (j *job) fail(ctx context.Context, err error) {
 	text := watchman.Clip(err.Error(), errorTextLimit)
 	switch {
 	case j.parked != nil && j.it.Attempts >= MaxAttempts:
-		j.finishAlone(*j.parked)
+		j.finishParked(ctx, *j.parked)
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errPROpen):
 		j.park(ctx, reasonPROpenFailed)
 	case j.parked == nil && j.it.Attempts >= MaxAttempts && j.it.Kind == "merge" && errors.Is(err, errGitHub):
@@ -573,9 +646,13 @@ func failedReason(lastErr string) string {
 // (a question ask) is categorised first by the light-tier label call, then
 // the category's profile and the owner's instructions are read
 // (watchman.LiveContext), with the session's own instruction
-// (SessionInstructions), and the strong tier decides. An instruction that
-// cannot be read is logged by item id (logf; nil = not logged) and the item
-// is decided without it: the hard limits do not depend on it.
+// (SessionInstructions: the project goal, the target's and the session's
+// texts, each read apart), and the strong tier decides. An instruction or a
+// project goal that cannot be read is logged by item id (logf; nil = not
+// logged) and the item is decided without it: the hard limits do not
+// depend on it. An item with
+// the contract fact (Contract) is the exception: the instruction may keep
+// such changes for the owner, so a failed read fails the attempt.
 func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prompts.Store, labeler watchman.Labeler,
 	logf func(format string, args ...any), it watchman.Item) (watchman.Decision, error) {
 	if it.Category == "" {
@@ -595,21 +672,40 @@ func LiveDecide(ctx context.Context, d *db.DB, gen digest.Generator, store *prom
 	it.Profile, it.Instructions = profile, instr
 	if it.SessionID != 0 {
 		target, session, err := d.WatchmanSessionInstructions(it.SessionID)
+		if err != nil && it.Contract {
+			return watchman.Decision{}, fmt.Errorf("watchman twin: reading the session instruction of a contract change: %w", err)
+		}
 		if err != nil {
 			if logf != nil {
 				logf("watchman twin: item %d decided without its session instruction: %v", it.ItemID, err)
 			}
 		}
-		it.SessionInstructions = sessionInstructions(target, session)
+		project, err := readProjectGoal(d, it.SessionID)
+		if err != nil && it.Contract {
+			return watchman.Decision{}, fmt.Errorf("watchman twin: reading the project goal of a contract change: %w", err)
+		}
+		if err != nil {
+			if logf != nil {
+				logf("watchman twin: item %d decided without its project goal: %v", it.ItemID, err)
+			}
+		}
+		it.SessionInstructions = sessionInstructions(project, target, session)
 	}
 	return watchman.Decide(ctx, d, gen, store, it)
 }
 
-// sessionInstructions labels the covering target's text and the session's
-// own, in that order; empty parts are left out. The merge fact always closes
-// the block.
-func sessionInstructions(target, session string) string {
+// readProjectGoal reads the project goal of a session (a seam: tests make
+// only this read fail).
+var readProjectGoal = (*db.DB).WatchmanProjectInstruction
+
+// sessionInstructions labels the project goal, the covering target's text
+// and the session's own, in that order (each refines the one before); empty
+// parts are left out. The merge fact always closes the block.
+func sessionInstructions(project, target, session string) string {
 	var parts []string
+	if project != "" {
+		parts = append(parts, "Project: "+project)
+	}
 	if target != "" {
 		parts = append(parts, "Target: "+target)
 	}
@@ -625,7 +721,7 @@ func sessionInstructions(target, session string) string {
 const watchmanMergesFact = "Watchman merges this session's PR itself after its Approve and green CI; the agent does not merge that PR."
 
 // labelParkReason is the park reason when the label call finds a hard limit.
-const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release, a message outside the workbench or an inventory contract)"
+const labelParkReason = "the hard-limit check says this needs the owner (a push or rebase onto main, a release or a message outside the workbench)"
 
 // LabelParked is TwinDeps.Parked over the light-tier label call: the text is
 // one item; its parked flag true, or missing (a reply that could not be

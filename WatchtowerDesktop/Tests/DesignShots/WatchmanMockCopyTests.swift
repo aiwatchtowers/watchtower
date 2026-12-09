@@ -64,7 +64,7 @@ final class WatchmanMockCopyTests: XCTestCase {
     }
 
     func testHomeAndArmingCopy() {
-        XCTAssertEqual(Copy.homeRow, "Overnight Watchman decided 14 — 2 unsure, 2 waiting for you")
+        XCTAssertEqual(Copy.homeRow, "Night: 14 decisions · 2 unsure")
         XCTAssertEqual(Copy.armedChip, "Watchman · since 01:40")
         XCTAssertEqual([Copy.takeBack, Copy.handTo], ["Take back", "Hand to Watchman"])
         XCTAssertEqual(Copy.armAnalytics, "Agent analytics turned on — Watchman learns from your sessions")
@@ -111,7 +111,9 @@ final class WatchmanMockCopyTests: XCTestCase {
 
     func testEveryFrameHasAShot() {
         let names = Set(WatchmanShotFixtures.shots.map(\.name))
-        XCTAssertEqual(names.count, WatchmanShotFixtures.Frame.allCases.count)
+        // Every frame, plus the awaited undo-nothing shot (no frame: its fixture is async).
+        XCTAssertEqual(names.count, WatchmanShotFixtures.Frame.allCases.count + 1)
+        XCTAssertTrue(names.contains("watchman-journal-undo-nothing"))
         for frame in WatchmanShotFixtures.Frame.allCases {
             XCTAssertTrue(names.contains("watchman-\(frame.rawValue)"), frame.rawValue)
         }

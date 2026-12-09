@@ -327,4 +327,27 @@ final class QuickRunCenterTests: XCTestCase {
         await center.checkWatched()
         XCTAssertEqual(notifier.notices.map(\.status), [.timedOut])
     }
+
+    /// A check whose task was cancelled (the poll restarted) is no result:
+    /// no error on the quick run surfaces, and the run stays watched.
+    func testCancelledCheckIsNotAReadError() async throws {
+        let id = try await pool.write { db in try TestDatabase.insertAutomation(db, slug: "notes", name: "Notes") }
+        let (center, _) = make(FakeCLIRunner(stdout: Self.runJSON(1)))
+        let notes = try row(center, id)
+        let runID = try queueRun(id)
+        _ = await center.activate(notes, origin: .palette)
+        try setStatus(runID, "succeeded")
+
+        let check = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await center.checkWatched()
+        }
+        await check.value
+        XCTAssertNil(center.lastError)
+        XCTAssertTrue(center.hasWatchedRuns, "the cancelled check read nothing")
+        XCTAssertEqual(notifier.notices, [])
+
+        await center.checkWatched()
+        XCTAssertEqual(notifier.notices.map(\.runID), [runID], "the next check finds the ended run")
+    }
 }

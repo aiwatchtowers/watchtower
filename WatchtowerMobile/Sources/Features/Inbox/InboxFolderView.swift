@@ -21,16 +21,19 @@ struct InboxFolderView: View {
                 Color.clear
             }
         }
-        .navigationTitle(center.feed?.folders.first { $0.id == folderID }?.title ?? "")
-        .navigationBarTitleDisplayMode(.large)
+        .pushedTitle(center.feed?.folders.first { $0.id == folderID }?.title ?? "")
         .inboxTuneButton(folderID: center.feed == nil ? nil : folderID)
     }
 
-    /// The list the route draws: the folder's filter, as the root's menu chooses it.
+    /// The list the route draws: the folder's filter, as the root's menu chooses it. A folder never folds its older
+    /// rows (the Older fold is All's alone).
     static func list(
         feed: Feed, folderID: Int64, hidden: InboxHiddenRows, now: Date, expanding: Set<String>, earlierFolded: Bool
     ) -> InboxPhoneList {
-        InboxPhoneList(feed: feed, filter: .folder(folderID), hidden: hidden, now: now, expanding: expanding, earlierFolded: earlierFolded)
+        InboxPhoneList(
+            feed: feed, filter: .folder(folderID), hidden: hidden, now: now, expanding: expanding, earlierFolded: earlierFolded,
+            olderOpen: false
+        )
     }
 
     @ViewBuilder
@@ -58,7 +61,7 @@ struct InboxFolderView: View {
                     )
                     InboxListView(
                         center: center, feed: feed, list: list, inputs: inputs, earlierFolded: $earlierFolded, threadFolds: $threadFolds,
-                        showsEmpty: subfolders.isEmpty
+                        olderOpen: .constant(false), showsEmpty: subfolders.isEmpty
                     )
                     if let older = model.olderLine {
                         InboxFootnote(text: older)

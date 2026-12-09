@@ -417,9 +417,12 @@ extension WorkbenchesViewModel {
             stopGitWatcher(key: key)
             return
         }
-        gitStatus[key] = status
-        gitStatusErrors[key] = nil
-        gitScopeNotes[key] = nil
+        // Written only on a change: an observed write re-renders every view
+        // that reads these maps (the sessions panel's place lines included),
+        // and the git watcher refreshes on each index touch of a busy agent.
+        if gitStatus[key] != status { gitStatus[key] = status }
+        if gitStatusErrors[key] != nil { gitStatusErrors[key] = nil }
+        if gitScopeNotes[key] != nil { gitScopeNotes[key] = nil }
         dropOutdatedConfirmation(status, key: key)
         armGitWatcher(status, key: key)
     }
