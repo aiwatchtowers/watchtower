@@ -102,7 +102,8 @@ struct WorkchatModel: Equatable {
         mac: MacReachability,
         now: Date,
         sentRequestID: Int64? = nil,
-        finishDelivery: SessionInputDelivery? = nil
+        finishDelivery: SessionInputDelivery? = nil,
+        chatIsKept: Bool = false
     ) {
         id = session.id
         title = session.title
@@ -112,7 +113,7 @@ struct WorkchatModel: Equatable {
         banner = MacAwayBanner(mac, name: snapshot.heartbeat?.macName ?? "", now: now)
         finishNotice = finishDelivery.map { "Finish · \($0.resolved(for: session).text)" }
         entries = WorkchatAgents.dialog(chat?.entries ?? [])
-        agents = WorkchatAgents(entries: chat?.entries ?? [], sessionID: session.id)
+        agents = WorkchatAgents(entries: chat?.entries ?? [], sessionID: session.id, isKept: chatIsKept)
         let asks = snapshot.asks
             .filter { $0.status == .open && $0.sessionID == session.id }
             .sorted(by: WorkbenchReplicaSnapshot.newestFirst)

@@ -279,3 +279,70 @@ func TestDecide_MarksOnlyForReviewDoc(t *testing.T) {
 	require.Empty(t, dec.Marks, "marks are read only for review_doc")
 	require.Empty(t, decideData(t, gen.user).Findings, "findings go to the model only for review_doc")
 }
+
+// The contract fact leads the situation the model reads (spec
+// 2026-12-08-watchman-held-handover §3): the bytes are what they were when
+// the fact was prepended to Situation, so the prompt is unchanged.
+func TestDecide_FactLeadsTheModelSituation(t *testing.T) {
+	d, wb, _ := decideFixture(t)
+	it := decideItem(wb)
+	it.Fact, it.Contract = "This change edits a behavior contract or a guard test: why.", true
+	gen := &decideGen{out: reply(t, nil)}
+	_, err := Decide(context.Background(), d, gen, nil, it)
+	require.NoError(t, err)
+	want, err := buildDecideUser(Item{WorkbenchID: wb, Category: it.Category, Situation: it.Fact + "\n\n" + it.Situation,
+		Options: it.Options, Profile: it.Profile, Instructions: it.Instructions}, nil)
+	require.NoError(t, err)
+	got, err := buildDecideUser(it, nil)
+	require.NoError(t, err)
+	require.Equal(t, want, got, "the fact first, then a blank line, then the situation")
+	require.Equal(t, it.Fact+"\n\n"+it.Situation, decideData(t, gen.user).Situation)
+
+	// No fact: the situation alone.
+	it.Fact = ""
+	got, err = buildDecideUser(it, nil)
+	require.NoError(t, err)
+	require.Equal(t, it.Situation, decideData(t, got).Situation)
+}
+
+// The precedent search reads the plain situation, never the fact line.
+func TestDecide_PrecedentSearchSeesThePlainSituation(t *testing.T) {
+	d, wb, _ := decideFixture(t)
+	var searched string
+	was := searchPrecedents
+	t.Cleanup(func() { searchPrecedents = was })
+	searchPrecedents = func(d *db.DB, wb int64, cat, situation string, before time.Time, exclude []int64, n int) ([]db.WatchmanPrecedent, error) {
+		searched = situation
+		return was(d, wb, cat, situation, before, exclude, n)
+	}
+	it := decideItem(wb)
+	it.Fact, it.Contract = "This change edits a behavior contract or a guard test: why.", true
+	gen := &decideGen{out: reply(t, nil)}
+	_, err := Decide(context.Background(), d, gen, nil, it)
+	require.NoError(t, err)
+	require.Equal(t, it.Situation, searched)
+}
+
+// A choice that differs from exactly one option only in case (or spaces) is
+// that option, in its own spelling; two fold-equal options leave it a bad
+// reply (spec 2026-12-08-watchman-held-handover §5a).
+func TestDecide_ChoiceFoldsToOneOption(t *testing.T) {
+	d, wb, _ := decideFixture(t)
+	it := decideItem(wb)
+	it.Options = []string{"Merge", "Owner"}
+	gen := &decideGen{out: reply(t, map[string]any{"choice": " owner "})}
+	dec, err := Decide(context.Background(), d, gen, nil, it)
+	require.NoError(t, err)
+	require.Equal(t, "Owner", dec.Choice)
+
+	it.Options = []string{"Yes", "yes", "No"}
+	gen.out = reply(t, map[string]any{"choice": "YES"})
+	_, err = Decide(context.Background(), d, gen, nil, it)
+	require.ErrorIs(t, err, ErrChoiceNotOffered)
+
+	// An exact match still wins over a fold-equal sibling.
+	gen.out = reply(t, map[string]any{"choice": "yes"})
+	dec, err = Decide(context.Background(), d, gen, nil, it)
+	require.NoError(t, err)
+	require.Equal(t, "yes", dec.Choice)
+}

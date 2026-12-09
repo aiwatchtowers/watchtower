@@ -5,33 +5,38 @@ import ChatUI
 /// One finding of a chapter (spec §7): its badge and text, where it comes
 /// from (the owner's words only when the source is the owner's), what the
 /// document says, the reviewer's note, then the buttons its kind offers
-/// (spec 2026-11-08 §2) and its Discuss thread, open or folded.
+/// (spec 2026-11-08 §2) and its Discuss thread, open or folded. Each thing
+/// is said once: one quote when the source and the anchor match, the
+/// reviewer's note only when it says more than an id; an As agreed finding
+/// is one compact row.
 struct SpecReviewFindingCard: View {
     let model: SpecReviewModel
     let finding: SpecReviewChapterFinding
     @State private var thread = SpecReviewThreadVisibility.auto
+    @State private var quotesOpen = false
+    @State private var commenting = false
     @Environment(\.specReviewThreads) private var threads
 
     var body: some View {
+        if SpecReviewPresentation.isCompact(finding) {
+            compact
+        } else {
+            card
+        }
+    }
+
+    private var card: some View {
         let kind = SpecReviewPresentation.cardKind(for: finding)
-        VStack(alignment: .leading, spacing: Spacing.regular) {
-            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
-                SpecReviewChips(
-                    severity: finding.severity,
-                    kind: SpecReviewPresentation.badge(for: finding),
-                    origin: kind == .fromDiscussion ? SpecReviewPresentation.fromDiscussionBadge : nil
-                )
-                Text(text).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+        let reviewerNote = SpecReviewPresentation.reviewerNote(finding.reviewerNote).shown
+        return VStack(alignment: .leading, spacing: Spacing.regular) {
+            chips(kind)
+            Text(text).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+            quotes
+            if let reviewerNote {
+                SpecReviewQuote(label: "Reviewer", quote: reviewerNote, quoted: false)
             }
-            if let source, !source.quote.isEmpty {
-                SpecReviewQuote(label: source.label, quote: source.quote)
-            }
-            if let anchor, !anchor.quote.isEmpty {
-                SpecReviewQuote(label: anchor.heading.isEmpty ? "The document says" : "The document says · \(anchor.heading)",
-                                quote: anchor.quote)
-            }
-            if !note.text.isEmpty {
-                SpecReviewQuote(label: note.label, quote: note.text, quoted: false)
+            if let assistant = assistantNote {
+                SpecReviewQuote(label: "Assistant", quote: assistant, quoted: false)
             }
             if case let .blindSpot(spot) = finding, let evidence = spot.evidence, !evidence.path.isEmpty {
                 Text(evidence.line > 0 ? "\(evidence.path):\(evidence.line)" : evidence.path)
@@ -40,7 +45,7 @@ struct SpecReviewFindingCard: View {
                     .textSelection(.enabled)
             }
             // A finished author loop takes Fix and Discuss (or Comment)
-            // only: the sides are picked on Decide (spec 2026-10-28 §4).
+            // only: the sides are picked on Answer (spec 2026-10-28 §4).
             SpecReviewMarkControls(
                 model: model,
                 key: finding.key,
@@ -55,6 +60,105 @@ struct SpecReviewFindingCard: View {
         .card()
     }
 
+    /// An As agreed finding as one row: chip, text, quiet Discuss and Not
+    /// useful, and a disclosure for its quotes. Once marked, the usual
+    /// controls take the buttons' place.
+    private var compact: some View {
+        let mark = model.marks[finding.key]?.state
+        let unmarked = mark == nil || mark == .viewed
+        return VStack(alignment: .leading, spacing: Spacing.regular) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.compact) {
+                Button { quotesOpen.toggle() } label: {
+                    Image(systemName: quotesOpen ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: IconSize.chevron)
+                }
+                .buttonStyle(.plain)
+                .help(quotesOpen ? "Hide the quotes" : "Show the quotes")
+                .accessibilityLabel(quotesOpen ? "Hide the quotes" : "Show the quotes")
+                HStack(spacing: Spacing.small) { chipViews(.asAgreed) }
+                Text(text).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Spacing.small)
+                if unmarked && !commenting {
+                    HStack(spacing: Spacing.compact) {
+                        ForEach(SpecReviewCardActions.buttons(for: .asAgreed, commentOnly: model.isLoop), id: \.self) {
+                            compactButton($0)
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(model.isAnswering)
+                }
+            }
+            if quotesOpen {
+                VStack(alignment: .leading, spacing: Spacing.regular) {
+                    quotes
+                    if let note = SpecReviewPresentation.reviewerNote(finding.reviewerNote).shown {
+                        SpecReviewQuote(label: "Reviewer", quote: note, quoted: false)
+                    }
+                }
+                .padding(.leading, IconSize.chevron + Spacing.compact)
+            }
+            if !unmarked || commenting {
+                SpecReviewMarkControls(
+                    model: model,
+                    key: finding.key,
+                    kind: .asAgreed,
+                    commentOnly: model.isLoop,
+                    opensEditor: commenting,
+                    onEditingEnded: { commenting = false },
+                    onDiscuss: threads == nil ? nil : { thread = .discussed }
+                )
+            }
+            SpecReviewCardThreadSection(key: finding.key, visibility: $thread)
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.vertical, Spacing.regular)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Fill.rest, in: RoundedRectangle(cornerRadius: Radius.row))
+    }
+
+    /// The card's quotes, source first; identified by position (two can share a label).
+    private var quotes: some View {
+        let all = SpecReviewPresentation.cardQuotes(for: finding)
+        return ForEach(Array(all.enumerated()), id: \.offset) {
+            SpecReviewQuote(label: $0.element.label, quote: $0.element.quote)
+        }
+    }
+
+    /// One of the compact row's quiet buttons. Without threads, Discuss opens
+    /// the inline comment editor, as the card's controls do.
+    @ViewBuilder
+    private func compactButton(_ button: SpecReviewCardButton) -> some View {
+        switch button {
+        case .discuss:
+            Button(SpecReviewPresentation.discussTitle(hasThreads: threads != nil)) {
+                if threads == nil { commenting = true } else { thread = .discussed }
+            }
+            .buttonStyle(.kitQuiet)
+            .fixedSize()
+        case .notUseful:
+            Button("Not useful") { Task { await model.mark(finding.key, .notUseful) } }
+                .buttonStyle(.kitQuiet)
+                .fixedSize()
+        default:
+            EmptyView()
+        }
+    }
+
+    /// The head's chips wrap onto lines of their own on a card.
+    private func chips(_ kind: SpecReviewCardKind) -> some View {
+        FlowLayout(spacing: Spacing.small) { chipViews(kind) }
+    }
+
+    private func chipViews(_ kind: SpecReviewCardKind) -> some View {
+        SpecReviewChips(
+            severity: finding.severity,
+            kind: SpecReviewPresentation.badge(for: finding),
+            origin: kind == .fromDiscussion ? SpecReviewPresentation.fromDiscussionBadge : nil
+        )
+    }
+
     private var text: String {
         switch finding {
         case let .agreement(f): f.text
@@ -64,20 +168,17 @@ struct SpecReviewFindingCard: View {
         }
     }
 
-    /// Where it comes from, labelled: an agreement's source, or what a
-    /// thread finding quotes — the owner's own words, or the document (shown
-    /// unless it is the anchor's quote, which the card shows anyway).
-    private var source: (label: String, quote: String)? {
-        switch finding {
-        case let .agreement(f): f.source.map { (SpecReviewPresentation.sourceLabel($0), $0.quote) }
-        case let .fromDiscussion(f) where f.quote.source == "thread": ("What you said in the discussion", f.quote.text)
-        case let .fromDiscussion(f) where f.quote.text != f.anchor?.quote: ("The document says", f.quote.text)
-        default: nil
-        }
+    /// The text of a finding the assistant wrote in a thread (its title
+    /// heads the card).
+    private var assistantNote: String? {
+        guard case let .fromDiscussion(f) = finding, !f.title.isEmpty, !f.text.isEmpty else { return nil }
+        return f.text
     }
+}
 
-    private var anchor: SpecReviewResult.Anchor? {
-        switch finding {
+extension SpecReviewChapterFinding {
+    var anchor: SpecReviewResult.Anchor? {
+        switch self {
         case let .agreement(f): f.anchor
         case let .decidedAlone(f): f.anchor
         case let .blindSpot(f): f.anchor
@@ -85,14 +186,24 @@ struct SpecReviewFindingCard: View {
         }
     }
 
-    /// The reviewer's note, or the text of a finding the assistant wrote
-    /// in a thread (its title heads the card).
-    private var note: (label: String, text: String) {
-        switch finding {
-        case let .agreement(f): ("Reviewer", f.note)
-        case let .decidedAlone(f): ("Reviewer", f.note)
-        case let .blindSpot(f): ("Reviewer", f.why)
-        case let .fromDiscussion(f): ("Assistant", f.title.isEmpty ? "" : f.text)
+    /// Where it comes from, labelled: an agreement's source, or what a
+    /// thread finding quotes — the owner's own words, or the document.
+    var sourceQuote: (label: String, quote: String)? {
+        switch self {
+        case let .agreement(f): f.source.map { (SpecReviewPresentation.sourceLabel($0), $0.quote) }
+        case let .fromDiscussion(f) where f.quote.source == "thread": ("What you said in the discussion", f.quote.text)
+        case let .fromDiscussion(f): ("The document says", f.quote.text)
+        default: nil
+        }
+    }
+
+    /// The reviewer's note ("" for a finding from a thread).
+    var reviewerNote: String {
+        switch self {
+        case let .agreement(f): f.note
+        case let .decidedAlone(f): f.note
+        case let .blindSpot(f): f.why
+        case .fromDiscussion: ""
         }
     }
 }
@@ -227,6 +338,11 @@ struct SpecReviewMarkControls: View {
     var kind: SpecReviewCardKind = .actionable
     /// A finished author loop: **Fix** and **Discuss** (or **Comment**) only.
     var commentOnly = false
+    /// Starts with the comment editor open (a compact row's Discuss where
+    /// the screen has no threads).
+    var opensEditor = false
+    /// Called when the comment editor closes (saved or cancelled).
+    var onEditingEnded: (() -> Void)?
     /// Opens the card's thread; nil when the screen has no threads.
     var onDiscuss: (() -> Void)?
     @State private var editing = false
@@ -240,7 +356,7 @@ struct SpecReviewMarkControls: View {
                 switch model.marks[key]?.state {
                 case .ok:
                     HStack(spacing: Spacing.regular) {
-                        // In a loop the mark comes from Decide's Author is right / Skip.
+                        // In a loop the mark comes from the Answer step's Author is right / Skip.
                         Label(SpecReviewPresentation.okLabel(kind), systemImage: "checkmark.circle.fill")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(Tone.success)
@@ -280,23 +396,16 @@ struct SpecReviewMarkControls: View {
                         }
                     }
                 case .viewed, nil:
-                    let buttons: [SpecReviewCardButton] = commentOnly ? [.fix, .discuss] : SpecReviewCardActions.buttons(for: kind)
-                    // A narrow drawer puts them on two rows.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Spacing.regular) { ForEach(buttons, id: \.self) { button($0) } }
-                        VStack(alignment: .leading, spacing: Spacing.small) {
-                            ForEach(Array(stride(from: 0, to: buttons.count, by: 2)), id: \.self) { start in
-                                HStack(spacing: Spacing.regular) {
-                                    ForEach(buttons[start..<min(start + 2, buttons.count)], id: \.self) { button($0) }
-                                }
-                            }
-                        }
-                    }
+                    let buttons = SpecReviewCardActions.buttons(for: kind, commentOnly: commentOnly)
+                    // One flow row: a narrow drawer wraps it, never into 2x2.
+                    FlowLayout(spacing: Spacing.regular) { ForEach(buttons, id: \.self) { button($0) } }
                 }
             }
         }
         .controlSize(.small)
         .disabled(model.isAnswering)
+        .onAppear { if opensEditor { startEditing() } }
+        .onChange(of: editing) { _, now in if !now { onEditingEnded?() } }
     }
 
     /// One of the card's buttons. The loop's own picks (Reviewer is right,

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The conversation key of a spec review thread (Go
@@ -12,6 +13,41 @@ package enum SpecReviewThreadKey {
 
     package static func contextID(workbenchID: Int64, rootAskID: Int64, itemKey: String) -> String {
         "\(workbenchID):\(rootAskID):\(itemKey)"
+    }
+
+    /// The whole document's thread (Go `specreview.DocumentThreadKey`).
+    package static let documentKey = "doc"
+
+    /// A chapter's thread (Go `specreview.ChapterThreadKey`;
+    /// `internal/specreview/testdata/chapter_keys.json` is the shared
+    /// fixture): `hd:` + the first 12 hex digits of SHA-256 of the heading
+    /// trimmed, whitespace runs collapsed to one space, lowercased. Keyed by
+    /// heading, so a re-run that inserts a chapter keeps the thread.
+    ///
+    /// Per scalar, as Go: `strings.Fields` splits on `unicode.IsSpace` (the
+    /// White_Space property) and `strings.ToLower` maps each rune to one
+    /// rune, so a scalar takes the first scalar of its full lowercase
+    /// mapping ("İ" is "i", not "i" + combining dot).
+    package static func chapterKey(heading: String) -> String {
+        var normalized = String.UnicodeScalarView()
+        var pendingSpace = false
+        for scalar in heading.unicodeScalars {
+            if scalar.properties.isWhitespace {
+                pendingSpace = !normalized.isEmpty
+                continue
+            }
+            if pendingSpace { normalized.append(" ") }
+            pendingSpace = false
+            normalized.append(scalar.properties.lowercaseMapping.unicodeScalars.first ?? scalar)
+        }
+        let digest = SHA256.hash(data: Data(String(normalized).utf8))
+        return "hd:" + digest.prefix(6).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The item is a part of the document (a chapter or the whole of it),
+    /// not a reviewer's finding or thesis.
+    package static func isDocumentPart(_ itemKey: String) -> Bool {
+        itemKey == documentKey || itemKey.hasPrefix("hd:")
     }
 }
 

@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Watchman setup in the Watchman tab</title>
+<meta name="claude:search" content="Mockups of setting up an AI watchman for one project right inside the project's Watchman tab of a macOS workbench window, and on an iPhone. A first-run card with a merge choice, a goal and an on switch, limits stated in the chat, and a compact Watchman section in the project setup page.">
+<style>
+/* VOICE: the shipped app, dark, compact — same window as the #2731 console mockup
+   IDEA: setup is the Watchman tab's own first state, not a Settings page
+   PICTURE: the real workbench window with the Watchman tab open
+   COLOUR and TYPE: macOS dark greys, accent blue, purple for the Watchman; SF
+   LAYOUT: one window per state, phones at the end */
+:root{color-scheme:dark;--bg:#111113;--win:#1b1b1d;--side:#202022;--ink:#e6e6e8;--mut:#8e8e93;--ter:#5c5c60;--card:rgba(255,255,255,.06);--hov:rgba(255,255,255,.09);--sel:rgba(10,132,255,.24);--acc:#3b8cff;--hair:rgba(255,255,255,.09);--ok:#30d158;--pur:#bf5af2}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:13px/1.45 -apple-system,system-ui,sans-serif;overflow-x:clip;padding:24px max(3vw,12px)}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
+.note{color:var(--mut);max-width:980px;margin:0 0 12px}
+.win{background:var(--win);border:1px solid var(--hair);border-radius:10px;overflow:hidden;max-width:1400px;display:grid;grid-template-columns:44px 230px minmax(0,1fr) 280px;grid-template-rows:auto 1fr;min-height:520px}
+.rail{background:#161618;border-right:1px solid var(--hair);display:flex;flex-direction:column;align-items:center;gap:16px;padding-top:14px;color:var(--ter)}
+.sp{background:var(--side);border-right:1px solid var(--hair);padding:10px 8px;font-size:12px}
+.sp .wb{font-weight:600;font-size:14px;margin:2px 6px 10px}
+.sp .h{font-size:11px;color:var(--mut);margin:12px 6px 4px;text-transform:uppercase;letter-spacing:.04em}
+.ss{padding:5px 6px;border-radius:8px}.ss .t{display:flex;gap:7px;align-items:center;font-weight:500}.ss .m{color:var(--mut);font-size:11px;margin-left:14px}
+.dot{width:7px;height:7px;border-radius:4px;flex:none;background:var(--ok)}.d-p{background:var(--pur)}.d-i{background:var(--ter)}
+.ctr{display:flex;flex-direction:column;border-right:1px solid var(--hair)}
+.rail,.sp{grid-row:1/3}.top{grid-column:3/5;background:#0e0e10}
+.hdr{display:flex;align-items:center;gap:10px;padding:7px 12px;border-bottom:1px solid var(--hair)}.hdr .n{font-weight:700;font-size:15px}
+.hdr .ic{color:var(--mut);font-size:14px}.hdr .warn{color:#ff9f0a;font-size:12px}
+.tools{margin-left:auto;display:flex;gap:16px;align-items:center;color:var(--mut);font-size:13px}.tools .goto{font-size:12.5px}
+.sbtn{border:1px solid var(--hair);background:var(--card);border-radius:7px;padding:3px 10px;color:var(--ink);font-size:12px;white-space:nowrap}
+.cap{border:1px solid var(--hair)}
+.cap{display:flex;gap:2px;background:var(--card);border-radius:9px;padding:2px}
+.cap span{padding:4px 11px;border-radius:7px;color:var(--mut);font-size:12.5px}.cap .on{background:var(--sel);color:var(--ink);font-weight:600}
+.strip{display:flex;gap:10px;align-items:center;padding:5px 14px;border-bottom:1px solid var(--hair);font-size:11.5px;color:var(--mut)}
+.strip b{color:var(--ink);font-weight:500}.strip .r{margin-left:auto}
+.pill{background:var(--card);border-radius:6px;padding:2px 8px;color:var(--ink)}
+.feed{flex:1;padding:18px 0}
+.col{max-width:640px;margin:0 auto;padding:0 18px}
+.setup{background:var(--card);border:1px solid rgba(191,90,242,.35);border-radius:12px;padding:16px 18px}
+.setup .tt{font-size:16px;font-weight:700;display:flex;gap:8px;align-items:center}
+.setup .sub{color:var(--mut);margin:4px 0 14px}
+.q{margin:12px 0 4px;font-weight:600}.q small{display:block;color:var(--mut);font-weight:400;font-size:11.5px}
+.segm{display:flex;background:rgba(0,0,0,.25);border-radius:8px;padding:2px;margin-top:6px}
+.segm span{flex:1;text-align:center;padding:5px 6px;border-radius:7px;color:var(--mut);font-size:12px}.segm .on{background:var(--sel);color:var(--ink);font-weight:600}
+.ta{background:rgba(0,0,0,.25);border-radius:8px;padding:8px 10px;font-size:12px;color:var(--ter);margin:6px 0 0;min-height:44px}
+.go{display:flex;gap:10px;align-items:center;margin-top:16px}
+.btn{font-size:12px;padding:4px 12px;border-radius:6px;background:var(--hov);white-space:nowrap}.btn.p{background:var(--acc);color:#fff;font-weight:600}
+.hint{color:var(--mut);font-size:11.5px}
+.own{background:#0a64d0;color:#fff;border-radius:14px 14px 4px 14px;padding:7px 11px;margin:10px 0 6px auto;max-width:75%;width:fit-content}
+.act{display:flex;gap:7px;align-items:flex-start;font-size:12.5px;color:var(--mut);padding:2px 0}.act b{color:var(--ink);font-weight:500}
+.ok{color:var(--ok)}.ref{color:var(--acc)}
+.cmp{margin:8px auto 12px;max-width:604px;width:calc(100% - 36px);border:1px solid var(--hair);border-radius:10px;padding:9px 11px;color:var(--ter)}
+.askp{padding:14px;color:var(--mut);font-size:12px}
+.set{max-width:640px;margin:0 auto;padding:0 18px}
+.set h3{font-size:12px;margin:18px 0 6px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.sc{background:var(--card);border-radius:10px;padding:2px 12px}
+.sr{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--hair)}.sr:last-child{border-bottom:0}
+.sr .l{flex:1}.sr .l small{display:block;color:var(--mut);font-size:11.5px}
+.sw{width:30px;height:18px;border-radius:9px;background:var(--ok);position:relative;flex:none}.sw::after{content:"";position:absolute;right:2px;top:2px;width:14px;height:14px;border-radius:7px;background:#fff}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px}
+.phones{display:flex;gap:22px;flex-wrap:wrap}
+.ph{width:300px;height:560px;background:#000;border:1px solid var(--hair);border-radius:38px;display:flex;flex-direction:column;overflow:hidden}
+.ph .sb{display:flex;justify-content:space-between;padding:12px 26px 6px;font-size:11px}
+.ph .nv{display:flex;align-items:center;padding:4px 14px 6px}.ph .nv .bk{color:var(--acc)}.ph .nv .tt{flex:1;text-align:center;font-weight:600;font-size:15px}
+.seg{display:flex;margin:2px 14px 8px;background:var(--card);border-radius:8px;padding:2px}.seg span{flex:1;text-align:center;font-size:11.5px;padding:4px;border-radius:7px;color:var(--mut)}.seg .on{background:#2c2c2e;color:var(--ink);font-weight:600}
+.ph .bd{flex:1;padding:0 12px}
+.ph .setup{padding:12px}.ph .segm span{font-size:11px;padding:5px 2px}
+.ph .cmp{margin:6px 12px 22px;border-radius:18px;width:auto}
+.lab{color:var(--mut);font-size:11.5px;max-width:300px;margin:6px 4px 0}
+@media(max-width:1100px){.win{grid-template-columns:minmax(0,1fr)}.top{grid-column:1}.tools{display:none}.rail,.sp,.askp{display:none}.ctr{border-right:0}}
+</style></head><body>
+<h1>Watchman setup lives in the Watchman tab</h1>
+<p class="note">Target #2730, on top of the #2731 console. No Settings → Watchman page. The first time you open a project's Watchman tab, the tab itself is the setup: one choice (who merges), an optional goal, Save. There is no on/off: the Watchman always watches the project. Limits are said in the chat, in words. Later changes: the chat, or the gear's Watchman section. Sample data (acme).</p>
+
+<h2>1 · First open of the Watchman tab on a project</h2>
+<p class="note">How you get here: open a project's workbench (sidebar → Workbenches → acme-web) and click <b>Watchman</b> in the switcher at the top, next to Session and Board. The card sits on top of the Watchman feed until you Save it or hand over the first session. On the iPhone: Workbench → acme-web → the Watchman segment.</p>
+<div class="win">
+<div class="rail">⌂<br>✉<br>◎<br>▦</div>
+<div class="sp"><div class="wb">‹ acme-web ⌄</div><div class="h">Sessions</div>
+<div class="ss"><div class="t"><span class="dot"></span>Login redirect</div><div class="m">Working · 3:14</div></div>
+<div class="ss"><div class="t"><span class="dot d-i"></span>Diff polish</div><div class="m">Idle</div></div></div>
+<div class="top"><div class="hdr"><span class="ic">◫</span><span class="n">acme-web</span><span class="warn">ⓘ</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div><span class="tools"><span>ϟ</span><span>▥</span><span>◧</span><span>⋯</span><span class="goto">⌕ Go to… ⌘K</span></span></div>
+<div class="strip"><span class="dot d-p"></span><b>Watchman</b> · watching 2 sessions · none handed over<span class="r"><span class="sbtn">⚙ Project setup</span></span></div></div>
+<div class="ctr">
+<div class="feed"><div class="col">
+<div class="setup">
+<div class="tt"><span class="dot d-p"></span>Two things for acme-web</div>
+<div class="sub">Asked once per project. This only shapes how it drives the sessions you hand it. It never releases and never writes to people.</div>
+<div class="q">Who merges finished work? <small>A big piece of work is split into tasks; each task is merged into the feature's own branch, and that branch is merged into main once at the end.</small></div>
+<div class="segm"><span>I merge everything</span><span class="on">Watchman merges tasks, I merge into main</span><span>Watchman merges everything</span></div>
+<div class="q">Goal for this project <small>Optional. What it steers toward on every decision here.</small></div>
+<div class="ta">e.g. Never touch billing without asking me. Prefer small PRs.</div>
+<div class="go"><span class="btn p">Save</span><span class="hint">Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below.</span></div>
+</div>
+<p class="note">Variant — the project already has sessions handed over (before this update): the picker shows <b>Watchman merges everything</b> selected, and the hint reads <i>"Now: Watchman merges everything, as before. Pick another and Save to change it."</i></p>
+</div></div>
+<div class="cmp">Ask about the project, nudge a session, change the setup…</div>
+</div>
+<div class="askp">Asks panel — unchanged</div>
+</div>
+
+<h2>2 · Changes said in the chat: tighter applies at once with undo; looser waits for Confirm; a merge that is yours</h2>
+<div class="win">
+<div class="rail">⌂<br>✉<br>◎</div>
+<div class="sp"><div class="wb">‹ acme-web ⌄</div><div class="h">Sessions</div><div class="ss"><div class="t"><span class="dot d-p"></span>Invoice PDF</div><div class="m">Watchman · 2/3</div></div></div>
+<div class="top"><div class="hdr"><span class="ic">◫</span><span class="n">acme-web</span><span class="warn">ⓘ</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div><span class="tools"><span>ϟ</span><span>▥</span><span>◧</span><span>⋯</span><span class="goto">⌕ Go to… ⌘K</span></span></div>
+<div class="strip"><span class="dot d-p"></span><b>Watchman</b> · 1 session handed over · merges tasks, you merge into main · 1 limit<span class="r"><span class="sbtn">⚙ Project setup</span></span></div></div>
+<div class="ctr">
+<div class="feed"><div class="col">
+<div class="act"><span class="ok">✓</span><span><b>Setup saved</b> · Watchman merges tasks, you merge into main · goal set · <a class="ref">undo</a></span></div>
+<div class="own">never run terraform apply, anywhere</div>
+<div class="act"><span class="ok">✓</span><span><b>Limit added, all projects:</b> <span class="mono">command · terraform apply</span> — I stop and ask you instead · <a class="ref">undo</a></span></div>
+<div class="own">here I'll merge myself</div>
+<div class="act"><span class="ok">✓</span><span><b>Merge on acme-web:</b> now you merge everything · <a class="ref">undo</a></span></div>
+<div class="own">never run terraform apply</div>
+<div class="act"><span class="ok">✓</span><span><b>Already a limit:</b> <span class="mono">command · terraform apply</span> · nothing changed</span></div>
+<div class="own">ok, let Watchman merge everything here</div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">?</span><span><b>Watchman merges everything on acme-web</b>, main included. This gives it more freedom, so it waits for your tap.<br><span class="btn p">Confirm</span> <span class="btn">Cancel</span></span></div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">⏳</span><span><b>PR #412 is approved and green.</b> Merging into main is yours on this project. · <a class="ref">Open PR</a> · <a class="ref">I merged it</a></span></div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">⏳</span><span><b>Task "Invoice PDF" is approved.</b> Merging it into feature/billing is yours: <span class="mono">git switch feature/billing &amp;&amp; git pull --ff-only &amp;&amp; git merge wt/invoice-pdf &amp;&amp; git push</span> · <a class="ref">Copy</a> · <a class="ref">I merged it</a></span></div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">⚠</span><span><b>Not in feature/billing yet.</b> Watchman could not see this merge. Settle it on your word? · <a class="ref">Settle anyway</a> · <a class="ref">Check again</a></span></div>
+</div></div>
+<div class="cmp">Ask about the project, nudge a session, change the setup…</div>
+</div>
+<div class="askp">Asks panel — unchanged</div>
+</div>
+
+<h2>3 · Gear → Project setup → Watchman section</h2>
+<div class="win">
+<div class="rail">⌂<br>✉<br>◎</div>
+<div class="sp"><div class="wb">‹ acme-web ⌄</div></div>
+<div class="top"><div class="hdr"><span class="ic">◫</span><span class="n">acme-web</span><span class="warn">ⓘ</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div><span class="tools"><span>ϟ</span><span>▥</span><span>◧</span><span>⋯</span><span class="goto">⌕ Go to… ⌘K</span></span></div>
+<div class="strip"><b>Project setup</b><span class="r"><span class="sbtn">✕ Back to the feed</span></span></div></div>
+<div class="ctr">
+<div class="feed"><div class="set">
+<h3>Workflow · Board</h3><div class="sc"><div class="sr"><div class="l" style="color:var(--mut)">#2731's sections</div></div></div>
+<h3>Watchman</h3>
+<div class="sc">
+<div class="sr"><div class="l">Who merges<small>I merge everything · Watchman merges tasks, I merge into main · Watchman merges everything</small></div><span class="pill">Watchman merges tasks ⌄</span></div>
+<div class="sr"><div class="l">Goal<small>Never touch billing without asking me. Prefer small PRs.</small></div><span class="btn">Edit</span></div>
+<div class="sr"><div class="l">Limits, all projects<small><span class="mono">terraform apply</span> · added from the chat 9 Dec. Built-in: main, releases, messages to people, inventory.</small></div><span class="ref">Remove</span></div>
+<div class="sr"><div class="l">Learning<small>1 850 decisions · agrees with you on 86% (backtest 6 Dec)</small></div><span class="btn">Run backtest</span></div>
+<div class="sr"><div class="l">Learned rules<small>"Prefers small PRs" · pinned &nbsp;·&nbsp; "Answers spec reviews within a day"</small></div><span class="ref">Edit</span>&nbsp;<span class="ref">Unpin</span></div>
+</div>
+<p class="note">Not started yet on a project: the Learning row reads <i>"Not learning on this project yet"</i> with a <b>Start learning</b> button, and there are no rules.</p>
+</div></div>
+</div>
+<div class="askp">Asks panel — unchanged</div>
+</div>
+
+<h2>4 · iPhone</h2>
+<div class="phones">
+<div><div class="ph"><div class="sb"><span>9:41</span><span>●●● 100%</span></div>
+<div class="nv"><span class="bk">‹ Workbench</span><span class="tt">acme-web</span><span></span></div>
+<div class="seg"><span>Sessions</span><span>Board</span><span class="on">Watchman</span></div>
+<div class="bd"><div class="setup">
+<div class="tt"><span class="dot d-p"></span>Two things for acme-web</div>
+<div class="q">Who merges?</div>
+<div class="segm"><span>Me</span><span class="on">Tasks: Watchman</span><span>All: Watchman</span></div>
+<div class="q">Goal <small>Optional</small></div>
+<div class="ta">e.g. Never touch billing…</div>
+<div class="go"><span class="btn p">Save</span></div></div></div>
+<div class="cmp">Message the Watchman…</div></div>
+<p class="lab">The same first-run card on the phone.</p></div>
+<div><div class="ph"><div class="sb"><span>9:41</span><span>●●● 100%</span></div>
+<div class="nv"><span class="bk">‹ Workbench</span><span class="tt">acme-web</span><span class="bk">⚙</span></div>
+<div class="seg"><span>Sessions</span><span>Board</span><span class="on">Watchman</span></div>
+<div class="bd"><div class="own">never run terraform apply</div>
+<div class="act"><span class="ok">✓</span><span><b>Limit added, all projects</b> · <a class="ref">undo</a></span></div></div>
+<div class="cmp">Message the Watchman…</div></div>
+<p class="lab">Limits and changes by chat on the phone too.</p></div>
+<div><div class="ph"><div class="sb"><span>9:41</span><span>●●● 100%</span></div>
+<div class="nv"><span class="bk">‹ Watchman</span><span class="tt">Project setup</span><span></span></div>
+<div class="bd"><div class="setup">
+<div class="q">Who merges?</div>
+<div class="segm"><span>Me</span><span class="on">Tasks: Watchman</span><span>All: Watchman</span></div>
+<div class="q">Goal</div>
+<div class="ta" style="color:inherit">Never touch billing without asking me. Prefer small PRs.</div>
+<div class="q">Limits, all projects</div>
+<div class="ta" style="color:inherit"><span class="mono">terraform apply</span><br><small>Built-in: main, releases, messages to people. Remove on the Mac.</small></div>
+<div class="q">Learning</div>
+<div class="ta" style="color:inherit">Agrees with you on 86% · backtest 6 Dec</div>
+</div></div></div>
+<p class="lab">⚙ → the Watchman section. Limits are read-only here.</p></div>
+</div>
+</body></html>

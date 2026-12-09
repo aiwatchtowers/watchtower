@@ -15,6 +15,8 @@ struct WorkchatAgents: Equatable {
     enum Badge: Equatable {
         case working(Int)
         case done(Int)
+        /// A kept copy's subagents with some "running" as of then: the button, without a count.
+        case listed
     }
 
     /// The owner's choice for the Done section; `automatic` until they toggle it.
@@ -25,8 +27,12 @@ struct WorkchatAgents: Equatable {
     let working: [Row]
     /// Newest first.
     let done: [Row]
+    /// The entries are the phone's kept copy: "running" is as of then, so the button shows no "N working" (it stays,
+    /// the one way to those subagents' chats).
+    let isKept: Bool
 
-    init(entries: [SessionChat.Entry], sessionID: Int64) {
+    init(entries: [SessionChat.Entry], sessionID: Int64, isKept: Bool = false) {
+        self.isKept = isKept
         var working: [Row] = []
         var done: [Row] = []
         for entry in entries where entry.kind == .subagent {
@@ -50,11 +56,16 @@ struct WorkchatAgents: Equatable {
 
     /// The dialog without the subagent markers.
     static func dialog(_ entries: [SessionChat.Entry]) -> [SessionChat.Entry] {
-        entries.filter { $0.kind != .subagent }
+        entries.filter(isDialog)
+    }
+
+    /// Whether an entry is part of the dialog (not a subagent marker).
+    static func isDialog(_ entry: SessionChat.Entry) -> Bool {
+        entry.kind != .subagent
     }
 
     var badge: Badge? {
-        if !working.isEmpty { return .working(working.count) }
+        if !working.isEmpty { return isKept ? .listed : .working(working.count) }
         if !done.isEmpty { return .done(done.count) }
         return nil
     }
@@ -86,6 +97,7 @@ enum WorkchatAgentsText {
         switch badge {
         case let .working(n): "\(n) working"
         case let .done(n): "\(n) done"
+        case .listed: "running, as of the kept chat"
         }
     }
 }

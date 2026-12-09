@@ -155,6 +155,11 @@ func (t *Twin) stillStalled(ctx context.Context, s db.ArmedSession, st *db.Watch
 	if !fresh {
 		return false
 	}
+	// As the tick read it: a held handover's open ask is not the owner's wait
+	// (spec 2026-12-08-watchman-held-handover §1); a failed read stops.
+	if err := t.heldAsksOut(ctx, id, &row); err != nil {
+		return false
+	}
 	if row.LiveChildren, err = t.liveChildren(ctx, id); err != nil || row.LiveChildren > 0 {
 		return false
 	}
@@ -224,9 +229,16 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 
 // startReplacement starts the session replacing s (already stopped) and
 // settles the restart; a start that did not happen parks s's stall at once,
-// so the stopped agent has its card.
+// so the stopped agent has its card. Two failures defer without parking,
+// the restart marker kept for reconcileRestart's next tick: the carried
+// asks' read failing (before the start) and errStartStale.
 func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, now time.Time, req StartReq) {
-	req.Brief = t.restartBrief(ctx, s, req.Dir)
+	brief, err := t.restartBrief(ctx, s, req.Dir)
+	if err != nil { // the marker stays: reconcileRestart starts it next tick
+		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
+		return
+	}
+	req.Brief = brief
 	started, sid, err := t.startForTarget(ctx, req)
 	if errors.Is(err, errStartStale) { // the marker stays: reconcileRestart starts it next tick
 		log.Printf("watchman stall: session %d: replacement deferred: %v", s.SessionID, err)
@@ -327,8 +339,15 @@ func (t *Twin) agentWorktree(ctx context.Context, s db.ArmedSession, bench strin
 
 // restartBrief tells the replacement where it stands: the target, the
 // branch and worktree dir, the last lines of the stalled session's feed
-// (none when the feed cannot be read) and RestartLine.
-func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) string {
+// (none when the feed cannot be read), the handover asks it inherits
+// (inheritLine) and RestartLine. Only the asks' read failing is an error: a
+// brief without them would let the replacement's finish supersede the
+// carried items.
+func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) (string, error) {
+	carried, err := t.d.DB.WatchmanCarriedHandoverAsks(ctx, s.SessionID)
+	if err != nil {
+		return "", err //nolint:wrapcheck // the db error names the session
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Target #%d.\n", s.TargetID)
 	if out, err := t.read(ctx, dir, "git", "branch", "--show-current"); err == nil {
@@ -347,6 +366,40 @@ func (t *Twin) restartBrief(ctx context.Context, s db.ArmedSession, dir string) 
 			}
 		}
 	}
+	if len(carried) > 0 {
+		b.WriteString("\n" + inheritLine(carried) + "\n")
+	}
 	b.WriteString("\n" + RestartLine)
-	return b.String()
+	return b.String(), nil
 }
+
+// inheritLine names the handover asks of the previous session held for its
+// finish (WatchmanCarriedHandoverAsks, lowest first), which the restart moves
+// to the replacement as it settles, and how the replacement passes one to
+// its finish. Read before the start: an ask the owner answers before the
+// restart settles stays behind, which the line says.
+func inheritLine(ids []int64) string {
+	refs := make([]string, len(ids))
+	for i, id := range ids {
+		refs[i] = "#" + strconv.FormatInt(id, 10)
+	}
+	first := strconv.FormatInt(ids[0], 10)
+	if len(ids) == 1 {
+		return "You inherit the previous session's handover ask " + refs[0] +
+			", held for its finish: it moves to you as the restart settles, unless the owner answers it first. " +
+			"Once the work is done, call finish_session with handover_ask_id " + first + "; " + inheritRefused
+	}
+	return "You inherit the previous session's handover asks " + strings.Join(refs, ", ") +
+		", held for its finish: they move to you as the restart settles, unless the owner answers them first. " +
+		"Once the work is done, call finish_session with handover_ask_id set to the one that still says what is left " +
+		"(for example handover_ask_id " + first + "); the others stay open for the owner, without a handover. " +
+		inheritRefusedMany
+}
+
+// inheritRefused is the inherit line's way out when the ask did not move
+// (answered first, or the finish came before the restart settled): the
+// finish gate then refuses the id as not filed by this session.
+const (
+	inheritRefused     = "if it refuses that id as not filed by this session, the ask stayed with the previous session: finish without it."
+	inheritRefusedMany = "If it refuses the id as not filed by this session, that ask stayed with the previous session: finish without it."
+)

@@ -711,6 +711,25 @@ func (db *DB) WatchmanBranchFixRequests(ctx context.Context, itemID int64) (int,
 // PR merged by someone else (the owner by hand): that merge is the owner's.
 const WatchmanMergedBySomeoneElse = "merged by someone else"
 
+// WatchmanMergedByOwner is the rationale of a merge item that waited for the
+// owner (its project's auto_merge stopped it) and found the merge landed; and
+// WatchmanSettledByOwner of one the owner settled on his word, without a
+// check (#2730). Both merges are the owner's, as WatchmanMergedBySomeoneElse.
+const (
+	WatchmanMergedByOwner  = "merged by the owner"
+	WatchmanSettledByOwner = "settled by the owner without a check"
+)
+
+// watchmanOwnerMergeRationale: a merged item with this rationale is the
+// owner's merge, not Watchman's (WATCHMAN-03).
+func watchmanOwnerMergeRationale(rationale string) bool {
+	switch rationale {
+	case WatchmanMergedBySomeoneElse, WatchmanMergedByOwner, WatchmanSettledByOwner:
+		return true
+	}
+	return false
+}
+
 // WatchmanMergeCallPrefix leads the error of a merge item once its gh pr
 // merge was called: "<prefix>#<n> at <RFC3339>" (the PR and the call time).
 // The mark stays on the item in every state after.
@@ -719,8 +738,8 @@ const WatchmanMergeCallPrefix = "gh pr merge called "
 // WatchmanMergedPRNumbers are the PRs of workbench folder folderID that
 // Watchman's merge step merged or called the merge on: every merge item
 // carrying the merge-call mark, whatever its state, and every one finished
-// merged with a "PR #<n> into <base>" choice not found merged by someone
-// else. The git learning source leaves them out (WATCHMAN-03).
+// merged with a "PR #<n> into <base>" choice that is not the owner's
+// (watchmanOwnerMergeRationale). The git learning source leaves them out (WATCHMAN-03).
 func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID int64) (map[int64]bool, error) {
 	home, err := db.homeFolderOrZero(ctx, workbenchID)
 	if err != nil {
@@ -745,7 +764,7 @@ func (db *DB) WatchmanMergedPRNumbers(ctx context.Context, workbenchID, folderID
 				out[n] = true
 			}
 		}
-		if outcome == "merged" && rationale != WatchmanMergedBySomeoneElse {
+		if outcome == "merged" && !watchmanOwnerMergeRationale(rationale) {
 			if _, err := fmt.Sscanf(choice, "PR #%d into", &n); err == nil && n > 0 {
 				out[n] = true
 			}

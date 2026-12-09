@@ -87,6 +87,27 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertEqual(Pres.drawerMode(row: try loopRow(status: "failed", loop: "author"), showClassic: false), .classic(.status))
     }
 
+    func testPhasesPlainOrderAndTitles() {
+        let plain = SpecReviewPresentation.phases(loop: false)
+        XCTAssertEqual(plain.map(\.phase), [.meaning, .chapters, .wrapup])
+        XCTAssertEqual(plain.map(\.title), ["1 Summary", "2 Read by chapter", "3 Answer"])
+    }
+
+    func testPhasesLoopOrderAndTitles() {
+        let loop = SpecReviewPresentation.phases(loop: true)
+        XCTAssertEqual(loop.map(\.phase), [.wrapup, .meaning, .chapters])
+        XCTAssertEqual(loop.map(\.title), ["1 Answer", "2 Summary", "3 Read by chapter"])
+    }
+
+    func testNextStepTitles() {
+        typealias Pres = SpecReviewPresentation
+        XCTAssertEqual(Pres.nextStep(.meaning)?.title, "Next: Read by chapter →")
+        XCTAssertEqual(Pres.nextStep(.chapters)?.title, "Next: Answer →")
+        XCTAssertNil(Pres.nextStep(.wrapup))
+        XCTAssertEqual(Pres.nextStep(.chapters, loop: true)?.title, "Back to Answer →")
+        XCTAssertEqual(Pres.nextStep(.meaning, loop: true)?.title, "Next: Read by chapter →")
+    }
+
     func testGoToMeaningOnlyWhenMeaningHasAResult() throws {
         typealias Pres = SpecReviewPresentation
         func loopRow(status: String, result: String) throws -> SpecReviewRow {
@@ -240,6 +261,68 @@ final class SpecReviewViewTests: XCTestCase {
     /// Review focus: Send is off until a finding carries a comment, and
     /// Approve with unmarked findings asks first.
     /// A review ask on a test database with a spec review row, and its loaded model.
+    /// A screen with the app's embedded chats (its threads on); nothing
+    /// here opens one.
+    private func makeThreadedModel(status: String) async throws -> SpecReviewModel {
+        let plain = try await makeModel(status: status, result: "")
+        let center = EmbeddedChatCenter { _, _ in preconditionFailure("no thread is opened here") }
+        let model = SpecReviewModel(ask: plain.ask, dbPool: plain.dbPool, cli: WorkbenchCLI(runner: FakeCLIRunner()),
+                                    asks: plain.asks, chats: center)
+        await model.load()
+        return model
+    }
+
+    /// A failed review opens the classic view under the drawer's strip; the
+    /// strip offers the whole document's thread (spec 2026-12-08 §4).
+    func testFailedReviewOffersTheDocumentThreadOnTheDrawerStrip() async throws {
+        for status in ["failed", "running"] {
+            let model = try await makeThreadedModel(status: status)
+            let mode = SpecReviewPresentation.drawerMode(row: model.row, showClassic: true)
+            guard case let .classic(strip?) = mode else { return XCTFail("\(status): \(mode)") }
+            XCTAssertEqual(strip, .status)
+            let sections = try SpecReviewDrawerStrip(model: model, strip: strip) {}
+                .inspect().findAll(SpecReviewCardThreadSection.self)
+            XCTAssertEqual(try sections.map { try $0.actualView().key }, [SpecReviewThreadKey.documentKey], status)
+            // Bounded: the thread scrolls inside the strip.
+            let scroll = try SpecReviewDrawerStrip(model: model, strip: strip) {}.inspect().find(ViewType.ScrollView.self)
+            XCTAssertNoThrow(try scroll.find(SpecReviewCardThreadSection.self), status)
+        }
+        XCTAssertEqual(SpecReviewPresentation.drawerMode(row: row(status: "failed"), showClassic: false), .classic(.status),
+                       "a failed review has no screen: the strip is its only place")
+    }
+
+    /// An open thread's composer starts from the words the screen kept.
+    func testThreadComposerStartsFromTheKeptDraft() throws {
+        var threads = SpecReviewThreads { _ in SpecReviewThreadContent(isOpen: true) }
+        threads.draft = { $0 == SpecReviewThreadKey.documentKey ? "half a question" : "" }
+        let section = SpecReviewCardThreadSection(key: SpecReviewThreadKey.documentKey, visibility: .constant(.auto))
+            .environment(\.specReviewThreads, threads)
+        let view = try section.inspect().find(SpecReviewThreadView.self).actualView()
+        XCTAssertEqual(view.initialDraft, "half a question")
+    }
+
+    /// Each keystroke reaches the screen's copy through the field's binding,
+    /// and a sent message clears it at once.
+    func testComposerWritesThroughAndClearsOnSend() async throws {
+        let model = try await makeThreadedModel(status: "running")
+        let key = SpecReviewThreadKey.documentKey
+        var sent: [String] = []
+        let view = SpecReviewThreadView(
+            content: SpecReviewThreadContent(isOpen: true),
+            onSend: { sent.append($0); return true },
+            onAddToReview: { _ in },
+            onHide: {},
+            onDraftChange: { model.setThreadDraft(key, $0) }
+        )
+        let typed = "Does it cover a full disk?"
+        view.composerText.wrappedValue = typed
+        XCTAssertEqual(model.threadDrafts[key], typed, "each keystroke reaches the screen")
+        // Send submits what the field holds: the words typed through it.
+        view.submit(try XCTUnwrap(model.threadDrafts[key]))
+        XCTAssertEqual(sent, [typed])
+        XCTAssertNil(model.threadDrafts[key], "the screen's copy is cleared with the send")
+    }
+
     private func makeModel(status: String, result: String) async throws -> SpecReviewModel {
         let (pool, path) = try TestDatabase.createPool()
         paths.append(path)
@@ -280,6 +363,21 @@ final class SpecReviewViewTests: XCTestCase {
         let titles = try buttons.map { try $0.labelView().text().string() }
         XCTAssertEqual(titles.filter { $0 == "Read the spec" }.count, 1)
         XCTAssertFalse(titles.contains("Re-run reviewer"), "no Re-run while the reviewer runs")
+    }
+
+    /// Before a result (queued, running, failed) the screen offers the whole
+    /// document's thread and no chapter's (spec 2026-12-08 §4); without
+    /// threads, none.
+    func testDocumentThreadIsOfferedBeforeAResult() async throws {
+        let threads = SpecReviewThreads { _ in SpecReviewThreadContent() }
+        for status in ["queued", "running", "failed"] {
+            let model = try await makeModel(status: status, result: "")
+            let screen = SpecReviewView(model: model) {}.environment(\.specReviewThreads, threads)
+            let sections = try screen.inspect().findAll(SpecReviewCardThreadSection.self)
+            XCTAssertEqual(try sections.map { try $0.actualView().key }, [SpecReviewThreadKey.documentKey], status)
+            let bare = try SpecReviewView(model: model) {}.inspect().findAll(SpecReviewCardThreadSection.self)
+            XCTAssertTrue(bare.isEmpty, "\(status): no threads, no Discuss")
+        }
     }
 
     /// Under the spec review screen only the keys that write the classic
@@ -371,5 +469,101 @@ final class SpecReviewViewTests: XCTestCase {
         XCTAssertNil(entries[1].item.severity, "a ledger without severity decodes")
         XCTAssertEqual(SpecReviewPresentation.loopBadge(entries[0]), .init(title: "Blind spot · New in round 3", tint: .neutral))
         XCTAssertEqual(SpecReviewPresentation.loopBadge(entries[1]).title, "Concern · Disputed")
+    }
+}
+
+/// Cards say each thing once (spec 2026-12-08 §2).
+@MainActor
+final class SpecReviewCardTextTests: XCTestCase {
+    private func agreement(status: String = "differs", note: String = "", source: String, anchor: String?, ref: String = "")
+        throws -> SpecReviewChapterFinding {
+        let anchorJSON = anchor.map { #","where":{"heading":"Storage","quote":"\#($0)"}"# } ?? ""
+        let json = #"{"key":"ag:1","text":"Title","status":"\#(status)","note":"\#(note)","#
+            + #""source":{"kind":"decisions","ref":"\#(ref)","quote":"\#(source)","speaker":"agent"}\#(anchorJSON)}"#
+        return .agreement(try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(json.utf8)))
+    }
+
+    func testReviewerNoteIdOnlyIsHidden() {
+        let hidden = { SpecReviewPresentation.reviewerNote($0) }
+        XCTAssertNil(hidden("D4.").shown)
+        XCTAssertEqual(hidden("D4.").refLabel, "D4")
+        XCTAssertEqual(hidden("ask #12").refLabel, "ask #12")
+        XCTAssertEqual(hidden("#7").refLabel, "#7")
+        XCTAssertNil(hidden("").shown)
+        XCTAssertNil(hidden("  ").refLabel)
+    }
+
+    func testReviewerNoteWithWordsStays() {
+        XCTAssertEqual(SpecReviewPresentation.reviewerNote("D4 says the values are not hashed").shown,
+                       "D4 says the values are not hashed")
+        XCTAssertNil(SpecReviewPresentation.reviewerNote("D4 says the values are not hashed").refLabel)
+        XCTAssertEqual(SpecReviewPresentation.reviewerNote("Title").shown, "Title")
+    }
+
+    func testDiffersCardKeepsBothQuotes() throws {
+        let quotes = SpecReviewPresentation.cardQuotes(for: try agreement(source: "Hash it", anchor: "Store raw"))
+        XCTAssertEqual(quotes.map(\.quote), ["Hash it", "Store raw"])
+        XCTAssertEqual(quotes.last?.label, "The document says · Storage")
+    }
+
+    func testSameQuoteShownOnce() throws {
+        let plain = SpecReviewPresentation.cardQuotes(for: try agreement(source: "Same", anchor: "Same"))
+        XCTAssertEqual(plain.count, 1)
+        let labelled = SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4.", source: "Same", anchor: "Same"))
+        XCTAssertEqual(labelled.count, 1)
+        XCTAssertEqual(labelled[0].label, "Decisions · D4")
+    }
+
+    func testAgreementWithoutAnchorShowsSourceAlone() throws {
+        let quotes = SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4", source: "Only", anchor: nil))
+        XCTAssertEqual(quotes.count, 1)
+        XCTAssertEqual(quotes[0].label, "Decisions · D4")
+    }
+
+    func testIdIsKeptWhenHeadingMerelyEndsLikeIt() throws {
+        let json = #"{"key":"ag:1","text":"T","status":"differs","note":"D4.","#
+            + #""source":{"kind":"spec","ref":"","quote":"S","speaker":"agent"},"#
+            + #""where":{"heading":"RAID4","quote":"A"}}"#
+        let decoded = try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(json.utf8))
+        let quotes = SpecReviewPresentation.cardQuotes(for: .agreement(decoded))
+        XCTAssertEqual(quotes.map(\.label), ["Spec · D4", "The document says · RAID4"])
+        let kept = SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4.", source: "S", anchor: "S"))
+        XCTAssertEqual(kept.map(\.label), ["Decisions · D4"])
+        // No source: the anchor's own label ends in "D4" and must still take the id.
+        let anchorJSON = #"{"key":"ag:2","text":"T","status":"missing","note":"D4","where":{"heading":"RAID4","quote":"A"}}"#
+        let alone = try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(anchorJSON.utf8))
+        XCTAssertEqual(SpecReviewPresentation.cardQuotes(for: .agreement(alone)).map(\.label), ["The document says · RAID4 · D4"])
+    }
+
+    func testBareHashIdIsNotRepeatedWhenLabelCarriesIt() throws {
+        let json = ##"{"key":"ag:3","text":"T","status":"differs","note":"#12","##
+            + #""source":{"kind":"comment","ref":"comment:12","quote":"S","speaker":"owner"},"#
+            + #""where":{"heading":"H","quote":"A"}}"#
+        let decoded = try JSONDecoder().decode(SpecReviewResult.Agreement.self, from: Data(json.utf8))
+        let quotes = SpecReviewPresentation.cardQuotes(for: .agreement(decoded))
+        XCTAssertEqual(quotes.first?.label, "What you said · comment #12")
+    }
+
+    func testCompactDiscussReadsCommentWithoutThreads() {
+        XCTAssertEqual(SpecReviewPresentation.discussTitle(hasThreads: true), "Discuss")
+        XCTAssertEqual(SpecReviewPresentation.discussTitle(hasThreads: false), "Comment")
+    }
+
+    func testNoQuotesNoLabelCrash() throws {
+        XCTAssertTrue(SpecReviewPresentation.cardQuotes(for: try agreement(note: "D4", source: "", anchor: nil)).isEmpty)
+    }
+
+    func testQuotesUseSourceFirstAndNoRepeatedId() throws {
+        let q = SpecReviewPresentation.cardQuotes(for: try agreement(note: "ask #12", source: "S", anchor: "A", ref: "ask:12"))
+        XCTAssertEqual(q.map(\.label), ["Decisions · ask #12", "The document says · Storage"])
+    }
+
+    func testAsAgreedIsCompactAndHasNoFixInLoop() throws {
+        XCTAssertTrue(SpecReviewPresentation.isCompact(try agreement(status: "as_agreed", source: "a", anchor: "a")))
+        XCTAssertFalse(SpecReviewPresentation.isCompact(try agreement(source: "a", anchor: "b")))
+        let loop = SpecReviewCardActions.buttons(for: .asAgreed, commentOnly: true)
+        XCTAssertFalse(loop.contains(.fix))
+        XCTAssertEqual(loop, [.discuss, .notUseful])
+        XCTAssertEqual(SpecReviewCardActions.buttons(for: .actionable, commentOnly: true), [.fix, .discuss])
     }
 }

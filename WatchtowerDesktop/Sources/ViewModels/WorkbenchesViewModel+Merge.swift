@@ -52,7 +52,9 @@ extension WorkbenchesViewModel {
 
     /// Merge on the confirmation, for the offer it presented (the alert
     /// clears `mergeOffer` as it closes). Refused while the other bench has
-    /// live sessions (the refusal dialog with their count); after a merge the
+    /// live sessions (the refusal dialog with their count), and when the two
+    /// benches' Watchman goals together are too long (the same dialog with
+    /// the CLI's sentence, #2727 §2); after a merge the
     /// list drops the merged bench, FILES shows its folders (highlighting the
     /// one that was put on the bench), a folder whose reinstall failed shows
     /// the install icon with Retry (§7) and a failed later step a warning
@@ -78,9 +80,12 @@ extension WorkbenchesViewModel {
             return
         }
         guard result.ok else {
-            if result.code == .sessionsRunning {
+            switch result.code {
+            case .sessionsRunning:
                 mergeRefusal = BenchMergeRefusal(fromName: offer.fromName, running: max(result.running, 1))
-            } else {
+            case .goalTooLong:
+                mergeRefusal = BenchMergeRefusal(fromName: offer.fromName, reason: result.reason)
+            default:
                 putOnBenchErrors[offer.intoID] = BenchMergePresentation.failed(from: offer.fromName, reason: result.reason)
             }
             return

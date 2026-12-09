@@ -1360,8 +1360,8 @@ final class LinkingViewModel {
     /// `TransportEvent.unlinked` for `hubID`: its zones are gone (the phone
     /// was removed, maybe while offline); or that Mac deleted this phone's
     /// grant (`evaluate(hubID:grant:heartbeat:)`), or revoked its keybox
-    /// (D9, `keyboxChanged`). The hub freezes, its data readable (its keys
-    /// stay) until Forget; nothing is wiped and other hubs are untouched.
+    /// (D9, `keyboxChanged`). The hub freezes, its data readable (its keys stay)
+    /// until Forget; only its kept chats go (FEED-06); other hubs are untouched.
     func removedByMac(_ hubID: String) async {
         guard let row = row(hubID), row.state == .linked, !ending.contains(hubID), let host else { return }
         ending.insert(hubID)

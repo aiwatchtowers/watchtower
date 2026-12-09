@@ -1,0 +1,266 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+// A project's Watchman settings (00222, spec 2026-12-08-watchman-settings-design.md
+// §4): one row per (workbench, key), a missing row is the key's default.
+// Nothing is cached: every reader goes through WatchmanEffectiveSettings or,
+// for the merge call, NoteWatchmanMergeCall's own condition.
+
+// WatchmanProjectSettingKeys lists every project setting and its values,
+// strictest first. A missing row is the key's default
+// (watchmanProjectSettingDefault, the loosest); a stored value not listed
+// reads as the strictest. The list lives here, not in internal/watchman (which
+// imports db); watchman.ProjectSettingKeys is this map.
+var WatchmanProjectSettingKeys = map[string][]string{
+	"auto_merge": {"off", "umbrella", "all"},
+}
+
+// watchmanProjectSettingDefault is each key's value when its row is missing:
+// auto_merge all, today's behaviour (D5).
+var watchmanProjectSettingDefault = map[string]string{
+	"auto_merge": "all",
+}
+
+// The pre-fill hints of the setup card (D6; the mockup's copy).
+const (
+	watchmanPreFillArmedHint = "Now: Watchman merges everything, as before. Pick another and Save to change it."
+	watchmanPreFillLastHint  = "Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below."
+	watchmanPreFillFirstHint = "Skip it and the first hand-over asks. Anything else — tell it in the chat below."
+)
+
+// ValidWatchmanProjectSetting refuses a key or a value that is not listed.
+func ValidWatchmanProjectSetting(key, value string) error {
+	vals, ok := WatchmanProjectSettingKeys[key]
+	if !ok {
+		return fmt.Errorf("unknown Watchman setting %q", key)
+	}
+	if !slices.Contains(vals, value) {
+		return fmt.Errorf("setting %s of Watchman takes %v, not %q", key, vals, value)
+	}
+	return nil
+}
+
+// WatchmanSettingRank is value's place in key's list, strictest 0; a missing
+// row ("") is the default's place and an unlisted value the strictest. ok is
+// false for an unknown key.
+func WatchmanSettingRank(key, value string) (rank int, ok bool) {
+	vals, ok := WatchmanProjectSettingKeys[key]
+	if !ok {
+		return 0, false
+	}
+	if value == "" {
+		value = watchmanProjectSettingDefault[key]
+	}
+	if i := slices.Index(vals, value); i >= 0 {
+		return i, true
+	}
+	return 0, true
+}
+
+// effectiveWatchmanValue is a stored value as it is read: an unlisted one is
+// the key's strictest.
+func effectiveWatchmanValue(key, stored string) string {
+	vals := WatchmanProjectSettingKeys[key]
+	if slices.Contains(vals, stored) {
+		return stored
+	}
+	return vals[0]
+}
+
+// WatchmanSetting is one key's value and where it comes from: project (a
+// stored row) or default (none).
+type WatchmanSetting struct {
+	Value, Source string
+}
+
+// WatchmanSettings is a project's Watchman settings as the screens and the
+// merge job read them.
+type WatchmanSettings struct {
+	// Values has every listed key.
+	Values map[string]WatchmanSetting
+	// LastSaved is auto_merge of the newest stored row of any project ("" =
+	// none saved yet), read as WatchmanEffectiveSettings reads a value.
+	LastSaved string
+	// Armed: the workbench has an armed session (not being deleted) or target.
+	Armed bool
+	// PreFill and PreFillHint are the setup card's merge choice and its hint
+	// (D6), computed once here so the Mac and the phone agree.
+	PreFill, PreFillHint string
+}
+
+// WatchmanEffectiveSettings reads workbenchID's settings through q (a *DB or
+// a caller's transaction). A workbench that does not exist is
+// ErrWorkbenchNotFound, never the defaults.
+func WatchmanEffectiveSettings(q Querier, workbenchID int64) (WatchmanSettings, error) {
+	ctx := context.Background()
+	var exists bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)`, workbenchID).Scan(&exists); err != nil {
+		return WatchmanSettings{}, fmt.Errorf("reading workbench %d: %w", workbenchID, err)
+	}
+	if !exists {
+		return WatchmanSettings{}, fmt.Errorf("workbench %d: %w", workbenchID, ErrWorkbenchNotFound)
+	}
+	out := WatchmanSettings{Values: make(map[string]WatchmanSetting, len(WatchmanProjectSettingKeys))}
+	for key, def := range watchmanProjectSettingDefault {
+		out.Values[key] = WatchmanSetting{Value: def, Source: "default"}
+	}
+	rows, err := q.QueryContext(ctx, `SELECT key, value FROM watchman_project_settings WHERE workbench_id = ?`, workbenchID)
+	if err != nil {
+		return WatchmanSettings{}, fmt.Errorf("reading the Watchman settings of workbench %d: %w", workbenchID, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return WatchmanSettings{}, fmt.Errorf("reading the Watchman settings of workbench %d: %w", workbenchID, err)
+		}
+		if _, listed := WatchmanProjectSettingKeys[key]; listed {
+			out.Values[key] = WatchmanSetting{Value: effectiveWatchmanValue(key, value), Source: "project"}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return WatchmanSettings{}, fmt.Errorf("reading the Watchman settings of workbench %d: %w", workbenchID, err)
+	}
+	var last string
+	switch err := q.QueryRowContext(ctx, `SELECT value FROM watchman_project_settings WHERE key = 'auto_merge'
+		ORDER BY updated_at DESC, rowid DESC LIMIT 1`).Scan(&last); {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return WatchmanSettings{}, fmt.Errorf("reading the last saved Watchman setting: %w", err)
+	default:
+		out.LastSaved = effectiveWatchmanValue("auto_merge", last)
+	}
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM watchman_arming a WHERE
+			(a.scope = 'session' AND a.ref_id IN (SELECT id FROM terminal_sessions WHERE project_id = ?1 AND `+NotDeletingSQL+`))
+			OR (a.scope = 'target' AND a.ref_id IN (SELECT id FROM targets WHERE project_id = ?1)))`,
+		workbenchID).Scan(&out.Armed); err != nil {
+		return WatchmanSettings{}, fmt.Errorf("reading the arming of workbench %d: %w", workbenchID, err)
+	}
+	switch {
+	case out.Armed && out.Values["auto_merge"].Source == "default":
+		out.PreFill, out.PreFillHint = "all", watchmanPreFillArmedHint
+	case out.LastSaved != "":
+		out.PreFill, out.PreFillHint = out.LastSaved, watchmanPreFillLastHint
+	default:
+		out.PreFill, out.PreFillHint = "umbrella", watchmanPreFillFirstHint
+	}
+	return out, nil
+}
+
+// validWatchmanWrite checks a write of value to key; "" (delete the row) needs
+// a listed key only.
+func validWatchmanWrite(key, value string) error {
+	if value == "" {
+		if _, ok := WatchmanProjectSettingKeys[key]; !ok {
+			return fmt.Errorf("unknown Watchman setting %q", key)
+		}
+		return nil
+	}
+	return ValidWatchmanProjectSetting(key, value)
+}
+
+// SetWatchmanProjectSetting writes one key of workbenchID through q; value ""
+// deletes the row (the default returns). prev is the stored value before ("" =
+// no row), what an undo writes back. The read and the write share one
+// transaction: q's own when it is a *sql.Tx, else a new BEGIN IMMEDIATE one.
+// now stamps updated_at.
+func SetWatchmanProjectSetting(q Querier, workbenchID int64, key, value string, now time.Time) (prev string, err error) {
+	if err := validWatchmanWrite(key, value); err != nil {
+		return "", err
+	}
+	ctx := context.Background()
+	err = inTx(q, func(q Querier) error {
+		switch err := q.QueryRowContext(ctx, `SELECT value FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`,
+			workbenchID, key).Scan(&prev); {
+		case errors.Is(err, sql.ErrNoRows):
+		case err != nil:
+			return fmt.Errorf("reading Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		}
+		var err error
+		if value == "" {
+			_, err = q.ExecContext(ctx, `DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`, workbenchID, key)
+		} else {
+			_, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+				ON CONFLICT(workbench_id, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+				workbenchID, key, value, wmNanoTime(now))
+		}
+		if err != nil {
+			return fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return prev, nil
+}
+
+// inTx runs fn in one transaction: q itself when it is a *sql.Tx (the
+// caller's), (*DB).WithTx on a *DB, else a new one on a *sql.DB (BEGIN
+// IMMEDIATE, see db.Open). Any other Querier is refused rather than run
+// without one.
+func inTx(q Querier, fn func(Querier) error) error {
+	var sqlDB *sql.DB
+	switch q := q.(type) {
+	case *sql.Tx:
+		return fn(q)
+	case *DB:
+		return q.WithTx(func(tx *sql.Tx) error { return fn(tx) })
+	case *sql.DB:
+		sqlDB = q
+	default:
+		return fmt.Errorf("no transaction on a %T", q)
+	}
+	tx, err := sqlDB.Begin()
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// SetWatchmanProjectSettingIf writes value only while the stored value is
+// still expect ("" = no row; value "" deletes it) — an undo that must not
+// overwrite a newer change (D8). applied is false when it was not expect.
+func SetWatchmanProjectSettingIf(q Querier, workbenchID int64, key, expect, value string, now time.Time) (applied bool, err error) {
+	if err := validWatchmanWrite(key, value); err != nil {
+		return false, err
+	}
+	ctx := context.Background()
+	stamp := wmNanoTime(now)
+	var res sql.Result
+	switch {
+	case expect == "" && value == "":
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ? AND key = ?`,
+			workbenchID, key).Scan(&n); err != nil {
+			return false, fmt.Errorf("reading Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+		}
+		return n == 0, nil
+	case expect == "":
+		res, err = q.ExecContext(ctx, `INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT(workbench_id, key) DO NOTHING`, workbenchID, key, value, stamp)
+	case value == "":
+		res, err = q.ExecContext(ctx, `DELETE FROM watchman_project_settings WHERE workbench_id = ? AND key = ? AND value = ?`,
+			workbenchID, key, expect)
+	default:
+		res, err = q.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
+			WHERE workbench_id = ? AND key = ? AND value = ?`, value, stamp, workbenchID, key, expect)
+	}
+	if err != nil {
+		return false, fmt.Errorf("writing Watchman setting %s of workbench %d: %w", key, workbenchID, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}

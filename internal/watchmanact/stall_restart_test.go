@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1206,4 +1207,114 @@ func fakeWorkTree(t *testing.T, dir string) string {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git"), 0o755))
 	return dir
+}
+
+// A session held behind its handover that stops again after the third ping is
+// restarted like any other stall: stillStalled reads its held ask out as the
+// tick did (spec 2026-12-08-watchman-held-handover §1).
+func TestStall_HeldHandoverRestartsAfterThreePings(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	review := e.finishReview("done", stallT0)
+	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	e.decide(e.stalledAfterThreePings())
+	require.Equal(t, []int64{e.session}, e.stopped(), "the held session is stopped")
+	require.Len(t, e.placed(), 1, "and restarted")
+	require.Zero(t, e.stallItemCount(), "a restart made is no card")
+
+	// The held handover went over to the replacement, still open and held.
+	newID := e.newSessions[0]
+	var status string
+	var askSession, itemSession int64
+	e.must(e.db.QueryRow(`SELECT status, session_id FROM owner_asks WHERE id = ?`, ask).Scan(&status, &askSession))
+	require.Equal(t, "open", status)
+	require.Equal(t, newID, askSession, "the ask is the replacement's")
+	var state, errText string
+	e.must(e.db.QueryRow(`SELECT session_id, state, error FROM watchman_items WHERE ref_kind = 'ask' AND ref_id = ? AND kind = 'handover'`, ask).
+		Scan(&itemSession, &state, &errText))
+	require.Equal(t, [3]any{newID, "queued", db.WatchmanHandoverHeld}, [3]any{itemSession, state, errText}, "its held item too")
+}
+
+// The replacement learns from its brief the handover ask it inherits: a
+// replacement that finishes naming only what the brief told it releases the
+// carried item instead of superseding it (spec
+// 2026-12-08-watchman-held-handover §1).
+func TestStall_RestartBriefNamesTheInheritedHandoverAsk(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	review := e.finishReview("done", stallT0)
+	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	at := e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	brief := e.placed()[0].Brief
+	require.True(t, strings.HasSuffix(brief, RestartLine), "RestartLine stays last")
+
+	var named int64
+	if m := regexp.MustCompile(`handover_ask_id (\d+)`).FindStringSubmatch(brief); m != nil {
+		named, err = strconv.ParseInt(m[1], 10, 64)
+		e.must(err)
+	}
+	require.Equal(t, ask, named, "the brief names the inherited ask: %q", brief)
+	require.Contains(t, brief, "finish without it", "the brief says what to do when the ask did not move")
+	newID := e.newSessions[0]
+	released, err := e.db.FinishTerminalSessionSettling(newID, "Done.", at, named)
+	e.must(err)
+	require.True(t, released, "the replacement's finish releases the carried item")
+	var state, outcome, errText string
+	e.must(e.db.QueryRow(`SELECT state, COALESCE(outcome, ''), error FROM watchman_items WHERE ref_kind = 'ask' AND ref_id = ? AND kind = 'handover'`, ask).
+		Scan(&state, &outcome, &errText))
+	require.Equal(t, [3]string{"queued", "", ""}, [3]string{state, outcome, errText}, "released, not superseded")
+}
+
+// A held handover whose ask the owner answered does not wait any more: it
+// does not move, so the brief does not name it.
+func TestStall_RestartBriefNamesNoAskThatDoesNotMove(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"note":"ok"}' WHERE id = ?`, ask)
+	e.must(err)
+	e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	require.NotContains(t, e.placed()[0].Brief, "handover_ask_id")
+}
+
+// The inherit line is honest on both forms: an ask that did not move is
+// refused by the finish gate, and with several asks only one is handed over
+// while the others stay open for the owner (none of them "closes").
+func TestStall_InheritLineSaysWhatARefusalMeansAndWhereTheOthersGo(t *testing.T) {
+	one := inheritLine([]int64{7})
+	require.Contains(t, one, "handover_ask_id 7;")
+	require.Contains(t, one, "not filed by this session")
+	require.Contains(t, one, "finish without it")
+
+	many := inheritLine([]int64{7, 9})
+	require.Contains(t, many, "#7, #9")
+	require.Contains(t, many, "the others stay open for the owner")
+	require.NotContains(t, many, "close")
+	require.Contains(t, many, "not filed by this session")
+	require.Contains(t, many, "finish without it")
+}
+
+// A failed read of the carried asks defers the replacement without parking:
+// no start, no stall card, the marker kept; the next tick starts it with the
+// inherit line (spec 2026-12-08-watchman-held-handover §1).
+func TestStall_RestartDefersWhenTheCarriedAsksCannotBeRead(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	e.afterStop = func() { // hides the asks between the stop and the brief
+		_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+		e.must(err)
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	require.Empty(t, e.placed(), "no replacement without the carried asks")
+	require.Zero(t, e.stallItemCount(), "a deferral parks nothing")
+
+	e.afterStop = nil
+	_, err := e.db.Exec(`ALTER TABLE owner_asks_hidden RENAME TO owner_asks`)
+	e.must(err)
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick starts it")
+	require.Contains(t, e.placed()[0].Brief, "handover_ask_id "+strconv.FormatInt(ask, 10))
 }

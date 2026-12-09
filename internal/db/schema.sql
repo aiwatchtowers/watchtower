@@ -4181,6 +4181,10 @@ CREATE TABLE IF NOT EXISTS watchman_items (
     fix_requests  INTEGER NOT NULL DEFAULT 0,  -- merge: fix requests so far, at most 3
     fix_requested_at TEXT,  -- merge: when the latest fix was requested; the 6 h wait counts from it (WaitFixWatchmanItem; a refused fix start restarts it per PR head)
     workbench_folder_id INTEGER,  -- merge: the item's repository, read once at queue time from its session (a final item: its target); NULL = the home folder
+    owner_merge_since TEXT,  -- merge: stopped at the owner-merge gate since (00222); NULL = not waiting on the owner
+    owner_merge_card  TEXT,  -- merge: the owner-merge card's facts, JSON {pr, base, branch, title, has_ci, not_landed_at}; cleared with the marker
+    owner_merge_ask   TEXT CHECK (owner_merge_ask IN ('check','settle')),  -- merge: the owner's gesture on the card: 'check' (I merged it) | 'settle' (Settle anyway) | NULL
+    owner_merge_ask_at TEXT,  -- merge: the gesture's token, UTC time + '#' + random hex (unique per write, equality only); a pass clears the gesture only when it still is the token it read
     UNIQUE (ref_kind, ref_id, kind)
 );
 CREATE INDEX IF NOT EXISTS idx_watchman_items_queue ON watchman_items(state, not_before);
@@ -4241,7 +4245,20 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     kind       TEXT NOT NULL CHECK (kind IN ('command','tool')),
     pattern    TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    added_via  TEXT CHECK (added_via IN ('chat','cli')),   -- 'chat' | 'cli' | NULL for rows from before 00222
     UNIQUE (kind, pattern)
+);
+
+-- A project's Watchman settings (00222); a missing row is the default
+-- (auto_merge: all). Keys and values are validated in Go
+-- (db.WatchmanProjectSettingKeys); auto_merge: 'off' | 'umbrella' | 'all',
+-- an unknown stored value reads as 'off'.
+CREATE TABLE IF NOT EXISTS watchman_project_settings (
+    workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key          TEXT NOT NULL,
+    value        TEXT NOT NULL,
+    updated_at   TEXT NOT NULL,   -- UTC, fixed-width nanoseconds (sorts as text)
+    PRIMARY KEY (workbench_id, key)
 );
 
 -- The owner's instruction for a handed session or target (00211), or a workbench's project goal (00221): apart from

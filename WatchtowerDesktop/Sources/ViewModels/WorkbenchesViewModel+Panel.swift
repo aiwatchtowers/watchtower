@@ -51,6 +51,52 @@ extension WorkbenchesViewModel {
         )
     }
 
+    /// What the strip's status chip opens (spec 2026-12-09
+    /// workbench-header-compact §3): the session's open asks (the drawer's
+    /// list, oldest first) and its sub-sessions in the panel's order, a
+    /// session in the Undo batch left out.
+    func statusPopoverContent(session: TerminalSession, projectID: Int64) -> SessionStatusPopoverPresentation.Content {
+        let asks = (asks.openAsks[projectID] ?? [])
+            .filter { $0.sessionID == session.id }
+            .map { SessionStatusPopoverPresentation.Ask(id: $0.id, title: $0.title) }
+        let hidden = pendingDeletes.ids
+        let children = panelOrderedSessions(projectID: projectID)
+            .filter { $0.parentSessionID == session.id && !hidden.contains($0.id) }
+            .map { SessionStatusPopoverPresentation.Child(id: $0.id, title: $0.title, state: sessionState($0)) }
+        let failedAt = SessionFeedEntry.parseDate(agentStates?.rows.first { $0.id == session.id }?.agentFailedAt)
+        return SessionStatusPopoverPresentation.content(state: sessionState(session), asks: asks, children: children,
+                                                        failedAt: failedAt)
+    }
+
+    /// The status popover's Go to on a sub-session: the list is read again
+    /// first, so a child deleted while the popover stood open reports "That
+    /// session no longer exists." instead of opening a stale row (spec §3).
+    /// A failed read opens nothing; its error is in `sessionLoadErrors`,
+    /// which the sessions' error line (`sessionErrors`) already shows.
+    /// The ticket is taken before the read, so a pick made meanwhile, or a
+    /// move to another page, wins over this Go to.
+    func goToChildSession(id: Int64, projectID: Int64) async {
+        let ticket = beginSwitch(projectID: projectID)
+        guard await loadSessions(projectID: projectID),
+              selectedWorkbenchID == projectID,
+              isLatestSwitch(ticket, projectID: projectID) else { return }
+        await showSession(id: id, ticket: ticket)
+    }
+
+    /// The session's running background agents for the status popover: one
+    /// fresh read through a store of its own, never registered, so no pane's
+    /// store, poll or order is touched, and a pane store's snapshot — kept
+    /// after a failed read, or by a pane gone back to the terminal — is never
+    /// shown as current. A failed read lists none (the count line still
+    /// shows). The store's own open trace is closed at once: this read is no
+    /// Workchat open.
+    func backgroundAgents(sessionID: Int64) async -> [SessionStatusPopoverPresentation.Agent] {
+        let store = SessionFeedStore(sessionID: sessionID, runner: cli?.runner)
+        store.openTrace?.abandon()
+        await store.refresh()
+        return SessionStatusPopoverPresentation.agents(store.liveError == nil ? store.live : nil)
+    }
+
     /// Actions use the hooks' permission hold as well as a visible Codex dialog.
     func sessionControlState(_ session: TerminalSession) -> SessionSwitcherPresentation.State {
         let statuses = pendingDeletes.ids.contains(session.id) ? [:] : agentStates?.statuses ?? [:]
