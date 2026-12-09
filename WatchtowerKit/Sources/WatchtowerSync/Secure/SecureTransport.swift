@@ -358,6 +358,19 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
         return (CloudChangeBatch(changed: changed, deletedRecordNames: batch.deletedRecordNames, newToken: batch.newToken), gone)
     }
 
+    /// The hub's heartbeat copy among the relay changes since `token`, opened alone (#2771): the feed's mid-pull peek.
+    /// Nothing else is opened and no token moves. nil when the meta key is unavailable, no copy is buffered, or the
+    /// copy does not open (a gone epoch, an older version the rollback guard refuses); throws what opening throws
+    /// (`keysUnavailable`, `epochKeysPending`). Reports nothing through `onRejected`: the fetch end reports the copy.
+    func heartbeatCopy(since token: CloudChangeToken?) async throws -> CloudRecord? {
+        guard case .phone = keys.role, let name = try heartbeatCopyWireName() else { return nil }
+        let batch = try await inner.changes(in: .relay, since: token)
+        guard let record = batch.changed.last(where: { $0.recordName == name }),
+              case .opened(let plain) = try open(record),
+              plain.kind == RelayRecordKind.heartbeat.rawValue else { return nil }
+        return plain
+    }
+
     /// DataZone envelopes pass through untouched (the replica verifies and opens them). A plaintext `sig` record
     /// passes only in the signal shape (F12): a `sig-` name and an empty payload; anything else is dropped and
     /// reported as `malformedSignal`, never handed to the consumer.

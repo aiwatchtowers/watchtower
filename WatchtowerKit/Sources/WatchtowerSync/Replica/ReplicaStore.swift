@@ -968,7 +968,9 @@ public final class ReplicaStore: Sendable {
 
     /// Age of the desktop heartbeat relative to `now`, read from the
     /// DataZone `heartbeat` record (mobile POC spec §4.1) that hydration
-    /// stores in `slice_records`; nil = never seen. Negative when the desktop
+    /// stores in `slice_records`, its stamp moved forward by a newer copy from
+    /// the mailbox (`mailbox_heartbeat_at`, #2771); nil = never seen, and a
+    /// mailbox stamp alone is never seen either. Negative when the desktop
     /// clock runs ahead of the phone's.
     ///
     /// Only `updated_at` is decoded, so no other field a newer Mac adds or
@@ -976,12 +978,12 @@ public final class ReplicaStore: Sendable {
     /// `updated_at`, or an envelope that does not open, reads as never seen
     /// (conservative) and is logged once. A locked keychain throws.
     public func heartbeatAge(now: Date = Date()) throws -> Duration? {
-        let row = try writer.read { db in
-            try Row.fetchOne(
+        let (row, mailboxStamp) = try writer.read { db in
+            (try Row.fetchOne(
                 db,
                 sql: "SELECT record_name, payload FROM slice_records WHERE plain_name = ?",
                 arguments: [HeartbeatPayload.recordName]
-            )
+            ), try Self.mailboxHeartbeatAt(db))
         }
         guard let row else { return nil }
         let payload: Data
@@ -995,7 +997,48 @@ public final class ReplicaStore: Sendable {
             noteUndecodableHeartbeat()
             return nil
         }
-        return .seconds(now.timeIntervalSince(stamp.updatedAt))
+        return .seconds(now.timeIntervalSince(max(stamp.updatedAt, mailboxStamp ?? stamp.updatedAt)))
+    }
+
+    /// The phone's one heartbeat read (#2771), from an ALREADY-OPEN database so it runs inside a ValueObservation
+    /// tracking closure: the DataZone heartbeat with `updatedAt` = the newer of its own stamp and the hub's mailbox
+    /// copy, its own kept in `dataUpdatedAt`; every other field is the DataZone record's. nil while the DataZone has no
+    /// heartbeat (a mailbox stamp alone invents none) and for a payload that does not decode (logged). A locked
+    /// keychain throws `KeyStoreError.locked`; an envelope that does not open throws its `EnvelopeError`.
+    public static func heartbeat(from db: Database, store: ReplicaStore) throws -> HeartbeatPayload? {
+        guard let payload = try store.payload(forRecordName: HeartbeatPayload.recordName, from: db) else { return nil }
+        var heartbeat: HeartbeatPayload
+        do {
+            heartbeat = try RelayCoder.makeDecoder().decode(HeartbeatPayload.self, from: payload)
+        } catch {
+            store.logger.warning("undecodable heartbeat skipped: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        if let mailboxStamp = try mailboxHeartbeatAt(db), mailboxStamp > heartbeat.updatedAt {
+            heartbeat.updatedAt = mailboxStamp
+        }
+        return heartbeat
+    }
+
+    /// Stores the stamp of the hub's heartbeat copy read from this phone's mailbox (#2771), only when newer than the
+    /// stored one, and in the same transaction bumps the `heartbeat` kind version so every screen observing that kind
+    /// re-reads. Writers: `RelayFeed.route` (the fetch end) and `RelayFeed.peekHeartbeat` (mid-pull), both on the
+    /// feed's actor; an older stamp, from either, is a no-op.
+    func noteMailboxHeartbeat(updatedAt: Date) throws {
+        try writer.write { db in
+            if let stored = try Self.mailboxHeartbeatAt(db), updatedAt <= stored { return }
+            try Self.upsertMeta(db, key: Self.mailboxHeartbeatKey, value: String(updatedAt.timeIntervalSince1970))
+            try Self.bumpKindVersions([SliceKind.heartbeat.rawValue], in: db)
+        }
+    }
+
+    /// `replica_meta` key: the newest stamp of the hub's heartbeat copy in this phone's mailbox (#2771), Unix seconds.
+    /// Never cleared: unlinking deletes the whole replica, and a stamp left behind only ages.
+    private static let mailboxHeartbeatKey = "mailbox_heartbeat_at"
+
+    private static func mailboxHeartbeatAt(_ db: Database) throws -> Date? {
+        let raw = try String.fetchOne(db, sql: "SELECT value FROM replica_meta WHERE key = ?", arguments: [mailboxHeartbeatKey])
+        return raw.flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
     }
 
     private func noteUndecodableHeartbeat() {
@@ -1096,8 +1139,8 @@ public final class ReplicaStore: Sendable {
         undecodableHeartbeatLogs.withLock { $0 }
     }
 
-    /// The one heartbeat field liveness needs.
-    private struct HeartbeatStamp: Decodable {
+    /// The one heartbeat field liveness needs; also the whole payload of the hub's mailbox copy (#2771).
+    struct HeartbeatStamp: Decodable {
         let updatedAt: Date
     }
 

@@ -32,8 +32,8 @@ public enum DesktopReachability: Equatable, Sendable {
 ///   another phone or hub is dropped and deleted; the phone's own controls
 ///   reflecting back are left for the hub. Controls are read whatever path the
 ///   actions take (ordered or legacy, contract point 6a),
-/// - `heartbeat` → ignored: the heartbeat lives in DataZone (mobile POC
-///   spec §4.1), so a relay-zone copy is never trusted for liveness,
+/// - `heartbeat` (the hub's copy, sealed hub → phone, #2771) → its stamp to
+///   `ReplicaStore.noteMailboxHeartbeat`; never deleted (the hub upserts it),
 /// - `device` → ignored (the phone's own link record; the Mac consumes it),
 /// - unknown kinds → logged once per kind and ignored.
 ///
@@ -281,6 +281,23 @@ public actor RelayFeed {
         return echoes
     }
 
+    // MARK: - Mid-pull heartbeat (#2771)
+
+    /// Takes the stamp of the hub's heartbeat copy from the relay changes already buffered past this feed's token,
+    /// before the fetch ends, so the phone sees the Mac alive while a long data-zone load still runs. Opens only the
+    /// copy (by its wire name) and moves no token: echoes, controls and uploads wait for the fetch's end
+    /// (`pollFresh`), which reads the copy again (an older stamp is a no-op). Any error — a locked keychain, a copy
+    /// in a pending or gone epoch, an undecodable stamp — ends the peek quietly: no wait mark, no park.
+    public func peekHeartbeat() async {
+        do {
+            guard let record = try await transport.heartbeatCopy(since: try store.relayToken()),
+                  let stamp = decode(ReplicaStore.HeartbeatStamp.self, from: record) else { return }
+            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt)
+        } catch {
+            logger.debug("heartbeat peek skipped: \(String(describing: error), privacy: .public)")
+        }
+    }
+
     // MARK: - Waiting for a keybox (relay client Phase 5)
 
     /// A record of the batch waits for a keybox: the first sighting is recorded; past `keyboxWaitCap` the feed parks
@@ -378,10 +395,11 @@ public actor RelayFeed {
             let final = try await outbox.applyEcho(action)
             return Routed(echoes: 1, appliedEcho: action.status == .applied, delete: final ? Self.delete(record) : nil)
         case .heartbeat:
-            // Kept for wire compatibility only. The heartbeat lives in
-            // DataZone (spec §4.1); RelayZone is writable by a share
-            // participant, so a relay-zone heartbeat never proves liveness.
-            break
+            // The hub's copy of its stamp (#2771). It reaches here only sealed hub → phone under this phone's key
+            // (SecureTransport drops a plaintext one), so no share participant can write it. Only the stamp is taken;
+            // the record stays in the mailbox (the hub upserts it).
+            guard let stamp = decode(ReplicaStore.HeartbeatStamp.self, from: record) else { break }
+            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt)
         case .device, .hello:
             // The phone's own link record (or its sealed hello) reflecting back; the Mac is its
             // consumer and answers through the `device_grant` slice / the keybox.

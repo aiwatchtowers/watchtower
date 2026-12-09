@@ -7,8 +7,8 @@ import XCTest
 /// RelayFeed contract: the phone's SINGLE relay consumer (Plan 4 decision 3).
 /// It owns the persisted relay token and fans records out in-process —
 /// action echoes → ActionOutbox (own still-pending enqueues skipped). A
-/// relay-zone heartbeat is ignored: liveness comes from the DataZone
-/// heartbeat only (mobile POC spec §4.1). Unknown kinds and undecodable payloads are logged and skipped; the token
+/// plaintext relay-zone heartbeat is ignored; the hub's sealed copy only
+/// moves the DataZone heartbeat's stamp forward (#2771). Unknown kinds and undecodable payloads are logged and skipped; the token
 /// always advances at batch end (never wedge) with the replica's monotonic
 /// stale-batch drop.
 final class RelayFeedTests: XCTestCase {
@@ -175,9 +175,11 @@ final class RelayFeedTests: XCTestCase {
     // MARK: - Heartbeat: DataZone only
 
     func testRelayZoneHeartbeatIsIgnored() async throws {
-        // RelayZone is writable by a share participant, so a heartbeat there
-        // must never prove liveness. A plaintext one never opens: SecureTransport
-        // drops it before the feed, and the token still advances.
+        // RelayZone is writable by a share participant, so a plaintext heartbeat
+        // there must never prove liveness: it never opens, SecureTransport drops it
+        // before the feed, and the token still advances. Only the hub's copy sealed
+        // hub → phone under this phone's key is taken (#2771,
+        // `testSealedRelayHeartbeatStoresTheStamp`): no participant holds that key.
         let f = try makeFixtures()
         let legacy = try CloudRecordFactory.record(for: HeartbeatFixtures.minimal(updatedAt: base), modifiedAt: base)
         try await f.inner.save([
@@ -709,5 +711,129 @@ final class RelayFeedTests: XCTestCase {
 
         await gate.open()
         await fulfillment(of: [finished])
+    }
+
+    // MARK: - The hub's heartbeat copy in the mailbox (#2771)
+
+    /// The hub's copy as the Go hub seals it: h2p to the paired phone, kind and plain name `heartbeat`, payload
+    /// `{"updated_at": …}`, under `wireName` (the phone's `heartbeatCopyWireName()`).
+    private func sealedHeartbeatCopy(
+        wireName: String, updatedAt: Date, epoch: UInt32 = 1, seq: UInt64 = 90
+    ) throws -> CloudRecord {
+        let payload = Data("{\"updated_at\":\(Int(updatedAt.timeIntervalSince1970))}".utf8)
+        let frame = InnerFrame(kind: RelayRecordKind.heartbeat.rawValue, id: "heartbeat", payload: payload)
+        let envelope = try EnvelopeSealer.sealSymmetric(
+            frame, envelopeClass: .relayToPhone,
+            key: try TestE2E.hub(epoch: epoch).relayKey(.hubToPhone, deviceID: TestE2E.deviceID, epoch: epoch),
+            hubID: TestE2E.hubID, senderID: TestE2E.hubID, epoch: epoch, seq: seq,
+            context: EnvelopeContext(zone: .relay, wireName: wireName), signer: nil)
+        return CloudRecord(recordName: wireName, zone: .relay, kind: WireKind.envelope, modifiedAt: updatedAt, payload: envelope)
+    }
+
+    private func copyName(_ transport: SecureTransport) async throws -> String {
+        let name = try await transport.heartbeatCopyWireName()
+        return try XCTUnwrap(name)
+    }
+
+    private func mergedUpdatedAt(_ store: ReplicaStore) throws -> Date? {
+        try store.reader.read { db in try ReplicaStore.heartbeat(from: db, store: store)?.updatedAt }
+    }
+
+    func testSealedRelayHeartbeatStoresTheStamp() async throws {
+        let f = try makeFixtures()
+        try hydrateHeartbeat(f.store, updatedAt: base)
+        let name = try await copyName(f.transport)
+        try await f.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: base.addingTimeInterval(600))])
+
+        let routed = try await f.feed.pollOnce()
+
+        XCTAssertEqual(routed, 0, "a heartbeat is no echo")
+        XCTAssertEqual(try mergedUpdatedAt(f.store), base.addingTimeInterval(600))
+        XCTAssertEqual(try f.store.heartbeatAge(now: base.addingTimeInterval(660)), .seconds(60))
+        XCTAssertEqual(try f.store.relayToken(), CloudChangeToken(value: 1), "the token moves past it")
+        let mailbox = try await f.inner.changes(in: .relay, since: nil).changed.map(\.recordName)
+        XCTAssertEqual(mailbox, [name], "the copy stays in the mailbox: the hub upserts it")
+    }
+
+    /// The pull is cut off after the copy's page (background, a failed pull): the peek stored the stamp and moved no
+    /// token, so the next fetch reads the copy again, routes the echo beside it, and an older stamp changes nothing.
+    func testPeekHeartbeatKeepsTheTokenAndANewerStamp() async throws {
+        let f = try makeFixtures()
+        try hydrateHeartbeat(f.store, updatedAt: base)
+        try await f.hub.save([try await appliedEcho(f)])
+        let name = try await copyName(f.transport)
+        try await f.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: base.addingTimeInterval(600))])
+
+        await f.feed.peekHeartbeat()
+
+        XCTAssertEqual(try mergedUpdatedAt(f.store), base.addingTimeInterval(600), "the Mac reads alive mid-pull")
+        XCTAssertNil(try f.store.relayToken(), "the peek never moves the token")
+        XCTAssertEqual(try f.store.pendingActions().count, 1, "echoes wait for the fetch's end")
+
+        // A later peek stored a newer stamp; the fetch end re-reads the older copy: a no-op.
+        try f.store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(900))
+        let routed = try await f.feed.pollOnce()
+
+        XCTAssertEqual(routed, 1)
+        XCTAssertTrue(try f.store.pendingActions().isEmpty)
+        XCTAssertEqual(try mergedUpdatedAt(f.store), base.addingTimeInterval(900), "the newer stamp stays")
+        XCTAssertNotNil(try f.store.relayToken())
+    }
+
+    func testPeekHeartbeatOnLockedKeysChangesNothing() async throws {
+        let f = try makeFixtures()
+        try hydrateHeartbeat(f.store, updatedAt: base)
+        let name = try await copyName(f.transport)
+        try await f.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: base.addingTimeInterval(600))])
+
+        f.keys.isLocked = true
+        await f.feed.peekHeartbeat()
+        f.keys.isLocked = false
+
+        XCTAssertEqual(try mergedUpdatedAt(f.store), base, "no stamp stored")
+        XCTAssertNil(try f.store.relayToken())
+        XCTAssertNil(try f.store.relayWaitSince(), "no wait mark")
+        XCTAssertNil(try f.store.relayFeedParkedSince(), "no park")
+
+        // The fetch end routes the copy as usual once unlocked.
+        _ = try await f.feed.pollOnce()
+        XCTAssertEqual(try mergedUpdatedAt(f.store), base.addingTimeInterval(600))
+    }
+
+    /// A copy sealed in an epoch the phone will never hold is dropped and reported, and never queues the unechoed
+    /// actions again (`requeueUnechoedAfterDrop` is for a lost echo or `resend_from`).
+    func testGoneEpochHeartbeatDoesNotRequeueActions() async throws {
+        let rig = try await OrderedRig.make()
+        try EphemeralLink.make(rig.keys, epochs: [2, 3])
+        try await rig.insert()
+        _ = try await rig.outbox.flush()
+        let before = await rig.recorder.conditionalSaves.count
+        let name = try await copyName(rig.phone)
+        try await rig.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: OrderedRig.base, epoch: 1)])
+
+        _ = try await rig.feed.pollOnce()
+        await rig.outbox.drain()
+
+        let after = await rig.recorder.conditionalSaves.count
+        XCTAssertEqual(after, before, "no resend of the unechoed action")
+        XCTAssertEqual(try rig.rows().map(\.delivery), [.sent])
+        XCTAssertNotNil(try rig.store.relayToken(), "the feed moves on")
+        XCTAssertNil(try rig.store.relayWaitSince())
+    }
+
+    /// The route moved to CloudKit (or the hub stopped): no new copy comes, and the stored stamp only ages — it never
+    /// keeps a gone Mac online past its own last heartbeat.
+    func testMailboxStampNeverOutlivesItsOwnAge() async throws {
+        let f = try makeFixtures()
+        try hydrateHeartbeat(f.store, updatedAt: base)
+        let name = try await copyName(f.transport)
+        let stamp = base.addingTimeInterval(600)
+        try await f.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: stamp)])
+        _ = try await f.feed.pollOnce()
+
+        XCTAssertTrue(f.feed.isDesktopReachable(now: stamp.addingTimeInterval(30 * 60)))
+        XCTAssertFalse(f.feed.isDesktopReachable(now: stamp.addingTimeInterval(40 * 60)))
+        _ = try await f.feed.pollOnce()
+        XCTAssertFalse(f.feed.isDesktopReachable(now: stamp.addingTimeInterval(40 * 60)), "a re-read copy adds no time")
     }
 }
