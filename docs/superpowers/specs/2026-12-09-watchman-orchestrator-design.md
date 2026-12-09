@@ -1,0 +1,227 @@
+# Watchman v2 — the project console (orchestrator)
+
+Target #2731, umbrella #2729 «Вочмен v2» (`feature/watchman-v2`). Siblings: #2730 product/project settings (`2026-12-08-watchman-settings-design.md`), #2732 the Watchman mode inside a session (`2026-12-09-watchman-mode-design.md`).
+Approved mockup: `docs/design/mockups/watchman-orchestrator/index.html` (ask #2263).
+
+## 1. What it is
+
+Today Watchman has no working surface: it can only be configured, its journal sits in the Inbox, and nothing lets the owner ask "what is going on in this project" or steer sessions from one place. This spec gives each workbench a **Watchman tab** — the project's console:
+
+- a short **Now** paragraph about the whole project;
+- one **feed**: what each session's Watchman decided (folded per session), the coach's suggestions for this project, and the owner's conversation with the **orchestrator** — a chat that reads the whole project and acts on it: starts, stops, restarts and messages sessions, hands a session to the Watchman or takes it back, moves targets, edits the project setup;
+- a **Project setup** page behind a gear: the task workflow (session instructions, target procedure, `workflow.md`), the board columns, and the project's Watchman switches.
+
+The same tab exists on the iPhone, over the relay.
+
+## 2. Decisions
+
+| # | Decision | Source |
+|---|---|---|
+| D1 | The orchestrator acts by itself — no confirmation cards — inside a turn the owner's message started. Hard limits still block (merge into main, push to main, tag, release, TestFlight, outward messages). Tools that reach other people stay `ask` (AGENT-03). | ask #2230 «Всё сам» |
+| D2 | It acts only on the owner's command; it has no background initiative. Project autonomy stays the twin's (autofinish, drive). | ask #2230 |
+| D3 | The summary is one paragraph for the project; per-session rows are not repeated (the sessions panel on the left already shows them). | ask #2230, #2258→#2260 |
+| D4 | The owner always wins; the orchestrator (owner's command) outranks the autonomous twin. | ask #2230 |
+| D5 | The chat runs in the Go chat stack (no shell, no file writes), the same conversation on the Mac and the iPhone. | ask #2233 «A» |
+| D6 | One chat per project. | ask #2233 |
+| D7 | An ask the orchestrator answers on the owner's command is never a learning source for the twin. | ask #2233 «Нет» |
+| D8 | Each turn gets the fresh project state; history older than 14 days is deleted; a Clear button empties the chat. | ask #2253 |
+| D9 | The orchestrator hands a session to the Watchman and takes it back by itself; WATCHMAN-04 and AGENT-07 are amended for it (§8). | ask #2236 «Сам, правим контракт» |
+| D10 | Placement: the workbench header capsule becomes **Session \| Board \| Watchman**, the tab opens in the centre pane; the sessions panel and the asks panel stay. Files leaves the capsule: a file tab appears only while a file is open and closes with ✕. | owner, ask #2260 |
+| D11 | Structure: the feed is the main screen; the gear opens **Project setup**. | ask #2260 |
+| D12 | Into the console move: Agent Settings whole (it becomes Project setup), board column editing, the Watchman journal (out of the Inbox; the Inbox keeps only "waiting for you"), the coach's project suggestions. | ask #2260 |
+| D13 | The chat edits the project setup on command at once, with an undo line in the feed. Product-level settings (global instructions, hard limits) are never touched from the chat. | ask #2260 |
+| D14 | On the phone the setup is read-only in v1; the feed and the chat are full. | ask #2260 (recommendation, not objected) |
+| D15 | With the project's Watchman `enabled = off` the console and its chat keep working; `enabled` stops only the twin and its actions. | #2730 D7 |
+
+## 3. Scope boundaries
+
+- **#2730 owns** the settings storage (`watchman_product_settings`, `watchman_project_settings`, migration 00222), `db.WatchmanEffectiveSettings`, `db.SetWatchmanProjectSetting` (returns the previous value; empty value = inherit), the CLI/tower commands, the product tab in Settings, and the self-contained view `WatchmanProjectSettingsSection(workbenchID:)`. The key list is #2730's (ask #2270 may shrink it); this spec never hard-codes keys — the chat tool takes the list from #2730's package.
+- **#2732 owns** goals and criteria (`internal/watchmangoal`, migration 00224), the session's Watchman view, the per-goal chat (`context_type = 'watchman_goal'`), and the arming side-effects (`watchmanact.SyncArming`).
+- **This spec owns** the Watchman tab, the orchestrator chat and its tools, the Now paragraph, the feed, the Project setup page (mounting #2730's section), the header change, the Inbox journal move, the phone segment, and the WATCHMAN-04/AGENT-07 amendment with its guards. Migration **00223**.
+
+## 4. Mac UI
+
+Built from the design kit (`docs/design/desktop-style-guide.md`); each new screen is registered in `DesignShotCatalog`.
+
+### 4.1 Header
+
+`WorkspacePane` and `WorkspaceView` (`WatchtowerCore/Services/WorkspaceLayout.swift`) gain `watchman`. `WorkbenchHeaderControls.tabs` draws Session, Board, Watchman as `KitStripToggle`s. `.files` stays a view but leaves the capsule: while `codeFiles` holds an open file the capsule shows one more toggle with the file's name and ✕; ✕ closes the open files and returns to the previous view. An unknown stored pane still decodes to `.default`, so an old layout holding `.files` with no open file opens Session.
+
+### 4.2 The tab
+
+A `KitPaneStrip` under the header: Watchman state (`on`/`off` from `WatchmanEffectiveSettings`), the count of sessions handed to it, the merge setting, and **⚙ Project setup**. Below, a centred column (max 760 pt):
+
+1. **Now** card — paragraph, its time and trigger ("14:02, after #58 finished"), a **Refresh** button. Stale or failed → a banner line under it (§7).
+2. **Feed**, newest at the bottom, days folded except today ("▸ Yesterday · 14 events, 3 messages"):
+   - **Session group** — one per session with Watchman activity in the window: dot, `#id title`, one-line summary, time span; expands to its items. Items come from `watchman_items` (the twin's journal) and `session_decisions` with `decided_by = 'watchman'`. An *unsure* finished decision shows **OK** / **Correct…** — the same feedback write as the Inbox journal today (`WatchmanFeedbackQueries`), so WATCHMAN-03's journal source keeps reading it. A parked item shows "parked — <reason>" and **Open session**.
+   - **Coach card** — an open `coach_proposals` row with `workbench_id` = this workbench: title, why, **Accept** / **Decline** (the existing owner gestures, `cmd/coach.go accept|decline` through the Desktop).
+   - **Owner message** bubble and the orchestrator's **answer**.
+   - **Action line** under an answer, one per tool call: ✓ / ⊘ refused / ✗ failed / … queued, a bold verb phrase, links (**Open #62** switches to the Session view on that session), and **undo** where §6.3 allows. A setup edit shows a one-line diff.
+3. **Composer** at the bottom: "Ask about the project, nudge a session, change the setup…", attachments off, ⌘↩ sends.
+
+### 4.3 Project setup
+
+A `WorkbenchPageScreen.projectSetup` replaces `agentSettings` (`WorkbenchesViewModel+PageScreen.swift`): `openAgentSettingsScreen` is renamed `openProjectSetup` and every caller (the ⋯ menu "Agent Settings…" becomes "Project Setup…", the gear) opens it. Sections, top to bottom:
+
+- **Workflow** — today's `AgentSettingsScreen` content moved as is: methodology, "Your instructions — this workbench" (session instructions, target procedure, preview sheet), the automations section, the `workflow.md` row.
+- **Board** — the column editor moved from the Kanban header (`WorkbenchBoardViewModel+Columns`): name, status, description, drag order, add, hide. The board keeps only dragging cards; its header gets a "Columns…" link to this section.
+- **Watchman** — #2730's `WatchmanProjectSettingsSection(workbenchID:)`, then **Project goal** (edits `watchman_instructions` scope `workbench`), then a link "Hard limits, sleep window, defaults → Settings → Watchman".
+
+✕ in the strip returns to the feed.
+
+### 4.4 Inbox and Home
+
+`WatchmanJournalView` leaves the Inbox action strip; the Inbox keeps the **WAITING FOR YOU** cards (parked twin items) — they are owner actions. The Home Watchman tile opens the Watchman tab of the workbench with the newest activity.
+
+## 5. iPhone UI
+
+`WorkbenchView.Segment` gains `watchman` (always shown). It renders the same Now card, feed and composer from the hub slice `orchestrator_feed` and the chat kinds (§6.6). The navigation bar's ⚙ opens **Project setup** read-only: instructions and procedure as text, columns as a list, Watchman settings as values, and the line "Change it on the Mac or ask the Watchman in the chat". With the Mac away the feed shows the hub's "last seen" banner and a sent message shows "Waiting for your Mac — sent when it wakes" (the relay queue, as for every phone action).
+
+## 6. Go
+
+### 6.1 The chat
+
+- A conversation with `context_type = 'orchestrator'`, `context_id = <workbench id>`, `project_id = <workbench id>`; created on first use, one per workbench (`chatstore` lookup by context; a unique partial index in 00223 keeps it single).
+- A turn runs the **compose route** (the Inbox Tune precedent): `watchtower ai query --persist --compose orchestrator --conversation N --context-type orchestrator --context-id <wb> --tools chat --surface orchestrator --prompt-stdin`. One process per turn: the system prompt is built per turn, so the **fresh project state** (D8) needs no extra machinery, and the warm pool (CHAT-03) is not touched. #2732 adds `watchman_goal` to the same route. Both use one registry, agreed with #2732 and introduced by whichever task reaches the umbrella first: `composeKinds map[string]composeKind` in `cmd/ai_query_compose.go` (`Surface`, `ContextID(ctx, d, conv)`, `NotThisKind error`, `Compose(…) (system, prompt, err)`); `checkQueryCompose` requires `--compose` ∈ the registry, `--surface == kind.Surface`, `--context-type ==` the key, and refuses `--read-folder*` for every kind; the hub keeps one set of compose kinds keyed by the payload's `context_type` (no new `tune_*`-style kinds). The `TestTune*` and compose tests stay green unedited. The orchestrator row: `Surface = "orchestrator"`, `ContextID` = the workbench id, `Compose` = `orchestrator.SystemPrompt(Brief)` + the replay.
+- The compose turn lock already serialises turns of one conversation: a second send while a turn runs is refused `turn_running` (Mac: composer disabled; phone: "a turn is running").
+- Model: the chat tier of the owner's provider (`chat` routing), so `provider-fallback` applies. Owner-started (`aiconsent.WithOwnerStarted`), so it runs with background AI paused.
+- **Prompt** (`internal/orchestrator/prompt.go`, `orchestrator.SystemPrompt(state)`): role (the owner's project console; act only on the owner's message; one action per verb asked; never guess a session — ask back), the hard-limit list, and the **state brief** `orchestrator.Brief(ctx, d, wb)` clipped to 12 KiB: project goal, the project's Watchman settings, sessions (id, title, target, state, waiting ask, armed, goal N/M from `watchmangoal.GoalBoard`), open asks, the last 20 twin items, board columns with target counts. Data inside the brief is fenced as data (prompt-injection hygiene: session titles and ask text are untrusted).
+- **History**: the existing replay (`chat.ReplayFromDB`, 24 000 runes). Retention: a daemon mechanical phase deletes orchestrator messages older than 14 days (`DeleteOrchestratorHistoryBefore`); **Clear** (tower command `orchestrator.clear`, Mac menu in the strip, phone ⋯) deletes all messages of the conversation. Action rows in `agent_actions` stay (they are the audit).
+- `chatengine` list/feed and the main chat sidebar keep `context_type IS NULL`: the orchestrator chat never appears among main chats (`TestChatHandlers_DiscussChatIsNotFound` and `TestConversationOps_MainChatsOnly` stay as they are).
+
+### 6.2 Tools (surface `orchestrator`)
+
+New surface `orchestrator` in `tools.ChatSurfaces()`, `testdata/chat_surfaces.txt` and Swift `AssistantToolSurface`; `cmd/ai_session.go` and `chat.BuildSystemPrompt` keep refusing it (it has no session-pool prompt); `chat.ActionsContract` gains its case (pinned `testdata/actions_contract_orchestrator.txt` + Swift twin). Every tool is bound to the conversation's workbench (no `workbench_id` argument accepted). Package `internal/orchestrator` (tool bodies) — it imports `watchmangoal`, `sessionstart`, `sessionmsg`, `db`; never `internal/watchman` acting code (WATCHMAN-06 untouched).
+
+| Tool | Kind | Does | Undo |
+|---|---|---|---|
+| read tools: `list_sessions`, `get_agent_session`, `list_targets`, `get_target`, `workbench_board`, `list_asks`, `get_ask`, `search_knowledge` | read | today's tools, mounted on this surface with the workbench bound | — |
+| `start_session` | write | `sessionstart.Start` on a target (or a free prompt) in the workbench; optional `watchman: {goal, criteria}` → `watchmangoal.HandOver` right after | stop is not undo; the line links the session |
+| `stop_session` | write | `sessionstart.Stop` | — |
+| `restart_session` | write | stop, then start the same target with the same place (the stall-restart path, `watchmanact`'s `StartSessionIn`) | — |
+| `message_session` | write | `sessionmsg` delivery with sender `orchestrator` (no agent session): typed when the agent can take a line, never over the owner's typing | — |
+| `hand_over` / `take_back` | write | `watchmangoal.HandOver` / `TakeBack` with `Origin = "orchestrator"`, `Deps{DB, ArmedRoots, Sync}` closures; `SyncResult` warnings shown on the action line | `TakeBack` / `UndoTakeBack` |
+| `set_goal` | write | `watchmangoal.Set` with `By = "orchestrator"` and the revision read from `GoalBoard`; `ErrStale` → re-read once and retry, then tell the owner; `ErrDuplicateCriterion` → its text | previous goal via `Set` with the new revision |
+| `move_target` | write | status and board column (`db.SetTargetColumnTx` + the status update the board uses) | previous status/column |
+| `set_instructions` | write | `field: session \| procedure`, whole text; `db.SwapWorkbenchInstruction(before, body)` | swap back if unchanged since |
+| `set_board_columns` | write | whole column set; new `db.ReplaceBoardColumnsIf(projectID, before, in)` (compare-and-replace) | replace back if unchanged since |
+| `set_watchman_setting` | write | `db.SetWatchmanProjectSetting(wb, key, value)`, keys from #2730's list | set back to `prev` |
+| `set_project_goal` | write | `db.SetWatchmanInstruction("workbench", wb, text)` | previous text |
+| `answer_ask` | write | answers an open ask of the workbench through `askanswer.Answerer` (CAS on `status = 'open'`); its applied `agent_actions` row (`tool = 'answer_ask'`, `surface = 'orchestrator'`, the ask id in `args_json`) is the marker the learning sources read | — |
+| `undo` | write | undoes one earlier action of this conversation (§6.3) | — |
+
+Not on this surface: shell, file write, merge/push/release/TestFlight, product settings (`owner_instructions`, `watchman_extra_limits`, product keys), `coach accept|decline` (owner buttons in the feed), arming of another workbench's sessions.
+
+**Trust.** Migration 00223 seeds `tool_trust (tool, 'orchestrator', 'execute')` for the write tools above (`INSERT OR IGNORE`); `TrustSurfaces` gains `orchestrator`. External tools on this surface resolve `ask` as everywhere (AGENT-03). Every call is an `agent_actions` row with `surface = 'orchestrator'`, `context_type`/`context_id` set.
+
+**Hard limits.** The tool set has no path to them; `answer_ask` and `message_session` run the text through `watchman.AskParkedBy` / `CheckLimits`' outward and main_ref rows and refuse with the limit's reason (⊘ line). A session the orchestrator starts gets the same guard hooks as any session.
+
+### 6.3 Undo
+
+Table `orchestrator_undo (action_id INTEGER PRIMARY KEY REFERENCES agent_actions(id) ON DELETE CASCADE, kind TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL, undone_at TEXT)` (00223), written in the same transaction as the tool's write. `undo` (tool) and `orchestrator.undo` (tower command, the feed's **undo** link) apply `before` only if the current value still equals `after` (compare-and-set); otherwise ⊘ "changed after — not undone". An undo is itself an action row; `undone_at` is set by CAS so two undos of one action do one write.
+
+### 6.4 The Now paragraph
+
+Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, trigger TEXT NOT NULL, built_at TEXT NOT NULL, error TEXT, error_at TEXT)` (00223).
+
+- **Rebuild on event**, not on a timer: a session started or finished, an ask opened or answered, a twin item finished, a target status change. The daemon marks the workbench dirty; a mechanical sweep rebuilds dirty workbenches at most once per 5 minutes each, via `orchestrator.BuildNow` (light tier, input = `Brief`, ≤ 600 chars out).
+- It is a **background** model call: behind `aiPhase` (background AI consent). Paused → no rebuild, the card shows the last paragraph with "paused".
+- **Refresh** is an owner gesture (tower command `orchestrator.now_refresh`, `WithOwnerStarted`) and rebuilds at once.
+- The writer is one: `BuildNow`'s single upsert (`ON CONFLICT(workbench_id) DO UPDATE`). A failed build keeps `body`, sets `error`/`error_at`.
+
+### 6.5 The feed (read model)
+
+`orchestrator.Feed(ctx, d, wb, since)` merges, newest last: chat messages and their action rows; twin items and watchman decisions grouped per session per day; open coach proposals for the workbench. The Mac reads the same tables through GRDB (`OrchestratorFeedQueries`), observing them; the phone gets it from the hub slice.
+
+### 6.6 Tower and hub
+
+- Tower commands (registered in `internal/tower/commands`, `make gen-interface`): `orchestrator.feed`, `orchestrator.now_refresh`, `orchestrator.undo`, `orchestrator.clear`, `orchestrator.setup` (read: instructions, procedure, columns, Watchman settings, goal).
+- Hub: slice `orchestrator_feed` (per workbench, pushed on the same events that dirty Now plus chat writes); chat turns over the shared compose kinds keyed by `context_type` (§6.1); `chat_turn` stays in `NonIdempotentKinds`, so a resent turn after a lost ack is not run twice.
+
+## 7. Failures
+
+| Path | Failure | Behaviour | Test |
+|---|---|---|---|
+| Chat turn | provider limit / error | the turn ends with the error line; no tools ran after the error; composer enabled | `TestOrchestratorTurn_ProviderErrorEndsCleanly` |
+| Tool call | Watchtower (daemon/Desktop) dies mid-call | the `agent_actions` row is left `executing`; at the next start a sweep settles `executing` orchestrator rows older than the start as `failed` "Watchtower restarted during the call"; the line shows ✗ and **Try again** (sends the same command as a new turn) | `TestOrchestratorActions_ExecutingSettledAfterRestart` |
+| `start_session` | crash after the session row, before spawn | `sessionstart`'s own recovery marks it failed; the feed shows the session failed; no retry by itself | `TestOrchestratorStart_CrashBeforeSpawnIsFailed` |
+| `hand_over` | `SyncArming` fails after commit | arming is committed; the line shows `SidecarError`/`HooksWarning`; the next daemon cycle re-syncs (#2732) | `TestOrchestratorHandOver_SyncWarningShown` |
+| `message_session` | the target session stopped | `sessionmsg` reports not delivered; ⊘ "#59 is not running" | `TestOrchestratorMessage_StoppedSessionRefused` |
+| `message_session` | the owner is typing in that terminal | queued; … "Queued for #59 — after your line"; delivered later | `TestOrchestratorMessage_QueuedWhileOwnerTypes` |
+| Now build | model error / paused | old body kept, `error` set / "paused"; banner on the card; feed stays live | `TestOrchestratorNow_FailureKeepsBody`, `TestOrchestratorNow_PausedSkips` |
+| Phone | Mac away | relay queue; banner "last seen"; turn runs when the Mac wakes; a duplicate delivery is dropped by `NonIdempotentKinds` | `TestOrchestratorFeedSlice_MacAway` (hub) |
+| Undo | value changed since | CAS fails, nothing written, ⊘ line | `TestOrchestratorUndo_ChangedSinceRefused` |
+| Retention sweep | crash mid-delete | one `DELETE … WHERE created_at < ?` statement; rerun is idempotent | `TestOrchestratorRetention_Idempotent` |
+| Migration 00223 | fails mid-way | additive tables + `INSERT OR IGNORE`, one goose transaction | schema goldens |
+
+## 8. Races and writers
+
+| Data | Writers | Who wins |
+|---|---|---|
+| `watchman_arming` | owner (Desktop/CLI/phone), orchestrator, #2730's `enabled = off` take-back-all | one transaction each (#2732); last committed wins; owner and orchestrator are both the owner (D4); `armed_by` tells them apart |
+| goal + criteria | owner UI, goal chat, orchestrator, judge | `Revision` CAS (#2732); the stale writer re-reads |
+| session/procedure instructions | Project setup, Settings, orchestrator, coach accept | `SwapWorkbenchInstruction(before, …)`: the stale writer gets "changed meanwhile" |
+| board columns | Project setup, orchestrator | `ReplaceBoardColumnsIf(before, …)` |
+| project Watchman settings | Project setup, CLI, orchestrator, phone (read-only in v1) | last write wins (all are the owner); undo CAS protects an undo from overwriting a newer value |
+| an open ask | owner, twin, orchestrator `answer_ask` | `status = 'open'` CAS (WATCHMAN-02): first stored answer wins; the twin loses to both |
+| a session's input | owner typing, `message_session`, twin | `sessionmsg` never types over the owner; the orchestrator's line waits |
+| target status/column | board drag, agents' `update_target`, orchestrator | last write wins (existing behaviour); the feed shows the result |
+| `orchestrator_now` | the sweep, Refresh | one upsert; the later build wins |
+| chat turns | Mac and phone at once | compose turn lock: the second is refused `turn_running` |
+
+**Contract amendments (D9).**
+
+- **WATCHMAN-04** — arming writers become: the owner verbs (`watchman arm|disarm`, refused under an AI agent's markers) **and** the orchestrator surface's `hand_over`/`take_back`/`start_session` with `watchman`, which run only in a compose turn of an `orchestrator` conversation whose last user message is the owner's, with `armed_by = 'orchestrator'`. Nothing else arms. Guards:
+  - `TestWATCHMAN04_NothingActsOnUnarmedSession` — unchanged.
+  - `TestWatchmanArm_RefusedUnderAgent` — unchanged.
+  - new `TestWATCHMAN04_OrchestratorArmsOnlyInOwnerTurn` — the tool refuses with no conversation, with another context type, on the `project`/`main`/`target` surfaces, and when the turn's last user message is not the owner's.
+  - new `TestWATCHMAN04_OrchestratorToolsNotOnSessionMCP` — `mcp --surface project` (terminal sessions) and automation surfaces never list an orchestrator write tool.
+- **AGENT-07** — "only the owner approves" stays for `actions approve|apply|trust`; amended: the `orchestrator` surface's write tools are `execute` by the 00223 seed, which a migration writes, not an agent; `actions trust <tool> --surface orchestrator` stays an owner verb. Guards:
+  - the existing `TestAgent07_*` — unchanged.
+  - new `TestAgent07_OrchestratorTrustIsSeedOnly` — 00223 seeds exactly the listed tools, and `actions trust … orchestrator` under agent markers is refused.
+- **WATCHMAN-03** — unchanged; new `TestWATCHMAN03_OrchestratorAnswerIsNotASource` pins D7 (an ask with an applied orchestrator `answer_ask` action is left out of the `ask` source; no `owner_asks` rebuild).
+
+Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
+
+## 9. Guard tests touched
+
+| Test | Fails? | Fix |
+|---|---|---|
+| `internal/tools/surfaces_test.go` `TestChatSurfaces_MatchSharedFixture`, `TestChatSurfaces_PinnedOrder` | yes | add `orchestrator` to `ChatSurfaces()` and `testdata/chat_surfaces.txt` |
+| Swift `AssistantToolSurfaceTests` (2 methods) | yes | add the case; the test reads the same fixture |
+| `cmd/mcp_test.go` `TestMCPChatOptions_NoChatSurfaceBindsDirectApply` | likely | the orchestrator surface does not bind `DirectApply` (it uses seeded trust), so it passes if the binding is built that way; the test is extended to list the surface |
+| `TestSchemaGolden`, `TestDesktopTestSchema`, `TestAllTablesExist` | yes | regenerate with `-update`; add `orchestrator_now`, `orchestrator_undo` |
+| `gen-interface-check`, `TestEveryRegisteredTypeHasAGolden` | yes | `make gen-interface` + goldens for the five commands |
+| `registry_test.go` / `registry_automation_test.go` `TrustSurfaces` literals | yes | add `orchestrator` to the expected lists |
+| `actions_contract_*` text pins + Swift twin | yes (new case) | new pinned file `actions_contract_orchestrator.txt` |
+| `TestChatHandlers_DiscussChatIsNotFound`, `TestConversationOps_MainChatsOnly` | no | unchanged; a positive test beside them: an orchestrator conversation is reachable through its compose route |
+| `workbench_sessions_test.go` / `workbench_messages_test.go` refusals outside a terminal | no | unchanged; the orchestrator has its own tools |
+| `TestWATCHMAN06_NoActingImports` | no | `internal/orchestrator` is not under `internal/watchman` |
+| `TestWATCHMAN02_TwinNeverOverwritesOwnerAnswer` | no | `answer_ask` uses the same Answerer CAS |
+| `TestChat03_AdmitNeverExceedsTheBound` | no | compose route is outside the pool |
+| `TestBGAI01_EveryDaemonSpawnSetsOrigin`, `TestModelCommands_*` | maybe | the Now sweep runs in-daemon behind `aiPhase`; `ai query --compose orchestrator` is already a listed model command path |
+| Inbox journal view tests (`WatchmanJournalViewModel` tests) | yes | they move with the view to the console; the WATCHMAN-03 feedback test (`WatchmanFeedbackQueriesTests`) stays unchanged |
+| TestProj23 delivery, TestFeed05 phone slice tests | no | new slice gets its own tests |
+
+## 10. Migration 00223
+
+`00223_watchman_orchestrator.sql`: `orchestrator_now`, `orchestrator_undo`, the unique partial index `ON chat_conversations(context_id) WHERE context_type = 'orchestrator'`, the `tool_trust` seed. Mirrored into `schema.sql`; Down drops the tables, the index and the seeded rows.
+
+## 11. Promises → tests
+
+| Promise | Test |
+|---|---|
+| tab placement, file tab only while a file is open | `WorkspaceLayoutTests.testWatchmanPane`, `testFilesTabOnlyWithOpenFile` |
+| Project setup replaces Agent Settings and mounts #2730's section | `ProjectSetupScreenTests` + design shot |
+| feed merges chat, actions, twin items, coach | `TestOrchestratorFeed_Merges`, `OrchestratorFeedQueriesTests` |
+| OK/Correct… in the console feeds WATCHMAN-03 | `WatchmanFeedbackQueriesTests` (unchanged) + `OrchestratorFeedViewModelTests.testOKWritesFeedback` |
+| Inbox keeps only waiting cards | `ActionStripTests.testNoJournalSection` |
+| fresh state each turn | `TestOrchestratorPrompt_BriefPerTurn` |
+| 14-day retention, Clear | `TestOrchestratorRetention_DeletesOlder`, `TestOrchestratorClear` |
+| tools act without a card, write `agent_actions` | `TestOrchestratorTools_ExecuteAndJournal` |
+| product settings refused | `TestOrchestratorTools_NoProductSettings` |
+| hard limits refused | `TestOrchestratorTools_HardLimitRefused` |
+| undo CAS | `TestOrchestratorUndo_*` |
+| Now rebuild on event, consent, Refresh | `TestOrchestratorNow_*` |
+| phone segment and read-only setup | `make mobile-test` `WorkbenchWatchmanSegmentTests` |
+| §7 failures, §8 contracts | the tests named there |
