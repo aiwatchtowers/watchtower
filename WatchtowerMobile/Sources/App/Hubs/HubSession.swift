@@ -353,7 +353,7 @@ final class HubSession {
     /// On route `.relay`: since when this session's fetches find the relay unanswered (nil while it answers), on the
     /// session's clock: the start of an outage for the side reader's 60 s rule (sim rule 12) and Now's banner.
     private(set) var relayUnansweredSince: Date?
-    @ObservationIgnored private let hydrator: ReplicaHydrator
+    @ObservationIgnored let hydrator: ReplicaHydrator
     @ObservationIgnored private let feed: RelayFeed
     @ObservationIgnored let uploader: RecordingUploader
     /// Open while the app is active: only then may the uploader re-send a
@@ -393,6 +393,10 @@ final class HubSession {
     /// An engine-run apply was skipped while a fetch waited on CloudKit:
     /// owed if that fetch fails before it hydrates.
     @ObservationIgnored private var applyOwed = false
+    /// `applyPulledPage`: one runs, pages stored meanwhile owe it a round, what it applied counts for the fetch's answer.
+    @ObservationIgnored var pageApplyRunning = false
+    @ObservationIgnored var pageApplyOwed = false
+    @ObservationIgnored var pageApplied = 0
     @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
     /// The boot's first fetch, begun as soon as the transport has started
     /// (`beginLaunchFetch`).
@@ -418,7 +422,7 @@ final class HubSession {
     @ObservationIgnored private(set) var adoption: Task<HeldAdoption, Never>?
     /// The boot (seed or engine start, first fetch, recovery) is done.
     @ObservationIgnored private(set) var isBootstrapped = false
-    @ObservationIgnored private var stopped = false
+    @ObservationIgnored private(set) var stopped = false
     /// The phone's key store for this hub (relay client Phase 5): the merge, the offer and the clear go through its
     /// `updateHubLink`. nil without device keys (the session seals nothing).
     @ObservationIgnored private let keyStore: (any PhoneKeyStore)?
@@ -932,6 +936,10 @@ final class HubSession {
                 await cloud.setEngineFetchedHandler { [weak self] in
                     Task { @MainActor in await self?.applyBuffered() }
                 }
+                // A relay pull's stored page, while the rest of a long backlog still downloads (#2758).
+                await cloud.setPageBufferedHandler { [weak self] in
+                    Task { @MainActor in await self?.applyPulledPage() }
+                }
                 // A launch into the background on the relay wants no socket: its fetches go over HTTPS, logging in when
                 // they must, and the first activation starts the transport (`setActive`). Read and set with no suspension,
                 // so an activation either finds this owed or came first and starts here.
@@ -1130,6 +1138,7 @@ final class HubSession {
         let hydrated: (applied: Int, deleted: Int)
         var remoteError: (any Error)?
         fetchesAwaitingRemote += 1
+        let pageAppliedBefore = pageApplied
         if trigger == .foreground {
             // The socket is checked first (at most the 300 ms ping; a silent one is dropped, the reads go over HTTPS).
             if let wake { await Self.untilCancelled(wake) }
@@ -1196,7 +1205,7 @@ final class HubSession {
         startOutboxWork(sweep: true)
         readHeartbeat()
         onFetched?()
-        if hydrated.applied + hydrated.deleted + routed > 0 { return .newData }
+        if hydrated.applied + hydrated.deleted + routed + pageApplied - pageAppliedBefore > 0 { return .newData }
         // A relay transport held or stopped by App Attest answers a push with no call and no error: an earlier fetch of
         // this launch took the refusal. The push fetched nothing, and its data waits for the next open.
         if case .push = depth, let relay = await relayAvailability(), relay != .available { return .failed }
@@ -1246,7 +1255,7 @@ final class HubSession {
 
     /// Reads the Mac's heartbeat from the replica into `heartbeat`. A read
     /// that fails keeps the last one: the fetch itself succeeded.
-    private func readHeartbeat() {
+    func readHeartbeat() {
         do {
             heartbeat = try store.reader.read { [store] db in
                 try SettingsSnapshot.decode(HeartbeatPayload.self, recordName: HeartbeatPayload.recordName, store: store, from: db)
