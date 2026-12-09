@@ -95,7 +95,8 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
     linked relay phone; a heartbeat save puts a `heartbeat` copy in that phone's mailbox and the chat's `Saved` still
     gets the call), `TestRuntime_UnchangedHeartbeatDoesNotCopy`,
     `TestRuntime_CopyFollowsTheSwitchToRelay` (desktop hub started on CloudKit, switched to relay without a restart:
-    the next restamp copies to the relay mailbox).
+    the next restamp copies to the relay mailbox), `TestRuntime_NoCopyWhileCloudKitIsActive` (desktop hub with relay
+    configured but CloudKit active: a restamp saves nothing to the relay mailbox).
 - [ ] **Step 2:** `go test ./internal/hub/secure ./internal/hub/actions ./internal/hub -run 'Heartbeat|RefusesUnknown'` → FAIL (undefined).
 - [ ] **Step 3: Implement**
   - Add `"heartbeat"` to `relayKinds`.
@@ -109,7 +110,10 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
   - Runtime: build the copier whenever the hub has a heartbeat source, whatever the transport. Its `copy` resolves the
     relay processor on every call — `h.sw.Processor(transport.KindRelay)` on a desktop hub (the switcher), `h.proc`
     when `h.tr.Kind() == transport.KindRelay` otherwise — and returns `0, 0, nil` when there is none, so a hub that
-    moves from CloudKit to relay copies from the next restamp. `pc.OnSaved` becomes a closure that calls the chat's
+    moves from CloudKit to relay copies from the next restamp. The copier calls it only while `h.onRelay()` is true
+    (`internal/hub/chat_wiring.go:79`, the switcher's active transport), so a hub that moved to CloudKit stops
+    copying: the switcher keeps a relay processor while relay is configured, and the copy must not ride the inactive
+    side. `pc.OnSaved` becomes a closure that calls the chat's
     `Saved` (if any) and, for `kind == slices.KindHeartbeat && !unchanged`, `copier.Notify()`. Start `copier.Run`
     with `h.wg.Add(1)` beside the publisher, so a stop waits for a copy in flight.
   - `sealGoVectors`: add the `heartbeatCopy` case sealed with `ToPhone("RelayZone", dev, wire, "heartbeat",
@@ -197,26 +201,34 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
   `setProgressHandler`)
 - Modify: `WatchtowerKit/Sources/WatchtowerHostedRelay/Transport/HostedRelayTransport.swift:80,284`
 - Modify: `WatchtowerKit/Sources/WatchtowerHostedRelay/Transport/HostedRelayTransport+Pull.swift` (line 196 fires
-  for every zone; `incoming(_:zone:)` at 248 reports progress; resync paths clear the mark)
+  for every zone; `incoming(_:zone:)` at 248 reports progress)
+- Modify: `WatchtowerKit/Sources/WatchtowerSync/CloudKitTransport/TransportStore.swift:1172-1195` (resync generation)
 - Test: `WatchtowerKit/Tests/WatchtowerHostedRelayTests/HostedRelayTransportTests+Pages.swift`
 
 **Interfaces:**
 - Produces: `setPageBufferedHandler(_ handler: (@Sendable (CloudZoneID) -> Void)?) async`;
   `setProgressHandler(_ handler: (@Sendable () -> Void)?) async` (CloudKit transports: no-op);
-  `HostedRelayTransport.progressMarks: [CloudZoneID: UInt64]`.
+  `HostedRelayTransport.progressMarks: [CloudZoneID: (generation: UInt64, seq: UInt64)]`;
+  `TransportStore.relayResyncGeneration(_ zone: CloudZoneID) -> UInt64` (in memory, behind the store's lock, bumped
+  once by every `startRelayResync` after its write commits; starts at 0 in a new process, as the marks do).
 
 - [ ] **Step 1: Failing tests** — `testMailboxPageFiresTheHandlerWithItsZone`; `testEachNewAttachmentReportsProgress`
   (page of 3 attachments → 3 calls before the page handler); `testRefetchedAttachmentsAfterAFailedPageAreNotProgress`
   (3rd download 404s on a live record; second pull of the same page → 0 new calls); `testResyncResetsTheProgressMark`
   (after `readFromStart(.data)`, the same seqs report again); `testDataLoadRestartResetsTheProgressMark` (same after
-  `restartDataLoadIfIdle()`). Existing page tests adapt to the zone argument, their
+  `restartDataLoadIfIdle()`); `testTokenExpiredMidPullResetsTheMark` (`TOKEN_EXPIRED` on the second page of a pull →
+  the restarted pass reports the low seqs again within that same pull); `testResyncFailingTwiceOnOneAttachmentIsNotProgress`
+  (a resync whose 3rd download 404s twice: the first pass reports 2, the second pass 0, and the line goes red after
+  the cap). Existing page tests adapt to the zone argument, their
   assertions unchanged.
 - [ ] **Step 2:** `make kit-test FILTER='HostedRelayTransportTests'` → FAIL.
 - [ ] **Step 3: Implement** — `incoming` calls `progressHandler` after a download only when
-  `record.recordSeq > progressMarks[zone, default: 0]`, then raises the mark. The mark is cleared in one place:
-  `pullZone` (line 123) removes `progressMarks[zone]` when it finds the zone's resync pending
-  (`store.relayResyncPending(zone)`), which covers `readFromStart`, `TOKEN_EXPIRED` and the `nonisolated`
-  `restartDataLoadIfIdle` (which only writes the store).
+  `record.recordSeq` is above the zone's mark, then raises the mark. The mark resets once per resync start, not per
+  pull: `incoming` reads `store.relayResyncGeneration(zone)` and, when it differs from the mark's `generation`, starts
+  the mark over at that generation with seq 0. Every resync start (`readFromStart`, `TOKEN_EXPIRED` inside the
+  pull loop at lines 153-172, the stall restart at 129, the `nonisolated` `restartDataLoadIfIdle`) goes through
+  `startRelayResync`, so all of them bump it, and a resync still pending after a failed page keeps its generation and
+  its mark.
 - [ ] **Step 4:** Step 2 command → PASS; `make kit-test FILTER='HostedRelay|LiveTransport'`; `make lint-swift`.
 - [ ] **Step 5: Commit** `kit: tag relay pages with their zone and report attachment progress (#2771)`.
 
