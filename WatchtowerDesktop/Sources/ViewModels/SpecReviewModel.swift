@@ -108,6 +108,11 @@ final class SpecReviewModel {
     /// timeout too, until the cancelled work has stopped.
     private(set) var draftingConclusions: Set<String> = []
 
+    /// Counts, by item key, the times the screen itself rewrote a thread's
+    /// draft (Stop put a withdrawn message back), so an open composer —
+    /// which holds what it shows — takes it (`SpecReviewThreadContent.draftRestore`).
+    private(set) var threadDraftRestores: [String: Int] = [:]
+
     func setThreadDraft(_ key: String, _ text: String) {
         threadDrafts[key] = text.isEmpty ? nil : text
     }
@@ -751,6 +756,7 @@ extension SpecReviewModel {
         engine.draft = chatDraft
         let typed = threadDrafts[key] ?? ""
         setThreadDraft(key, typed.isEmpty ? withdrawn : "\(withdrawn)\n\(typed)")
+        threadDraftRestores[key, default: 0] += 1
     }
 
     /// That view went away (Hide, a closed drawer): the idle sweep may let
@@ -810,9 +816,10 @@ extension SpecReviewModel {
                 // screen (a closed drawer's late reading) installed its
                 // context in it: made again with this screen's, Send waits.
                 remakeThreadEngine(key)
-            } else if let threadCenter, threadCenter.awaitsAnswer(context.contextID) {
+            } else if !context.isOrphaned(), let threadCenter, threadCenter.awaitsAnswer(context.contextID) {
                 // An answer may have landed while it was folded: its
-                // follow-up goes before the owner's next message.
+                // follow-up goes before the owner's next message. Never for
+                // an orphaned (read-only) thread: it takes no turns.
                 trackPreparing(key) { await threadCenter.followUpNow(thread: context.contextID) }
             }
             // Otherwise the loaded chat stays as it is: Send at once.
@@ -1147,7 +1154,15 @@ extension SpecReviewModel {
         // context: the center gets no chat, the thread reads again, and its
         // registration then (`makeThreadEngine`) sends the follow-up.
         return Task {
-            await threadCenter.register(thread: context.contextID) { [weak self] in
+            await threadCenter.register(thread: context.contextID) { [weak self, weak threadCenter] in
+                // Another screen's context is in the chat now (one that
+                // never registers: an orphaned, read-only thread; or one
+                // that registers its own resolver): this resolver hands out
+                // no chat, so no follow-up runs on its older context and an
+                // orphaned thread never starts a turn. The screen whose
+                // context is installed wins; this one's follow-up waits
+                // until it reclaims the chat (`remakeThreadEngine`).
+                guard threadCenter?.isInstalled(thread: context.contextID, turns: context.turns) == true else { return nil }
                 if let self, let state = threadStates[key], state.context == nil || isStale(state, key: key) {
                     // Folded or busy, it is still read again for this turn.
                     refreshIfStale(key, forDelivery: true)
@@ -1219,6 +1234,7 @@ extension SpecReviewModel {
         content.isOpening = state.isOpening
         content.isReading = state.isOpening || state.preparing != nil
         content.loadError = state.loadError
+        content.draftRestore = threadDraftRestores[key] ?? 0
         guard let engine = threadEngine(key) else { return content }
         content.isQueued = engine.isQueued
         content.isReplying = engine.isBusy

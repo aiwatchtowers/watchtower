@@ -126,6 +126,15 @@ final class SpecReviewThreadCenter {
     @ObservationIgnored private var filing: Set<String> = []
     /// A read error is logged once per streak of failures.
     @ObservationIgnored private var failing = false
+    /// Numbers each read of the questions, taken as it starts.
+    @ObservationIgnored private var readCounter = 0
+    /// The number of the read each thread's `questions` came from. Two
+    /// writers publish a thread's questions — the poll (every watched
+    /// thread) and `followUpNow` (one thread) — and each awaits its read,
+    /// and the poll also its deliveries, before it publishes: the read that
+    /// started last wins, so an older pass never puts back an "open" row a
+    /// newer one saw answered.
+    @ObservationIgnored private var publishedRead: [String: Int] = [:]
     /// Whose context each thread's chat runs on: the `turns` of the
     /// `SpecReviewThreadContext` a screen last installed in it. A closed
     /// drawer's late reading can install an older one over a newer screen's.
@@ -164,14 +173,17 @@ final class SpecReviewThreadCenter {
 
     /// A thread's chat exists (a screen opened it): its questions are read,
     /// and a follow-up for one closed while the Desktop was away or the
-    /// chat was let go is sent now.
+    /// chat was let go is sent now. That pass reads this thread only
+    /// (`followUpNow`): the screen's Send waits for it, so it never waits
+    /// on another thread's line being typed into a session — the poll
+    /// started here does that.
     func register(thread: String, engine: @escaping @MainActor () -> EmbeddedChatEngine?) async {
         engines[thread] = engine
         watched.insert(thread)
         if let notices = pendingNotices.removeValue(forKey: thread) {
             for notice in notices { tell(thread, notice) }
         }
-        await poll()
+        await followUpNow(thread: thread)
         startPolling()
     }
 
@@ -206,6 +218,7 @@ final class SpecReviewThreadCenter {
     /// One pass: types the questions not typed yet, then sends the
     /// follow-up of each question that closed. Not private: tests drive it.
     func poll() async {
+        var readNumber = nextRead()
         var rows = await read()
         guard let before = rows else { return }
         var closed = false
@@ -238,12 +251,14 @@ final class SpecReviewThreadCenter {
                 closed = true
             }
         }
-        if closed { rows = await read() }
-        guard let all = rows else { return }
-        let byThread = Dictionary(grouping: all, by: \.thread)
-        for (thread, threadRows) in byThread where questions[thread] != threadRows {
-            questions[thread] = threadRows
+        if closed {
+            readNumber = nextRead()
+            rows = await read()
         }
+        guard let all = rows else { return }
+        // A thread read again since (`followUpNow`) keeps that newer read:
+        // neither its questions nor its follow-ups come from this one.
+        let byThread = Dictionary(grouping: all, by: \.thread).filter { publish($0.value, thread: $0.key, read: readNumber) }
         for (_, threadRows) in byThread {
             for row in threadRows where row.state != .open { followUp(row, in: threadRows) }
         }
@@ -275,6 +290,7 @@ final class SpecReviewThreadCenter {
     /// never waits for another thread's delivery. A failed read is logged;
     /// the next poll reads it again.
     func followUpNow(thread: String) async {
+        let readNumber = nextRead()
         let rows: [SpecReviewQuestionRow]
         do {
             rows = try await dbPool.read { db in try SpecReviewThreadQueries.questions(db, threads: [thread]) }
@@ -282,7 +298,7 @@ final class SpecReviewThreadCenter {
             NSLog("SpecReviewThread: reading a thread's questions failed: %@", "\(error)")
             return
         }
-        if questions[thread] != rows { questions[thread] = rows }
+        guard publish(rows, thread: thread, read: readNumber) else { return }
         for row in rows where row.state != .open { followUp(row, in: rows) }
     }
 
@@ -293,6 +309,21 @@ final class SpecReviewThreadCenter {
     }
 
     // MARK: - Private
+
+    private func nextRead() -> Int {
+        readCounter += 1
+        return readCounter
+    }
+
+    /// Publishes `thread`'s questions from read number `read`, unless a
+    /// read that started later published them already (`publishedRead`).
+    private func publish(_ rows: [SpecReviewQuestionRow], thread: String, read: Int) -> Bool {
+        guard publishedRead[thread, default: 0] <= read else { return false }
+        publishedRead[thread] = read
+        // A thread with no questions gets no entry (none was read before).
+        if (questions[thread] ?? []) != rows { questions[thread] = rows }
+        return true
+    }
 
     /// The watched threads' questions; nil when the read failed: logged
     /// and said in each watched thread once per streak of failures.

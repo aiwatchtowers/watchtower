@@ -47,6 +47,9 @@ struct SpecReviewThreadContent {
     var isReading = false
     /// Opening the thread failed; **Retry** opens it again.
     var loadError: String?
+    /// Bumped each time the screen itself rewrote the thread's draft (Stop
+    /// put a withdrawn message back): an open composer takes that draft.
+    var draftRestore = 0
     /// The thread chat's approval cards (#2595: a built-in call it holds, a write it proposes), drawn under the
     /// thread's rows; nil before the thread's chat exists.
     var actionFeed: AgentActionFeed?
@@ -291,6 +294,14 @@ struct SpecReviewThreadView: View {
         .showsActionCards(of: content.actionFeed)
         // The unsent words outlive this view: kept by the screen.
         .onAppear { if draft.isEmpty { draft = initialDraft } }
+        // The screen rewrote the draft (Stop put a withdrawn message back):
+        // the open composer shows it. The draft has two writers — the
+        // owner's keystrokes (each one reaches the screen through
+        // `onDraftChange`) and the screen's restore, which puts the
+        // withdrawn text ahead of the screen's copy of what was typed — so
+        // the restored draft already holds every typed word, and replacing
+        // the field with it loses none.
+        .onChange(of: content.draftRestore) { draft = initialDraft }
     }
 
     @ViewBuilder

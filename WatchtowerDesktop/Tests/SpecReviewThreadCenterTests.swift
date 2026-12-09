@@ -489,6 +489,50 @@ final class SpecReviewThreadCenterTests: XCTestCase {
         later.stop()
     }
 
+    /// A poll read the question open, then parked typing a line into a
+    /// session; meanwhile the author answered and `followUpNow` read and
+    /// published it. The parked poll, done at last, does not put its older
+    /// "open" row back.
+    func testAnOlderPollDoesNotOverwriteANewerFollowUpRead() async throws {
+        let parked = ParkedDelivery() // holds the first try, parks the second
+        center = makeCenter(delivery: parked)
+        let make = try await engineMaker(chats)
+        await center.register(thread: thread, engine: make)
+        await askAuthor() // its pass holds the line
+        let id = try XCTUnwrap(center.questions[thread]?.first?.id)
+        let polling = Task { await center.poll() }
+        await waitUntil { parked.park.parked } // read "open", parked in the delivery
+
+        try await setState(id, "answered", answer: "Per channel")
+        await center.followUpNow(thread: thread)
+        XCTAssertEqual(center.questions[thread]?.first?.state, .answered)
+        await waitUntil { self.ai.calls.count == 1 } // the follow-up turn
+        parked.park.open()
+        await polling.value
+        XCTAssertEqual(center.questions[thread]?.first?.state, .answered, "the older read does not win")
+        XCTAssertEqual(ai.calls.count, 1)
+        ai.emit(.text("Done."), .turnComplete("Done."), .done)
+        ai.finish()
+        await make()?.finished()
+    }
+
+    /// A thread's registration reads that thread only: it is done while
+    /// another thread's line still waits to be typed into a session.
+    func testRegisterDoesNotWaitForAnotherThreadsDelivery() async throws {
+        let parked = ParkedDelivery()
+        center = makeCenter(delivery: parked)
+        let other = SpecReviewThreadKey.contextID(workbenchID: project, rootAskID: askID, itemKey: "bs:1")
+        await center.askAuthor(askID: askID, sessionID: session, itemKey: "bs:1", thread: other, question: "Per user?")
+        let polling = Task { await center.poll() }
+        await waitUntil { parked.park.parked } // the other thread's line is parked
+
+        let make = try await engineMaker(chats)
+        await center.register(thread: thread, engine: make) // returns while the delivery stays parked
+        XCTAssertEqual(parked.calls, 2, "the registration typed nothing")
+        parked.park.open()
+        await polling.value
+    }
+
     // MARK: - Open threads
 
     func testOpenThreadsOutliveTheScreen() {

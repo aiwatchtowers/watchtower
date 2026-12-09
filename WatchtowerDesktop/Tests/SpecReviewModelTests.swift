@@ -1410,32 +1410,30 @@ final class SpecReviewModelTests: XCTestCase {
     func testOwnerSendWaitsForTheRegistrationPass() async throws {
         let ai = ScriptedAIService()
         let pool = try XCTUnwrap(pool)
-        let delivery = ParkedDelivery()
         let threads = SpecReviewThreadCenter(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner(stdout: Data("1".utf8))),
-                                             delivery: delivery, pollInterval: .seconds(3600))
+                                             delivery: SessionLineDelivery(terminalCenter: nil), pollInterval: .seconds(3600))
         defer { threads.stop() }
         let model = try await discussedModel(ai, threads: threads)
-        try addQuestion(key: "ag:2") // Go's row (id 1) for the question filed below
+        try addQuestion(key: "ag:2") // Go's row (id 1) for the question filed below, open
         let thread = SpecReviewThreadKey.contextID(workbenchID: projectID, rootAskID: askID, itemKey: "ag:2")
-        await threads.askAuthor(askID: askID, sessionID: 1, itemKey: "ag:2", thread: thread, question: "Per user?")
-        XCTAssertEqual(delivery.calls, 1, "held: its line goes again on the next pass")
-
+        await threads.askAuthor(askID: askID, sessionID: nil, itemKey: "ag:2", thread: thread, question: "Per user?")
+        try answerQuestions("Only per channel.") // stored; no poll yet
         model.threadShown("ag:2")
         try setRow(status: "done", result: kindsResultJSON() + " ")
-        await model.load() // drawn: read again; the registration's pass parks in the delivery
-        await waitUntil { delivery.park.parked }
-        XCTAssertEqual(model.threadStates["ag:2"]?.isOpening, false)
-        XCTAssertNotNil(model.threadEngine("ag:2"), "the chat is back")
+        await model.load() // drawn: read again, then its registration's pass
         XCTAssertTrue(model.threadContent("ag:2").isReading, "Send is blocked")
         let surface = try XCTUnwrap(model.threads)
         XCTAssertFalse(surface.send("ag:2", "And per user?"), "refused until the pass is done")
         XCTAssertEqual(ai.calls.count, 1)
-
-        delivery.park.open()
         await waitUntil { model.threadStates["ag:2"]?.preparing == nil }
         XCTAssertFalse(model.threadContent("ag:2").isReading)
-        guard surface.send("ag:2", "And per user?") else { return XCTFail("send refused") }
         await waitUntil { ai.calls.count == 2 }
+        XCTAssertTrue(ai.calls[1].prompt.contains("Only per channel."), "the pass sent the author's answer first")
+        ai.emit(.text("Per channel."), .turnComplete("Per channel."), .done)
+        ai.finish()
+        await waitUntil { model.threadEngine("ag:2")?.isBusy == false } // the follow-up turn ended
+        guard surface.send("ag:2", "And per user?") else { return XCTFail("send refused") }
+        await waitUntil { ai.calls.count == 3 }
         ai.emit(.text("No."), .turnComplete("No."), .done)
         ai.finish()
         await model.threadEngine("ag:2")?.finished()
@@ -1443,7 +1441,8 @@ final class SpecReviewModelTests: XCTestCase {
 
     /// A chat made again after the idle sweep — the thread unfolded, or
     /// drawn again — is a reading until its registration's pass is done:
-    /// Send is blocked meanwhile, so an author's follow-up runs first.
+    /// Send is blocked meanwhile, so an author's follow-up runs first. That pass reads this thread only:
+    /// another thread's line, parked on its way into a session, does not hold this thread's Send.
     func testSendWaitsForTheRegistrationOfAnUnfoldedSweptThread() async throws {
         try await sendAfterTheChatIsMadeAgain { $0.openThread("ag:2") }
     }
@@ -1455,7 +1454,7 @@ final class SpecReviewModelTests: XCTestCase {
     private func sendAfterTheChatIsMadeAgain(_ bringBack: (SpecReviewModel) -> Void) async throws {
         let ai = ScriptedAIService()
         let pool = try XCTUnwrap(pool)
-        let delivery = ParkedDelivery()
+        let delivery = GatedDelivery()
         let threads = SpecReviewThreadCenter(dbPool: pool, cli: WorkbenchCLI(runner: FakeCLIRunner(stdout: Data("1".utf8))),
                                              delivery: delivery, pollInterval: .seconds(3600))
         defer { threads.stop() }
@@ -1463,22 +1462,24 @@ final class SpecReviewModelTests: XCTestCase {
         model.hideThread("ag:2")
         threadCenter?.release(try XCTUnwrap(model.threadStates["ag:2"]?.chatKey)) // the idle sweep
         XCTAssertNil(model.threadEngine("ag:2"))
-        try addQuestion(key: "ag:2") // Go's row (id 1) for the question filed below
-        let thread = SpecReviewThreadKey.contextID(workbenchID: projectID, rootAskID: askID, itemKey: "ag:2")
-        await threads.askAuthor(askID: askID, sessionID: 1, itemKey: "ag:2", thread: thread, question: "Per user?")
-        XCTAssertEqual(delivery.calls, 1, "held: its line goes again on the next pass")
-
-        bringBack(model) // the chat is made again; its registration's pass parks in the delivery
-        await waitUntil { delivery.park.parked }
+        try addQuestion(key: "bs:1") // Go's row for another thread's question
+        let other = SpecReviewThreadKey.contextID(workbenchID: projectID, rootAskID: askID, itemKey: "bs:1")
+        let (ask, center) = (askID, threads)
+        let asking = Task { await center.askAuthor(askID: ask, sessionID: 1, itemKey: "bs:1", thread: other, question: "Per user?") }
+        await waitUntil { delivery.waiting == 1 } // its line is parked on its way into the session
+        bringBack(model) // the chat is made again; its registration's pass runs
         XCTAssertNotNil(model.threadEngine("ag:2"), "the chat is back")
         XCTAssertTrue(model.threadContent("ag:2").isReading, "Send is blocked")
         let surface = try XCTUnwrap(model.threads)
         XCTAssertFalse(surface.send("ag:2", "And per user?"), "refused until the pass is done")
         XCTAssertEqual(ai.calls.count, 1)
-
-        delivery.park.open()
-        await waitUntil { model.threadStates["ag:2"]?.preparing == nil }
-        guard surface.send("ag:2", "And per user?") else { return XCTFail("send refused") }
+        // Done — or, the defect, parked typing the other thread's line too.
+        await waitUntil { model.threadStates["ag:2"]?.preparing == nil || delivery.waiting > 1 }
+        XCTAssertEqual(delivery.waiting, 1, "the pass typed nothing")
+        let sent = surface.send("ag:2", "And per user?")
+        delivery.open()
+        await asking.value
+        guard sent else { return XCTFail("send refused while another thread's line was parked") }
         await waitUntil { ai.calls.count == 2 }
         ai.emit(.text("No."), .turnComplete("No."), .done)
         ai.finish()

@@ -22,6 +22,32 @@ final class ParkedDelivery: SpecReviewQuestionDelivering {
     func forgetSpecReviewQuestion(questionID: Int64) {}
 }
 
+/// The session's line delivery, every try parked until `open()`;
+/// `waiting` (the tries parked now) is observable.
+@MainActor
+@Observable
+final class GatedDelivery: SpecReviewQuestionDelivering {
+    private(set) var waiting = 0
+    @ObservationIgnored private var parked: [CheckedContinuation<Void, Never>] = []
+
+    func deliverSpecReviewQuestion(_ line: String, questionID: Int64, sessionID: Int64) async -> SessionLineDelivery.Delivery {
+        await withCheckedContinuation { continuation in
+            parked.append(continuation)
+            waiting += 1
+        }
+        return .held
+    }
+
+    func forgetSpecReviewQuestion(questionID: Int64) {}
+
+    func open() {
+        waiting = 0
+        let released = parked
+        parked = []
+        released.forEach { $0.resume() }
+    }
+}
+
 /// Files every question at once and keeps the ask each was filed against,
 /// on Observation.
 @MainActor
