@@ -126,6 +126,10 @@ final class SpecReviewThreadCenter {
     @ObservationIgnored private var filing: Set<String> = []
     /// A read error is logged once per streak of failures.
     @ObservationIgnored private var failing = false
+    /// Whose context each thread's chat runs on: the `turns` of the
+    /// `SpecReviewThreadContext` a screen last installed in it. A closed
+    /// drawer's late reading can install an older one over a newer screen's.
+    @ObservationIgnored private var installed: [String: ObjectIdentifier] = [:]
 
     private struct PendingQuestion {
         let id: Int64
@@ -248,6 +252,38 @@ final class SpecReviewThreadCenter {
 
     func start() {
         startPolling()
+    }
+
+    /// A screen installed its context (`turns`) in `thread`'s chat.
+    func noteInstalled(thread: String, turns: SpecReviewThreadTurns) {
+        installed[thread] = ObjectIdentifier(turns)
+    }
+
+    /// Whether `thread`'s chat runs on the context whose `turns` these are.
+    func isInstalled(thread: String, turns: SpecReviewThreadTurns) -> Bool {
+        installed[thread] == ObjectIdentifier(turns)
+    }
+
+    /// Whether `thread` has a question the author may answer: only such a
+    /// thread can get a follow-up.
+    func awaitsAnswer(_ thread: String) -> Bool {
+        watched.contains(thread)
+    }
+
+    /// Reads `thread`'s questions now and sends the follow-up of each one
+    /// that closed: that thread only, nothing typed into a session, so it
+    /// never waits for another thread's delivery. A failed read is logged;
+    /// the next poll reads it again.
+    func followUpNow(thread: String) async {
+        let rows: [SpecReviewQuestionRow]
+        do {
+            rows = try await dbPool.read { db in try SpecReviewThreadQueries.questions(db, threads: [thread]) }
+        } catch {
+            NSLog("SpecReviewThread: reading a thread's questions failed: %@", "\(error)")
+            return
+        }
+        if questions[thread] != rows { questions[thread] = rows }
+        for row in rows where row.state != .open { followUp(row, in: rows) }
     }
 
     func stop() {

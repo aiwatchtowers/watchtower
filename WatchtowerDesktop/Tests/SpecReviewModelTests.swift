@@ -12,14 +12,14 @@ final class SpecReviewModelTests: XCTestCase {
     var pool: DatabasePool!
     private var path: String!
     private var defaults: UserDefaults!
-    private var runner: FakeCLIRunner!
+    var runner: FakeCLIRunner!
     var askID: Int64 = 0
     private var asks: OwnerAsksViewModel!
     var projectID: Int64 = 0
     /// The AI services' call counts on Observation, for `waitUntil`.
     private var aiCounters: [CallCountingAI] = []
 
-    private let snapshot = "# Title\nIntro text\n## Behaviour\nMuting lasts twenty-four hours\n"
+    let snapshot = "# Title\nIntro text\n## Behaviour\nMuting lasts twenty-four hours\n"
 
     override func setUpWithError() throws {
         // Whether a thread reads the reviewer's folder is the provider's
@@ -50,7 +50,7 @@ final class SpecReviewModelTests: XCTestCase {
         """
     }
 
-    private func setRow(status: String, result: String = "") throws {
+    func setRow(status: String, result: String = "") throws {
         let id = askID
         try pool.write { d in
             try d.execute(sql: """
@@ -691,7 +691,7 @@ final class SpecReviewModelTests: XCTestCase {
     }
 
     /// Every kind of card one review can hold.
-    private func kindsResultJSON() -> String {
+    func kindsResultJSON() -> String {
         let end = snapshot.utf8.count
         return """
         {"summary":"s","chapters":[{"key":"ch:0","heading":"Title","start":0,"end":19},
@@ -1156,7 +1156,7 @@ final class SpecReviewModelTests: XCTestCase {
 
     // MARK: - One reading per thread: Fix, the owner's send and the author's follow-up join it
 
-    private func threadFetch(_ key: String) -> [String] {
+    func threadFetch(_ key: String) -> [String] {
         ["workbench", "spec-review", "thread-context", "--ask=\(askID)", "--item=\(key)"]
     }
 
@@ -1173,7 +1173,7 @@ final class SpecReviewModelTests: XCTestCase {
         }
     }
 
-    private func answerQuestions(_ answer: String) throws {
+    func answerQuestions(_ answer: String) throws {
         try pool.write { d in
             try d.execute(sql: "UPDATE spec_review_questions SET state = 'answered', answer = ?", arguments: [answer])
         }
@@ -1772,7 +1772,7 @@ final class SpecReviewModelTests: XCTestCase {
         XCTAssertFalse(third.threadContent("ag:2").isOpen, "Hide folds it for next time too")
     }
 
-    private var threadCenter: EmbeddedChatCenter?
+    var threadCenter: EmbeddedChatCenter?
 
     func testDiscussRunsOnTheReviewersDataAndShowsTheBlocks() async throws {
         runner = FakeCLIRunner(stdout: Data("```document\nMuting lasts twenty-four hours\n```".utf8))

@@ -716,7 +716,7 @@ extension SpecReviewModel {
             open: { [self] in openThread($0) },
             hide: { [self] in hideThread($0) },
             retry: { [self] in threadEngine($0)?.retry() },
-            stop: { [self] in threadEngine($0)?.stop() },
+            stop: { [self] in stopThread($0) },
             shown: { [self] in threadShown($0) },
             hidden: { [self] in threadHidden($0) },
             draft: { [self] in threadDrafts[$0] ?? "" },
@@ -735,6 +735,22 @@ extension SpecReviewModel {
         // Drawn again after the sweep let it go (a card scrolled back).
         if chats?.loaded(chatKey) == nil { remakeThreadEngine(key) }
         chats?.markShown(chatKey)
+    }
+
+    /// **Stop**: the running turn stops, or a queued one is withdrawn. The
+    /// withdrawn message goes back to this screen's composer (the thread's
+    /// draft here, not the chat's) ahead of what the owner typed since, as
+    /// the chat itself would put it; the chat's own draft stays as it was,
+    /// so the text is never held twice.
+    func stopThread(_ key: String) {
+        guard let engine = threadEngine(key) else { return }
+        let withdrawn = engine.isQueued ? engine.queuedText : nil
+        let chatDraft = engine.draft
+        engine.stop()
+        guard let withdrawn, !engine.isQueued else { return }
+        engine.draft = chatDraft
+        let typed = threadDrafts[key] ?? ""
+        setThreadDraft(key, typed.isEmpty ? withdrawn : "\(withdrawn)\n\(typed)")
     }
 
     /// That view went away (Hide, a closed drawer): the idle sweep may let
@@ -788,10 +804,26 @@ extension SpecReviewModel {
         } else if state.context != nil {
             // Read with another result while it was not on screen.
             refreshIfStale(key)
-            // The idle sweep let a hidden thread's chat go: back in the
-            // center. A loaded chat stays as it is: no reading, Send at once.
-            if threadStates[key]?.context != nil, threadEngine(key) == nil { remakeThreadEngine(key) }
+            guard let context = threadStates[key]?.context else { return }
+            if threadEngine(key) == nil || !ownsChat(key) {
+                // The idle sweep let a hidden thread's chat go, or another
+                // screen (a closed drawer's late reading) installed its
+                // context in it: made again with this screen's, Send waits.
+                remakeThreadEngine(key)
+            } else if let threadCenter, threadCenter.awaitsAnswer(context.contextID) {
+                // An answer may have landed while it was folded: its
+                // follow-up goes before the owner's next message.
+                trackPreparing(key) { await threadCenter.followUpNow(thread: context.contextID) }
+            }
+            // Otherwise the loaded chat stays as it is: Send at once.
         }
+    }
+
+    /// Whether the thread's chat runs on this screen's context (true when
+    /// there is no thread center to tell, or nothing is opened yet).
+    private func ownsChat(_ key: String) -> Bool {
+        guard let threadCenter, let context = threadStates[key]?.context else { return true }
+        return threadCenter.isInstalled(thread: context.contextID, turns: context.turns)
     }
 
     /// **Hide**: the thread folds, also for the next time the ask opens; a
@@ -886,11 +918,19 @@ extension SpecReviewModel {
         }
     }
 
-    /// The chat made again after the idle sweep (`makeThreadEngine`), its
-    /// registration's pass tracked as a reading: Send waits for it as for
-    /// `startPreparing`'s, so an author's follow-up it brings runs first.
+    /// The chat made again after the idle sweep, or given back this screen's
+    /// context after another screen installed its own (`makeThreadEngine`),
+    /// its registration's pass tracked as a reading: Send waits for it as
+    /// for `startPreparing`'s, so an author's follow-up it brings runs
+    /// first. A turn running on the other context ends on it first.
     @discardableResult
     private func remakeThreadEngine(_ key: String) -> Task<Void, Never>? {
+        if threadEngine(key)?.isBusy == true {
+            return trackPreparing(key) { [weak self] in
+                await self?.waitForOtherTurn(key, conversationID: self?.threadStates[key]?.conversationID)
+                await self?.makeThreadEngine(key)?.value
+            }
+        }
         guard let registering = makeThreadEngine(key) else { return nil }
         return trackPreparing(key) { await registering.value }
     }
@@ -922,6 +962,7 @@ extension SpecReviewModel {
     func freshIdleEngine(_ key: String) async -> EmbeddedChatEngine? {
         var opened = false
         var madeAgain = false
+        var reclaimed = false
         while true {
             if Task.isCancelled { return nil }
             // No state: never opened on this screen; `startPreparing` adds it.
@@ -962,6 +1003,13 @@ extension SpecReviewModel {
                 if refreshIfStale(key) == nil { return nil }
                 continue
             }
+            if !ownsChat(key) {
+                // Another screen's context is in it: this screen's goes back.
+                if reclaimed { return nil }
+                reclaimed = true
+                remakeThreadEngine(key)
+                continue
+            }
             return engine
         }
     }
@@ -970,11 +1018,16 @@ extension SpecReviewModel {
     /// its registration's pass is done too, which may bring the author's
     /// answer as a follow-up the message must come after — or when it holds
     /// another result than the screen (that reading is started): it must
-    /// not be answered against the old text. The composer keeps it.
+    /// not be answered against the old text, nor on another screen's context
+    /// (this screen's goes back in first). The composer keeps it.
     func sendToThread(_ key: String, _ text: String) -> Bool {
         guard let state = threadStates[key], !state.isOpening, state.preparing == nil else { return false }
         if isStale(state, key: key) {
             refreshIfStale(key)
+            return false
+        }
+        if !ownsChat(key) {
+            remakeThreadEngine(key)
             return false
         }
         return threadEngine(key)?.send(text) ?? false
@@ -1088,6 +1141,7 @@ extension SpecReviewModel {
               let conversationID = state.conversationID else { return nil }
         let spec = SpecReviewThreadSurface.spec(context: context, conversationID: conversationID, dbPool: dbPool)
         _ = chats.engine(for: spec)
+        threadCenter?.noteInstalled(thread: context.contextID, turns: context.turns)
         guard let threadCenter, !context.isOrphaned() else { return nil }
         // A follow-up turn (an author's answer) never runs on a stale
         // context: the center gets no chat, the thread reads again, and its
