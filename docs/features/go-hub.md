@@ -1128,7 +1128,7 @@ sentences for an older hub (pinned by `TestFallbackMessagesMatchThePhone`), and 
 - **Held, then the real outcome.** `session_start`/`session_stop`, the board kinds and `automation_run` run through
   `withLateOutcome`: when their work outlasts the handlers' 30 s `DefaultTimeout` (a start placing a worktree and
   waiting for its launch check, a write waiting on the database lock) the phone is answered `held` with no reason
-  (the Kit leaves the row as it was: a start stays on "Mac picked it up"), the work runs on, and its own outcome —
+  (the Kit leaves the row as it was: a start stays on "Starting <agent>"), the work runs on, and its own outcome —
   `applied` with `session_id`, or failed with its message — goes through `Processor.LateEcho` into the same record,
   replacing the ledger's stored `held`. A late `applied` nudges the kind's `NudgeTable` slices first, as a pass does.
   Before, the deadline answered `outcome_unknown` while the start went on, and the phone's Try again started a
