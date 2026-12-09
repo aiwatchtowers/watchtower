@@ -35,17 +35,18 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
 
 ## Review Focus
 
-1. **Two phones, one fails every time:** the other phone's copy still lands at each restamp, and the failing one logs
-   once per streak, not once per restamp — Task 1 `TestHeartbeatCopy_OnePhoneFailsOthersWritten` asserts one log line
-   over three restamps.
+1. **Two phones, one fails every time:** the other phone's copy still lands at each restamp
+   (`TestHeartbeatCopy_OnePhoneFailsOthersWritten`, `actions`), and the copier logs once per failure streak, whether
+   the streak is a whole-call error or `failed > 0` with no error (`TestHeartbeatCopy_LogsOncePerFailureStreak`,
+   copier) — both in Task 1.
 2. **Mac really gone while the phone is in the foreground loading:** the mailbox stamp only ages, so after
    `heartbeatStaleAfter` the line is red `is not sending updates`, never `loading` — Task 5
    `testMailboxStampNeverMakesAGoneMacLookAlive` in `ReplicaFreshnessTests`.
 3. **Copy arrives before the first data-zone heartbeat (fresh link):** no Mac chip, no line, no removal decision —
    Task 3 `testMailboxStampAloneIsNoHeartbeat`.
-4. **Phone relinked to the same Mac with the old replica:** the old `mailbox_heartbeat_at` must not outlive the link —
-   Task 3 `testRelinkClearsTheMailboxStamp` (the meta row is removed wherever the replica's link-scoped meta is
-   cleared).
+4. **Heartbeat without `lastPublishAt` while catching up:** the line must show the data-zone stamp, never the fresh
+   mailbox stamp, so old data never reads as fresh — Task 5
+   `testCatchingUpWithoutLastPublishShowsTheDataStamp`.
 5. **Two hubs on one phone:** each `HubSession` has its own store, so a copy from hub A never stamps hub B — Task 5
    `testMailboxStampIsPerHub` (two sessions, a copy for A, B's line unchanged).
 
@@ -62,7 +63,10 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
 - Modify: `internal/hub/slices/heartbeat.go` (`Stamped`)
 - Create: `internal/hub/actions/heartbeat_copy.go`, `internal/hub/actions/heartbeat_copy_test.go`
 - Create: `internal/hub/heartbeat_copier.go`, `internal/hub/heartbeat_copier_test.go`
-- Modify: `internal/hub/runtime.go:443-445` (`OnSaved` composition, copier start)
+- Modify: `internal/hub/runtime.go:443-445` (`OnSaved` composition), `internal/hub/runtime.go:480` (copier start
+  under `h.wg`)
+- Test: `internal/hub/heartbeat_copy_runtime_test.go` (runtime wiring, built like `cloudkit_event_test.go` with
+  `o.newTransport` set to a fake)
 
 **Interfaces:**
 - Produces: `wire.HeartbeatStamp{UpdatedAt wire.Time \`json:"updated_at"\`}`;
@@ -82,9 +86,16 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
   - `heartbeat_copier_test.go` (fake `stamp`/`copy`, `synctest`):
     `TestHeartbeatCopy_NotifyNeverBlocksThePublisher` (100 `Notify` with `copy` blocked return at once; after
     unblocking, at most 2 copies, the last with the latest stamp),
-    `TestHeartbeatCopy_DataSavedCopyFailedKeepsDataTruth` (copy returns an error → logged once, the next notify copies
-    again), `TestHeartbeatCopy_WrittenAfterRestart` (a new copier's first notify copies), and the log assertion of
-    Review Focus 1 (three failing notifies → one log line; a success then a failure → a second line).
+    `TestHeartbeatCopy_DataSavedCopyFailedKeepsDataTruth` (copy returns an error → the next notify copies again),
+    `TestHeartbeatCopy_WrittenAfterRestart` (a new copier's first notify copies),
+    `TestHeartbeatCopy_LogsOncePerFailureStreak` (three notifies returning an error → one log line; three returning
+    `failed=1, err=nil` → one line; a clean copy then a failure → a second line),
+    `TestHeartbeatCopy_StopWaitsForTheCopyInFlight` (cancel while `copy` runs → `Run` returns only after it).
+  - `heartbeat_copy_runtime_test.go`: `TestRuntime_HeartbeatRestampCopiesToRelayMailbox` (a running hub with one
+    linked relay phone; a heartbeat save puts a `heartbeat` copy in that phone's mailbox and the chat's `Saved` still
+    gets the call), `TestRuntime_UnchangedHeartbeatDoesNotCopy`,
+    `TestRuntime_CopyFollowsTheSwitchToRelay` (desktop hub started on CloudKit, switched to relay without a restart:
+    the next restamp copies to the relay mailbox).
 - [ ] **Step 2:** `go test ./internal/hub/secure ./internal/hub/actions ./internal/hub -run 'Heartbeat|RefusesUnknown'` → FAIL (undefined).
 - [ ] **Step 3: Implement**
   - Add `"heartbeat"` to `relayKinds`.
@@ -95,11 +106,15 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
     `p.cfg.Transport.Save` per phone with `ExpectNone`; per-phone errors count as `failed`, never stop the loop.
   - `HeartbeatCopier`: channel of capacity 1; `Notify` is a `select { case ch <- struct{}{}: default: }`; `Run`
     loops until ctx is done, calls `copy(ctx, stamp())` (skips a zero stamp), logs the spec's line once per streak.
-  - Runtime: build the copier when the hub runs on the relay transport and has a heartbeat source; `pc.OnSaved`
-    becomes a closure that calls the chat's `Saved` (if any) and, for `kind == slices.KindHeartbeat && !unchanged`,
-    `copier.Notify()`; `go copier.Run(ctx)` with the hub's context.
+  - Runtime: build the copier whenever the hub has a heartbeat source, whatever the transport. Its `copy` resolves the
+    relay processor on every call — `h.sw.Processor(transport.KindRelay)` on a desktop hub (the switcher), `h.proc`
+    when `h.tr.Kind() == transport.KindRelay` otherwise — and returns `0, 0, nil` when there is none, so a hub that
+    moves from CloudKit to relay copies from the next restamp. `pc.OnSaved` becomes a closure that calls the chat's
+    `Saved` (if any) and, for `kind == slices.KindHeartbeat && !unchanged`, `copier.Notify()`. Start `copier.Run`
+    with `h.wg.Add(1)` beside the publisher, so a stop waits for a copy in flight.
   - `sealGoVectors`: add the `heartbeatCopy` case sealed with `ToPhone("RelayZone", dev, wire, "heartbeat",
-    "heartbeat", <HeartbeatStamp JSON>)`; regenerate with `go test ./internal/hub/secure -run TestGoSealed -update`.
+    "heartbeat", <HeartbeatStamp JSON>)`; regenerate with `go test ./internal/hub/secure -run TestWriteGoSealed -update` and check `git diff --stat`
+    shows `go-sealed.json` changed.
 - [ ] **Step 4:** the Step 2 command → PASS; then `go test ./internal/hub/... ` and `make lint-diff` clean.
 - [ ] **Step 5: Commit** `hub: copy the heartbeat stamp into each relay phone's mailbox (#2771)`.
 
@@ -125,11 +140,13 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
   `testHeartbeatOpensOnlyHubToPhone` (a copy sealed phone → hub is dropped and reported; a plaintext relay-zone
   `heartbeat` never opens); `testHeartbeatInPendingEpochIsDroppedNotWaited` (copy in epoch newest+1 plus an action
   after it: `relayChanges` returns the action, no `epochKeysPending` thrown); `testGoneEpochHeartbeatIsNotCountedAsGone`
-  (copy in a gone epoch → `epochGone == 0`).
+  (copy in a gone epoch → `epochGone == 0`); `testHygieneScanSkipsAPendingEpochCopy` (a copy in epoch newest+1 →
+  `relayHygieneScan` reports `pending == 0`).
 - [ ] **Step 2:** `make kit-test FILTER='SecureTransportTests|GoSealedEnvelopeTests'` → FAIL.
 - [ ] **Step 3: Implement** — add `heartbeat` to `phoneRelayKinds` for `.relayToPhone` only; in `relayChanges`,
   before counting `epochGone` or throwing `epochKeysPending`, compare `record.recordName` with
-  `heartbeatCopyWireName()` and drop that record (one log line per wire name) instead.
+  `heartbeatCopyWireName()` and drop that record (one log line per wire name) instead; `relayHygieneScan` (line 366)
+  skips the same record before counting it `pending` or `unopenable`.
 - [ ] **Step 4:** Step 2 command → PASS; `make kit-test FILTER='SecureTransport|RelayFeed'`; `make lint-swift`.
 - [ ] **Step 5: Commit** `kit: open the hub's heartbeat copy, never let it hold the mailbox (#2771)`.
 
@@ -143,7 +160,6 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
 - Modify: `WatchtowerKit/Sources/WatchtowerSync/Relay/HeartbeatPayload.swift` (non-wire `dataUpdatedAt`)
 - Modify: `WatchtowerKit/Sources/WatchtowerSync/Relay/RelayFeed.swift` (`route` `.heartbeat` at ~380, new
   `peekHeartbeat`)
-- Modify: the replica meta clearing on relink (wherever link-scoped meta rows are removed)
 - Test: `WatchtowerKit/Tests/WatchtowerSyncTests/RelayFeedTests.swift`, a new
   `WatchtowerKit/Tests/WatchtowerSyncTests/ReplicaStoreHeartbeatTests.swift`
 
@@ -156,7 +172,7 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
   `CodingKeys`, defaults to `updatedAt` on decode); `RelayFeed.peekHeartbeat() async`.
 
 - [ ] **Step 1: Failing tests** — `testMergedHeartbeatTakesTheNewerStamp`, `testMailboxStampAloneIsNoHeartbeat`,
-  `testOlderMailboxStampIsANoOp`, `testNoteMailboxHeartbeatBumpsTheKindVersion`, `testRelinkClearsTheMailboxStamp`,
+  `testOlderMailboxStampIsANoOp`, `testNoteMailboxHeartbeatBumpsTheKindVersion`,
   `testHeartbeatAgeTakesTheNewerStamp` (ReplicaStoreHeartbeatTests); in RelayFeedTests
   `testSealedRelayHeartbeatStoresTheStamp`, `testPeekHeartbeatKeepsTheTokenAndANewerStamp`,
   `testPeekHeartbeatOnLockedKeysChangesNothing`, `testGoneEpochHeartbeatDoesNotRequeueActions`,
@@ -165,7 +181,9 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
 - [ ] **Step 3: Implement** — per the spec's "Phone — Kit" bullets. `heartbeatAge` keeps decoding only
   `HeartbeatStamp` and takes `max(stamp, mailbox_heartbeat_at)`. `peekHeartbeat` reads the buffered relay changes
   from the feed's token without moving it, opens only the record named `heartbeatCopyWireName()`, and on any error
-  returns quietly. Update the comment in `testRelayZoneHeartbeatIsIgnored` only.
+  returns quietly. Update the comment in `testRelayZoneHeartbeatIsIgnored` only. No relink clearing: unlinking a hub
+  deletes its directory with the replica (`HubPaths.removeHubFiles`), so a new link starts without the row, and a
+  row left by a cut-off session only ages (`testMailboxStampNeverOutlivesItsOwnAge`).
 - [ ] **Step 4:** Step 2 command → PASS; then `make kit-test FILTER='RelayFeed|ReplicaEnvelope|Replica'`;
   `make lint-swift`.
 - [ ] **Step 5: Commit** `kit: merge the mailbox heartbeat stamp into one heartbeat read (#2771)`.
@@ -190,12 +208,15 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
 - [ ] **Step 1: Failing tests** — `testMailboxPageFiresTheHandlerWithItsZone`; `testEachNewAttachmentReportsProgress`
   (page of 3 attachments → 3 calls before the page handler); `testRefetchedAttachmentsAfterAFailedPageAreNotProgress`
   (3rd download 404s on a live record; second pull of the same page → 0 new calls); `testResyncResetsTheProgressMark`
-  (after `readFromStart(.data)`, the same seqs report again). Existing page tests adapt to the zone argument, their
+  (after `readFromStart(.data)`, the same seqs report again); `testDataLoadRestartResetsTheProgressMark` (same after
+  `restartDataLoadIfIdle()`). Existing page tests adapt to the zone argument, their
   assertions unchanged.
 - [ ] **Step 2:** `make kit-test FILTER='HostedRelayTransportTests'` → FAIL.
 - [ ] **Step 3: Implement** — `incoming` calls `progressHandler` after a download only when
-  `record.recordSeq > progressMarks[zone, default: 0]`, then raises the mark; every path that begins a resync of a
-  zone (`beginRelayResync`, `TOKEN_EXPIRED`) removes that zone's mark.
+  `record.recordSeq > progressMarks[zone, default: 0]`, then raises the mark. The mark is cleared in one place:
+  `pullZone` (line 123) removes `progressMarks[zone]` when it finds the zone's resync pending
+  (`store.relayResyncPending(zone)`), which covers `readFromStart`, `TOKEN_EXPIRED` and the `nonisolated`
+  `restartDataLoadIfIdle` (which only writes the store).
 - [ ] **Step 4:** Step 2 command → PASS; `make kit-test FILTER='HostedRelay|LiveTransport'`; `make lint-swift`.
 - [ ] **Step 5: Commit** `kit: tag relay pages with their zone and report attachment progress (#2771)`.
 
@@ -212,7 +233,8 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
 - Modify: `WatchtowerMobile/Sources/App/AppRoot.swift:566` (stays data-only; comment why)
 - Modify: `WatchtowerMobile/Sources/Features/Workbench/ReplicaFreshness.swift`
 - Test: `WatchtowerMobile/Tests/ReplicaFreshnessTests.swift`, `LinkingViewModelTests.swift`,
-  `FetchCadenceWiringTests.swift`, `PushLaunchSocketTests.swift`, a new `HubSessionLoadProgressTests.swift`
+  `FetchCadenceWiringTests.swift`, `PushLaunchSocketTests.swift`, `ScreenshotTourTests.swift`, a new
+  `HubSessionLoadProgressTests.swift`
 
 **Interfaces:**
 - Consumes: `ReplicaStore.heartbeat(from:store:)`, `HeartbeatPayload.dataUpdatedAt`, `RelayFeed.peekHeartbeat()`,
@@ -226,11 +248,17 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
     `Updated <clock> · loading from <Mac>`, tone `.secondary`, glyph `arrow.triangle.2.circlepath`),
     `testStaleWinsOverCatchingUp`, `testOldStuckSinceNeverShownWhileCatchingUp`,
     `testNoLoadRunningIsStaleNotCatchingUp`, `testNoPageForTheCapIsStale`,
-    `testSlowLoadThatKeepsDeliveringPagesStaysCatchingUp`, `testMailboxStampNeverMakesAGoneMacLookAlive`.
+    `testSlowLoadThatKeepsDeliveringPagesStaysCatchingUp`, `testMailboxStampNeverMakesAGoneMacLookAlive`,
+    `testCatchingUpWithoutLastPublishShowsTheDataStamp` (no `lastPublishAt`, data stamp yesterday 18:02, mailbox
+    stamp now → text `Updated yesterday 18:02 · loading from <Mac>`).
   - HubSessionLoadProgressTests (fake transport, test clock): `testLoadProgressMovesOnEveryPage`,
     `testLoadProgressMovesOnEveryAttachmentWithinAPage` (downloads 2 min apart → `catchingUp` throughout),
     `testFailedCyclesWithoutPagesHitTheCap`, `testForegroundAfterANightRestartsTheGrace` (cycle cut at 18:00,
-    foreground at 08:00 → `catchingUp`), `testLoadProgressClearsOnSuccess`, `testMailboxStampIsPerHub`.
+    foreground at 08:00 → `catchingUp`), `testLoadProgressClearsOnSuccess`, `testMailboxStampIsPerHub`,
+    `testMailboxPageDuringADataApplyStillReadsTheCopy` (a relay page arrives while `applyPulledPage` runs → the copy
+    is read once the apply ends).
+  - ScreenshotTourTests: a `catchingUp` shot in `testTheRelayPhase5Shots` (Mac fresh through the mailbox stamp, data
+    40 min old, a load in progress).
   - LinkingViewModelTests: `testMailboxStampNeverCountsAsDataAfterLink`.
   - PushLaunchSocketTests: data pull held after its first page, copy in the mailbox → `ReplicaFreshness` is
     `catchingUp` and `MacStatus.of` is online.
@@ -238,8 +266,10 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
 - [ ] **Step 3: Implement** — the five reads call `ReplicaStore.heartbeat(from:store:)`; AppRoot keeps
   `SettingsSnapshot.decode` (data-only) with a comment naming the spec; `loadProgressAt` writes per the spec's
   bullets (foreground, cycle start while nil, every page, every progress call, cleared on success); on a `.relay`
-  page `HubSession` runs `feed.peekHeartbeat()` then `readHeartbeat()` under the same `isActive`/coalescing guards
-  as `applyPulledPage`; `ReplicaFreshness` adds `catchingUp` in the spec's order; the view passes
+  page `HubSession` runs `feed.peekHeartbeat()` then `readHeartbeat()` under `isActive` with its own coalescing pair
+  (`heartbeatPeekRunning` / `heartbeatPeekOwed`, the shape of `pageApplyRunning` / `pageApplyOwed`), never under the
+  data apply's flags; `ReplicaFreshness` adds `catchingUp` in the spec's order and takes
+  `published = heartbeat.lastPublishAt ?? heartbeat.dataUpdatedAt` (never the merged `updatedAt`); the view passes
   `env.activeSession.loadProgressAt`.
 - [ ] **Step 4:** Step 2 command → PASS; then the whole `make mobile-test` once (background, capped); `make lint-swift`.
 - [ ] **Step 5: Commit** `iphone: show the Mac alive from the mailbox stamp, loading line while catching up (#2771)`.
