@@ -20,6 +20,19 @@ struct WorkbenchFolderChip: View {
     @State private var showsPopover = false
 
     var body: some View {
+        // A popover left open when the button goes must not reopen by
+        // itself when the button comes back.
+        chip.onChange(of: offersButton) { _, offered in
+            if !offered { showsPopover = false }
+        }
+    }
+
+    private var offersButton: Bool {
+        guard ownsCodeRoot, let status = vm.gitStatus[vm.activeCodeRoot(project: project)] else { return false }
+        return WorkbenchBranchPresentation.showsButton(status)
+    }
+
+    @ViewBuilder private var chip: some View {
         let own = vm.stripFolderName(sessionID: sessionID, project: project)
         let trail = vm.stripTrail(sessionID: sessionID, project: project, folder: own)
         if ownsCodeRoot {
@@ -28,8 +41,10 @@ struct WorkbenchFolderChip: View {
             // another bench folder), and the worktree block only for the
             // session's own root.
             let name = vm.folderChipName(sessionID: sessionID, project: project, actingOn: root)
-            let place = root == vm.codeRoot(sessionID: sessionID, project: project)
-                ? vm.headerPlace(projectID: project.id) : nil
+            let place = Self.headerPlace(
+                vm.headerPlace(projectID: project.id), root: root,
+                sessionRoot: vm.codeRoot(sessionID: sessionID, project: project)
+            )
             let ownerTrail = name == own ? trail : name
             let status = vm.gitStatus[root]
             if let status, WorkbenchBranchPresentation.showsButton(status) {
@@ -63,6 +78,21 @@ struct WorkbenchFolderChip: View {
             SessionFolderLabel(name: own, font: .caption)
                 .help(trail)
         }
+    }
+
+    /// The popover header's worktree, only when it is the folder the menu
+    /// acts on: a FILES root in another folder, or a session whose worktree
+    /// lookup fell back to the main checkout, gets none, so the header never
+    /// names a worktree over a menu that switches another checkout. A
+    /// removed worktree (no folder) still says so.
+    static func headerPlace(
+        _ place: (label: SessionPlacePresentation.PlaceLabel, folder: URL?)?,
+        root: CodeRoot,
+        sessionRoot: CodeRoot
+    ) -> (label: SessionPlacePresentation.PlaceLabel, folder: URL?)? {
+        guard let place, root == sessionRoot else { return nil }
+        guard let folder = place.folder else { return place }
+        return folder.standardizedFileURL.path == root.folder.standardizedFileURL.path ? place : nil
     }
 
     /// The tooltip of a chip with no branch popover: the trail, then why

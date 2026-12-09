@@ -60,7 +60,7 @@ extension WorkbenchesViewModel {
             .filter { $0.sessionID == session.id }
             .map { SessionStatusPopoverPresentation.Ask(id: $0.id, title: $0.title) }
         let hidden = pendingDeletes.ids
-        let children = orderedSessions(projectID: projectID)
+        let children = panelOrderedSessions(projectID: projectID)
             .filter { $0.parentSessionID == session.id && !hidden.contains($0.id) }
             .map { SessionStatusPopoverPresentation.Child(id: $0.id, title: $0.title, state: sessionState($0)) }
         let failedAt = SessionFeedEntry.parseDate(agentStates?.rows.first { $0.id == session.id }?.agentFailedAt)

@@ -45,7 +45,7 @@ the dirty dot, `↑n ↓m`, and the session's worktree with **Show in Finder**.
 That chip names the folder its menu acts on (`folderChipName`): when a file
 from another bench folder was opened in FILES (`activeCodeRoot` is that
 folder's root, PROJ-10's 2026-11-18 amendment), the chip names that folder and
-leaves the worktree out of its header, so it never reads "A" while its menu
+leaves the worktree out of its header; so does a session whose worktree lookup fell back to the main checkout (`headerPlace`, `testFolderPopoverHeaderNamesOnlyTheMenusWorktree`), so it never reads "A" while its menu
 switches "B" (`testFolderChipNamesTheRootItsMenuActsOn`).
 The git signals move onto the chip: an orange dot for uncommitted changes,
 `?` for a switch waiting for confirmation, a warning for a status that could
@@ -69,7 +69,7 @@ then not a button), as mockup E2 draws it:
 
 - **Error** — the chip of a failed session always opens. Its block reads, word for word, **"The agent stopped on: rate limit."** (the state's error type, underscores as spaces) or **"The agent stopped on an error."** when the type is empty, then **"Stopped at 14:02"** (the time of `agent_failed_at` on the session's state row, short time format; the line is left out when that column is empty).
 - **Not watched** — the ⚠'s reason in the popover, not only in the tooltip (the same `watchIssueHelp` text), so a Working session with ⚠ and nothing else behind it opens too.
-- **In the background** — each running agent by its task (else its type), what it is doing now and for how long, from the session's live feed (`SessionFeedLive.agents`, `WorkbenchesViewModel.backgroundAgents`); then the count line `2 agents · 1 background task` with **Show in Workchat**, which opens the Workchat in the strip's own pane (`showSession(_:workchat:inPane:)`), never the other split slot. Only agents whose status is `running` are listed; finished and unknown ones are left out.
+- **In the background** — each running agent by its task (else its type), what it is doing now and for how long, from the session's live feed (`SessionFeedLive.agents`, `WorkbenchesViewModel.backgroundAgents`); then the count line `2 agents · 1 background task` with **Show in Workchat**, which opens the Workchat in the strip's own pane (`showSession(_:workchat:inPane:)`), never the other split slot, and is disabled while that Workchat is already a pane (a click would only swap the panes, as the strip's mode button already knows; `testShowInWorkchatIsOffWhileItsWorkchatIsOnScreen`). A read a newer one replaced is dropped (`Task.isCancelled`). Only agents whose status is `running` are listed; finished and unknown ones are left out.
 - **Waiting for you** — the session's open asks, oldest first, **Open** each (`showAsk`).
 - **Sub-sessions** — each child with its state, in the panel's order (`orderedSessions`), **Go to** (`showSession`, like a panel click: a stopped child resumes).
 

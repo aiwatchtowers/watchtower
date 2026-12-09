@@ -121,7 +121,9 @@ struct SessionStatusPopover: View {
             if content.background == nil {
                 agents = []
             } else {
-                agents = await vm.backgroundAgents(sessionID: sessionID)
+                let read = await vm.backgroundAgents(sessionID: sessionID)
+                // A read a newer task replaced must not land over its answer.
+                if !Task.isCancelled { agents = read }
             }
         }
     }
@@ -168,7 +170,8 @@ struct SessionStatusPopover: View {
                         }
                         .font(.caption)
                     }
-                    row(background, action: "Show in Workchat") {
+                    row(background, action: "Show in Workchat", disabled: Self.workchatOnScreen(
+                        sessionID: sessionID, layout: vm.layout(projectID: project.id))) {
                         Task { await vm.showSession(sessionID, workchat: true, inPane: pane, projectID: project.id) }
                     }
                 }
@@ -213,7 +216,16 @@ struct SessionStatusPopover: View {
         }
     }
 
-    private func row(_ text: String, action title: String, perform: @escaping () -> Void) -> some View {
+    /// The session's Workchat is already a pane: the action would only swap
+    /// the panes (the strip's mode button disables the same case).
+    static func workchatOnScreen(sessionID: Int64, layout: WorkspaceLayout) -> Bool {
+        layout.visiblePanes.contains(.sessionChat(sessionID))
+    }
+
+    private func row(_ text: String,
+                     action title: String,
+                     disabled: Bool = false,
+                     perform: @escaping () -> Void) -> some View {
         HStack(spacing: Spacing.small) {
             Text(text).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: Spacing.regular)
@@ -222,6 +234,7 @@ struct SessionStatusPopover: View {
                 perform()
             }
             .buttonStyle(.kitQuiet)
+            .disabled(disabled)
             .fixedSize()
         }
         .font(.caption)

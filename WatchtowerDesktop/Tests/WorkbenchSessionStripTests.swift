@@ -421,6 +421,29 @@ final class WorkbenchSessionStripTests: XCTestCase {
         }
     }
 
+    /// The popover header names a worktree only over the checkout its menu
+    /// acts on: a FILES root elsewhere, or a lookup that fell back to the
+    /// main checkout, gets no worktree block; a removed worktree still says so.
+    func testFolderPopoverHeaderNamesOnlyTheMenusWorktree() {
+        let main = CodeRoot(workbenchID: 1, worktree: URL(fileURLWithPath: "/tmp/acme"))
+        let worktree = CodeRoot(workbenchID: 1, worktree: URL(fileURLWithPath: "/tmp/acme-wt"))
+        let label = SessionPlacePresentation.placeLabel(.main, mainStatus: nil)
+        let place = (label: label, folder: Optional(URL(fileURLWithPath: "/tmp/acme-wt")))
+        XCTAssertEqual(WorkbenchFolderChip.headerPlace(place, root: worktree, sessionRoot: worktree)?.label, label)
+        XCTAssertNil(WorkbenchFolderChip.headerPlace(place, root: main, sessionRoot: main), "fell back to main")
+        XCTAssertNil(WorkbenchFolderChip.headerPlace(place, root: main, sessionRoot: worktree), "FILES root elsewhere")
+        let removed = (label: label, folder: URL?.none)
+        XCTAssertEqual(WorkbenchFolderChip.headerPlace(removed, root: main, sessionRoot: main)?.label, label)
+    }
+
+    /// Show in Workchat is disabled while the session's Workchat is a pane:
+    /// a click would only swap the split's panes.
+    func testShowInWorkchatIsOffWhileItsWorkchatIsOnScreen() {
+        XCTAssertTrue(SessionStatusPopover.workchatOnScreen(sessionID: 7, layout: Self.split(.session(7), .sessionChat(7))))
+        XCTAssertFalse(SessionStatusPopover.workchatOnScreen(sessionID: 7, layout: Self.split(.session(7), .board)))
+        XCTAssertFalse(SessionStatusPopover.workchatOnScreen(sessionID: 7, layout: Self.split(.session(7), .sessionChat(8))))
+    }
+
     /// With a repository status read, only the root owner's chip is a
     /// button (it opens the branch popover); the other strip's chip is the
     /// folder's name alone. Without git the owner's chip is a label too, its
