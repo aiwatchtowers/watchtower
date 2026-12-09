@@ -126,7 +126,7 @@ imports). Functions, each one transaction:
 
 - `Get(ctx, d, targetID) (Goal, error)` — goal, revision, criteria with verdicts.
 - `Set(ctx, d, SetRequest{TargetID, Goal, Criteria []string, By, Revision int}) (Goal, error)` — refuses `ErrStale` when the revision moved since the caller read it ("Changed elsewhere — reload"); refuses an empty goal or an empty criteria list (D15).
-- `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it (D2a); `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `db.SetWatchmanProjectSetting(tx, …)` (read with `db.WatchmanEffectiveSettings(tx, …)`; off = `!Enabled`) only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the project's Watchman is off (#2730), the session is not an agent session or is finished.
+- `HandOver(ctx, d, HandOverRequest{SessionID, TargetID, Goal, Criteria, Instruction *string, AutoMerge *string, Origin}) (HandOverResult, error)` — in one transaction: create a target from the goal when the session has none and bind the session to it (D2a); `Set`; `SetWatchmanInstruction`; the `auto_merge` project setting through #2730's `db.SetWatchmanProjectSetting(tx, …)` (read with `db.WatchmanEffectiveSettings(tx, …)`, `Values["auto_merge"].Source`) only when `AutoMerge` is set and the setting's `Source` is not `project`; `ArmWatchman` with `armed_by` from `Origin`. Refused (nothing written) when the session is not an agent session or is finished.
 - `TakeBack(ctx, d, sessionID, origin) (TakeBackResult, error)` — `DeleteWatchmanArming` and, in the same transaction, a copy of the deleted row with `taken_at` into `watchman_takebacks`. Keeps the goal, criteria and instruction.
 - `UndoTakeBack(ctx, d, sessionID) error` — reads the session's `watchman_takebacks` row and reinserts it as an arming row (§4); no goal check.
 - `GoalBoard(ctx, d, workbenchID) ([]GoalRow, error)` — one query for the workbench: per target with a goal its goal, met/total, state (working / stuck / goal reached / learning), the armed sessions. For #2731.
@@ -364,7 +364,6 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 |---|---|
 | Hand-over is one transaction; a failure writes nothing | `TestHandOver_AtomicOnFailure` (inject a failing instruction write) |
 | A session without a target gets one from the goal | `TestHandOver_CreatesTargetForLooseSession` |
-| Refused when the project's Watchman is off | `TestHandOver_RefusedWhenProjectOff` |
 | `auto_merge` written only on the first hand-over | `TestHandOver_AutoMergeOnlyWhenNotSet` |
 | Every write passes the revision; a stale one is refused; empty goal or criteria refused | `TestGoalSet_StaleRevisionRefused`, `TestGoalSet_EmptyRefused` |
 | Draft for a session without a target | `TestDraft_SessionWithoutTarget` |
@@ -388,7 +387,7 @@ New inventory entries (docs/inventory/watchman.md), each with its guard test:
 | Armed pane shows only the Watchman view; ⌃` disabled; Take back restores the remembered mode | `WorkspaceLayoutTests.testArmedSessionPaneIsWatchman`, `testTakeBackRestoresMode` |
 | Pane flips on an arming change made elsewhere | `WatchmanCenterTests.testArmingObservationFlipsPane` |
 | Take back toast and Undo | `WatchmanArmingTests.testTakeBackUndoRearms`, `testUndoRefusalShown` |
-| Undo restores the deleted row, also for a legacy goal-less session; refused when project off / session finished / expired / already armed | `TestUndoTakeBack_RestoresGoallessLegacy`, `TestUndoTakeBack_Refusals`, `TestTakeBack_StoresCopyInSameTx`, `TestUpkeep_PrunesOldTakebacks` |
+| Undo restores the deleted row, also for a legacy goal-less session; refused when session finished / expired / already armed | `TestUndoTakeBack_RestoresGoallessLegacy`, `TestUndoTakeBack_Refusals`, `TestTakeBack_StoresCopyInSameTx`, `TestUpkeep_PrunesOldTakebacks` |
 | Sheet: draft fills, failure leaves fields, late draft dropped | `WatchmanArmSheetTests.testDraftFills`, `testDraftFailureKeepsFields`, `testLateDraftDropped` |
 | Journal session filter | `WatchmanJournalQueriesTests.testNightsFilterBySession` |
 | Phone slice and actions | `TestWatchmanSessionSlice_*`, `TestHubWatchmanHandOver_*`; Kit `WatchmanSessionViewModelTests` |
