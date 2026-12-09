@@ -143,7 +143,7 @@ func runWatchmanLimitsAdd(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	defer database.Close()
-	id, err := database.AddWatchmanExtraLimit(kind, pattern)
+	id, _, err := database.AddWatchmanExtraLimit(kind, pattern, "cli")
 	if err != nil {
 		return err
 	}

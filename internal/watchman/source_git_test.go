@@ -214,6 +214,61 @@ func TestWATCHMAN03_GitSourceSkipsWatchmanMerges(t *testing.T) {
 	}
 }
 
+// TestWATCHMAN03_OwnerMergeRationalesAreOwners: an item the merge step
+// settled because the owner merged it — found merged by someone else, merged
+// by the owner at the owner-merge card, or settled on his word — is never
+// Watchman's merge, so the PR stays the owner's precedent; a plain merged
+// item stays Watchman's (#2730).
+func TestWATCHMAN03_OwnerMergeRationalesAreOwners(t *testing.T) {
+	r := newTestRepo(t)
+	r.commit(day(0), "initial", "a.go")
+	d := openWatchmanDB(t)
+	wb := addWorkbench(t, d, r.dir)
+	rows := []struct {
+		pr        int64
+		rationale string
+	}{
+		{31, "abc123"}, // Watchman merged it
+		{32, db.WatchmanMergedBySomeoneElse},
+		{33, db.WatchmanMergedByOwner},
+		{34, db.WatchmanSettledByOwner},
+	}
+	for i, it := range rows {
+		if err := upsertHomePRState(d, db.PRState{WorkbenchID: wb, Ref: "pr:" + strconv.FormatInt(it.pr, 10), State: "merged",
+			PRNumber: sql.NullInt64{Int64: it.pr, Valid: true}, Title: "PR", MergedAt: "2026-10-02T09:30:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Exec(`INSERT INTO watchman_items (workbench_id, kind, ref_kind, ref_id, state, outcome, choice, rationale, created_at)
+			VALUES (?, 'merge', 'round', ?, 'done', 'merged', ?, ?, '2026-10-02T09:00:00Z')`,
+			wb, i+1, "PR #"+strconv.FormatInt(it.pr, 10)+" into main", it.rationale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home, err := d.HomeFolderID(context.Background(), wb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := d.WatchmanMergedPRNumbers(context.Background(), wb, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mine) != 1 || !mine[31] {
+		t.Fatalf("Watchman's merges = %v, want only #31", mine)
+	}
+	ps, _, _, err := GitSource(ExecGit).Next(context.Background(), d, wb, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range ps {
+		got = append(got, p.SourceKey)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != "merge:pr:32,merge:pr:33,merge:pr:34" {
+		t.Fatalf("precedents = %q, want the owner's merges", got)
+	}
+}
+
 func TestGitSource_CursorNewestFirst(t *testing.T) {
 	r := newTestRepo(t)
 	r.commit(day(0), "agent"+claudeTrailer, "a.go")

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"watchtower/internal/db"
 )
@@ -106,6 +107,9 @@ var mergeTables = []mergeTable{
 	{table: "watchman_profile", column: "workbench_id", op: opDedupe},
 	{table: "watchman_cursors", column: "workbench_id", op: opDrop},
 	{table: "watchman_backtests", column: "workbench_id", op: opMove},
+	// The project's settings (00222): the stricter of the two was written onto
+	// the surviving bench first (stricterWatchmanSettings), so its row stays.
+	{table: "watchman_project_settings", column: "workbench_id", op: opDedupe},
 	// A merge item's NULL folder means B's home, as a target's does
 	// (#2568 X3).
 	{table: "watchman_items", column: "workbench_id", op: opCustom, apply: pinWatchmanItemsThenMove},
@@ -202,6 +206,9 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 		if cwds, err = sessionCwds(ctx, tx, from); err != nil {
 			return err
 		}
+		if err := stricterWatchmanSettings(ctx, tx, from, into); err != nil {
+			return fmt.Errorf("merging the Watchman settings of workbench %d: %w", from, err)
+		}
 		for _, t := range mergeTables {
 			if mergeStepHook != nil {
 				if err := mergeStepHook(t.table); err != nil {
@@ -234,6 +241,49 @@ func Merge(ctx context.Context, d *db.DB, from, into int64, live LiveBenchSessio
 	}
 	report.Reinstall = reinstallPlaces(report.MovedFolders, cwds)
 	return report, nil
+}
+
+// stricterWatchmanSettings writes from's Watchman setting onto into for each
+// key both benches store where from's is stricter (an unlisted value reads as
+// the strictest), so the opDedupe that follows keeps the stricter one: a merge
+// never lets Watchman do more (D15). A key only from stores moves with the
+// dedupe: it is never looser than into's missing row, the loosest.
+func stricterWatchmanSettings(ctx context.Context, tx *sql.Tx, from, into int64) error {
+	rows, err := tx.QueryContext(ctx, `SELECT f.key, f.value, i.value FROM watchman_project_settings f
+		JOIN watchman_project_settings i ON i.workbench_id = ? AND i.key = f.key
+		WHERE f.workbench_id = ?`, into, from)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type pick struct{ key, value string }
+	var picks []pick
+	for rows.Next() {
+		var key, fromV, intoV string
+		if err := rows.Scan(&key, &fromV, &intoV); err != nil {
+			return err
+		}
+		fromRank, listed := db.WatchmanSettingRank(key, fromV)
+		intoRank, _ := db.WatchmanSettingRank(key, intoV)
+		if listed && fromRank < intoRank {
+			// The value as read: a garbled one lands as the strictest listed.
+			picks = append(picks, pick{key, db.WatchmanProjectSettingKeys[key][fromRank]})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// Free the connection's read before the writes below.
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, p := range picks {
+		if _, err := tx.ExecContext(ctx, `UPDATE watchman_project_settings SET value = ?, updated_at = ?
+			WHERE workbench_id = ? AND key = ?`, p.value, time.Now().UTC().Format(time.RFC3339), into, p.key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // run applies t to the merged bench's rows.

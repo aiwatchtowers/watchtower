@@ -55,6 +55,13 @@ type WatchmanItem struct {
 	// WorkbenchFolderID is a merge item's repository, read once at queue
 	// time (0 = the home folder).
 	WorkbenchFolderID int64
+	// Owner-merge (00222, #2730): since when the merge waits for the owner
+	// because the project's auto_merge stops it (nil = it does not), the
+	// card's facts as the last pass saw them, and the owner's pending gesture
+	// (check | settle, "" = none). Written by watchman_owner_merge.go only.
+	OwnerMergeSince *time.Time
+	OwnerMergeCard  *OwnerMergeCard
+	OwnerMergeAsk   string
 }
 
 // WatchmanOutcome is what a finished item records.
@@ -70,6 +77,8 @@ type WatchmanOutcome struct {
 type WatchmanExtraLimit struct {
 	ID            int64
 	Kind, Pattern string
+	// AddedVia is where the owner added it: chat or cli ("" = before 00222).
+	AddedVia string
 }
 
 const (
@@ -79,7 +88,8 @@ const (
 		lease_until, not_before, question, choice, rationale, precedent_ids, confidence, importance, category,
 		unsure, park_reason, delivery, round_id, cost_usd, error, created_at, decided_at,
 		feedback, feedback_text, feedback_at, check_done_at, COALESCE(moves, 0),
-		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at, COALESCE(workbench_folder_id, 0)`
+		approved_head, fix_reason, fix_head, fix_requests, fix_requested_at, COALESCE(workbench_folder_id, 0),
+		owner_merge_since, owner_merge_card, COALESCE(owner_merge_ask, '')`
 )
 
 func wmNullTime(t *time.Time) any {
@@ -110,14 +120,15 @@ func wmParseNullTime(s sql.NullString) (*time.Time, error) {
 func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error) {
 	var it WatchmanItem
 	var sess, tgt, round sql.NullInt64
-	var lease, notBefore, decided, fbAt, checkDone, fixAt sql.NullString
+	var lease, notBefore, decided, fbAt, checkDone, fixAt, ownerSince, ownerCard sql.NullString
 	var prec, created string
 	var unsure int
 	if err := sc.Scan(&it.ID, &it.WorkbenchID, &sess, &tgt, &it.Kind, &it.RefKind, &it.RefID, &it.State, &it.Outcome, &it.Attempts,
 		&lease, &notBefore, &it.Question, &it.Choice, &it.Rationale, &prec, &it.Confidence, &it.Importance, &it.Category,
 		&unsure, &it.ParkReason, &it.Delivery, &round, &it.CostUSD, &it.Error, &created, &decided,
 		&it.Feedback, &it.FeedbackText, &fbAt, &checkDone, &it.Moves,
-		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt, &it.WorkbenchFolderID); err != nil {
+		&it.ApprovedHead, &it.FixReason, &it.FixHead, &it.FixRequests, &fixAt, &it.WorkbenchFolderID,
+		&ownerSince, &ownerCard, &it.OwnerMergeAsk); err != nil {
 		return nil, err
 	}
 	it.SessionID, it.TargetID, it.RoundID = sess.Int64, tgt.Int64, round.Int64
@@ -134,9 +145,15 @@ func scanWatchmanItem(sc interface{ Scan(...any) error }) (*WatchmanItem, error)
 	for _, f := range []struct {
 		in  sql.NullString
 		out **time.Time
-	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}, {fixAt, &it.FixRequestedAt}} {
+	}{{lease, &it.LeaseUntil}, {notBefore, &it.NotBefore}, {decided, &it.DecidedAt}, {fbAt, &it.FeedbackAt}, {checkDone, &it.CheckDoneAt}, {fixAt, &it.FixRequestedAt}, {ownerSince, &it.OwnerMergeSince}} {
 		if *f.out, err = wmParseNullTime(f.in); err != nil {
 			return nil, err
+		}
+	}
+	if ownerCard.Valid && ownerCard.String != "" {
+		it.OwnerMergeCard = new(OwnerMergeCard)
+		if err := json.Unmarshal([]byte(ownerCard.String), it.OwnerMergeCard); err != nil {
+			return nil, fmt.Errorf("parsing watchman owner-merge card %q: %w", ownerCard.String, err)
 		}
 	}
 	return &it, nil
@@ -910,7 +927,7 @@ func (db *DB) AddWatchmanGap(start, end time.Time) error {
 
 // WatchmanExtraLimits lists the owner's added limits, oldest first.
 func (db *DB) WatchmanExtraLimits() ([]WatchmanExtraLimit, error) {
-	rows, err := db.Query(`SELECT id, kind, pattern FROM watchman_extra_limits ORDER BY id`)
+	rows, err := db.Query(`SELECT id, kind, pattern, COALESCE(added_via, '') FROM watchman_extra_limits ORDER BY id`)
 	if err != nil {
 		return nil, fmt.Errorf("listing watchman extra limits: %w", err)
 	}
@@ -918,7 +935,7 @@ func (db *DB) WatchmanExtraLimits() ([]WatchmanExtraLimit, error) {
 	var out []WatchmanExtraLimit
 	for rows.Next() {
 		var l WatchmanExtraLimit
-		if err := rows.Scan(&l.ID, &l.Kind, &l.Pattern); err != nil {
+		if err := rows.Scan(&l.ID, &l.Kind, &l.Pattern, &l.AddedVia); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
@@ -926,17 +943,26 @@ func (db *DB) WatchmanExtraLimits() ([]WatchmanExtraLimit, error) {
 	return out, rows.Err()
 }
 
-// AddWatchmanExtraLimit adds a limit; the same (kind, pattern) again returns its id.
-func (db *DB) AddWatchmanExtraLimit(kind, pattern string) (int64, error) {
-	if _, err := db.Exec(`INSERT INTO watchman_extra_limits (kind, pattern, created_at) VALUES (?, ?, ?)
-		ON CONFLICT(kind, pattern) DO NOTHING`, kind, pattern, wmTime(time.Now())); err != nil {
-		return 0, fmt.Errorf("adding watchman extra limit: %w", err)
+// AddWatchmanExtraLimit adds a limit the owner gave via (chat or cli); the
+// same (kind, pattern) again returns its id with created false, and the first
+// add's via is kept.
+func (db *DB) AddWatchmanExtraLimit(kind, pattern, via string) (id int64, created bool, err error) {
+	if via != "chat" && via != "cli" {
+		return 0, false, fmt.Errorf("watchman extra limit added via %q, want chat or cli", via)
 	}
-	var id int64
+	res, err := db.Exec(`INSERT INTO watchman_extra_limits (kind, pattern, created_at, added_via) VALUES (?, ?, ?, ?)
+		ON CONFLICT(kind, pattern) DO NOTHING`, kind, pattern, wmTime(time.Now()), via)
+	if err != nil {
+		return 0, false, fmt.Errorf("adding watchman extra limit: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, fmt.Errorf("adding watchman extra limit: %w", err)
+	}
 	if err := db.QueryRow(`SELECT id FROM watchman_extra_limits WHERE kind = ? AND pattern = ?`, kind, pattern).Scan(&id); err != nil {
-		return 0, fmt.Errorf("reading watchman extra limit: %w", err)
+		return 0, false, fmt.Errorf("reading watchman extra limit: %w", err)
 	}
-	return id, nil
+	return id, n > 0, nil
 }
 
 // DeleteWatchmanExtraLimit removes one added limit; false when it was gone.

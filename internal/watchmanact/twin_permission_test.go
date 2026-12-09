@@ -138,7 +138,7 @@ func TestWATCHMAN01_TwinNeverDecidesHardLimit(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			e := newTwinEnv(t)
 			e.withPermRun(&permRun{branches: []string{"feature/x"}})
-			_, err := e.db.AddWatchmanExtraLimit(watchman.ExtraLimitCommand, "make deploy-prod")
+			_, _, err := e.db.AddWatchmanExtraLimit(watchman.ExtraLimitCommand, "make deploy-prod", "cli")
 			e.must(err)
 			reqID, itemID := e.permission(c.tool, c.summary, false)
 			e.run()
@@ -487,7 +487,7 @@ func TestTwin_PermissionAllowRereadsOwnerLimits(t *testing.T) {
 	e := newTwinEnv(t)
 	e.withPermRun(&permRun{branches: []string{"feature/x"}, headBase: "feature/watchman"})
 	e.decideFn = func(context.Context, watchman.Item) (watchman.Decision, error) {
-		_, err := e.db.AddWatchmanExtraLimit(watchman.ExtraLimitCommand, "go test")
+		_, _, err := e.db.AddWatchmanExtraLimit(watchman.ExtraLimitCommand, "go test", "cli")
 		e.must(err)
 		return permDecision(PermissionAllow), nil
 	}

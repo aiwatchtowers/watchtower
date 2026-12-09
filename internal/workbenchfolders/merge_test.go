@@ -717,3 +717,49 @@ func TestMergePinsWatchmanItemsToBsHome(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, moved, "no false folder drift after the merge")
 }
+
+// D15: a merge never loosens a project's Watchman setting — the survivor
+// keeps the stricter auto_merge of the two; with one row only, it survives
+// (no row is all, the loosest).
+func TestMergeWorkbench_WatchmanSettingsStricterWins(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name       string
+		from, into string // "" = no row
+		want       string // "" = no row on the survivor
+	}{
+		{"from stricter", "off", "all", "off"},
+		{"into stricter", "all", "umbrella", "umbrella"},
+		{"from umbrella into all", "umbrella", "all", "umbrella"},
+		{"equal", "umbrella", "umbrella", "umbrella"},
+		{"only from", "off", "", "off"},
+		{"only into", "", "umbrella", "umbrella"},
+		{"only from, all", "all", "", "all"},
+		{"garbled from reads off", "bogus", "all", "off"},
+		{"neither", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := testDB(t)
+			a := bench(t, d, "acme-web", dir(t, "acme-web"))
+			b := bench(t, d, "tools", dir(t, "tools"))
+			for wb, v := range map[int64]string{b: tc.from, a: tc.into} {
+				if v == "" {
+					continue
+				}
+				_, err := d.Exec(`INSERT INTO watchman_project_settings (workbench_id, key, value, updated_at)
+					VALUES (?, 'auto_merge', ?, '2026-12-09T10:00:00Z')`, wb, v)
+				require.NoError(t, err)
+			}
+			_, err := Merge(ctx, d, b, a, nil)
+			require.NoError(t, err)
+			s, err := db.WatchmanEffectiveSettings(d, a)
+			require.NoError(t, err)
+			if tc.want == "" {
+				assert.Equal(t, db.WatchmanSetting{Value: "all", Source: "default"}, s.Values["auto_merge"])
+			} else {
+				assert.Equal(t, db.WatchmanSetting{Value: tc.want, Source: "project"}, s.Values["auto_merge"])
+			}
+			assert.Zero(t, countRows(t, d, `SELECT COUNT(*) FROM watchman_project_settings WHERE workbench_id = ?`, b))
+		})
+	}
+}
