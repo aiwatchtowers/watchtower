@@ -173,10 +173,10 @@ func (db *DB) WatchmanSessionExists(id int64) (bool, error) {
 // transaction, so the replacement is known as a restart for good. oldID is
 // finished with summary at `at` (it leaves the armed list, its handovers
 // settled — those held for the finish first moved to an existing
-// replacement, moveHeldHandoversTx) and its owed-restart marker cleared. A replacement the owner
-// deleted meanwhile is not recreated: the old session is only ended. The
-// folder is resolved on disk before the transaction and re-read inside it;
-// one that changed in between, a claim that cannot be marked, or any failure
+// replacement, moveHeldHandoversTx) and its owed-restart marker cleared. A
+// replacement the owner deleted meanwhile is not recreated: the old session
+// is only ended. The folder is resolved on disk before the transaction and
+// re-read inside it; one that changed in between, a claim that cannot be marked, or any failure
 // rolls everything back, the marker staying so the next tick retries.
 func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at time.Time) error {
 	dir, exists, err := db.watchmanSessionFolder(newID)
@@ -316,8 +316,10 @@ func handOverToReplacementTx(tx *sql.Tx, oldID, newID int64, dir, root string, a
 // the twin decides it as before, instead of the old session's finish closing
 // it superseded and leaving the ask on a finished session (spec
 // 2026-12-08-watchman-held-handover §1). A replacement already finished
-// (a restart settled after its finish), or being deleted, takes nothing: the old finish
-// supersedes the item as before. A held item being decided is left to its
+// (a restart settled after its finish), or being deleted, takes nothing: the
+// old finish supersedes the item as before. The caller has already read the
+// replacement as not deleting in this transaction; the check here is kept for
+// a direct caller. A held item being decided is left to its
 // worker.
 func moveHeldHandoversTx(tx *sql.Tx, oldID, newID int64) error {
 	var open bool
