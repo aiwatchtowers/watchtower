@@ -16,8 +16,10 @@ import GRDB
 /// route-change sweep) while still unindexed is first stashed, sealed, in `kept_candidates` (at most
 /// `KeptChats.maxCandidates`); the next `indexPending` opens the candidates and keeps those that are chats. A
 /// deletion of the record leaves the kept row. `apply` and `indexPending` prune to `KeptChats.maxRows` rows /
-/// `KeptChats.maxAge` in their own transaction. `dropKeptChat` is the last writer (a row that no longer opens). The
-/// tables live in the replica file, so they go with the hub directory.
+/// `KeptChats.maxAge` in their own transaction (an `indexPending` with nothing to open prunes only when a row is
+/// due, so an offline phone still sheds expired copies). `dropKeptChat` drops a row that no longer opens;
+/// `dropAllKeptChats` empties both tables when the hub is frozen (the Mac removed this phone). The tables live in
+/// the replica file, so they go with the hub directory; a replica format change drops them with the slice rows.
 public enum KeptChats {
     /// At most this many chats are kept, newest first.
     public static let maxRows = 20
@@ -25,6 +27,12 @@ public enum KeptChats {
     public static let maxAge: TimeInterval = 7 * 24 * 60 * 60
     /// At most this many deleted-before-indexed envelopes wait for an index pass; the oldest go first.
     static let maxCandidates = 100
+    /// How many times `dropAllKeptChats` tries a TRUNCATE checkpoint that a reader blocks, back to back.
+    static let checkpointAttempts = 3
+    /// Then how many deferred tries follow, 1 s, 2 s, 4 s … apart (`keptCheckpointSleep`).
+    static let deferredCheckpointTries = 6
+    /// The `replica_meta` key of the latch `dropAllKeptChats` sets: this replica keeps no chat any more.
+    static let stoppedKey = "kept_chats_stopped"
     /// The slice kind that is kept.
     static let kind = SliceKind.sessionChat.rawValue
 }
@@ -131,6 +139,17 @@ extension ReplicaStore {
         return KeptChatStamp(epoch: UInt32(truncatingIfNeeded: row["epoch"] as Int64), seq: row["seq"])
     }
 
+    /// How long a kept copy stamped `keptAt` has left inside `KeptChats.maxAge` by the store's clock (0 or less:
+    /// expired, as its read would say).
+    public func keptChatRemaining(keptAt: Date) -> TimeInterval {
+        keptAt.addingTimeInterval(KeptChats.maxAge).timeIntervalSince(keptChatsClock())
+    }
+
+    /// Whether a kept copy stamped `keptAt` is past `KeptChats.maxAge` by the store's clock (what its read would say).
+    public func keptChatIsExpired(keptAt: Date) -> Bool {
+        keptAt < keptChatsClock().addingTimeInterval(-KeptChats.maxAge)
+    }
+
     /// Deletes the kept copy of `recordName` that read `.unopenable(epoch:seq:)`; a row replaced since (another
     /// stamp) stays.
     public func dropKeptChat(recordName: String, epoch: UInt32, seq: Int64) throws {
@@ -142,14 +161,69 @@ extension ReplicaStore {
         }
     }
 
+    /// Stops keeping chats for good and deletes every kept chat and waiting candidate, in one transaction, then
+    /// checkpoints the WAL (TRUNCATE) so no envelope stays in it: the hub was frozen (the Mac removed this phone or
+    /// revoked its keybox), and FEED-06's copy leaves with the hub's data. The latch (`replica_meta`) is read inside
+    /// every write that keeps or stashes a chat, so a fetch still in flight keeps nothing after it.
+    ///
+    /// A checkpoint that a reader blocks (the pragma's `busy` column, not an error) is tried `checkpointAttempts`
+    /// times, then again later in the background (`deferredCheckpointTries`, spaced by `keptCheckpointSleep`); the
+    /// rows are deleted either way (their cells zeroed, `secure_delete`). Returns whether the WAL was truncated now.
+    @discardableResult
+    public func dropAllKeptChats() throws -> Bool {
+        try writer.write { db in
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO replica_meta (key, value) VALUES (?, '1')", arguments: [KeptChats.stoppedKey])
+            try db.execute(sql: "DELETE FROM kept_chats; DELETE FROM kept_candidates")
+        }
+        if try truncateWAL() { return true }
+        logger.notice("kept chats dropped; the WAL checkpoint is busy (a reader), it is tried again later")
+        let task = Task.detached { [self] () -> Bool in
+            for step in 0..<KeptChats.deferredCheckpointTries {
+                await keptCheckpointSleep(.seconds(1 << step))
+                if Task.isCancelled { return false }
+                if (try? truncateWAL()) == true { return true }
+            }
+            logger.error("kept chats dropped; the WAL checkpoint stayed busy, the next checkpoint empties it")
+            return false
+        }
+        deferredWALTruncation.withLock {
+            $0?.cancel()
+            $0 = task
+        }
+        return false
+    }
+
+    /// One round of TRUNCATE checkpoints, back to back; whether one went through.
+    private func truncateWAL() throws -> Bool {
+        for _ in 0..<KeptChats.checkpointAttempts {
+            let busy = try writer.writeWithoutTransaction { db in
+                try Int.fetchOne(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") ?? 0
+            }
+            if busy == 0 { return true }
+        }
+        return false
+    }
+
+    /// The latch `dropAllKeptChats` set: read inside the write that would keep or stash a chat.
+    static func keptChatsStopped(in db: Database) throws -> Bool {
+        try String.fetchOne(db, sql: "SELECT value FROM replica_meta WHERE key = ?", arguments: [KeptChats.stoppedKey]) != nil
+    }
+
     /// Stashes the envelope of a record deleted before it was ever indexed: its name and kind are unknown until it
-    /// opens, so the next `indexPending` opens it and keeps it when it is a chat. Ciphertext only; `modified_at` is
-    /// capped at `now` so a hub clock ahead cannot outlive the age limit.
+    /// opens, so the next `indexPending` opens it and keeps it when it is a chat. Only a row whose kind is unknown
+    /// (never opened) or a chat's (a new version not yet indexed) is stashed, so other kinds never take a chat's
+    /// place under the cap. Ciphertext only; `modified_at` is capped at `now` so a hub clock ahead cannot outlive
+    /// the age limit.
     static func stashIfUnindexed(wireName: String, now: Double, in db: Database) throws {
+        guard try !keptChatsStopped(in: db) else { return }
         guard let row = try Row.fetchOne(
             db,
-            sql: "SELECT epoch, seq, payload, modified_at FROM slice_records WHERE record_name = ? AND needs_index = 1",
-            arguments: [wireName]
+            sql: """
+                SELECT epoch, seq, payload, modified_at FROM slice_records
+                WHERE record_name = ? AND needs_index = 1 AND (kind IS NULL OR kind = ?)
+                """,
+            arguments: [wireName, KeptChats.kind]
         ) else { return }
         let modified: Double = row["modified_at"]
         try db.execute(
@@ -196,7 +270,8 @@ extension ReplicaStore {
     }
 
     /// Keeps the envelope of a just-opened row when it is a chat, stamped with when the hub wrote it (capped at the
-    /// clock), unless a newer `(epoch, seq)` is kept already. Called inside `indexPending`'s transaction.
+    /// clock), unless a newer `(epoch, seq)` is kept already. `seq` is a u64's bit pattern, compared unsigned as
+    /// `data_seen` compares it. Called inside `indexPending`'s transaction.
     func keepIfChat(
         kind: String,
         plainName: String,
@@ -207,19 +282,35 @@ extension ReplicaStore {
         modifiedAt: Double,
         in db: Database
     ) throws {
-        guard kind == KeptChats.kind else { return }
+        guard kind == KeptChats.kind, try !Self.keptChatsStopped(in: db) else { return }
+        if let kept = try Row.fetchOne(db, sql: "SELECT epoch, seq FROM kept_chats WHERE record_name = ?", arguments: [plainName]) {
+            let keptVersion = (UInt32(truncatingIfNeeded: kept["epoch"] as Int64), UInt64(bitPattern: kept["seq"] as Int64))
+            let newVersion = (UInt32(truncatingIfNeeded: epoch), UInt64(bitPattern: seq))
+            guard keptVersion < newVersion else { return }
+        }
         try db.execute(
             sql: """
-                INSERT INTO kept_chats (record_name, wire_name, envelope, epoch, seq, kept_at)
+                INSERT OR REPLACE INTO kept_chats (record_name, wire_name, envelope, epoch, seq, kept_at)
                 VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(record_name) DO UPDATE SET
-                    wire_name = excluded.wire_name, envelope = excluded.envelope, epoch = excluded.epoch,
-                    seq = excluded.seq, kept_at = excluded.kept_at
-                WHERE excluded.epoch > kept_chats.epoch
-                    OR (excluded.epoch = kept_chats.epoch AND excluded.seq > kept_chats.seq)
                 """,
             arguments: [plainName, wireName, envelope, epoch, seq, min(modifiedAt, keptChatsClock().timeIntervalSince1970)]
         )
+    }
+
+    /// Whether `pruneKeptChats` has anything to delete (a read, for a pass that would otherwise not write).
+    func keptChatsNeedPrune() throws -> Bool {
+        let cutoff = keptChatsClock().addingTimeInterval(-KeptChats.maxAge).timeIntervalSince1970
+        return try writer.read { db in
+            try Bool.fetchOne(
+                db,
+                sql: """
+                    SELECT EXISTS (SELECT 1 FROM kept_chats WHERE kept_at < ?)
+                        OR EXISTS (SELECT 1 FROM kept_candidates WHERE modified_at < ?)
+                        OR (SELECT COUNT(*) FROM kept_chats) > ?
+                    """,
+                arguments: [cutoff, cutoff, KeptChats.maxRows]
+            ) ?? false
+        }
     }
 
     /// Drops rows older than `KeptChats.maxAge`, then all but the newest `KeptChats.maxRows`.

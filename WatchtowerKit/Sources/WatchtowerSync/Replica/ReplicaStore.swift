@@ -79,6 +79,10 @@ public final class ReplicaStore: Sendable {
 
     /// The clock of the kept chats' stamps and prune (`ReplicaStore+KeptChats.swift`).
     let keptChatsClock: @Sendable () -> Date
+    /// The wait before each deferred WAL truncation after `dropAllKeptChats` found it busy (a test seam).
+    let keptCheckpointSleep: @Sendable (Duration) async -> Void
+    /// The deferred WAL truncation in flight, if any (`dropAllKeptChats`).
+    let deferredWALTruncation = OSAllocatedUnfairLock<Task<Bool, Never>?>(initialState: nil)
 
     private static let dataTokenKey = "data_change_token"
     /// RelayFeed's cursor (Plan 4 decision 3: the phone's SINGLE relay
@@ -101,14 +105,17 @@ public final class ReplicaStore: Sendable {
     /// when it has work again. While suspended, a statement that needs a
     /// lock fails with `SQLITE_INTERRUPT` instead of taking it.
     ///
-    /// `keptChatsClock` stamps and prunes the kept chats (`ReplicaStore+KeptChats.swift`); tests inject one.
+    /// `keptChatsClock` stamps and prunes the kept chats (`ReplicaStore+KeptChats.swift`); `keptCheckpointSleep` spaces
+    /// the deferred WAL truncation after a busy one. Tests inject both.
     public init(
         path: String,
         opener: any ReplicaOpening,
         observesSuspension: Bool = false,
-        keptChatsClock: @escaping @Sendable () -> Date = Date.init
+        keptChatsClock: @escaping @Sendable () -> Date = Date.init,
+        keptCheckpointSleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) throws {
         self.keptChatsClock = keptChatsClock
+        self.keptCheckpointSleep = keptCheckpointSleep
         var configuration = Configuration()
         configuration.observesSuspensionNotifications = observesSuspension
         writer = try DatabasePool(path: path, configuration: configuration)
@@ -123,6 +130,7 @@ public final class ReplicaStore: Sendable {
 
     private init(writer: any DatabaseWriter, opener: any ReplicaOpening, keptChatsClock: @escaping @Sendable () -> Date) throws {
         self.keptChatsClock = keptChatsClock
+        keptCheckpointSleep = { try? await Task.sleep(for: $0) }
         self.writer = writer
         self.opener = opener
         try createSchema()
@@ -146,8 +154,12 @@ public final class ReplicaStore: Sendable {
             // `pending_actions` (whose pre-E2E rows the `wire_name` upgrade
             // below drops), `phone_recordings` (with marks), the alert
             // watermark, `envelope_seq_ceiling` (F29), the ordered-actions flag and counter, and the control
-            // tables (`outbound_controls`, `handled_controls`) stay.
-            try db.execute(sql: "DROP TABLE IF EXISTS slice_records; DROP TABLE IF EXISTS slice_assets; DROP TABLE IF EXISTS data_seen")
+            // tables (`outbound_controls`, `handled_controls`) stay. The kept chats (FEED-06) are copies of slice
+            // records, so they go with them.
+            try db.execute(sql: """
+                DROP TABLE IF EXISTS slice_records; DROP TABLE IF EXISTS slice_assets; DROP TABLE IF EXISTS data_seen;
+                DROP TABLE IF EXISTS kept_chats; DROP TABLE IF EXISTS kept_candidates
+                """)
             try db.execute(
                 sql: "DELETE FROM replica_meta WHERE key IN (?, ?)", arguments: [Self.dataTokenKey, Self.relayTokenKey])
             try Self.upsertMeta(db, key: Self.formatKey, value: Self.format)
@@ -608,6 +620,8 @@ public final class ReplicaStore: Sendable {
     /// counted corrupt (or newer-format) and retried on the next pass.
     /// Opening happens outside the write transaction; a row replaced in
     /// between keeps its new version unindexed for the next pass.
+    ///
+    /// After `dropAllKeptChats` (a frozen hub) it keeps no chat: the store's latch is checked inside the write.
     @discardableResult
     public func indexPending() throws -> [AppliedSliceRecord] {
         try indexPending {}
@@ -638,13 +652,20 @@ public final class ReplicaStore: Sendable {
                 openedCandidates.append((row, frame))
             }
         }
-        guard !opened.isEmpty || !openedCandidates.isEmpty else { return [] }
+        guard !opened.isEmpty || !openedCandidates.isEmpty else {
+            // Nothing to index (an offline phone): expired kept copies still go on time.
+            if try keptChatsNeedPrune() {
+                try writer.write { db in try pruneKeptChats(in: db) }
+            }
+            return []
+        }
         try hook()
         return try writer.write { db -> [AppliedSliceRecord] in
             var indexed: [AppliedSliceRecord] = []
             var touchedKinds = Set<String>()
             // Chats deleted before they were indexed go first, so a newer copy of the same chat kept below wins.
-            try promoteCandidates(openedCandidates, in: db)
+            let keepsChats = try !Self.keptChatsStopped(in: db)
+            if keepsChats { try promoteCandidates(openedCandidates, in: db) }
             for (row, frame) in opened {
                 try db.execute(
                     sql: """
@@ -655,9 +676,11 @@ public final class ReplicaStore: Sendable {
                 )
                 guard db.changesCount > 0 else { continue }
                 touchedKinds.insert(frame.kind)
-                try keepIfChat(
-                    kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
-                    envelope: row["payload"], modifiedAt: row["modified_at"], in: db)
+                if keepsChats {
+                    try keepIfChat(
+                        kind: frame.kind, plainName: frame.id, wireName: row["record_name"], epoch: row["epoch"], seq: row["seq"],
+                        envelope: row["payload"], modifiedAt: row["modified_at"], in: db)
+                }
                 guard let kind = SliceKind(rawValue: frame.kind) else { continue }
                 indexed.append(AppliedSliceRecord(
                     recordName: frame.id, kind: kind, notifyLevel: frame.notifyLevel,

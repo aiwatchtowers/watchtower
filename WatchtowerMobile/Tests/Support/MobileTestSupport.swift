@@ -256,7 +256,7 @@ enum TestPhone {
         try ReplicaStore(path: path, opener: opener(pairing), observesSuspension: observesSuspension)
     }
 
-    private static func opener(_ pairing: Pairing) throws -> EnvelopeReplicaOpener {
+    static func opener(_ pairing: Pairing) throws -> EnvelopeReplicaOpener {
         let keys = try keys(pairing)
         return EnvelopeReplicaOpener(hubID: keys.hubID, deviceID: try keys.store.identity().deviceID, keys: keys.store)
     }
@@ -531,10 +531,19 @@ struct DemoReplica {
     let hub: SecureTransport
     let hydrator: ReplicaHydrator
 
-    /// `opener` nil is the demo phone's own; a `SpyOpener` counts and refuses opens.
+    /// `opener` nil is the demo phone's own; a `SpyOpener` counts and refuses opens. `keptChatsClock` nil is the
+    /// real clock.
     @MainActor
-    static func make(_ test: XCTestCase, now: Date, opener: (any ReplicaOpening)? = nil) async throws -> Self {
-        let store = try opener.map { try ReplicaStore(path: test.makeReplicaPath(), opener: $0) } ?? test.makePoolStore(.demo)
+    static func make(
+        _ test: XCTestCase, now: Date, opener: (any ReplicaOpening)? = nil, keptChatsClock: (@Sendable () -> Date)? = nil
+    ) async throws -> Self {
+        let store: ReplicaStore
+        if opener != nil || keptChatsClock != nil {
+            store = try ReplicaStore(
+                path: test.makeReplicaPath(), opener: opener ?? TestPhone.opener(.demo), keptChatsClock: keptChatsClock ?? Date.init)
+        } else {
+            store = try test.makePoolStore(.demo)
+        }
         let transport = InMemoryCloudTransport()
         let hub = TestPhone.hub(over: transport, .demo)
         try await DemoSeed.load(into: hub, now: now)
@@ -550,6 +559,17 @@ struct DemoReplica {
     /// The hub deletes a chat's record; its kept copy stays.
     func deleteChat(_ recordName: String) async throws {
         try await hub.delete(recordNames: [recordName], in: .data)
+        try await sync()
+    }
+
+    /// The hub writes session 11's chat as a cold open's tail: only `e5`, the rest counted, `partial` set.
+    func sendPartialChat(now: Date) async throws {
+        var json = DemoSeed.sessionChatPayload(now: now)
+        let entries = json["entries"] as? [[String: Any]] ?? []
+        json["entries"] = Array(entries.suffix(1))
+        json["entries_more"] = entries.count - 1
+        json["partial"] = true
+        try await hub.save([DemoSeed.record(kind: .sessionChat, id: 11, json: json, modifiedAt: now)])
         try await sync()
     }
 

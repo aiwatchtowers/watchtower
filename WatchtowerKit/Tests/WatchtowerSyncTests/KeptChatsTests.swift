@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import WatchtowerE2ETesting
 import XCTest
 @testable import WatchtowerSync
@@ -400,5 +401,193 @@ final class KeptChatsTests: XCTestCase {
         now.value = start.addingTimeInterval(KeptChats.maxAge + 1)
         try store.apply(batch([], token: 3))
         XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    // MARK: - Final review fix wave
+
+    /// FEED-06 guard: a frozen hub (the Mac removed this phone) keeps no chat, kept or waiting.
+    func testDropAllKeptChatsEmptiesBothTables() async throws {
+        let (store, keys) = try lockedStore()
+        keys.isLocked = false
+        try await keep(store, [chat("s1"), chat("s2")], token: 1)
+        keys.isLocked = true
+        let sealed = try await seal([chat("s3")])
+        try store.apply(batch(sealed, token: 2))
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 3))
+        XCTAssertEqual(try keptCount(store), 2)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 1)
+
+        try store.dropAllKeptChats()
+        XCTAssertEqual(try keptCount(store), 0)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+        keys.isLocked = false
+        try store.indexPending()
+        XCTAssertEqual(try keptCount(store), 0, "nothing comes back")
+    }
+
+    /// An index pass with nothing to open (an offline phone) still drops expired copies and candidates.
+    func testAnIndexPassWithNothingToOpenStillPrunes() async throws {
+        let (store, keys) = try lockedStore()
+        keys.isLocked = false
+        try await keep(store, [chat("old")], token: 1)
+        keys.isLocked = true
+        let sealed = try await seal([chat("waiting")])
+        try store.apply(batch(sealed, token: 2))
+        try store.apply(batch([], deleted: sealed.map(\.recordName), token: 3))
+
+        now.value = start.addingTimeInterval(KeptChats.maxAge - 1)
+        XCTAssertTrue(try store.indexPending().isEmpty)
+        XCTAssertEqual(try keptCount(store), 1, "inside the limit")
+
+        now.value = start.addingTimeInterval(KeptChats.maxAge + 1)
+        XCTAssertTrue(try store.indexPending().isEmpty, "locked: nothing opens")
+        XCTAssertEqual(try keptCount(store), 0)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    /// A replica format change drops the kept chats with the slice rows they copy.
+    func testAFormatChangeDropsTheKeptTables() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kept-format-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("replica.sqlite").path
+        let clock = now
+        do {
+            let store = try ReplicaStore(path: path, opener: TestE2E.opener()) { clock.value }
+            try await keep(store, [chat("s1")], token: 1)
+            try await store.writer.write { db in
+                try db.execute(
+                    sql: "INSERT INTO kept_candidates (wire_name, epoch, seq, envelope, modified_at) VALUES ('w', 1, 1, X'00', 0)")
+            }
+            XCTAssertEqual(try keptCount(store), 1)
+        }
+        try await DatabaseQueue(path: path).write { db in
+            try db.execute(sql: "UPDATE replica_meta SET value = '1' WHERE key = 'replica_format'")
+        }
+        let reopened = try ReplicaStore(path: path, opener: TestE2E.opener()) { clock.value }
+        XCTAssertEqual(try keptCount(reopened), 0)
+        XCTAssertEqual(try scalar(reopened, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    /// A new, unindexed version of a record of another kind is deleted, not stashed: it cannot push a chat out.
+    func testAnUnindexedVersionOfAnotherKindIsNotStashed() async throws {
+        let (store, keys) = try lockedStore()
+        let transport = TestE2E.hubTransport(TestE2E.hub())
+        let ask = CloudRecord(
+            recordName: SliceKind.ownerAsk.recordName(id: "42"), zone: .data, kind: SliceKind.ownerAsk.rawValue,
+            modifiedAt: start, payload: Data("{\"id\":42}".utf8))
+        let first = try await transport.seal(ask)
+        keys.isLocked = false
+        try store.apply(batch([first], token: 1))
+        try store.indexPending()
+        keys.isLocked = true
+        let second = try await transport.seal(ask)
+        try store.apply(batch([second], token: 2))
+        XCTAssertEqual(
+            try scalar(store, "SELECT COUNT(*) FROM slice_records WHERE needs_index = 1 AND kind IS NOT NULL") as Int?, 1,
+            "a known kind waits for its index pass")
+        try store.apply(batch([], deleted: [second.recordName], token: 3))
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    /// `seq` is a u64: a copy past Int64.max is newer than one below it, as `data_seen` orders them.
+    func testASeqPastInt64MaxReplacesTheKeptRow() async throws {
+        let store = try makeStore()
+        let below = TestE2E.hubTransport(TestE2E.hub(firstSeq: UInt64(Int64.max)))
+        try store.apply(batch([try await below.seal(chat("s1", text: "below"))], token: 1))
+        try store.indexPending()
+        XCTAssertEqual(try kept(store, "s1")?.seq, Int64.max)
+
+        let above = TestE2E.hubTransport(TestE2E.hub(firstSeq: UInt64(Int64.max) + 1))
+        try store.apply(batch([try await above.seal(chat("s1", text: "above"))], token: 2))
+        try store.indexPending()
+        let newest = try XCTUnwrap(try kept(store, "s1"))
+        XCTAssertEqual(UInt64(bitPattern: newest.seq), UInt64(Int64.max) + 1)
+        XCTAssertEqual(String(bytes: newest.payload, encoding: .utf8)?.contains("above"), true)
+
+        // And an older copy below Int64.max does not replace it.
+        try stashCandidate(store, try await TestE2E.hubTransport(TestE2E.hub()).seal(chat("s1", text: "older")))
+        try store.indexPending()
+        XCTAssertEqual(UInt64(bitPattern: try XCTUnwrap(try kept(store, "s1")).seq), UInt64(Int64.max) + 1)
+    }
+
+    // MARK: - Follow-up
+
+    /// After `dropAllKeptChats` the store keeps no chat, whoever writes next (a fetch in flight at the freeze): a
+    /// chat deleted unindexed is not stashed, a pending chat is indexed but not kept.
+    func testAfterTheDropTheStoreKeepsNoChat() async throws {
+        let (store, keys) = try lockedStore()
+        let sealed = try await seal([chat("s1"), chat("gone", text: "other")])
+        try store.apply(batch([sealed[0]], token: 1))
+        try store.dropAllKeptChats()
+        try store.apply(batch([sealed[1]], token: 2))
+        try store.apply(batch([], deleted: [sealed[1].recordName], token: 3))
+        keys.isLocked = false
+
+        let indexed = try store.indexPending()
+        XCTAssertEqual(indexed.map(\.recordName), [SliceKind.sessionChat.recordName(id: "s1")], "the row is still indexed")
+        XCTAssertEqual(try keptCount(store), 0)
+        XCTAssertEqual(try scalar(store, "SELECT COUNT(*) FROM kept_candidates") as Int?, 0)
+    }
+
+    /// A reader holding a snapshot keeps the TRUNCATE checkpoint busy: the rows still go, nothing throws, the call
+    /// says the WAL was not truncated, and a deferred try (through `keptCheckpointSleep`) truncates it once the
+    /// reader is gone.
+    func testABusyCheckpointStillDropsTheRowsAndTruncatesLater() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kept-busy-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("replica.sqlite").path
+        let clock = now
+        let gate = AsyncStream.makeStream(of: Void.self)
+        let sleeps = OSAllocatedUnfairLock(initialState: [Duration]())
+        let sleep: @Sendable (Duration) async -> Void = { duration in
+            sleeps.withLock { $0.append(duration) }
+            var gates = gate.stream.makeAsyncIterator()
+            _ = await gates.next()
+        }
+        let store = try ReplicaStore(
+            path: path, opener: TestE2E.opener(), keptChatsClock: { clock.value }, keptCheckpointSleep: sleep)
+        try await keep(store, [chat("s1")], token: 1)
+
+        // Another connection reads inside a transaction on its own thread and holds it until released.
+        let reader = try DatabaseQueue(path: path)
+        let reading = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let readerError = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
+        DispatchQueue.global().async {
+            defer { finished.signal() }
+            do {
+                try reader.read { db in
+                    defer { release.wait() }
+                    _ = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM kept_chats")
+                    reading.signal()
+                }
+            } catch {
+                readerError.withLock { $0 = error }
+                reading.signal()
+            }
+        }
+        XCTAssertEqual(reading.wait(timeout: .now() + 30), .success, "the reader never started")
+        let truncated: Bool
+        do {
+            defer { release.signal() }
+            XCTAssertNil(readerError.withLock { $0 })
+            truncated = try store.dropAllKeptChats()
+        }
+        XCTAssertEqual(finished.wait(timeout: .now() + 30), .success, "the reader never ended")
+        XCTAssertNil(readerError.withLock { $0 })
+        XCTAssertFalse(truncated, "a reader held the WAL")
+        XCTAssertEqual(try keptCount(store), 0, "the rows go anyway")
+        try reader.close()
+
+        let task = try XCTUnwrap(store.deferredWALTruncation.withLock { $0 }, "no deferred truncation")
+        gate.continuation.yield()
+        let later = await task.value
+        XCTAssertTrue(later, "the deferred try truncated the WAL")
+        XCTAssertEqual(sleeps.withLock { $0 }, [.seconds(1)])
+        let walSize = (try? FileManager.default.attributesOfItem(atPath: path + "-wal")[.size] as? Int) ?? 0
+        XCTAssertEqual(walSize, 0, "the WAL is empty")
     }
 }
