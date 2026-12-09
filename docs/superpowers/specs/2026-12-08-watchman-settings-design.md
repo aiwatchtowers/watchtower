@@ -24,7 +24,8 @@ Every Watchman setting lives in Settings → Profile → Watchman (`WatchmanSett
 | D11 | The project goal is the existing one (#2707, `watchman instruct --workbench`); its editor moves to the card and the section. | the code |
 | D12 | #2732's hand-over sheet writes `auto_merge` only at the first hand-over on a project (`Source` is `default`); later it shows it read-only with a link to the section. Its checkpoint keys (`review_*`, ask #2303) are added by #2732 to the same key list, if approved. | agreed with #386 |
 | D13 | Migration **00222** is this target's; #2731 has 00223, #2732 has 00224. | confirmed by #385 and #386 |
-| D14 | The phone gets the same card and a Watchman section (who merges, goal, limits read-only, one learning line). | ask #2299 |
+| D14 | The phone gets the same card and a Watchman section (who merges, goal, limits read-only, one learning line). A change on the phone is the owner's own tap behind the phone's **permissions** grant; that tap is the confirmation D8 asks of the chat. | ask #2299 |
+| D15 | When two workbenches are merged and both have `auto_merge`, the survivor keeps the **stricter** value: a merge never loosens a setting silently. | this spec |
 
 ## 3. What `auto_merge` does
 
@@ -36,13 +37,17 @@ Read per item, from the workbench of the target or session it acts on (a target 
 
 Everything before the merge still runs: the CI wait, fix requests for red CI and conflicts, the relevance wait. A merge that is the owner's reaches him green, conflict-free and approved, and stays a queued merge item, deferred, never parked.
 
-**Where it is checked.** In the merge job, after `mergeOwed` (armed first, superseded never parked, WATCHMAN-04 order kept), after both call-mark reconcile paths (`reconcileCalled`, `reconcileOtherCall`), after the landing checks (`inUmbrella`, `ownerLanded`), after the CI wait, its fix requests and the relevance wait, and right **before** the merge: the umbrella merge request (`requestFix` with `notInUmbrellaLine`) or the call mark. The call mark is written by a new `db.NoteWatchmanMergeCall(item, lease, mark)`: one `UPDATE … WHERE` the lease holds **and** the setting still allows this merge, so a change between the check and the mark still stops the `gh` call.
+**Where it is checked.** In the merge job, after `mergeOwed` (armed first, superseded never parked, WATCHMAN-04 order kept), after both call-mark reconcile paths (`reconcileCalled`, `reconcileOtherCall`), after the landing checks (`inUmbrella`, `ownerLanded`), after `waitFix`, the open-leaves defer (`unfinishedBesidesMine` → `DeferredToEnd`, so an umbrella with open leaves never shows a card), the stuck-mark check (`isMergeMark` → `reasonMergeStuck`), the umbrella's `mergeGrace` defer, the CI wait, its fix requests and the relevance wait, and right **before** the merge: the umbrella merge request (`requestFix` with `notInUmbrellaLine`) or the call mark. In a repo with no CI the gate runs **before** the no-CI park (`reasonNoCI`), so a merge that is the owner's defers instead of parking.
 
-**What the owner sees.** A merge card under WAITING FOR YOU: "PR #N is approved and green; merging into <base> is yours on this project". He merges the usual way; the next pass's landing check settles the item and the drive goes on. Switching back merges on the next pass.
+The call mark is written by a new `db.NoteWatchmanMergeCall(item, lease, mark, allowed []string) (MergeCallResult, error)`: one `UPDATE … WHERE` the lease holds **and** the workbench's stored `auto_merge` is in `allowed` (a missing row counts as `all`; any other value, an unknown one included, fails the check). `allowed` comes from `p.mergeCase()`: a task into its umbrella needs `{umbrella, all}`; the umbrella's own PR and a PR with no umbrella need `{all}`. The result is `Marked`, `LeaseLost` (today's `errLeaseLost` path) or `Refused`; `Refused` defers the item like the gate does. A change before the mark stops the `gh` call; once the mark is written the call goes, and only the next merge is stopped.
 
-**The twin's prompt follows it.** `sessionInstructions` takes the session's merge mode and appends today's `watchmanMergesFact` only when Watchman will land this session's branch on its base (umbrella base with `umbrella`/`all`, main base with `all`); otherwise `The owner merges this session's work; the agent does not merge it.` A failed read gives the owner's line (fail closed).
+**A read error** in the gate defers the item (`deferFor`, no attempt spent, logged once) instead of `j.fail`, so a lasting error never burns `MaxAttempts` into a park.
 
-**The agent's own umbrella merge.** The house flow has the agent merge a task into the umbrella locally, which is not a hard limit (only main is). With `off`, the merge step tells the session once, where it would have asked for the merge: `Merging into <umbrella> is the owner's on this project: do not merge it; the owner will.` An instruction, not a block (§10). The section's caption says so.
+**What the owner sees.** When the gate stops a merge it stamps the item once with a new column `watchman_items.owner_merge_since` (set by `db.NoteWatchmanOwnerMerge(item, lease)`, cleared when the item merges or settles) and defers it for `ownerMergeDefer` (30 min, not the 5-min `ciDefer`, so a long wait costs one `gh`/`git` round per half hour). The feed reads that column: a merge card under WAITING FOR YOU, "PR #N is approved and green; merging into <base> is yours on this project". He merges the usual way; the next pass's landing check settles the item (outcome text "merged by the owner", not a Watchman merge) and the drive goes on. Switching back merges on the next pass, within 30 min. A handed target is driven up to the owner's merge; the wait is a deferred queued item, which the drive already treats as in progress.
+
+**The twin's prompt follows it.** `sessionInstructions` takes the session's merge mode and appends today's `watchmanMergesFact` only when Watchman will land this session's branch on its base (umbrella base with `umbrella`/`all`, main base with `all`); otherwise `The owner merges this session's work; the agent does not merge it.` The mode is read in `LiveDecide` (`twin.go`, where it calls `sessionInstructions`) from `it.WorkbenchID`; the base is the umbrella when the session's target has an umbrella parent, else main, through one helper shared with `mergePlaceOf`. A failed read gives the owner's line (fail closed), unlike the goal read beside it, which only logs. The `watchman.decide` prompt does not change: it already treats a merge as allowed only when the fact line is present, so its version stays.
+
+**The agent's own umbrella merge.** The house flow has the agent merge a task into the umbrella locally, which is not a hard limit (only main is). With `off`, the merge step tells the session once, at the point where it would have asked for the merge: `Merging into <umbrella> is the owner's on this project: do not merge it; the owner will.` It goes through the session's plain message path, **not** `requestFix` (that sets `fix_head` and its fix wait would park the item after `fixWaitMax`); `owner_merge_since` being already set is what makes it once. An instruction, not a block (§11). The section's caption says so.
 
 **Validation.** The writer accepts only listed keys and, per key, listed values (`auto_merge`: `off`/`umbrella`/`all`). The resolver reads an unknown stored value as the strictest (`off`).
 
@@ -63,11 +68,11 @@ CREATE TABLE watchman_project_settings (
 );
 ```
 
-Mirrored in `schema.sql`, added to `TestAllTablesExist`, snapshot and Swift test schema regenerated. `internal/workbenchfolders/merge.go` gains it as `opDedupe` (the surviving workbench keeps its row per key).
+The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since TEXT` (NULL = not waiting on the owner). Mirrored in `schema.sql`, added to `TestAllTablesExist`, snapshot and Swift test schema regenerated. `internal/workbenchfolders/merge.go` gains the table: first one `UPDATE` sets the survivor's `auto_merge` to the stricter of the two (D15), then `opDedupe`.
 
 **One resolver, in `internal/db`:** `db.WatchmanEffectiveSettings(q, workbenchID)` returns per key `Value` and `Source` (`project` | `default`), and `LastSaved` (the newest project row's `auto_merge`, for D6). `db.SetWatchmanProjectSetting(q, workbenchID, key, value) (prev string, err error)` writes one key; `prev` is what the chat's undo writes back (`""` = no row, so undo deletes it). `internal/watchman` has no copy, so `TestWATCHMAN06_NoActingImports` is untouched. Nothing is cached.
 
-**Limits.** The existing `db.AddWatchmanExtraLimit(kind, pattern)` / `DeleteWatchmanExtraLimit(id)` plus the sidecar rewrite move out of `cmd/watchman_limits.go` into `watchmanact.AddOwnerLimit` / `RemoveOwnerLimit` (one function each, used by the CLI, the tower command and #2731's chat tool), so the guard's sidecar is rewritten on every path.
+**Limits.** The existing `db.AddWatchmanExtraLimit(kind, pattern)` / `DeleteWatchmanExtraLimit(id)` plus the sidecar rewrite move out of `cmd/watchman_limits.go` into `watchmanact.AddOwnerLimit(ctx, workspace, d, kind, pattern)` / `RemoveOwnerLimit(ctx, workspace, d, id)` (no import cycle: `watchmanact` already imports `db` and holds `RefreshSidecar`). Callers: the CLI (the Mac section's Remove goes through it) and #2731's chat tool, which runs in the daemon and has the workspace. No tower command adds or removes a limit. The sidecar rewrite runs after the database write, never inside a transaction.
 
 ## 5. Writers and races
 
@@ -78,25 +83,34 @@ Mirrored in `schema.sql`, added to `TestAllTablesExist`, snapshot and Swift test
 | `watchman_extra_limits` | The owner: the section (remove), the chat (add; undo of its own add), CLI `watchman limits` | Last write; the UNIQUE (kind, pattern) makes a repeated add return the same id. |
 | `auto_merge` vs the merge job | The owner vs the merge step | Checked before the merge and again in `NoteWatchmanMergeCall`. A merge already sent to GitHub completes. |
 
-**Only the owner writes.** `watchman settings set` is an owner verb, refused under an AI agent's markers (`refuseUnderAgent`), like `arm` and `limits`. The tower commands are reached only by the paired phone over the live link (the trust of `watchman.undo_relevance`). #2731's chat tool lives on the orchestrator surface only, never in a session's MCP; `TestMCP_NoWatchmanSettingsWrite` pins that no session tool writes these tables. Loosening from the chat needs the owner's Confirm (D8).
+**Only the owner writes.** Three gates, one per path:
+- CLI: `watchman settings set` is an owner verb, refused under an AI agent's markers (`refuseUnderAgent`), like `arm` and `limits`. The Desktop runs it from its own environment, never a session terminal's.
+- Tower, Mac socket: an owner gesture is accepted only from the signed Desktop (AGENT-07).
+- Tower, phone: `watchman.settings_set` is registered with `tower.Register` and `Grant: permissions` (not through `inboxfeed`'s `screen()`, which refuses every transport but the socket); `watchman.settings` (read) needs no grant beyond pairing.
+
+#2731's chat tool lives on the orchestrator surface only, never in a session's MCP. A new `TestMCP_NoWatchmanSettingsWrite` (Task 3, `cmd/mcp_test.go`) pins that no tool registered for workbench sessions writes `watchman_project_settings` or `watchman_extra_limits`. Loosening from the chat needs the owner's Confirm (D8).
 
 ## 6. Failure paths
 
 | Situation | Behaviour | Test |
 |---|---|---|
 | The daemon restarts mid-merge | Nothing is cached. A merge item with a call mark settles through `reconcileCalled`/`reconcileOtherCall` whatever the setting says now: the gate sits after both. | `TestWatchmanMerge_OffAfterCallMarkReconciles`, `TestWatchmanMerge_OffAfterOtherCallReconciles` |
-| Merging turned off between the gate and the call mark | `NoteWatchmanMergeCall` refuses; no `gh` call; the item defers with its card. | `TestWatchmanMerge_OffAtCallMarkMakesNoCall` |
-| Off, the owner merges by hand | The next landing check settles it; the drive goes on. | `TestWatchmanMerge_OffOwnerMergedSettles` (PR and umbrella rows) |
+| Merging turned off between the gate and the call mark | `NoteWatchmanMergeCall` returns `Refused`; no `gh` call; the item defers with its card. Turned off after the mark: that one call goes. | `TestWatchmanMerge_OffAtCallMarkMakesNoCall` |
+| The lease is lost at the call mark | `LeaseLost`, today's path, kept apart from `Refused`. | `TestNoteWatchmanMergeCall_LeaseLostVsRefused` |
+| Turned on again while the item waits mid-pass | The next pass merges without a second "do not merge" line. | `TestWatchmanMerge_OnAgainMidWaitNoSecondLine` |
+| A repo with no CI, `off` | Defers with the card; never the no-CI park. | `TestWatchmanMerge_OffNoCIDefersNotParks` |
+| Off, the owner merges by hand | The next landing check settles it with "merged by the owner"; WATCHMAN-03 keeps it as the owner's precedent (no call mark); the drive goes on. | `TestWatchmanMerge_OffOwnerMergedSettles` (PR and umbrella rows) |
 | Off, then on again | The deferred item merges on the next pass. | `TestWatchmanMerge_OnAgainMerges` |
 | Off, a task under an umbrella | The "do not merge it" line goes once (idempotent on the item); no merge request. | `TestWatchmanMerge_OffTellsAgentNotToMergeOnce` |
 | Off, CI red or conflicting | Fix requests run as before; the card shows only once green and approved. | `TestWatchmanMerge_OffStillFixesCI` |
 | `umbrella`, a task under an umbrella | Lands in the umbrella; the umbrella's PR waits with its card. | `TestWatchmanMerge_UmbrellaModeStopsAtMain` |
-| Settings cannot be read | No merge this pass, logged once, retried; the twin gets the owner's line. | `TestWatchmanMerge_SettingsReadErrorMergesNothing`, `TestSessionInstructions_SettingsReadErrorOwnerMerges` |
+| Settings cannot be read | The item defers without spending an attempt, logged once; the twin gets the owner's line. | `TestWatchmanMerge_SettingsReadErrorMergesNothing`, `TestSessionInstructions_SettingsReadErrorOwnerMerges` |
 | An unknown stored value | Read as `off`. | `TestWatchmanEffectiveSettings_UnknownValueIsOff` |
 | Undo of a first write | `prev` is `""`; undo deletes the row and the default returns. | `TestSetWatchmanProjectSetting_PrevAndUndo` |
+| The phone lacks the permissions grant | `not_permitted`; the phone shows why and keeps the old value. | `TestWatchmanSettingsSet_NeedsPermissionsGrant` |
 | The phone is offline / the Mac unreachable | The command fails; the phone shows the error and keeps the old value; a set is idempotent. | Kit `WatchmanSettingsModelTests.testFailedSetRestoresValue` |
 | Mac and phone edit the same key | Last write wins; each screen reloads on appear and after its own write. | `TestWatchmanSettings_LastWriteWinsPerKey` |
-| A workbench is deleted or merged | `ON DELETE CASCADE`; a merge keeps the survivor's rows. | `TestWatchmanSettings_CascadeOnWorkbenchDelete`, `workbenchfolders` merge row |
+| A workbench is deleted or merged | `ON DELETE CASCADE`; a merge keeps the survivor's rows, `auto_merge` the stricter of the two (D15). | `TestWatchmanSettings_CascadeOnWorkbenchDelete`, `TestMergeWorkbench_WatchmanSettingsStricterWins` |
 | The sidecar rewrite fails after a limit change | The change stands; a warning; the daemon's upkeep rewrites it next cycle (today's behaviour, now on every path). | `TestAddOwnerLimit_SidecarFailureKeepsLimit` |
 | The process dies between the limit write and the sidecar rewrite | Same as above: the guard reads the database first; the upkeep repairs the sidecar. | covered by the row above |
 
@@ -105,7 +119,7 @@ Mirrored in `schema.sql`, added to `TestAllTablesExist`, snapshot and Swift test
 - `watchman settings get --workbench N --json`: `{"workbench_id", "auto_merge", "sources": {key: source}, "last_saved": {"auto_merge"}}`, keys pinned by `TestWatchmanSettings_JSONKeysPinned`.
 - `watchman settings set --workbench N --key K (--value V | --inherit)`: owner verb; prints the previous value.
 - `watchman limits add|remove|list` unchanged on the outside, now through `AddOwnerLimit`/`RemoveOwnerLimit`.
-- Tower commands beside `watchman.undo_relevance` in `inboxfeed/screens.go`: `watchman.settings` (read: settings, goal, limits, learning line), `watchman.settings_set` (one key, or the goal). The phone reads limits only. Then `make gen-interface` with golden round-trip testdata.
+- Tower commands in `internal/watchmanact` (registered from `internal/tower/commands`): `watchman.settings` (read: settings, goal, limits, learning line; no grant) and `watchman.settings_set` (one key, or the goal; `Grant: permissions`, `Idempotent`, `ChangeTables: watchman_project_settings, watchman_instructions`). The phone reads limits only. Then `make gen-interface` with golden round-trip testdata.
 
 ## 8. Screens
 
@@ -136,21 +150,28 @@ Settings → Profile → Watchman is removed. The Home tile's **Turn On** opens 
 | `WatchmanSettingsCopyTests`, `WatchmanCenterTests` | Yes: the Profile section goes. | Rewritten for the card and the section; `WatchmanSetupCopyTests` pins the mockup strings. |
 | `HomeCenterTests` (Turn On) | Yes, where it asserts `SettingsTab.profile`. | Asserts the Watchman-tab route. |
 | `TestSchemaGolden`, `TestDesktopTestSchema`, `TestAllTablesExist` | Yes: a new table. | Regenerate with `-update`; add the table. |
-| `workbenchfolders` merge table-list test | Yes. | Add the `opDedupe` entry and a row. |
+| `workbenchfolders` merge | No test lists the tables by name today. | New `TestMergeWorkbench_WatchmanSettingsStricterWins`. |
 | `gen-interface-check`, `GoldenRoundTripTests` | Yes: new commands. | `make gen-interface` plus testdata. |
+| `internal/inboxfeed/screens_test.go` (`notFeedTables` coverage) | Only if the feed's change-table check walks every registered command. | The new tables go into `feedReads` (the card reads `owner_merge_since` on `watchman_items`, already a feed table) or `notFeedTables`. |
+| `cmd` limits tests | No: the verbs keep their output. | None. |
 
-**Inventory (approved with the spec in ask #2240).** WATCHMAN-04 gains one sentence, no relaxation: "A project's `auto_merge` can only stop a merge of an armed scope, never start one." Changelog: "2026-12-xx — Watchman project setup (#2730, this spec): WATCHMAN-04 gains the setting sentence; additive; `TestWATCHMAN04_NothingActsOnUnarmedSession` gains the `off` rows."
+**Inventory.** Additive only, no relaxation:
+- WATCHMAN-04 gains: "A project's `auto_merge` can only stop a merge of an armed scope, never start one." (approved with the spec in ask #2240)
+- WATCHMAN-01's limit text: "Settings **Add a Limit…**" becomes "the orchestrator chat or `watchman limits add`"; removal stays the owner's own limits only; the chat removes only the limit it just added (undo).
+- The merge exception notes that without the fact line the twin gets the owner's line; the `watchman.decide` prompt is unchanged.
+
+Changelog: "2026-12-xx — Watchman project setup (#2730, this spec): WATCHMAN-04 gains the setting sentence; WATCHMAN-01's add path is the chat or the CLI; additive; `TestWATCHMAN04_NothingActsOnUnarmedSession` gains the `off` rows."
 
 ## 10. Tasks
 
 | Task | What | Depends on | Tests |
 |---|---|---|---|
-| 1 | Migration 00222; `watchman.ProjectSettingKeys` and validation; `WatchmanEffectiveSettings`, `SetWatchmanProjectSetting` (prev), `NoteWatchmanMergeCall`; schema mirror, goldens, `workbenchfolders` entry | none | `TestWatchmanSettings_*`, `TestWatchmanEffectiveSettings_*`, `TestSetWatchmanProjectSetting_PrevAndUndo`, `TestAllTablesExist`, goldens |
-| 2 | The merge gate, the call mark, `sessionInstructions` merge mode, the "do not merge" line | 1 | every `TestWatchmanMerge_*` and `TestSessionInstructions_*` in §6, WATCHMAN-04 rows |
-| 3 | CLI `watchman settings get|set`; `AddOwnerLimit`/`RemoveOwnerLimit`; tower commands; gen-interface | 1 | `TestWatchmanSettings_JSONKeysPinned`, agent-marker refusal, `TestAddOwnerLimit_*`, `TestMCP_NoWatchmanSettingsWrite`, interface goldens |
+| 1 | Migration 00222 (table + `owner_merge_since`); `watchman.ProjectSettingKeys` and validation; `WatchmanEffectiveSettings`, `SetWatchmanProjectSetting` (prev), `NoteWatchmanMergeCall` (tri-state), `NoteWatchmanOwnerMerge`; schema mirror, goldens, `workbenchfolders` stricter-wins step | none | `TestWatchmanSettings_*`, `TestWatchmanEffectiveSettings_*`, `TestSetWatchmanProjectSetting_PrevAndUndo`, `TestNoteWatchmanMergeCall_LeaseLostVsRefused`, `TestMergeWorkbench_WatchmanSettingsStricterWins`, `TestAllTablesExist`, goldens |
+| 2 | The merge gate, the call mark, `sessionInstructions` merge mode, the "do not merge" line | 1 | every `TestWatchmanMerge_*` and `TestSessionInstructions_*` in §6, WATCHMAN-04 rows, the feed card reading `owner_merge_since` |
+| 3 | CLI `watchman settings get|set`; `AddOwnerLimit`/`RemoveOwnerLimit`; tower commands with the phone grant; gen-interface | 1 | `TestWatchmanSettings_JSONKeysPinned`, agent-marker refusal, `TestAddOwnerLimit_*`, `TestWatchmanSettingsSet_NeedsPermissionsGrant`, `TestMCP_NoWatchmanSettingsWrite`, interface goldens |
 | 4 | Mac: `WatchmanProjectSetupCard`, `WatchmanProjectSettingsSection`, Profile section removed, Home Turn On route | 3 | `WatchmanSetupCopyTests`, `WatchmanCenterTests`, `HomeCenterTests`, shots |
 | 5 | iPhone: `WatchmanSettingsModel` (Kit), the card and the section | 3 | Kit `WatchmanSettingsModelTests`, `make mobile-test` |
-| 6 | Docs: `docs/features/watchman.md`, README summary, guide page, inventory sentence and changelog | 2–5 | `go test ./docs/guide` |
+| 6 | Docs: `docs/features/watchman.md`, README summary, guide page, the inventory edits of §9 and changelog | 2–5 | `go test ./docs/guide` |
 
 Tasks 2 and 3 run in parallel lanes after Task 1; Tasks 4 and 5 in parallel after Task 3. Task 1 merges into `feature/watchman-v2` first: #2731 and #2732 build on it.
 
