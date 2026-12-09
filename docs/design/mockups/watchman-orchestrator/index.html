@@ -22,6 +22,8 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 .ss .t{display:flex;gap:7px;align-items:center;font-weight:500}.ss .m{color:var(--mut);font-size:11px;margin-left:14px}
 .dot{width:7px;height:7px;border-radius:4px;flex:none;background:var(--ok)}.d-w{background:var(--warn)}.d-b{background:var(--bad)}.d-i{background:var(--ter)}.d-p{background:var(--pur)}
 .ctr{display:flex;flex-direction:column;border-right:1px solid var(--hair)}
+.top{grid-column:3/5;grid-row:1}.rail,.sp{grid-row:1/3}.win{grid-template-rows:auto 1fr}
+.hdr .i{color:var(--mut)}
 .hdr{display:flex;align-items:center;gap:10px;padding:8px 12px}
 .hdr .n{font-weight:700;font-size:15px}
 .cap{display:flex;gap:2px;background:var(--card);border-radius:9px;padding:2px}
@@ -74,7 +76,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 .ph .bd{flex:1;padding:0 12px;overflow:hidden}
 .ph .cmp{margin:6px 12px 22px;border-radius:18px;width:auto}
 .lab{color:var(--mut);font-size:11.5px;max-width:300px;margin:6px 4px 0}
-@media(max-width:1100px){.win{grid-template-columns:minmax(0,1fr)}.rail,.sp,.askp{display:none}.ctr{border-right:0}}
+@media(max-width:1100px){.win{grid-template-columns:minmax(0,1fr)}.top{grid-column:1}.rail,.sp,.askp{display:none}.ctr{border-right:0}}
 </style></head><body>
 <h1>Watchman — the project's console</h1>
 <p class="note">Target #2731. The workbench header capsule becomes <b>Session | Board | Watchman</b>; Files leaves the capsule and appears as a closable tab only while a file is open. The Watchman tab fills the centre; the sessions panel (left) and the asks panel (right) stay. Main screen: the “Now” paragraph and one feed — what each session's Watchman did, folded per session, coach suggestions for this project, and your conversation with the orchestrator. The gear opens <b>Project setup</b>: Workflow (from Agent Settings), Board columns, Watchman switches. Sample data (acme).</p>
@@ -92,9 +94,11 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="ss"><div class="t"><span class="dot d-b"></span>Search index</div><div class="m">Error · 20 min</div></div>
 <div class="ss"><div class="t"><span class="dot d-i"></span>Diff polish</div><div class="m">Idle · ready to check</div></div>
 </div>
-<div class="ctr">
-<div class="hdr"><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div><span class="r">⚡ ⫼ ▯ ⋯ &nbsp;Go to… ⌘K</span></div>
+<div class="top">
+<div class="hdr"><span class="i">◫</span><span class="n">acme-web</span><span class="i">ⓘ</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div><span class="r">⚡ ⫼ ▯ ⋯ &nbsp;Go to… ⌘K</span></div>
 <div class="strip"><span class="dot d-p"></span><b>Watchman on</b> · 2 sessions handed · merge into umbrella · nights 00–07 <span class="r"><span class="pill">⚙ Project setup</span></span></div>
+</div>
+<div class="ctr">
 <div class="feed"><div class="col">
 <div class="now"><div class="t"><b>Now</b>· 14:02, after #58 finished<a>Refresh</a></div>
 <p><b>Billing export</b> waits for you on ask #109 — the rest of the export is behind it. <b>Invoice PDF</b> is with the Watchman, 2 of 3 criteria met. <b>Search index</b> stopped on a rate limit 20 min ago. <b>Diff polish</b> is ready to check.</p></div>
@@ -122,9 +126,11 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="win">
 <div class="rail">⌂<br>✉<br>◎</div>
 <div class="sp"><div class="wb">‹ acme-web ⌄</div><div class="h">Sessions</div><div class="ss"><div class="t"><span class="dot"></span>Login redirect</div><div class="m">Working</div></div></div>
-<div class="ctr">
-<div class="hdr"><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span><span>README.md ✕</span></div><span class="r">⋯</span></div>
+<div class="top">
+<div class="hdr"><span class="i">◫</span><span class="n">acme-web</span><span class="i">ⓘ</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span><span>README.md ✕</span></div><span class="r">⚡ ⫼ ▯ ⋯ &nbsp;Go to… ⌘K</span></div>
 <div class="strip"><span class="dot d-p"></span><b>Watchman on</b><span class="r"><span class="pill">⚙ Project setup</span></span></div>
+</div>
+<div class="ctr">
 <div class="feed"><div class="col">
 <div class="own">add a Review column after In progress: “waits for the owner's review”. and turn off auto-close</div>
 <div class="act"><span class="ok">✓</span><span><b>Board: added column “Review”</b> to In progress · <a class="ref">undo</a></span></div>
@@ -149,9 +155,11 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="win">
 <div class="rail">⌂<br>✉<br>◎</div>
 <div class="sp"><div class="wb">‹ acme-web ⌄</div></div>
-<div class="ctr">
-<div class="hdr"><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div></div>
+<div class="top">
+<div class="hdr"><span class="i">◫</span><span class="n">acme-web</span><span class="i">ⓘ</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div><span class="r">⚡ ⫼ ▯ ⋯ &nbsp;Go to… ⌘K</span></div>
 <div class="strip"><b>Project setup</b><span class="r"><span class="pill">✕ Back to the feed</span></span></div>
+</div>
+<div class="ctr">
 <div class="feed"><div class="set">
 <h3>Workflow</h3>
 <div class="sc"><div class="sr"><div class="l">Session instructions — this project<small>Every new session gets them. Global ones: Settings → Workbench.</small></div></div>
