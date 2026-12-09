@@ -34,6 +34,8 @@ The same tab exists on the iPhone, over the relay.
 | D15 | With the project's Watchman `enabled = off` the console and its chat keep working; `enabled` stops only the twin and its actions. | #2730 D7 |
 | D16 | The Now paragraph is a background model call: with background AI paused it is not rebuilt by itself (the card says "paused — Refresh to update"); Refresh still works, being the owner's gesture. | this spec — follows the background-AI-consent contract; **for the owner to confirm in this review** |
 | D17 | The Home Watchman tile keeps its look; its "Journal ›" (whose target, the Inbox journal, moves per D12) opens the Watchman tab of the workbench with the newest twin item. | this spec — consequence of D12; **for the owner to confirm in this review** |
+| D18 | A phone turn that waited in the relay queue more than 10 minutes runs read-only when the Mac wakes (answer with the state + "say it again to act"); a fresh one acts. | this spec — safety for a stale command; **for the owner to confirm in this review** |
+| D19 | An interrupted tool call has no Try again: the line says "interrupted — result unknown" and shows the current state; the mockup was updated to match. | this spec — Try again could duplicate a started session; **for the owner to confirm in this review** |
 
 ## 3. Scope boundaries
 
