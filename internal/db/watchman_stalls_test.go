@@ -849,3 +849,27 @@ func TestCompleteWatchmanRestart_FinishedReplacementTakesNoHandover(t *testing.T
 	require.NoError(t, d.QueryRow(`SELECT finished_at FROM terminal_sessions WHERE id = ?`, old).Scan(&finished))
 	assert.True(t, finished.Valid, "the old session is ended")
 }
+
+// The old session's finish that validated its handover ask before the restart
+// moved it, and commits after, releases nothing: the carried item is the
+// replacement's now and waits for the replacement's own finish (spec
+// 2026-12-08-watchman-held-handover §1).
+func TestSettleWatchmanHandovers_OldSessionCannotReleaseACarriedAsk(t *testing.T) {
+	d := openTestDB(t)
+	old, newID, ask, item := heldRestart(t, d)
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error { return moveHeldHandoversTx(tx, old, newID) }))
+	var released bool
+	require.NoError(t, d.WithTx(func(tx *sql.Tx) error {
+		var err error
+		released, err = d.SettleWatchmanHandoversTx(tx, old, ask, time.Now())
+		return err
+	}))
+	assert.False(t, released, "the old session's settle releases nothing")
+	a, i, state, outcome, errText := heldItem(t, d, ask, item)
+	assert.Equal(t, [2]int64{newID, newID}, [2]int64{a, i})
+	assert.Equal(t, [3]string{"queued", "", WatchmanHandoverHeld}, [3]string{state, outcome, errText}, "still held for the replacement")
+
+	released, err := d.FinishTerminalSessionSettling(newID, "Done.", time.Now(), ask)
+	require.NoError(t, err)
+	assert.True(t, released, "the replacement's own finish releases it")
+}

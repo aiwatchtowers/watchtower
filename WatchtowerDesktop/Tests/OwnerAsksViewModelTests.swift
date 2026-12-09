@@ -206,6 +206,35 @@ final class OwnerAsksViewModelTests: XCTestCase {
         XCTAssertNil(center.answerHints[s.id], "nothing left for the owner to do")
     }
 
+    /// An ask that changed session after the card was read (a stall restart
+    /// carried it to the replacement, spec 2026-12-08-watchman-held-handover
+    /// §1) is delivered to the session the row names at the write, not the
+    /// card's.
+    func testAnAnswerGoesToTheSessionTheAskHasAtTheWrite() async throws {
+        let (p, s, askID) = try await seed()
+        let acme = folder.path
+        let replacement = try await pool.write { d in
+            try TerminalSessionQueries.create(d, .init(projectID: p, kind: .shell, title: "zsh", folderPath: acme))
+        }
+        center.start(s, fresh: true)
+        center.start(replacement, fresh: true)
+        let vm = makeVM()
+        let ask = try await openAsk(vm, project: p, id: askID)
+        XCTAssertEqual(ask.sessionID, s.id, "the card names the old session")
+        try await pool.write { d in
+            try d.execute(sql: "UPDATE owner_asks SET session_id = ? WHERE id = ?", arguments: [replacement.id, askID])
+        }
+        pick(vm, askID)
+
+        let delivery = await vm.asks.answer(ask)
+
+        XCTAssertEqual(delivery, .submitted)
+        XCTAssertEqual(processes.count, 2)
+        XCTAssertTrue(processes[0].inputs.isEmpty, "nothing typed into the old session")
+        XCTAssertTrue(String(bytes: processes[1].inputs.first ?? [], encoding: .utf8)?.contains("Ask #\(askID) answered") == true,
+                      "the line goes into the replacement")
+    }
+
     /// Board #223: Dismiss closes the ask with a dismissal carrying only the
     /// draft's note, and types the line so the agent goes on without it.
     func testDismissStoresADismissalAndTellsTheSession() async throws {

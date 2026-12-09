@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1233,4 +1234,47 @@ func TestStall_HeldHandoverRestartsAfterThreePings(t *testing.T) {
 	e.must(e.db.QueryRow(`SELECT session_id, state, error FROM watchman_items WHERE ref_kind = 'ask' AND ref_id = ? AND kind = 'handover'`, ask).
 		Scan(&itemSession, &state, &errText))
 	require.Equal(t, [3]any{newID, "queued", db.WatchmanHandoverHeld}, [3]any{itemSession, state, errText}, "its held item too")
+}
+
+// The replacement learns from its brief the handover ask it inherits: a
+// replacement that finishes naming only what the brief told it releases the
+// carried item instead of superseding it (spec
+// 2026-12-08-watchman-held-handover §1).
+func TestStall_RestartBriefNamesTheInheritedHandoverAsk(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	review := e.finishReview("done", stallT0)
+	_, err := e.db.Exec(`UPDATE watchman_items SET outcome = 'parked', park_reason = 'x' WHERE id = ?`, review)
+	e.must(err)
+	at := e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	brief := e.placed()[0].Brief
+	require.True(t, strings.HasSuffix(brief, RestartLine), "RestartLine stays last")
+
+	var named int64
+	if m := regexp.MustCompile(`handover_ask_id (\d+)`).FindStringSubmatch(brief); m != nil {
+		named, err = strconv.ParseInt(m[1], 10, 64)
+		e.must(err)
+	}
+	require.Equal(t, ask, named, "the brief names the inherited ask: %q", brief)
+	newID := e.newSessions[0]
+	released, err := e.db.FinishTerminalSessionSettling(newID, "Done.", at, named)
+	e.must(err)
+	require.True(t, released, "the replacement's finish releases the carried item")
+	var state, outcome, errText string
+	e.must(e.db.QueryRow(`SELECT state, COALESCE(outcome, ''), error FROM watchman_items WHERE ref_kind = 'ask' AND ref_id = ? AND kind = 'handover'`, ask).
+		Scan(&state, &outcome, &errText))
+	require.Equal(t, [3]string{"queued", "", ""}, [3]string{state, outcome, errText}, "released, not superseded")
+}
+
+// A held handover whose ask the owner answered does not wait any more: it
+// does not move, so the brief does not name it.
+func TestStall_RestartBriefNamesNoAskThatDoesNotMove(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	_, err := e.db.Exec(`UPDATE owner_asks SET status = 'answered', answer = '{"note":"ok"}' WHERE id = ?`, ask)
+	e.must(err)
+	e.decide(e.stalledAfterThreePings())
+	require.Len(t, e.placed(), 1)
+	require.NotContains(t, e.placed()[0].Brief, "handover_ask_id")
 }

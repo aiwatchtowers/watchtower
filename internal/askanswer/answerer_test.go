@@ -949,3 +949,33 @@ func TestAnswerer_DeliverLineUnsure(t *testing.T) {
 		})
 	}
 }
+
+// An ask that changed session after the caller read it (a stall restart
+// carried it to the replacement, spec 2026-12-08-watchman-held-handover §1)
+// is delivered to the session the row names when the answer is written, not
+// the one the caller's copy names.
+func TestAnswerer_DeliversToTheSessionTheAskHasAtTheWrite(t *testing.T) {
+	e := newEnv(t)
+	s := e.seedAsk()
+	stale := e.askRow(s.ask)
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path) VALUES (?, 'shell', 'zsh', '/tmp/acme')`, s.wb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, _ := res.LastInsertId()
+	e.exec(`UPDATE owner_asks SET session_id = ? WHERE id = ?`, replacement, s.ask)
+	e.port.start(s.session)
+	e.port.start(replacement)
+
+	r, err := e.a.Answer(context.Background(), AnswerRequest{Ask: stale, Answer: yesAnswer()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Stored {
+		t.Fatalf("result = %+v, want stored", r)
+	}
+	lines := e.port.lines()
+	if len(lines) != 1 || lines[0].SessionID != replacement {
+		t.Fatalf("delivered = %+v, want one line into session %d", lines, replacement)
+	}
+}
