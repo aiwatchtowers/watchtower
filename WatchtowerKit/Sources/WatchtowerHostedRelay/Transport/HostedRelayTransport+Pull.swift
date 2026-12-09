@@ -189,7 +189,11 @@ extension HostedRelayTransport {
                 }
             }
             try store.bufferRelayPage(zone: zone, changed: changed, deleted: deleted, newSeq: page.newSeq, resync: resync)
-            buffered = buffered || !changed.isEmpty || !deleted.isEmpty
+            if !changed.isEmpty || !deleted.isEmpty {
+                buffered = true
+                // After the page's transaction: the stored page is what the phone may show while the rest downloads.
+                pageBufferedHandler?()
+            }
             since = page.newSeq
             if !page.more { break }
         }

@@ -412,6 +412,50 @@ final class FetchCadenceWiringTests: XCTestCase {
         XCTAssertEqual(applied, 1, "the fetch's own hydrate, no second apply")
     }
 
+    // MARK: - Pulled page apply (#2758)
+
+    /// The Mac's heartbeat, saved in the demo hub's name.
+    private func saveHeartbeat(_ wired: Wired, macName: String) async throws {
+        let now = Date()
+        let heartbeat = HeartbeatPayload(
+            updatedAt: now, appVersion: "1.0", hubID: wired.env.hubID, macName: macName, flavor: .default,
+            lastPublishAt: now, lastRelayAt: now, relayBacklog: 0, accounts: [],
+            enabledAt: now, ownerUser: "_owner-acme", sharing: .none
+        )
+        let hub = DemoSeed.hubTransport(inner: wired.transport, seq: DemoSeed.hubSeq(defaults: wired.defaults, now: now))
+        try await hub.save([try CloudRecordFactory.record(for: heartbeat, modifiedAt: now)])
+    }
+
+    func testAPulledPageReachesTheHeartbeatWhileTheFetchStillRuns() async throws {
+        let wired = try await makeWired()
+        var applied = 0
+        wired.env.onFetched = { applied += 1 }
+        let synced = wired.env.lastSyncAt
+        wired.remote.holding = true
+        let pull = Task { await wired.env.refresh(.pull) }
+        try await poll({ wired.remote.heldCount == 1 }, "the pull is not running")
+
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        await wired.env.applyPulledPage()
+        XCTAssertEqual(wired.env.heartbeat?.macName, "Pulled Mac", "the stored page is on screen before the pull ends")
+        XCTAssertEqual(applied, 0, "the fetch's end hooks wait for it")
+        XCTAssertEqual(wired.env.lastSyncAt, synced, "the sync time is the fetch's")
+
+        wired.remote.release()
+        _ = await pull.value
+        XCTAssertEqual(applied, 1, "the fetch still ends as before")
+    }
+
+    func testAPulledPageWaitsWhileTheAppIsAway() async throws {
+        let wired = try await makeWired()
+        try await saveHeartbeat(wired, macName: "Pulled Mac")
+        wired.env.setActive(false)
+
+        await wired.env.applyPulledPage()
+
+        XCTAssertNotEqual(wired.env.heartbeat?.macName, "Pulled Mac", "nothing applied in the background; the fetch's end does it")
+    }
+
     // MARK: - Push completion deadline
 
     func testAPushWhoseFetchEndsFirstCompletesOnce() async throws {

@@ -393,6 +393,9 @@ final class HubSession {
     /// An engine-run apply was skipped while a fetch waited on CloudKit:
     /// owed if that fetch fails before it hydrates.
     @ObservationIgnored private var applyOwed = false
+    /// A page apply runs (`applyPulledPage`); pages stored meanwhile owe it one more round.
+    @ObservationIgnored private var pageApplyRunning = false
+    @ObservationIgnored private var pageApplyOwed = false
     @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
     /// The boot's first fetch, begun as soon as the transport has started
     /// (`beginLaunchFetch`).
@@ -932,6 +935,10 @@ final class HubSession {
                 await cloud.setEngineFetchedHandler { [weak self] in
                     Task { @MainActor in await self?.applyBuffered() }
                 }
+                // A relay pull's stored page, while the rest of a long backlog still downloads (#2758).
+                await cloud.setPageBufferedHandler { [weak self] in
+                    Task { @MainActor in await self?.applyPulledPage() }
+                }
                 // A launch into the background on the relay wants no socket: its fetches go over HTTPS, logging in when
                 // they must, and the first activation starts the transport (`setActive`). Read and set with no suspension,
                 // so an activation either finds this owed or came first and starts here.
@@ -1242,6 +1249,31 @@ final class HubSession {
         startOutboxWork(sweep: false)
         readHeartbeat()
         onFetched?()
+    }
+
+    /// A page a relay pull stored while it still reads the rest (a night's backlog, #2758) reaches the replica and the
+    /// heartbeat at once, while the app is active, so the screens do not wait for the whole catch-up. The replica only:
+    /// the relay feed, the alerts, `lastSyncAt` and `onFetched` wait for the fetch's end as before, and a skipped
+    /// `applyBuffered` stays owed to it. Pages stored during an apply are covered by one more round, not one each. The
+    /// hydrator runs one cycle at a time, so this and the fetch's own hydrate never apply the buffer at once.
+    func applyPulledPage() async {
+        guard isActive, !stopped else { return }
+        guard !pageApplyRunning else {
+            pageApplyOwed = true
+            return
+        }
+        pageApplyRunning = true
+        defer { pageApplyRunning = false }
+        repeat {
+            pageApplyOwed = false
+            do {
+                _ = try await hydrator.hydrateFresh()
+            } catch {
+                Self.logger.error("pulled page apply failed: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            readHeartbeat()
+        } while pageApplyOwed && isActive && !stopped
     }
 
     /// Reads the Mac's heartbeat from the replica into `heartbeat`. A read
