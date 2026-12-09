@@ -189,8 +189,11 @@ extension KitGoHubInteropTests {
         let drainedRelay = try await follower.drainLeft()
         XCTAssertEqual(drainedRelay, .drained)
         try await relayT.pull(only: [.relay])
+        // The hub's heartbeat copy (#2771) stays by design: the hub overwrites it and the drain never deletes it.
         let relayLeft = try await phone.secure(relayT).relayHygieneScan().opened
-        XCTAssertTrue(relayLeft.isEmpty, "the relay mailbox holds \(relayLeft.map(\.kind))")
+        let copies = relayLeft.filter { $0.kind == RelayRecordKind.heartbeat.rawValue }
+        XCTAssertTrue(copies.count == relayLeft.count, "the relay mailbox holds \(relayLeft.map(\.kind))")
+        XCTAssertLessThanOrEqual(copies.count, 1, "one heartbeat copy per mailbox")
         // 9. The open alert is in the iCloud data zone, signalled once, and opens with AlertOpener.
         handoff.step = "alert"
         try await poll(within: Self.stepWait, "the alert and its signal on iCloud") {
