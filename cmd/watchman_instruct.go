@@ -13,7 +13,8 @@ import (
 )
 
 // The owner's instruction for a handed session or target (tuning spec §2,
-// #2140): `watchman instruct` sets it, armed or not; `watchman arm
+// #2140), or a workbench's project goal (#2707), which the target's and the
+// session's refine: `watchman instruct` sets it, armed or not; `watchman arm
 // --instructions-file` sets it with the arming. Both are owner verbs
 // (AGENT-07). The twin reads it only for an armed scope and it never lifts
 // a hard limit (WATCHMAN-01, -04).
@@ -21,6 +22,7 @@ import (
 var (
 	watchmanInstructFlagSession  int64
 	watchmanInstructFlagTarget   int64
+	watchmanInstructFlagBench    int64
 	watchmanInstructFlagTextFile string
 	watchmanInstructFlagJSON     bool
 )
@@ -28,15 +30,17 @@ var (
 func init() {
 	instruct := &cobra.Command{
 		Use:   "instruct",
-		Short: "Set the instruction Watchman follows for a session or a target",
+		Short: "Set the instruction Watchman follows for a session, a target or a workbench",
 		Long: "Sets the instruction for --session N or --target N from --text-file F (`-` = stdin), handed to Watchman " +
-			"or not: the next hand-over starts from it. An empty file clears it. The text is trimmed and clipped to " +
-			"2000 characters; it never lifts a hard limit.",
+			"or not: the next hand-over starts from it. --workbench N sets the project goal, which a target's and a " +
+			"session's instruction refine (a workbench is instructed, never armed). An empty file clears it. The text " +
+			"is trimmed and clipped to 2000 characters; it never lifts a hard limit.",
 		Args: cobra.NoArgs,
 		RunE: runWatchmanInstruct,
 	}
 	instruct.Flags().Int64Var(&watchmanInstructFlagSession, "session", 0, "terminal session id")
 	instruct.Flags().Int64Var(&watchmanInstructFlagTarget, "target", 0, "target id")
+	instruct.Flags().Int64Var(&watchmanInstructFlagBench, "workbench", 0, "workbench id (the project goal)")
 	instruct.Flags().StringVar(&watchmanInstructFlagTextFile, "text-file", "", "file with the instruction (- = stdin; empty = clear)")
 	instruct.Flags().BoolVar(&watchmanInstructFlagJSON, "json", false, "print JSON")
 	watchmanCmd.AddCommand(instruct)
@@ -111,12 +115,16 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 	if err := refuseUnderAgent("set a Watchman instruction"); err != nil {
 		return err
 	}
-	if !exactlyOne(watchmanInstructFlagSession != 0, watchmanInstructFlagTarget != 0) {
-		return errors.New("name exactly one of --session N or --target N")
+	if !exactlyOne(watchmanInstructFlagSession != 0, watchmanInstructFlagTarget != 0, watchmanInstructFlagBench != 0) {
+		return errors.New("name exactly one of --session N, --target N or --workbench N")
 	}
-	out.Scope, out.RefID = "session", watchmanInstructFlagSession
-	if watchmanInstructFlagTarget != 0 {
+	switch {
+	case watchmanInstructFlagTarget != 0:
 		out.Scope, out.RefID = "target", watchmanInstructFlagTarget
+	case watchmanInstructFlagBench != 0:
+		out.Scope, out.RefID = "workbench", watchmanInstructFlagBench
+	default:
+		out.Scope, out.RefID = "session", watchmanInstructFlagSession
 	}
 	if watchmanInstructFlagTextFile == "" {
 		return errors.New("--text-file is required (an empty file clears the instruction)")
@@ -134,15 +142,7 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
-	if out.Scope == "session" {
-		if _, err := database.GetTerminalSession(out.RefID); errors.Is(err, db.ErrTerminalSessionNotFound) {
-			return fmt.Errorf("there is no session %d", out.RefID)
-		} else if err != nil {
-			return err
-		}
-	} else if _, err := database.WatchmanTargetWorkbench(out.RefID); errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("there is no target %d", out.RefID)
-	} else if err != nil {
+	if err := watchmanInstructRefExists(database, out.Scope, out.RefID); err != nil {
 		return err
 	}
 	if err := database.SetWatchmanInstruction(out.Scope, out.RefID, text); err != nil {
@@ -150,4 +150,25 @@ func watchmanInstruct(cmd *cobra.Command, out *watchmanInstructJSON) error {
 	}
 	out.Instructions = text
 	return nil
+}
+
+// watchmanInstructRefExists refuses an instruction for a session, target or
+// workbench that is not there.
+func watchmanInstructRefExists(database *db.DB, scope string, id int64) error {
+	var err error
+	switch scope {
+	case "session":
+		if _, err = database.GetTerminalSession(id); errors.Is(err, db.ErrTerminalSessionNotFound) {
+			return fmt.Errorf("there is no session %d", id)
+		}
+	case "target":
+		if _, err = database.WatchmanTargetWorkbench(id); errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("there is no target %d", id)
+		}
+	default:
+		if _, err = database.GetWorkbench(id); errors.Is(err, db.ErrWorkbenchNotFound) {
+			return fmt.Errorf("there is no workbench %d", id)
+		}
+	}
+	return err
 }

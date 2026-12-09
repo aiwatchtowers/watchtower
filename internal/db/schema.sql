@@ -4244,11 +4244,11 @@ CREATE TABLE IF NOT EXISTS watchman_extra_limits (
     UNIQUE (kind, pattern)
 );
 
--- The owner's instruction for a handed session or target (00211): apart from
+-- The owner's instruction for a handed session or target (00211), or a workbench's project goal (00221): apart from
 -- watchman_arming, so Take back keeps it. The twin reads it only for an armed scope.
 CREATE TABLE IF NOT EXISTS watchman_instructions (
-    scope      TEXT NOT NULL CHECK (scope IN ('session','target')),
-    ref_id     INTEGER NOT NULL,          -- session or target id
+    scope      TEXT NOT NULL CHECK (scope IN ('session','target','workbench')), -- workbench = the project goal (00221)
+    ref_id     INTEGER NOT NULL,          -- session, target or workbench (projects.id) id
     text       TEXT NOT NULL,             -- trimmed, at most 2000 runes
     updated_at TEXT NOT NULL,             -- RFC 3339 UTC
     PRIMARY KEY (scope, ref_id)

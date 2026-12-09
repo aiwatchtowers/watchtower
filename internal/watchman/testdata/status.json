@@ -91,7 +91,8 @@
           }
         ]
       },
-      "running": true
+      "running": true,
+      "instruction": "ship the acme importer"
     },
     {
       "workbench": 2,
@@ -148,7 +149,8 @@
       "learning": null,
       "backtest": null,
       "last_done": null,
-      "running": true
+      "running": true,
+      "instruction": ""
     }
   ],
   "mode": "sleep",

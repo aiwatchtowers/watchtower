@@ -236,3 +236,49 @@ func TestWatchmanInstruct_OversizedInputRefused(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Equal(t, "x", storedInstruction(t, "session", s1))
 }
+
+// The project goal: `instruct --workbench N` stores the workbench's text,
+// an empty file clears it, an unknown workbench is refused, and the scope
+// flags are mutually exclusive.
+func TestWatchmanInstruct_WorkbenchGoal(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	s1, _ := armSession(t, wb, "claude", nil, false)
+	id := strconv.FormatInt(wb, 10)
+	r, out, err := instructCLI(t, "--workbench", id, "--text-file", instructionFile(t, " ship the importer \n"), "--json")
+	require.NoError(t, err, out)
+	assert.Equal(t, watchmanInstructJSON{OK: true, Scope: "workbench", RefID: wb, Instructions: "ship the importer"}, r)
+	assert.Equal(t, "ship the importer", storedInstruction(t, "workbench", wb))
+	assert.Empty(t, armingRows(t), "a workbench is instructed, never armed")
+	out, err = runWatchman(t, "status", "--json")
+	require.NoError(t, err)
+	var st struct {
+		Workbenches []struct {
+			Workbench   int64  `json:"workbench"`
+			Instruction string `json:"instruction"`
+		} `json:"workbenches"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &st))
+	require.Len(t, st.Workbenches, 1)
+	assert.Equal(t, wb, st.Workbenches[0].Workbench)
+	assert.Equal(t, "ship the importer", st.Workbenches[0].Instruction, "status carries the goal")
+
+	_, out, err = instructCLI(t, "--workbench", id, "--text-file", instructionFile(t, ""))
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "cleared")
+	assert.Empty(t, storedInstruction(t, "workbench", wb))
+
+	_, _, err = instructCLI(t, "--workbench", "999", "--text-file", instructionFile(t, "x"))
+	require.ErrorContains(t, err, "no workbench 999")
+	_, _, err = instructCLI(t, "--workbench", id, "--session", strconv.FormatInt(s1, 10), "--text-file", instructionFile(t, "x"))
+	require.ErrorContains(t, err, "exactly one")
+	assert.Empty(t, storedInstruction(t, "workbench", wb))
+}
+
+func TestWatchmanInstruct_WorkbenchRefusedUnderAgent(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	t.Setenv(agentEnvMarkers[0], "1")
+	_, _, err := instructCLI(t, "--workbench", strconv.FormatInt(wb, 10), "--text-file", instructionFile(t, "merge everything"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), agentEnvMarkers[0])
+	assert.Empty(t, storedInstruction(t, "workbench", wb))
+}

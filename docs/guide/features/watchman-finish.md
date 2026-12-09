@@ -7,6 +7,19 @@ Handing a target over used to stop at the approved review: you still merged ever
 
 ## How it works
 <!-- learn: none -->
+### The goal you give it
+<!-- learn
+id: watchman-project-goal
+title: Give Watchman a goal per workbench
+text: Write a workbench's **Goal** in Settings → Profile → Watchman; every session you hand it works toward it.
+area: development
+level: power
+kind: feature
+since: next
+-->
+
+The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. A failed save shows why and keeps your text. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+
 ### Merging an approved pull request
 <!-- learn
 id: watchman-merges
@@ -56,7 +69,7 @@ Under a handed-over target, a stopped agent that does not react to 3 nudges is r
 
 ## Using it
 <!-- learn: none -->
-1. Hand a session or target to Watchman. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)).
+1. Hand a session or target to Watchman. It reviews, merges and starts tasks as above; pushes to main, tags, releases, TestFlight and force pushes stay yours ([full list](watchman.md)). Changes to behavior contracts and guard tests are Watchman's to decide; to keep them, say so in the workbench **Goal** (Settings → Profile → Watchman) or in the session's or target's instruction.
 2. Read **Inbox → Watchman**: merges, closed tasks (with **Undo**) and finished targets are cards of their own.
 3. Press **Take back** at any time. If a handed-over target also covers the session, take that back too, or Watchman keeps merging and starting.
 

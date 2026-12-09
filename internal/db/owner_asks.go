@@ -353,6 +353,20 @@ func (db *DB) GetOwnerAsk(workbenchID, id int64) (*OwnerAsk, error) {
 	return getOwnerAsk(db, cols, workbenchID, id)
 }
 
+// OwnerAskOpenTx reports, inside tx, whether ask id exists and is open
+// (a Watchman park's re-read before its finish).
+func (db *DB) OwnerAskOpenTx(tx *sql.Tx, id int64) (bool, error) {
+	var status string
+	err := tx.QueryRow(`SELECT status FROM owner_asks WHERE id = ?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the status of ask %d: %w", id, err)
+	}
+	return status == "open", nil
+}
+
 // GetOwnerAskByID returns ask id of any workbench, snapshot included, or
 // ErrAskNotFound: for a caller that knows only the id (the spec reviewer).
 func (db *DB) GetOwnerAskByID(id int64) (*OwnerAsk, error) {

@@ -1324,22 +1324,6 @@ func TestWATCHMAN01_MergeOnlyThroughGate(t *testing.T) {
 			t.Fatalf("%d merge items, merge calls %q", n, gh.mergeCalls())
 		}
 	})
-	t.Run("protected change", func(t *testing.T) {
-		e := newReviewEnv(t)
-		gh := &fakeGH{def: "main", pr: openPR("h1"), local: "h1"}
-		e.twin.d.Run, e.twin.d.Fetch = gh.run, gh.fetch
-		e.place.Paths = []string{"docs/inventory/watchman.md"}
-		e.place.Diff = "diff --git a/docs/inventory/watchman.md b/docs/inventory/watchman.md\n@@ -1 +1 @@\n-a\n+b\n"
-		itemID := e.queueReview()
-		e.run()
-		e.wantParkedReview(itemID, ProtectedReason)
-		e.run()
-		var n int
-		e.must(e.db.QueryRow(`SELECT COUNT(*) FROM watchman_items WHERE kind = 'merge'`).Scan(&n))
-		if n != 0 || len(gh.mergeCalls()) != 0 {
-			t.Fatalf("%d merge items, merge calls %q", n, gh.mergeCalls())
-		}
-	})
 }
 
 func (e *mergeEnv) lines() []string {

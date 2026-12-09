@@ -148,15 +148,18 @@ func TestLiveReviewPlace(t *testing.T) {
 		if _, protected := ProtectedChange(place.Paths, place.Diff); protected {
 			t.Fatalf("the hunk itself shows no declaration here; the test needs the file read:\n%s", place.Diff)
 		}
-		if park, why := protectedPlace(place); park != ProtectedReason || !strings.Contains(why, "testProj20_Panel") {
-			t.Fatalf("park = %q (%s), want the guard-test park", park, why)
+		if fact := contractFact(place); !strings.Contains(fact, "testProj20_Panel") {
+			t.Fatalf("fact = %q, want the guard-test fact line", fact)
+		}
+		if park, _ := protectedPlace(place); park != "" {
+			t.Fatalf("park = %q: a guard-test edit is the twin's to decide", park)
 		}
 	})
 	t.Run("an ordinary test in a file that declares a guard test", func(t *testing.T) {
 		r := newLiveRepo(t, map[string]string{"Tests/PanelTests.swift": swiftTests("1", "true")})
 		r.write("Tests/PanelTests.swift", swiftTests("1", "false"))
-		if park, why := protectedPlace(r.place()); park != ProtectedReason {
-			t.Fatalf("park = %q (%s): any edit of a file declaring a guard test is the owner's", park, why)
+		if fact := contractFact(r.place()); fact == "" {
+			t.Fatal("any edit of a file declaring a guard test carries the fact line")
 		}
 	})
 	t.Run("a test file without guard tests", func(t *testing.T) {
@@ -165,12 +168,15 @@ func TestLiveReviewPlace(t *testing.T) {
 		if park, why := protectedPlace(r.place()); park != "" {
 			t.Fatalf("park = %q (%s)", park, why)
 		}
+		if fact := contractFact(r.place()); fact != "" {
+			t.Fatalf("fact = %q, want none", fact)
+		}
 	})
 	t.Run("a guard test deleted with its file", func(t *testing.T) {
 		r := newLiveRepo(t, map[string]string{"g_test.go": "package x\n\nfunc TestProj12_Delivery(t *testing.T) {}\n", "x.go": "package x\n"})
 		r.git("rm", "-q", "g_test.go")
-		if park, _ := protectedPlace(r.place()); park != ProtectedReason {
-			t.Fatalf("park = %q, want the guard-test park from the base side", park)
+		if fact := contractFact(r.place()); !strings.Contains(fact, "TestProj12_") {
+			t.Fatalf("fact = %q, want the deleted guard test's fact line", fact)
 		}
 	})
 	t.Run("a file git shows as binary", func(t *testing.T) {

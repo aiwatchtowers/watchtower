@@ -131,6 +131,9 @@ type WorkbenchStatus struct {
 	Backtest          *BacktestStatus         `json:"backtest"`
 	LastDone          *BacktestStatus         `json:"last_done"`
 	Running           bool                    `json:"running"`
+	// Instruction is the workbench's project goal (`watchman instruct
+	// --workbench`); "" = none.
+	Instruction string `json:"instruction"`
 }
 
 // SourceStatus is one source's precedents written and whether its backfill
@@ -254,6 +257,9 @@ func workbenchStatus(ctx context.Context, d *db.DB, wb db.Workbench, o StatusOpt
 		return s, err
 	}
 	if s.AnalyticsOn, err = d.WorkbenchAgentAnalytics(wb.ID); err != nil {
+		return s, err
+	}
+	if s.Instruction, err = d.WatchmanInstruction("workbench", wb.ID); err != nil {
 		return s, err
 	}
 	byCat, bySrc, err := d.WatchmanPrecedentCounts(wb.ID)

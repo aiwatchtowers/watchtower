@@ -22,4 +22,21 @@ final class WatchmanInstructionQueriesTests: XCTestCase {
             XCTAssertEqual(try WatchmanInstructionQueries.text(db, scope: .allRunning), "")
         }
     }
+
+    /// The project goal the Settings Goal field pre-fills: the workbench's
+    /// own row, apart from a session or target with the same id.
+    func testReadsTheWorkbenchGoal() throws {
+        let queue = try TestDatabase.create()
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO watchman_instructions (scope, ref_id, text, updated_at) VALUES
+                    ('workbench', 3, 'ship the acme importer', '2026-12-08T01:00:00Z'),
+                    ('session', 4, 'not a goal', '2026-12-08T01:00:00Z')
+                """)
+        }
+        try queue.read { db in
+            XCTAssertEqual(try WatchmanInstructionQueries.workbenchText(db, workbenchID: 3), "ship the acme importer")
+            XCTAssertEqual(try WatchmanInstructionQueries.workbenchText(db, workbenchID: 4), "", "none stored")
+        }
+    }
 }

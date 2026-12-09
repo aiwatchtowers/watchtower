@@ -51,6 +51,11 @@ type Item struct {
 	// backtest, which has no session. It never lifts a hard limit: those
 	// run in Go before and after the model (WATCHMAN-01).
 	SessionInstructions string
+	// Contract marks an item carrying the contract fact line and the owner
+	// choice: the session instruction may keep such changes for the owner,
+	// so LiveDecide never decides it without that instruction. Never sent
+	// to the model.
+	Contract bool
 	// ItemID and SessionID place a live item (its watchman_items row and
 	// session; 0 = none) for LiveDecide's read and log. Never sent to the
 	// model.

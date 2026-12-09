@@ -5,8 +5,9 @@ import WatchtowerTestSupport
 
 /// Answers `watchman status`, `profile` and `limits list` with the current
 /// fixtures; holds `learn` and `backtest` on a gate until the test releases
-/// them; answers the edit verbs (`profile set|unpin`, `limits add|remove`)
-/// at once, keeping the `--text-file` contents as the CLI read them.
+/// them; answers the edit verbs (`profile set|unpin`, `limits add|remove`,
+/// `instruct`) at once, keeping the `--text-file` contents (a file's, or
+/// stdin's for `-`) as the CLI read them.
 private final class ScriptedWatchmanRunner: CLIRunnerProtocol, @unchecked Sendable {
     private let lock = NSLock()
     private var calls: [[String]] = []
@@ -116,14 +117,19 @@ private final class ScriptedWatchmanRunner: CLIRunnerProtocol, @unchecked Sendab
         return try await capture(args: args, timeout: timeout)
     }
 
+    func capture(args: [String], stdin: Data, timeout: TimeInterval) async throws -> CLICapturedResult {
+        lock.withLock { textFiles.append(String(bytes: stdin, encoding: .utf8) ?? "<not UTF-8>") }
+        return try await capture(args: args, timeout: timeout)
+    }
+
     func capture(args: [String], timeout: TimeInterval) async throws -> CLICapturedResult {
         record(args)
         let verb = args.dropFirst().first
-        guard verb == "profile" || verb == "limits" else {
+        guard verb == "profile" || verb == "limits" || verb == "instruct" else {
             await lock.withLock { currentGate }.wait()
             return lock.withLock { verbResult }
         }
-        if let index = args.firstIndex(of: "--text-file") {
+        if let index = args.firstIndex(of: "--text-file"), args[index + 1] != "-" {
             let text = (try? String(contentsOfFile: args[index + 1], encoding: .utf8)) ?? "<missing>"
             lock.withLock { textFiles.append(text) }
         }
@@ -720,5 +726,143 @@ final class WatchmanCenterTests: XCTestCase {
         await center.refresh()
         XCTAssertEqual(center.readError, "database is locked")
         XCTAssertEqual(center.editing.profiles[1]?.categories, [])
+    }
+
+    // MARK: - Project goal (#2707)
+
+    /// Each workbench's goal is read from the database on a refresh; a
+    /// failed read shows its line and leaves no field to clear unseen.
+    func testRefreshReadsEachWorkbenchGoal() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        center.readGoal = { "goal of \($0)" }
+        await center.refresh()
+        XCTAssertEqual(center.editing.goals, [1: "goal of 1"])
+        XCTAssertTrue(center.editing.goalReadErrors.isEmpty)
+
+        let failing = WatchmanCenter(runner: runner)
+        failing.readGoal = { _ in throw CLIRunnerError.binaryNotFound }
+        await failing.refresh()
+        XCTAssertNil(failing.editing.goals[1])
+        XCTAssertNotNil(failing.editing.goalReadErrors[1])
+    }
+
+    /// Save runs `instruct --workbench N --text-file -` with the text on
+    /// stdin and keeps the text as Go stored it, with the time it was saved.
+    func testSaveGoalRunsInstructWithTheTextOnStdin() async throws {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = await editingCenter(runner)
+        runner.setEditResult(CLICapturedResult(stdout: Data(#"""
+            {"ok":true,"scope":"workbench","ref_id":1,"instructions":"Finish the ticket.","error":""}
+            """#.utf8), exitCode: 0))
+        let saved = await center.saveGoal(workbench: 1, text: "  Finish the ticket.\n")
+        XCTAssertTrue(saved)
+        XCTAssertEqual(runner.invocations.last,
+                       ["watchman", "instruct", "--workbench", "1", "--text-file", "-", "--json"])
+        XCTAssertEqual(runner.textFileContents, ["  Finish the ticket.\n"])
+        XCTAssertEqual(center.editing.goals[1], "Finish the ticket.")
+        XCTAssertNotNil(center.editing.goalSavedAt[1])
+        XCTAssertNil(center.editing.errors[.goal(workbench: 1)])
+        XCTAssertTrue(center.editing.saving.isEmpty)
+    }
+
+    /// A refused save keeps its line and the stored goal as it was.
+    func testSaveGoalFailureShowsTheCLIError() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        center.readGoal = { _ in "the stored goal" }
+        await center.refresh()
+        runner.setEditResult(CLICapturedResult(stdout: Data(), exitCode: 1, stderr: "refused under an AI agent"))
+        let saved = await center.saveGoal(workbench: 1, text: "a new goal")
+        XCTAssertFalse(saved)
+        XCTAssertEqual(center.editing.errors[.goal(workbench: 1)], Copy.saveFailed("refused under an AI agent"))
+        XCTAssertEqual(center.editing.goals[1], "the stored goal")
+        XCTAssertNil(center.editing.goalSavedAt[1])
+        XCTAssertTrue(center.editing.saving.isEmpty)
+    }
+
+    /// A goal over the cap is kept as Go stores it (trimmed, clipped to
+    /// 2000), also when the reply carries no text.
+    func testSaveGoalKeepsTheClippedGoal() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = await editingCenter(runner)
+        let long = String(repeating: "g", count: 2500)
+        let clipped = String(repeating: "g", count: 2000)
+        runner.setEditResult(CLICapturedResult(stdout: Data(
+            #"{"ok":true,"scope":"workbench","ref_id":1,"instructions":"\#(clipped)","error":""}"#.utf8), exitCode: 0))
+        let saved = await center.saveGoal(workbench: 1, text: long)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(center.editing.goals[1], clipped)
+
+        runner.setEditResult(CLICapturedResult(stdout: Data(), exitCode: 0))
+        _ = await center.saveGoal(workbench: 1, text: "  " + long + "\n")
+        XCTAssertEqual(center.editing.goals[1], clipped, "no reply text: clipped here as Go does")
+    }
+
+    /// A goal read that started before a save and ends after it writes
+    /// neither the old goal nor a read error over the saved one.
+    func testGoalReadStartedBeforeASaveDoesNotOverwriteIt() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        let entered = AsyncGate()
+        let gate = AsyncGate()
+        center.readGoal = { _ in
+            entered.release()
+            await gate.wait()
+            return "the old goal"
+        }
+        let refresh = Task { await center.refresh() }
+        await entered.wait()
+        let saved = await center.saveGoal(workbench: 1, text: "the new goal")
+        XCTAssertTrue(saved)
+        gate.release()
+        await refresh.value
+        XCTAssertEqual(center.editing.goals[1], "the new goal")
+        XCTAssertNil(center.editing.goalReadErrors[1])
+
+        // A stale failing read is dropped the same way.
+        let gate2 = AsyncGate()
+        let entered2 = AsyncGate()
+        center.readGoal = { _ in
+            entered2.release()
+            await gate2.wait()
+            throw CLIRunnerError.binaryNotFound
+        }
+        let refresh2 = Task { await center.refresh() }
+        await entered2.wait()
+        _ = await center.saveGoal(workbench: 1, text: "the newer goal")
+        gate2.release()
+        await refresh2.value
+        XCTAssertEqual(center.editing.goals[1], "the newer goal")
+        XCTAssertNil(center.editing.goalReadErrors[1])
+    }
+
+    /// A refresh cancelled while its status read waits (the view's task
+    /// restarted) reaches the goal read after its replacement started one:
+    /// it neither reads nor moves the read generation, so the replacement's
+    /// goal is published.
+    func testCancelledRefreshDoesNotHideTheNewReadsGoal() async {
+        let runner = ScriptedWatchmanRunner(status: Fixtures.results)
+        let center = WatchmanCenter(runner: runner)
+        let entered = AsyncGate()
+        let gate = AsyncGate()
+        center.readGoal = { _ in
+            if Task.isCancelled { throw CancellationError() }
+            entered.release()
+            await gate.wait()
+            return "the goal"
+        }
+        let held = runner.holdNextRead("status")
+        let old = Task { await center.refresh() }
+        await runner.untilHeld("status")
+        old.cancel()
+        let new = Task { await center.refresh() }
+        await entered.wait()
+        held.release()
+        await old.value
+        gate.release()
+        await new.value
+        XCTAssertEqual(center.editing.goals[1], "the goal")
+        XCTAssertNil(center.editing.goalReadErrors[1])
     }
 }

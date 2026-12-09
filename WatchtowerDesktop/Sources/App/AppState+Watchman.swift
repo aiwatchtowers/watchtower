@@ -5,11 +5,15 @@ import WatchtowerInterface
 
 extension AppState {
     /// The arm sheet's session titles and its instruction pre-fill, read
-    /// from `watchman_instructions` before each sheet (tuning spec D7).
+    /// from `watchman_instructions` before each sheet (tuning spec D7), and
+    /// the Settings Goal field's (#2707).
     func wireWatchmanSheets(dbPool: DatabasePool) {
         watchmanCenter?.sessionTitle = { [weak self] in self?.workbenchesViewModel?.sessionTitle($0) }
         watchmanCenter?.readInstruction = { scope in
             try await dbPool.read { try WatchmanInstructionQueries.text($0, scope: scope) }
+        }
+        watchmanCenter?.readGoal = { workbench in
+            try await dbPool.read { try WatchmanInstructionQueries.workbenchText($0, workbenchID: workbench) }
         }
     }
 
