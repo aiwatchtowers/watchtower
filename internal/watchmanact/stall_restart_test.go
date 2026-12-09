@@ -1257,6 +1257,7 @@ func TestStall_RestartBriefNamesTheInheritedHandoverAsk(t *testing.T) {
 		e.must(err)
 	}
 	require.Equal(t, ask, named, "the brief names the inherited ask: %q", brief)
+	require.Contains(t, brief, "finish without it", "the brief says what to do when the ask did not move")
 	newID := e.newSessions[0]
 	released, err := e.db.FinishTerminalSessionSettling(newID, "Done.", at, named)
 	e.must(err)
@@ -1277,4 +1278,43 @@ func TestStall_RestartBriefNamesNoAskThatDoesNotMove(t *testing.T) {
 	e.decide(e.stalledAfterThreePings())
 	require.Len(t, e.placed(), 1)
 	require.NotContains(t, e.placed()[0].Brief, "handover_ask_id")
+}
+
+// The inherit line is honest on both forms: an ask that did not move is
+// refused by the finish gate, and with several asks only one is handed over
+// while the others stay open for the owner (none of them "closes").
+func TestStall_InheritLineSaysWhatARefusalMeansAndWhereTheOthersGo(t *testing.T) {
+	one := inheritLine([]int64{7})
+	require.Contains(t, one, "handover_ask_id 7;")
+	require.Contains(t, one, "not filed by this session")
+	require.Contains(t, one, "finish without it")
+
+	many := inheritLine([]int64{7, 9})
+	require.Contains(t, many, "#7, #9")
+	require.Contains(t, many, "the others stay open for the owner")
+	require.NotContains(t, many, "close")
+	require.Contains(t, many, "not filed by this session")
+	require.Contains(t, many, "finish without it")
+}
+
+// A failed read of the carried asks defers the replacement without parking:
+// no start, no stall card, the marker kept; the next tick starts it with the
+// inherit line (spec 2026-12-08-watchman-held-handover §1).
+func TestStall_RestartDefersWhenTheCarriedAsksCannotBeRead(t *testing.T) {
+	e := newRestartEnv(t)
+	ask := e.openHeldHandover(stallT0)
+	e.afterStop = func() { // hides the asks between the stop and the brief
+		_, err := e.db.Exec(`ALTER TABLE owner_asks RENAME TO owner_asks_hidden`)
+		e.must(err)
+	}
+	at := e.decide(e.stalledAfterThreePings())
+	require.Empty(t, e.placed(), "no replacement without the carried asks")
+	require.Zero(t, e.stallItemCount(), "a deferral parks nothing")
+
+	e.afterStop = nil
+	_, err := e.db.Exec(`ALTER TABLE owner_asks_hidden RENAME TO owner_asks`)
+	e.must(err)
+	e.check(at.Add(time.Second))
+	require.Len(t, e.placed(), 1, "the next tick starts it")
+	require.Contains(t, e.placed()[0].Brief, "handover_ask_id "+strconv.FormatInt(ask, 10))
 }

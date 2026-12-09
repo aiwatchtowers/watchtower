@@ -229,7 +229,9 @@ func (t *Twin) reconcileRestart(ctx context.Context, s db.ArmedSession, live ask
 
 // startReplacement starts the session replacing s (already stopped) and
 // settles the restart; a start that did not happen parks s's stall at once,
-// so the stopped agent has its card.
+// so the stopped agent has its card. Two failures defer without parking,
+// the restart marker kept for reconcileRestart's next tick: the carried
+// asks' read failing (before the start) and errStartStale.
 func (t *Twin) startReplacement(ctx context.Context, s db.ArmedSession, st *db.WatchmanStallRow, now time.Time, req StartReq) {
 	brief, err := t.restartBrief(ctx, s, req.Dir)
 	if err != nil { // the marker stays: reconcileRestart starts it next tick
@@ -385,10 +387,19 @@ func inheritLine(ids []int64) string {
 	if len(ids) == 1 {
 		return "You inherit the previous session's handover ask " + refs[0] +
 			", held for its finish: it moves to you as the restart settles, unless the owner answers it first. " +
-			"Once the work is done, call finish_session with handover_ask_id " + first + "."
+			"Once the work is done, call finish_session with handover_ask_id " + first + "; " + inheritRefused
 	}
 	return "You inherit the previous session's handover asks " + strings.Join(refs, ", ") +
 		", held for its finish: they move to you as the restart settles, unless the owner answers them first. " +
 		"Once the work is done, call finish_session with handover_ask_id set to the one that still says what is left " +
-		"(for example handover_ask_id " + first + "); the others close when you finish."
+		"(for example handover_ask_id " + first + "); the others stay open for the owner, without a handover. " +
+		inheritRefusedMany
 }
+
+// inheritRefused is the inherit line's way out when the ask did not move
+// (answered first, or the finish came before the restart settled): the
+// finish gate then refuses the id as not filed by this session.
+const (
+	inheritRefused     = "if it refuses that id as not filed by this session, the ask stayed with the previous session: finish without it."
+	inheritRefusedMany = "If it refuses the id as not filed by this session, that ask stayed with the previous session: finish without it."
+)
