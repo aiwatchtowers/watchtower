@@ -16,9 +16,9 @@ Every Watchman setting lives in Settings → Profile → Watchman (`WatchmanSett
 | D3 | No per-project on/off. Watchman acts only in sessions and targets the owner hands it (#2732); nothing else needs a switch. | ask #2299 (owner: "how can it be off for a project?") |
 | D4 | No switches for starting the next task or closing tasks already done, and the numeric caps stay constants: a handed target is driven to its end. | ask #2299 |
 | D5 | With no stored row, `auto_merge` is `all`: today's behaviour, so an upgrade changes nothing for sessions already handed over. | no new behaviour without an owner action |
-| D6 | The card's merge choice is pre-filled with the value of the project the owner saved most recently (else `umbrella`). The default is derived, never stored. | ask #2299 card copy "Pre-filled from your last project"; prefer simple designs |
+| D6 | The card's merge choice is pre-filled with the value of the project the owner saved most recently (else `umbrella`). The default is derived, never stored. There is no per-key inheritance from a product level (D1): this pre-fill is the only carry-over between projects. **Exception:** when the project already has armed work (sessions handed over before the upgrade, so `all` is in force by D5), the card pre-fills `all` with the hint "Now: Watchman merges everything, as before", so the card never shows a value other than the one in force. | ask #2299 card copy "Pre-filled from your last project"; prefer simple designs |
 | D7 | Hard limits stay product-wide in `watchman_extra_limits` with `watchman.CheckLimits(extra)` unchanged. They are added by words in the chat (#2731's tool) and removed in the Watchman section. Built-in limits are never removable. | ask #2299; agreed with #385 |
-| D8 | A change from the chat that **tightens** (merge moves toward "I merge", a limit added) applies at once with undo. A change that **loosens** (merge moves toward "Watchman merges") applies only after a Confirm button on a feed card. Removing a limit is never a chat action, except undoing the limit the same chat just added. | this spec: the chat reads session content, so an injected line must not raise autonomy |
+| D8 | A change from the chat that **tightens** (merge moves toward "I merge", a limit added) applies at once with undo. A change that **loosens** (merge moves toward "Watchman merges", or an undo that does) applies only after a Confirm button on a feed card. Removing a limit is never a chat action, except undoing a limit the same chat just **created**: a limit that already existed gets "Already a limit · nothing changed" and no undo. Which direction a change goes is one pure function, `watchman.IsLoosening(key, from, to)` (Task 1, this target); the chat tool and its Confirm card are #2731's, and its spec pins them with its own test. | this spec: the chat reads session content, so an injected line must not raise autonomy |
 | D9 | The sleep window leaves the screens. Its data and learner stay as they are (nothing acts on it). | ask #2299 |
 | D10 | Learning still starts as today (**Start learning** in the Watchman section, or the first hand-over). It is not turned on for every project: learning spends model calls and turns Agent analytics on. The card does not claim the Watchman "learns here" unless it does. | the code; owner's cost rules |
 | D11 | The project goal is the existing one (#2707, `watchman instruct --workbench`); its editor moves to the card and the section. | the code |
@@ -72,7 +72,7 @@ The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since
 
 **One resolver, in `internal/db`:** `db.WatchmanEffectiveSettings(q, workbenchID)` returns per key `Value` and `Source` (`project` | `default`), and `LastSaved` (the newest project row's `auto_merge`, for D6). `db.SetWatchmanProjectSetting(q, workbenchID, key, value) (prev string, err error)` writes one key; `prev` is what the chat's undo writes back (`""` = no row, so undo deletes it). `internal/watchman` has no copy, so `TestWATCHMAN06_NoActingImports` is untouched. Nothing is cached.
 
-**Limits.** The existing `db.AddWatchmanExtraLimit(kind, pattern)` / `DeleteWatchmanExtraLimit(id)` plus the sidecar rewrite move out of `cmd/watchman_limits.go` into `watchmanact.AddOwnerLimit(ctx, workspace, d, kind, pattern)` / `RemoveOwnerLimit(ctx, workspace, d, id)` (no import cycle: `watchmanact` already imports `db` and holds `RefreshSidecar`). Callers: the CLI (the Mac section's Remove goes through it) and #2731's chat tool, which runs in the daemon and has the workspace. No tower command adds or removes a limit. The sidecar rewrite runs after the database write, never inside a transaction.
+**Limits.** The existing `db.AddWatchmanExtraLimit(kind, pattern)` / `DeleteWatchmanExtraLimit(id)` plus the sidecar rewrite move out of `cmd/watchman_limits.go` into `watchmanact.AddOwnerLimit(ctx, workspace, d, kind, pattern)` / `RemoveOwnerLimit(ctx, workspace, d, id)` (no import cycle: `watchmanact` already imports `db` and holds `RefreshSidecar`). `AddOwnerLimit` returns `(id int64, created bool, err error)`. Callers: the CLI (the Mac section's Remove goes through it) and #2731's chat tool, which runs in the daemon and has the workspace. No tower command adds or removes a limit. The sidecar rewrite runs after the database write, never inside a transaction.
 
 ## 5. Writers and races
 
@@ -80,7 +80,7 @@ The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since
 |---|---|---|
 | `watchman_project_settings` | The owner: the card and the section (Mac via CLI `watchman settings set`, phone via tower `watchman.settings_set`), #2732's first hand-over sheet, #2731's chat tool (D8) | Last write per key. A write names one key. |
 | Project goal | Unchanged: `watchman instruct --workbench` | As today. |
-| `watchman_extra_limits` | The owner: the section (remove), the chat (add; undo of its own add), CLI `watchman limits` | Last write; the UNIQUE (kind, pattern) makes a repeated add return the same id. |
+| `watchman_extra_limits` | The owner: the section (remove), the chat (add; undo of its own add), CLI `watchman limits` | Last write. The UNIQUE (kind, pattern) makes a repeated add return the same id, so `AddOwnerLimit` also returns `created bool`; the chat offers undo only when `created`, so an undo never removes a limit the owner already had. |
 | `auto_merge` vs the merge job | The owner vs the merge step | Checked before the merge and again in `NoteWatchmanMergeCall`. A merge already sent to GitHub completes. |
 
 **Only the owner writes.** Three gates, one per path:
@@ -111,6 +111,9 @@ The same migration adds `ALTER TABLE watchman_items ADD COLUMN owner_merge_since
 | The phone is offline / the Mac unreachable | The command fails; the phone shows the error and keeps the old value; a set is idempotent. | Kit `WatchmanSettingsModelTests.testFailedSetRestoresValue` |
 | Mac and phone edit the same key | Last write wins; each screen reloads on appear and after its own write. | `TestWatchmanSettings_LastWriteWinsPerKey` |
 | A workbench is deleted or merged | `ON DELETE CASCADE`; a merge keeps the survivor's rows, `auto_merge` the stricter of the two (D15). | `TestWatchmanSettings_CascadeOnWorkbenchDelete`, `TestMergeWorkbench_WatchmanSettingsStricterWins` |
+| The chat adds a limit the owner already has | `created` is false; no undo offered; the limit stays. | `TestAddOwnerLimit_ExistingIsNotCreated` |
+| A chat change's direction | `IsLoosening` decides it for every key and value pair, an unknown value counted as loosening. | `TestIsLoosening_AllPairs` |
+| The card on a project with armed work | Pre-fills `all` with "as before". | `WatchmanSetupCopyTests.testArmedProjectPrefillsAll` |
 | The sidecar rewrite fails after a limit change | The change stands; a warning; the daemon's upkeep rewrites it next cycle (today's behaviour, now on every path). | `TestAddOwnerLimit_SidecarFailureKeepsLimit` |
 | The process dies between the limit write and the sidecar rewrite | Same as above: the guard reads the database first; the upkeep repairs the sidecar. | covered by the row above |
 
@@ -135,7 +138,9 @@ Mockup (approved, ask #2299): `docs/design/mockups/watchman-settings/index.html`
 
 Settings → Profile → Watchman is removed. The Home tile's **Turn On** opens the most recently used workbench's Watchman tab (#2731's route) instead of Profile.
 
-**iPhone** (`WatchmanSettingsModel` in the Kit over the live link): the same card in the workbench's Watchman segment, and a Watchman section behind its gear: who merges, goal, limits read-only, one learning line.
+**Feed cards** (screen 2 of the mockup; #2731 renders them, this target supplies the data): "Already a limit · nothing changed"; the Confirm card for a loosening change ("Watchman merges everything on acme-web, main included. This gives it more freedom, so it waits for your tap." Confirm / Cancel); the merge that is the owner's ("PR #412 is approved and green. Merging into main is yours on this project." Open PR), from `owner_merge_since`.
+
+**iPhone** (`WatchmanSettingsModel` in the Kit over the live link; screen 4): the same card in the workbench's Watchman segment, and the Watchman section behind its gear (third phone): who merges, goal, limits read-only ("Remove on the Mac"), one learning line.
 
 ## 9. Guard and pinned tests touched
 
@@ -166,10 +171,10 @@ Changelog: "2026-12-xx — Watchman project setup (#2730, this spec): WATCHMAN-0
 
 | Task | What | Depends on | Tests |
 |---|---|---|---|
-| 1 | Migration 00222 (table + `owner_merge_since`); `watchman.ProjectSettingKeys` and validation; `WatchmanEffectiveSettings`, `SetWatchmanProjectSetting` (prev), `NoteWatchmanMergeCall` (tri-state), `NoteWatchmanOwnerMerge`; schema mirror, goldens, `workbenchfolders` stricter-wins step | none | `TestWatchmanSettings_*`, `TestWatchmanEffectiveSettings_*`, `TestSetWatchmanProjectSetting_PrevAndUndo`, `TestNoteWatchmanMergeCall_LeaseLostVsRefused`, `TestMergeWorkbench_WatchmanSettingsStricterWins`, `TestAllTablesExist`, goldens |
+| 1 | Migration 00222 (table + `owner_merge_since`); `watchman.ProjectSettingKeys`, validation and `IsLoosening`; `WatchmanEffectiveSettings`, `SetWatchmanProjectSetting` (prev), `NoteWatchmanMergeCall` (tri-state), `NoteWatchmanOwnerMerge`; schema mirror, goldens, `workbenchfolders` stricter-wins step | none | `TestWatchmanSettings_*`, `TestWatchmanEffectiveSettings_*`, `TestSetWatchmanProjectSetting_PrevAndUndo`, `TestNoteWatchmanMergeCall_LeaseLostVsRefused`, `TestIsLoosening_AllPairs`, `TestMergeWorkbench_WatchmanSettingsStricterWins`, `TestAllTablesExist`, goldens |
 | 2 | The merge gate, the call mark, `sessionInstructions` merge mode, the "do not merge" line | 1 | every `TestWatchmanMerge_*` and `TestSessionInstructions_*` in §6, WATCHMAN-04 rows, the feed card reading `owner_merge_since` |
-| 3 | CLI `watchman settings get|set`; `AddOwnerLimit`/`RemoveOwnerLimit`; tower commands with the phone grant; gen-interface | 1 | `TestWatchmanSettings_JSONKeysPinned`, agent-marker refusal, `TestAddOwnerLimit_*`, `TestWatchmanSettingsSet_NeedsPermissionsGrant`, `TestMCP_NoWatchmanSettingsWrite`, interface goldens |
-| 4 | Mac: `WatchmanProjectSetupCard`, `WatchmanProjectSettingsSection`, Profile section removed, Home Turn On route | 3 | `WatchmanSetupCopyTests`, `WatchmanCenterTests`, `HomeCenterTests`, shots |
+| 3 | CLI `watchman settings get|set`; `AddOwnerLimit`/`RemoveOwnerLimit`; tower commands with the phone grant; gen-interface | 1 | `TestWatchmanSettings_JSONKeysPinned`, agent-marker refusal, `TestAddOwnerLimit_*` (incl. `ExistingIsNotCreated`), `TestWatchmanSettingsSet_NeedsPermissionsGrant`, `TestMCP_NoWatchmanSettingsWrite`, interface goldens |
+| 4 | Mac: `WatchmanProjectSetupCard` (with the armed-project pre-fill), `WatchmanProjectSettingsSection`, Profile section removed, Home Turn On route | 3 | `WatchmanSetupCopyTests`, `WatchmanCenterTests`, `HomeCenterTests`, shots |
 | 5 | iPhone: `WatchmanSettingsModel` (Kit), the card and the section | 3 | Kit `WatchmanSettingsModelTests`, `make mobile-test` |
 | 6 | Docs: `docs/features/watchman.md`, README summary, guide page, the inventory edits of §9 and changelog | 2–5 | `go test ./docs/guide` |
 

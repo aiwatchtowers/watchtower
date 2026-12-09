@@ -96,7 +96,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="askp">Asks panel — unchanged</div>
 </div>
 
-<h2>2 · Limits and changes said in the chat (apply at once, undo in the feed)</h2>
+<h2>2 · Changes said in the chat: tighter applies at once with undo; looser waits for Confirm; a merge that is yours</h2>
 <div class="win">
 <div class="rail">⌂<br>✉<br>◎</div>
 <div class="sp"><div class="wb">‹ acme-web ⌄</div><div class="h">Sessions</div><div class="ss"><div class="t"><span class="dot d-p"></span>Invoice PDF</div><div class="m">Watchman · 2/3</div></div></div>
@@ -109,6 +109,11 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="act"><span class="ok">✓</span><span><b>Limit added, all projects:</b> <span class="mono">command · terraform apply</span> — I stop and ask you instead · <a class="ref">undo</a></span></div>
 <div class="own">here I'll merge myself</div>
 <div class="act"><span class="ok">✓</span><span><b>Merge on acme-web:</b> now you merge everything · <a class="ref">undo</a></span></div>
+<div class="own">never run terraform apply</div>
+<div class="act"><span class="ok">✓</span><span><b>Already a limit:</b> <span class="mono">command · terraform apply</span> · nothing changed</span></div>
+<div class="own">ok, let Watchman merge everything here</div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">?</span><span><b>Watchman merges everything on acme-web</b>, main included. This gives it more freedom, so it waits for your tap.<br><span class="btn p">Confirm</span> <span class="btn">Cancel</span></span></div>
+<div class="act" style="border:1px solid var(--hair);border-radius:8px;padding:8px 10px"><span class="ok">⏳</span><span><b>PR #412 is approved and green.</b> Merging into main is yours on this project. · <a class="ref">Open PR</a></span></div>
 </div></div>
 <div class="cmp">Ask about the project, nudge a session, change the setup…</div>
 </div>
@@ -157,5 +162,18 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="act"><span class="ok">✓</span><span><b>Limit added, all projects</b> · <a class="ref">undo</a></span></div></div>
 <div class="cmp">Message the Watchman…</div></div>
 <p class="lab">Limits and changes by chat on the phone too.</p></div>
+<div><div class="ph"><div class="sb"><span>9:41</span><span>●●● 100%</span></div>
+<div class="nv"><span class="bk">‹ Watchman</span><span class="tt">Project setup</span><span></span></div>
+<div class="bd"><div class="setup">
+<div class="q">Who merges?</div>
+<div class="segm"><span>Me</span><span class="on">Tasks: Watchman</span><span>All: Watchman</span></div>
+<div class="q">Goal</div>
+<div class="ta" style="color:inherit">Never touch billing without asking me. Prefer small PRs.</div>
+<div class="q">Limits, all projects</div>
+<div class="ta" style="color:inherit"><span class="mono">terraform apply</span><br><small>Built-in: main, releases, messages to people. Remove on the Mac.</small></div>
+<div class="q">Learning</div>
+<div class="ta" style="color:inherit">Agrees with you on 86% · backtest 6 Dec</div>
+</div></div></div>
+<p class="lab">⚙ → the Watchman section. Limits are read-only here.</p></div>
 </div>
 </body></html>
