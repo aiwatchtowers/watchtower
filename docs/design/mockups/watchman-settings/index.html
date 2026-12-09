@@ -63,7 +63,7 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 @media(max-width:1100px){.win{grid-template-columns:minmax(0,1fr)}.rail,.sp,.askp{display:none}.ctr{border-right:0}}
 </style></head><body>
 <h1>Watchman setup lives in the Watchman tab</h1>
-<p class="note">Target #2730, on top of the #2731 console. No Settings → Watchman page. The first time you open a project's Watchman tab, the tab itself is the setup: one choice (who merges), an optional goal, one button. Limits are said in the chat, in words. Later changes: the chat, or the gear's Watchman section. Sample data (acme).</p>
+<p class="note">Target #2730, on top of the #2731 console. No Settings → Watchman page. The first time you open a project's Watchman tab, the tab itself is the setup: one choice (who merges), an optional goal, Save. There is no on/off: the Watchman always watches the project. Limits are said in the chat, in words. Later changes: the chat, or the gear's Watchman section. Sample data (acme).</p>
 
 <h2>1 · First open of the Watchman tab on a project</h2>
 <div class="win">
@@ -73,16 +73,16 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="ss"><div class="t"><span class="dot d-i"></span>Diff polish</div><div class="m">Idle</div></div></div>
 <div class="ctr">
 <div class="hdr"><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div></div>
-<div class="strip"><span class="dot d-i"></span><b>Watchman is off on this project</b></div>
+<div class="strip"><span class="dot d-p"></span><b>Watchman</b> · watching 2 sessions · none handed over</div>
 <div class="feed"><div class="col">
 <div class="setup">
-<div class="tt"><span class="dot d-p"></span>Turn on the Watchman for acme-web</div>
-<div class="sub">It learns from your decisions here, and drives the sessions you hand it to their goal. It never merges into main or releases on its own unless you say so below, and never writes to people.</div>
+<div class="tt"><span class="dot d-p"></span>Two things for acme-web</div>
+<div class="sub">Asked once per project. The Watchman already watches and learns here; this only shapes how it drives the sessions you hand it. It never releases and never writes to people.</div>
 <div class="q">Who merges finished work?</div>
 <div class="segm"><span>I do</span><span class="on">Watchman, into the umbrella</span><span>Watchman, also into main</span></div>
 <div class="q">Goal for this project <small>Optional. What it steers toward on every decision here.</small></div>
 <div class="ta">e.g. Never touch billing without asking me. Prefer small PRs.</div>
-<div class="go"><span class="btn p">Turn on</span><span class="hint">Pre-filled from your last project. Anything else — tell it in the chat below.</span></div>
+<div class="go"><span class="btn p">Save</span><span class="hint">Pre-filled from your last project. Skip it and the first hand-over asks. Anything else — tell it in the chat below.</span></div>
 </div>
 </div></div>
 <div class="cmp">Ask about the project, nudge a session, change the setup…</div>
@@ -96,9 +96,9 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="sp"><div class="wb">‹ acme-web ⌄</div><div class="h">Sessions</div><div class="ss"><div class="t"><span class="dot d-p"></span>Invoice PDF</div><div class="m">Watchman · 2/3</div></div></div>
 <div class="ctr">
 <div class="hdr"><span class="n">acme-web</span><div class="cap"><span>▭ Session</span><span>⊞ Board</span><span class="on">◉ Watchman</span></div></div>
-<div class="strip"><span class="dot d-p"></span><b>Watchman on</b> · merges into the umbrella · 1 limit<span class="r"><span class="pill">⚙ Project setup</span></span></div>
+<div class="strip"><span class="dot d-p"></span><b>Watchman</b> · merges into the umbrella · 1 limit<span class="r"><span class="pill">⚙ Project setup</span></span></div>
 <div class="feed"><div class="col">
-<div class="act"><span class="ok">✓</span><span><b>Watchman turned on</b> · merges into the umbrella · learning from your 1 850 decisions here · <a class="ref">undo</a></span></div>
+<div class="act"><span class="ok">✓</span><span><b>Setup saved</b> · merges into the umbrella · goal set · <a class="ref">undo</a></span></div>
 <div class="own">never run terraform apply, anywhere</div>
 <div class="act"><span class="ok">✓</span><span><b>Limit added, all projects:</b> <span class="mono">command · terraform apply</span> — I stop and ask you instead · <a class="ref">undo</a></span></div>
 <div class="own">here I'll merge myself</div>
@@ -120,7 +120,6 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <h3>Workflow · Board</h3><div class="sc"><div class="sr"><div class="l" style="color:var(--mut)">#2731's sections</div></div></div>
 <h3>Watchman</h3>
 <div class="sc">
-<div class="sr"><div class="l">Watchman on this project<small>Off takes back every hand-over here (you confirm first). The feed and the chat keep working.</small></div><span class="sw"></span></div>
 <div class="sr"><div class="l">Who merges<small>I do · into the umbrella · also into main</small></div><span class="pill">Into the umbrella ⌄</span></div>
 <div class="sr"><div class="l">Goal<small>Never touch billing without asking me. Prefer small PRs.</small></div><span class="btn">Edit</span></div>
 <div class="sr"><div class="l">Limits, all projects<small><span class="mono">terraform apply</span> · added from the chat 9 Dec. Built-in: main, releases, messages to people, inventory.</small></div><span class="ref">Remove</span></div>
@@ -137,12 +136,12 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:15px;margin:34px 0 6px}
 <div class="nv"><span class="bk">‹ Workbench</span><span class="tt">acme-web</span><span></span></div>
 <div class="seg"><span>Sessions</span><span>Board</span><span class="on">Watchman</span></div>
 <div class="bd"><div class="setup">
-<div class="tt"><span class="dot d-p"></span>Turn on the Watchman</div>
+<div class="tt"><span class="dot d-p"></span>Two things for acme-web</div>
 <div class="q">Who merges?</div>
 <div class="segm"><span>I do</span><span class="on">Umbrella</span><span>+ main</span></div>
 <div class="q">Goal <small>Optional</small></div>
 <div class="ta">e.g. Never touch billing…</div>
-<div class="go"><span class="btn p">Turn on</span></div></div></div>
+<div class="go"><span class="btn p">Save</span></div></div></div>
 <div class="cmp">Message the Watchman…</div></div>
 <p class="lab">The same first-run card on the phone.</p></div>
 <div><div class="ph"><div class="sb"><span>9:41</span><span>●●● 100%</span></div>
