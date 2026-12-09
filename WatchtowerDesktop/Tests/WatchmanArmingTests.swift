@@ -742,6 +742,12 @@ final class WatchmanArmingTests: XCTestCase {
         XCTAssertEqual(Center.instructionFlag("x", stored: "", tray: true), "x")
         XCTAssertNil(Center.instructionFlag("", stored: nil, tray: false), "an unknown stored text is never cleared")
         XCTAssertEqual(Center.instructionFlag("x", stored: nil, tray: false), "x")
+        // Blank as Go trims (#2727): U+200B is text there, so it is sent and
+        // never clears a stored instruction; U+3000/NBSP are blanks there.
+        XCTAssertEqual(Center.instructionFlag("\u{200B}  ", stored: "old", tray: false), "\u{200B}  ")
+        XCTAssertEqual(Center.instructionFlag("\u{200B}", stored: "old", tray: true), "\u{200B}")
+        XCTAssertEqual(Center.instructionFlag("\u{3000}\u{A0}", stored: "old", tray: false), "")
+        XCTAssertNil(Center.instructionFlag("\u{3000}", stored: "", tray: false))
     }
 
     /// After a restart the app has seen nothing: the sheets pre-fill from

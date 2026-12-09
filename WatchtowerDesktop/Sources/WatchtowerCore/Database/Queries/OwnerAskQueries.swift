@@ -212,14 +212,19 @@ package enum OwnerAskQueries {
 
     /// Answers an open ask of `projectID` in one guarded write. Zero rows
     /// changed — withdrawn, superseded or already answered meanwhile, or not
-    /// this workbench's — throws `.notOpen` and writes nothing.
+    /// this workbench's — throws `.notOpen` and writes nothing. Returns the
+    /// session the row names at the write (nil = none), read in the same
+    /// write: a stall restart may have carried the ask to its replacement
+    /// after the caller read it (Go's `askanswer.Answerer.Answer` reads it
+    /// the same way; spec 2026-12-08-watchman-held-handover §1).
+    @discardableResult
     package static func answer(
         _ db: Database,
         askID: Int64,
         projectID: Int64,
         with answer: OwnerAskAnswer,
         at date: Date = Date()
-    ) throws {
+    ) throws -> Int64? {
         try db.execute(
             sql: """
                 UPDATE owner_asks SET status = 'answered', answer = ?, answered_at = ?
@@ -228,6 +233,7 @@ package enum OwnerAskQueries {
             arguments: [try answer.encoded(), timestamp(date), askID, projectID]
         )
         if db.changesCount == 0 { throw AskAnswerError.notOpen }
+        return try Int64.fetchOne(db, sql: "SELECT session_id FROM owner_asks WHERE id = ?", arguments: [askID])
     }
 
     /// UTC `yyyy-MM-ddTHH:mm:ssZ`, the form of `created_at`.

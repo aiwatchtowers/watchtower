@@ -265,6 +265,25 @@ final class WorkbenchesViewModelFoldersTests: XCTestCase {
         XCTAssertNil(vm.mergeRefusal)
     }
 
+    /// #2727 §2: goals too long together refuse the merge in the same
+    /// dialog as running sessions, with the CLI's sentence.
+    func testMergeRefusedWhenTheGoalsAreTooLong() async throws {
+        let tools = try toolsBench()
+        let runner = runner()
+        runner.answer("folder add", Self.otherBenchJSON(tools))
+        let sentence = "The Watchman goals of acme and tools together are longer than 2000 characters — shorten one of them, then merge"
+        let json = #"{"ok":false,"error_code":"goal_too_long","error":"goal_too_long: "#
+            + sentence + #"","moved_folders":[],"targets":0,"reinstall":{"ok":false,"failed":[]}}"#
+        runner.answer("merge --from", .success(Data(json.utf8)))
+        let vm = makeVM(runner)
+        await vm.addFolderToBench(URL(fileURLWithPath: "/tmp/billing"), projectID: bench)
+        await vm.confirmMerge()
+        let refusal = try XCTUnwrap(vm.mergeRefusal)
+        XCTAssertEqual(refusal.title, "Can’t merge “tools” yet")
+        XCTAssertEqual(refusal.text, sentence)
+        XCTAssertNil(vm.putOnBenchErrors[bench])
+    }
+
     /// §7 "merge", Swift half: a reinstall that failed in a moved folder
     /// leaves its FILES root with the install icon and Retry; the merge
     /// itself is done.

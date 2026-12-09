@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,6 +49,10 @@ func workbenchKeyedColumns(t *testing.T, d *db.DB) []string {
 	return out
 }
 
+// TestMergeCoversEveryWorkbenchKeyedTable lists the tables keyed by a
+// workbench id column. The Watchman project goal (watchman_instructions,
+// scope 'workbench') is keyed by scope/ref_id instead, so it is not in the
+// list: Merge carries it in its own step, moveWatchmanGoal (#2727 §2).
 func TestMergeCoversEveryWorkbenchKeyedTable(t *testing.T) {
 	d := testDB(t)
 	covered := map[string]bool{}
@@ -475,6 +480,8 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 	bs := strconv.FormatInt(b, 10)
 	_, err := d.Exec(`INSERT INTO agent_actions (tool, args_json, context_type, context_id) VALUES ('update_target', '{}', 'project', ?)`, bs)
 	require.NoError(t, err)
+	setGoal(t, d, a, "A's goal")
+	setGoal(t, d, b, "B's goal")
 	t.Cleanup(func() { mergeStepHook = nil })
 	// The same bench is merged again and again, failing one table later
 	// each time: every earlier table had moved when it fails.
@@ -482,7 +489,7 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 	for _, t := range mergeTables {
 		steps = append(steps, t.table)
 	}
-	steps = append(steps, chatContextsStep)
+	steps = append(steps, chatContextsStep, watchmanGoalStep)
 	for _, step := range steps {
 		mergeStepHook = func(table string) error {
 			if table == step {
@@ -500,6 +507,7 @@ func TestMergeIsAllOrNothing(t *testing.T) {
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM workbench_board_columns WHERE project_id = ?`, b), step)
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = ?`, rollupTrigger), step)
 		assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM agent_actions WHERE context_type = 'project' AND context_id = ?`, bs), step)
+		assert.Equal(t, map[int64]string{a: "A's goal", b: "B's goal"}, goalRows(t, d), step)
 	}
 }
 
@@ -716,4 +724,131 @@ func TestMergePinsWatchmanItemsToBsHome(t *testing.T) {
 	moved, err = d.WatchmanFinalFolderMoved(ctx, item)
 	require.NoError(t, err)
 	assert.False(t, moved, "no false folder drift after the merge")
+}
+
+// setGoal stores workbench wb's Watchman project goal.
+func setGoal(t *testing.T, d *db.DB, wb int64, text string) {
+	t.Helper()
+	require.NoError(t, d.SetWatchmanInstruction("workbench", wb, text))
+}
+
+// goalRows is every workbench goal row as ref_id -> text.
+func goalRows(t *testing.T, d *db.DB) map[int64]string {
+	t.Helper()
+	rows, err := d.Query(`SELECT ref_id, text FROM watchman_instructions WHERE scope = 'workbench'`)
+	require.NoError(t, err)
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var text string
+		require.NoError(t, rows.Scan(&id, &text))
+		out[id] = text
+	}
+	require.NoError(t, rows.Err())
+	return out
+}
+
+// #2727 §2: B's goal moves to an A that has none.
+func TestMergeMovesTheWatchmanGoal(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	setGoal(t, d, b, "Ship the importer.")
+	_, err := d.Exec(`UPDATE watchman_instructions SET updated_at = '2026-01-01T00:00:00Z'`)
+	require.NoError(t, err)
+
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Equal(t, GoalMoved, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: "Ship the importer."}, goalRows(t, d))
+	var updated string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_instructions WHERE scope = 'workbench' AND ref_id = ?`, a).Scan(&updated))
+	assert.NotEqual(t, "2026-01-01T00:00:00Z", updated, "the move stamps updated_at")
+}
+
+// #2727 §2: when both have a goal, A's row holds A's text, a blank line, the
+// label and B's text; B's row is gone.
+func TestMergeAppendsTheWatchmanGoal(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	setGoal(t, d, a, "Finish the ticket: green CI, merged PR.")
+	setGoal(t, d, b, "Keep the CLI flags stable.")
+	_, err := d.Exec(`UPDATE watchman_instructions SET updated_at = '2026-01-01T00:00:00Z'`)
+	require.NoError(t, err)
+
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Equal(t, GoalAppended, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: "Finish the ticket: green CI, merged PR.\n\nFrom workbench tools:\nKeep the CLI flags stable."}, goalRows(t, d))
+	var updated string
+	require.NoError(t, d.QueryRow(`SELECT updated_at FROM watchman_instructions WHERE scope = 'workbench' AND ref_id = ?`, a).Scan(&updated))
+	assert.NotEqual(t, "2026-01-01T00:00:00Z", updated, "the append stamps updated_at")
+}
+
+// Neither bench has a goal: no row, nothing reported; A's own goal stays
+// as it was when B has none.
+func TestMergeWithoutAWatchmanGoal(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Empty(t, rep.GoalMerged)
+	assert.Empty(t, goalRows(t, d))
+
+	c := bench(t, d, "infra", dir(t, "infra"))
+	setGoal(t, d, a, "A's goal")
+	rep, err = Merge(ctx, d, c, a, nil)
+	require.NoError(t, err)
+	assert.Empty(t, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: "A's goal"}, goalRows(t, d))
+}
+
+// #2727 §2: goals that together are over 2000 characters refuse the merge
+// with goal_too_long before anything is written — targets, folders and both
+// goals are as before; nothing is truncated.
+func TestMergeRefusedWhenTheGoalsAreTooLong(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	tid := insertTarget(t, d, b, "work", "todo", 0, 0)
+	goalA, goalB := strings.Repeat("a", 1000), strings.Repeat("b", 1000)
+	setGoal(t, d, a, goalA)
+	setGoal(t, d, b, goalB)
+
+	_, err := Merge(ctx, d, b, a, nil)
+	var r *Refusal
+	require.ErrorAs(t, err, &r)
+	assert.Equal(t, CodeGoalTooLong, r.Code)
+	assert.Equal(t, "goal_too_long: The Watchman goals of acme and tools together are longer than 2000 characters — shorten one of them, then merge", r.Error())
+	_, err = d.GetWorkbench(b)
+	require.NoError(t, err, "B is still there")
+	assert.Equal(t, b, readTarget(t, d, tid).project.Int64, "the target did not move")
+	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM workbench_folders WHERE workbench_id = ?`, b))
+	assert.Equal(t, map[int64]string{a: goalA, b: goalB}, goalRows(t, d))
+}
+
+// The limit counts characters, not bytes: an appended goal of exactly 2000
+// characters (multi-byte ones included) merges.
+func TestMergeAppendsAGoalOfExactlyTheLimit(t *testing.T) {
+	ctx := context.Background()
+	d := testDB(t)
+	a := bench(t, d, "acme", dir(t, "acme"))
+	b := bench(t, d, "tools", dir(t, "tools"))
+	label := "\n\nFrom workbench tools:\n"
+	goalA := strings.Repeat("я", 1000)
+	goalB := strings.Repeat("b", db.WatchmanInstructionMaxRunes-1000-len(label))
+	setGoal(t, d, a, goalA)
+	setGoal(t, d, b, goalB)
+
+	rep, err := Merge(ctx, d, b, a, nil)
+	require.NoError(t, err)
+	assert.Equal(t, GoalAppended, rep.GoalMerged)
+	assert.Equal(t, map[int64]string{a: goalA + label + goalB}, goalRows(t, d))
 }

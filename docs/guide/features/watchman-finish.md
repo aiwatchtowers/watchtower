@@ -18,7 +18,7 @@ kind: feature
 since: 0.30.3
 -->
 
-The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. A failed save shows why and keeps your text. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
+The **Goal** in Settings → Profile → Watchman, above the sleep window, says what Watchman works toward in every session you hand it in that workbench, such as "finish the ticket: green CI, merged PR". A target's or a session's instruction refines it. **Save** keeps it ("Saved 08:52"); an empty goal clears it. If the goal changed since you opened it, **Reload** shows the saved one and replaces what you typed; if the workbench was merged or deleted, the text stays in the open editor only until the settings refresh, so copy it first. A failed save shows why and keeps your text. Merging two workbenches keeps both goals; if the joined text (with a "From workbench <name>:" line) passes 2000 characters, the merge is refused until you shorten one. Watchman reads at most 2000 characters of a goal, and a goal over 64 KiB is not saved. From a terminal: `watchtower watchman instruct --workbench N --text-file F`.
 
 ### Merging an approved pull request
 <!-- learn
