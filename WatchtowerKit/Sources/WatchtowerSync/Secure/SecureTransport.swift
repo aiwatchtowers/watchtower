@@ -27,6 +27,10 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
     ]
     /// The phone also seals and opens `control` (both directions); the Swift hub keeps dropping it as `unknownKind`.
     private static let phoneRelayKinds = hubRelayKinds.union([RelayRecordKind.control.rawValue])
+    /// Kinds the phone opens only from the hub (`.relayToPhone`) and never seals: the hub's heartbeat copy (#2771).
+    private static let phoneInboundKinds: Set<String> = [RelayRecordKind.heartbeat.rawValue]
+    /// The reason of a hub heartbeat copy dropped because its epoch's keybox has not come yet (#2771).
+    static let heartbeatCopyPendingReason = "heartbeatCopyEpochPending"
     private static let signalPrefix = "\(WireKind.signal)-"
     private static let keyboxPrefix = "keybox-"
     private static let grantPrefix = "\(SliceKind.deviceGrant.rawValue)-"
@@ -119,6 +123,25 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
             return Self.grantPrefix + wireName.dropFirst(Self.keyboxPrefix.count)
         }
         return knownNames[wireName]
+    }
+
+    /// The wire name of the hub's heartbeat copy in this phone's mailbox (#2771): one record per link, named as any
+    /// relay record (plain `heartbeat` → kind `heartbeat`, id `""`) under the link's meta key, so it is recognised
+    /// without opening. nil when the meta key is unavailable (keys locked, no link): then nothing is recognised and
+    /// the record takes the normal path. The provider's other errors propagate. Derived on each call, never cached:
+    /// only exception paths ask, and a cache would keep key-derived state past the key store's lock wipe.
+    public func heartbeatCopyWireName() throws -> String? {
+        let metaKey: SymmetricKey
+        do { metaKey = try keys.metaKey() } catch SecureTransportError.keysUnavailable, KeyStoreError.locked {
+            return nil
+        }
+        return KeyDerivation.recordName(metaKey: metaKey, zone: .relay, kind: RelayRecordKind.heartbeat.rawValue, id: "")
+    }
+
+    /// Whether `record` is the hub's heartbeat copy, by wire name (never by the outer kind, always `wt`).
+    private func isHeartbeatCopy(_ record: CloudRecord) throws -> Bool {
+        guard case .phone = keys.role else { return false }
+        return try record.recordName == heartbeatCopyWireName()
     }
 
     private static func namingParts(_ plain: String) -> (kind: String, id: String) {
@@ -308,17 +331,26 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
     /// The relay read with what the feed needs beyond the batch: `epochGone` counts the hub's records dropped because
     /// their epoch's keys are gone for good (the feed queues the unechoed actions again once for them). Throws
     /// `epochKeysPending` for a record whose epoch's keybox has not come yet, `keysUnavailable` for a lock.
+    /// The hub's heartbeat copy (#2771) is replaceable, so it never holds the mailbox: in a pending epoch it is
+    /// dropped and reported instead of throwing, and in a gone epoch it is not counted in `epochGone`.
     func relayChanges(since token: CloudChangeToken?) async throws -> (batch: CloudChangeBatch, epochGone: Int) {
         let batch = try await inner.changes(in: .relay, since: token)
         var changed: [CloudRecord] = []
         var gone = 0
         for record in batch.changed {
-            switch try open(record) {
+            let outcome: OpenOutcome
+            do { outcome = try open(record) } catch SecureTransportError.epochKeysPending {
+                guard try isHeartbeatCopy(record) else { throw SecureTransportError.epochKeysPending }
+                report(record.recordName, reason: Self.heartbeatCopyPendingReason)
+                continue
+            }
+            switch outcome {
             case .opened(let plain): changed.append(plain)
             case .unopenable(let reason):
                 // Only the hub's records ask for a resend: the phone's own reflecting back carry nothing it lacks.
                 if reason == Self.epochGoneReason,
-                   (try? Envelope.parse(record.payload).header.envelopeClass) == .relayToPhone { gone += 1 }
+                   (try? Envelope.parse(record.payload).header.envelopeClass) == .relayToPhone,
+                   try !isHeartbeatCopy(record) { gone += 1 }
                 report(record.recordName, reason: reason)
             case .rolledBack: break
             }
@@ -363,6 +395,8 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
     /// A record whose epoch's keybox has not come yet (the phone) is in neither list, only counted in `pending`: it is
     /// neither handled nor deleted, and the records around it are read (the plan's pending row: the side reader holds
     /// nothing back and drops nothing). A locked keychain still throws `keysUnavailable` for the whole scan.
+    /// The phone's copy of the hub's heartbeat (#2771) that does not open is in neither list nor `pending`: the hub
+    /// owns and overwrites it, so it neither holds a drain nor is aged out here.
     public func relayHygieneScan() async throws -> (opened: [CloudRecord], unopenable: [UnopenableRecord], pending: Int) {
         let batch = try await inner.changes(in: .relay, since: nil)
         var opened: [CloudRecord] = []
@@ -371,17 +405,19 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
         for record in batch.changed {
             let outcome: OpenOutcome
             do { outcome = try open(record) } catch SecureTransportError.epochKeysPending {
-                pending += 1
+                if try !isHeartbeatCopy(record) { pending += 1 }
                 continue
             }
             switch outcome {
             case .opened(let plain): opened.append(plain)
             case .unopenable(let reason):
+                guard try !isHeartbeatCopy(record) else { continue }
                 unopenable.append(UnopenableRecord(
                     wireName: record.recordName, modifiedAt: record.modifiedAt, reason: reason,
                     origin: record.origin))
             case .rolledBack:
                 // The server holds an older version than one already seen: hygiene must still be able to age it out.
+                guard try !isHeartbeatCopy(record) else { continue }
                 unopenable.append(UnopenableRecord(
                     wireName: record.recordName, modifiedAt: record.modifiedAt, reason: Self.rolledBackReason,
                     origin: record.origin))
@@ -489,7 +525,10 @@ public actor SecureTransport: CloudSyncTransport, CompactingTransport, SweepingT
         let kinds: Set<String>
         switch keys.role {
         case .hub: kinds = Self.hubRelayKinds
-        case .phone: kinds = Self.phoneRelayKinds
+        case .phone:
+            // A hub → phone-only kind sealed phone → hub (by this phone's key) is no kind this phone accepts.
+            kinds = header.envelopeClass == .relayToPhone ? Self.phoneRelayKinds.union(Self.phoneInboundKinds)
+                : Self.phoneRelayKinds
         }
         guard kinds.contains(frame.kind) else { return .unopenable("unknownKind") }
         // The AAD binds the wire name; this binds the frame's plain name to it, so a sender cannot file a
