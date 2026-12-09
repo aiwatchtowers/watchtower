@@ -147,6 +147,9 @@ extension HostedRelayTransport {
             request.limit = Self.pageLimit
             request.resync = fromZero
             energy?.record(zone == .data ? .dataZonePoll : .relayZonePoll)
+            // The pass this page belongs to, read before it is requested: a resync starting while the page's
+            // attachments download makes all of them the old pass's (`reportProgress`).
+            let generation = store.relayResyncGeneration(zone)
             let page: Relay_V1_ChangesResult
             do {
                 page = try await call(zone) { try await self.session.changes(request) }
@@ -185,15 +188,15 @@ extension HostedRelayTransport {
                 if record.deleted {
                     deleted.append(record.name)
                 } else {
-                    changed.append(try await incoming(record, zone: zone))
+                    changed.append(try await incoming(record, zone: zone, generation: generation))
                 }
             }
             try store.bufferRelayPage(zone: zone, changed: changed, deleted: deleted, newSeq: page.newSeq, resync: resync)
             if !changed.isEmpty || !deleted.isEmpty {
                 buffered = true
                 // After the page's transaction: the stored page is what the phone may show while the rest downloads.
-                // The data zone only: the replica reads nothing else, and the relay feed waits for the pull's end.
-                if zone == .data { pageBufferedHandler?() }
+                // Every zone, named: a mailbox page carries the Mac's heartbeat copy (#2771).
+                pageBufferedHandler?(zone)
             }
             since = page.newSeq
             if !page.more { break }
@@ -244,13 +247,33 @@ extension HostedRelayTransport {
     /// A server record as the buffer keeps it (R7: the writer's clock is `serverAt`; no author),
     /// its attachment downloaded to the stash first, except an attachment this device uploaded
     /// itself (a recording: nothing on the phone reads it back) or one gone by the download
-    /// (`download` answers nil): those records are kept without a file (#1469).
-    private func incoming(_ record: Relay_V1_Record, zone: CloudZoneID) async throws -> CloudRecord {
+    /// (`download` answers nil): those records are kept without a file (#1469). Each attachment that came back is
+    /// progress (`reportProgress`) when it is new ground; a gone one downloaded nothing and is not. `generation`: the
+    /// store's resync generation when the page was requested.
+    private func incoming(_ record: Relay_V1_Record, zone: CloudZoneID, generation: UInt64) async throws -> CloudRecord {
         guard !record.attachmentID.isEmpty,
               try !store.isRelayOwnAttachment(record.attachmentID, name: record.name, zone: zone) else {
             return Self.cloudRecord(record, zone: zone)
         }
-        return Self.cloudRecord(record, zone: zone, asset: try await download(record, zone: zone))
+        let asset = try await download(record, zone: zone)
+        if asset != nil { reportProgress(record.recordSeq, zone: zone, generation: generation) }
+        return Self.cloudRecord(record, zone: zone, asset: asset)
+    }
+
+    /// Calls `progressHandler` for a download past the zone's mark and raises the mark (#2771). A page that fails
+    /// on one attachment keeps its cursor, so the next pull downloads the same records again: below the mark, they
+    /// are not progress, and a page stuck that way reports nothing. The mark starts over once per resync start
+    /// (the store's `relayResyncGeneration`), never per pull: a resync reads the zone from 0 again, which is real
+    /// progress, while a resync still pending after a failed page keeps its generation and its mark. `generation` is
+    /// the one the page was requested under: when a resync started since, the page's downloads belong to the pass it
+    /// replaced and are dropped, the new pass's mark untouched.
+    private func reportProgress(_ seq: UInt64, zone: CloudZoneID, generation: UInt64) {
+        guard generation == store.relayResyncGeneration(zone) else { return }
+        var mark = progressMarks[zone] ?? (generation: generation, seq: 0)
+        if mark.generation != generation { mark = (generation, 0) }
+        guard seq > mark.seq else { return }
+        progressMarks[zone] = (generation, seq)
+        progressHandler?()
     }
 
     /// The relay's `Record` as a `CloudRecord` of `zone` (pages and conflicts).

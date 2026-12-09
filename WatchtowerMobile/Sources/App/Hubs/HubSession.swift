@@ -936,9 +936,9 @@ final class HubSession {
                 await cloud.setEngineFetchedHandler { [weak self] in
                     Task { @MainActor in await self?.applyBuffered() }
                 }
-                // A relay pull's stored page, while the rest of a long backlog still downloads (#2758).
-                await cloud.setPageBufferedHandler { [weak self] in
-                    Task { @MainActor in await self?.applyPulledPage() }
+                // A relay pull's stored data page, while the rest of a long backlog still downloads (#2758).
+                await cloud.setPageBufferedHandler { [weak self] zone in
+                    if zone == .data { Task { @MainActor in await self?.applyPulledPage() } }
                 }
                 // A launch into the background on the relay wants no socket: its fetches go over HTTPS, logging in when
                 // they must, and the first activation starts the transport (`setActive`). Read and set with no suspension,

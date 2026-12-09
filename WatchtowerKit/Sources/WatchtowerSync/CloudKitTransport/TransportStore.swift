@@ -26,6 +26,8 @@ public final class TransportStore: Sendable {
     /// which have no fetched assets to stash.
     private let assetsDirectory: URL?
     private let logger = Logger(subsystem: "WatchtowerKit", category: "TransportStore")
+    /// Per zone, how many relay resyncs started in this process (`relayResyncGeneration`, #2771).
+    private let resyncGenerations = OSAllocatedUnfairLock<[CloudZoneID: UInt64]>(initialState: [:])
 
     /// false for a short-lived write-only open beside a running engine's store (the request's iCloud copy): the launch
     /// sweep could delete a file the engine just stashed and not yet buffered.
@@ -1074,7 +1076,7 @@ extension TransportStore {
                     try db.execute(sql: "DELETE FROM pending WHERE zone = ?", arguments: [zone.rawValue])
                     dropped[zone] = queued
                 }
-                try Self.startRelayResync(zone, db)
+                try startRelayResync(zone, db)
             }
             return dropped
         }
@@ -1170,7 +1172,14 @@ extension TransportStore {
 
     /// Starts a `TOKEN_EXPIRED` resync of `zone`: the cursor back to 0 and nothing seen yet, persisted.
     package func beginRelayResync(_ zone: CloudZoneID, load: Bool = false) throws {
-        try queue.write { db in try Self.startRelayResync(zone, db, load: load) }
+        try queue.write { db in try startRelayResync(zone, db, load: load) }
+    }
+
+    /// How many resyncs of `zone` started in this process (#2771): each `startRelayResync` bumps it once its write
+    /// commits, so a reader that keeps state per resync (the relay transport's progress mark) sees a new one start
+    /// and keeps its state across the pulls of one. In memory: 0 in a new process.
+    package func relayResyncGeneration(_ zone: CloudZoneID) -> UInt64 {
+        resyncGenerations.withLock { $0[zone] ?? 0 }
     }
 
     /// Whether the running resync of `zone` is a load (`beginRelayResync(_:load:)`), not a `TOKEN_EXPIRED` resync.
@@ -1183,14 +1192,19 @@ extension TransportStore {
         }
     }
 
-    private static func startRelayResync(_ zone: CloudZoneID, _ db: Database, load: Bool = false) throws {
+    /// Every resync start goes through here (a `TOKEN_EXPIRED` resync, a load, a zone change): the generation moves
+    /// only when the transaction commits.
+    private func startRelayResync(_ zone: CloudZoneID, _ db: Database, load: Bool = false) throws {
+        db.afterNextTransaction { [resyncGenerations] _ in
+            resyncGenerations.withLock { $0[zone, default: 0] += 1 }
+        }
         try db.execute(
             sql: "DELETE FROM relay_resync_seen WHERE zone IN (?, ?)",
-            arguments: [zone.rawValue, resyncMarkerZone(zone)])
+            arguments: [zone.rawValue, Self.resyncMarkerZone(zone)])
         try db.execute(
             sql: "INSERT INTO relay_resync_seen (zone, name) VALUES (?, ?)",
-            arguments: [resyncMarkerZone(zone), load ? resyncLoad : resyncRunning])
-        try writeRelayCursor(0, zone: zone, db)
+            arguments: [Self.resyncMarkerZone(zone), load ? Self.resyncLoad : Self.resyncRunning])
+        try Self.writeRelayCursor(0, zone: zone, db)
     }
 
     /// Whether a resync of `zone` started and has not finished (a later pull resumes it), stalled or not.
