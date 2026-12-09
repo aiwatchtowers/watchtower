@@ -15,9 +15,6 @@ struct ChatConversationView: View {
     static let newChatTitle = "New chat"
     static let waitingForSlot = "Waiting for a free slot"
     static let photoName = "Photo.jpg"
-    /// The images one send takes (phone images spec §1).
-    static let imageLimit = 4
-    static let imageLimitNotice = "Up to 4 images"
     static let removeFileLabel = "Remove file"
     /// One style value: a fresh one per render would invalidate the whole feed each time.
     private static let style: any ChatUIStyle = PhoneChatStyle()
@@ -33,6 +30,8 @@ struct ChatConversationView: View {
     @State private var artifact: ChatArtifactContent?
     @State private var sources: [ChatSource]?
     @State private var attachNotice: String?
+    /// A pick or paste was refused at the 4-image cap; reset once there is room again.
+    @State private var capRefused = false
     @State private var camera = false
 
     init(route: ChatRoute, center: ChatsCenter, shot: ChatsShot? = nil) {
@@ -136,6 +135,7 @@ struct ChatConversationView: View {
         }
         .onChange(of: hold, initial: true) { composer.hold = hold }
         .onChange(of: hasFiles, initial: true) { composer.hasShellAttachments = hasFiles }
+        .onChange(of: imageRoom) { _, room in if room > 0 { capRefused = false } }
         .safeAreaInset(edge: .top, spacing: 0) {
             if let line = topLine {
                 Text(line)
@@ -155,9 +155,11 @@ struct ChatConversationView: View {
     /// The phone's line over the feed, newest concern first.
     private var topLine: String? {
         if let attachNotice { return attachNotice }
-        if imageRoom == 0 { return Self.imageLimitNotice }
         if let id = conversation.conversationID ?? (route.isNew ? 0 : nil), let notice = center.drafts.draft(id).notice { return notice }
         if conversation.feed?.conversation.lease?.waitingSlot == true { return Self.waitingForSlot }
+        if let cap = Self.capNotice(refused: capRefused, files: center.drafts.draft(conversation.conversationID ?? 0).attachments) {
+            return cap
+        }
         return nil
     }
 
@@ -194,13 +196,20 @@ struct ChatConversationView: View {
 
     /// The images the draft still has room for.
     static func imageRoom(_ files: [ComposerAttachment]) -> Int {
-        max(0, imageLimit - files.filter(\.isImage).count)
+        max(0, ComposerAttachment.imageLimit - files.filter(\.isImage).count)
+    }
+
+    /// "Up to 4 images" after a refused pick or paste, while the draft is still full (the off + says it otherwise).
+    static func capNotice(refused: Bool, files: [ComposerAttachment]) -> String? {
+        refused && imageRoom(files) == 0 ? ComposerAttachment.imageLimitNotice : nil
     }
 
     /// Stages a picked or pasted file into the draft; an image past the 4 is refused with "Up to 4 images", so a
     /// paste over the cap keeps the first ones that fit. The refusal, or nil.
     static func stageImage(_ data: Data, name: String, center: ChatsCenter, conversation key: Int64) -> String? {
-        if ChatAttachmentPrep.isImage(data), imageRoom(center.drafts.draft(key).attachments) == 0 { return imageLimitNotice }
+        if ChatAttachmentPrep.isImage(data), imageRoom(center.drafts.draft(key).attachments) == 0 {
+            return ComposerAttachment.imageLimitNotice
+        }
         return center.attach(data: data, fileName: name, conversation: key)
     }
 
@@ -303,8 +312,9 @@ struct ChatConversationView: View {
     /// first). False when refused (the reason shows over the feed).
     @discardableResult
     private func attach(data: Data, fileName: String) -> Bool {
-        attachNotice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
-        return attachNotice == nil
+        let notice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
+        if notice == ComposerAttachment.imageLimitNotice { capRefused = true } else { attachNotice = notice }
+        return notice == nil
     }
 
     private func add(_ pick: ImagePick) {

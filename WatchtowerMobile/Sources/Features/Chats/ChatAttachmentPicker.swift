@@ -24,6 +24,10 @@ struct ComposerAttachment: Identifiable, Equatable {
 
     var isImage: Bool { mime.hasPrefix("image/") }
 
+    /// The images one send takes (phone images spec §1).
+    static let imageLimit = 4
+    static let imageLimitNotice = "Up to 4 images"
+
     /// The same file under a fresh upload id (a refused upload is a finished record on the hub).
     func retried() -> Self {
         var copy = self

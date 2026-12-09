@@ -1,4 +1,5 @@
 import ChatUI
+import ChatWire
 import ImageIO
 import SwiftUI
 import UIKit
@@ -129,6 +130,33 @@ final class PastingTextViewTests: XCTestCase {
                      "a file that is not an image is not counted")
     }
 
+    /// "Up to 4 images" shows only after a refusal, and goes once an image is removed.
+    func testCapNoticeOnlyAfterARefusalWhileFull() throws {
+        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let data = try png()
+        for _ in 0..<4 { XCTAssertNil(center.attach(data: data, fileName: "Pasted image.png", conversation: 7)) }
+        let full = center.drafts.draft(7).attachments
+        XCTAssertNil(ChatConversationView.capNotice(refused: false, files: full), "the off + says it")
+        XCTAssertEqual(ChatConversationView.capNotice(refused: true, files: full), "Up to 4 images")
+        center.removeAttachment(full[0].id, conversation: 7)
+        XCTAssertNil(ChatConversationView.capNotice(refused: true, files: center.drafts.draft(7).attachments))
+    }
+
+    /// A draft past the cap (a queued message's files restored beside new pills) is refused at send and kept.
+    func testSendRefusesMoreThanFourImages() async throws {
+        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let data = try png()
+        for _ in 0..<5 { XCTAssertNil(center.attach(data: data, fileName: "Pasted image.png", conversation: 7)) }
+        center.client.setGate(ChatsGateModel(ChatFixture.inputs()))
+        let turn = ChatTurnRequest(conversationID: 7, mode: .send, text: "hi", clientKey: "k", draft: ChatTurnDraft(text: "hi"))
+
+        let echo = try await center.client.send(.turn(turn))
+
+        guard case let .refused(_, message) = echo else { return XCTFail("\(echo) not refused") }
+        XCTAssertEqual(message, "Up to 4 images")
+        XCTAssertEqual(center.drafts.draft(7).attachments.count, 5, "the draft is kept")
+    }
+
     func testTextPasteStaysText() {
         let view = textView()
         var called = false
@@ -179,15 +207,20 @@ final class PastingTextViewTests: XCTestCase {
         XCTAssertEqual(reports.last?.1, 2)
     }
 
-    /// A text set from outside (the picker completes a name mid-text) puts the caret after the edit, not at the end.
-    func testOutsideEditPutsTheCaretAfterIt() {
+    /// A text set from outside moves the owner's caret with it: the picker's mid-text completion leaves it after the
+    /// name, a settled send that drops the sent prefix keeps it after what was typed since, a clear puts it at 0.
+    func testOutsideEditMovesTheCaret() {
         let view = textView()
         view.text = "hi @an there"
-
-        let caret = PastingTextField.setText("hi @Anna  there", in: view)
-
-        XCTAssertEqual(caret, 9)
+        view.selectedRange = NSRange(location: 6, length: 0)
+        XCTAssertEqual(PastingTextField.setText("hi @Anna  there", in: view), 9)
         XCTAssertEqual(view.selectedRange, NSRange(location: 9, length: 0))
+
+        view.text = "Hello next"
+        view.selectedRange = NSRange(location: 10, length: 0)
+        XCTAssertEqual(PastingTextField.setText(" next", in: view), 5)
+
+        view.selectedRange = NSRange(location: 2, length: 0)
         XCTAssertEqual(PastingTextField.setText("", in: view), 0, "a send clears it")
     }
 

@@ -131,9 +131,11 @@ public struct PastingTextField: UIViewRepresentable {
         Task { @MainActor in onCursorChange?(text, caret) }
     }
 
-    /// Sets a text that came from outside (a send clears it, the picker completes a name) and puts the caret after
-    /// the changed part — where the picker's edit leaves it; returns that UTF-16 offset.
+    /// Sets a text that came from outside (a send clears it, the picker completes a name) and moves the owner's caret
+    /// with it: before the changed part it stays, after it it shifts by the length change, inside it it goes to the
+    /// end of the new part (where the picker's edit leaves it). Returns that UTF-16 offset.
     public static func setText(_ text: String, in view: UITextView) -> Int {
+        let caret = view.selectedRange.location
         let old = Array((view.text ?? "").utf16)
         let new = Array(text.utf16)
         var prefix = 0
@@ -142,9 +144,12 @@ public struct PastingTextField: UIViewRepresentable {
         while suffix < min(old.count, new.count) - prefix, old[old.count - 1 - suffix] == new[new.count - 1 - suffix] {
             suffix += 1
         }
+        let moved = caret <= prefix ? caret
+            : caret >= old.count - suffix ? caret + new.count - old.count
+            : new.count - suffix
         view.text = text
-        view.selectedRange = NSRange(location: new.count - suffix, length: 0)
-        return new.count - suffix
+        view.selectedRange = NSRange(location: moved, length: 0)
+        return moved
     }
 
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingUITextView, context: Context) -> CGSize? {
