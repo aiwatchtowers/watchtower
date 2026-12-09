@@ -115,16 +115,23 @@ heartbeat — and never anything else the heartbeat carries.
   phone with an old replica, a fresh mailbox stamp, no grant yet, two checks 30 s apart: the Mac is not frozen.
 - `HubSession`, on a relay-zone page, runs `peekHeartbeat` (same `isActive` and coalescing guards as the data-page
   path), then `readHeartbeat()`. The models re-read on their own through the `heartbeat` kind version.
-- `HubSession` gains `pullingSince: Date?` (observed): set when a fetch cycle starts if not set yet, cleared only
-  when a cycle ends successfully. A failed or cancelled cycle leaves it, so a streak of failing cycles counts from
-  its first attempt and hits the cap; a phone sent to the background mid-load keeps it too, so the cap counts across
-  the gap rather than restarting.
+- `HubSession` gains `loadProgressAt: Date?` (observed) — when the current load last moved:
+  - set to now when the app comes to the foreground (scene active) and when a fetch cycle starts while it is nil —
+    a fresh grace for the first page; a load cut by the background or one failed cycle last evening never carries
+    its old time into the morning;
+  - set to now on every buffered page (data or mailbox; the same `pageBufferedHandler` the apply uses);
+  - cleared when a cycle ends successfully.
+  A cycle that fails, or a new cycle starting while it is set, does not touch it: a streak of failing cycles that
+  deliver no page counts from its last real progress and hits the cap.
 - `ReplicaFreshness` gains a state `catchingUp`: the merged `updatedAt` is fresh (Mac online), `dataUpdatedAt` is
-  `heartbeatStaleAfter` old or more, **and** a load is running — `pullingSince` set and under
-  `catchUpLimit` (10 min) old. Text `Updated <published> · loading from <Mac>`, tone and glyph as in "What the
-  owner sees". With no load running, or a load past the cap (a held resync, a cycle that never ends, a streak of
-  failing cycles), the state is `stale` — the red line, as today. Order: offline > stale > catchingUp > stuck. `stuck` is only judged
-  while `dataUpdatedAt` is fresh, so yesterday's `stuck_since` can never show `is not sending some updates` in place
+  `heartbeatStaleAfter` old or more, **and** the load is moving — `loadProgressAt` set and under `catchUpLimit`
+  (5 min) old. The cap counts from the last page, not from the start, so a long tail or a slow network that keeps
+  delivering pages stays `catchingUp` for as long as it takes; 5 min without a single page is far past a healthy
+  page (seconds) or one large attachment. Text `Updated <published> · loading from <Mac>`, tone and glyph as in
+  "What the owner sees". With no load, or a load with no page for 5 min (a held resync, a hung cycle, failing
+  cycles), the state is `stale` — the red line, as today. Order: offline > stale > catchingUp > stuck. `stuck` is
+  only judged while `dataUpdatedAt` is fresh, so yesterday's `stuck_since` can never show `is not sending some
+  updates` in place
   of `catchingUp`.
 
 ### Writers and races
@@ -135,7 +142,7 @@ heartbeat — and never anything else the heartbeat carries.
 | `mailbox_heartbeat_at` | `RelayFeed.route` (fetch end) and `RelayFeed.peekHeartbeat` (mid-pull), both on the `RelayFeed` actor, so one at a time | the newer stamp; an older one is a no-op |
 | `slice_kind_versions.heartbeat` | the hydrator (data-zone heartbeat applied) and `noteMailboxHeartbeat` | each bump is an increment in its own write transaction; both only mean "re-read" |
 | data-zone `heartbeat` row | the hydrator, as today | unchanged |
-| `HubSession.pullingSince` | the session's fetch cycle only, on the main actor (cycles never overlap: `fetchCycles` / the loop's single task) | set-if-nil at start, nil on success |
+| `HubSession.loadProgressAt` | the scene-phase handler (foreground), the fetch cycle (start, success) and the page handler — all on the main actor, so one at a time | the last write; every write but "clear on success" is "now", so order only matters against the clear, and a page after a clear starts a new load anyway |
 | the time shown | reader: `ReplicaStore.heartbeat(from:)` | the newer of the two stamps |
 | `HeartbeatSource` payload/stamp | the publisher's cycle; `Stamped()` read by the copier under the source's mutex | the copier reads the latest stamp at its turn; a stamp it misses is copied at the next notify |
 
@@ -173,8 +180,10 @@ heartbeat — and never anything else the heartbeat carries.
 
 - `ReplicaFreshnessTests`: `testCatchingUpWhenMacFreshButDataOld` (text, tone, glyph), `testStaleWinsOverCatchingUp`,
   `testOldStuckSinceNeverShownWhileCatchingUp`, `testNoLoadRunningIsStaleNotCatchingUp`,
-  `testLoadPastTheCapIsStale`.
-- `HubSessionTests.testPullingSinceSurvivesFailedCyclesAndClearsOnSuccess` (fake transport, test clock).
+  `testNoPageForTheCapIsStale`, `testSlowLoadThatKeepsDeliveringPagesStaysCatchingUp`.
+- `HubSessionTests` (fake transport, test clock): `testLoadProgressMovesOnEveryPage`,
+  `testFailedCyclesWithoutPagesHitTheCap`, `testForegroundAfterANightRestartsTheGrace` (a cycle cut by the
+  background at 18:00, foreground at 08:00: `catchingUp`, not `stale`), `testLoadProgressClearsOnSuccess`.
 - `PushLaunchSocketTests` (app, fake relay bed): with the data pull held after its first page and a copy in the
   mailbox, `ReplicaFreshness` reads `catchingUp` (not `stale`) and `MacStatus.of` reads online — asserted on the
   values the Now chip and the line are built from, not on `isDesktopReachable`.
@@ -210,7 +219,7 @@ heartbeat — and never anything else the heartbeat carries.
    `peekHeartbeat`, the copy's wire name (checked against the Go hub's `interop` fixture), the transport's
    zone-tagged page handler; the Kit tests above.
 3. App: the five reads switch to `store.heartbeat(from:)`, the removal check stays data-only;
-   `HubSession.pullingSince`; `ReplicaFreshness.catchingUp` with its cap, tone and glyph; `HubSession` runs
+   `HubSession.loadProgressAt`; `ReplicaFreshness.catchingUp` with its cap, tone and glyph; `HubSession` runs
    `peekHeartbeat` + `readHeartbeat` on a relay-zone page; `ReplicaFreshnessTests`, the `LinkingViewModelTests` case
    and the `PushLaunchSocketTests` case.
 4. Docs: `mobile-companion.md` (the freshness line's states gain `catchingUp`), `relay-client.md` (a "Heartbeat
@@ -226,6 +235,6 @@ heartbeat — and never anything else the heartbeat carries.
 - Relay route only, no copy on CloudKit — this spec: CloudKit's `RelayZone` is one zone shared by every phone, so a
   per-phone copy has no place there, and the long overnight tail this fixes is the relay pull's (seq log, paged,
   attachments one by one). If CloudKit phones show the same lag, that is a new target.
-- While the Mac is alive, the data is old and a load runs (under 10 min), the line says `loading from <Mac>` in
+- While the Mac is alive, the data is old and the load keeps delivering pages (no page for 5 min → red again), the line says `loading from <Mac>` in
   the secondary tone with the `arrow.triangle.2.circlepath` glyph — proposed in this spec, the owner confirms text,
   tone and glyph in this review.
