@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>iPhone images: paste, attach, limit</title><meta name="claude:search" content="Static mockups of an iPhone app adding images: a chat attach menu with a Paste row, a chat composer with a strip of image pills, a start-session sheet and a new-target sheet with attached images, and the four-image limit. Phone-sized frames side by side in the iOS system look.">
+<style>
+:root{--card:#f2f2f7;--hair:rgba(60,60,67,.18);--sec:rgba(60,60,67,.6);--acc:#007aff;--red:#ff3b30}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:#e5e5ea;font:15px -apple-system,BlinkMacSystemFont,"SF Pro Text",Helvetica,Arial,sans-serif;color:#000}
+h1{font-size:18px;margin:0 0 16px}
+.row{display:flex;flex-wrap:wrap;gap:28px;margin-bottom:32px}
+figure{margin:0;width:390px}
+figcaption{font-size:12px;color:#444;margin-top:8px;line-height:1.4}
+.ph{width:390px;height:844px;background:#fff;border-radius:44px;border:1px solid #bbb;overflow:hidden;position:relative;display:flex;flex-direction:column}
+.ph.small{height:auto}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.28)}
+.sheetm{position:absolute;left:0;right:0;bottom:0;background:#fff;border-radius:14px 14px 0 0;padding:20px 20px 34px}
+.grab{width:36px;height:5px;border-radius:3px;background:#c7c7cc;margin:-12px auto 12px}
+.opt{display:flex;align-items:center;gap:8px;min-height:44px}
+.opt .ic{width:20px;text-align:center;color:var(--sec)}
+.opt small{display:block;font-size:12px;color:var(--sec)}
+.opt.off{opacity:.4}
+.opt .b{display:block}
+hr{border:0;border-top:1px solid var(--hair);margin:0}
+.nav{height:92px;padding-top:48px;text-align:center;font-weight:600;font-size:17px;position:relative;flex:none}
+.nav .l{position:absolute;left:16px;top:48px;color:var(--acc);font-weight:400}
+.body{flex:1;padding:12px 20px;overflow:hidden;position:relative}
+.lbl{font-size:12px;color:var(--sec);padding:0 4px;margin:0 0 4px}
+.field{background:var(--card);border:.5px solid var(--hair);border-radius:12px;padding:8px 12px;min-height:44px;margin-bottom:16px}
+.field.ph2{color:var(--sec)}
+.strip{display:flex;gap:4px;overflow:hidden}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--sec);background:var(--card);border-radius:99px;padding:4px 8px;white-space:nowrap}
+.pill .th{width:18px;height:18px;border-radius:4px;background:linear-gradient(135deg,#9ec5fe,#6ea8fe)}
+.pill.fail{color:var(--red);background:#ffe5e3}
+.pill.fail .th{background:#f5b5b0}
+.pill a{color:var(--acc);font-weight:600}
+.spin{width:10px;height:10px;border:2px solid #c7c7cc;border-top-color:var(--sec);border-radius:50%;display:inline-block}
+.attach{color:var(--acc);font-size:15px;display:inline-flex;align-items:center;gap:4px}
+.card{background:var(--card);border:.5px solid var(--hair);border-radius:12px;padding:0 16px}
+.card .r{display:flex;justify-content:space-between;align-items:center;min-height:44px}
+.bar{border-top:.5px solid var(--hair);padding:12px 20px 30px;background:#fff;flex:none}
+.btn{background:var(--acc);color:#fff;font-weight:600;border-radius:14px;min-height:46px;display:flex;align-items:center;justify-content:center}
+.btn.off{background:var(--card);color:var(--sec);border:.5px solid var(--hair)}
+.note{font-size:12px;color:var(--sec);padding:0 4px;margin-top:4px}
+.comp{border-top:.5px solid var(--hair);padding:8px 16px;background:#fff;flex:none}
+.comp .line{display:flex;align-items:flex-end;gap:8px}
+.comp .fld{flex:1;background:var(--card);border:.5px solid var(--hair);border-radius:22px;padding:11px 8px 11px 16px;color:var(--sec)}
+.send{font-size:34px;line-height:44px;width:44px;text-align:center;color:#c7c7cc}
+.clip{width:36px;height:44px;display:flex;align-items:center;justify-content:center;color:var(--acc);font-size:20px}
+.feed{flex:1;padding:100px 20px 0;color:var(--sec);font-size:13px}
+.msg{background:var(--card);border-radius:16px;padding:10px 14px;margin-bottom:10px;color:#000;max-width:280px}
+.new{outline:2px dashed #ff9500;outline-offset:2px}
+.tag{display:inline-block;font-size:10px;background:#ff9500;color:#fff;border-radius:4px;padding:1px 5px;margin-left:6px;vertical-align:middle}
+</style></head><body>
+<h1>iPhone images: Paste, attach strip, limit (orange dashed = new)</h1>
+
+<div class="row">
+<figure><div class="ph">
+ <div class="nav">Fix the login crash</div>
+ <div class="feed"><div class="msg">Sample assistant reply for acme.</div></div>
+ <div class="comp"><div class="line"><div class="clip">&#128206;</div><div class="fld">Message</div><div class="send">&#11014;</div></div></div>
+ <div class="dim"></div>
+ <div class="sheetm"><div class="grab"></div>
+  <div class="opt new"><span class="ic">&#128203;</span><span class="b">Paste</span></div><hr>
+  <div class="opt"><span class="ic">&#128247;</span><span class="b">Take photo</span></div><hr>
+  <div class="opt"><span class="ic">&#128444;</span><span class="b">Photo library</span></div><hr>
+  <div class="opt"><span class="ic">&#128196;</span><span class="b">Files<small>PDF, text, code &mdash; up to 30 MB per message</small></span></div>
+ </div></div>
+ <figcaption><b>1a. Chat, attach menu with Paste.</b> Sheet from ChatAttachmentMenu (ChatAttachmentPicker.swift): Take photo / Photo library / Files, height-220 detent grows by one 44 pt row. New: first row "Paste" (system PasteButton, clipboard icon).</figcaption></figure>
+
+<figure><div class="ph">
+ <div class="nav">Fix the login crash</div>
+ <div class="feed"><div class="msg">Sample assistant reply for acme.</div></div>
+ <div class="comp"><div class="line"><div class="clip">&#128206;</div><div class="fld">Message</div><div class="send">&#11014;</div></div></div>
+ <div class="dim"></div>
+ <div class="sheetm"><div class="grab"></div>
+  <div class="opt off new"><span class="ic">&#128203;</span><span class="b">Paste<small>No image on the clipboard</small></span></div><hr>
+  <div class="opt"><span class="ic">&#128247;</span><span class="b">Take photo</span></div><hr>
+  <div class="opt"><span class="ic">&#128444;</span><span class="b">Photo library</span></div><hr>
+  <div class="opt"><span class="ic">&#128196;</span><span class="b">Files<small>PDF, text, code &mdash; up to 30 MB per message</small></span></div>
+ </div></div>
+ <figcaption><b>1b. Chat, clipboard has no image.</b> Same sheet; the system PasteButton disables itself (greyed, not tappable). The sub-line is optional and is not a system behaviour.</figcaption></figure>
+</div>
+
+<div class="row">
+<figure><div class="ph">
+ <div class="nav">Session chat</div>
+ <div class="feed"><div class="msg">Sample agent message for acme.</div></div>
+ <div class="comp new" style="outline-offset:-2px">
+  <div class="strip" style="padding:0 0 8px">
+   <span class="pill"><span class="th"></span>Photo 1.jpg <span class="spin"></span></span>
+   <span class="pill"><span class="th"></span>Photo 2.jpg &#10005;</span>
+   <span class="pill fail"><span class="th"></span>Photo 3.jpg <a>Retry</a> &#10005;</span>
+  </div>
+  <div class="line"><div class="clip">&#128206;</div><div class="fld">Message the session&hellip;</div><div class="send">&#11014;</div></div>
+ </div>
+</div>
+ <figcaption><b>2a. Workchat composer.</b> WorkchatComposerBar.swift (hairline, Fill.card pill field, round Send, here disabled because a pill failed). Pills copied from ChatUIStyle.attachmentChip (caption, secondary, capsule on card fill, spinner / Retry / xmark). New: paperclip button left of the field (the chat composer's "paperclip"), the strip above the field, a small thumbnail on each pill. States: uploading (spinner, no remove), uploaded (xmark), failed (red, Retry + xmark).</figcaption></figure>
+
+<figure><div class="ph">
+ <div class="nav">Session chat</div>
+ <div class="feed"><div class="msg">Sample agent message for acme.</div></div>
+ <div class="comp"><div class="line"><div class="clip">&#128206;</div><div class="fld">Message the session&hellip;</div><div class="send">&#11014;</div></div></div>
+ <div class="dim"></div>
+ <div class="sheetm"><div class="grab"></div>
+  <div class="opt new"><span class="ic">&#128203;</span><span class="b">Paste</span></div><hr>
+  <div class="opt"><span class="ic">&#128444;</span><span class="b">Photo library</span></div><hr>
+  <div class="opt"><span class="ic">&#128247;</span><span class="b">Take photo</span></div>
+ </div></div>
+ <figcaption><b>2b. Images-only menu</b> (Workchat, start session, new target): Paste, Photo library, Camera; no Files. Row look from ChatAttachmentMenu.option. Order follows the brief (library before camera, unlike chat's menu). Real label in the chat menu is "Take photo".</figcaption></figure>
+</div>
+
+<div class="row">
+<figure><div class="ph">
+ <div class="nav"><span class="l">Cancel</span>New session on the tower</div>
+ <div class="body">
+  <div class="lbl">Target</div><div class="field">Fix the login crash</div>
+  <div class="lbl">Brief the session gets</div>
+  <div class="field" style="min-height:132px">Reproduce the crash on the login screen and fix it. See the screenshot.</div>
+  <div class="strip new" style="margin:-8px 0 8px;padding:2px"><span class="pill"><span class="th"></span>Photo 1.jpg &#10005;</span><span class="pill"><span class="th"></span>Photo 2.jpg <span class="spin"></span></span></div>
+  <div class="attach new" style="margin-bottom:16px">&#128206; Attach image</div>
+  <div class="card">
+   <div class="r"><span>Workbench</span><span style="color:var(--sec)">acme</span></div><hr>
+   <div class="r"><span>Agent</span><span style="color:var(--sec)">Claude Code</span></div><hr>
+   <div class="r"><span>Bring the window forward on the Mac</span><span>&#9898;</span></div><hr>
+   <div class="r"><span>Plan first, then ask me</span><span style="color:#34c759">&#9899;</span></div>
+  </div>
+ </div>
+ <div class="bar"><div class="btn">Start session</div></div>
+ </div>
+ <figcaption><b>3. Start session sheet.</b> StartSessionSheet.swift form(): SheetField "Brief the session gets" (TextEditor, 3 x 44 pt min), optionsCard, PrimaryActionBar "Start session". New: the pill strip under the brief field and an "Attach image" button (opens the images-only menu). Position of the button is a proposal.</figcaption></figure>
+
+<figure><div class="ph">
+ <div class="nav"><span class="l">Cancel</span>New target</div>
+ <div class="body">
+  <div class="lbl">Title</div><div class="field">Fix the login crash</div>
+  <div class="lbl">Intent (optional)</div>
+  <div class="field" style="min-height:88px">Users on acme see a blank screen after sign-in.</div>
+  <div class="strip new" style="margin:-8px 0 8px;padding:2px"><span class="pill"><span class="th"></span>Photo 1.jpg &#10005;</span></div>
+  <div class="attach new" style="margin-bottom:16px">&#128206; Attach image</div>
+  <div class="card">
+   <div class="r"><span>Priority</span><span style="color:var(--sec)">Medium &#8981;</span></div><hr>
+   <div class="r"><span>Parent</span><span style="color:var(--sec)">None &#8981;</span></div>
+  </div>
+  <div class="note" style="margin-top:8px">Your tower adds it to the board as todo.</div>
+ </div>
+ <div class="bar"><div class="btn">Add the target</div></div>
+ </div>
+ <figcaption><b>4. New target sheet.</b> NewBoardTargetSheet.swift: Title and Intent SheetFields, Priority/Parent card, note, PrimaryActionBar (real button label is "Add the target", not "Create"). New: strip + "Attach image" under Intent.</figcaption></figure>
+</div>
+
+<div class="row">
+<figure><div class="ph small" style="padding:16px">
+ <div class="strip" style="flex-wrap:wrap;gap:4px">
+  <span class="pill"><span class="th"></span>Photo 1.jpg &#10005;</span><span class="pill"><span class="th"></span>Photo 2.jpg &#10005;</span><span class="pill"><span class="th"></span>Photo 3.jpg &#10005;</span><span class="pill"><span class="th"></span>Photo 4.jpg &#10005;</span>
+ </div>
+ <div class="note new" style="margin-top:8px">Up to 4 images</div>
+ <div class="attach" style="margin-top:8px;opacity:.4">&#128206; Attach image</div>
+</div>
+ <figcaption><b>5. Limit.</b> Four pills; the attach button is disabled and a caption-style note (TypeScale.meta, secondary, as the sheets' other notes) says "Up to 4 images". Cropped frame, not full screen.</figcaption></figure>
+</div>
+</body></html>
