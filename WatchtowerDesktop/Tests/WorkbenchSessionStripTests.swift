@@ -421,6 +421,29 @@ final class WorkbenchSessionStripTests: XCTestCase {
         }
     }
 
+    /// With a repository status read, only the root owner's chip is a
+    /// button (it opens the branch popover); the other strip's chip is the
+    /// folder's name alone. Without git the owner's chip is a label too, its
+    /// tooltip saying why (spec §2 failure rows "Two panes", "No git").
+    func testOnlyTheOwnersFolderChipOpensTheBranchPopover() async throws {
+        let (vm, s) = try await loaded()
+        let p = s.project.id
+        vm.setLayout(Self.split(.session(s.first.id), .session(s.second.id)), projectID: p)
+        let root = vm.activeCodeRoot(project: s.project)
+        vm.gitStatus[root] = WorkbenchGitStatus(branch: "main")
+        let owner = try strip(vm, s.project, .session(s.first.id)).inspect().find(WorkbenchFolderChip.self)
+        let other = try strip(vm, s.project, .session(s.second.id)).inspect().find(WorkbenchFolderChip.self)
+        XCTAssertNoThrow(try owner.find(ViewType.Button.self), "the owner's chip opens the popover")
+        XCTAssertThrowsError(try other.find(ViewType.Button.self), "the other strip's chip opens nothing")
+
+        vm.gitStatus[root] = WorkbenchGitStatus(gitAvailable: false, git: false, note: "git is not available")
+        vm.gitStatusErrors[root] = "boom"
+        let noGit = try strip(vm, s.project, .session(s.first.id)).inspect().find(WorkbenchFolderChip.self)
+        XCTAssertThrowsError(try noGit.find(ViewType.Button.self), "no git: a label")
+        XCTAssertTrue(WorkbenchFolderChip.noButtonHelp(trail: "t", error: "boom", note: nil)
+            .contains("Git status unavailable — boom"))
+    }
+
     /// The focused session owns the root even when it is the second pane:
     /// the crumbs move to its strip.
     func testCrumbsFollowTheFocusedSession() async throws {

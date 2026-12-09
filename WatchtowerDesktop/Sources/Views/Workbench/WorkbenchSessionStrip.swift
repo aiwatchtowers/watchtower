@@ -24,7 +24,7 @@ struct WorkbenchSessionStrip: View {
             WorkbenchSessionsMenu(vm: vm, project: project, slot: pane)
                 .layoutPriority(2)
             if let session = vm.session(sessionID, projectID: project.id) {
-                SessionStatusChip(vm: vm, project: project, session: session)
+                SessionStatusChip(vm: vm, project: project, session: session, pane: pane)
                     .layoutPriority(1)
             }
             // Every strip names its folder; the strip whose session sets

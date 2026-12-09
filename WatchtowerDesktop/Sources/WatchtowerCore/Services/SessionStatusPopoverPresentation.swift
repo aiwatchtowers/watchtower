@@ -79,11 +79,11 @@ package enum SessionStatusPopoverPresentation {
     }
 
     /// The live feed's running agents, the longest-running first; finished
-    /// ones are left out. No feed → none (the count line stays).
+    /// and unknown ones are left out. No feed → none (the count line stays).
     package static func agents(_ live: SessionFeedLive?) -> [Agent] {
         guard let live else { return [] }
         return live.agents
-            .filter { $0.ref.status != "finished" }
+            .filter { $0.ref.status == "running" }
             .sorted { ($0.startedAt ?? .distantFuture) < ($1.startedAt ?? .distantFuture) }
             .map { agent in
                 let task = agent.ref.description.trimmingCharacters(in: .whitespacesAndNewlines)

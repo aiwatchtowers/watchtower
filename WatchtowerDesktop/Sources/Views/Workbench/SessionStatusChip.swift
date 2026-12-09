@@ -11,6 +11,9 @@ struct SessionStatusChip: View {
     @Bindable var vm: WorkbenchesViewModel
     let project: Workbench
     let session: TerminalSession
+    /// The strip's own pane: "Show in Workchat" opens the Workchat there,
+    /// never in the other split slot (header spec 2026-10-20, call 8).
+    let pane: WorkspacePane
     @State private var showsPopover = false
 
     var body: some View {
@@ -27,15 +30,22 @@ struct SessionStatusChip: View {
                 }
                 .buttonStyle(.borderless)
                 .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
-                    SessionStatusPopover(vm: vm, project: project, sessionID: session.id, content: content) {
+                    SessionStatusPopover(vm: vm, project: project, sessionID: session.id, pane: pane,
+                                         content: content) {
                         showsPopover = false
                     }
                     .popoverSurface()
                 }
             }
         }
+        // The popover hangs on the Button, which goes away with the last
+        // ask or child; drop the flag then so the next one does not pop
+        // the popover open by itself.
+        .onChange(of: content.isEmpty) { _, empty in
+            if empty { showsPopover = false }
+        }
         .help(SessionStatePresentation.chipHelp(for: state))
-        .accessibilityLabel(SessionStatePresentation.caption(for: state))
+        .accessibilityLabel(SessionStatePresentation.chipHelp(for: state))
     }
 }
 
@@ -85,14 +95,38 @@ struct SessionStatusPopover: View {
     @Bindable var vm: WorkbenchesViewModel
     let project: Workbench
     let sessionID: Int64
+    let pane: WorkspacePane
     let content: SessionStatusPopoverPresentation.Content
     let dismiss: () -> Void
+
+    /// The popover's width; its height grows with its rows up to
+    /// `maxHeight`, then scrolls.
+    static let width: CGFloat = 320
+    static let maxHeight: CGFloat = 420
 
     /// The session's running agents by name, read from its live feed when
     /// the popover opens; empty until then (the count line shows).
     @State var agents: [SessionStatusPopoverPresentation.Agent] = []
 
     var body: some View {
+        ScrollView {
+            sections
+                .padding(Spacing.medium)
+                .frame(width: Self.width, alignment: .leading)
+        }
+        .frame(width: Self.width)
+        .frame(maxHeight: Self.maxHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .task(id: content.background != nil) {
+            if content.background == nil {
+                agents = []
+            } else {
+                agents = await vm.backgroundAgents(sessionID: sessionID)
+            }
+        }
+    }
+
+    private var sections: some View {
         VStack(alignment: .leading, spacing: Spacing.regular) {
             Text(content.caption).font(.callout.weight(.semibold))
             if let error = content.error {
@@ -135,7 +169,7 @@ struct SessionStatusPopover: View {
                         .font(.caption)
                     }
                     row(background, action: "Show in Workchat") {
-                        Task { await vm.showWorkchat(sessionID: sessionID, projectID: project.id) }
+                        Task { await vm.showSession(sessionID, workchat: true, inPane: pane, projectID: project.id) }
                     }
                 }
             }
@@ -166,15 +200,6 @@ struct SessionStatusPopover: View {
                         .font(.caption)
                     }
                 }
-            }
-        }
-        .padding(Spacing.medium)
-        .frame(width: 320, alignment: .leading)
-        .task(id: content.background != nil) {
-            if content.background == nil {
-                agents = []
-            } else {
-                agents = await vm.backgroundAgents(sessionID: sessionID)
             }
         }
     }

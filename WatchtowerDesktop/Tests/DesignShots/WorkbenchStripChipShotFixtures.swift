@@ -79,7 +79,7 @@ enum WorkbenchStripChipShotFixtures {
     private static func popover(_ content: Pop.Content) -> AnyView {
         do {
             let (vm, project) = try bench()
-            return surface(SessionStatusPopover(vm: vm, project: project, sessionID: 1, content: content) {})
+            return surface(SessionStatusPopover(vm: vm, project: project, sessionID: 1, pane: .session(1), content: content) {})
         } catch {
             return DesignShotFixtures.failure(error)
         }
@@ -110,8 +110,8 @@ enum WorkbenchStripChipShotFixtures {
                 Pop.Agent(id: "a", name: "review the diff", doing: "go test ./internal/db", startedAt: now.addingTimeInterval(-240)),
                 Pop.Agent(id: "b", name: "find guard tests", doing: nil, startedAt: now.addingTimeInterval(-60))
             ]
-            return surface(SessionStatusPopover(vm: vm, project: project, sessionID: 1, content: content, dismiss: {},
-                                                agents: agents))
+            return surface(SessionStatusPopover(vm: vm, project: project, sessionID: 1, pane: .session(1),
+                                                content: content, dismiss: {}, agents: agents))
         } catch {
             return DesignShotFixtures.failure(error)
         }

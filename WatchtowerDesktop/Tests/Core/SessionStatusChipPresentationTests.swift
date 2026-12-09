@@ -16,7 +16,10 @@ final class SessionStatusChipPresentationTests: XCTestCase {
             (.live(.stopped), "Idle"),
             (.live(.subSessionsWorking), "Sub-sessions"),
             (.live(.needsApproval), "Approval"),
-            (State(kind: .notStarted, live: false), "Not running")
+            (State(kind: .notStarted, live: false), "Not running"),
+            (.live(.background, backgroundShells: 1), "1 task"),
+            (.live(.background, backgroundShells: 3), "3 tasks"),
+            (.live(.background), "Agents")
         ]
         for (state, short) in cases {
             XCTAssertEqual(SessionStatePresentation.shortCaption(for: state), short, "\(state.kind)")
@@ -32,15 +35,22 @@ final class SessionStatusChipPresentationTests: XCTestCase {
     }
 
     /// The tooltip is the full caption, and a not-watched session's reason.
-    func testChipHelpIsTheFullCaption() {
+    func testChipHelpIsTheFullCaption() throws {
         XCTAssertEqual(SessionStatePresentation.chipHelp(for: .live(.background, backgroundAgents: 3)),
                        "3 agents working")
+        let missing = State(kind: .working, live: true, watchIssue: "missing")
+        let help = SessionStatePresentation.chipHelp(for: missing)
+        XCTAssertTrue(help.hasPrefix(SessionStatePresentation.caption(for: missing) + "\n"), help)
+        XCTAssertTrue(help.hasSuffix(try XCTUnwrap(SessionStatePresentation.watchIssueHelp(for: missing))), help)
     }
 
     func testBackgroundLineCountsAgentsThenShells() {
         typealias Pop = SessionStatusPopoverPresentation
         XCTAssertNil(Pop.background(.live(.working)))
         XCTAssertEqual(Pop.background(.live(.background, backgroundAgents: 2)), "2 agents")
+        XCTAssertEqual(Pop.background(.live(.background, backgroundAgents: 1, backgroundShells: 2)),
+                       "1 agent · 2 background tasks")
+        XCTAssertEqual(Pop.background(.live(.background, backgroundShells: 1)), "1 background task")
     }
 
     /// Nothing inside the state: the chip does not open.
@@ -84,7 +94,8 @@ final class SessionStatusChipPresentationTests: XCTestCase {
             SessionLiveAgent(ref: .init(toolUseID: "b", type: "Explore", status: "running"), startedAt: late),
             SessionLiveAgent(ref: .init(toolUseID: "a", type: "codex-review", description: "review the diff", status: "running"),
                              startedAt: early, action: SessionLiveAction(tool: "Bash", summary: "go test ./internal/db")),
-            SessionLiveAgent(ref: .init(toolUseID: "c", type: "Explore", status: "finished"), startedAt: early)
+            SessionLiveAgent(ref: .init(toolUseID: "c", type: "Explore", status: "finished"), startedAt: early),
+            SessionLiveAgent(ref: .init(toolUseID: "d", type: "Explore", status: "unknown"), startedAt: early)
         ])
         XCTAssertEqual(Pop.agents(live), [
             Pop.Agent(id: "a", name: "review the diff", doing: "go test ./internal/db", startedAt: early),

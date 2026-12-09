@@ -42,6 +42,11 @@ On the strip that owns the page's code root (`crumbsPane`, unchanged), the
 chip is a button that opens the existing branch popover with a header block
 on top (`WorkbenchFolderPopoverHeader`): the branch (or the detached hash),
 the dirty dot, `↑n ↓m`, and the session's worktree with **Show in Finder**.
+That chip names the folder its menu acts on (`folderChipName`): when a file
+from another bench folder was opened in FILES (`activeCodeRoot` is that
+folder's root, PROJ-10's 2026-11-18 amendment), the chip names that folder and
+leaves the worktree out of its header, so it never reads "A" while its menu
+switches "B" (`testFolderChipNamesTheRootItsMenuActsOn`).
 The git signals move onto the chip: an orange dot for uncommitted changes,
 `?` for a switch waiting for confirmation, a warning for a status that could
 not be read, an info mark for a scope note, a spinner while a switch runs.
@@ -64,17 +69,18 @@ then not a button), as mockup E2 draws it:
 
 - **Error** — the chip of a failed session always opens. Its block reads, word for word, **"The agent stopped on: rate limit."** (the state's error type, underscores as spaces) or **"The agent stopped on an error."** when the type is empty, then **"Stopped at 14:02"** (the time of `agent_failed_at` on the session's state row, short time format; the line is left out when that column is empty).
 - **Not watched** — the ⚠'s reason in the popover, not only in the tooltip (the same `watchIssueHelp` text), so a Working session with ⚠ and nothing else behind it opens too.
-- **In the background** — each running agent by its task (else its type), what it is doing now and for how long, from the session's live feed (`SessionFeedLive.agents`, `WorkbenchesViewModel.backgroundAgents`); then the count line `2 agents · 1 background task` with **Show in Workchat**.
+- **In the background** — each running agent by its task (else its type), what it is doing now and for how long, from the session's live feed (`SessionFeedLive.agents`, `WorkbenchesViewModel.backgroundAgents`); then the count line `2 agents · 1 background task` with **Show in Workchat**, which opens the Workchat in the strip's own pane (`showSession(_:workchat:inPane:)`), never the other split slot. Only agents whose status is `running` are listed; finished and unknown ones are left out.
 - **Waiting for you** — the session's open asks, oldest first, **Open** each (`showAsk`).
-- **Sub-sessions** — each child with its state, **Go to** (`showSession`).
+- **Sub-sessions** — each child with its state, in the panel's order (`orderedSessions`), **Go to** (`showSession`, like a panel click: a stopped child resumes).
 
-The agents are read when the popover opens: an open Workchat pane's store
-already polls the feed, so its snapshot is used; otherwise one read through a
-store of its own that is never registered (no pane's open trace, store order
-or poll is touched). Until that read returns, or when it fails, the count line
-alone shows.
+The agents are read when the popover opens, always by one fresh read through a
+store of its own that is never registered (no pane's store, poll or order is
+touched; its own open trace is closed at once, as this read is no Workchat
+open). A pane store's snapshot is not reused: it survives a failed read and a
+pane gone back to the terminal, so it may be stale. Until that read returns, or
+when it fails (`liveError`), the count line alone shows.
 
-The popover only reads and navigates; it starts nothing.
+The popover reads and navigates; it starts nothing of its own. Go to is a panel click, so a stopped child resumes as it would from the panel.
 
 **Stale rows.** The popover's rows are recomputed from the view model
 (`asks.openAsks`, `terminalSessions`, `pendingDeletes`) on every change, so an
@@ -83,7 +89,7 @@ next read; with nothing left the chip stops being a button and the popover
 closes. A click that races the change before that read lands:
 
 - **Open** on an ask answered meanwhile: `showAsk` re-reads the asks first; a closed ask opens read-only in the drawer (`lookUp` keeps closed asks), a deleted one reports "That ask no longer exists." — the existing paths, unchanged.
-- **Go to** on a sub-session deleted meanwhile: `goToChildSession` re-reads the session list before `showSession`, so it reports "That session no longer exists." and opens nothing; a child in the Undo batch is already filtered out. When that re-read fails, Go to opens nothing and the read's error ("Could not load terminal sessions: …") shows on the sessions' error line, as for any failed load (`testGoToChildWhoseListReadFailsOpensNothing`).
+- **Go to** on a sub-session deleted meanwhile: `goToChildSession` re-reads the session list before `showSession`, so it reports "That session no longer exists." and opens nothing; a child in the Undo batch is already filtered out. When that re-read fails, Go to opens nothing and the read's error ("Could not load terminal sessions: …") shows on the sessions' error line, as for any failed load (`testGoToChildWhoseListReadFailsOpensNothing`). Its switch ticket is taken before that read, so a session picked meanwhile, or a move to another workbench, wins and the Go to drops.
 
 ### §4 Watchman in a split
 

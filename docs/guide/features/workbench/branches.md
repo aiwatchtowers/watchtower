@@ -10,7 +10,7 @@ Switching branches swaps every file in the folder. Done blindly, it can bury you
 
 ### What the button shows
 
-On a strip the folder chip names the folder only: an orange dot marks uncommitted changes, `?` a switch waiting for you, a warning a status that could not be read, a spinner a switch under way. The branch, `↑2`/`↓1` against its upstream and the session's worktree (with **Show in Finder**) are at the top of the menu; the tooltip has them too. The title row's button shows the branch name, the dot and the counters; on a detached HEAD, the short commit hash. When the page shows a session that works in its own worktree, the menu is that worktree's. Files on its own, after you click a file with the terminal full-screen, stays in that session's worktree too; the board on its own uses the main folder. There is no button in a folder that is not a git repository, or on a Mac without git; Watchtower never asks you to install anything.
+On a strip the folder chip names the folder only: an orange dot marks uncommitted changes, `?` a switch waiting for you, a warning a status that could not be read, a spinner a switch under way. The branch, `↑2`/`↓1` against its upstream and the session's worktree (with **Show in Finder**) are at the top of the menu. The title row's button shows the branch name, the dot and the counters; on a detached HEAD, the short commit hash. When the page shows a session that works in its own worktree, the menu is that worktree's. Files on its own, after you click a file with the terminal full-screen, stays in that session's worktree too; the board on its own uses the main folder. There is no button in a folder that is not a git repository, or on a Mac without git; Watchtower never asks you to install anything.
 
 ### How a switch keeps your work
 
@@ -28,7 +28,7 @@ Watchtower's fetch never asks you for a password or key passphrase, and never to
 <!-- learn
 id: branches-switch
 title: Switch branches without losing work
-text: Click the folder chip on the strip to switch or check out a branch; your uncommitted edits go to a named stash first.
+text: Click the branch button to switch or check out a branch; your uncommitted edits go to a named stash first.
 area: development
 level: next
 kind: feature

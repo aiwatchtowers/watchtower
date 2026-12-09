@@ -89,6 +89,19 @@ extension WorkbenchesViewModel {
         return SessionNestingPresentation.homeFolderName(folderPath: project.folderPath, fallback: project.name)
     }
 
+    /// The root-owning strip's folder chip names the folder its branch menu
+    /// acts on: a FILES-selected root in another bench folder (#2003,
+    /// `activeCodeRoot`) is named, not the session's own folder, so the chip
+    /// never reads "A" while its menu switches "B".
+    func folderChipName(sessionID: Int64, project: Workbench, actingOn root: CodeRoot) -> String {
+        let own = terminalSessions[project.id]?.first { $0.id == sessionID }?.workbenchFolderID
+        if root.folderID != own,
+           let name = SessionNestingPresentation.folderLabel(folderID: root.folderID, folders: benchFolders[project.id]) {
+            return name
+        }
+        return stripFolderName(sessionID: sessionID, project: project)
+    }
+
     /// `📁 hub › ⑂ export-api › ⎇ wt/export-api ●` for the session's strip.
     func stripTrail(sessionID: Int64, project: Workbench, folder: String) -> String {
         switch sessionPlaces.currentPlace(sessionID: sessionID) {

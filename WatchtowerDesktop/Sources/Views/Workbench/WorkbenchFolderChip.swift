@@ -20,10 +20,17 @@ struct WorkbenchFolderChip: View {
     @State private var showsPopover = false
 
     var body: some View {
-        let name = vm.stripFolderName(sessionID: sessionID, project: project)
-        let trail = vm.stripTrail(sessionID: sessionID, project: project, folder: name)
+        let own = vm.stripFolderName(sessionID: sessionID, project: project)
+        let trail = vm.stripTrail(sessionID: sessionID, project: project, folder: own)
         if ownsCodeRoot {
             let root = vm.activeCodeRoot(project: project)
+            // Named by the root its menu acts on (a FILES-selected root in
+            // another bench folder), and the worktree block only for the
+            // session's own root.
+            let name = vm.folderChipName(sessionID: sessionID, project: project, actingOn: root)
+            let place = root == vm.codeRoot(sessionID: sessionID, project: project)
+                ? vm.headerPlace(projectID: project.id) : nil
+            let ownerTrail = name == own ? trail : name
             let status = vm.gitStatus[root]
             if let status, WorkbenchBranchPresentation.showsButton(status) {
                 Button {
@@ -33,7 +40,7 @@ struct WorkbenchFolderChip: View {
                     label(name: name, root: root, status: status, opens: true)
                 }
                 .buttonStyle(.borderless)
-                .help(trail + "\n" + WorkbenchBranchPresentation.buttonHelp(
+                .help(ownerTrail + "\n" + WorkbenchBranchPresentation.buttonHelp(
                     status, staleError: vm.gitStatusErrors[root],
                     pendingBranch: vm.pendingBranchConfirmation[root]?.branch,
                     stashEntry: vm.gitStashNotes[root]?.entry
@@ -41,7 +48,7 @@ struct WorkbenchFolderChip: View {
                 .accessibilityLabel("Folder \(name), branch \(WorkbenchBranchPresentation.label(status).text)")
                 .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 0) {
-                        WorkbenchFolderPopoverHeader(status: status, place: vm.headerPlace(projectID: project.id))
+                        WorkbenchFolderPopoverHeader(status: status, place: place)
                         Divider()
                         WorkbenchBranchPopover(vm: vm, project: project, root: root)
                     }
@@ -49,11 +56,11 @@ struct WorkbenchFolderChip: View {
                 }
             } else {
                 label(name: name, root: root, status: nil, opens: false)
-                    .help(Self.noButtonHelp(trail: trail, error: vm.gitStatusErrors[root],
+                    .help(Self.noButtonHelp(trail: ownerTrail, error: vm.gitStatusErrors[root],
                                             note: vm.gitScopeNotes[root]))
             }
         } else {
-            SessionFolderLabel(name: name, font: .caption)
+            SessionFolderLabel(name: own, font: .caption)
                 .help(trail)
         }
     }

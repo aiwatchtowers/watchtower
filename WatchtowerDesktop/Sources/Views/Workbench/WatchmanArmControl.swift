@@ -166,7 +166,7 @@ struct WatchmanArmControl: View {
                 takeBackButton.help(Copy.takeBackHelp)
             case .viaTarget:
                 armedChip
-                    .help(Self.chipHelp(viaTarget: viaTargetHelp, instruction: instructionHelp))
+                    .help([chipText, Self.chipHelp(viaTarget: viaTargetHelp, instruction: instructionHelp)].joined(separator: "\n"))
                 instructionButton
                 // Also handed over itself: Take back removes that row only.
                 if let target = Self.directUnderTarget(scope, in: center.lastStatus) {
@@ -254,7 +254,7 @@ struct WatchmanArmControl: View {
         }
         .buttonStyle(.kitSecondary)
         .fixedSize()
-        .help(instructionHelp ?? "")
+        .help(instructionHelp ?? Copy.instructionButton)
         .disabled(busy)
     }
 
