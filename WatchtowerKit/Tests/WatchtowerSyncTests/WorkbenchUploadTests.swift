@@ -28,7 +28,7 @@ final class WorkbenchUploadTests: XCTestCase {
         }
         // The phone's own pending descriptor is the fixture's bytes.
         let mine = WorkbenchUploadPayload(
-            uploadID: "DDDDDDDD-0000-4000-8000-000000000004", workbenchID: 7, name: "shot.png", mime: "image/png",
+            uploadID: "dddddddd-0000-4000-8000-000000000004", workbenchID: 7, name: "shot.png", mime: "image/png",
             size: 20480, deviceID: "BBBBBBBB-0000-4000-8000-000000000002",
             hubID: "AAAAAAAA-0000-4000-8000-000000000001")
         let pending = try XCTUnwrap(all.first { $0["name"] as? String == "pending" })
@@ -38,11 +38,11 @@ final class WorkbenchUploadTests: XCTestCase {
     }
 
     func testRecordNameIsWbuploadPrefixed() throws {
-        let payload = WorkbenchUploadPayload(uploadID: "U1", workbenchID: 7, name: "a.png", mime: "image/png", size: 1)
-        XCTAssertEqual(payload.recordName, "wbupload-U1")
+        let payload = WorkbenchUploadPayload(uploadID: "u1", workbenchID: 7, name: "a.png", mime: "image/png", size: 1)
+        XCTAssertEqual(payload.recordName, "wbupload-u1")
         let record = try CloudRecordFactory.record(for: payload, modifiedAt: Date(timeIntervalSince1970: 0),
                                                    assetFileURL: nil)
-        XCTAssertEqual(record.recordName, "wbupload-U1")
+        XCTAssertEqual(record.recordName, "wbupload-u1")
         XCTAssertEqual(record.kind, "workbench_upload")
         XCTAssertEqual(record.zone, .relay)
     }

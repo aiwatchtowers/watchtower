@@ -75,17 +75,26 @@ func (h *Handlers) IntakeChatAttachment(ctx context.Context, in actions.ChatAtta
 // openChatFile downloads the sealed asset beside the chat files and opens it
 // in memory; the sealed copy is removed either way.
 func (h *Handlers) openChatFile(ctx context.Context, c *ChatDeps, in actions.ChatAttachmentIntake, d secure.AssetDescriptor) ([]byte, *actions.Outcome) {
-	return openSealedUpload(ctx, "hub chat: the chat files folder is unavailable", c.FilesDir, in.UploadID, in.Download, d)
+	return openSealedUpload(ctx, "hub chat: the chat files folder is unavailable", c.FilesDir, in.UploadID, in.Download, d,
+		chatstore.MaxAttachmentBytes)
 }
 
 // openSealedUpload downloads an upload's sealed asset into dir as
 // .<id>.sealed and opens it in memory; the sealed copy is removed either way
 // (a crash leaves it to SweepRecordingTemps). dirGone is logged when dir
-// cannot be made.
-func openSealedUpload(ctx context.Context, dirGone, dir, id string, download func(context.Context, string) error, d secure.AssetDescriptor) ([]byte, *actions.Outcome) {
+// cannot be made. A descriptor whose chunk layout could hold more than
+// maxPlain (plus one chunk of rounding) is refused before anything is
+// downloaded: the sealed file is read whole into memory.
+func openSealedUpload(ctx context.Context, dirGone, dir, id string, download func(context.Context, string) error,
+	d secure.AssetDescriptor, maxPlain int64,
+) ([]byte, *actions.Outcome) {
 	fail := func(reason, msg string) *actions.Outcome {
 		out := failed(reason, msg)
 		return &out
+	}
+	if h := d.Header; h.ChunkSize == 0 || h.ChunkSize > maxUploadChunk ||
+		uint64(h.ChunkCount)*uint64(h.ChunkSize) > uint64(maxPlain)+uint64(h.ChunkSize) {
+		return nil, fail(reasonNotFound, chatFileMissingMessage)
 	}
 	if dir == "" {
 		return nil, fail(reasonWriteFailed, chatFileWriteFailed)
@@ -115,6 +124,9 @@ func openSealedUpload(ctx context.Context, dirGone, dir, id string, download fun
 	}
 	return data, nil
 }
+
+// maxUploadChunk caps an upload's chunk size (the phone seals 1 MiB chunks).
+const maxUploadChunk = 4 << 20
 
 // declaredLimit is the limit of the kind the phone declared (the file is not
 // opened when it is over every limit).

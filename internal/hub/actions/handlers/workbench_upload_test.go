@@ -8,9 +8,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"watchtower/internal/chatstore"
 	"watchtower/internal/hub/actions"
 	"watchtower/internal/hub/hubtest"
 	"watchtower/internal/hub/identity"
@@ -24,7 +26,7 @@ import (
 // pngBytes is the smallest bytes chatstore.ValidateAttachment reads as PNG.
 var pngBytes = append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 32)...)
 
-const wbUploadID = "8F1C2B3A-0000-4000-8000-0000000000AA"
+const wbUploadID = "8f1c2b3a-0000-4000-8000-0000000000aa"
 
 // wbUploadEnv is an env whose handlers store phone uploads in dir.
 func wbUploadEnv(t *testing.T) (*env, string) {
@@ -116,6 +118,48 @@ func TestWorkbenchUploadACrashedIntakeLeavesNoFile(t *testing.T) {
 	}
 }
 
+// TestWorkbenchUploadRefusals: each refusal is decided before anything is
+// downloaded or stored.
+func TestWorkbenchUploadRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		edit   func(in *actions.WorkbenchUploadIntake)
+		noDir  bool
+		reason string
+	}{
+		"uppercase id":   {edit: func(in *actions.WorkbenchUploadIntake) { in.UploadID = strings.ToUpper(wbUploadID) }, reason: reasonInvalidParams},
+		"workbench gone": {edit: func(in *actions.WorkbenchUploadIntake) { in.WorkbenchID = 999_999 }, reason: reasonNotFound},
+		"declared size":  {edit: func(in *actions.WorkbenchUploadIntake) { in.Size = chatstore.ImageLimit + 1 }, reason: reasonInvalidParams},
+		"header length": {edit: func(in *actions.WorkbenchUploadIntake) {
+			in.Descriptor.Header.TotalLength = uint64(chatstore.ImageLimit) + 1
+		}, reason: reasonInvalidParams},
+		"huge chunks": {edit: func(in *actions.WorkbenchUploadIntake) {
+			in.Descriptor.Header.ChunkSize, in.Descriptor.Header.ChunkCount = 1<<30, 1
+		}, reason: reasonNotFound},
+		"no uploads dir": {edit: func(*actions.WorkbenchUploadIntake) {}, noDir: true, reason: reasonWriteFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, dir := wbUploadEnv(t)
+			if tc.noDir {
+				dir = ""
+				e.h = Register(actions.NewDispatcher(), Deps{DB: e.db, Store: e.store, Sessions: e.port})
+			}
+			in := wbUpload(t, e.device, e.workbench(), "shot.png", pngBytes)
+			tc.edit(&in)
+			downloads := 0
+			in.Download = func(context.Context, string) error { downloads++; return nil }
+			wantOutcome(t, e.h.IntakeWorkbenchUpload(context.Background(), in), wire.StatusFailed, tc.reason)
+			if downloads != 0 {
+				t.Fatalf("downloaded %d times", downloads)
+			}
+			if dir != "" {
+				if files := dirFiles(t, dir); len(files) != 0 {
+					t.Fatalf("files left %v", files)
+				}
+			}
+		})
+	}
+}
+
 // fakeLedger is the ledger rows ResolveUploads reads, by plain name.
 type fakeLedger map[string][]byte
 
@@ -166,18 +210,40 @@ func TestResolveUploadsUnknown(t *testing.T) {
 		dir string
 		ids []string
 	}{
-		"no file":  {t.TempDir(), []string{wbUploadID}},
-		"bad id":   {resolveDir(t), []string{"../x"}},
-		"too many": {resolveDir(t), []string{wbUploadID, wbUploadID, wbUploadID, wbUploadID, wbUploadID}},
+		"no file":   {t.TempDir(), []string{wbUploadID}},
+		"bad id":    {resolveDir(t), []string{"../x"}},
+		"too many":  {resolveDir(t), []string{wbUploadID, wbUploadID, wbUploadID, wbUploadID, wbUploadID}},
+		"uppercase": {resolveDir(t), []string{strings.ToUpper(wbUploadID)}},
 	} {
 		if _, err := ResolveUploads(ledger, tc.dir, dev, tc.ids); !errors.Is(err, ErrUploadUnknown) {
 			t.Errorf("%s: err %v", name, err)
 		}
 	}
+	failedRow, _ := json.Marshal(map[string]any{"status": "failed", "reason": reasonInvalidParams})
+	failedLedger := fakeLedger{actions.WorkbenchUploadPrefix + wbUploadID: failedRow}
+	if _, err := ResolveUploads(failedLedger, resolveDir(t), dev, []string{wbUploadID}); !errors.Is(err, ErrUploadUnknown) {
+		t.Errorf("failed upload: err %v", err)
+	}
 	paths, err := ResolveUploads(ledger, resolveDir(t), dev, []string{wbUploadID})
 	if err != nil || len(paths) != 1 || filepath.Base(paths[0]) != wbUploadID+".jpg" {
 		t.Fatalf("paths %v, err %v", paths, err)
 	}
+}
+
+// TestResolveUploadsUnreadableDirIsAReadFailure: only a missing file means
+// an unknown upload; a folder that cannot be read is the Mac's failure.
+func TestResolveUploadsUnreadableDirIsAReadFailure(t *testing.T) {
+	dev := secure.ID{1}
+	ledger := fakeLedger{actions.WorkbenchUploadPrefix + wbUploadID: appliedUpload(dev)}
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ResolveUploads(ledger, notADir, dev, []string{wbUploadID})
+	if err == nil || errors.Is(err, ErrUploadUnknown) || errors.Is(err, ErrUploadPending) {
+		t.Fatalf("err %v", err)
+	}
+	wantOutcome(t, uploadRefusal(err), wire.StatusFailed, reasonWriteFailed)
 }
 
 func TestPhoneUploadsSweepDropsOldFiles(t *testing.T) {
@@ -205,8 +271,9 @@ func TestPhoneUploadsSweepDropsOldFiles(t *testing.T) {
 }
 
 // TestAnUploadSurvivesAHubRestart: an upload stored through the processor
-// and the real intake is found by ResolveUploads after the hub restarts (a
-// fresh store, dispatcher, handlers and processor over the same files).
+// and the real intake is found by ResolveUploads after the hub restarts:
+// the state store is closed and reopened over the same files, and the
+// reopened ledger plus the uploads folder are all ResolveUploads reads.
 func TestAnUploadSurvivesAHubRestart(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
@@ -272,7 +339,6 @@ func TestAnUploadSurvivesAHubRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st2.Close() })
-	Register(actions.NewDispatcher(), Deps{DB: e.db, Store: st2, Sessions: e.port, UploadsDir: uploads, Clock: clock})
 	paths, err := ResolveUploads(st2, uploads, ph.ID(), []string{wbUploadID})
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("paths %v, err %v", paths, err)

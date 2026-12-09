@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 
 	"watchtower/internal/chatstore"
 	"watchtower/internal/hub/actions"
@@ -15,12 +16,17 @@ var wbUploadExt = map[string]string{
 	"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp",
 }
 
+// wbUploadIDRE is a workbench upload id: lowercase only, so two ids never
+// name one file on a case-insensitive volume (the phone sends its UUID
+// lowercased).
+var wbUploadIDRE = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+
 // IntakeWorkbenchUpload stores one phone image for a workbench action as
 // <UploadsDir>/<upload_id>.<ext> (0600, written to a temp file and renamed,
 // so a crash leaves no half file under the final name): applied
 // {upload_id}, or failed. Nothing here logs a name, a path or a key.
 func (h *Handlers) IntakeWorkbenchUpload(ctx context.Context, in actions.WorkbenchUploadIntake) actions.Outcome {
-	if !uploadIDRE.MatchString(in.UploadID) || in.WorkbenchID <= 0 {
+	if !wbUploadIDRE.MatchString(in.UploadID) || in.WorkbenchID <= 0 {
 		return failed(reasonInvalidParams, "This image has no usable id or workbench.")
 	}
 	ok, err := h.workbenchExists(ctx, in.WorkbenchID)
@@ -35,12 +41,13 @@ func (h *Handlers) IntakeWorkbenchUpload(ctx context.Context, in actions.Workben
 	}
 	d := *in.Descriptor
 	defer clear(d.Key[:]) // the asset key never outlives the intake
-	if d.Header.TotalLength > uint64(chatstore.ImageLimit) {
+	if in.Size > chatstore.ImageLimit || d.Header.TotalLength > uint64(chatstore.ImageLimit) {
 		rej := chatstore.Rejection{Reason: chatstore.RejectTooLarge, FileName: in.Name, Limit: chatstore.ImageLimit}
 		return failed(reasonInvalidParams, rej.Message())
 	}
 	dir := h.d.UploadsDir
-	data, outcome := openSealedUpload(ctx, "hub: the phone uploads folder is unavailable", dir, in.UploadID, in.Download, d)
+	data, outcome := openSealedUpload(ctx, "hub: the phone uploads folder is unavailable", dir, in.UploadID, in.Download, d,
+		chatstore.ImageLimit)
 	if outcome != nil {
 		return *outcome
 	}

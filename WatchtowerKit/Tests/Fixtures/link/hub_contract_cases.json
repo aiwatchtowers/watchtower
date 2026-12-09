@@ -1835,7 +1835,7 @@
         "name": "shot.png",
         "size": 20480,
         "status": "pending",
-        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
         "workbench_id": 7
       },
       "expect": {
@@ -1845,7 +1845,7 @@
         "name": "shot.png",
         "size": 20480,
         "status": "pending",
-        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
         "workbench_id": 7
       },
       "kit": {
@@ -1861,7 +1861,7 @@
         "name": "shot.png",
         "size": 20480,
         "status": "applied",
-        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
         "workbench_id": 7
       },
       "expect": {
@@ -1871,7 +1871,7 @@
         "name": "shot.png",
         "size": 20480,
         "status": "applied",
-        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
         "workbench_id": 7
       },
       "kit": {
@@ -1889,7 +1889,7 @@
         "reason": "invalid_params",
         "size": 20480,
         "status": "failed",
-        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
         "workbench_id": 7
       },
       "expect": {
@@ -1901,7 +1901,7 @@
         "reason": "invalid_params",
         "size": 20480,
         "status": "failed",
-        "upload_id": "DDDDDDDD-0000-4000-8000-000000000004",
+        "upload_id": "dddddddd-0000-4000-8000-000000000004",
         "workbench_id": 7
       },
       "kit": {

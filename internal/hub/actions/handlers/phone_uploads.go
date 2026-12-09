@@ -30,9 +30,9 @@ const PhoneUploadsKeptFor = 7 * 24 * time.Hour
 // retryable reason upload_pending.
 var ErrUploadPending = errors.New("upload not stored yet")
 
-// ErrUploadUnknown is returned when an upload the action names is unusable: a bad or
-// repeated-too-often id, a failed upload, another phone's upload, or a file
-// already swept.
+// ErrUploadUnknown is returned when an upload the action names is unusable:
+// a bad id, more ids than MaxUploadsPerAction, a failed upload, another
+// phone's upload, or a file already swept.
 var ErrUploadUnknown = errors.New("unknown upload")
 
 // UploadLedger is the ledger ResolveUploads reads (state.Store.Phase).
@@ -49,7 +49,7 @@ func ResolveUploads(ledger UploadLedger, dir string, device secure.ID, ids []str
 	}
 	paths := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if !uploadIDRE.MatchString(id) {
+		if !wbUploadIDRE.MatchString(id) {
 			return nil, ErrUploadUnknown
 		}
 		phase, _, echo, err := ledger.Phase(actions.WorkbenchUploadPrefix + id)
@@ -62,9 +62,9 @@ func ResolveUploads(ledger UploadLedger, dir string, device secure.ID, ids []str
 		if dev, ok := actions.UploadDevice(echo); !ok || dev != device.String() {
 			return nil, ErrUploadUnknown
 		}
-		path, ok := uploadFile(dir, id)
-		if !ok {
-			return nil, ErrUploadUnknown
+		path, err := uploadFile(dir, id)
+		if err != nil {
+			return nil, err
 		}
 		paths = append(paths, path)
 	}
@@ -84,15 +84,22 @@ func uploadRefusal(err error) actions.Outcome {
 	return failed(reasonWriteFailed, "Your Mac could not read the attached images.")
 }
 
-// uploadFile is the stored file of upload id in dir.
-func uploadFile(dir, id string) (string, bool) {
+// uploadFile is the stored file of upload id in dir: ErrUploadUnknown when
+// there is none, any other error when dir cannot be read.
+func uploadFile(dir, id string) (string, error) {
 	for _, ext := range wbUploadExt {
 		p := filepath.Join(dir, id+"."+ext)
-		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
-			return p, true
+		st, err := os.Lstat(p)
+		switch {
+		case os.IsNotExist(err):
+			continue
+		case err != nil:
+			return "", fmt.Errorf("reading an upload: %w", err)
+		case st.Mode().IsRegular():
+			return p, nil
 		}
 	}
-	return "", false
+	return "", ErrUploadUnknown
 }
 
 // SweepPhoneUploads removes the files in dir last changed before cutoff (a
