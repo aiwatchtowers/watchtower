@@ -174,7 +174,7 @@ enum SpecReviewThreadSurface {
             },
             willSend: { _ in !context.isOrphaned() },
             mayContinue: { !context.isOrphaned() },
-            emptyHint: "Ask about this item. The assistant reads the document and the code and never changes them.",
+            emptyHint: "Ask about this item. The assistant reads the document and the code; any change it proposes waits for your Allow.",
             runOptions: runOptions,
             proposedProvider: proposedProvider
         )
@@ -236,7 +236,7 @@ enum SpecReviewThreadSurface {
     static func buildSystemPrompt(context: SpecReviewThreadContext, capabilities: ProviderCapabilities) -> String {
         let reading = !capabilities.readsFolder
             ? """
-            You cannot read any file, run commands or reach the web: answer from the review's data below only, and \
+            You cannot read the folder's files or reach the web: answer from the review's data below only, and \
             say so when the answer needs code you have not been shown.
             """
             : CodeQuestionSurface.readingInstructions(capabilities)

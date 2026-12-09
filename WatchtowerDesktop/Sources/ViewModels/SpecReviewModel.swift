@@ -1295,7 +1295,7 @@ extension SpecReviewModel {
     static let conclusionPrompt = """
         The owner pressed Fix on this item: it goes to the document's author to fix. Write a one-paragraph \
         conclusion of this discussion for the author: what to change in the document and why, in the language \
-        of the discussion. Plain text only: no preamble, no headings, no blocks.
+        of the discussion. Plain text only: no preamble, no headings, no blocks. Do not call any tool.
         """
 
     /// Whether `key`'s card has a thread with messages in it.
