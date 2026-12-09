@@ -1,0 +1,204 @@
+import SwiftUI
+import WatchtowerCore
+
+/// The session strip's status chip (spec 2026-12-09 workbench-header-compact
+/// §3): the state's glyph, its ask count and a short word ("Ask #12",
+/// "2 agents", "Idle") in place of the full caption, which is the tooltip.
+/// A click opens what is inside the state — the background work, the
+/// session's open asks and its sub-sessions; with nothing inside it is a
+/// plain label.
+struct SessionStatusChip: View {
+    @Bindable var vm: WorkbenchesViewModel
+    let project: Workbench
+    let session: TerminalSession
+    @State private var showsPopover = false
+
+    var body: some View {
+        let state = vm.sessionState(session)
+        let content = vm.statusPopoverContent(session: session, projectID: project.id)
+        Group {
+            if content.isEmpty {
+                SessionStatusChipLabel(state: state, opens: false)
+            } else {
+                Button {
+                    showsPopover.toggle()
+                } label: {
+                    SessionStatusChipLabel(state: state, opens: true)
+                }
+                .buttonStyle(.borderless)
+                .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
+                    SessionStatusPopover(vm: vm, project: project, sessionID: session.id, content: content) {
+                        showsPopover = false
+                    }
+                    .popoverSurface()
+                }
+            }
+        }
+        .help(SessionStatePresentation.chipHelp(for: state))
+        .accessibilityLabel(SessionStatePresentation.caption(for: state))
+    }
+}
+
+/// The chip's face: glyph, ask count, short caption, a chevron when it opens.
+struct SessionStatusChipLabel: View {
+    let state: SessionSwitcherPresentation.State
+    let opens: Bool
+
+    var body: some View {
+        let tone = SessionStatePresentation.color(for: state).color
+        HStack(spacing: Spacing.tight) {
+            if let glyph = SessionStatePresentation.glyph(for: state) {
+                Image(systemName: glyph)
+                    .font(.system(size: IconSize.chevron, weight: .semibold))
+                    .foregroundStyle(tone)
+                if state.kind == .working || (state.kind == .background && state.openAsks > 0) {
+                    Text("\(state.openAsks)")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(tone)
+                }
+            }
+            if state.watchIssue != nil {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+            Text(SessionStatePresentation.shortCaption(for: state))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if opens {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: IconSize.chevron, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize()
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+    }
+}
+
+/// The chip's popover: the full caption, then each part of the state with
+/// where it leads — the Workchat for background work, the ask, the
+/// sub-session.
+struct SessionStatusPopover: View {
+    @Bindable var vm: WorkbenchesViewModel
+    let project: Workbench
+    let sessionID: Int64
+    let content: SessionStatusPopoverPresentation.Content
+    let dismiss: () -> Void
+
+    /// The session's running agents by name, read from its live feed when
+    /// the popover opens; empty until then (the count line shows).
+    @State var agents: [SessionStatusPopoverPresentation.Agent] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.regular) {
+            Text(content.caption).font(.callout.weight(.semibold))
+            if let error = content.error {
+                section("Error") {
+                    Text(error).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    if let failedAt = content.failedAt {
+                        Text("Stopped at \(failedAt.formatted(date: .omitted, time: .shortened))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let issue = content.watchIssue {
+                section("Not watched") {
+                    Text(issue).font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let background = content.background {
+                section("In the background") {
+                    ForEach(agents) { agent in
+                        HStack(spacing: Spacing.small) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(agent.name).lineLimit(1).truncationMode(.tail)
+                                if let doing = agent.doing {
+                                    Text(doing)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                }
+                            }
+                            Spacer(minLength: Spacing.regular)
+                            if let startedAt = agent.startedAt {
+                                Text(startedAt, style: .relative)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                            }
+                        }
+                        .font(.caption)
+                    }
+                    row(background, action: "Show in Workchat") {
+                        Task { await vm.showWorkchat(sessionID: sessionID, projectID: project.id) }
+                    }
+                }
+            }
+            if !content.asks.isEmpty {
+                section("Waiting for you") {
+                    ForEach(content.asks, id: \.id) { ask in
+                        row("#\(ask.id) \(ask.title)", action: "Open") {
+                            Task { await vm.showAsk(ask.id, projectID: project.id) }
+                        }
+                    }
+                }
+            }
+            if !content.children.isEmpty {
+                section("Sub-sessions") {
+                    ForEach(content.children, id: \.id) { child in
+                        HStack(spacing: Spacing.small) {
+                            SessionLiveDot(state: child.state)
+                            Text(child.title).lineLimit(1).truncationMode(.middle)
+                            SessionStateLabel(state: child.state).layoutPriority(-1)
+                            Spacer(minLength: Spacing.regular)
+                            Button("Go to") {
+                                dismiss()
+                                Task { await vm.goToChildSession(id: child.id, projectID: project.id) }
+                            }
+                            .buttonStyle(.kitQuiet)
+                            .fixedSize()
+                        }
+                        .font(.caption)
+                    }
+                }
+            }
+        }
+        .padding(Spacing.medium)
+        .frame(width: 320, alignment: .leading)
+        .task(id: content.background != nil) {
+            if content.background == nil {
+                agents = []
+            } else {
+                agents = await vm.backgroundAgents(sessionID: sessionID)
+            }
+        }
+    }
+
+    private func section(_ title: String, @ViewBuilder rows: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            Text(title.uppercased())
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            rows()
+        }
+    }
+
+    private func row(_ text: String, action title: String, perform: @escaping () -> Void) -> some View {
+        HStack(spacing: Spacing.small) {
+            Text(text).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: Spacing.regular)
+            Button(title) {
+                dismiss()
+                perform()
+            }
+            .buttonStyle(.kitQuiet)
+            .fixedSize()
+        }
+        .font(.caption)
+    }
+}

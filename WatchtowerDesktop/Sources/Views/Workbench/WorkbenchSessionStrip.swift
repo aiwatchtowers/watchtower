@@ -2,11 +2,13 @@ import SwiftUI
 import WatchtowerCore
 
 /// The slim bar on top of every pane of a session — its terminal, Workchat,
-/// report or Branch review (spec 2026-10-20-workbench-header §2): `session ▾`,
-/// the place and branch crumbs, one Terminal/Workchat button, Report, Review,
-/// and in a split expand and close. Each strip acts on its own pane and
-/// session (call 8); the crumbs show only on the strip whose session sets
-/// the page's code root (call 9); no pane picker (call 10).
+/// report or Branch review (spec 2026-10-20-workbench-header §2, compacted by
+/// spec 2026-12-09-workbench-header-compact): `session ▾`, the status chip,
+/// the folder chip, one Terminal/Workchat button, Report, Review, and in a
+/// split expand and close. Each strip acts on its own pane and session
+/// (call 8); the folder chip opens the branch popover only on the strip
+/// whose session sets the page's code root (call 9); no pane picker
+/// (call 10).
 struct WorkbenchSessionStrip: View {
     @Bindable var vm: WorkbenchesViewModel
     let project: Workbench
@@ -17,20 +19,26 @@ struct WorkbenchSessionStrip: View {
 
     var body: some View {
         KitPaneStrip {
+            // The name gets the room first and truncates last (spec
+            // 2026-12-09 workbench-header-compact §1).
             WorkbenchSessionsMenu(vm: vm, project: project, slot: pane)
-            if vm.crumbsPane(projectID: project.id) == pane {
-                // On a bench of several folders the session's folder leads (§6.5).
-                SessionFolderCrumb(vm: vm, project: project, sessionID: sessionID)
-                WorkbenchPlaceCrumb(vm: vm, project: project)
-                WorkbenchBranchCrumb(vm: vm, project: project)
+                .layoutPriority(2)
+            if let session = vm.session(sessionID, projectID: project.id) {
+                SessionStatusChip(vm: vm, project: project, session: session)
+                    .layoutPriority(1)
             }
+            // Every strip names its folder; the strip whose session sets
+            // the page's code root opens the branch popover from it (§2).
+            WorkbenchFolderChip(vm: vm, project: project, sessionID: sessionID,
+                                ownsCodeRoot: vm.crumbsPane(projectID: project.id) == pane)
         } trailing: {
             SessionFromParentLink(vm: vm, projectID: project.id, sessionID: sessionID)
                 .layoutPriority(-1)
             if let watchman = vm.watchman, vm.session(sessionID, projectID: project.id)?.kind.isAgent == true {
                 // Only an agent session can be handed over (the CLI refuses a shell).
-                WatchmanArmControl(center: watchman, scope: .session(sessionID), workbench: project.name, style: .strip,
-                                   workbenchID: project.id)
+                // In a split the control is its icon (§4).
+                WatchmanArmControl(center: watchman, scope: .session(sessionID), workbench: project.name,
+                                   style: isSplit ? .stripCompact : .strip, workbenchID: project.id)
             }
             // A shell has no Workchat, report or branch of its own: no mode
             // button, Report or Review (spec 2026-11-27-workbench-shell-session rule 6).
@@ -115,7 +123,8 @@ struct WorkbenchSessionStrip: View {
 /// `● session ▾`: which session a pane shows — in the mode it was last
 /// shown in — or a new one there. The session strip's menu, the only session
 /// switcher on the page (spec 2026-10-20 call 5); its label carries the
-/// session's live dot and state, as the title row's switcher did. The
+/// session's live dot, its state is the strip's status chip (spec
+/// 2026-12-09 workbench-header-compact §3). The
 /// sessions are listed in the panel's order (PROJ-11(b)): the main list,
 /// then every finished one, folded in the panel or not — as Go to… lists them.
 struct WorkbenchSessionsMenu: View {
@@ -148,10 +157,6 @@ struct WorkbenchSessionsMenu: View {
                     SessionLiveDot(state: vm.sessionState(session))
                 }
                 Text(session?.title ?? "Session").lineLimit(1).truncationMode(.middle)
-                if let session {
-                    SessionStateLabel(state: vm.sessionState(session))
-                        .layoutPriority(-1)
-                }
                 Image(systemName: "chevron.down").imageScale(.small)
             }
             .font(.caption)

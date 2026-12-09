@@ -783,6 +783,7 @@ enum DesignShotCatalog {
             + CompanySetupShotFixtures.shots // Company setup screens spec (#1887), design only.
             + MultiFolderShotFixtures.shots // The multi-folder workbench spec's mockups (#2003), design only.
             + WorkbenchShellShotFixtures.shots // The workbench terminal session's states (spec 2026-11-27).
+            + WorkbenchStripChipShotFixtures.shots // The compact session strip's popovers (spec 2026-12-09).
             + BackgroundAIConsentShotFixtures.shots // Background AI consent spec (#1886), design only.
             + WatchmanShotFixtures.shots // Watchman spec (#1824), design only.
             + WatchmanTuningShotFixtures.shots // Watchman tuning spec (#2134), design only.
@@ -854,6 +855,7 @@ enum DesignShotFixtures {
         ClosedAsksShotFixtures.cleanUp()
         WatchmanArmingShotFixture.cleanUp()
         WorkbenchShellShotFixtures.cleanUp()
+        WorkbenchStripChipShotFixtures.cleanUp()
         IPhoneChatShotFixtures.cleanUp()
         WorkchatPolishRealShotFixtures.cleanUp()
         cleanUpIdeaRows()
