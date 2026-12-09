@@ -322,7 +322,11 @@ The workbench.md merge paragraph (PROJ-24 area, "A merge moves the other bench's
 - **§5(a) the twin's choice is matched case-insensitively when exactly one option folds equal to it,
   and stored in the option's spelling:** agent. Today the same choice fails every attempt and parks.
   Two fold-equal options stay a bad reply.
-- **§3 the model input stays byte-identical, so there is no prompt version bump:** agent.
+- **§3 the model input keeps its content, so there is no prompt version bump:** agent. For asks it is
+  byte-identical. For `review_code` the fact moves from after the first line ("A coding session
+  finished…") to the top of the situation (`ModelSituation` = Fact, a blank line, Situation): the same
+  content, kept first so the clip can never drop it; the template is unchanged, so the version stays
+  (ruled in the final review of #2727).
 - **§5(b) reword the line instead of locking:** agent. The window cannot be closed across a terminal
   write.
 - **One PR into main, through the umbrella branch `feature/2727-watchman-held-handover` with
