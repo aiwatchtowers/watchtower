@@ -214,8 +214,9 @@ const answeredAtLayout = "2006-01-02T15:04:05Z"
 // Answer is OwnerAskQueries.answer plus delivery: one transaction with the
 // guarded write (status open, not hidden in the spec review's author loop),
 // then the marks and Also when it changed the row; the line is delivered
-// after the commit. A loser (answered meanwhile on the Mac, withdrawn,
-// superseded) writes nothing and types nothing.
+// after the commit, to the session the row names at the write (re-read in
+// the transaction, not the caller's copy). A loser (answered meanwhile on
+// the Mac, withdrawn, superseded) writes nothing and types nothing.
 func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) {
 	encoded, err := EncodeAnswer(r.Answer)
 	if err != nil {
@@ -223,6 +224,10 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 	}
 	at := a.d.Clock().UTC().Format(answeredAtLayout)
 	stored := false
+	// The session the row names at the write: a stall restart may have
+	// carried the ask to its replacement after the caller read it (spec
+	// 2026-12-08-watchman-held-handover §1).
+	var session sql.NullInt64
 	err = a.d.DB.WithTx(func(tx *sql.Tx) error {
 		// Not cancelled by ctx: an answer cut by the caller's timeout may
 		// still land (the hub's outcome_unknown), as before the move.
@@ -236,6 +241,9 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 		}
 		n, err := res.RowsAffected()
 		if err != nil || n != 1 {
+			return err
+		}
+		if err := tx.QueryRow(`SELECT session_id FROM owner_asks WHERE id = ?`, r.Ask.ID).Scan(&session); err != nil {
 			return err
 		}
 		if err := writeMarks(tx, r.Ask.ID, r.Marks, at); err != nil {
@@ -255,7 +263,9 @@ func (a *Answerer) Answer(ctx context.Context, r AnswerRequest) (Result, error) 
 	if !stored {
 		return Result{}, nil
 	}
-	return Result{Stored: true, Delivery: a.deliverAnswer(ctx, r.Ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
+	ask := *r.Ask
+	ask.SessionID = session
+	return Result{Stored: true, Delivery: a.deliverAnswer(ctx, &ask, asks.DeliveryLine(r.Ask.ID, r.Ask.Kind, r.Answer))}, nil
 }
 
 // writeMarks upserts the answer's spec review marks (an empty UpdatedAt is

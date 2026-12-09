@@ -1153,7 +1153,9 @@ func TestTwin_ReviewOwnerChoiceOnlyWithContractFact(t *testing.T) {
 	})
 	t.Run("review_code: the fact is redacted as the situation is", func(t *testing.T) {
 		// The fact left the Redact-ed situation; it is redacted on its own, so
-		// the model sees the bytes it saw before (fix round 1 of #2727).
+		// the model reads it redacted as before (fix round 1 of #2727) — the
+		// same content, now at the top of the situation rather than after its
+		// first line.
 		e := newReviewEnv(t)
 		e.place.Paths = []string{"docs/inventory/token=Abc123def456ghi.md"} // leak-check:allow
 		e.queueReview()
