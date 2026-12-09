@@ -100,8 +100,9 @@ public struct ChatComposerField: View {
     /// ⌥↓ in the Mac's field (the Workchat steps list), asked when the key goes down: true = handled; false or
     /// nil = the key does what it always did.
     var onOptionArrowDown: (() -> Bool)?
-    /// The phone's paperclip: opens its attachment menu (the files come back through the shell, not `onAttachFiles`).
-    var onAttachMenu: (() -> Void)?
+    /// The phone's + left of the field: the shell's own menu (the files come back through the shell, not
+    /// `onAttachFiles`).
+    var attachButton: AnyView?
 
     @Environment(\.chatUIStyle) private var style
     @Environment(\.chatComposerServices) private var services
@@ -158,10 +159,10 @@ public struct ChatComposerField: View {
         self.onOptionArrowDown = onOptionArrowDown
     }
 
-    /// The same field whose paperclip opens the shell's own attachment menu (the phone).
-    func attachMenu(_ action: (() -> Void)?) -> Self {
+    /// The same field with the shell's own attach button left of it (the phone's +).
+    func attachButton(_ button: AnyView?) -> Self {
         var copy = self
-        copy.onAttachMenu = action
+        copy.attachButton = button
         return copy
     }
 
@@ -216,8 +217,8 @@ public struct ChatComposerField: View {
                         pick()
                     }
                 }
-            } else if let onAttachMenu {
-                ComposerAttachButton(help: attachHelp, action: onAttachMenu)
+            } else if let attachButton {
+                attachButton
             }
             dictated(style.composerFieldBackground(AnyView(input)))
             switch buttonMode {

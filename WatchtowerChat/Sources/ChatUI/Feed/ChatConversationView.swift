@@ -8,7 +8,8 @@ public struct ChatConversationView: View {
     let conversation: ChatConversationModel
     let composer: ChatComposerModel
     let partActions: ChatPartActions
-    var onAttach: (() -> Void)?
+    var attachButton: AnyView?
+    var onPasteData: ((Data, String) async -> Bool)?
     var composerFiles: ChatComposerShellFiles?
     var focusMessageID: Int64?
     var routing: ChatRoutingModel?
@@ -16,22 +17,22 @@ public struct ChatConversationView: View {
     public init(
         conversation: ChatConversationModel,
         composer: ChatComposerModel,
-        partActions: ChatPartActions,
-        onAttach: (() -> Void)? = nil
+        partActions: ChatPartActions
     ) {
         self.conversation = conversation
         self.composer = composer
         self.partActions = partActions
-        self.onAttach = onAttach
     }
 
-    /// With the shell's own files in the composer's chips (`ChatComposerView.shellFiles`), a message to show first
-    /// (a search hit: the feed pages back to it and scrolls to it) and the routing pill.
+    /// With the shell's attach button and pasted files (the phone's + and pasted images), the shell's own files in the
+    /// composer's chips (`ChatComposerView.shellFiles`), a message to show first (a search hit: the feed pages back to
+    /// it and scrolls to it) and the routing pill.
     public init(
         conversation: ChatConversationModel,
         composer: ChatComposerModel,
         partActions: ChatPartActions,
-        onAttach: (() -> Void)?,
+        attachButton: AnyView?,
+        onPasteData: ((Data, String) async -> Bool)?,
         composerFiles: ChatComposerShellFiles?,
         focusMessageID: Int64?,
         routing: ChatRoutingModel? = nil
@@ -39,7 +40,8 @@ public struct ChatConversationView: View {
         self.conversation = conversation
         self.composer = composer
         self.partActions = partActions
-        self.onAttach = onAttach
+        self.attachButton = attachButton
+        self.onPasteData = onPasteData
         self.composerFiles = composerFiles
         self.focusMessageID = focusMessageID
         self.routing = routing
@@ -49,7 +51,8 @@ public struct ChatConversationView: View {
         VStack(spacing: 0) {
             ChatFeedView(messages: conversation.messages, context: feedContext)
             ChatComposerView(model: composer, field: ChatComposerFieldConfig(placeholder: composer.placeholder),
-                             onAttach: onAttach, routing: routing, shellFiles: composerFiles)
+                             attachButton: attachButton, routing: routing, onPasteData: onPasteData,
+                             shellFiles: composerFiles)
         }
         .onAppear {
             if let focusMessageID { conversation.focusMessageID = focusMessageID }
