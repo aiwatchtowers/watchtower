@@ -174,9 +174,9 @@ func (db *DB) WatchmanSessionExists(id int64) (bool, error) {
 // finished with summary at `at` (it leaves the armed list, its handovers
 // settled — those held for the finish first moved to an existing
 // replacement, moveHeldHandoversTx) and its owed-restart marker cleared. A
-// replacement the owner deleted meanwhile is not recreated: the old session is only ended. The
-// folder is resolved on disk before the transaction and re-read inside it;
-// one that changed in between, a claim that cannot be marked, or any failure
+// replacement the owner deleted meanwhile is not recreated: the old session
+// is only ended. The folder is resolved on disk before the transaction and
+// re-read inside it; one that changed in between, a claim that cannot be marked, or any failure
 // rolls everything back, the marker staying so the next tick retries.
 func (db *DB) CompleteWatchmanRestart(oldID, newID int64, summary string, at time.Time) error {
 	dir, exists, err := db.watchmanSessionFolder(newID)
