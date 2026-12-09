@@ -14,7 +14,8 @@ public struct WorkbenchUploadPayload: Codable, Equatable, Sendable {
     /// The plain name prefix; the hub answers under the same name.
     public static let recordNamePrefix = "wbupload-"
 
-    /// Client-generated upload id (a UUID string on the phone).
+    /// Client-generated upload id (a UUID string on the phone), stored lowercased: the hub takes lowercase ids only,
+    /// so two ids never name one file on a case-insensitive volume.
     public let uploadID: String
     public let workbenchID: Int64
     public let name: String
@@ -53,7 +54,7 @@ public struct WorkbenchUploadPayload: Codable, Equatable, Sendable {
         deviceID: String? = nil,
         hubID: String? = nil
     ) {
-        self.uploadID = uploadID
+        self.uploadID = uploadID.lowercased()
         self.workbenchID = workbenchID
         self.name = name
         self.mime = mime

@@ -135,6 +135,9 @@ func TestWorkbenchUploadRefusals(t *testing.T) {
 		"huge chunks": {edit: func(in *actions.WorkbenchUploadIntake) {
 			in.Descriptor.Header.ChunkSize, in.Descriptor.Header.ChunkCount = 1<<30, 1
 		}, reason: reasonNotFound},
+		"tiny chunks": {edit: func(in *actions.WorkbenchUploadIntake) {
+			in.Descriptor.Header.ChunkSize, in.Descriptor.Header.ChunkCount = 1, 1<<20
+		}, reason: reasonNotFound},
 		"no uploads dir": {edit: func(*actions.WorkbenchUploadIntake) {}, noDir: true, reason: reasonWriteFailed},
 	} {
 		t.Run(name, func(t *testing.T) {

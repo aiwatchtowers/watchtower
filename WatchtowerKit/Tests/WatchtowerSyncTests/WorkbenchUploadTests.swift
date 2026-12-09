@@ -46,4 +46,13 @@ final class WorkbenchUploadTests: XCTestCase {
         XCTAssertEqual(record.kind, "workbench_upload")
         XCTAssertEqual(record.zone, .relay)
     }
+
+    func testAnUppercaseIDIsStoredLowercased() throws {
+        let id = "8F1C2B3A-0000-4000-8000-0000000000AA"
+        let payload = WorkbenchUploadPayload(uploadID: id, workbenchID: 7, name: "a.png", mime: "image/png", size: 1)
+        XCTAssertEqual(payload.uploadID, id.lowercased())
+        let record = try CloudRecordFactory.record(for: payload, modifiedAt: Date(timeIntervalSince1970: 0),
+                                                   assetFileURL: nil)
+        XCTAssertEqual(record.recordName, "wbupload-" + id.lowercased())
+    }
 }

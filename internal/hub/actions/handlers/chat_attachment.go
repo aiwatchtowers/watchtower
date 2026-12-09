@@ -83,7 +83,8 @@ func (h *Handlers) openChatFile(ctx context.Context, c *ChatDeps, in actions.Cha
 // .<id>.sealed and opens it in memory; the sealed copy is removed either way
 // (a crash leaves it to SweepRecordingTemps). dirGone is logged when dir
 // cannot be made. A descriptor whose chunk layout could hold more than
-// maxPlain (plus one chunk of rounding) is refused before anything is
+// maxPlain (plus one chunk of rounding), or whose chunks are so small that
+// their tags would bloat the sealed file, is refused before anything is
 // downloaded: the sealed file is read whole into memory.
 func openSealedUpload(ctx context.Context, dirGone, dir, id string, download func(context.Context, string) error,
 	d secure.AssetDescriptor, maxPlain int64,
@@ -92,7 +93,7 @@ func openSealedUpload(ctx context.Context, dirGone, dir, id string, download fun
 		out := failed(reason, msg)
 		return &out
 	}
-	if h := d.Header; h.ChunkSize == 0 || h.ChunkSize > maxUploadChunk ||
+	if h := d.Header; h.ChunkSize < minUploadChunk || h.ChunkSize > maxUploadChunk ||
 		uint64(h.ChunkCount)*uint64(h.ChunkSize) > uint64(maxPlain)+uint64(h.ChunkSize) {
 		return nil, fail(reasonNotFound, chatFileMissingMessage)
 	}
@@ -125,8 +126,13 @@ func openSealedUpload(ctx context.Context, dirGone, dir, id string, download fun
 	return data, nil
 }
 
-// maxUploadChunk caps an upload's chunk size (the phone seals 1 MiB chunks).
-const maxUploadChunk = 4 << 20
+// An upload's chunk size stays within [minUploadChunk, maxUploadChunk] (the
+// phone seals 1 MiB chunks): the floor keeps the per-chunk tag overhead of
+// the sealed file small, the ceiling keeps the one-chunk rounding small.
+const (
+	minUploadChunk = 1 << 10
+	maxUploadChunk = 4 << 20
+)
 
 // declaredLimit is the limit of the kind the phone declared (the file is not
 // opened when it is over every limit).
