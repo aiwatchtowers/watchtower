@@ -9,8 +9,7 @@ import WatchtowerSync
 /// "No target — describe the task" (#1189): New Session on the Mac, with the
 /// owner's task as the first message. A target that already has a session offers
 /// Open it or Start a new one. Once sent, the sheet follows the Mac:
-/// Sent to your Mac → Mac picked it up → Starting <agent> → Open
-/// session. The progress lives in `SessionStarter`, so the sheet can be
+/// Sent to your tower → Starting <agent> → Open session. The progress lives in `SessionStarter`, so the sheet can be
 /// left and reopened.
 struct StartSessionSheet: View {
     @Environment(AppEnvironment.self) private var env

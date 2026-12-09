@@ -49,7 +49,7 @@ since: 0.28.0
 action: nav:projects
 -->
 
-The **Meaning** step opens with **In short**: three to five lines on what the document builds, for whom and why. Below them its key points, grouped as **Goals**, **Key decisions**, **What changes for you**, **Not in scope** and **Risks**. Click a point to see the passage it comes from, with **Read the spec** and **Discuss**.
+The **Summary** step opens with **In short**: three to five lines on what the document builds, for whom and why. Below them its key points, grouped as **Goals**, **Key decisions**, **What changes for you**, **Not in scope** and **Risks**. Click a point to see the passage it comes from, with **Read the spec** and **Discuss**.
 
 ### Discuss a finding
 <!-- learn
@@ -68,6 +68,20 @@ action: nav:projects
 3. Decide with the card's buttons. **Fix** sends the finding to the agent. On a card with a thread, its comment field fills with the assistant's conclusion, which also appears in the thread; edit it or clear it. **Skip** or **Not useful** drops a finding the thread showed does not hold.
 4. Press **Save**, or just send your answer: text left in an open comment field goes with it, and an empty field sends the finding as it is. Closing the drawer or opening another ask keeps the text until you quit the app. If a comment cannot be saved, nothing is sent and your text stays in the field.
 
+### Discuss a chapter or the document
+<!-- learn
+id: spec-review-discuss-chapter
+title: Ask about a chapter or the document
+text: Press **Discuss** by a chapter heading, or **Discuss the document** on Summary, to ask about the whole text.
+area: development
+level: next
+kind: feature
+since: next
+action: nav:projects
+-->
+
+Press **Discuss** next to a chapter heading (**Ask about this chapter**), or **Discuss the document** on **Summary** (**Ask about the document**), to ask about more than one finding. The thread works like a finding's: the assistant can propose a finding and **Add to review** puts it in its chapter. The document thread works even when the reviewer produced no result; a chapter thread needs one.
+
 Press **Hide** to fold the thread. A folded card shows **thread · N**, and the thread is still there when you reopen the ask.
 
 ## When it's empty or wrong
@@ -75,7 +89,7 @@ Press **Hide** to fold the thread. A folded card shows **thread · N**, and the 
 - **No Discuss button.** The ask is still hidden in the agent's loop, so there is nothing to open yet. Use **Show Now** under **Reviewer and author** to open the review early.
 - **"Couldn't draft a conclusion" under Fix.** The assistant did not answer within 30 seconds. **Fix** is already marked: type your own comment, or send the finding as it is.
 - **The author's session has ended: the question was not sent.** The agent's session is gone. The assistant answers without it.
-- **"From the previous run: you can read this thread, but it takes no new messages."** A re-run of the reviewer dropped that finding. The thread stays readable, and **Wrap-up** lists it under **From the previous run** even if you never marked the finding.
+- **"From the previous run: you can read this thread, but it takes no new messages."** A re-run of the reviewer dropped that finding. The thread stays readable, and **Answer** lists it under **From the previous run** even if you never marked the finding.
 - **A reply waits.** Embedded assistants run three replies at a time across the app; yours starts when one ends.
 - **On the iPhone** there are no threads and no short version. Open the review on the Mac.
 

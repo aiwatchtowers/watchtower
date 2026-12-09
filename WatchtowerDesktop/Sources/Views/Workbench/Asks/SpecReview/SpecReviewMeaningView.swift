@@ -23,14 +23,34 @@ struct SpecReviewMeaningView<AskContext: View>: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Spacing.large) {
                 askContext()
-                if !result.brief.isEmpty || !result.theses.isEmpty {
-                    // The summary leads (spec 2026-11-08 §4).
-                    SpecReviewSummaryView(
-                        brief: result.brief,
-                        theses: result.theses,
-                        onDiscuss: threads.map { threads in { threads.open($0.key) } },
-                        onReadSpec: onReadSpec.map { read in { _ in read() } }
-                    )
+                let hasSummary = !result.brief.isEmpty || !result.theses.isEmpty
+                if hasSummary || threads != nil {
+                    VStack(alignment: .leading, spacing: Spacing.medium) {
+                        // The whole document's thread, on the summary's
+                        // heading (spec 2026-12-08 §4).
+                        SpecReviewPartDiscussHeader(
+                            key: SpecReviewThreadKey.documentKey,
+                            title: "Discuss the document",
+                            placeholder: "Ask about the document",
+                            help: "Ask the assistant about the whole document"
+                        ) {
+                            if hasSummary {
+                                SectionHeader(title: "In short", systemImage: "text.alignleft")
+                            } else {
+                                SectionHeader(title: "The document", systemImage: "doc.text")
+                            }
+                        }
+                        if hasSummary {
+                            // The summary leads (spec 2026-11-08 §4).
+                            SpecReviewSummaryView(
+                                brief: result.brief,
+                                theses: result.theses,
+                                onDiscuss: threads.map { threads in { threads.open($0.key) } },
+                                onReadSpec: onReadSpec.map { read in { _ in read() } },
+                                showsHeader: false
+                            )
+                        }
+                    }
                 }
                 if let idea = result.idea { ideaCard(idea) }
                 if model.showsDecisions { decisionsList }

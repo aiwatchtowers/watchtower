@@ -3,11 +3,11 @@ import WatchtowerCore
 
 /// The spec review screen of a review ask (spec 2026-10-25 §7): the header
 /// (title, the reviewer's state, **Read the spec**, **Re-run reviewer**),
-/// then Meaning → Chapters → Wrap-up over the reviewer's findings, shaped
+/// then Summary → Read by chapter → Answer over the reviewer's findings, shaped
 /// like Deep review. While the reviewer has no result the body is its
 /// status page; **Read the spec** (the classic view) is always one click away.
 /// `askContext` is the ask's own header (summary, focus points, what changed,
-/// its questions), shown on Meaning.
+/// its questions), shown on Summary.
 struct SpecReviewView<AskContext: View>: View {
     let model: SpecReviewModel
     let onReadSpec: () -> Void
@@ -21,12 +21,7 @@ struct SpecReviewView<AskContext: View>: View {
             if model.isLoop {
                 loopBody
             } else if let result = SpecReviewPresentation.reviewedResult(model.row) {
-                ReviewPhasePicker(
-                    phase: Binding(get: { model.phase }, set: { model.phase = $0 }),
-                    progress: SpecReviewPresentation.progressLine(model)
-                )
-                .padding(.horizontal, Spacing.medium)
-                .padding(.bottom, Spacing.regular)
+                stepPicker(loop: false, trailing: SpecReviewPresentation.progressLine(model))
                 Divider()
                 phaseBody(result)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -64,25 +59,14 @@ struct SpecReviewView<AskContext: View>: View {
         }
     }
 
-    /// A finished author loop (spec 2026-10-26 §6): **Decide** (the
-    /// disputes, the author's fixes, Approve) first, then Meaning and the
+    /// A finished author loop (spec 2026-10-26 §6): **Answer** (the
+    /// disputes, the author's fixes, Approve) first, then Summary and the
     /// chapters to read, with no marks. Without a readable result there is
-    /// only Decide.
+    /// only Answer.
     @ViewBuilder
     private var loopBody: some View {
         if let result = SpecReviewPresentation.reviewedResult(model.row) {
-            HStack(spacing: Spacing.cozy) {
-                KitSegmentedPicker(
-                    title: "Phase",
-                    selection: Binding(get: { model.phase }, set: { model.phase = $0 }),
-                    segments: SpecReviewPresentation.loopPhases.map { KitSegment(value: $0.phase, title: $0.title) }
-                )
-                if let line = model.row.flatMap(SpecReviewSummary.loopLine) {
-                    Text(line).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            .padding(.horizontal, Spacing.medium)
-            .padding(.bottom, Spacing.regular)
+            stepPicker(loop: true, trailing: model.row.flatMap(SpecReviewSummary.loopLine))
             Divider()
             Group {
                 switch model.phase {
@@ -98,6 +82,27 @@ struct SpecReviewView<AskContext: View>: View {
             SpecReviewLoopView(model: model)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// The step picker with its progress line beside it, in the plain flow
+    /// and in a finished loop alike (only the step order differs).
+    private func stepPicker(loop: Bool, trailing: String?) -> some View {
+        HStack(spacing: Spacing.cozy) {
+            KitSegmentedPicker(
+                title: "Step",
+                selection: Binding(get: { model.phase }, set: { model.phase = $0 }),
+                segments: SpecReviewPresentation.phases(loop: loop).map { KitSegment(value: $0.phase, title: $0.title) }
+            )
+            if let trailing {
+                Text(trailing)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, Spacing.medium)
+        .padding(.bottom, Spacing.regular)
     }
 
     @ViewBuilder
@@ -116,8 +121,8 @@ extension SpecReviewView where AskContext == EmptyView {
     }
 }
 
-/// The way forward at the foot of a step, as in Deep review: Meaning →
-/// Chapters, Chapters → Wrap-up.
+/// The way forward at the foot of a step, as in Deep review: Summary →
+/// Read by chapter → Answer.
 struct SpecReviewNextStepButton: View {
     let model: SpecReviewModel
 
@@ -200,7 +205,7 @@ enum SpecReviewPresentation {
         return row.result
     }
 
-    /// The loop screen's **Go to Meaning** button: only when the ask has
+    /// The loop screen's **Go to Summary** button: only when the ask has
     /// questions and Meaning exists — a reviewed result to show it from
     /// (a loop whose reviewer failed has none, and the button would do
     /// nothing).
@@ -340,6 +345,57 @@ enum SpecReviewPresentation {
         return ranked.map { ($0, counts[$0] ?? 0) }
     }
 
+    /// A note that is only a reference ("D4.", "ask #12", "#7") says nothing
+    /// the source quote's label cannot: it is hidden and its id returned.
+    static func reviewerNote(_ note: String) -> (shown: String?, refLabel: String?) {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return (nil, nil) }
+        let pattern = #"^(D\d+|ask #\d+|#\d+)\.?$"#
+        guard trimmed.range(of: pattern, options: .regularExpression) != nil else { return (note, nil) }
+        return (nil, trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed)
+    }
+
+    /// The quotes a card shows, source first, then the document's words (the
+    /// anchor's), the latter only when they differ. A source equal to the
+    /// anchor is dropped and its label goes on the kept quote; an agreement
+    /// with no anchor shows the source alone. An id-only reviewer note ("D4")
+    /// rides on the source's label, unless that label already carries it.
+    static func cardQuotes(for finding: SpecReviewChapterFinding) -> [(label: String, quote: String)] {
+        let ref = reviewerNote(finding.reviewerNote).refLabel
+        func labelled(_ label: String) -> String {
+            guard let ref, !endsWithToken(label, ref) else { return label }
+            return "\(label) · \(ref)"
+        }
+        var anchor: (label: String, quote: String)?
+        if let a = finding.anchor, !a.quote.isEmpty {
+            anchor = (a.heading.isEmpty ? "The document says" : "The document says · \(a.heading)", a.quote)
+        }
+        if let source = finding.sourceQuote, !source.quote.isEmpty {
+            if let anchor, anchor.quote != source.quote {
+                return [(labelled(source.label), source.quote), anchor]
+            }
+            return [(labelled(source.label), anchor?.quote ?? source.quote)]
+        }
+        return anchor.map { [(labelled($0.label), $0.quote)] } ?? []
+    }
+
+    /// True when `label` ends with `token` as a whole word: the character
+    /// before it is whitespace, or the label is the token ("RAID4" has no "D4").
+    private static func endsWithToken(_ label: String, _ token: String) -> Bool {
+        guard label.hasSuffix(token) else { return false }
+        let head = label.dropLast(token.count)
+        return head.isEmpty || head.last?.isWhitespace == true
+    }
+
+    /// The compact row's first button: Discuss opens a thread; where the
+    /// screen has none it is Comment, as on the card's own controls.
+    static func discussTitle(hasThreads: Bool) -> String { hasThreads ? "Discuss" : "Comment" }
+
+    /// An As agreed finding is one row, not a card.
+    static func isCompact(_ finding: SpecReviewChapterFinding) -> Bool {
+        cardKind(for: finding) == .asAgreed
+    }
+
     /// The label over an agreement's source quote. Only the owner's own
     /// words are "What you said"; anything else is named by where it came from.
     static func sourceLabel(_ source: SpecReviewResult.Source) -> String {
@@ -390,24 +446,19 @@ enum SpecReviewPresentation {
         return "\(viewed)/\(chapters.count) chapters viewed · \(marks)"
     }
 
-    /// A finished loop's steps: Decide (the `.wrapup` slot) first, then
-    /// Meaning and Chapters to read.
-    static let loopPhases: [(phase: ReviewPhase, title: String)] = [
-        (.wrapup, "1 Decide"), (.meaning, "2 Meaning"), (.chapters, "3 Chapters")
-    ]
+    /// The steps of the screen: Summary, Read by chapter, Answer. A finished
+    /// loop opens on Answer (the `.wrapup` slot), then Summary and chapters.
+    static func phases(loop: Bool) -> [(phase: ReviewPhase, title: String)] {
+        loop
+            ? [(.wrapup, "1 Answer"), (.meaning, "2 Summary"), (.chapters, "3 Read by chapter")]
+            : [(.meaning, "1 Summary"), (.chapters, "2 Read by chapter"), (.wrapup, "3 Answer")]
+    }
 
     static func nextStep(_ phase: ReviewPhase, loop: Bool = false) -> (phase: ReviewPhase, title: String)? {
-        if loop {
-            switch phase {
-            case .meaning: return (.chapters, "Next: Chapters →")
-            case .chapters: return (.wrapup, "Back to Decide →")
-            case .wrapup: return nil
-            }
-        }
         switch phase {
-        case .meaning: return (.chapters, "Next: Chapters →")
-        case .chapters: return (.wrapup, "Next: Wrap-up →")
-        case .wrapup: return nil
+        case .meaning: (.chapters, "Next: Read by chapter →")
+        case .chapters: loop ? (.wrapup, "Back to Answer →") : (.wrapup, "Next: Answer →")
+        case .wrapup: nil
         }
     }
 

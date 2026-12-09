@@ -379,6 +379,35 @@ final class WorkbenchesViewModelFoldersTests: XCTestCase {
         vm.stopGitWatching(projectID: bench)
     }
 
+    /// The strip's folder chip names the root its branch menu acts on (spec
+    /// 2026-12-09 workbench-header-compact §2): a FILES-selected root in
+    /// another bench folder is named, never the session's own folder.
+    func testFolderChipNamesTheRootItsMenuActsOn() async throws {
+        let hub = try addFolder("/tmp/acme-hub", name: "hub", position: 1)
+        let session = try await pool.write { [bench] db in
+            try TerminalSessionQueries.create(db, .init(
+                projectID: bench, kind: .claude, title: "s", folderPath: "/tmp/acme-app",
+                claudeSessionID: UUID().uuidString.lowercased()
+            ))
+        }
+        let vm = makeVM(runner([.init(id: hub, path: "/tmp/acme-hub", branch: "feature/hub")]))
+        let project = try project()
+        await vm.reload()
+        _ = await vm.loadSessions(projectID: bench)
+        let hubRoot = try vm.folderRoot(XCTUnwrap(vm.benchFolders[bench]?.folder(hub)))
+        var layout = WorkspaceLayout.default
+        layout.primary = .session(session.id)
+        vm.setLayout(layout, projectID: bench)
+
+        let own = vm.stripFolderName(sessionID: session.id, project: project)
+        XCTAssertNotEqual(own, "hub")
+        XCTAssertEqual(vm.folderChipName(sessionID: session.id, project: project,
+                                         actingOn: vm.activeCodeRoot(project: project)), own)
+        vm.selectFilesRoot(hubRoot, project: project)
+        XCTAssertEqual(vm.folderChipName(sessionID: session.id, project: project,
+                                         actingOn: vm.activeCodeRoot(project: project)), "hub")
+    }
+
     // MARK: - Git per folder
 
     func testEachRootPollsItsOwnStatus() async throws {

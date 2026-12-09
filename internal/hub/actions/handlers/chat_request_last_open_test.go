@@ -1,0 +1,172 @@
+package handlers
+
+import (
+	"bytes"
+	"encoding/json"
+	"log"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"watchtower/internal/hub/wire"
+)
+
+// captureLog collects the standard logger's output until the test ends.
+func captureLog(t *testing.T) func() string {
+	t.Helper()
+	var mu sync.Mutex
+	var buf bytes.Buffer
+	prev, flags := log.Writer(), log.Flags()
+	log.SetOutput(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.Write(p)
+	}))
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(flags) })
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.String()
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// The phone's last open (the Kit's golden request) rides on the watch the
+// request opens; a malformed one is dropped, logged once per class, and the
+// request still opens its watch.
+func TestChatRequestLastOpenLoggedAndMalformedDropped(t *testing.T) {
+	logged := captureLog(t)
+	raw, err := os.ReadFile("../../../../WatchtowerKit/Tests/Fixtures/workbench/session_chat_request_last_open.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var params map[string]any
+	if err := json.Unmarshal(raw, &params); err != nil {
+		t.Fatal(err)
+	}
+	r := newReqEnv(t)
+	r.windows.published[7] = true
+	wantOutcome(t, r.chat(7, params, 0), wire.StatusApplied, "")
+	w := r.watches.Active(r.now)
+	if len(w) != 1 || w[0].LastOpen == nil {
+		t.Fatalf("watches %+v, want one carrying last_open", w)
+	}
+	got, want := *w[0].LastOpen, ChatOpenTiming{
+		TapToRecordMS: ptr64(640), DecodeMS: ptr64(14), FirstFrameMS: ptr64(930), AbandonedMS: ptr64(2100), Source: "replica",
+	}
+	if !equalTiming(got, want) {
+		t.Fatalf("last_open %+v, want the fixture's", got)
+	}
+
+	for name, c := range map[string]struct {
+		lastOpen any
+		class    string
+	}{
+		"text":            {"fast", "not_object"},
+		"list":            {[]int{1}, "not_object"},
+		"negative":        {map[string]any{"tap_to_record_ms": -1}, "bad_number"},
+		"fraction":        {map[string]any{"decode_ms": 1.5}, "bad_number"},
+		"number as text":  {map[string]any{"first_frame_ms": "930"}, "bad_number"},
+		"unknown source":  {map[string]any{"tap_to_record_ms": 5, "source": "cloud"}, "bad_source"},
+		"source a number": {map[string]any{"source": 1}, "bad_source"},
+	} {
+		r := newReqEnv(t)
+		r.windows.published[7] = true
+		for range 2 {
+			wantOutcome(t, r.chat(7, map[string]any{"last_open": c.lastOpen}, 0), wire.StatusApplied, "")
+		}
+		w := r.watches.Active(r.now)
+		if len(w) != 1 || w[0].LastOpen != nil {
+			t.Errorf("%s: watches %+v, want one without last_open", name, w)
+		}
+		if n := strings.Count(logged(), "dropping a malformed last_open ("+c.class+")"); n == 0 {
+			t.Errorf("%s: no %s line", name, c.class)
+		}
+	}
+	// Once per class for one handler set, however many requests.
+	r = newReqEnv(t)
+	r.windows.published[7] = true
+	before := strings.Count(logged(), "(bad_source)")
+	for range 3 {
+		r.chat(7, map[string]any{"last_open": map[string]any{"source": "cloud"}}, 0)
+	}
+	if n := strings.Count(logged(), "(bad_source)") - before; n != 1 {
+		t.Fatalf("bad_source logged %d times, want once", n)
+	}
+	if strings.Contains(logged(), "cloud") {
+		t.Fatal("the log holds the dropped value")
+	}
+
+	// Null, empty and unknown-only values are no last_open and no complaint.
+	r = newReqEnv(t)
+	r.windows.published[7] = true
+	before = strings.Count(logged(), "malformed")
+	for _, v := range []any{nil, map[string]any{}, map[string]any{"newer_field": 3}} {
+		r.now = r.now.Add(ChatWatchLength + time.Second) // each opens a new watch
+		wantOutcome(t, r.chat(7, map[string]any{"last_open": v}, 0), wire.StatusApplied, "")
+		if w := r.watches.Active(r.now); len(w) != 1 || w[0].LastOpen != nil {
+			t.Fatalf("%v: watches %+v", v, w)
+		}
+	}
+	if strings.Count(logged(), "malformed") != before {
+		t.Fatal("an absent last_open was logged as malformed")
+	}
+}
+
+func ptr64(v int64) *int64 { return &v }
+
+func equalTiming(a, b ChatOpenTiming) bool {
+	eq := func(x, y *int64) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	return eq(a.TapToRecordMS, b.TapToRecordMS) && eq(a.DecodeMS, b.DecodeMS) &&
+		eq(a.FirstFrameMS, b.FirstFrameMS) && eq(a.AbandonedMS, b.AbandonedMS) && a.Source == b.Source
+}
+
+// A request that opens no watch (older than the watch, or a hub without
+// watches) still logs the last open it carried: the phone sends it once.
+func TestChatRequestWithoutAWatchLogsItsLastOpen(t *testing.T) {
+	logged := captureLog(t)
+	lastOpen := map[string]any{"tap_to_record_ms": 640, "source": "kept"}
+	want := LastOpenLine + " last_open_tap_to_record_ms=640 last_open_source=kept\n"
+
+	r := newReqEnv(t)
+	r.windows.published[7] = true
+	wantOutcome(t, r.chat(7, map[string]any{"last_open": lastOpen}, ChatWatchLength), wire.StatusApplied, "")
+	if n := len(r.watches.Active(r.now)); n != 0 {
+		t.Fatalf("a stale request opened %d watches", n)
+	}
+	if got := logged(); got != want {
+		t.Fatalf("stale request logged %q, want %q", got, want)
+	}
+
+	r = newReqEnv(t)
+	r.windows.published[7] = true
+	r.h.d.ChatWatches = nil
+	wantOutcome(t, r.chat(7, map[string]any{"last_open": lastOpen}, 0), wire.StatusApplied, "")
+	wantOutcome(t, r.chat(7, nil, ChatWatchLength), wire.StatusApplied, "")
+	if got := logged(); got != want+want {
+		t.Fatalf("no registry logged %q", got)
+	}
+}
+
+// A request for a session outside the published window is refused as
+// before, and the last open it carried is still logged once.
+func TestChatRequestForAnUnknownSessionLogsItsLastOpen(t *testing.T) {
+	logged := captureLog(t)
+	r := newReqEnv(t)
+	got := r.chat(9, map[string]any{"last_open": map[string]any{"tap_to_record_ms": 640, "source": "kept"}}, 0)
+	wantOutcome(t, got, wire.StatusFailed, reasonNotFound)
+	wantMessage(t, got, "unknown_session")
+	if n := len(r.watches.Active(r.now)); n != 0 {
+		t.Fatalf("the refusal opened %d watches", n)
+	}
+	want := LastOpenLine + " last_open_tap_to_record_ms=640 last_open_source=kept\n"
+	if l := logged(); l != want {
+		t.Fatalf("logged %q, want %q", l, want)
+	}
+}
