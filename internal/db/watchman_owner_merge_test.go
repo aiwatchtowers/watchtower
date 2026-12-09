@@ -470,7 +470,12 @@ func TestNoteWatchmanOwnerMergeNotLanded_GarbledCard(t *testing.T) {
 	got := readItem(t, d, it.ID)
 	require.NotNil(t, got.OwnerMergeCard)
 	assert.Equal(t, wmTime(at(6)), got.OwnerMergeCard.NotLandedAt)
+	assert.Equal(t, -1, got.OwnerMergeCard.PR, "pr unknown until the next stamp")
 	assert.Equal(t, none, got.OwnerMergeAsk)
+	// The item may be a PR: settle stays refused until the facts are back.
+	ok, err = d.RequestWatchmanOwnerMergeCheck(it.ID, "settle", at(7))
+	require.NoError(t, err)
+	assert.False(t, ok)
 }
 
 // Settle on a garbled card is refused, not an SQL error.

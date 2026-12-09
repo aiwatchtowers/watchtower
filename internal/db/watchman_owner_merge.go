@@ -53,7 +53,8 @@ const (
 )
 
 // OwnerMergeCard is the facts the owner-merge card shows, as the last pass
-// saw them. PR 0 is a task merging into its umbrella. NotLandedAt is when the
+// saw them. PR 0 is a task merging into its umbrella, -1 unknown (a garbled
+// card NotLanded replaced; the next stamp restores it). NotLandedAt is when the
 // owner's "I merged it" found nothing (RFC3339, "" = never); it is only
 // dropped with the marker.
 type OwnerMergeCard struct {
@@ -198,12 +199,12 @@ func (db *DB) ClearWatchmanOwnerMerge(item int64, lease time.Time) (bool, error)
 // NoteWatchmanOwnerMergeNotLanded records that the owner's "I merged it" found
 // nothing at at, and clears the pending gesture only when it still is served
 // (the token the pass read; the zero value clears nothing). A garbled card is
-// replaced by one holding only not_landed_at (the pass's next stamp fills the
-// facts). It leaves not_before and the state to the pass's following defer.
+// replaced by one holding pr -1 (unknown, so settle stays refused: the item
+// may be a PR) and not_landed_at; the pass's next stamp fills the facts. It leaves not_before and the state to the pass's following defer.
 // False when the lease is gone or the marker is not set.
 func (db *DB) NoteWatchmanOwnerMergeNotLanded(item int64, lease, at time.Time, served OwnerMergeAsk) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET owner_merge_card = CASE WHEN json_valid(owner_merge_card)
-			THEN json_set(owner_merge_card, '$.not_landed_at', ?1) ELSE json_object('not_landed_at', ?1) END,
+			THEN json_set(owner_merge_card, '$.not_landed_at', ?1) ELSE json_object('pr', -1, 'not_landed_at', ?1) END,
 		owner_merge_ask = CASE WHEN `+ownerMergeAskIs+` THEN NULL ELSE owner_merge_ask END,
 		owner_merge_ask_at = CASE WHEN `+ownerMergeAskIs+` THEN NULL ELSE owner_merge_ask_at END
 		WHERE owner_merge_since IS NOT NULL AND owner_merge_card IS NOT NULL AND `+watchmanLeaseHeld,
