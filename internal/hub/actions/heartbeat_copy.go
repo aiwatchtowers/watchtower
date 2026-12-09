@@ -22,7 +22,8 @@ const HeartbeatCopyWriteTimeout = LateEchoWriteTimeout
 
 // CopyHeartbeat writes the heartbeat's stamp at into the mailbox of every
 // linked relay phone (#2771): one record "heartbeat" of kind "heartbeat",
-// sealed hub → phone in the epoch phoneSealer picks, payload
+// sealed hub → phone in the epoch the phone is known to open
+// (Config.HeldEpoch), payload
 // wire.HeartbeatStamp, saved as an upsert (ExpectNone), one save per phone,
 // each bounded by HeartbeatCopyWriteTimeout. The phone reads its mailbox's
 // tail long before the data zone's, so it learns the Mac is alive while it
@@ -34,9 +35,9 @@ const HeartbeatCopyWriteTimeout = LateEchoWriteTimeout
 // transport and CloudKit's shared RelayZone get none (one zone for every
 // phone has no place for a per-phone copy). A paused processor writes
 // nothing, and a pause asked for during the batch (PauseFor waits on the
-// pass lock) stops it before the next phone. A phone not known to hold the
-// epoch its copy would be sealed in (Config.HoldsSealEpoch) is skipped: a
-// record it cannot open yet would hold its relay feed. Each phone's save
+// pass lock) stops it before the next phone. A phone known to open no epoch
+// is skipped, and so is one whose approved epoch leaves retention before
+// the seal: a record it cannot open yet would hold its relay feed. Each phone's save
 // stands alone: a failed one counts in failed and the loop goes on; err is
 // the first failure (nil when every phone was written). A save refused with
 // ErrEntitlementInactive is reported to the switcher, as a queued mailbox
@@ -83,19 +84,10 @@ func (p *Processor) CopyHeartbeat(ctx context.Context, at time.Time) (written, f
 }
 
 // copyHeartbeatTo seals and saves the heartbeat copy into b; wrote is false
-// when b's phone is not known to hold the epoch to seal in (nothing saved).
+// when b's phone is known to open no epoch to seal in (nothing saved).
 func (p *Processor) copyHeartbeatTo(ctx context.Context, b mailbox, payload []byte) (wrote bool, err error) {
-	if p.cfg.HoldsSealEpoch != nil {
-		holds, err := p.cfg.HoldsSealEpoch(b.id.String())
-		if err != nil {
-			return false, fmt.Errorf("actions: the heartbeat copy's epoch: %w", err)
-		}
-		if !holds {
-			return false, nil
-		}
-	}
-	sealer, err := p.phoneSealer(b)
-	if err != nil {
+	sealer, ok, err := p.heartbeatSealer(b)
+	if err != nil || !ok {
 		return false, err
 	}
 	name, err := sealer.WireName(secure.ZoneRelay, heartbeatCopy)
@@ -103,6 +95,9 @@ func (p *Processor) copyHeartbeatTo(ctx context.Context, b mailbox, payload []by
 		return false, fmt.Errorf("actions: the heartbeat copy's name: %w", err)
 	}
 	rec, err := sealer.ToPhone(b.zone, b.id, name, heartbeatCopy, heartbeatCopy, payload)
+	if errors.Is(err, secure.ErrEpochNotAccepted) {
+		return false, nil // the approved epoch left retention since: skip, never another epoch
+	}
 	if err != nil {
 		return false, fmt.Errorf("actions: sealing the heartbeat copy: %w", err)
 	}
@@ -120,4 +115,22 @@ func (p *Processor) copyHeartbeatTo(ctx context.Context, b mailbox, payload []by
 		return false, errors.New("actions: the heartbeat copy was not saved")
 	}
 	return true, nil
+}
+
+// heartbeatSealer is the Sealer for b's heartbeat copy: pinned to the epoch
+// Config.HeldEpoch approved (ok false when it approves none), or, with no
+// HeldEpoch, phoneSealer's.
+func (p *Processor) heartbeatSealer(b mailbox) (sealer *secure.Sealer, ok bool, err error) {
+	if p.cfg.HeldEpoch == nil {
+		sealer, err = p.phoneSealer(b)
+		return sealer, err == nil, err
+	}
+	epoch, ok, err := p.cfg.HeldEpoch(b.id.String())
+	if err != nil {
+		return nil, false, fmt.Errorf("actions: the heartbeat copy's epoch: %w", err)
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	return p.cfg.Sealer.InEpoch(epoch), true, nil
 }

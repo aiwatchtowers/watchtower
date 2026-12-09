@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"watchtower/internal/hub/hubtest"
@@ -24,12 +25,17 @@ type saveLog struct {
 	failZone string
 	failErr  error
 	after    func()
+	block    bool // each save waits for its context to end
 }
 
 func (s *saveLog) Save(ctx context.Context, items []transport.SaveItem) ([]transport.Outcome, error) {
 	s.saves = append(s.saves, items...)
 	if s.after != nil {
 		defer s.after()
+	}
+	if s.block {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
 	for _, it := range items {
 		if it.Record.Zone() == s.failZone {
@@ -241,4 +247,63 @@ func TestCopyHeartbeat_SkipsAPhoneNotKnownToHoldTheEpoch(t *testing.T) {
 	if written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now()); err != nil || written != 1 || failed != 0 {
 		t.Fatalf("acked the current epoch: written %d failed %d err %v", written, failed, err)
 	}
+}
+
+// sealedEpoch is the epoch in a relay record's envelope header.
+func sealedEpoch(t *testing.T, it transport.SaveItem) uint32 {
+	t.Helper()
+	var epoch uint32
+	stop := errors.New("header read")
+	_, _, err := secure.OpenSymmetric(it.Record.Envelope(), []secure.EnvelopeClass{secure.ClassRelayToPhone},
+		secure.Context{Zone: secure.ZoneRelay, WireName: it.Record.WireName()}, nil,
+		func(h secure.Header) ([]byte, error) { epoch = h.Epoch; return nil, stop })
+	if !errors.Is(err, stop) {
+		t.Fatalf("reading the header: %v", err)
+	}
+	return epoch
+}
+
+// The copy is sealed in exactly the epoch HeldEpoch approved, never in one
+// another lookup picks (EpochFor names the current one here); an approved
+// epoch that can no longer seal (left retention in between) skips the
+// phone rather than falling back to the current epoch.
+func TestCopyHeartbeat_SealsInTheApprovedEpochOnly(t *testing.T) {
+	w := relayWorld(t)
+	if err := w.keys.Rotate(identity.ReasonManual); err != nil { // epoch 2
+		t.Fatal(err)
+	}
+	w.proc.cfg.EpochFor = func(string) (uint32, error) { return 0, nil }
+	w.proc.cfg.HeldEpoch = func(string) (uint32, bool, error) { return 1, true, nil }
+	log := &saveLog{Fake: w.fake}
+	w.use(log)
+	if written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now()); err != nil || written != 1 || failed != 0 {
+		t.Fatalf("approved epoch retained: written %d failed %d err %v", written, failed, err)
+	}
+	if len(log.saves) != 1 || sealedEpoch(t, log.saves[0]) != 1 {
+		t.Fatalf("saves %d, want one sealed in epoch 1", len(log.saves))
+	}
+	w.advance(identity.PreviousEpochGrace) // epoch 1 leaves retention after the approval
+	log.saves = nil
+	written, failed, err := w.proc.CopyHeartbeat(w.ctx, time.Now())
+	if err != nil || written != 0 || failed != 0 || len(log.saves) != 0 {
+		t.Fatalf("approved epoch gone: written %d failed %d err %v, %d saves", written, failed, err, len(log.saves))
+	}
+}
+
+// A save that never answers is cut at HeartbeatCopyWriteTimeout (the copy
+// holds the pass lock): the copy returns the deadline as a failure once it
+// passes. Fake time: without the cap the bubble deadlocks and the test fails.
+func TestCopyHeartbeat_SaveIsCutAtTheWriteTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := relayWorld(t)
+		w.use(&saveLog{Fake: w.fake, block: true})
+		start := time.Now()
+		written, failed, err := w.proc.CopyHeartbeat(context.Background(), start)
+		if !errors.Is(err, context.DeadlineExceeded) || written != 0 || failed != 1 {
+			t.Fatalf("written %d failed %d err %v, want the deadline", written, failed, err)
+		}
+		if took := time.Since(start); took != HeartbeatCopyWriteTimeout {
+			t.Fatalf("returned after %v, want %v", took, HeartbeatCopyWriteTimeout)
+		}
+	})
 }

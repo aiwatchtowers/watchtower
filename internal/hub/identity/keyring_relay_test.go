@@ -866,10 +866,11 @@ func TestPhoneEpochIsTheAckedEpochWhileRetained(t *testing.T) {
 	}
 }
 
-// PhoneHoldsSealEpoch is false only where PhoneEpoch falls back to a current
-// epoch keyed for the phone that it is not known to hold (#2771: the
-// heartbeat copy is skipped there rather than stall the phone's relay feed).
-func TestPhoneHoldsSealEpochOnlyWhenKnown(t *testing.T) {
+// PhoneHeldEpoch names the current epoch for a phone with no offer, and for
+// one that offered a key its acked epoch while it is current or retained,
+// nothing otherwise, whatever keys the current epoch holds for the phone
+// (#2771: a Kit with ephemeral state waits on an epoch it does not hold).
+func TestPhoneHeldEpochIsTheAckedOneWhileItSeals(t *testing.T) {
 	st := openStore(t)
 	c := newClock()
 	k := newKeyring(t, st, c)
@@ -882,25 +883,29 @@ func TestPhoneHoldsSealEpochOnlyWhenKnown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	holds := func(want bool, why string) {
+	held := func(wantEpoch uint32, wantOK bool, why string) {
 		t.Helper()
-		got, err := k.PhoneHoldsSealEpoch(dev())
-		if err != nil || got != want {
-			t.Fatalf("%s: holds %v err %v, want %v", why, got, err, want)
+		e, ok, err := k.PhoneHeldEpoch(dev())
+		if err != nil || ok != wantOK || e != wantEpoch {
+			t.Fatalf("%s: epoch %d ok %v err %v, want %d %v", why, e, ok, err, wantEpoch, wantOK)
 		}
 	}
-	holds(true, "never offered: static keys for any epoch")
-	ack(1)
+	held(1, true, "no offer: static, the current epoch")
 	p.offer(t, st, 1)
-	holds(true, "an offer with no keys in the current epoch")
+	held(0, false, "offer, no ack read")
+	ack(1)
+	held(1, true, "offer with the current epoch acked")
+	if err := k.Rotate(ReasonManual); err != nil { // epoch 2, keys for the offer
+		t.Fatal(err)
+	}
+	held(1, true, "acked epoch retained")
 	if err := k.Rotate(ReasonManual); err != nil {
 		t.Fatal(err)
 	}
-	holds(true, "acked epoch 1 retained")
 	c.advance(PreviousEpochGrace)
-	holds(false, "acked epoch past retention, current keyed for the phone")
-	ack(2)
-	holds(true, "acked the current epoch")
+	held(0, false, "acked epoch past retention")
+	ack(3)
+	held(3, true, "acked the current epoch again")
 }
 
 // countingErasure counts the secure_delete transactions and checkpoints the

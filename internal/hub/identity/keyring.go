@@ -708,30 +708,31 @@ func (k *Keyring) PhoneEpoch(dev state.Device) (uint32, error) {
 	return k.AckedEpochRetained(dev)
 }
 
-// PhoneHoldsSealEpoch reports whether dev is known to hold the epoch
-// PhoneEpoch seals its records in: false only for a phone that offered a
-// relay key, with relay keys in the current epoch, whose acked epoch is
-// neither the current one nor retained. PhoneEpoch then falls back to the
-// current epoch, whose keybox may not have reached the phone, and a record
-// sealed there waits in its relay feed (epochKeysPending) until it does.
-// A writer that may skip a record (the heartbeat copy, #2771) asks first.
-func (k *Keyring) PhoneHoldsSealEpoch(dev state.Device) (bool, error) {
-	if dev.KXOffer == nil {
-		return true, nil
-	}
+// PhoneHeldEpoch is the epoch to seal an optional record for dev in (the
+// heartbeat copy, #2771), one the phone is known to open:
+//   - a phone that offered no relay key: the current epoch (it opens any
+//     epoch with its static keys);
+//   - otherwise its acked epoch, while it is the current one or retained.
+//
+// ok is false otherwise (no ack read, or the acked epoch left retention): a
+// Kit that took part in the ephemeral scheme waits on a record in an epoch
+// whose keybox it has not stored (epochKeysPending), whatever keys the hub
+// sealed it with, so a phone that has not acked the current epoch may not
+// open it. PhoneEpoch, for echoes and controls, which are written whatever
+// the answer, still names the current epoch there.
+func (k *Keyring) PhoneHeldEpoch(dev state.Device) (epoch uint32, ok bool, err error) {
 	current, err := k.CurrentEpoch()
 	if err != nil {
-		return false, err
+		return 0, false, err
 	}
-	_, keyed, err := k.st.EpochRelayKeys(current, dev.ID)
-	if err != nil {
-		return false, err
+	if dev.KXOffer == nil || dev.AckedEpoch == current {
+		return current, true, nil
 	}
-	if !keyed || dev.AckedEpoch == current {
-		return true, nil
+	retained, err := k.AckedEpochRetained(dev)
+	if err != nil || retained == 0 {
+		return 0, false, err
 	}
-	acked, err := k.AckedEpochRetained(dev)
-	return acked != 0, err
+	return retained, true, nil
 }
 
 // AcceptsRelayEpoch accepts the current epoch and every retained one
