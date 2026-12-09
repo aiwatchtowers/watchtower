@@ -1483,6 +1483,7 @@ final class HubSession {
     /// the Keychain (`keysMerged`).
     func indexStoredRows() {
         do {
+            // A frozen hub still opens its rows (the replica stays readable); its store keeps no chat copy (FEED-06).
             let indexed = try store.indexPending()
             // Slices that sat unopened until a key arrived are seen now, not when they were stored.
             store.stampLatencyEffects(of: indexed, at: Date())
@@ -2042,6 +2043,13 @@ final class HubSession {
     func freeze(as device: LinkedDevice?) async {
         await shutDown()
         await setLinkedDevice(device, writesAllowed: false)
+        // FEED-06: the kept chats leave with the hub's data; the Mac removed this phone, so none stays readable. The
+        // store keeps none from here on, a fetch still in flight included.
+        do {
+            try store.dropAllKeptChats()
+        } catch {
+            Self.logger.error("kept chats not dropped at the freeze: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// The safety poll's next wait for this session's role and work.
