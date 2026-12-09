@@ -1,4 +1,5 @@
 import ChatUI
+import ImageIO
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -51,6 +52,81 @@ final class PastingTextViewTests: XCTestCase {
         XCTAssertEqual(pasted.first?.count, 1)
         XCTAssertEqual(pasted.first?.first?.prefix(4), Data([0x89, 0x50, 0x4E, 0x47]))
         XCTAssertEqual(view.text, "hi", "an image paste inserts no text")
+
+        let jpeg = try XCTUnwrap(UIImage(data: data)?.jpegData(compressionQuality: 0.8))
+        pasteboard.items = [[UTType.jpeg.identifier: jpeg]]
+        view.paste(nil)
+        XCTAssertEqual(pasted.last, [jpeg], "a JPEG goes as stored, not re-encoded to PNG")
+    }
+
+    /// The Mac's rule (`PasteClassifier`): text beside an image wins, unless it is only a link (a browser's Copy Image).
+    func testTextBesideAnImageWinsUnlessItIsALink() throws {
+        let view = textView()
+        var pasted: [[Data]] = []
+        view.onPasteImages = { pasted.append($0) }
+        let data = try png()
+
+        pasteboard.items = [[UTType.utf8PlainText.identifier: "A sentence from a doc", UTType.png.identifier: data]]
+        view.paste(nil)
+        XCTAssertEqual(view.text, "A sentence from a doc")
+        XCTAssertTrue(pasted.isEmpty)
+
+        view.text = ""
+        pasteboard.items = [[UTType.utf8PlainText.identifier: "https://example.com/a.png", UTType.png.identifier: data]]
+        view.paste(nil)
+        XCTAssertEqual(view.text, "")
+        XCTAssertEqual(pasted, [[data]])
+    }
+
+    /// An image type the field does not keep as is (TIFF, BMP…) is decoded and sent as PNG: Paste never does nothing.
+    func testTiffPastesAsPNG() throws {
+        let view = textView()
+        var pasted: [[Data]] = []
+        view.onPasteImages = { pasted.append($0) }
+        let image = try XCTUnwrap(UIImage(data: try png())?.cgImage)
+        let tiff = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(tiff, UTType.tiff.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        pasteboard.items = [[UTType.tiff.identifier: tiff as Data]]
+
+        XCTAssertTrue(view.canPerformAction(#selector(UIResponder.paste(_:)), withSender: nil))
+        view.paste(nil)
+
+        XCTAssertEqual(pasted.first?.first?.prefix(4), Data([0x89, 0x50, 0x4E, 0x47]))
+    }
+
+    /// The pasted image reaches the chat's draft: the bytes the field hands over, named as `ChatComposerTextInput`
+    /// names them, staged by the chat's paste hook.
+    func testPastedImageReachesTheChatDraft() throws {
+        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let view = textView()
+        view.onPasteImages = { images in
+            for data in images {
+                XCTAssertNil(ChatConversationView.stageImage(data, name: PastedImageName.for(data), center: center, conversation: 7))
+            }
+        }
+        pasteboard.setData(try png(), forPasteboardType: UTType.png.identifier)
+
+        view.paste(nil)
+
+        XCTAssertEqual(center.drafts.draft(7).attachments.map(\.name), ["Pasted image.png"])
+    }
+
+    /// Four images at most per send: the fifth is refused with "Up to 4 images", the + has no room left.
+    func testChatTakesFourImagesAtMost() throws {
+        let center = ChatsCenter(sender: ChatSender { _, _ in "" }) { _ in }
+        let data = try png()
+        XCTAssertNil(center.attach(data: Data("notes".utf8), fileName: "notes.md", conversation: 7))
+        for _ in 0..<4 {
+            XCTAssertNil(ChatConversationView.stageImage(data, name: "Pasted image.png", center: center, conversation: 7))
+        }
+        XCTAssertEqual(ChatConversationView.imageRoom(center.drafts.draft(7).attachments), 0)
+        XCTAssertEqual(ChatConversationView.stageImage(data, name: "Pasted image.png", center: center, conversation: 7),
+                       "Up to 4 images")
+        XCTAssertEqual(center.drafts.draft(7).attachments.filter(\.isImage).count, 4)
+        XCTAssertNil(ChatConversationView.stageImage(Data("log".utf8), name: "build.log", center: center, conversation: 7),
+                     "a file that is not an image is not counted")
     }
 
     func testTextPasteStaysText() {
@@ -101,5 +177,23 @@ final class PastingTextViewTests: XCTestCase {
         view.selectedRange = NSRange(location: 2, length: 0)
         XCTAssertEqual(reports.last?.0, "hi @an")
         XCTAssertEqual(reports.last?.1, 2)
+    }
+
+    /// A text set from outside (the picker completes a name mid-text) puts the caret after the edit, not at the end.
+    func testOutsideEditPutsTheCaretAfterIt() {
+        let view = textView()
+        view.text = "hi @an there"
+
+        let caret = PastingTextField.setText("hi @Anna  there", in: view)
+
+        XCTAssertEqual(caret, 9)
+        XCTAssertEqual(view.selectedRange, NSRange(location: 9, length: 0))
+        XCTAssertEqual(PastingTextField.setText("", in: view), 0, "a send clears it")
+    }
+
+    func testFieldReadsItsPlaceholderToVoiceOver() {
+        let view = textView()
+        view.placeholder = "Message"
+        XCTAssertEqual(view.accessibilityLabel, "Message")
     }
 }

@@ -2,22 +2,26 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import WatchtowerChatText
 
 /// The phone's text view that takes a pasted image the iOS way (the phone twin of the Mac's `PastingTextView`): the
 /// edit menu offers Paste when the pasteboard has an image or text — `hasImages`/`hasStrings` read no content, so no
-/// paste prompt — and Paste with an image hands each image's bytes to `onPasteImages` and inserts no text. A text
-/// paste stays the system's.
+/// paste prompt. Paste follows the Mac's rule (`PasteClassifier`): text wins over an image unless it is blank or only
+/// a link; an image paste hands each image's bytes to `onPasteImages` and inserts no text.
 public final class PastingUITextView: UITextView {
     /// The general pasteboard; tests set a named one.
     public var pasteboard: UIPasteboard = .general
     /// Nil: images are not taken, Paste pastes text only.
     public var onPasteImages: (([Data]) -> Void)?
     public var placeholder = "" {
-        didSet { placeholderLabel.text = placeholder }
+        didSet {
+            placeholderLabel.text = placeholder
+            accessibilityLabel = placeholder
+        }
     }
 
     private let placeholderLabel = UILabel()
-    /// The image types kept as they are; any other image is sent as PNG.
+    /// The image types kept as they are; any other image (TIFF, BMP…) is decoded and sent as PNG.
     private static let imageTypes = [UTType.png, .jpeg, .gif, .webP, .heic].map(\.identifier)
 
     override public init(frame: CGRect, textContainer: NSTextContainer?) {
@@ -57,23 +61,24 @@ public final class PastingUITextView: UITextView {
     }
 
     override public func paste(_ sender: Any?) {
-        if let onPasteImages, pasteboard.hasImages {
+        let text = pasteboard.string
+        let types = pasteboard.types(forItemSet: nil)?.flatMap { $0 } ?? []
+        if let onPasteImages, PasteClassifier.classify(types: types, fileURLs: [], text: text) == .attachImage {
             let images = pastedImages()
             if !images.isEmpty { return onPasteImages(images) }
         }
-        guard pasteboard !== UIPasteboard.general else { return super.paste(sender) }
-        // The system's paste reads only the general pasteboard; a named one (tests) is inserted as plain text.
-        if let string = pasteboard.string { insertText(string) }
+        if let text { insertText(text) }
     }
 
-    /// Each pasteboard item's image bytes: a known type's data as stored, otherwise the image as PNG.
+    /// Each pasteboard item's image bytes: a known type's data as stored, any other image decoded and sent as PNG.
+    /// Read as data (`items` hands images back decoded, which would re-encode them).
     private func pastedImages() -> [Data] {
-        pasteboard.items.compactMap { item in
-            for type in Self.imageTypes {
-                if let data = item[type] as? Data { return data }
-                if let image = item[type] as? UIImage { return image.pngData() }
-            }
-            return item.values.lazy.compactMap { $0 as? UIImage }.first?.pngData()
+        let items = pasteboard.types(forItemSet: nil) ?? []
+        return items.enumerated().compactMap { index, types in
+            let data = { (type: String) in self.pasteboard.data(forPasteboardType: type, inItemSet: IndexSet(integer: index))?.first }
+            if let type = Self.imageTypes.first(where: types.contains), let stored = data(type) { return stored }
+            guard let type = types.first(where: PasteClassifier.isImageType), let other = data(type) else { return nil }
+            return UIImage(data: other)?.pngData()
         }
     }
 }
@@ -119,12 +124,27 @@ public struct PastingTextField: UIViewRepresentable {
         view.placeholder = placeholder
         view.onPasteImages = onPasteImages
         guard view.text != text else { return }
-        // A text set from outside (a send clears it, the picker completes a name): the caret goes to its end.
         context.coordinator.isUpdating = true
-        view.text = text
+        let caret = Self.setText(text, in: view)
         context.coordinator.isUpdating = false
         let text = text
-        Task { @MainActor in onCursorChange?(text, text.utf16.count) }
+        Task { @MainActor in onCursorChange?(text, caret) }
+    }
+
+    /// Sets a text that came from outside (a send clears it, the picker completes a name) and puts the caret after
+    /// the changed part — where the picker's edit leaves it; returns that UTF-16 offset.
+    public static func setText(_ text: String, in view: UITextView) -> Int {
+        let old = Array((view.text ?? "").utf16)
+        let new = Array(text.utf16)
+        var prefix = 0
+        while prefix < min(old.count, new.count), old[prefix] == new[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < min(old.count, new.count) - prefix, old[old.count - 1 - suffix] == new[new.count - 1 - suffix] {
+            suffix += 1
+        }
+        view.text = text
+        view.selectedRange = NSRange(location: new.count - suffix, length: 0)
+        return new.count - suffix
     }
 
     public func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingUITextView, context: Context) -> CGSize? {

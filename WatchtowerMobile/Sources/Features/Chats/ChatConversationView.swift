@@ -15,8 +15,9 @@ struct ChatConversationView: View {
     static let newChatTitle = "New chat"
     static let waitingForSlot = "Waiting for a free slot"
     static let photoName = "Photo.jpg"
-    /// The photos one library pick takes.
-    static let photosPerPick = 4
+    /// The images one send takes (phone images spec §1).
+    static let imageLimit = 4
+    static let imageLimitNotice = "Up to 4 images"
     static let removeFileLabel = "Remove file"
     /// One style value: a fresh one per render would invalidate the whole feed each time.
     private static let style: any ChatUIStyle = PhoneChatStyle()
@@ -110,7 +111,7 @@ struct ChatConversationView: View {
         let hold = center.hold(conversation.conversationID, composerSending: composer.isSending, host: inputs.host)
         ChatUI.ChatConversationView(
             conversation: conversation, composer: composer, partActions: partActions(inputs),
-            attachButton: AnyView(ImageAddMenu(remaining: Self.photosPerPick, allowsFiles: true, cameraShown: $camera, onPick: add)),
+            attachButton: AnyView(ImageAddMenu(remaining: imageRoom, allowsFiles: true, cameraShown: $camera, onPick: add)),
             onPasteData: { data, name in attach(data: data, fileName: name) },
             composerFiles: draftFiles, focusMessageID: route.messageID, routing: routing
         )
@@ -154,6 +155,7 @@ struct ChatConversationView: View {
     /// The phone's line over the feed, newest concern first.
     private var topLine: String? {
         if let attachNotice { return attachNotice }
+        if imageRoom == 0 { return Self.imageLimitNotice }
         if let id = conversation.conversationID ?? (route.isNew ? 0 : nil), let notice = center.drafts.draft(id).notice { return notice }
         if conversation.feed?.conversation.lease?.waitingSlot == true { return Self.waitingForSlot }
         return nil
@@ -186,6 +188,20 @@ struct ChatConversationView: View {
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, Spacing.large)
+    }
+
+    private var imageRoom: Int { Self.imageRoom(center.drafts.draft(conversation.conversationID ?? 0).attachments) }
+
+    /// The images the draft still has room for.
+    static func imageRoom(_ files: [ComposerAttachment]) -> Int {
+        max(0, imageLimit - files.filter(\.isImage).count)
+    }
+
+    /// Stages a picked or pasted file into the draft; an image past the 4 is refused with "Up to 4 images", so a
+    /// paste over the cap keeps the first ones that fit. The refusal, or nil.
+    static func stageImage(_ data: Data, name: String, center: ChatsCenter, conversation key: Int64) -> String? {
+        if ChatAttachmentPrep.isImage(data), imageRoom(center.drafts.draft(key).attachments) == 0 { return imageLimitNotice }
+        return center.attach(data: data, fileName: name, conversation: key)
     }
 
     /// Files wait in the draft: a saved chat may send them with no text.
@@ -287,7 +303,7 @@ struct ChatConversationView: View {
     /// first). False when refused (the reason shows over the feed).
     @discardableResult
     private func attach(data: Data, fileName: String) -> Bool {
-        attachNotice = center.attach(data: data, fileName: fileName, conversation: conversation.conversationID ?? 0)
+        attachNotice = Self.stageImage(data, name: fileName, center: center, conversation: conversation.conversationID ?? 0)
         return attachNotice == nil
     }
 

@@ -66,7 +66,7 @@ enum ChatAttachmentPrep {
         return utType.conforms(to: .heic) || utType.conforms(to: .heif)
     }
 
-    private static func isImage(_ data: Data) -> Bool {
+    static func isImage(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil), let type = CGImageSourceGetType(source) as String? else {
             return false
         }
