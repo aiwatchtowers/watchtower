@@ -34,6 +34,7 @@ The same tab exists on the iPhone, over the relay.
 | D15 | The project has no Watchman on/off switch: the console and its chat always work. The only project key is `auto_merge` (`off \| umbrella \| all`); the sleep window is gone. | ask #2299 (#2730) |
 | D16 | The Now paragraph is a background model call: with background AI paused it is not rebuilt by itself (the card says "paused — Refresh to update"); Refresh still works, being the owner's gesture. | this spec — follows the background-AI-consent contract; **for the owner to confirm in this review** |
 | D17 | The Home Watchman tile keeps its look; its "Journal ›" (whose target, the Inbox journal, moves per D12) opens the Watchman tab of the workbench with the newest twin item. | this spec — consequence of D12; **for the owner to confirm in this review** |
+| D20 | Raising autonomy from the chat (`auto_merge` toward "Watchman merges") is a feed card with **Confirm**, never applied at once; tightening applies at once with undo. The chat reads session contents, so an injected text must not be able to raise autonomy. | ask #2299 design (#2730); **for the owner to confirm in this review** — it narrows D1 for this one key |
 | D18 | A phone turn that waited in the relay queue more than 10 minutes runs read-only when the Mac wakes (answer with the state + "say it again to act"); a fresh one acts. | this spec — safety for a stale command; **for the owner to confirm in this review** |
 | D19 | An interrupted tool call has no Try again: the line says "interrupted — result unknown" and shows the current state; the mockup was updated to match. | this spec — Try again could duplicate a started session; **for the owner to confirm in this review** |
 
@@ -111,8 +112,8 @@ New surface `orchestrator` in `tools.ChatSurfaces()`, `testdata/chat_surfaces.tx
 | `move_target` | write | status and board column (`db.SetTargetColumnTx` + the status update the board uses) | previous status/column |
 | `set_instructions` | write | `field: session \| procedure`, whole text; `db.SwapWorkbenchInstruction(before, body)` | swap back if unchanged since |
 | `set_board_columns` | write | whole column set; new `db.ReplaceBoardColumnsIf(projectID, before, in)` (compare-and-replace) | replace back if unchanged since |
-| `set_watchman_setting` | write | `db.SetWatchmanProjectSetting(q, wb, key, value)`, keys from `watchman.ProjectSettingKeys` (today only `auto_merge`) | set back to `prev` |
-| `add_hard_limit` | write | `db.AddWatchmanHardLimit(q, text)` — a product-wide limit; the line reads "Limit added, all projects" | `db.RemoveWatchmanHardLimit(q, id)` of that id only |
+| `set_watchman_setting` | write | `db.SetWatchmanProjectSetting(q, wb, key, value)`, keys from `watchman.ProjectSettingKeys` (today only `auto_merge`). A change toward less owner control (`auto_merge` from `off` toward `umbrella`/`all`) is **not** applied: it becomes a card with **Confirm** in the feed (D20); toward more control it applies at once | set back to `prev` (an undo that loosens is itself a card) |
+| `add_hard_limit` | write | `watchmanact.AddOwnerLimit` (adds the `watchman_extra_limits` row and rewrites the sidecar) — a product-wide limit; the line reads "Limit added, all projects" | `watchmanact.RemoveOwnerLimit` of that id only |
 | `set_project_goal` | write | `db.SetWatchmanInstruction("workbench", wb, text)` | previous text |
 | `answer_ask` | write | answers an open ask of the workbench through `askanswer.Answerer` (CAS on `status = 'open'`); its applied `agent_actions` row (`tool = 'answer_ask'`, `surface = 'orchestrator'`, the ask id in `args_json`) is the marker the learning sources read | — |
 | `undo` | write | undoes one earlier action of this conversation (§6.3) | — |
@@ -229,6 +230,7 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 | fresh state each turn | `TestOrchestratorPrompt_BriefPerTurn` |
 | tool results fenced; setup edits undoable with a diff | `TestOrchestratorTools_ResultsFenced`, `TestOrchestratorTools_SetupEditHasUndo` |
 | D13: chat adds a hard limit; undo removes only its own; no remove/edit tool | `TestOrchestratorTools_AddHardLimitUndoOwnOnly`, `TestOrchestratorTools_NoLimitRemoval` |
+| D20: loosening `auto_merge` from the chat is a Confirm card | `TestOrchestratorTools_LooseningMergeNeedsConfirm` |
 | setup card shown until `auto_merge` is set | `OrchestratorFeedViewModelTests.testSetupCardUntilMergeSet` |
 | D16: Now paused, Refresh works | `TestOrchestratorNow_PausedSkips`, `TestOrchestratorNow_RefreshIsOwnerStarted` |
 | D17: Home tile opens the console | `WatchmanHomeRowTests.testJournalOpensConsole` |
