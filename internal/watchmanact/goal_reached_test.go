@@ -1,0 +1,327 @@
+package watchmanact
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"watchtower/internal/db"
+	"watchtower/internal/watchmangoal"
+)
+
+// reached runs one pass in which the model calls every criterion met, and
+// reports whether that reached the goal.
+func (e *judgeEnv) reached() bool {
+	e.t.Helper()
+	e.exec(`UPDATE watchman_goals SET judge_runs = 0`)
+	e.setDue(e.clock)
+	require.NoError(e.t, e.pass())
+	g := e.goal()
+	assert.Equal(e.t, []string{"met", "met"}, verdicts(g))
+	assert.Equal(e.t, g.ReachedAt != nil, len(e.reports()) > 0, "a report comes with reached_at")
+	assert.Equal(e.t, g.ReachedAt != nil, len(e.notified) > 0)
+	return g.ReachedAt != nil
+}
+
+func (e *judgeEnv) status(task int64, status string) {
+	e.t.Helper()
+	e.exec(`UPDATE targets SET status = ? WHERE id = ?`, status, task)
+}
+
+func (e *judgeEnv) round(head, status, outcome string) {
+	e.t.Helper()
+	e.exec(`INSERT INTO review_rounds (project_id, session_id, folder_root, base_sha, tree_sha, status, outcome, head_sha) VALUES (?, ?, ?, 'b', 't', ?, ?, ?)`,
+		e.wb, e.session, e.dir, status, outcome, head)
+}
+
+func TestGoalReached_AutoMergeOff(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.task("done")
+	task := e.task("in_review")
+	e.exec(`UPDATE targets SET branch = 'task/export' WHERE id = ?`, task)
+	assert.False(t, e.reached(), "in review without a PR")
+	e.gh.pr = openPR("h1")
+	assert.False(t, e.reached(), "no review yet")
+	e.round("h1", "sent", "changes")
+	assert.False(t, e.reached(), "changes asked for")
+	e.round("h1", "sent", "approved")
+	e.gh.pr = openPR("h2")
+	assert.False(t, e.reached(), "the PR moved after the approval")
+	e.gh.pr = openPR("h1")
+	e.round("h1", "open", "")
+	assert.False(t, e.reached(), "a newer round is open")
+	e.exec(`DELETE FROM review_rounds WHERE status = 'open'`)
+	require.True(t, e.reached(), "in review, an open PR, converged")
+	assert.Contains(t, e.reports()[0], "#7")
+}
+
+func TestGoalReached_ReviewedTaskNeedsModeOff(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.autoMerge("umbrella")
+	task := e.task("in_review")
+	e.exec(`UPDATE targets SET branch = 'task/export' WHERE id = ?`, task)
+	e.gh.pr = openPR("h1")
+	e.round("h1", "sent", "approved")
+	assert.False(t, e.reached())
+}
+
+func TestGoalReached_Umbrella(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.autoMerge("umbrella")
+	e.exec(`UPDATE targets SET branch = 'feature/export' WHERE id = ?`, e.target)
+	task := e.task("in_progress")
+	e.gh.pr = openPR("h1")
+	assert.False(t, e.reached())
+	e.status(task, "done")
+	require.True(t, e.reached(), "the umbrella's PR may stay open")
+	assert.Contains(t, e.reports()[0], "feature/export")
+}
+
+func TestGoalReached_All(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.autoMerge("all")
+	e.exec(`UPDATE targets SET branch = 'feature/export' WHERE id = ?`, e.target)
+	e.task("done")
+	assert.False(t, e.reached(), "no PR for the umbrella")
+	e.gh.pr = openPR(e.commit)
+	assert.False(t, e.reached(), "the umbrella's PR is open")
+	e.gh.pr.State = "MERGED"
+	e.gh.remote = "newer"
+	assert.False(t, e.reached(), "work came after the merge")
+	e.gh.remote = ""
+	e.gh.pr.BaseRef = "release"
+	assert.False(t, e.reached(), "merged into another branch")
+	e.gh.pr.BaseRef = "main"
+	require.True(t, e.reached())
+	assert.Contains(t, e.reports()[0], "Nothing is left to merge")
+}
+
+// GitHub does not answer: the run fails before the model call and is tried
+// again, it never settles the goal as "not reached" for good.
+func TestGoalReached_GitHubDownKeepsTheGoalDue(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.autoMerge("all")
+	e.exec(`UPDATE targets SET branch = 'feature/export' WHERE id = ?`, e.target)
+	e.task("done")
+	e.gh.listErr = errors.New("offline")
+	require.Error(t, e.pass())
+	assert.Empty(t, e.users)
+	g := e.goal()
+	assert.NotNil(t, g.JudgeDueAt)
+	assert.Equal(t, 1, g.JudgeFailures)
+}
+
+func TestGoalReached_DismissedCountsBlockedHolds(t *testing.T) {
+	for _, mode := range []string{"off", "umbrella", "all"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newJudgeEnv(t)
+			e.autoMerge(mode)
+			e.task("done")
+			task := e.task("blocked")
+			for _, s := range []string{"blocked", "snoozed", "todo", "in_progress"} {
+				e.status(task, s)
+				assert.False(t, e.reached(), s)
+			}
+			e.status(task, "dismissed")
+			assert.True(t, e.reached())
+		})
+	}
+}
+
+func TestGoalReached_SetsReachedAt(t *testing.T) {
+	e := newJudgeEnv(t)
+	require.True(t, e.reached())
+	g := e.goal()
+	assert.Equal(t, e.clock.UTC(), *g.ReachedAt)
+	assert.Nil(t, g.JudgeDueAt)
+	// A reached goal is not judged again until the owner edits it.
+	calls := len(e.users)
+	e.must(e.db.UpdateTargetStatus(int(e.target), "done"))
+	assert.Nil(t, e.goal().JudgeDueAt)
+	require.NoError(t, e.pass())
+	assert.Len(t, e.users, calls)
+}
+
+func TestGoalReached_OneCriterionOpenHolds(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.says(e.mark(0, "met", "", ev{Kind: "commit", Ref: e.commit}))
+	require.NoError(t, e.pass())
+	assert.Nil(t, e.goal().ReachedAt)
+	assert.Empty(t, e.notified)
+}
+
+func TestGoalReached_TaskReopenedMidRunHolds(t *testing.T) {
+	e := newJudgeEnv(t)
+	task := e.task("done")
+	raw := e.allMet()
+	e.reply = func(context.Context) (string, error) { e.status(task, "in_progress"); return raw, nil }
+	require.NoError(t, e.pass())
+	g := e.goal()
+	assert.Equal(t, []string{"met", "met"}, verdicts(g))
+	assert.Nil(t, g.ReachedAt)
+	assert.NotNil(t, g.JudgeDueAt)
+	assert.Equal(t, 1, e.armedRows())
+}
+
+func (e *judgeEnv) armedRows() int { return e.count(`SELECT count(*) FROM watchman_arming`) }
+
+func TestGoalReached_UndoRearmWins(t *testing.T) {
+	e := newJudgeEnv(t)
+	raw := e.allMet()
+	e.reply = func(context.Context) (string, error) {
+		// Take back and Undo while the judge works: armed again, later.
+		e.disarm()
+		e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: "session", RefID: e.session, ArmedAt: time.Now().Add(time.Second), ArmedBy: "owner"}))
+		return raw, nil
+	}
+	require.NoError(t, e.pass())
+	assert.NotNil(t, e.goal().ReachedAt)
+	assert.Equal(t, 1, e.armedRows(), "the owner's newer arming stays")
+	assert.Zero(t, e.synced)
+}
+
+func (e *judgeEnv) newSession(target int64) int64 {
+	e.t.Helper()
+	res, err := e.db.Exec(`INSERT INTO terminal_sessions (project_id, kind, title, folder_path, claude_session_id, target_id)
+		VALUES (?, 'claude', 'another', '/tmp/acme2', 'uuid2', ?)`, e.wb, target)
+	e.must(err)
+	id, _ := res.LastInsertId()
+	return id
+}
+
+func (e *judgeEnv) armRow(scope string, id int64) {
+	e.t.Helper()
+	e.must(e.db.UpsertWatchmanArming(db.WatchmanArming{Scope: scope, RefID: id, ArmedAt: time.Now(), ArmedBy: "owner"}))
+}
+
+func TestGoalReached_DisarmsEverySessionOfTarget(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.armRow("session", e.newSession(e.target))
+	e.armRow("session", e.newSession(e.task("done")))
+	res, err := e.db.Exec(`INSERT INTO targets (text, level, custom_label, period_start, period_end, source_type, project_id)
+		VALUES ('Other', 'custom', 'project', '2026-12-01', '2026-12-01', 'chat', ?)`, e.wb)
+	e.must(err)
+	other, _ := res.LastInsertId()
+	foreign := e.newSession(other)
+	e.armRow("session", foreign)
+	require.True(t, e.reached())
+	rows, err := e.db.ListWatchmanArming()
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "only the other target's session stays armed")
+	assert.Equal(t, foreign, rows[0].RefID)
+	assert.Equal(t, 1, e.synced)
+}
+
+func TestGoalReached_DisarmsTargetScopeRow(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.armRow("target", e.target)
+	require.True(t, e.reached())
+	assert.Zero(t, e.armedRows())
+}
+
+// TestWATCHMAN08_GoalReachedDisarmsOnly pins WATCHMAN-08: reaching a goal
+// hands the arming back and reports; it merges nothing and finishes nothing.
+func TestWATCHMAN08_GoalReachedDisarmsOnly(t *testing.T) {
+	e := newJudgeEnv(t)
+	task := e.task("in_review")
+	e.exec(`UPDATE targets SET branch = 'task/export' WHERE id = ?`, task)
+	e.gh.pr = openPR("h1")
+	e.round("h1", "sent", "approved")
+	require.True(t, e.reached())
+	assert.Zero(t, e.armedRows())
+	for _, verb := range []string{"gh pr merge", "gh pr create", "gh pr ready", "gh pr close", "git push", "git merge "} {
+		assert.Zero(t, e.gh.called(verb), verb)
+	}
+	assert.Equal(t, "OPEN", e.gh.pr.State)
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM terminal_sessions WHERE id = ? AND finished_at IS NULL`, e.session))
+	assert.Equal(t, 1, e.count(`SELECT count(*) FROM targets WHERE id = ? AND status = 'in_review'`, task))
+	assert.Zero(t, e.count(`SELECT count(*) FROM watchman_items`))
+	require.Len(t, e.reports(), 1)
+	r := e.reports()[0]
+	for _, want := range []string{"Goal reached", "Ship the export", "tests pass", "export works", e.commit[:10], "finish the session", "new goal"} {
+		assert.Contains(t, r, want)
+	}
+}
+
+// TestWATCHMAN04_GoalReachedHandsBack: after the goal the session is the
+// owner's, so the twin leaves its next question alone.
+func TestWATCHMAN04_GoalReachedHandsBack(t *testing.T) {
+	e := newJudgeEnv(t)
+	require.True(t, e.reached())
+	ask, item := e.question("Which database?")
+	assert.Zero(t, e.run())
+	e.wantUntouched(ask, item)
+	assert.Zero(t, e.decideCalls())
+}
+
+func TestGoalReached_EmptyPlanCriteriaDecide(t *testing.T) {
+	e := newJudgeEnv(t)
+	e.says(e.mark(0, "met", "", ev{Kind: "commit", Ref: e.commit}), e.mark(1, "not_met", "broken"))
+	require.NoError(t, e.pass())
+	assert.Nil(t, e.goal().ReachedAt)
+	e.reply = nil
+	assert.True(t, e.reached())
+}
+
+func TestGoalReached_RestoresHooks(t *testing.T) {
+	r := newArmingRig(t)
+	r.handOver(t)
+	require.Equal(t, HooksDir(r.ws), r.hooksPath())
+	var target int64
+	require.NoError(t, r.d.QueryRow(`SELECT target_id FROM watchman_goals`).Scan(&target))
+	g, err := watchmangoal.Get(context.Background(), r.d, target)
+	require.NoError(t, err)
+	gitT(t, r.work, "commit", "-q", "--allow-empty", "-m", "the work")
+	gitT(t, r.work, "update-ref", "refs/remotes/origin/main", "HEAD")
+	head := gitT(t, r.work, "rev-parse", "HEAD")
+	e := &judgeEnv{twinEnv: &twinEnv{t: t}}
+	gen := &replyGenerator{reply: e.answer(judgedCriterion{ID: g.Criteria[0].ID, Verdict: "met", Evidence: []ev{{Kind: "commit", Ref: head}}})}
+	nudges := r.nudges
+	gh := &fakeGH{def: "main"}
+	at := time.Now().Add(time.Hour)
+	require.NoError(t, RunDueJudges(context.Background(), JudgeDeps{DB: r.d, Gen: gen, Run: gh.run, Read: GitRead,
+		ArmedRoots: r.deps.ArmedRoots, Sync: r.deps.Sync}, at))
+	g, err = watchmangoal.Get(context.Background(), r.d, target)
+	require.NoError(t, err)
+	require.NotNil(t, g.ReachedAt, "%+v", g)
+	assert.Empty(t, r.hooksPath())
+	assert.Empty(t, r.sidecarSessions(t))
+	assert.Equal(t, nudges+1, r.nudges)
+	_, err = os.Stat(r.work)
+	require.NoError(t, err)
+}
+
+func TestGoalReached_NotifiesAfterCommit(t *testing.T) {
+	e := newJudgeEnv(t)
+	deps := e.deps()
+	calls := 0
+	deps.Notify = func(id int64) {
+		calls++
+		assert.Equal(t, e.target, id)
+		assert.NotNil(t, e.goal().ReachedAt, "told only after the commit")
+		assert.Zero(t, e.armedRows())
+	}
+	// The report cannot be written: the whole end rolls back, nobody is told.
+	e.exec(`CREATE TRIGGER no_chat BEFORE INSERT ON chat_messages BEGIN SELECT RAISE(ABORT, 'full'); END`)
+	require.Error(t, RunDueJudges(context.Background(), deps, e.clock))
+	g := e.goal()
+	assert.Zero(t, calls)
+	assert.Zero(t, e.synced)
+	assert.Nil(t, g.ReachedAt)
+	assert.Equal(t, []string{"open", "open"}, verdicts(g))
+	assert.Equal(t, 1, e.armedRows())
+	assert.Equal(t, 1, g.JudgeFailures)
+
+	e.exec(`DROP TRIGGER no_chat`)
+	e.setDue(e.clock)
+	require.NoError(t, RunDueJudges(context.Background(), deps, e.clock))
+	assert.Equal(t, 1, calls)
+	e.clock = e.clock.Add(time.Hour)
+	require.NoError(t, RunDueJudges(context.Background(), deps, e.clock))
+	assert.Equal(t, 1, calls, "told once")
+}
