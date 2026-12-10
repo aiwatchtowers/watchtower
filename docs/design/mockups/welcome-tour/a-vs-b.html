@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Welcome tour — A vs B (high-level mockup)</title>
+<style>
+  :root{
+    --bg:#1e1f22; --win:#2a2b2f; --panel:#323338; --line:#44464d; --text:#e8e8ea; --dim:#9a9ca3;
+    --accent:#4c8dff; --ok:#3fb950; --warn:#d29922; --out:#e06c75; --never:#8b8d94;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",Helvetica,sans-serif;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-size:13px}
+  header.top{display:flex;gap:8px;align-items:center;padding:14px 20px;border-bottom:1px solid var(--line)}
+  header.top h1{font-size:14px;margin:0 16px 0 0;font-weight:600}
+  .seg button{background:var(--panel);color:var(--text);border:1px solid var(--line);padding:6px 14px;cursor:pointer}
+  .seg button:first-child{border-radius:6px 0 0 6px}.seg button:last-child{border-radius:0 6px 6px 0}
+  .seg button.on{background:var(--accent);border-color:var(--accent)}
+  .note{color:var(--dim);margin-left:auto;font-size:12px}
+  .stage{display:flex;justify-content:center;padding:32px}
+  .window{width:780px;background:var(--win);border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px #0008;overflow:hidden}
+  .titlebar{height:30px;display:flex;align-items:center;gap:6px;padding:0 12px;border-bottom:1px solid var(--line)}
+  .dot{width:11px;height:11px;border-radius:50%;background:#555}
+  .titlebar .t{margin:auto;color:var(--dim);font-size:12px}
+  .body{padding:22px 28px;min-height:420px}
+  .foot{display:flex;align-items:center;gap:10px;padding:12px 20px;border-top:1px solid var(--line)}
+  .foot .sp{flex:1}
+  .btn{background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 12px;cursor:pointer;font-size:12px}
+  .btn.primary{background:var(--accent);border-color:var(--accent)}
+  .link{color:var(--dim);cursor:pointer;font-size:12px}
+  .steps{display:flex;gap:6px;justify-content:center;margin-bottom:12px}
+  .steps i{width:8px;height:8px;border-radius:50%;background:var(--line);display:block}
+  .steps i.on{background:var(--accent)}
+  h2{font-size:22px;margin:4px 0 4px;text-align:center}
+  .sub{color:var(--dim);text-align:center;margin-bottom:18px}
+  .tech{font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--dim);text-align:center;margin-top:14px}
+  /* step 1 */
+  .fold{display:flex;align-items:center;justify-content:center;gap:18px;margin:10px 0 18px}
+  .srcs{display:grid;grid-template-columns:repeat(3,34px);gap:8px}
+  .ico{width:34px;height:34px;border-radius:8px;background:var(--panel);display:flex;align-items:center;justify-content:center;font-size:16px;border:1px solid var(--line)}
+  .arrow{color:var(--dim);font-size:22px}
+  .stream{border:1px solid var(--accent);border-radius:8px;padding:10px 14px;color:var(--accent);font-weight:600}
+  .why{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+  .why div{background:var(--panel);border-radius:8px;padding:12px;border:1px solid var(--line)}
+  /* step 2 map */
+  .map2{display:grid;grid-template-columns:1fr 240px;gap:18px}
+  svg text{fill:var(--text);font-size:11px}
+  .surf{cursor:pointer}
+  .surf rect{fill:var(--panel);stroke:var(--line)}
+  .surf.sel rect{stroke:var(--accent);stroke-width:2}
+  .side{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px}
+  .side h3{margin:0 0 6px;font-size:13px}
+  .side .k{color:var(--dim);font-size:11px;text-transform:uppercase;margin-top:8px}
+  .toggle{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--dim);cursor:pointer}
+  .sw{width:30px;height:17px;border-radius:9px;background:var(--line);position:relative}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:13px;height:13px;border-radius:50%;background:#fff;transition:.15s}
+  .sw.on{background:var(--accent)}.sw.on::after{left:15px}
+  .legend span{display:inline-block;margin-right:10px;font-size:11px}
+  .legend b{display:inline-block;width:10px;height:3px;margin-right:4px;vertical-align:middle}
+  /* step 3 tiles */
+  .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+  .tile{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;min-height:118px;display:flex;flex-direction:column;cursor:default}
+  .tile .n{font-weight:600;margin:4px 0}
+  .tile .d{color:var(--dim);font-size:12px;flex:1}
+  .tile .how{display:none;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:var(--dim);flex:1}
+  .tile:hover .d{display:none}.tile:hover .how{display:block}
+  .chip{font-size:10.5px;border-radius:10px;padding:2px 8px;align-self:flex-start;border:1px solid}
+  .chip.use{color:var(--ok);border-color:var(--ok)}
+  .chip.on{color:var(--accent);border-color:var(--accent);cursor:pointer}
+  .chip.con{color:var(--warn);border-color:var(--warn);cursor:pointer}
+  .chip.open{color:var(--dim);border-color:var(--line);cursor:pointer}
+  /* B */
+  .b-head{text-align:center;margin-bottom:6px}
+  .b-wrap{display:grid;grid-template-columns:1fr 230px;gap:14px}
+  .mod{cursor:pointer}
+  .mod circle{fill:var(--panel);stroke:var(--line)}
+  .mod.hi circle{stroke:var(--accent);stroke-width:2;fill:#2c3b57}
+  .mod.dim, .surf.dim{opacity:.35}
+  .cap{color:var(--dim);font-size:12px;max-width:780px;margin:0 auto 0;padding:0 32px 32px}
+  .cap b{color:var(--text)}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Welcome tour — high-level mockup</h1>
+  <div class="seg"><button id="tA" class="on">A · three steps</button><button id="tB">B · tower map</button></div>
+  <span class="note">Copy is placeholder. Nothing here is live data. Hover and click are live.</span>
+</header>
+
+<!-- ================= A ================= -->
+<section id="A">
+<div class="stage"><div class="window">
+  <div class="titlebar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="t">Welcome to Watchtower</span><span class="link">Skip</span></div>
+  <div class="body">
+    <div class="steps"><i></i><i></i><i></i></div>
+
+    <div class="step" data-s="0">
+      <h2>Your work and your agents, in one place.</h2>
+      <div class="sub">Watchtower is an <b>IAE</b> — an Integrated Agent Environment.</div>
+      <div class="fold">
+        <div class="srcs"><div class="ico">#</div><div class="ico">✉︎</div><div class="ico">▦</div><div class="ico">◆</div><div class="ico">›_</div><div class="ico">●</div></div>
+        <div class="arrow">⟶</div>
+        <div class="stream">Inbox · Chat · Workbench</div>
+      </div>
+      <div class="why">
+        <div><b>It tells you what needs you.</b><br><span style="color:var(--dim)">Slack, mail, calendar and tickets sorted into one Inbox.</span></div>
+        <div><b>Your agents get a board.</b><br><span style="color:var(--dim)">Claude Code and Codex sessions work from targets and ask you when stuck.</span></div>
+        <div><b>It remembers your work.</b><br><span style="color:var(--dim)">Memory, meetings and decisions you can search and ask about.</span></div>
+      </div>
+      <div class="tech">Go daemon · SwiftUI app · one encrypted SQLite database on this Mac</div>
+    </div>
+
+    <div class="step" data-s="1" hidden>
+      <h2>Where you work, and what Watchtower does there</h2>
+      <div class="sub">Click a place you work.</div>
+      <div class="map2">
+        <svg id="mapA" viewBox="0 0 440 318" width="100%"></svg>
+        <div class="side" id="sideA"></div>
+      </div>
+      <div class="toggle" id="localA"><span class="sw"></span> What's local</div>
+      <div class="legend" id="legA" hidden><span><b style="background:var(--ok)"></b>stays on your Mac</span><span><b style="background:var(--out)"></b>goes out</span><span><b style="background:var(--never)"></b>never: no account, no analytics, no server that can read your data</span></div>
+    </div>
+
+    <div class="step" data-s="2" hidden>
+      <h2>What's inside</h2>
+      <div class="sub">Hover a tile for how it works. The chip does the thing.</div>
+      <div class="tiles" id="tilesA"></div>
+    </div>
+  </div>
+  <div class="foot">
+    <span class="link">Don't show again</span><span class="sp"></span>
+    <button class="btn" id="back">← Back</button><button class="btn primary" id="next">Next →</button>
+  </div>
+</div></div>
+<p class="cap"><b>A.</b> Its own window, opened after onboarding and from Help → Welcome to Watchtower. Three steps, ← → keys, Esc closes for this launch, only <b>Don't show again</b> stops it for good.</p>
+</section>
+
+<!-- ================= B ================= -->
+<section id="B" hidden>
+<div class="stage"><div class="window">
+  <div class="titlebar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="t">Welcome to Watchtower</span></div>
+  <div class="body">
+    <div class="b-head"><h2 style="margin:0">Your work and your agents, in one place.</h2>
+      <div class="sub" style="margin-bottom:8px">An IAE — Integrated Agent Environment. Click a place you work, or a module.</div></div>
+    <div class="b-wrap">
+      <svg id="mapB" viewBox="0 0 470 400" width="100%"></svg>
+      <div class="side" id="sideB"></div>
+    </div>
+    <div class="toggle" id="localB"><span class="sw"></span> What's local</div>
+    <div class="tech" style="text-align:left">Go daemon · SwiftUI app · one encrypted SQLite database on this Mac</div>
+  </div>
+  <div class="foot"><span class="link">Don't show again</span><span class="sp"></span><button class="btn primary">Start using Watchtower</button></div>
+</div></div>
+<p class="cap"><b>B.</b> One screen, no steps. Outer ring: where you work. Inner ring: modules. A surface lights up the modules that work on it; a module shows its card with the action. No reading order: the visitor picks.</p>
+</section>
+
+<script>
+const S=[
+ {id:'slack',n:'Slack',i:'#',reads:'Channels, DMs, threads you are in',gives:'Digests, tracks, what needs your reply, actions by emoji',mods:['inbox','catchup','memory','auto'],out:'Requests to Slack'},
+ {id:'mail',n:'Mail & calendar',i:'✉︎',reads:'Gmail / IMAP, Google Calendar',gives:'Daily briefing, meeting prep, mail in the Inbox',mods:['inbox','catchup','meet'],out:'Requests to Google / your mail server'},
+ {id:'jira',n:'Jira / Linear',i:'◆',reads:'Your issues and their history',gives:'Tickets in your plan, time in status',mods:['targets','inbox'],out:'Requests to Atlassian / Linear'},
+ {id:'meet',n:'Meetings',i:'●',reads:'Mic + system audio while you record',gives:'Transcript and recap, made on this Mac',mods:['meet','memory'],out:'Nothing: speech models run locally'},
+ {id:'term',n:'Terminal',i:'›_',reads:'Claude Code / Codex sessions in your folders',gives:'Workbench: board, asks, reviews',mods:['work','targets','chat'],out:'Text to your Claude / Codex'},
+ {id:'phone',n:'iPhone',i:'▯',reads:'—',gives:'Inbox, chat and agent asks on the phone',mods:['inbox','chat','work'],out:'End-to-end encrypted sync (your iCloud)'}];
+const M=[
+ {id:'inbox',n:'Inbox',d:'Everything that needs you, in one list.',h:'attention detection → inbox_items; mechanical, no AI',c:'use'},
+ {id:'chat',n:'Chat',d:'Ask about your work; it can act.',h:'Go chat engine over chat.sock; tools = your data',c:'use'},
+ {id:'work',n:'Workbench',d:'Your agents work from a board.',h:'MCP server per session; targets, asks, reviews',c:'on'},
+ {id:'targets',n:'Targets',d:'What you are driving, and its state.',h:'targets table; agents update it over MCP',c:'open'},
+ {id:'memory',n:'Memory',d:'Remembers people, decisions, episodes.',h:'episodes extracted from sources → local notes',c:'on'},
+ {id:'meet',n:'Meetings',d:'Record, transcribe, recap.',h:'on-device speech model; audio never leaves',c:'open'},
+ {id:'catchup',n:'Catch Up',d:'What you missed, by channel and day.',h:'digest pipelines on a schedule',c:'con'},
+ {id:'auto',n:'Automations',d:'Your own actions on a schedule or event.',h:'JS + SDK over LLM, tools and MCP',c:'on'}];
+const chip={use:'In use',on:'Turn on',con:'Connect',open:'Open'};
+const $=q=>document.querySelector(q);
+
+/* ---------- A ---------- */
+let step=0;
+function show(){document.querySelectorAll('#A .step').forEach(e=>e.hidden=+e.dataset.s!==step);
+ document.querySelectorAll('#A .steps i').forEach((e,i)=>e.classList.toggle('on',i===step));
+ $('#back').style.visibility=step?'visible':'hidden'; $('#next').textContent=step===2?'Start using Watchtower':'Next →';}
+$('#next').onclick=()=>{if(step<2){step++;show();}}; $('#back').onclick=()=>{if(step){step--;show();}}; show();
+
+function side(el,s,local){el.innerHTML=`<h3>${s.i} ${s.n}</h3><div class="k">Reads</div>${s.reads}<div class="k">Gives you</div>${s.gives}`+(local?`<div class="k">What leaves the Mac</div><span style="color:var(--out)">${s.out}</span>`:'');}
+let selA=0,locA=false;
+function drawA(){const svg=$('#mapA');const cx=220,cy=150,R=118;let h='';
+ S.forEach((s,i)=>{const a=-Math.PI/2+i*2*Math.PI/S.length,x=cx+R*Math.cos(a)*1.35,y=cy+R*Math.sin(a);
+  const col=!locA?'var(--line)':(s.id==='meet'?'var(--ok)':'var(--out)');
+  h+=`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${col}" stroke-width="${locA?2:1}" ${locA&&s.id!=='meet'?'stroke-dasharray="5 4"':''}/>`;});
+ h+=`<rect x="${cx-58}" y="${cy-30}" width="116" height="60" rx="10" fill="#2c3b57" stroke="var(--accent)"/><text x="${cx}" y="${cy-4}" text-anchor="middle" font-weight="600">Your Mac</text><text x="${cx}" y="${cy+12}" text-anchor="middle" style="fill:var(--dim)">${locA?'data · AI results · sign-ins':'Watchtower'}</text>`;
+ S.forEach((s,i)=>{const a=-Math.PI/2+i*2*Math.PI/S.length,x=cx+R*Math.cos(a)*1.35,y=cy+R*Math.sin(a);
+  h+=`<g class="surf ${i===selA?'sel':''}" data-i="${i}"><rect x="${x-50}" y="${y-15}" width="100" height="30" rx="7"/><text x="${x}" y="${y+4}" text-anchor="middle">${s.i}  ${s.n}</text></g>`;});
+ if(locA) h+=`<text x="${cx}" y="312" text-anchor="middle" style="fill:var(--never)">✕ no Watchtower account · ✕ no analytics · ✕ no server that can read your data</text>`;
+ svg.innerHTML=h; svg.querySelectorAll('.surf').forEach(g=>g.onclick=()=>{selA=+g.dataset.i;drawA();});
+ side($('#sideA'),S[selA],locA);}
+$('#localA').onclick=()=>{locA=!locA;$('#localA .sw').classList.toggle('on',locA);$('#legA').hidden=!locA;drawA();}; drawA();
+
+$('#tilesA').innerHTML=M.map(m=>`<div class="tile"><div class="n">${m.n}</div><div class="d">${m.d}</div><div class="how">${m.h}</div><span class="chip ${m.c}">${chip[m.c]}</span></div>`).join('');
+
+/* ---------- B ---------- */
+let selB={k:'s',i:4},locB=false;
+function drawB(){const svg=$('#mapB');const cx=235,cy=200;let h='';
+ const lit=selB.k==='s'?new Set(S[selB.i].mods):new Set(S.filter(s=>s.mods.includes(M[selB.i].id)).map(s=>s.id));
+ h+=`<circle cx="${cx}" cy="${cy}" r="178" fill="none" stroke="var(--line)" stroke-dasharray="3 5"/><circle cx="${cx}" cy="${cy}" r="102" fill="none" stroke="var(--line)" stroke-dasharray="3 5"/>`;
+ S.forEach((s,i)=>{const a=-Math.PI/2+i*2*Math.PI/S.length,x=cx+178*Math.cos(a),y=cy+178*Math.sin(a);
+   const on=selB.k==='s'?i===selB.i:lit.has(s.id);
+   if(locB) h+=`<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${s.id==='meet'?'var(--ok)':'var(--out)'}" stroke-dasharray="5 4" opacity=".7"/>`;
+   h+=`<g class="surf ${on?'sel':'dim'}" data-i="${i}"><rect x="${x-48}" y="${y-14}" width="96" height="28" rx="7"/><text x="${x}" y="${y+4}" text-anchor="middle">${s.i} ${s.n}</text></g>`;});
+ M.forEach((m,i)=>{const a=-Math.PI/2+i*2*Math.PI/M.length,x=cx+102*Math.cos(a),y=cy+102*Math.sin(a);
+   const on=selB.k==='m'?i===selB.i:lit.has(m.id);
+   h+=`<g class="mod ${on?'hi':'dim'}" data-i="${i}"><circle cx="${x}" cy="${y}" r="30"/><text x="${x}" y="${y+4}" text-anchor="middle" font-size="10">${m.n}</text></g>`;});
+ h+=`<circle cx="${cx}" cy="${cy}" r="42" fill="#2c3b57" stroke="var(--accent)"/><text x="${cx}" y="${cy-2}" text-anchor="middle" font-weight="600">Watchtower</text><text x="${cx}" y="${cy+12}" text-anchor="middle" style="fill:var(--dim)" font-size="9">on your Mac</text>`;
+ svg.innerHTML=h;
+ svg.querySelectorAll('.surf').forEach(g=>g.onclick=()=>{selB={k:'s',i:+g.dataset.i};drawB();});
+ svg.querySelectorAll('.mod').forEach(g=>g.onclick=()=>{selB={k:'m',i:+g.dataset.i};drawB();});
+ const el=$('#sideB');
+ if(selB.k==='s') side(el,S[selB.i],locB);
+ else{const m=M[selB.i];el.innerHTML=`<h3>${m.n}</h3>${m.d}<div class="k">How it works</div><span style="font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--dim)">${m.h}</span><div style="margin-top:12px"><span class="chip ${m.c}">${chip[m.c]}</span></div>`;}
+ if(locB) el.innerHTML+=`<div class="k">Never</div><span style="color:var(--never)">No account, no analytics, no server that can read your data.</span>`;}
+$('#localB').onclick=()=>{locB=!locB;$('#localB .sw').classList.toggle('on',locB);drawB();}; drawB();
+
+/* ---------- switch ---------- */
+$('#tA').onclick=()=>{$('#A').hidden=false;$('#B').hidden=true;$('#tA').classList.add('on');$('#tB').classList.remove('on');};
+$('#tB').onclick=()=>{$('#A').hidden=true;$('#B').hidden=false;$('#tB').classList.add('on');$('#tA').classList.remove('on');};
+/* deep links for screenshots: #A2 #A3 #B #B-local */
+const hsh=location.hash;
+if(hsh==='#A2'||hsh==='#A3'){step=hsh==='#A2'?1:2;show();}
+if(hsh==='#A2'){$('#localA').click();}
+if(hsh.startsWith('#B')){$('#tB').click(); if(hsh==='#B-local') $('#localB').click();}
+</script>
+</body>
+</html>
