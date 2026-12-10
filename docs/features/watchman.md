@@ -270,8 +270,8 @@ Both are refused when the item is not at the gate or its work was taken back. Wi
 
 ### CLI
 
-- `watchtower watchman settings get --workbench N [--json]` — `workbench_id`, `auto_merge`, `sources`, `last_saved`, `armed`, `pre_fill` (`auto_merge`, `hint`), `learning_line`.
-- `watchtower watchman settings set --workbench N [--key auto_merge (--value off|umbrella|all [--if-unset] | --inherit)] [--goal TEXT]` — the setting, the goal or both in one transaction; prints the previous values. `--inherit` deletes the row. `--if-unset` (a target's sheet uses it; not with `--goal`) stores the value only while the workbench has none of its own, read and written in one transaction; else it writes nothing, exits 0 and prints what stays. A goal is clipped to 2000 characters.
+- `watchtower watchman settings get --workbench N [--json]` — `workbench_id`, `auto_merge`, `sources`, `last_saved`, `armed`, `pre_fill` (`auto_merge`, `hint`), `learning_line`, `reviews` and `review_pre_fill` (who approves the design, the spec and the plan; `hint`).
+- `watchtower watchman settings set --workbench N [--key auto_merge (--value off|umbrella|all [--if-unset] | --inherit)] [--set KEY=VALUE]... [--goal TEXT]` — the settings, the goal or both in one transaction (`--set` takes `review_design|review_spec|review_plan=me|watchman` and repeats; `--if-unset` applies per key); prints the previous values. `--inherit` deletes the row. `--if-unset` (a target's sheet uses it; not with `--goal`) stores the value only while the workbench has none of its own, read and written in one transaction; else it writes nothing, exits 0 and prints what stays. A goal is clipped to 2000 characters.
 - `watchtower watchman merged --item N [--anyway]` — the card's two gestures.
 
 `set` and `merged` are owner verbs, refused under an AI agent's markers.
@@ -280,7 +280,7 @@ Both are refused when the item is not at the gate or its work was taken back. Wi
 
 | Command | Request → response | Refusals |
 |---|---|---|
-| `watchman.settings_set` | `{workbench_id, key?, value?, goal?}` → `{prev}` | `not_permitted`; `unsupported` (nothing to save, a key without a value or the reverse, an unlisted key or value, an invalid goal); `not_found` (the workbench is gone). An explicit empty `value` is not a missing one: it deletes the project's row, so the default `all` returns |
+| `watchman.settings_set` | `{workbench_id, key?, value?, settings?, goal?}` → `{prev}`; `settings` saves several keys at once (the review keys: `me`, `watchman`), a key both there and in `key` is refused | `not_permitted`; `unsupported` (nothing to save, a key without a value or the reverse, an unlisted key or value, an invalid goal); `not_found` (the workbench is gone). An explicit empty `value` is not a missing one: it deletes the project's row, so the default `all` returns |
 | `watchman.merged` | `{item, anyway}` → `{requested: true}` (nothing is settled yet) | `not_permitted`; `changed` (the merge is not waiting for the owner, **Settle anyway** does not apply, or the work was taken back) |
 
 Both are idempotent and check the caller themselves: a socket caller must be the signed Desktop, a hub caller must hold the `permissions` grant (`tower.Origin.Grants`, `tower-interface.md`). The phone sends them as the hub action `watchman_act`, which needs `permissions` and answers `expired` after 10 minutes: `go-hub.md`, "Watchman from the phone".
