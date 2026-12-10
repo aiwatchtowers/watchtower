@@ -91,7 +91,7 @@ public enum ActionKind: String, Codable, CaseIterable {
     /// No entity; params `command` (a Watchman tower command the hub lists) and `params` (its generated request).
     /// `watchman.settings_set` and `watchman.merged` need the permissions grant; the applied echo has no result.
     case watchmanAct = "watchman_act"
-    // The Inbox Tune chat (and, but for `tune_start`, the Watchman chat) over the relay (inbox redesign spec, "Phone Tune over the hub"): each turn runs on the Mac
+    // The Inbox Tune chat and, but for `tune_start`, the Watchman chat over the relay: each turn runs on the Mac
     // as the Mac's own Tune panel runs it. Every kind needs the `chat` grant; the typed params live in the phone app.
     /// No entity; params `folder_id`, `new`, `client_key`. The newest Tune chat, or a new one in that folder; a
     /// repeated `client_key` answers the first id.
