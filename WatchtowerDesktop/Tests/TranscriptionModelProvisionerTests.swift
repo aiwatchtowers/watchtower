@@ -414,7 +414,7 @@ final class TranscriptionModelProvisionerTests: XCTestCase {
 
         provisioner.ensureDownloaded(large)
         _ = await entered.next()
-        await drainMainActor()
+        await waitForHalfProgress(provisioner, large)
         let download = try XCTUnwrap(provisioner.download(for: large))
         XCTAssertEqual(download.startFraction, 0.5)
         XCTAssertEqual(download.progressLine(now: clock), "Downloading Model large-v3 — 50% of about \(ModelDownloadText.size(1_600_000_000))",
