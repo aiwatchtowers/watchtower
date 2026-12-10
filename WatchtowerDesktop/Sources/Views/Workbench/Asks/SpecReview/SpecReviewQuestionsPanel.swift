@@ -8,10 +8,11 @@ import WatchtowerCore
 /// card scrolls in its own box, so the step above keeps its room.
 struct SpecReviewQuestionsPanel<Card: View>: View {
     let model: SpecReviewModel
+    /// The drawer's height (0 before it is measured): the card's box takes
+    /// at most `cardCap(drawerHeight:)` of it.
+    var drawerHeight: CGFloat = 0
     @ViewBuilder let card: () -> Card
     @State private var cardHeight: CGFloat = 0
-
-    private let maxCardHeight: CGFloat = 240
 
     var body: some View {
         let open = model.questionsOpen
@@ -38,7 +39,7 @@ struct SpecReviewQuestionsPanel<Card: View>: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { cardHeight = $0 })
                 }
-                .frame(height: min(cardHeight, maxCardHeight))
+                .frame(height: min(cardHeight, SpecReviewPresentation.questionsCardCap(drawerHeight: drawerHeight)))
             }
         }
         .padding(.horizontal, Spacing.medium)

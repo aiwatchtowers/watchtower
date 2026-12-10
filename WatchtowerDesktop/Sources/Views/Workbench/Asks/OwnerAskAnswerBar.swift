@@ -39,7 +39,9 @@ struct OwnerAskAnswerBar: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .help("Sent as Didn't check")
             }
-            HStack(alignment: .bottom, spacing: Spacing.regular) {
+            // The review verdicts carry their blocker line above them, so
+            // Dismiss lines up with their buttons, not with the pair.
+            HStack(alignment: ask.isOpen && specReview != nil ? .bottom : .center, spacing: Spacing.regular) {
                 if ask.isOpen {
                     Button("Dismiss") { asks.dismiss(ask) }
                         .disabled(answering)

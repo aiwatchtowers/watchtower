@@ -380,8 +380,6 @@ enum SpecReviewShotFixtures {
         }
     }
 
-    /// The footer with nothing to send back (Approve on) and with comments
-    /// (Request changes (N) on, Approve off).
     /// The ask's unanswered question above the verdicts, over a chapter:
     /// the drawer's own panel, card and answer bar (board #2787).
     static func openQuestion() -> AnyView {
@@ -413,6 +411,8 @@ enum SpecReviewShotFixtures {
         }
     }
 
+    /// The footer with nothing to send back (Approve on) and with comments
+    /// (Request changes (N) on, Approve off).
     static func footers() -> AnyView {
         view {
             let empty = try model("running", status: "running", withResult: false)

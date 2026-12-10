@@ -68,8 +68,12 @@ struct SpecReviewFindingCard: View {
         let mark = model.marks[finding.key]?.state
         let unmarked = mark == nil || mark == .viewed
         return VStack(alignment: .leading, spacing: Spacing.regular) {
+            // One line beside the chip when it fits; a text with a line
+            // break never goes inline, where its first line would hide the rest.
             ViewThatFits(in: .horizontal) {
-                compactHead(showsButtons: unmarked && !commenting, inlineText: true)
+                if !text.contains(where: \.isNewline) {
+                    compactHead(showsButtons: unmarked && !commenting, inlineText: true)
+                }
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     compactHead(showsButtons: unmarked && !commenting, inlineText: false)
                     Text(text)

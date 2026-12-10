@@ -206,6 +206,14 @@ enum SpecReviewPresentation {
         return row.result
     }
 
+    /// The most the questions card's box takes (board #2787): 240 pt, or
+    /// a quarter of a short drawer, so the step above keeps most of it;
+    /// never under 80 pt, which still shows a question with its options.
+    static func questionsCardCap(drawerHeight: CGFloat) -> CGFloat {
+        guard drawerHeight > 0 else { return 240 }
+        return max(80, min(240, drawerHeight / 4))
+    }
+
     /// The questions panel's title line.
     static func questionsTitle(count: Int, answered: Bool) -> String {
         let noun = count == 1 ? "question" : "questions"

@@ -155,6 +155,8 @@ struct OwnerAskDrawer: View {
     @State private var scrollTarget: DocumentScrollTarget?
     @State private var showingDiff = false
     @State private var topHeight: CGFloat = 0
+    /// The question layer's height: caps the spec review's questions panel.
+    @State private var layerHeight: CGFloat = 0
     @State private var cursor: Int?
     @State private var fieldFocus: OwnerAskFieldFocus?
     @State private var commentStep: OwnerAskCommentStep?
@@ -300,8 +302,10 @@ struct OwnerAskDrawer: View {
                 }
             }
             Divider()
-            if showsSpecReview, let specReview, specReview.hasQuestions {
-                SpecReviewQuestionsPanel(model: specReview) { questionCard }
+            // The model is the shown ask's (not the previous one's while
+            // the next loads), so the panel's count and fold match the card.
+            if showsSpecReview, let specReview, specReview.ask.id == ask.id, specReview.hasQuestions {
+                SpecReviewQuestionsPanel(model: specReview, drawerHeight: layerHeight) { questionCard }
                 Divider()
             }
             OwnerAskAnswerBar(
@@ -312,6 +316,7 @@ struct OwnerAskDrawer: View {
                 statusLine: OwnerAskPresentation.askStatusLine(ask, replacedBy: asks.replacements[ask.projectID]?[ask.id])
             )
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }, action: { layerHeight = $0 })
     }
 
     /// An item's **Not clear?** (spec 2026-11-27 D1): set only for a kind
