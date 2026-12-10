@@ -132,18 +132,23 @@
 
 ---
 
-### Task 5: iPhone — model, card, section
+### Task 5: iPhone — hub route, model, card, section
 
 **Depends on:** Task 3. Runs in parallel with Task 4. The read comes from #2731's `orchestrator.setup`; if it is not in the umbrella yet, the model reads through a protocol and the tests use a fake.
 
 **Files:**
+- Create (Go, the route): `internal/hub/actions/handlers/watchman.go`, `internal/hub/actions/handlers/watchman_test.go`
+- Modify (Go, the route): the handler registration and nudge list (`handlers/deps.go`, `handlers/nudge.go`), `WatchtowerKit/Sources/WatchtowerSync/Relay/ActionEffectKinds.swift`, and every guard that lists the action kinds (grep `inbox_act`)
 - Create: `WatchtowerKit/Sources/WatchtowerKit/Models/WatchmanSettingsModel.swift`, `WatchtowerKit/Tests/WatchtowerKitTests/WatchmanSettingsModelTests.swift`, `WatchtowerMobile/Sources/Features/Workbench/WatchmanSetupCardView.swift`, `WatchtowerMobile/Sources/Features/Workbench/WatchmanSettingsView.swift`
 - Modify: the workbench's Watchman segment (mount point agreed with #385), `WatchtowerMobile/project.yml` only if new files need it (then `make mobile-gen`)
 
 **Interfaces:**
 - Consumes: tower `watchman.settings_set`, `watchman.merged` (generated Swift from Task 3); #2731's `orchestrator.setup` payload (settings with sources, `pre_fill`, `armed`, goal, limits, learning line).
+- Consumes (route): `tower.Origin.Grants []string` from Task 3; the hub store's device row (`PermissionsAllowed`, `ChatAllowed`).
+- Produces (route, shared with #2731): one action kind `watchman_act`, params `{command, params}`, modelled on `inbox_act`. A closed table maps command → `{grant, idempotent}`; a command outside it is refused and never reaches the tower. Grants the table can name: `permissions`, `chat`. The grant is read from the device row at call time and passed on in `Origin.Grants`. Idempotency goes through `KindOptions.NonIdempotentFor`. Rows here: `watchman.settings_set` and `watchman.merged`, both `permissions`, both idempotent. #2731 adds its `orchestrator.*` rows after this merges.
 - Produces: `WatchmanSettingsModel` (`@Observable`): `autoMerge`, `preFill`, `hint`, `goal`, `limits` (read-only), `learningLine`, `save()`, `setAutoMerge(_:)`, `error`.
 
+- [ ] **Step 0: The hub route, test first** — `watchman_test.go`: `TestWatchmanAct_SettingsSetReachesTower` (a device with the grant saves; the row is in the DB), `TestWatchmanAct_NoGrantRefused` (`device_not_allowed`, nothing written), `TestWatchmanAct_GrantReadAtCallTime` (a grant revoked between two calls refuses the second), `TestWatchmanAct_UnknownCommandRefused`, `TestWatchmanAct_ChatGrantIsNotPermissions` (a device with only `chat` cannot run a `permissions` command), `TestWatchmanAct_DeviceReadErrorFailsClosed`, `TestWatchmanAct_RedeliveryWritesOnce`, `TestWatchmanAct_MobilePolicyOff`. Run `go test ./internal/hub/actions/... ./internal/hub` — Expected: FAIL, then PASS after the handler. Commit `feat(hub): watchman_act, the phone's route to Watchman commands (#2730)`.
 - [ ] **Step 1: Write the failing tests** — `WatchmanSettingsModelTests`: `testFailedSetRestoresValue` (fake transport throws → `autoMerge` back to the old value, `error` set), `testNotPermittedShowsReason`, `testArmedPreFill` (setup payload `armed true`, `pre_fill all` → card picker `all` with "Now: Watchman merges everything, as before. Pick another and Save to change it."), `testSaveSendsMergeAndGoal`, `testSaveKeepsUntouchedGoal` (the goal field is pre-filled from `orchestrator.setup`; an untouched field sends no goal).
 - [ ] **Step 2: Run** `make kit-test FILTER=WatchmanSettingsModelTests` — Expected: FAIL.
 - [ ] **Step 3: Implement** the model and both views (mockup screen 4: limits read-only with "Remove on the Mac", one learning line).
