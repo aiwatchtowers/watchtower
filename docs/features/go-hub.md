@@ -1028,11 +1028,11 @@ The hub publishes the Inbox the Mac draws (mobile Inbox spec §6; `docs/features
   phone it seals one record, plain name `heartbeat`, kind `heartbeat`, payload `wire.HeartbeatStamp`
   (`{"updated_at": …}`), hub → phone in the epoch the phone is known to open (`Config.HeldEpoch`), and saves it into
   that phone's mailbox as an upsert (`ExpectNone`: one live record per mailbox), one bounded save per phone
-  (`HeartbeatCopyWriteTimeout`). A phone known to open no epoch is skipped. Only on the relay route: a paused or
+  (`HeartbeatCopyWriteTimeout`). A phone known to open no epoch is skipped, and so is one whose approved epoch left retention before the seal (`ErrEpochNotAccepted`: a record it cannot open yet would hold its relay feed). Only on the relay route: a paused or
   standby processor, CloudKit and CloudKit's shared `RelayZone` get no copy. The copy is never the truth: a failed
-  save is logged once per failure streak (`hub: heartbeat copy to mailbox failed`, device-free), the phones already
-  written stand, and the rest wait for the next restamp (at least every `HeartbeatInterval`, 15 min); a restarted hub
-  copies at its first restamp. `secure.relayKinds` gains `heartbeat`. The phone's side is in
+  save is logged once per failure streak (`hub: heartbeat copy to mailbox failed`, device-free) and does not stop the
+  other phones: the written ones stand, and only the failed ones wait for the next restamp (at least every `HeartbeatInterval`, 15 min); a restarted hub
+  copies at its first restamp. A save refused with `ErrEntitlementInactive` is reported to the switcher, as a queued mailbox write's is. `secure.relayKinds` gains `heartbeat`. The phone's side is in
   [relay-client.md](relay-client.md) ("Heartbeat copy in the mailbox"). Tests: `internal/hub/heartbeat_copier_test.go`,
   `internal/hub/actions/heartbeat_copy_test.go`, `internal/hub/heartbeat_copy_runtime_test.go`.
 
