@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -25,6 +28,9 @@ import (
 // draft — write them yourself" after it).
 const watchmanDraftTimeout = 90 * time.Second
 
+// watchmanDraftWarn is where the draft's warnings go (the process's stderr).
+var watchmanDraftWarn io.Writer = os.Stderr
+
 var (
 	watchmanGoalDraftFlagTarget  int64
 	watchmanGoalDraftFlagSession int64
@@ -43,11 +49,19 @@ func init() {
 		if !isAgent || !sess.ClaudeSessionID.Valid {
 			return "", nil
 		}
-		owner, err := readTerminalOwnerText(kind, sess.ClaudeSessionID.String, sess.TranscriptPath.String)
+		owner, err := readTerminalFirstOwnerText(kind, sess.ClaudeSessionID.String, sess.TranscriptPath.String)
 		if errors.Is(err, terminal.ErrNoTranscript) || errors.Is(err, terminal.ErrUnsupportedTranscript) {
 			return "", nil // nothing written yet, or a rollout that cannot be read: draft from the title
 		}
-		return owner, err
+		if err != nil {
+			if strings.TrimSpace(sess.Title) == "" {
+				return "", err
+			}
+			// The title alone still drafts; the warning carries no content.
+			fmt.Fprintf(watchmanDraftWarn, "watchman goal draft: the first prompt of session %d could not be read; drafting from its title\n", sessionID)
+			return "", nil
+		}
+		return owner, nil
 	}
 
 	draft := &cobra.Command{

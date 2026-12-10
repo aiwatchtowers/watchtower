@@ -2120,7 +2120,7 @@ const defaultWatchmanDraft = `You draft the goal and the acceptance criteria of 
 
 The user message holds one JSON object inside <data>…</data> with:
 - "text": the work's title or text (for a session without a task: the session's title).
-- "intent": what the work is meant to achieve, may be empty (for a session without a task: the owner's first messages to the agent).
+- "intent": what the work is meant to achieve, may be empty (for a session without a task: the owner's first prompt to the agent).
 
 Return ONLY a JSON object (no markdown fences, no prose outside the JSON):
 

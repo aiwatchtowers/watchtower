@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"unicode/utf8"
 
@@ -26,7 +27,7 @@ var ErrNoDraft = errors.New("the draft is unusable")
 // (Intent).
 type DraftSource struct{ Text, Intent string }
 
-// SessionOwnerText reads the owner's first messages of a session from its
+// SessionOwnerText reads the owner's first prompt of a session from its
 // transcript; "" when there is none yet. The transcript lives outside the
 // database, so cmd sets this seam (it knows the agents' home folders).
 var SessionOwnerText = func(ctx context.Context, d *db.DB, sessionID int64) (string, error) { return "", nil }
@@ -89,7 +90,10 @@ func Draft(ctx context.Context, gen digest.Generator, store *prompts.Store, src 
 	}
 	user := "=== DATA ===\n<data>\n" + string(body) + "\n</data>\n"
 	// A failed or empty store read still hands back the built-in template.
-	tmpl, _, _ := prompts.Resolve(store, prompts.WatchmanDraft, "")
+	tmpl, _, err := prompts.Resolve(store, prompts.WatchmanDraft, "")
+	if err != nil {
+		log.Printf("watchman draft: prompt: %v (built-in template used)", err)
+	}
 	raw, _, _, err := gen.Generate(digest.WithSource(ctx, prompts.WatchmanDraft), tmpl, user, "")
 	if err != nil {
 		return "", nil, fmt.Errorf("watchman draft: generating: %w", err)
@@ -105,13 +109,13 @@ func Draft(ctx context.Context, gen digest.Generator, store *prompts.Store, src 
 	if err := json.Unmarshal([]byte(obj), &reply); err != nil {
 		return "", nil, fmt.Errorf("watchman draft: %w: %w", ErrNoDraft, err)
 	}
-	goal = clipRunes(strings.TrimSpace(reply.Goal), maxGoalRunes)
+	goal = clipRunes(oneLine(reply.Goal), maxGoalRunes)
 	if goal == "" {
 		return "", nil, fmt.Errorf("watchman draft: %w: no goal", ErrNoDraft)
 	}
 	seen := map[string]bool{}
 	for _, c := range reply.Criteria {
-		c = clipRunes(strings.TrimSpace(c), maxCriterionRunes)
+		c = clipRunes(oneLine(c), maxCriterionRunes)
 		if c == "" || seen[c] {
 			continue
 		}
@@ -124,6 +128,12 @@ func Draft(ctx context.Context, gen digest.Generator, store *prompts.Store, src 
 		return "", nil, fmt.Errorf("watchman draft: %w: no criterion", ErrNoDraft)
 	}
 	return goal, criteria, nil
+}
+
+// oneLine drops NULs and folds every run of whitespace (newlines included)
+// into one space, so a goal or criterion is a single line `Set` accepts.
+func oneLine(s string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\x00", " ")), " ")
 }
 
 // clipRunes cuts s to at most n runes and trims what the cut left at the end.

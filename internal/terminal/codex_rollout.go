@@ -70,6 +70,14 @@ func isRolloutOf(path, sessionID string) bool {
 }
 
 func (c codexRollout) OwnerText(capChars int) (string, error) {
+	return c.ownerText(capChars, 0)
+}
+
+func (c codexRollout) FirstOwnerText(capChars int) (string, error) {
+	return c.ownerText(capChars, 1)
+}
+
+func (c codexRollout) ownerText(capChars, maxTurns int) (string, error) {
 	f, compressed, err := rollout.Open(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("%w %s", ErrNoTranscript, c.path)
@@ -81,7 +89,7 @@ func (c codexRollout) OwnerText(capChars int) (string, error) {
 
 	br := bufio.NewReaderSize(f, 64*1024)
 	sawLine, sawJSON := false, false
-	text, err := scanOwnerText(br, capChars, func(line []byte) string {
+	text, err := scanOwnerText(br, capChars, maxTurns, func(line []byte) string {
 		if len(bytes.TrimSpace(line)) > 0 {
 			sawLine = true
 		}

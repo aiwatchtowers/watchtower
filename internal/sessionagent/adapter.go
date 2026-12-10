@@ -152,6 +152,8 @@ type Transcript interface {
 	// newlines and capped at capChars runes; terminal.ErrNoTranscript when
 	// the agent has not written one (yet).
 	OwnerText(capChars int) (string, error)
+	// FirstOwnerText is only the owner's first typed turn, capped at capChars.
+	FirstOwnerText(capChars int) (string, error)
 	// ImportFile is the file the analytics importer reads, ok false when
 	// there is none. Codex's follows AGENTLOG-04 (no symlinks below its
 	// roots); Claude's is unused by the importer, which lists Claude

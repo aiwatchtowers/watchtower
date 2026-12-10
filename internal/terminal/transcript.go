@@ -31,6 +31,9 @@ type Transcript interface {
 	// OwnerText returns the owner's typed text, oldest first, joined by
 	// newlines and capped at capChars runes.
 	OwnerText(capChars int) (string, error)
+	// FirstOwnerText returns only the owner's first typed turn, capped at
+	// capChars runes ("" when there is none).
+	FirstOwnerText(capChars int) (string, error)
 }
 
 // OpenClaudeTranscript locates Claude Code session sessionID's transcript
@@ -60,6 +63,14 @@ func OpenCodexRollout(codexHome, sessionID, storedPath string) (Transcript, erro
 type claudeTranscript struct{ path string }
 
 func (c claudeTranscript) OwnerText(capChars int) (string, error) {
+	return c.ownerText(capChars, 0)
+}
+
+func (c claudeTranscript) FirstOwnerText(capChars int) (string, error) {
+	return c.ownerText(capChars, 1)
+}
+
+func (c claudeTranscript) ownerText(capChars, maxTurns int) (string, error) {
 	f, err := os.Open(c.path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", fmt.Errorf("%w %s", ErrNoTranscript, c.path)
@@ -68,7 +79,7 @@ func (c claudeTranscript) OwnerText(capChars int) (string, error) {
 		return "", fmt.Errorf("opening transcript: %w", err)
 	}
 	defer f.Close()
-	return OwnerMessages(f, capChars)
+	return scanOwnerText(bufio.NewReaderSize(f, 64*1024), capChars, maxTurns, ownerLineText)
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
@@ -122,13 +133,13 @@ var maxTranscriptLine = 8 * 1024 * 1024
 // newlines and capped at capChars runes: meta lines, slash-command echoes,
 // tool results and assistant text are left out.
 func OwnerMessages(r io.Reader, capChars int) (string, error) {
-	return scanOwnerText(bufio.NewReaderSize(r, 64*1024), capChars, ownerLineText)
+	return scanOwnerText(bufio.NewReaderSize(r, 64*1024), capChars, 0, ownerLineText)
 }
 
 // scanOwnerText reads br line by line and joins the non-empty lineText of
 // each line, capped at capChars runes. A line longer than maxTranscriptLine
-// is skipped.
-func scanOwnerText(br *bufio.Reader, capChars int, lineText func([]byte) string) (string, error) {
+// is skipped. maxTurns > 0 stops after that many non-empty lines.
+func scanOwnerText(br *bufio.Reader, capChars, maxTurns int, lineText func([]byte) string) (string, error) {
 	var parts []string
 	total := 0
 	for total < capChars {
@@ -140,6 +151,9 @@ func scanOwnerText(br *bufio.Reader, capChars int, lineText func([]byte) string)
 			if text := lineText(line); text != "" {
 				parts = append(parts, text)
 				total += utf8.RuneCountInString(text) + 1
+				if maxTurns > 0 && len(parts) >= maxTurns {
+					break
+				}
 			}
 		}
 		if errors.Is(err, io.EOF) {

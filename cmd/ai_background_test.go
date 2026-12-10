@@ -372,6 +372,8 @@ var modelCommandFiles = map[string][][]string{
 	"workbench_review_overview.go": {{"workbench", "review", "overview"}},
 	"workbench_spec_review.go":     {{"workbench", "spec-review", "run"}, {"workbench", "spec-review", "start"}},
 	"watchman.go":                  {{"watchman", "backtest"}, {"watchman", "learn"}},
+	"watchman_backtest.go":         {{"watchman", "backtest"}},
+	"watchman_goal_draft.go":       {{"watchman", "goal", "draft"}},
 }
 
 var modelHelperFiles = map[string]string{
@@ -407,7 +409,7 @@ func TestModelCommands_ExistInCLI(t *testing.T) {
 		assert.Equal(t, "watchtower "+key, c.CommandPath(), "%q is not a command", key)
 	}
 
-	gen := regexp.MustCompile(`cliPooledGenerator|cliGenerator|newAIClient|checkedAIClient|checkedGenerator|cliBoundedGenerator|cliBuiltinGenerator|legacyCLIGenerator|transport\.For`)
+	gen := regexp.MustCompile(`cliPooledGenerator|cliGenerator|newAIClient|checkedAIClient|checkedGenerator|cliBoundedGenerator|cliBuiltinGenerator|legacyCLIGenerator|transport\.For|watchmanGeneratorFactory`)
 	files, err := filepath.Glob("*.go")
 	require.NoError(t, err)
 	var found []string

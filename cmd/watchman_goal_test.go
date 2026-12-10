@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -481,6 +482,50 @@ func TestWatchmanGoalDraft_JSON(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, gen.user, "Fix redirect")
 	assert.Contains(t, gen.user, "fix the login redirect")
+
+	// Only the first owner turn is the source, not the later ones.
+	two := terminalOwnerLine + "\n" + `{"type":"user","message":{"role":"user","content":"second turn about billing"}}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(sub, terminalTestSessionUUID+".jsonl"), []byte(two), 0o600))
+	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "fix the login redirect")
+	assert.NotContains(t, gen.user, "billing")
+}
+
+// A transcript that cannot be read for another reason: with a title the draft
+// goes on from it (warning on stderr, no content); with a blank title it fails.
+func TestWatchmanGoalDraft_TranscriptReadFails(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	loose, _ := armSession(t, wb, "claude", nil, false)
+	sql := func(q string, a ...any) {
+		_, err := openAgentsTestMain(t, new(string)).Exec(q, a...)
+		require.NoError(t, err)
+	}
+	claudeDir := t.TempDir()
+	prev := terminalClaudeDir
+	t.Cleanup(func() { terminalClaudeDir = prev })
+	terminalClaudeDir = func() string { return claudeDir }
+	// The transcript path is a directory: opening it succeeds, reading fails.
+	sub := filepath.Join(claudeDir, "projects", "-tmp-acme")
+	require.NoError(t, os.MkdirAll(filepath.Join(sub, terminalTestSessionUUID+".jsonl"), 0o700))
+	id := strconv.FormatInt(loose, 10)
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+
+	sql(`UPDATE terminal_sessions SET title = 'Fix redirect', claude_session_id = ? WHERE id = ?`, terminalTestSessionUUID, loose)
+	var stderr bytes.Buffer
+	prevErr := watchmanDraftWarn
+	watchmanDraftWarn = &stderr
+	t.Cleanup(func() { watchmanDraftWarn = prevErr })
+	out, err := draftCLI(t, gen, "--session", id, "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "Fix redirect")
+	assert.Contains(t, stderr.String(), "first prompt")
+
+	sql(`UPDATE terminal_sessions SET title = '  ' WHERE id = ?`, loose)
+	gen.calls = 0
+	_, err = draftCLI(t, gen, "--session", id, "--json")
+	require.Error(t, err)
+	assert.Zero(t, gen.calls)
 }
 
 func TestWatchmanGoalDraft_Failures(t *testing.T) {

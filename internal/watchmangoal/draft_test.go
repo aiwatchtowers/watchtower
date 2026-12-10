@@ -123,6 +123,14 @@ func TestDraft_Dedupes(t *testing.T) {
 	assert.Equal(t, []string{"same", "other", long}, got) // a clip that makes two equal leaves one
 }
 
+func TestDraft_OneLineEach(t *testing.T) {
+	g := &draftGen{reply: replyJSON(t, " Ship\n the\t\x00 thing ", "it\r\nbuilds", "it builds", "\x00 \n")}
+	goal, got, err := Draft(context.Background(), g, nil, DraftSource{Text: "task"})
+	require.NoError(t, err)
+	assert.Equal(t, "Ship the thing", goal)
+	assert.Equal(t, []string{"it builds"}, got) // collapsed first, so the repeat is caught and the empty one dropped
+}
+
 func TestDraft_ProviderErrorReturned(t *testing.T) {
 	boom := errors.New("provider down")
 	g := &draftGen{err: boom, reply: replyJSON(t, "g", "c")} // a reply next to an error is not used
