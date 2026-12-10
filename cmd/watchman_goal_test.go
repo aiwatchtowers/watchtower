@@ -1,9 +1,13 @@
 package cmd
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"watchtower/internal/agentfiles"
+	"watchtower/internal/config"
+	"watchtower/internal/digest"
 	"watchtower/internal/watchmangoal"
 )
 
@@ -409,4 +416,253 @@ func TestWatchmanDisarm_PrintsHooksWarning(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "Watchman still has: session "+strconv.FormatInt(s2, 10))
 	assert.Contains(t, out, "cannot be installed in ")
+}
+
+type draftCLIGen struct {
+	reply string
+	err   error
+	calls int
+	user  string
+}
+
+func (g *draftCLIGen) Generate(_ context.Context, _, user, _ string) (string, *digest.Usage, string, error) {
+	g.calls++
+	g.user = user
+	return g.reply, &digest.Usage{}, "", g.err
+}
+
+// draftCLI runs `watchman goal draft` with gen as the model.
+func draftCLI(t *testing.T, gen *draftCLIGen, args ...string) (string, error) {
+	t.Helper()
+	prev := watchmanGeneratorFactory
+	watchmanGeneratorFactory = func(*config.Config) digest.Generator { return gen }
+	reset := func() {
+		watchmanGoalDraftFlagTarget, watchmanGoalDraftFlagSession, watchmanGoalDraftFlagJSON = 0, 0, false
+	}
+	t.Cleanup(func() { watchmanGeneratorFactory = prev; reset() })
+	out, err := runWatchman(t, append([]string{"goal", "draft"}, args...)...)
+	reset()
+	return out, err
+}
+
+func TestWatchmanGoalDraft_JSON(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	target := plainTarget(t, wb)
+	id := strconv.FormatInt(target, 10)
+	gen := &draftCLIGen{reply: `{"goal": "Ship acme", "criteria": ["it builds", "it builds", "tests pass"]}`}
+
+	out, err := draftCLI(t, gen, "--target", id, "--json")
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{"criteria", "goal"}, jsonKeys(t, out))
+	var got watchmanGoalDraftJSON
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, watchmanGoalDraftJSON{Goal: "Ship acme", Criteria: []string{"it builds", "tests pass"}}, got)
+	assert.Zero(t, countIn(t, `SELECT (SELECT COUNT(*) FROM watchman_goals) + (SELECT COUNT(*) FROM watchman_criteria)`), "a draft writes nothing")
+
+	// A session without a target drafts from its title and first prompt, read
+	// from its transcript; with no transcript yet, from the title alone.
+	home := draftFeedHome(t)
+	loose, folder := draftFeedSession(t, wb, "claude")
+	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "Fix redirect")
+	assert.NotContains(t, gen.user, "login redirect")
+
+	sub := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(sub, 0o700))
+	two := terminalOwnerLine + "\n" + `{"type":"user","message":{"role":"user","content":"second turn about billing"}}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(sub, terminalTestSessionUUID+".jsonl"), []byte(two), 0o600))
+	out, err = draftCLI(t, gen, "--session", strconv.FormatInt(loose, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "Fix redirect")
+	assert.Contains(t, gen.user, "fix the login redirect")
+	assert.NotContains(t, gen.user, "billing") // only the first owner turn
+}
+
+// draftFeedSession is a session without a target, titled "Fix redirect", whose
+// transcript is read through the session's ledger (a trigger fills it from
+// claude_session_id): the real feed seam.
+func draftFeedSession(t *testing.T, wb int64, kind string) (id int64, folder string) {
+	t.Helper()
+	id, folder = armSession(t, wb, kind, nil, false)
+	_, err := openAgentsTestMain(t, new(string)).Exec(`UPDATE terminal_sessions SET title = 'Fix redirect', claude_session_id = ? WHERE id = ?`, terminalTestSessionUUID, id)
+	require.NoError(t, err)
+	return id, folder
+}
+
+func draftFeedHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	prevC, prevX := agentsClaudeDir, terminalCodexHome
+	agentsClaudeDir = func() string { return home }
+	terminalCodexHome = func() string { return home }
+	t.Cleanup(func() { agentsClaudeDir, terminalCodexHome = prevC, prevX })
+	return home
+}
+
+// Codex: Watchtower's own brief comes first; the owner's prompt is the one drafted from.
+func TestWatchmanGoalDraft_CodexSkipsTheBrief(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, _ := draftFeedSession(t, wb, "codex")
+	dir := filepath.Join(home, "sessions", "2026", "12", "01")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	src, err := os.ReadFile("../internal/sessionfeed/testdata/codex/mixed.jsonl")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "rollout-2026-12-01T10-00-00-"+terminalTestSessionUUID+".jsonl"), src, 0o600))
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "please add a flag")
+	assert.NotContains(t, gen.user, "brief: start here")
+}
+
+// Claude: a first prompt that is a paste still is the first prompt.
+func TestWatchmanGoalDraft_ClaudePastedFirstPrompt(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	paste := `{"type":"user","message":{"role":"user","content":"<pasted_content id=\"p1\">\nlogin fails on redirect\n</pasted_content id=\"p1\">"}}` + "\n" +
+		`{"type":"user","message":{"role":"user","content":"second turn about billing"}}` + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(paste), 0o600))
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "login fails on redirect")
+	assert.NotContains(t, gen.user, "billing")
+}
+
+func claudeLine(text string) string {
+	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	return string(b) + "\n"
+}
+
+// draftClaudeTranscript writes a Claude transcript of lines for the session's
+// agent session id and returns the draft's model input.
+func draftSourceFrom(t *testing.T, lines ...string) (string, error) {
+	t.Helper()
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(strings.Join(lines, "")), 0o600))
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	_, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	return gen.user, err
+}
+
+// The owner's "!" shell records and bare slash commands are not prompts.
+func TestWatchmanGoalDraft_SkipsShellRecordsAndBareSlashCommands(t *testing.T) {
+	user, err := draftSourceFrom(t,
+		claudeLine("<bash-input>ls secrets</bash-input>"),
+		claudeLine("<bash-stdout>topsecret.txt</bash-stdout><bash-stderr></bash-stderr>"),
+		claudeLine("/model"),
+		claudeLine("fix the login redirect"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "fix the login redirect")
+	assert.NotContains(t, user, "topsecret")
+	assert.NotContains(t, user, "bash-")
+	assert.NotContains(t, user, "/model")
+
+	user, err = draftSourceFrom(t, claudeLine("/review the redirect"), claudeLine("later"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "/review the redirect") // a command with arguments is a prompt
+
+	user, err = draftSourceFrom(t, claudeLine("/tmp/acme/app.log is full"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "/tmp/acme/app.log is full") // a path is a prompt
+
+	user, err = draftSourceFrom(t, claudeLine("<bash-input>ls</bash-input>"), claudeLine("<bash-stdout>x</bash-stdout>"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "Fix redirect") // only shell records: the title alone
+	assert.NotContains(t, user, "bash-")
+}
+
+// Conversations are read oldest first, and reading stops at the first prompt.
+func TestWatchmanGoalDraft_FirstConversationWinsEvenIfALaterOneFails(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(claudeLine("first conversation prompt")), 0o600))
+	const second = "22222222-2222-4222-8222-222222222222"
+	_, err := openAgentsTestMain(t, new(string)).Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at) VALUES (?, ?, '2099-01-01T00:00:00Z')`, id, second)
+	require.NoError(t, err)
+	bad := filepath.Join(dir, second+".jsonl")
+	require.NoError(t, os.WriteFile(bad, []byte(claudeLine("second conversation prompt")), 0o000))
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o600) })
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "first conversation prompt")
+	assert.NotContains(t, gen.user, "second conversation")
+}
+
+// A transcript that cannot be read for another reason: with a title the draft
+// goes on from it (warning on stderr, no content); with a blank title it fails.
+func TestWatchmanGoalDraft_TranscriptReadFails(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	loose, folder := draftFeedSession(t, wb, "claude")
+	sql := func(q string, a ...any) {
+		_, err := openAgentsTestMain(t, new(string)).Exec(q, a...)
+		require.NoError(t, err)
+	}
+	// The transcript is found but cannot be opened.
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	file := filepath.Join(dir, terminalTestSessionUUID+".jsonl")
+	require.NoError(t, os.WriteFile(file, []byte(terminalOwnerLine), 0o000))
+	t.Cleanup(func() { _ = os.Chmod(file, 0o600) })
+	id := strconv.FormatInt(loose, 10)
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+
+	var stderr bytes.Buffer
+	prevErr := watchmanDraftWarn
+	watchmanDraftWarn = &stderr
+	t.Cleanup(func() { watchmanDraftWarn = prevErr })
+	out, err := draftCLI(t, gen, "--session", id, "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "Fix redirect")
+	assert.Contains(t, stderr.String(), "first prompt")
+
+	sql(`UPDATE terminal_sessions SET title = '  ' WHERE id = ?`, loose)
+	gen.calls = 0
+	_, err = draftCLI(t, gen, "--session", id, "--json")
+	require.Error(t, err)
+	assert.Zero(t, gen.calls)
+}
+
+func TestWatchmanGoalDraft_Failures(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	id := strconv.FormatInt(plainTarget(t, wb), 10)
+	for name, gen := range map[string]*draftCLIGen{
+		"provider":   {err: errors.New("provider down")},
+		"unreadable": {reply: "no json here"},
+		"no usable":  {reply: `{"goal": "g", "criteria": [" "]}`},
+	} {
+		out, err := draftCLI(t, gen, "--target", id, "--json")
+		require.Error(t, err, name)
+		assert.Empty(t, out, name+": nothing half-filled is printed")
+	}
+	_, err := draftCLI(t, &draftCLIGen{}, "--json")
+	require.ErrorContains(t, err, "exactly one")
+	_, err = draftCLI(t, &draftCLIGen{}, "--target", id, "--session", id, "--json")
+	require.ErrorContains(t, err, "exactly one")
+	_, err = draftCLI(t, &draftCLIGen{}, "--target", "999999", "--json")
+	require.Error(t, err)
+}
+
+// Drafting only reads: an agent may run it.
+func TestWatchmanGoalDraft_AllowedUnderAgent(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	id := strconv.FormatInt(plainTarget(t, wb), 10)
+	t.Setenv(agentEnvMarkers[0], "1")
+	out, err := draftCLI(t, &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}, "--target", id, "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, `"goal"`)
 }
