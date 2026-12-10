@@ -56,8 +56,11 @@ func noNullSetting(params json.RawMessage) error {
 	var raw struct {
 		Settings map[string]json.RawMessage `json:"settings"`
 	}
-	if len(params) == 0 || json.Unmarshal(params, &raw) != nil {
-		return nil // the request's own decoding refuses it
+	if len(params) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(params, &raw); err != nil {
+		return tower.Refuse(api.CodeUnsupported, "Watchtower couldn't read this request.")
 	}
 	for _, key := range slices.Sorted(maps.Keys(raw.Settings)) {
 		if string(raw.Settings[key]) == "null" {
