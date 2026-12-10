@@ -157,6 +157,8 @@ public struct BoardTargetCreateParams: ActionParams {
 
 /// `session_start`, entity: the target id. `brief` replaces the Mac's
 /// "Work on it" brief, honoured only from a device allowed to type.
+/// `uploadIDs` names up to four `workbench_upload` images for the first
+/// prompt, under the same rule; nil (no images) leaves the key out.
 public struct SessionStartParams: ActionParams {
     public static let actionKind = ActionKind.sessionStart
 
@@ -178,29 +180,42 @@ public struct SessionStartParams: ActionParams {
     /// Bring the workbench window forward on the Mac.
     public let bringForward: Bool
     public let brief: String?
+    public let uploadIDs: [String]?
 
-    public init(workbenchID: Int64, mode: Mode, planFirst: Bool, bringForward: Bool, brief: String? = nil) {
+    public init(
+        workbenchID: Int64, mode: Mode, planFirst: Bool, bringForward: Bool, brief: String? = nil, uploadIDs: [String]? = nil
+    ) {
         self.workbenchID = workbenchID
         self.mode = mode
         self.planFirst = planFirst
         self.bringForward = bringForward
         self.brief = brief
+        self.uploadIDs = uploadIDs
     }
 
     enum CodingKeys: String, CodingKey {
         case workbenchID = "workbenchId"
         case mode, planFirst, bringForward, brief
+        case uploadIDs = "uploadIds"
     }
 }
 
-/// `session_input`, entity: the session id. `text` at most 4000 (PROJ-16).
+/// `session_input`, entity: the session id. `text` at most 4000 with the images' paths (PROJ-16); it may be empty
+/// when `uploadIDs` names the line's images (`workbench_upload`). No images: the key is left out.
 public struct SessionInputParams: ActionParams {
     public static let actionKind = ActionKind.sessionInput
 
     public let text: String
+    public let uploadIDs: [String]?
 
-    public init(text: String) {
+    public init(text: String, uploadIDs: [String]? = nil) {
         self.text = text
+        self.uploadIDs = uploadIDs
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case uploadIDs = "uploadIds"
     }
 }
 
