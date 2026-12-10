@@ -239,6 +239,13 @@ func (f *fakeGH) run(_ context.Context, _, name string, args ...string) ([]byte,
 		}
 		f.pr.IsDraft = false
 		return nil, nil
+	}
+	return f.git(cmd)
+}
+
+// git answers a git command; the caller holds f.mu.
+func (f *fakeGH) git(cmd string) ([]byte, error) {
+	switch {
 	case strings.HasPrefix(cmd, "git fetch"):
 		return nil, f.fetchErr
 	case cmd == "git worktree list --porcelain":

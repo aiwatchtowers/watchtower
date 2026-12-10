@@ -721,36 +721,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 	}
 	age := j.now().Sub(j.it.CreatedAt)
 	if pr == nil {
-		if age < mergeGrace && j.it.RefKind != "target" {
-			// The agent's time to open it; nobody else opens the umbrella's
-			// final PR, so the drive step's final item opens it at once.
-			j.deferFor(mergeDefer)
-			return
-		}
-		// Open only the approved head: never a tip the review did not see,
-		// on origin (what gh opens) nor locally (when the branch is here).
-		same, err := j.tipIsApproved(ctx, p)
-		if err != nil {
-			j.fail(ctx, err)
-			return
-		}
-		if !same {
-			j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
-			return
-		}
-		msg, err := CommitMessage(ctx, run, p.dir, p.head)
-		if err != nil {
-			j.fail(ctx, ghErr(err))
-			return
-		}
-		title, body := PRText(msg, p.branch)
-		n, err := CreatePR(ctx, run, p.dir, p.branch, p.def, title, body)
-		if err != nil {
-			j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
-			return
-		}
-		log.Printf("watchman twin: item %d: opened PR #%d of %s", j.it.ID, n, p.branch)
-		j.deferFor(ciDefer) // CI starts on the new PR
+		j.openApprovedPR(ctx, p, age)
 		return
 	}
 	switch pr.State {
@@ -783,19 +754,7 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	if pr.IsDraft {
-		switch {
-		case p.mergeCase() == caseUmbrella:
-			if err := ReadyPR(ctx, run, p.dir, pr.Number); err != nil {
-				j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
-				return
-			}
-			// CI is read again on a fresh pass, never from the draft's rollup.
-			j.deferFor(ciDefer)
-		case age >= mergeWaitMax:
-			j.parkUnlessOwner(ctx, reasonPROpenFailed, mergeDefer)
-		default:
-			j.deferFor(mergeDefer)
-		}
+		j.waitOutDraft(ctx, p, pr, age)
 		return
 	}
 	if isMergeMark(j.it.Error) {
@@ -933,6 +892,60 @@ func (j *job) mergePR(ctx context.Context, p mergePlace) {
 		return
 	}
 	j.finishMerged(ctx, p, after, mergeCommit(ctx, run, p.dir, after.Number))
+}
+
+// openApprovedPR opens the PR the agent did not, once its time to do so is
+// over.
+func (j *job) openApprovedPR(ctx context.Context, p mergePlace, age time.Duration) {
+	run := j.t.d.Run
+	if age < mergeGrace && j.it.RefKind != "target" {
+		// The agent's time to open it; nobody else opens the umbrella's
+		// final PR, so the drive step's final item opens it at once.
+		j.deferFor(mergeDefer)
+		return
+	}
+	// Open only the approved head: never a tip the review did not see,
+	// on origin (what gh opens) nor locally (when the branch is here).
+	same, err := j.tipIsApproved(ctx, p)
+	if err != nil {
+		j.fail(ctx, err)
+		return
+	}
+	if !same {
+		j.finishMerge(ctx, p, j.outcome(OutcomeSuperseded), "")
+		return
+	}
+	msg, err := CommitMessage(ctx, run, p.dir, p.head)
+	if err != nil {
+		j.fail(ctx, ghErr(err))
+		return
+	}
+	title, body := PRText(msg, p.branch)
+	n, err := CreatePR(ctx, run, p.dir, p.branch, p.def, title, body)
+	if err != nil {
+		j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
+		return
+	}
+	log.Printf("watchman twin: item %d: opened PR #%d of %s", j.it.ID, n, p.branch)
+	j.deferFor(ciDefer) // CI starts on the new PR
+}
+
+// waitOutDraft readies the umbrella's own draft PR; another draft is the
+// agent's to ready.
+func (j *job) waitOutDraft(ctx context.Context, p mergePlace, pr *PRInfo, age time.Duration) {
+	switch {
+	case p.mergeCase() == caseUmbrella:
+		if err := ReadyPR(ctx, j.t.d.Run, p.dir, pr.Number); err != nil {
+			j.fail(ctx, fmt.Errorf("%w: %w", errPROpen, err))
+			return
+		}
+		// CI is read again on a fresh pass, never from the draft's rollup.
+		j.deferFor(ciDefer)
+	case age >= mergeWaitMax:
+		j.parkUnlessOwner(ctx, reasonPROpenFailed, mergeDefer)
+	default:
+		j.deferFor(mergeDefer)
+	}
 }
 
 // mergeFailed settles a gh pr merge that failed: the PR is read again — it
