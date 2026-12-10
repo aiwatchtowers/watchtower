@@ -68,8 +68,8 @@ func (r *judgeRun) checkouts(ctx context.Context, dirs []string, sessions []db.W
 func realPath(path string) string {
 	path = filepath.Clean(path)
 	for head, rest := path, ""; ; {
-		if real, err := filepath.EvalSymlinks(head); err == nil {
-			return filepath.Join(real, rest)
+		if resolved, err := filepath.EvalSymlinks(head); err == nil {
+			return filepath.Join(resolved, rest)
 		}
 		parent := filepath.Dir(head)
 		if parent == head {
@@ -92,9 +92,9 @@ func currentRuns(ev sessionfeed.TestEvidence, roots []string) []sessionfeed.Test
 		if ok {
 			return best
 		}
-		real := realPath(path)
+		full := realPath(path)
 		for _, root := range roots { // the innermost: a worktree may lie in its repository
-			if len(root) > len(best) && (real == root || strings.HasPrefix(real, strings.TrimSuffix(root, "/")+"/")) {
+			if len(root) > len(best) && (full == root || strings.HasPrefix(full, strings.TrimSuffix(root, "/")+"/")) {
 				best = root
 			}
 		}

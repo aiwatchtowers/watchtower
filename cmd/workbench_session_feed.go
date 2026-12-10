@@ -571,7 +571,7 @@ func watchmanTestOutput(database *db.DB) func(ctx context.Context, sessions []in
 			if ctx.Err() != nil {
 				return sessionfeed.TestEvidence{}, ctx.Err()
 			}
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if err != nil && !errors.Is(err, db.ErrTerminalSessionNotFound) {
 				return sessionfeed.TestEvidence{}, fmt.Errorf("session %d: %w", id, err)
 			}
 		}
