@@ -302,10 +302,11 @@ its sub-targets) and `target_status_history`:
   `dismissed` leaves the plan list (and the totals).
 - **Gate**: the mockup's Gate segment is dropped — no stored state says a gate
   is running or passed; the gate run counts as Review (spec approved, ask #2264).
-- **Now**: the open tool call of the task's session (`sessionfeed.ActivityOf`),
-  with the time since the last status change. The session report's `Now` holds
-  only target titles, so it is not the source. No open call or an unreadable
-  transcript leaves it empty; it never fails the read.
+- **Now**: the open tool call of the task's session while its agent works
+  (`sessionfeed.LiveOf`, `Current`), with the time since the last status change.
+  The session report's `Now` holds only target titles, so it is not the source.
+  A waiting agent, an ended turn or an unreadable transcript leaves it empty; it
+  never fails the read.
 - **Session** doing it: the session bound to the sub-target.
 - **Timeline**: status changes of the tasks, criterion events, Watchman items
   of the sessions, merges — today, newest first, at most 50.
