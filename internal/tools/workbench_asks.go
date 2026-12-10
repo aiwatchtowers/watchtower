@@ -329,10 +329,7 @@ func NewAskOwner(sessionEnv func() string, launch SpecReviewLauncher, wake func(
 			if err := json.Unmarshal(raw, &a); err != nil {
 				return &ValidationError{Msg: "invalid arguments"}
 			}
-			if err := scopeAskOwner(ctx, d, b, a, callSessionEnv(b, sessionEnv)); err != nil {
-				return err
-			}
-			return planAfterSpec(ctx, d, b, a, callSessionEnv(b, sessionEnv))
+			return scopeAskOwner(ctx, d, b, a, callSessionEnv(b, sessionEnv))
 		},
 		Execute: func(ctx context.Context, d *db.DB, call Call) (any, error) {
 			var a askOwnerArgs
@@ -397,8 +394,12 @@ func scopeAskOwner(ctx context.Context, d *db.DB, b Binding, a askOwnerArgs, ses
 	if err != nil {
 		return err
 	}
-	_, err = readSessionReviewDoc(ctx, d, p, session, a.DocPath)
-	return err
+	doc, err := readSessionReviewDoc(ctx, d, p, session, a.DocPath)
+	if err != nil || !session.Valid {
+		return err
+	}
+	// fileAsk re-checks in the insert's transaction.
+	return docAfterEarlier(d, session.Int64, specreview.ClassifyDoc(a.DocType, doc.Rel), a.PreviousAskID)
 }
 
 // askLevel is the level ask_owner stores: full when the agent asks for it,
@@ -418,7 +419,7 @@ func askLevel(requested, kind string, p asks.Payload) (level, note string) {
 }
 
 // fileAsk inserts the ask (superseding an open previous ask in the same
-// transaction) and then indexes a review's document and links its target to
+// transaction, which also re-checks the order of documents) and then indexes a review's document and links its target to
 // the ask's session, both best-effort: a failed index is the result's
 // index_warning, a failed link its session_link_warning, never a failed ask.
 // A question ask of a session that has another open one filed within
@@ -483,6 +484,12 @@ func fileAsk(ctx context.Context, d *db.DB, b Binding, a askOwnerArgs, sessionEn
 	}
 	var id, superseded int64
 	err = d.WithTx(func(tx *sql.Tx) error {
+		if a.Kind == asks.KindReview && ask.SessionID.Valid {
+			// Again after Scope: an earlier document may have been filed since.
+			if err := docAfterEarlier(tx, ask.SessionID.Int64, specreview.DocType(ask.DocType), a.PreviousAskID); err != nil {
+				return err
+			}
+		}
 		id, superseded, err = d.InsertOwnerAsk(tx, ask)
 		return err
 	})
