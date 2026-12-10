@@ -117,27 +117,42 @@ func runWatchmanGoalDraft(cmd *cobra.Command, _ []string) error {
 	return nil
 }
 
-// firstOwnerPrompt is the text of the first owner entry of the session's
-// feed, the one the owner typed (the feed already sets apart Watchtower's
-// brief, ask answers and its own lines, and unwraps pastes), cut to the title
-// reader's rune cap. "" when no transcript or no owner entry exists yet.
+// firstOwnerPrompt is the text of the first owner entry of the session's feed
+// that is a prompt: the feed already sets apart Watchtower's brief, ask
+// answers and its own lines, and unwraps pastes; here a "!" shell record and a
+// bare slash command are skipped too. The conversations are read oldest first
+// and reading stops at the first prompt, so a later conversation's read error
+// never loses it. The text is cut to the title reader's rune cap. "" when no
+// transcript or no prompt exists yet.
 func firstOwnerPrompt(ctx context.Context, d *db.DB, sess *db.TerminalSession) (string, error) {
 	convs, err := sessionFeedConversations(ctx, d, sess)
 	if err != nil {
 		return "", err
 	}
-	if len(convs) == 0 {
-		return "", nil
-	}
-	feed, err := sessionfeed.Build(convs, nil, nil)
-	if err != nil {
-		return "", err
-	}
-	for _, e := range feed.Entries {
-		if e.Kind == sessionfeed.KindOwner {
+	for _, c := range convs {
+		feed, err := sessionfeed.Build([]sessionfeed.Conversation{c}, nil, nil)
+		if err != nil {
+			return "", err
+		}
+		for _, e := range feed.Entries {
+			if e.Kind != sessionfeed.KindOwner || !isPromptText(e.Text) {
+				continue
+			}
 			r := []rune(strings.TrimSpace(e.Text))
 			return string(r[:min(len(r), terminalTitleOwnerChars)]), nil
 		}
 	}
 	return "", nil
+}
+
+// isPromptText is false for what the feed shows on the owner's side but the
+// owner did not ask the agent: a "!" command and its output, and a slash
+// command without arguments (a single word starting with "/", no second "/",
+// so a path stays a prompt).
+func isPromptText(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" || strings.HasPrefix(t, "<bash-") {
+		return false
+	}
+	return !(strings.HasPrefix(t, "/") && !strings.ContainsAny(t[1:], "/ \t\n"))
 }

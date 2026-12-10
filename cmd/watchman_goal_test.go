@@ -534,6 +534,74 @@ func TestWatchmanGoalDraft_ClaudePastedFirstPrompt(t *testing.T) {
 	assert.NotContains(t, gen.user, "billing")
 }
 
+func claudeLine(text string) string {
+	b, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
+	return string(b) + "\n"
+}
+
+// draftClaudeTranscript writes a Claude transcript of lines for the session's
+// agent session id and returns the draft's model input.
+func draftSourceFrom(t *testing.T, lines ...string) (string, error) {
+	t.Helper()
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(strings.Join(lines, "")), 0o600))
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	_, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	return gen.user, err
+}
+
+// The owner's "!" shell records and bare slash commands are not prompts.
+func TestWatchmanGoalDraft_SkipsShellRecordsAndBareSlashCommands(t *testing.T) {
+	user, err := draftSourceFrom(t,
+		claudeLine("<bash-input>ls secrets</bash-input>"),
+		claudeLine("<bash-stdout>topsecret.txt</bash-stdout><bash-stderr></bash-stderr>"),
+		claudeLine("/model"),
+		claudeLine("fix the login redirect"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "fix the login redirect")
+	assert.NotContains(t, user, "topsecret")
+	assert.NotContains(t, user, "bash-")
+	assert.NotContains(t, user, "/model")
+
+	user, err = draftSourceFrom(t, claudeLine("/review the redirect"), claudeLine("later"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "/review the redirect") // a command with arguments is a prompt
+
+	user, err = draftSourceFrom(t, claudeLine("/tmp/acme/app.log is full"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "/tmp/acme/app.log is full") // a path is a prompt
+
+	user, err = draftSourceFrom(t, claudeLine("<bash-input>ls</bash-input>"), claudeLine("<bash-stdout>x</bash-stdout>"))
+	require.NoError(t, err)
+	assert.Contains(t, user, "Fix redirect") // only shell records: the title alone
+	assert.NotContains(t, user, "bash-")
+}
+
+// Conversations are read oldest first, and reading stops at the first prompt.
+func TestWatchmanGoalDraft_FirstConversationWinsEvenIfALaterOneFails(t *testing.T) {
+	wb, _ := watchmanFixture(t)
+	home := draftFeedHome(t)
+	id, folder := draftFeedSession(t, wb, "claude")
+	dir := filepath.Join(home, "projects", agentfiles.Slug(folder))
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, terminalTestSessionUUID+".jsonl"), []byte(claudeLine("first conversation prompt")), 0o600))
+	const second = "22222222-2222-4222-8222-222222222222"
+	_, err := openAgentsTestMain(t, new(string)).Exec(`INSERT INTO terminal_session_agent_sessions (terminal_session_id, agent_session_id, first_seen_at) VALUES (?, ?, '2099-01-01T00:00:00Z')`, id, second)
+	require.NoError(t, err)
+	bad := filepath.Join(dir, second+".jsonl")
+	require.NoError(t, os.WriteFile(bad, []byte(claudeLine("second conversation prompt")), 0o000))
+	t.Cleanup(func() { _ = os.Chmod(bad, 0o600) })
+	gen := &draftCLIGen{reply: `{"goal": "g", "criteria": ["c"]}`}
+	out, err := draftCLI(t, gen, "--session", strconv.FormatInt(id, 10), "--json")
+	require.NoError(t, err, out)
+	assert.Contains(t, gen.user, "first conversation prompt")
+	assert.NotContains(t, gen.user, "second conversation")
+}
+
 // A transcript that cannot be read for another reason: with a title the draft
 // goes on from it (warning on stderr, no content); with a blank title it fails.
 func TestWatchmanGoalDraft_TranscriptReadFails(t *testing.T) {
