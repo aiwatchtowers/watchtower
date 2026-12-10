@@ -1,0 +1,24 @@
+package watchmangoal
+
+import "errors"
+
+// The refusals, worded as the owner reads them in the sheet and the toast.
+var (
+	// ErrStale: the goal was written since the caller read it.
+	ErrStale = errors.New("Changed elsewhere — reload") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrEmpty: no goal, or no criterion.
+	ErrEmpty = errors.New("Hand over needs a goal and a criterion") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrDuplicateCriterion is wrapped with the repeated line.
+	ErrDuplicateCriterion = errors.New("Criterion repeats")
+	// ErrSessionNotAgent: a plain shell, or a terminal on no workbench.
+	ErrSessionNotAgent = errors.New("Not an agent session")    //nolint:staticcheck // ST1005: shown to the owner as is
+	ErrSessionFinished = errors.New("The session is finished") //nolint:staticcheck // ST1005: shown to the owner as is
+	// ErrTooLateToUndo: the Take back is older than db.WatchmanTakebackKeep,
+	// or its copy is gone.
+	ErrTooLateToUndo = errors.New("Too late to undo")      //nolint:staticcheck // ST1005: shown to the owner as is
+	ErrAlreadyArmed  = errors.New("Already with Watchman") //nolint:staticcheck // ST1005: shown to the owner as is
+)
+
+// ErrNoArmingSync means the caller did not wire the arming effects; nothing
+// was written.
+var ErrNoArmingSync = errors.New("watchman: arming effects not wired")

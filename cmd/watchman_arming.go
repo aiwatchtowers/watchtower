@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"watchtower/internal/sessionagent"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // Arming is the delegation (spec 2026-11-16-watchman-design §2, D47): an
@@ -36,6 +38,8 @@ var (
 	watchmanArmFlagJSON       bool
 	// watchmanArmFlagInstructionsFile: "" = keep the stored instruction.
 	watchmanArmFlagInstructionsFile string
+	watchmanArmFlagHandOverFile     string
+	watchmanArmFlagUndoTakeBack     bool
 
 	watchmanDisarmFlagSession int64
 	watchmanDisarmFlagTarget  int64
@@ -48,7 +52,8 @@ func init() {
 		Use:   "arm",
 		Short: "Hand a session, a target's sessions or every running session to Watchman",
 		Long: "Hands --session N, --target N (every session under it) or --all-running to Watchman: it decides for them " +
-			"until you take them back with `watchman disarm`. The first time on a workbench it turns Watchman and Agent " +
+			"until you take them back with `watchman disarm`. What is handed over needs a goal: set with `watchman goal set`, " +
+			"or given with --hand-over-file. The first time on a workbench it turns Watchman and Agent " +
 			"analytics on there and the daemon learns the workbench. --check writes nothing and says whether this is the " +
 			"first time, with the learning estimate.",
 		Args: cobra.NoArgs,
@@ -63,6 +68,10 @@ func init() {
 	arm.Flags().BoolVar(&watchmanArmFlagJSON, "json", false, "print JSON")
 	arm.Flags().StringVar(&watchmanArmFlagInstructionsFile, "instructions-file", "",
 		"set the instruction of what is handed over from this file (- = stdin; an empty file clears it); without it the stored one is kept")
+	arm.Flags().StringVar(&watchmanArmFlagHandOverFile, "hand-over-file", "",
+		"with --session: hand it over with the goal in this JSON file (- = stdin): target_id (the session's target, 0 = none), goal, criteria, instruction, auto_merge, revision")
+	arm.Flags().BoolVar(&watchmanArmFlagUndoTakeBack, "undo-take-back", false,
+		"with --session: put back what `watchman disarm --session` took back a moment ago")
 	disarm := &cobra.Command{
 		Use:   "disarm",
 		Short: "Take a session, a target or everything back from Watchman",
@@ -102,6 +111,21 @@ type watchmanArmJSON struct {
 	// one per folder of a covered session whose Claude settings lack the
 	// Watchman guard hook (watchmanGuardHookWarnings).
 	HooksWarning string `json:"hooks_warning"`
+	// Goal is the goal of the session's target or of the target; null when
+	// it has none, and with --all-running.
+	Goal *watchmangoal.Goal `json:"goal"`
+	// ArmedUnknown: the arming rows could not be read back (armed is null).
+	ArmedUnknown bool `json:"-"`
+}
+
+// synced adds what the arming effects reported.
+func (out *watchmanArmJSON) synced(res watchmangoal.SyncResult) {
+	out.Armed, out.ArmedUnknown, out.SidecarError = res.Armed, res.ArmedUnknown, res.SidecarError
+	if res.HooksWarning != "" {
+		for _, line := range strings.Split(res.HooksWarning, "\n") {
+			addLine(&out.HooksWarning, line)
+		}
+	}
 }
 
 // watchmanDisarmJSON is `watchman disarm --json`.
@@ -110,6 +134,15 @@ type watchmanDisarmJSON struct {
 	Armed        []watchman.ArmedEntry `json:"armed"`
 	Error        string                `json:"error"`
 	SidecarError string                `json:"sidecar_error"` // as on arm
+	// For the text form only: as on arm.
+	ArmedUnknown bool   `json:"-"`
+	HooksWarning string `json:"-"`
+}
+
+// synced adds what the arming effects reported.
+func (out *watchmanDisarmJSON) synced(res watchmangoal.SyncResult) {
+	out.Armed, out.ArmedUnknown = res.Armed, res.ArmedUnknown
+	out.SidecarError, out.HooksWarning = res.SidecarError, res.HooksWarning
 }
 
 // watchmanArmingNudge asks a running daemon for a cycle after an arming
@@ -266,51 +299,6 @@ func watchmanGuardHookWarnings(database *db.DB, rows []db.WatchmanArming, text *
 	return nil
 }
 
-// watchmanEnsureHooks gives every armed session's worktree Watchman's git
-// hooks (spec §5 item 1). A repository the guard cannot be installed in
-// goes to text; any other failure is a warning on stderr: the daemon's
-// upkeep installs the hooks again each cycle.
-func watchmanEnsureHooks(cmd *cobra.Command, workspace string, database *db.DB, text *string) {
-	sessions, err := database.WatchmanArmedSessions()
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the git hooks were not installed (the daemon installs them at its next cycle): %v\n", err)
-		return
-	}
-	done := map[string]bool{}
-	for _, s := range sessions {
-		if done[s.Folder] {
-			continue
-		}
-		done[s.Folder] = true
-		err := watchmanact.EnsureHooks(cmd.Context(), s.Folder, workspace)
-		var unsupported *watchmanact.GuardUnsupportedError
-		switch {
-		case errors.As(err, &unsupported):
-			addLine(text, unsupported.Error())
-		case err != nil:
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: the git hooks for session %d were not installed (the daemon installs them at its next cycle): %v\n", s.SessionID, err)
-		}
-	}
-}
-
-// watchmanArmedRoots is the canonical worktree roots of the armed sessions
-// (watchmanact.WorktreeRoot, the key the hooks are installed under), so two
-// sessions on one worktree by different paths count as one. A folder that
-// is no git worktree has no hooks and is left out.
-func watchmanArmedRoots(ctx context.Context, database *db.DB) (map[string]bool, error) {
-	sessions, err := database.WatchmanArmedSessions()
-	if err != nil {
-		return nil, err
-	}
-	roots := map[string]bool{}
-	for _, s := range sessions {
-		if root, err := watchmanact.WorktreeRoot(ctx, s.Folder); err == nil {
-			roots[root] = true
-		}
-	}
-	return roots, nil
-}
-
 // sidecarWarning is the text form of a failed sidecar rewrite.
 func sidecarWarning(cmd *cobra.Command, sidecarErr string) {
 	if sidecarErr != "" {
@@ -363,7 +351,11 @@ func runWatchmanArm(cmd *cobra.Command, _ []string) error {
 		}
 		return nil
 	}
-	fmt.Fprintf(w, "Handed to Watchman: %s.\n", armedText(out.Armed))
+	if out.ArmedUnknown {
+		fmt.Fprintln(w, "Handed to Watchman. The list of what it has could not be read.")
+	} else {
+		fmt.Fprintf(w, "Handed to Watchman: %s.\n", armedText(out.Armed))
+	}
 	if out.LearningStarted {
 		fmt.Fprintln(w, "Watchman is learning this workbench; the daemon learns it in one go.")
 	}
@@ -382,6 +374,22 @@ func armedText(armed []watchman.ArmedEntry) string {
 	return s
 }
 
+// checkWatchmanArmFlags refuses flags of `watchman arm` that do not go
+// together.
+func checkWatchmanArmFlags() error {
+	if !exactlyOne(watchmanArmFlagSession != 0, watchmanArmFlagTarget != 0, watchmanArmFlagAllRunning) {
+		return errors.New("name exactly one of --session N, --target N or --all-running")
+	}
+	if len(watchmanArmFlagOnly) > 0 && !watchmanArmFlagAllRunning {
+		return errors.New("--only goes with --all-running")
+	}
+	if (watchmanArmFlagHandOverFile != "" || watchmanArmFlagUndoTakeBack) && (watchmanArmFlagSession == 0 || watchmanArmFlagCheck ||
+		watchmanArmFlagInstructionsFile != "" || watchmanArmFlagHandOverFile != "" && watchmanArmFlagUndoTakeBack) {
+		return errors.New("--hand-over-file or --undo-take-back goes with --session N alone")
+	}
+	return nil
+}
+
 // watchmanArm arms what the flags name, or with --check only reports.
 // First the workbenches it is the first time on get Watchman and Agent
 // analytics, then the arming rows are written, then the sidecar is
@@ -392,11 +400,20 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 			return err
 		}
 	}
-	if !exactlyOne(watchmanArmFlagSession != 0, watchmanArmFlagTarget != 0, watchmanArmFlagAllRunning) {
-		return errors.New("name exactly one of --session N, --target N or --all-running")
+	if err := checkWatchmanArmFlags(); err != nil {
+		return err
 	}
-	if len(watchmanArmFlagOnly) > 0 && !watchmanArmFlagAllRunning {
-		return errors.New("--only goes with --all-running")
+	if watchmanArmFlagUndoTakeBack {
+		return watchmanUndoTakeBack(cmd, out)
+	}
+	// The hand-over is read and checked before anything is written too.
+	var handOver *watchmangoal.HandOverRequest
+	if watchmanArmFlagHandOverFile != "" {
+		r, err := readWatchmanHandOver(cmd)
+		if err != nil {
+			return err
+		}
+		handOver = r
 	}
 	// The instruction is read before anything is written, so a file that
 	// cannot be read arms nothing. --check writes nothing and ignores it.
@@ -422,7 +439,7 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
-	rows, workbenches, err := watchmanArmRows(database)
+	rows, targets, workbenches, err := watchmanArmRows(database)
 	if err != nil {
 		// Every confirmed session stopped: all of them are dropped (not on
 		// a lookup error, which says nothing about them).
@@ -440,6 +457,9 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 		if !slices.Contains(out.Sessions, id) && !slices.Contains(out.Dropped, id) {
 			out.Dropped = append(out.Dropped, id)
 		}
+	}
+	if err := watchmanArmGoal(cmd.Context(), database, rows, targets, handOver, out); err != nil {
+		return err
 	}
 	var first []int64 // workbenches Watchman is not on for or has not learned
 	var notOn []int64 // of those, the ones it is not on for
@@ -501,6 +521,19 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 			defer watchmanLearnerWake(cmd, cfg)
 		}
 	}
+	if handOver != nil {
+		res, err := watchmangoal.HandOver(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), *handOver)
+		if err != nil {
+			return err
+		}
+		out.Goal = &res.Goal
+		out.synced(res.Sync)
+		return nil
+	}
+	armedBefore, err := watchmanact.ArmedRoots(cmd.Context(), database)
+	if err != nil {
+		return err
+	}
 	// A row already there keeps its armed_at: re-arming does not move
 	// "Sleep since" (one INSERT … DO NOTHING, so no check-then-write race).
 	// The whole set and, with --instructions-file, each row's instruction go
@@ -510,27 +543,74 @@ func watchmanArm(cmd *cobra.Command, out *watchmanArmJSON) error {
 	for i := range rows {
 		rows[i].ArmedAt, rows[i].ArmedBy = now, "cli"
 	}
-	changed, err := database.ArmWatchmanSet(rows, instruction)
+	// The goals are checked again there: a session may have moved to another
+	// target since watchmanArmGoal.
+	var changed bool
+	err = database.WithTx(func(tx *sql.Tx) (err error) {
+		if err := watchmanNeedGoals(tx, rows); err != nil {
+			return err
+		}
+		changed, err = db.ArmWatchmanSetTx(tx, rows, instruction)
+		return err
+	})
 	if err != nil {
 		return err
 	}
 	// The daemon's upkeep takes the hold and its learner does the backfill,
 	// woken now on the first hand-over; arm never runs either.
+	var nudge func()
 	if changed || out.LearningStarted {
-		defer watchmanArmingNudge(cmd, cfg)
+		nudge = func() { watchmanArmingNudge(cmd, cfg) }
 	}
-	arming, refreshErr := watchmanact.RefreshSidecar(cmd.Context(), cfg.WorkspaceDir(), database)
-	if refreshErr != nil {
-		out.SidecarError = refreshErr.Error()
-		if arming == nil {
-			if arming, err = database.ListWatchmanArming(); err != nil {
-				return err
-			}
-		}
-	}
-	out.Armed = watchman.ArmedEntries(arming)
-	watchmanEnsureHooks(cmd, cfg.WorkspaceDir(), database, &out.HooksWarning)
+	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
 	return nil
+}
+
+// watchmanArmGoal puts the goal of a single row's target in out, and unless
+// it is a --check refuses, before anything is written: a hand-over whose
+// session is on another target than the file names, or whose goal was
+// written since its revision, and an arm of anything without a goal (spec
+// 2026-12-09-watchman-mode-design §4). targets are the rows' targets.
+func watchmanArmGoal(ctx context.Context, database *db.DB, rows []db.WatchmanArming, targets []int64, handOver *watchmangoal.HandOverRequest,
+	out *watchmanArmJSON) error {
+	if !watchmanArmFlagAllRunning {
+		goal, err := watchmanTargetGoal(ctx, database, targets[0])
+		if err != nil {
+			return err
+		}
+		out.Goal = goal
+	}
+	if handOver != nil {
+		revision := 0
+		if out.Goal != nil {
+			revision = out.Goal.Revision
+		}
+		if targets[0] != handOver.TargetID || revision != handOver.Revision {
+			return watchmangoal.ErrStale
+		}
+		return nil
+	}
+	if watchmanArmFlagCheck {
+		return nil
+	}
+	return watchmanNeedGoals(database, rows)
+}
+
+// watchmanNeedGoals is ErrEmpty when any of the rows has no goal; with
+// --all-running it names the sessions.
+func watchmanNeedGoals(q watchmangoal.Querier, rows []db.WatchmanArming) error {
+	without, err := watchmangoal.WithoutGoal(q, rows)
+	if err != nil || len(without) == 0 {
+		return err
+	}
+	if !watchmanArmFlagAllRunning {
+		return watchmangoal.ErrEmpty
+	}
+	ids := make([]string, len(without))
+	for i, id := range without {
+		ids[i] = strconv.FormatInt(id, 10)
+	}
+	return fmt.Errorf("%w; sessions without one: %s", watchmangoal.ErrEmpty, strings.Join(ids, ", "))
 }
 
 // errNoConfirmedSession: `--only` named sessions none of which runs now.
@@ -540,29 +620,28 @@ var errNoConfirmedSession = errors.New("none of the confirmed sessions is still 
 // process's lock on the read-only database.
 const watchmanCheckBusy = 2 * time.Second
 
-// watchmanArmRows resolves the flags to the arming rows to write and the
-// workbenches they cover. Only a running workbench agent session (not a
-// shell) or a workbench target can be armed.
-func watchmanArmRows(database *db.DB) ([]db.WatchmanArming, []int64, error) {
+// watchmanArmRows resolves the flags to the arming rows to write, each
+// row's target (0 = a session on none) and the workbenches they cover. Only
+// a running workbench agent session (not a shell) or a workbench target can
+// be armed.
+func watchmanArmRows(database *db.DB) (rows []db.WatchmanArming, targets, workbenches []int64, err error) {
 	if watchmanArmFlagTarget != 0 {
 		wb, err := database.WatchmanTargetWorkbench(watchmanArmFlagTarget)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, nil, fmt.Errorf("there is no target %d", watchmanArmFlagTarget)
+			return nil, nil, nil, fmt.Errorf("there is no target %d", watchmanArmFlagTarget)
 		}
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if wb == 0 {
-			return nil, nil, fmt.Errorf("target %d is not on a workbench", watchmanArmFlagTarget)
+			return nil, nil, nil, fmt.Errorf("target %d is not on a workbench", watchmanArmFlagTarget)
 		}
-		return []db.WatchmanArming{{Scope: "target", RefID: watchmanArmFlagTarget}}, []int64{wb}, nil
+		return []db.WatchmanArming{{Scope: "target", RefID: watchmanArmFlagTarget}}, []int64{watchmanArmFlagTarget}, []int64{wb}, nil
 	}
 	live, err := database.WatchmanLiveSessions()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	var rows []db.WatchmanArming
-	var wbs []int64
 	for _, s := range live {
 		if !watchmanArmFlagAllRunning && s.SessionID != watchmanArmFlagSession {
 			continue
@@ -571,22 +650,23 @@ func watchmanArmRows(database *db.DB) ([]db.WatchmanArming, []int64, error) {
 			continue
 		}
 		rows = append(rows, db.WatchmanArming{Scope: "session", RefID: s.SessionID})
-		if !slices.Contains(wbs, s.WorkbenchID) {
-			wbs = append(wbs, s.WorkbenchID)
+		targets = append(targets, s.TargetID)
+		if !slices.Contains(workbenches, s.WorkbenchID) {
+			workbenches = append(workbenches, s.WorkbenchID)
 		}
 	}
 	switch {
 	case len(rows) > 0:
-		return rows, wbs, nil
+		return rows, targets, workbenches, nil
 	case watchmanArmFlagAllRunning && len(watchmanArmFlagOnly) > 0:
-		return nil, nil, errNoConfirmedSession
+		return nil, nil, nil, errNoConfirmedSession
 	case watchmanArmFlagAllRunning && watchmanArmFlagCheck:
 		// --check only reads: no running session is an answer (sessions: []).
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	case watchmanArmFlagAllRunning:
-		return nil, nil, errors.New("no running workbench agent session to hand to Watchman")
+		return nil, nil, nil, errors.New("no running workbench agent session to hand to Watchman")
 	default:
-		return nil, nil, fmt.Errorf("session %d is not a running workbench agent session", watchmanArmFlagSession)
+		return nil, nil, nil, fmt.Errorf("session %d is not a running workbench agent session", watchmanArmFlagSession)
 	}
 }
 
@@ -626,18 +706,24 @@ func runWatchmanDisarm(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	sidecarWarning(cmd, out.SidecarError)
-	if len(out.Armed) == 0 {
-		fmt.Fprintln(cmd.OutOrStdout(), "Taken back: Watchman has nothing now.")
-	} else {
-		fmt.Fprintf(cmd.OutOrStdout(), "Taken back. Watchman still has: %s.\n", armedText(out.Armed))
+	w := cmd.OutOrStdout()
+	switch {
+	case out.ArmedUnknown:
+		fmt.Fprintln(w, "Taken back. What Watchman still has could not be read.")
+	case len(out.Armed) == 0:
+		fmt.Fprintln(w, "Taken back: Watchman has nothing now.")
+	default:
+		fmt.Fprintf(w, "Taken back. Watchman still has: %s.\n", armedText(out.Armed))
+	}
+	if out.HooksWarning != "" {
+		fmt.Fprintln(w, out.HooksWarning)
 	}
 	return nil
 }
 
-// watchmanDisarm removes the named arming row (or every row with --all),
-// rewrites the sidecar, and gives the worktrees no longer armed their
-// previous git hooks back (a failure is a warning: the hooks pass through
-// while not armed).
+// watchmanDisarm removes the named arming row (or every row with --all) and
+// runs the arming effects; a session's row leaves a copy for
+// `arm --undo-take-back`.
 func watchmanDisarm(cmd *cobra.Command, out *watchmanDisarmJSON) error {
 	if err := refuseUnderAgent("take a session back from Watchman"); err != nil {
 		return err
@@ -654,69 +740,36 @@ func watchmanDisarm(cmd *cobra.Command, out *watchmanDisarmJSON) error {
 		return fmt.Errorf("opening database: %w", err)
 	}
 	defer database.Close()
-	armedBefore, err := watchmanArmedRoots(cmd.Context(), database)
+	if watchmanDisarmFlagSession != 0 {
+		res, err := watchmangoal.TakeBack(cmd.Context(), watchmanGoalDeps(cmd, cfg, database), watchmanDisarmFlagSession, "cli")
+		if err != nil {
+			return err
+		}
+		out.synced(res.Sync)
+		return nil
+	}
+	armedBefore, err := watchmanact.ArmedRoots(cmd.Context(), database)
 	if err != nil {
 		return err
 	}
-	changed := int64(1) // disarmOne fails when there was no row
-	switch {
-	case watchmanDisarmFlagAll:
-		changed, err = database.ClearWatchmanArming()
-	case watchmanDisarmFlagSession != 0:
-		err = disarmOne(database, "session", watchmanDisarmFlagSession)
-	default:
-		err = disarmOne(database, "target", watchmanDisarmFlagTarget)
-	}
-	if err != nil {
-		return err
-	}
-	arming, err := watchmanact.RefreshSidecar(cmd.Context(), cfg.WorkspaceDir(), database)
-	if err != nil {
-		out.SidecarError = err.Error()
-		if arming == nil {
-			if arming, err = database.ListWatchmanArming(); err != nil {
-				return err
-			}
+	nudge := func() { watchmanArmingNudge(cmd, cfg) }
+	if watchmanDisarmFlagAll {
+		changed, err := database.ClearWatchmanArming()
+		if err != nil {
+			return err
+		}
+		if changed == 0 {
+			nudge = nil
+		}
+	} else {
+		ok, err := database.DeleteWatchmanArming("target", watchmanDisarmFlagTarget)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("target %d was not handed to Watchman", watchmanDisarmFlagTarget)
 		}
 	}
-	out.Armed = watchman.ArmedEntries(arming)
-	watchmanRestoreHooks(cmd, cfg.WorkspaceDir(), database, armedBefore)
-	if changed > 0 {
-		watchmanArmingNudge(cmd, cfg)
-	}
-	return nil
-}
-
-// watchmanRestoreHooks restores the git hooks of the worktree roots armed
-// before the disarm and not after it (canonical roots, so a session still
-// armed on the same worktree by another path keeps its guard).
-func watchmanRestoreHooks(cmd *cobra.Command, workspace string, database *db.DB, armedBefore map[string]bool) {
-	armedNow, err := watchmanArmedRoots(cmd.Context(), database)
-	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the git hooks were not restored (they pass through while not armed): %v\n", err)
-		return
-	}
-	roots := make([]string, 0, len(armedBefore))
-	for root := range armedBefore {
-		if !armedNow[root] {
-			roots = append(roots, root)
-		}
-	}
-	slices.Sort(roots)
-	for _, f := range roots {
-		if err := watchmanact.RestoreHooks(cmd.Context(), f, workspace); err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: the git hooks of %s were not restored (they pass through while not armed): %v\n", f, err)
-		}
-	}
-}
-
-func disarmOne(database *db.DB, scope string, id int64) error {
-	ok, err := database.DeleteWatchmanArming(scope, id)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("%s %d was not handed to Watchman", scope, id)
-	}
+	out.synced(watchmanact.SyncArming(cmd.Context(), cfg.WorkspaceDir(), database, armedBefore, nudge))
 	return nil
 }

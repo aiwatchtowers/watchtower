@@ -57,23 +57,38 @@ type watchmanInstructJSON struct {
 	Error        string `json:"error"`
 }
 
-// readWatchmanInstruction reads an instruction file (`-` = stdin), trimmed
-// and clipped as it is stored.
-func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
+// readWatchmanFile reads what (an instruction, a goal file) from path (`-` =
+// stdin), at most db.WatchmanInstructionMaxBytes: a bigger one is refused.
+func readWatchmanFile(cmd *cobra.Command, path, what string) ([]byte, error) {
 	var r io.Reader
 	if path == "-" {
 		r = cmd.InOrStdin()
 	} else {
 		f, err := os.Open(path)
 		if err != nil {
-			return "", fmt.Errorf("reading the instruction: %w", err)
+			return nil, fmt.Errorf("reading the %s: %w", what, err)
 		}
 		defer f.Close()
 		r = f
 	}
 	b, err := io.ReadAll(io.LimitReader(r, db.WatchmanInstructionMaxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("reading the instruction: %w", err)
+		return nil, fmt.Errorf("reading the %s: %w", what, err)
+	}
+	// Refused, not cut: a cut could leave only blanks, which would clear.
+	if len(b) > db.WatchmanInstructionMaxBytes {
+		return nil, fmt.Errorf("the %s is over %d KiB; Watchman keeps at most %d characters of an instruction",
+			what, db.WatchmanInstructionMaxBytes>>10, db.WatchmanInstructionMaxRunes)
+	}
+	return b, nil
+}
+
+// readWatchmanInstruction reads an instruction file (`-` = stdin), trimmed
+// and clipped as it is stored.
+func readWatchmanInstruction(cmd *cobra.Command, path string) (string, error) {
+	b, err := readWatchmanFile(cmd, path, "instruction")
+	if err != nil {
+		return "", err
 	}
 	if err := db.ValidWatchmanInstruction(string(b)); err != nil {
 		return "", err

@@ -22,6 +22,7 @@ import (
 	"watchtower/internal/devpack"
 	"watchtower/internal/watchman"
 	"watchtower/internal/watchmanact"
+	"watchtower/internal/watchmangoal"
 )
 
 // armSession inserts a terminal session of workbench wb; kind shell or a
@@ -49,6 +50,29 @@ func armSession(t *testing.T, wb int64, kind string, target any, finished bool) 
 	return id, folder
 }
 
+// plainTarget makes a target of workbench wb without a goal.
+func plainTarget(t *testing.T, wb int64) int64 {
+	t.Helper()
+	var path string
+	res, err := openAgentsTestMain(t, &path).Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('acme', '2026-11-01', '2026-11-30', ?)`, wb)
+	require.NoError(t, err)
+	id, err := res.LastInsertId()
+	require.NoError(t, err)
+	return id
+}
+
+// goalTarget makes a target of workbench wb with a goal: what a hand-over
+// without a goal of its own needs.
+func goalTarget(t *testing.T, wb int64) int64 {
+	t.Helper()
+	id := plainTarget(t, wb)
+	var path string
+	_, err := watchmangoal.Set(context.Background(), openAgentsTestMain(t, &path),
+		watchmangoal.SetRequest{TargetID: id, Goal: "ship acme", Criteria: []string{"tests pass"}, By: "owner_ui"})
+	require.NoError(t, err)
+	return id
+}
+
 // installGuardHook installs workbench wb's Watchman guard hook (with the
 // ask guard it travels with) in folder.
 func installGuardHook(t *testing.T, folder string, wb int64) {
@@ -61,7 +85,9 @@ func resetWatchmanArmFlags() {
 	watchmanArmFlagSession, watchmanArmFlagTarget = 0, 0
 	watchmanArmFlagAllRunning, watchmanArmFlagCheck, watchmanArmFlagJSON = false, false, false
 	watchmanArmFlagOnly = nil
-	watchmanArmFlagInstructionsFile = ""
+	watchmanArmFlagInstructionsFile, watchmanArmFlagHandOverFile, watchmanArmFlagUndoTakeBack = "", "", false
+	watchmanGoalFlagTarget, watchmanGoalFlagRevision = 0, 0
+	watchmanGoalFlagFile, watchmanGoalFlagJSON = "", false
 	watchmanInstructFlagSession, watchmanInstructFlagTarget, watchmanInstructFlagBench = 0, 0, 0
 	watchmanInstructFlagTextFile, watchmanInstructFlagJSON = "", false
 	watchmanDisarmFlagSession, watchmanDisarmFlagTarget = 0, 0
@@ -105,8 +131,8 @@ func readTestSidecar(t *testing.T) watchmanact.Sidecar {
 
 func TestWatchmanArm_FirstArmTurnsAnalyticsAndLearningOn(t *testing.T) {
 	wb, gen := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
-	s2, _ := armSession(t, wb, "codex", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	s2, _ := armSession(t, wb, "codex", goalTarget(t, wb), false)
 	wakes := countLearnerWakes(t)
 
 	r, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json")
@@ -176,10 +202,10 @@ func TestWatchmanArm_CheckReportsEstimateOnFirstArm(t *testing.T) {
 
 func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "hooks_warning", "learning_started", "ok",
+	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "goal", "hooks_warning", "learning_started", "ok",
 		"protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
 	var raw struct {
 		Armed []map[string]json.RawMessage `json:"armed"`
@@ -190,7 +216,7 @@ func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 
 	_, out, err = armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--check", "--json")
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "hooks_warning", "learning_started", "ok",
+	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "goal", "hooks_warning", "learning_started", "ok",
 		"protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
 
 	_, out, err = armCLI(t, "disarm", "--session", strconv.FormatInt(s1, 10), "--json")
@@ -200,7 +226,7 @@ func TestWatchmanArm_JSONKeysPinned(t *testing.T) {
 	// A refused arm still prints its JSON.
 	_, out, err = armCLI(t, "arm", "--session", "999", "--json")
 	require.Error(t, err)
-	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "hooks_warning", "learning_started", "ok",
+	assert.Equal(t, []string{"analytics_turned_on", "armed", "dropped", "error", "estimate", "first_time", "goal", "hooks_warning", "learning_started", "ok",
 		"protection_warning", "sessions", "sidecar_error"}, jsonKeys(t, out))
 }
 
@@ -235,7 +261,7 @@ func TestWatchmanArm_RefusedUnderAgent(t *testing.T) {
 
 func TestWatchmanArm_WritesRowThenSidecar(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, folder := armSession(t, wb, "claude", nil, false)
+	s1, folder := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	r, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json")
 	require.NoError(t, err, out)
 	rows := armingRows(t)
@@ -251,12 +277,7 @@ func TestWatchmanArm_WritesRowThenSidecar(t *testing.T) {
 	assert.Equal(t, watchmanact.Sidecar{Sessions: []int64{s1}, Worktrees: []string{folder}}, readTestSidecar(t))
 
 	// A target: its subtree's sessions and the targets-armed line.
-	var path string
-	d := openAgentsTestMain(t, &path)
-	res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('acme', '2026-11-01', '2026-11-30', ?)`, wb)
-	require.NoError(t, err)
-	target, err := res.LastInsertId()
-	require.NoError(t, err)
+	target := goalTarget(t, wb)
 	s2, folder2 := armSession(t, wb, "claude", target, false)
 	_, out, err = armCLI(t, "arm", "--target", strconv.FormatInt(target, 10), "--json")
 	require.NoError(t, err, out)
@@ -307,8 +328,8 @@ func TestWatchmanArm_CheckWritesNothing(t *testing.T) {
 
 func TestWatchmanDisarm_RemovesRowAndSidecarLine(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
-	s2, folder2 := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	s2, folder2 := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	for _, s := range []int64{s1, s2} {
 		_, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s, 10))
 		require.NoError(t, err, out)
@@ -334,8 +355,8 @@ func TestWatchmanDisarm_RemovesRowAndSidecarLine(t *testing.T) {
 
 func TestWatchmanArm_AllRunningArmsEachLiveSession(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, f1 := armSession(t, wb, "claude", nil, false)
-	s2, f2 := armSession(t, wb, "codex", nil, false)
+	s1, f1 := armSession(t, wb, "claude", goalTarget(t, wb), false)
+	s2, f2 := armSession(t, wb, "codex", goalTarget(t, wb), false)
 	_, _ = armSession(t, wb, "shell", nil, false)
 	_, _ = armSession(t, wb, "claude", nil, true)
 	r, out, err := armCLI(t, "arm", "--all-running", "--json")
@@ -358,11 +379,11 @@ func TestWatchmanArm_AllRunningArmsEachLiveSession(t *testing.T) {
 // the owner saw the sheet is left out.
 func TestWatchmanArm_AllRunningOnlyArmsTheConfirmedSet(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	r, out, err := armCLI(t, "arm", "--all-running", "--check", "--json")
 	require.NoError(t, err, out)
 	assert.Equal(t, []int64{s1}, r.Sessions)
-	s2, _ := armSession(t, wb, "claude", nil, false) // started while the sheet is open
+	s2, _ := armSession(t, wb, "claude", goalTarget(t, wb), false) // started while the sheet is open
 	r, out, err = armCLI(t, "arm", "--all-running", "--only", strconv.FormatInt(s1, 10)+",999", "--json")
 	require.NoError(t, err, out)
 	assert.Equal(t, []int64{s1}, r.Sessions)
@@ -457,7 +478,7 @@ func countArmingNudges(t *testing.T) *int {
 // the keep-awake hold now; a call that changed nothing does not.
 func TestWatchmanArm_NudgesDaemonOnEveryChange(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	nudges := countArmingNudges(t)
 	id := strconv.FormatInt(s1, 10)
 	steps := []struct {
@@ -498,7 +519,7 @@ func TestWatchmanArm_CheckNeverCreatesTheDatabase(t *testing.T) {
 // Re-arming an armed session keeps its armed_at ("Sleep since" stays).
 func TestWatchmanArm_RearmKeepsArmedAt(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	var path string
 	d := openAgentsTestMain(t, &path)
 	at := time.Date(2026, 11, 17, 23, 40, 0, 0, time.UTC)
@@ -517,7 +538,7 @@ func TestWatchmanArm_RearmKeepsArmedAt(t *testing.T) {
 // sidecar_error (the rows exist; the daemon's upkeep rewrites it).
 func TestWatchmanArm_SidecarFailureStillOK(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	// A non-empty directory where the sidecar goes: the rename over it fails.
 	require.NoError(t, os.MkdirAll(filepath.Join(testSidecarPath(t), "x"), 0o755))
 	r, out, err := armCLI(t, "arm", "--session", strconv.FormatInt(s1, 10), "--json")
@@ -541,7 +562,7 @@ func TestWatchmanArm_SidecarFailureStillOK(t *testing.T) {
 // still says ok with sidecar_error, lists the rows and nudges the daemon.
 func TestWatchmanArm_SidecarLockFailureStillOK(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	nudges := countArmingNudges(t)
 	// A directory where the lock file goes: it cannot be opened for writing.
 	require.NoError(t, os.MkdirAll(testSidecarPath(t)+".lock", 0o755))
@@ -560,7 +581,7 @@ func gitRepoSession(t *testing.T, wb int64) (id int64, folder string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	id, folder = armSession(t, wb, "claude", nil, false)
+	id, folder = armSession(t, wb, "claude", goalTarget(t, wb), false)
 	out, err := exec.Command("git", "init", "-q", folder).CombinedOutput()
 	require.NoError(t, err, string(out))
 	return id, folder
@@ -628,7 +649,7 @@ func TestWatchmanArm_InstallsHooks(t *testing.T) {
 
 func TestWatchmanArm_ProtectionWarningInJSON(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	s1, _ := armSession(t, wb, "claude", nil, false)
+	s1, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	withFakeGh(t, "unprotected")
 	for _, check := range []bool{true, false} {
 		args := []string{"arm", "--session", strconv.FormatInt(s1, 10), "--json"}
@@ -684,7 +705,7 @@ func setSessionFolder(t *testing.T, id int64, folder string) {
 func TestWatchmanDisarm_KeepsHooksOfAnotherSessionOnTheSameWorktree(t *testing.T) {
 	wb, _ := watchmanFixture(t)
 	s1, folder := gitRepoSession(t, wb)
-	s2, _ := armSession(t, wb, "claude", nil, false)
+	s2, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	link := filepath.Join(t.TempDir(), "same-worktree")
 	require.NoError(t, os.Symlink(folder, link))
 	setSessionFolder(t, s2, link)
@@ -739,17 +760,12 @@ func TestWatchmanArm_HooksWarningForUnsupportedLayout(t *testing.T) {
 // session row and through a target; a session the arm does not cover is not.
 func TestWatchmanArm_WarnsWhenTheGuardHookIsMissing(t *testing.T) {
 	wb, _ := watchmanFixture(t)
-	var path string
-	d := openAgentsTestMain(t, &path)
-	res, err := d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('acme', '2026-11-01', '2026-11-30', ?)`, wb)
-	require.NoError(t, err)
-	tid, err := res.LastInsertId()
-	require.NoError(t, err)
+	tid := goalTarget(t, wb)
 	bare, bareFolder := armSession(t, wb, "claude", tid, false)
 	require.NoError(t, os.Remove(filepath.Join(bareFolder, ".claude", "settings.local.json")))
-	_, otherFolder := armSession(t, wb, "claude", nil, false)
+	_, otherFolder := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	require.NoError(t, os.Remove(filepath.Join(otherFolder, ".claude", "settings.local.json")))
-	hooked, _ := armSession(t, wb, "claude", nil, false)
+	hooked, _ := armSession(t, wb, "claude", goalTarget(t, wb), false)
 	// A Codex session has the guard from its launch flags: no settings file,
 	// no warning (fix wave 2).
 	codexSession, codexFolder := armSession(t, wb, "codex", tid, false)
@@ -814,10 +830,7 @@ func TestWatchmanArm_ChecksTheCoveredFolders(t *testing.T) {
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{hub}, asked, "the session's own folder, not the home folder")
 
-	res, err = d.Exec(`INSERT INTO targets (text, period_start, period_end, project_id) VALUES ('acme', '2026-11-01', '2026-11-30', ?)`, wb)
-	require.NoError(t, err)
-	target, err := res.LastInsertId()
-	require.NoError(t, err)
+	target := goalTarget(t, wb)
 	asked = nil
 	_, out, err = armCLI(t, "arm", "--target", strconv.FormatInt(target, 10), "--check", "--json")
 	require.NoError(t, err, out)

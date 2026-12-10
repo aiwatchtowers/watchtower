@@ -703,6 +703,9 @@ CREATE INDEX session_decisions_workbench ON session_decisions(workbench_id, crea
 index	skill_pack_overlays_skill
 CREATE INDEX skill_pack_overlays_skill ON skill_pack_overlays(skill, id)
 
+index	watchman_criterion_events_target
+CREATE INDEX watchman_criterion_events_target ON watchman_criterion_events(target_id, at)
+
 table	account_purges
 CREATE TABLE account_purges (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3775,6 +3778,31 @@ cost_usd REAL NOT NULL DEFAULT 0,
 progress TEXT NOT NULL DEFAULT ''
 )
 
+table	watchman_criteria
+CREATE TABLE watchman_criteria (
+id INTEGER PRIMARY KEY,
+target_id INTEGER NOT NULL REFERENCES watchman_goals(target_id) ON DELETE CASCADE,
+pos INTEGER NOT NULL,
+text TEXT NOT NULL, -- trimmed, 1..300 runes; at most 12 per goal
+verdict TEXT NOT NULL DEFAULT 'open' CHECK (verdict IN ('open','met','not_met')),
+why TEXT NOT NULL DEFAULT '',
+evidence TEXT NOT NULL DEFAULT '[]', -- JSON [{kind: commit|test|file|review|target, ref, label}]
+judged_at TEXT,
+UNIQUE (target_id, pos)
+)
+
+table	watchman_criterion_events
+CREATE TABLE watchman_criterion_events (
+id INTEGER PRIMARY KEY,
+target_id INTEGER NOT NULL,
+criterion_id INTEGER NOT NULL,
+at TEXT NOT NULL,
+verdict TEXT NOT NULL,
+why TEXT NOT NULL DEFAULT '',
+evidence TEXT NOT NULL DEFAULT '[]',
+by TEXT NOT NULL CHECK (by IN ('judge','owner_edit'))
+)
+
 table	watchman_cursors
 CREATE TABLE watchman_cursors (
 workbench_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -3817,6 +3845,21 @@ CREATE TABLE watchman_gaps (
 id INTEGER PRIMARY KEY AUTOINCREMENT,
 started_at TEXT NOT NULL,
 ended_at TEXT NOT NULL
+)
+
+table	watchman_goals
+CREATE TABLE watchman_goals (
+target_id INTEGER PRIMARY KEY REFERENCES targets(id) ON DELETE CASCADE,
+goal TEXT NOT NULL, -- trimmed, 1..500 runes
+revision INTEGER NOT NULL DEFAULT 1, -- bumped by every owner write of goal or criteria
+updated_at TEXT NOT NULL, -- RFC 3339 UTC, as every time here unless noted
+updated_by TEXT NOT NULL CHECK (updated_by IN ('owner_ui','owner_chat','owner_phone','orchestrator')),
+judge_due_at TEXT, -- set by a trigger (spec §5); NULL = nothing to judge
+judge_failures INTEGER NOT NULL DEFAULT 0, -- reset to 0 by a successful run
+judge_runs_day TEXT, -- local date of the counter below
+judge_runs INTEGER NOT NULL DEFAULT 0, -- runs on judge_runs_day; cap 12 a day per goal
+judged_at TEXT,
+reached_at TEXT -- set by goal reached (spec §5), cleared by any owner write of the goal
 )
 
 table	watchman_instructions
@@ -3956,6 +3999,15 @@ started_at TEXT NOT NULL,
 ok INTEGER NOT NULL DEFAULT 0,
 replaces_session_id INTEGER NOT NULL DEFAULT 0,
 failed INTEGER NOT NULL DEFAULT 0
+)
+
+table	watchman_takebacks
+CREATE TABLE watchman_takebacks (
+session_id INTEGER PRIMARY KEY,
+scope TEXT NOT NULL, -- the deleted watchman_arming row
+ref_id INTEGER NOT NULL,
+armed_by TEXT NOT NULL,
+taken_at TEXT NOT NULL -- UTC, fixed-width nanoseconds (sorts as text)
 )
 
 table	watchman_workbenches
@@ -7421,6 +7473,26 @@ GROUP BY up.ancestor
 7	cost_usd	REAL	notnull=1	dflt=0	pk=0
 8	progress	TEXT	notnull=1	dflt=''	pk=0
 
+## watchman_criteria
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	target_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	pos	INTEGER	notnull=1	dflt=NULL	pk=0
+3	text	TEXT	notnull=1	dflt=NULL	pk=0
+4	verdict	TEXT	notnull=1	dflt='open'	pk=0
+5	why	TEXT	notnull=1	dflt=''	pk=0
+6	evidence	TEXT	notnull=1	dflt='[]'	pk=0
+7	judged_at	TEXT	notnull=0	dflt=NULL	pk=0
+
+## watchman_criterion_events
+0	id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	target_id	INTEGER	notnull=1	dflt=NULL	pk=0
+2	criterion_id	INTEGER	notnull=1	dflt=NULL	pk=0
+3	at	TEXT	notnull=1	dflt=NULL	pk=0
+4	verdict	TEXT	notnull=1	dflt=NULL	pk=0
+5	why	TEXT	notnull=1	dflt=''	pk=0
+6	evidence	TEXT	notnull=1	dflt='[]'	pk=0
+7	by	TEXT	notnull=1	dflt=NULL	pk=0
+
 ## watchman_cursors
 0	workbench_id	INTEGER	notnull=1	dflt=NULL	pk=1
 1	source	TEXT	notnull=1	dflt=NULL	pk=2
@@ -7460,6 +7532,19 @@ GROUP BY up.ancestor
 0	id	INTEGER	notnull=0	dflt=NULL	pk=1
 1	started_at	TEXT	notnull=1	dflt=NULL	pk=0
 2	ended_at	TEXT	notnull=1	dflt=NULL	pk=0
+
+## watchman_goals
+0	target_id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	goal	TEXT	notnull=1	dflt=NULL	pk=0
+2	revision	INTEGER	notnull=1	dflt=1	pk=0
+3	updated_at	TEXT	notnull=1	dflt=NULL	pk=0
+4	updated_by	TEXT	notnull=1	dflt=NULL	pk=0
+5	judge_due_at	TEXT	notnull=0	dflt=NULL	pk=0
+6	judge_failures	INTEGER	notnull=1	dflt=0	pk=0
+7	judge_runs_day	TEXT	notnull=0	dflt=NULL	pk=0
+8	judge_runs	INTEGER	notnull=1	dflt=0	pk=0
+9	judged_at	TEXT	notnull=0	dflt=NULL	pk=0
+10	reached_at	TEXT	notnull=0	dflt=NULL	pk=0
 
 ## watchman_instructions
 0	scope	TEXT	notnull=1	dflt=NULL	pk=1
@@ -7580,6 +7665,13 @@ GROUP BY up.ancestor
 6	ok	INTEGER	notnull=1	dflt=0	pk=0
 7	replaces_session_id	INTEGER	notnull=1	dflt=0	pk=0
 8	failed	INTEGER	notnull=1	dflt=0	pk=0
+
+## watchman_takebacks
+0	session_id	INTEGER	notnull=0	dflt=NULL	pk=1
+1	scope	TEXT	notnull=1	dflt=NULL	pk=0
+2	ref_id	INTEGER	notnull=1	dflt=NULL	pk=0
+3	armed_by	TEXT	notnull=1	dflt=NULL	pk=0
+4	taken_at	TEXT	notnull=1	dflt=NULL	pk=0
 
 ## watchman_workbenches
 0	workbench_id	INTEGER	notnull=0	dflt=NULL	pk=1
