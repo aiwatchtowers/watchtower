@@ -39,7 +39,7 @@ package enum WatchmanSetupCopy {
     package static let whoMergesCaption = WatchmanMergeChoice.allCases.map(choice).joined(separator: " · ")
     package static let whoMergesOffNote = "Off: Watchman does not merge and asks the agent not to."
     package static let limitsTitle = "Limits, all projects"
-    package static let builtinLimits = "Built-in: main, releases, messages to people, inventory."
+    package static let builtinLimits = "Built-in: main, releases, messages to people."
     package static let learningTitle = "Learning"
     package static let notLearning = "Not learning on this project yet"
     package static let noBacktest = "No backtest yet"

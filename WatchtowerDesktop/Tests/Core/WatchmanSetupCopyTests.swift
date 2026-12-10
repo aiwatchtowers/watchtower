@@ -63,7 +63,7 @@ final class WatchmanSetupCopyTests: XCTestCase {
                        ["I merge everything", "Watchman merges tasks", "Watchman merges everything"])
         XCTAssertEqual(WatchmanSettingsCopy.goalTitle, "Goal")
         XCTAssertEqual(Copy.limitsTitle, "Limits, all projects")
-        XCTAssertEqual(Copy.builtinLimits, "Built-in: main, releases, messages to people, inventory.")
+        XCTAssertEqual(Copy.builtinLimits, "Built-in: main, releases, messages to people.")
         XCTAssertEqual(Copy.learningTitle, "Learning")
         XCTAssertEqual(Copy.notLearning, "Not learning on this project yet")
         XCTAssertEqual([Copy.startLearning, Copy.runBacktest], ["Start learning", "Run backtest"])
