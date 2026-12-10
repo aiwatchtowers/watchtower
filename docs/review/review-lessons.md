@@ -3721,3 +3721,13 @@ Entry format:
 - rule-gap (candidate, Swift): *a `.popover(isPresented:)` attached to a view inside an `if` branch that can disappear while the popover is open must reset its flag when the branch goes away (or hang the popover on the always-present container); otherwise the flag stays true and the popover re-presents unprompted when the branch returns.*
 - rule-gap (candidate, dim 6): *a new strip/pane control that navigates calls the slot-scoped action (`inPane: slot`) the strip's other buttons use, never the panel-click path, per the "each strip acts on its own pane" contract.*
 - outcome: TBD
+
+## 2026-12-10 — fix/paste-tokens-own-line (91e9e179e: a Workchat paste token inserted next to another token-shaped text goes on its own line — pure `PasteTokens.insertion` + `PastingTextView.insertToken`; 5 files +58/−4; panel: prosecutor (8) + codex (0) + code-reviewer (0 ≥80) + silent-failure (1 medium) + pr-test-analyzer (top gap 6); judge verified by reading plus `make chattext-test FILTER=PasteTokensTests`, Desktop suite not run) — verdict: approve
+
+- contested: the prosecutor's major (the caret is asserted only for the break-before case, so `labelEnd` regressing to the insertion's length stays green) against pr-test-analyzer's 6 for the same gap. Held as minor: the pure function pins both break sides, the untested part is one line of caret arithmetic that reads correct, and a wrong caret there costs one arrow key, not data. [7]
+- contested: the empty-label trap (`range(of: "")` → NSNotFound → `Int.max` added to the location). Real arithmetic, unreachable today: the one producer (`WorkchatModel.paste`) returns only `imageLabel`/`textLabel`. Kept as a minor because one change (offset from the prefix length instead of a search) closes it and the caret-test fragility together. [9]
+- false-positive: "a hand-typed lookalike also forces a break, against the type's 'typed bracket text is plain text'" was narrowed to a nit. That sentence scopes itself to whole-token deletion and expansion, and the new doc comment says "token-shaped text" on purpose; a kit-free helper with no `kinds` argument is the simpler shape. [6]
+- miss: none by lane. Codex returned nothing on a 58-line diff where the other lanes found only minors, which fits.
+- weak-dimension: 7, mildly. The view-level test covers one of the two break sides, and Backspace after an auto-broken paste (label goes, the line break stays) is unpinned either way.
+- rule-gap (candidate, dim 7): *when a view computes a caret or selection from a helper's variable-shape output (optional prefix/suffix), the view test covers one case per shape, not only the shape where "end of the inserted text" happens to be the right answer.*
+- outcome: TBD

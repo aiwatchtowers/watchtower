@@ -123,6 +123,8 @@ final class PasteTokensTests: XCTestCase {
                        "before a token: the line break goes after")
         XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: end + 1, length: 0), in: first + "\n"), label,
                        "already on its own line")
+        XCTAssertEqual(PasteTokens.insertion(label, at: NSRange(location: end, length: 0), in: first + first),
+                       "\n" + label + "\n", "between two tokens: a line break on each side")
     }
 
     func testInsertionNextToPlainTextStaysInline() {
