@@ -124,8 +124,8 @@ extension HostedRelayTransport {
     /// after it only a zone a new event owes starts a lane, and only beside one still running (`runLanes`). The pull
     /// then throws the first failure, clearing what is still owed. A zone an event owes that got no lane (it
     /// joined the last lane running, or came as that lane ended) gets one fresh pull, as the event's own read: the
-    /// failed lane is not retried, so a zone that keeps failing is read again only on its next event. A cancelled pull (the socket went, the app left)
-    /// starts none, and the events of an ended attach owe nothing (`endAttach`).
+    /// failed lane is not retried, so a zone that keeps failing is read again only on its next event. A cancelled
+    /// pull (the socket went, the app left) starts none, and the events of an ended attach owe nothing (`endAttach`).
     private func drainPulls() async throws {
         var buffered = false
         var failure: (any Error)?

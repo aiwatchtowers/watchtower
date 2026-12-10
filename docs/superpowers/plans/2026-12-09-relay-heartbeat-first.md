@@ -265,7 +265,7 @@ data-only, and a new `ReplicaFreshness.catchingUp` state is bounded by real load
     stamp now → text `Updated yesterday 18:02 · loading from <Mac>`).
   - HubSessionLoadProgressTests (fake transport, test clock): `testLoadProgressMovesOnEveryPage`,
     `testLoadProgressMovesOnEveryAttachmentWithinAPage` (downloads 2 min apart → `catchingUp` throughout),
-    `testFailedCyclesWithoutPagesHitTheCap`, `testForegroundAfterANightRestartsTheGrace` (cycle cut at 18:00,
+    `testFailedCyclesWithoutPagesHitTheCap`, `testBackgroundedMidLoadThenForegroundAfterANightRestartsTheGrace` (cycle cut at 18:00,
     foreground at 08:00 → `catchingUp`), `testLoadProgressClearsOnSuccess`, `testMailboxStampIsPerHub`,
     `testMailboxPageDuringADataApplyStillReadsTheCopy` (a relay page arrives while `applyPulledPage` runs → the copy
     is read once the apply ends).

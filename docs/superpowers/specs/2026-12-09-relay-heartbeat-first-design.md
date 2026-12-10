@@ -193,7 +193,7 @@ heartbeat — and never anything else the heartbeat carries.
   attachments, each download 2 min on the test clock: `catchingUp` throughout),
   `testRefetchedAttachmentsAfterAFailedPageAreNotProgress` (page of 3, the 3rd fails every cycle, cycles every
   2 min: `stale` after 5 min), `testResyncResetsTheProgressMark`,
-  `testFailedCyclesWithoutPagesHitTheCap`, `testForegroundAfterANightRestartsTheGrace` (a cycle cut by the
+  `testFailedCyclesWithoutPagesHitTheCap`, `testBackgroundedMidLoadThenForegroundAfterANightRestartsTheGrace` (a cycle cut by the
   background at 18:00, foreground at 08:00: `catchingUp`, not `stale`), `testLoadProgressClearsOnSuccess`.
 - `PushLaunchSocketTests` (app, fake relay bed): with the data pull held after its first page and a copy in the
   mailbox, `ReplicaFreshness` reads `catchingUp` (not `stale`) and `MacStatus.of` reads online — asserted on the
