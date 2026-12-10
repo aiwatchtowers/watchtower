@@ -101,15 +101,19 @@ func TestWatchmanLimits_RefusedUnderAgent(t *testing.T) {
 	d := openAgentsTestMain(t, &path)
 	id, _, err := d.AddWatchmanExtraLimit("command", "terraform apply", "cli")
 	require.NoError(t, err)
-	t.Setenv(agentEnvMarkers[0], "1")
-	for _, args := range [][]string{
-		{"add", "--kind", "command", "--pattern", "make deploy"},
-		{"remove", "--id", strconv.FormatInt(id, 10)},
-	} {
-		_, err := limitsCLI(t, args...)
-		require.Error(t, err, args)
-		assert.Contains(t, err.Error(), agentEnvMarkers[0])
+	for _, marker := range agentEnvMarkers {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(marker, "1")
+			for _, args := range [][]string{
+				{"add", "--kind", "command", "--pattern", "make deploy"},
+				{"remove", "--id", strconv.FormatInt(id, 10)},
+			} {
+				_, err := limitsCLI(t, args...)
+				require.ErrorContains(t, err, marker, args)
+			}
+		})
 	}
+	t.Setenv(agentEnvMarkers[0], "1")
 	rows := ownerLimits(t)
 	require.Len(t, rows, 1)
 	assert.Equal(t, "terraform apply", rows[0].Pattern)

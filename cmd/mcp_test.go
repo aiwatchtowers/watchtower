@@ -693,9 +693,15 @@ func TestMCP_NoWatchmanSettingsWrite(t *testing.T) {
 	}
 
 	writers := regexp.MustCompile(`\b(SetWatchmanProjectSetting(If)?|(Add|Delete)WatchmanExtraLimit|(Add|Remove)OwnerLimit|SaveProjectSetup|saveProjectSetupTx|RequestWatchmanOwnerMergeCheck(In)?|RequestOwnerMerge)\(` +
-		`|(?i:\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+["\[]?watchman_(project_settings|extra_limits)\b)`)
+		`|(?i:\b(INSERT(\s+OR\s+\w+)?\s+INTO|REPLACE\s+INTO|UPDATE(\s+OR\s+\w+)?|DELETE\s+FROM)\s+(main\.)?(\\?["'\[\x60])?watchman_(project_settings|extra_limits)\b)` +
+		// A table name on its own is SQL put together from a variable.
+		`|["\x60]watchman_(project_settings|extra_limits)["\x60]`)
 	for _, form := range []string{"INSERT INTO", "INSERT OR REPLACE INTO", "REPLACE INTO", "UPDATE", "UPDATE OR IGNORE", "DELETE FROM", "insert or ignore\n\tinto"} {
-		assert.Regexp(t, writers, form+" watchman_extra_limits", "the scan sees every write form")
+		assert.Regexp(t, writers, form+" watchman_extra_limits")
+	}
+	for _, src := range []string{"DELETE FROM main.watchman_extra_limits", `"DELETE FROM \"watchman_extra_limits\""`,
+		"DELETE FROM 'watchman_extra_limits'", "DELETE FROM `watchman_extra_limits`", `"DELETE FROM " + "watchman_extra_limits"`} {
+		assert.Regexp(t, writers, src)
 	}
 	got := map[string]bool{}
 	for _, dir := range []string{".", "../internal"} {
