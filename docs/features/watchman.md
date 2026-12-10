@@ -251,9 +251,9 @@ A task under an umbrella goes through these steps:
 
 **A setting that cannot be read** never reads as permission: no merge call and no merge line is typed. The item is held 10 min at a time with no attempt spent, its card, gesture and fix request kept, and the error is logged once per item until a read succeeds.
 
-**Fix lines** are checked right before typing, held ones included (`fixStillOurs`). Any line is dropped after a **Take back** or when its request is no longer the current one. Only the line that asks the agent to merge (`isMergeRequest`) is also dropped when the merge became the owner's or the setting cannot be read; conflict and red-CI lines do not depend on who merges. If the current request's line was dropped, the next pass takes the request back and judges afresh.
+**Fix lines** are checked right before typing, held ones included (`fixStillOurs`). Any line is dropped after a **Take back** or when its request is no longer the current one. Only the line that asks the agent to merge (`isMergeRequest`) is also dropped when the merge became the owner's or the setting cannot be read; conflict and red-CI lines do not depend on who merges. If the current request's line was dropped, the next pass takes the request back and judges afresh. A session started to make the merge gets the same check of the setting right before its start is claimed (`mergeStillOurs`), retries included: nothing starts and no start is counted.
 
-**What the twin is told** (`watchmanMerges`): an armed session's instructions end with the "Watchman merges…" line or the owner's line. `umbrella` gives Watchman's line only to a session on a task under an umbrella; a failed read, or no local `origin/HEAD`, gives the owner's. The prompt `watchman.decide` is unchanged.
+**What the twin is told** (`watchmanMerges`): an armed session's instructions end with the "Watchman merges…" line or the owner's line. `umbrella` gives Watchman's line only to a session on a task under an umbrella, judged by the branch a review of the session would read now (`tools.ResolveReviewSource`: the agent's worktree, or the recorded task branch while that is on the default branch or detached); a failed read, or no local `origin/HEAD`, gives the owner's. The prompt `watchman.decide` is unchanged.
 
 ### The owner-merge card
 
