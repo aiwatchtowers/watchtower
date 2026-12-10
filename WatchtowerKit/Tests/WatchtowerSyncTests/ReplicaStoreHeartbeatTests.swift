@@ -9,6 +9,8 @@ import XCTest
 final class ReplicaStoreHeartbeatTests: XCTestCase {
 
     private let base = Date(timeIntervalSince1970: 1_700_000_000)
+    /// The phone's clock for the stamps below: past every one of them, so none is refused as a future stamp.
+    private var late: Date { base.addingTimeInterval(3600) }
 
     private func hydrateHeartbeat(_ store: ReplicaStore, _ heartbeat: HeartbeatPayload, token: Int = 1) throws {
         let record = try CloudRecordFactory.record(for: heartbeat, modifiedAt: heartbeat.updatedAt)
@@ -44,7 +46,7 @@ final class ReplicaStoreHeartbeatTests: XCTestCase {
         do {
             let store = try ReplicaStore(path: path, opener: TestE2E.opener())
             try hydrateHeartbeat(store, data)
-            try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(600))
+            try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(600), now: late)
 
             let heartbeat = try XCTUnwrap(try merged(store))
             XCTAssertEqual(heartbeat.updatedAt, base.addingTimeInterval(600), "the mailbox stamp is newer")
@@ -71,7 +73,7 @@ final class ReplicaStoreHeartbeatTests: XCTestCase {
     /// First link: the mailbox copy arrived before the data zone's heartbeat. No heartbeat yet, as before #2771.
     func testMailboxStampAloneIsNoHeartbeat() throws {
         let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
-        try store.noteMailboxHeartbeat(updatedAt: base)
+        try store.noteMailboxHeartbeat(updatedAt: base, now: late)
 
         XCTAssertNil(try merged(store))
         XCTAssertNil(try store.heartbeatAge(now: base))
@@ -83,11 +85,11 @@ final class ReplicaStoreHeartbeatTests: XCTestCase {
     func testOlderMailboxStampIsANoOp() throws {
         let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
         try hydrateHeartbeat(store, HeartbeatFixtures.minimal(updatedAt: base))
-        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(600))
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(600), now: late)
         let version = try heartbeatVersion(store)
 
-        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(300))
-        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(600))
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(300), now: late)
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(600), now: late)
 
         XCTAssertEqual(try merged(store)?.updatedAt, base.addingTimeInterval(600))
         XCTAssertEqual(try store.heartbeatAge(now: base.addingTimeInterval(660)), .seconds(60))
@@ -100,10 +102,10 @@ final class ReplicaStoreHeartbeatTests: XCTestCase {
         try hydrateHeartbeat(store, HeartbeatFixtures.minimal(updatedAt: base))
         let before = try heartbeatVersion(store)
 
-        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(60))
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(60), now: late)
         XCTAssertEqual(try heartbeatVersion(store), before + 1)
 
-        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(120))
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(120), now: late)
         XCTAssertEqual(try heartbeatVersion(store), before + 2)
     }
 
@@ -115,14 +117,47 @@ final class ReplicaStoreHeartbeatTests: XCTestCase {
         XCTAssertEqual(try store.heartbeatAge(now: now), .seconds(40 * 60))
         XCTAssertFalse(RelayFeed.isDesktopReachable(store: store, now: now))
 
-        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(38 * 60))
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(38 * 60), now: late)
         XCTAssertEqual(try store.heartbeatAge(now: now), .seconds(2 * 60))
         XCTAssertTrue(RelayFeed.isDesktopReachable(store: store, now: now))
 
         // An older mailbox stamp never makes the age older than the data zone's.
         let fresh = try ReplicaStore.inMemory(opener: TestE2E.opener())
         try hydrateHeartbeat(fresh, HeartbeatFixtures.minimal(updatedAt: base))
-        try fresh.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(-600))
+        try fresh.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(-600), now: late)
         XCTAssertEqual(try fresh.heartbeatAge(now: base.addingTimeInterval(60)), .seconds(60))
+    }
+
+    /// A Mac clock ahead of the phone: a mailbox stamp more than `ReplicaStore.mailboxStampFutureLimit` past the
+    /// phone's clock is refused — not stored, no kind bump — so it can never outshine the corrected stamps after it.
+    func testFutureMailboxStampIsRefused() throws {
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
+        try hydrateHeartbeat(store, HeartbeatFixtures.minimal(updatedAt: base))
+        let before = try heartbeatVersion(store)
+
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(10 * 60), now: base)
+
+        XCTAssertEqual(try merged(store)?.updatedAt, base, "the future stamp is not stored")
+        XCTAssertEqual(try heartbeatVersion(store), before, "a refused stamp bumps nothing")
+        XCTAssertEqual(try store.heartbeatAge(now: base), .seconds(0))
+    }
+
+    /// A Mac clock ahead of the phone, within the limit: its stamp is stored, and once the Mac goes quiet the phone
+    /// reads it offline no later than `heartbeatStaleAfter` + the limit after the Mac's last real stamp.
+    func testSkewedMacClockCorrectionIsNotMasked() throws {
+        let store = try ReplicaStore.inMemory(opener: TestE2E.opener())
+        try hydrateHeartbeat(store, HeartbeatFixtures.minimal(updatedAt: base))
+
+        // The Mac's last real stamp is at `base` on the phone's clock; its own clock reads one minute ahead.
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(60), now: base)
+        XCTAssertEqual(try merged(store)?.updatedAt, base.addingTimeInterval(60), "within the limit: stored")
+        // A stamp from further ahead (the skew grew before the correction) never stretches the window.
+        try store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(10 * 60), now: base)
+
+        let stale = TimeInterval(RelayFeed.heartbeatStaleAfter.components.seconds)
+        let limit = ReplicaStore.mailboxStampFutureLimit
+        XCTAssertFalse(RelayFeed.isDesktopReachable(store: store, now: base.addingTimeInterval(stale + limit)),
+                       "the false-online window is at most the limit")
+        XCTAssertLessThanOrEqual(limit, 120)
     }
 }

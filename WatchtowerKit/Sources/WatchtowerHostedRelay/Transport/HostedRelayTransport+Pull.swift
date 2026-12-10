@@ -21,6 +21,8 @@ extension HostedRelayTransport {
             _ = await ending.result
         }
         zonesToPull.formUnion(zones)
+        // A pull in flight starts the zone's lane again at once if its lane is done (`runLanes`).
+        if pullTask != nil { wakeLanes() }
         let task = pullTask ?? Task { try await self.drainPulls() }
         pullTask = task
         // A caller cancelled (the app left mid-read, `HubSession.setActive(false)`) stops the pull it waits on.
@@ -62,59 +64,107 @@ extension HostedRelayTransport {
         return true
     }
 
-    /// Pulls the owed zones until none is owed, each pass reading its zones concurrently. The last check and the
-    /// end of the pull are one step on the actor, so a caller that joins is always served. A zone that fails does
-    /// not stop the others' reads; the pull then throws the first failure.
+    /// Pulls the owed zones until none is owed and no lane runs, each zone in its own lane (#2771). A zone owed while
+    /// its lane runs is read again as soon as that lane ends, even while another zone's lane still runs: the mailbox
+    /// (the Mac's heartbeat copy) never waits for an overnight data-zone tail. One zone never has two lanes at once
+    /// (each lane pages from the cursor the other would move). The last check and the end of the pull are one step on
+    /// the actor, so a caller that joins is always served. A zone that fails does not stop the lanes already running;
+    /// no new lane starts after it, and the pull then throws the first failure, clearing what is still owed.
     private func drainPulls() async throws {
         var buffered = false
-        do {
-            while !zonesToPull.isEmpty {
-                let zones = CloudZoneID.allCases.filter(zonesToPull.contains)
-                zonesToPull.removeAll()
-                let (pulled, failure) = await pullConcurrently(zones)
-                buffered = buffered || pulled
-                if let failure { throw failure }
-            }
-        } catch {
-            zonesToPull.removeAll()
-            pullTask = nil
-            traffic.logPass(to: Self.logger)
-            if buffered { engineFetchedHandler?() }
-            throw error
-        }
+        var failure: (any Error)?
+        // Leaving the lanes' task group may suspend: a zone owed then is read by another round, not dropped.
+        repeat {
+            let round = await runLanes()
+            buffered = buffered || round.buffered
+            failure = round.failure
+        } while failure == nil && !zonesToPull.isEmpty
+        if failure != nil { zonesToPull.removeAll() }
         pullTask = nil
         traffic.logPass(to: Self.logger)
         if buffered { engineFetchedHandler?() }
+        if let failure { throw failure }
     }
 
-    /// Reads `zones` concurrently; whether any buffered, and the first failure. Only the starts are in order (the
-    /// data zone first): each zone's first request is handed over for sending before the next zone starts.
-    private func pullConcurrently(_ zones: [CloudZoneID]) async -> (buffered: Bool, failure: (any Error)?) {
-        await withTaskGroup(of: Result<Bool, any Error>.self) { group in
-            for zone in zones {
-                let started = Latch()
-                group.addTask {
-                    defer { started.fire() }
-                    do {
-                        let pulled = try await HostedRelayClient.$submitted.withValue({ started.fire() }, operation: {
-                            try await self.pullZone(zone)
-                        })
-                        return .success(pulled)
-                    } catch {
-                        return .failure(error)
-                    }
-                }
-                await started.wait()
-            }
+    /// Runs a lane for every owed zone without one until none is owed and none runs; whether any buffered, and the
+    /// first failure. Only the starts are in order (the data zone first): each lane's first request is handed over for
+    /// sending before the next lane starts. While a lane runs, a waker child waits for `pullZones` to owe a zone, so a
+    /// zone owed after its own lane ended starts again without waiting for the others. A cancelled pull starts no new
+    /// lane: what it still owes is its failure.
+    private func runLanes() async -> (buffered: Bool, failure: (any Error)?) {
+        laneWakeOwed = false
+        return await withTaskGroup(of: (CloudZoneID, Result<Bool, any Error>)?.self) { group in
+            var running: Set<CloudZoneID> = []
+            var waking = false
             var buffered = false
             var failure: (any Error)?
-            for await result in group {
+            while true {
+                for zone in CloudZoneID.allCases where zonesToPull.contains(zone) && !running.contains(zone) {
+                    if failure == nil, Task.isCancelled { failure = CancellationError() }
+                    guard failure == nil else { break }
+                    zonesToPull.remove(zone)
+                    running.insert(zone)
+                    let started = Latch()
+                    group.addTask {
+                        defer { started.fire() }
+                        do {
+                            let pulled = try await HostedRelayClient.$submitted.withValue({ started.fire() }, operation: {
+                                try await self.pullZone(zone)
+                            })
+                            return (zone, .success(pulled))
+                        } catch {
+                            return (zone, .failure(error))
+                        }
+                    }
+                    await started.wait()
+                }
+                if running.isEmpty {
+                    // Ending the waker suspends, and a caller may owe a zone meanwhile: check again after it.
+                    if waking {
+                        wakeLanes()
+                        _ = await group.next()
+                        waking = false
+                        continue
+                    }
+                    // The start pass found nothing owed without suspending: the pull ends in this step.
+                    break
+                }
+                if !waking {
+                    group.addTask { await self.waitForOwedZone(); return nil }
+                    waking = true
+                }
+                guard let next = await group.next() else { break }
+                guard let (zone, result) = next else {
+                    waking = false
+                    continue
+                }
+                running.remove(zone)
                 switch result {
                 case .success(let pulled): buffered = buffered || pulled
                 case .failure(let error): failure = failure ?? error
                 }
             }
+            laneWakeOwed = false
             return (buffered, failure)
+        }
+    }
+
+    /// The waker's wait: returns at once for a wake that came before it.
+    private func waitForOwedZone() async {
+        if laneWakeOwed {
+            laneWakeOwed = false
+            return
+        }
+        await withCheckedContinuation { laneWake = $0 }
+    }
+
+    /// Wakes the pull's waker, or leaves the wake for it if it is not waiting yet.
+    private func wakeLanes() {
+        if let wake = laneWake {
+            laneWake = nil
+            wake.resume()
+        } else {
+            laneWakeOwed = true
         }
     }
 

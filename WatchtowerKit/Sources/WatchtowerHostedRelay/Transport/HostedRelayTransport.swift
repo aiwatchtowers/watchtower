@@ -65,6 +65,9 @@ public actor HostedRelayTransport: LiveTransport, ConditionalTransport, Compacti
     /// The pull in flight and the zones it still owes (`HostedRelayTransport+Pull.swift`).
     var pullTask: Task<Void, any Error>?
     var zonesToPull: Set<CloudZoneID> = []
+    /// The pull's waker, waiting for a zone owed mid-pull, and a wake that came before it waited (`runLanes`).
+    var laneWake: CheckedContinuation<Void, Never>?
+    var laneWakeOwed = false
     /// Until when a stalled resync of a zone waits (`HostedRelayTransport+Pull.swift`).
     var resyncHolds: [CloudZoneID: Date] = [:]
     /// The flush in flight and how many flushes have started (`HostedRelayTransport+Save.swift`).

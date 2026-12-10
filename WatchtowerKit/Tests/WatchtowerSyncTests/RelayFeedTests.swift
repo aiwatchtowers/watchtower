@@ -32,7 +32,8 @@ final class RelayFeedTests: XCTestCase {
     private func makeFixtures(
         inner: any CloudSyncTransport & Sendable = InMemoryCloudTransport(),
         pull: (@Sendable () async throws -> Void)? = nil,
-        onActionApplied: (@Sendable () async -> Void)? = nil
+        onActionApplied: (@Sendable () async -> Void)? = nil,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) throws -> Fixtures {
         let keys = try TestE2E.phoneStore()
         let transport = TestE2E.phoneTransport(try TestE2E.phone(store: keys), inner: inner)
@@ -43,7 +44,8 @@ final class RelayFeedTests: XCTestCase {
             store: store,
             outbox: outbox,
             pull: pull,
-            onActionApplied: onActionApplied
+            onActionApplied: onActionApplied,
+            now: now
         )
         return Fixtures(
             inner: inner, keys: keys, transport: transport, hub: TestE2E.hubTransport(inner: inner), store: store,
@@ -735,12 +737,17 @@ final class RelayFeedTests: XCTestCase {
         return try XCTUnwrap(name)
     }
 
+    /// A fixed phone clock for the feed (the mailbox stamp's future limit reads it; tests never read the wall clock).
+    private func phoneClock(at instant: Date) -> @Sendable () -> Date {
+        { instant }
+    }
+
     private func mergedUpdatedAt(_ store: ReplicaStore) throws -> Date? {
         try store.reader.read { db in try ReplicaStore.heartbeat(from: db, store: store)?.updatedAt }
     }
 
     func testSealedRelayHeartbeatStoresTheStamp() async throws {
-        let f = try makeFixtures()
+        let f = try makeFixtures(now: phoneClock(at: base.addingTimeInterval(3600)))
         try hydrateHeartbeat(f.store, updatedAt: base)
         let name = try await copyName(f.transport)
         try await f.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: base.addingTimeInterval(600))])
@@ -758,7 +765,7 @@ final class RelayFeedTests: XCTestCase {
     /// The pull is cut off after the copy's page (background, a failed pull): the peek stored the stamp and moved no
     /// token, so the next fetch reads the copy again, routes the echo beside it, and an older stamp changes nothing.
     func testPeekHeartbeatKeepsTheTokenAndANewerStamp() async throws {
-        let f = try makeFixtures()
+        let f = try makeFixtures(now: phoneClock(at: base.addingTimeInterval(3600)))
         try hydrateHeartbeat(f.store, updatedAt: base)
         try await f.hub.save([try await appliedEcho(f)])
         let name = try await copyName(f.transport)
@@ -771,7 +778,7 @@ final class RelayFeedTests: XCTestCase {
         XCTAssertEqual(try f.store.pendingActions().count, 1, "echoes wait for the fetch's end")
 
         // A later peek stored a newer stamp; the fetch end re-reads the older copy: a no-op.
-        try f.store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(900))
+        try f.store.noteMailboxHeartbeat(updatedAt: base.addingTimeInterval(900), now: base.addingTimeInterval(3600))
         let routed = try await f.feed.pollOnce()
 
         XCTAssertEqual(routed, 1)
@@ -781,7 +788,7 @@ final class RelayFeedTests: XCTestCase {
     }
 
     func testPeekHeartbeatOnLockedKeysChangesNothing() async throws {
-        let f = try makeFixtures()
+        let f = try makeFixtures(now: phoneClock(at: base.addingTimeInterval(3600)))
         try hydrateHeartbeat(f.store, updatedAt: base)
         let name = try await copyName(f.transport)
         try await f.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: base.addingTimeInterval(600))])
@@ -824,7 +831,7 @@ final class RelayFeedTests: XCTestCase {
     /// The route moved to CloudKit (or the hub stopped): no new copy comes, and the stored stamp only ages — it never
     /// keeps a gone Mac online past its own last heartbeat.
     func testMailboxStampNeverOutlivesItsOwnAge() async throws {
-        let f = try makeFixtures()
+        let f = try makeFixtures(now: phoneClock(at: base.addingTimeInterval(3600)))
         try hydrateHeartbeat(f.store, updatedAt: base)
         let name = try await copyName(f.transport)
         let stamp = base.addingTimeInterval(600)
@@ -835,5 +842,21 @@ final class RelayFeedTests: XCTestCase {
         XCTAssertFalse(f.feed.isDesktopReachable(now: stamp.addingTimeInterval(40 * 60)))
         _ = try await f.feed.pollOnce()
         XCTAssertFalse(f.feed.isDesktopReachable(now: stamp.addingTimeInterval(40 * 60)), "a re-read copy adds no time")
+    }
+
+    /// A Mac clock ahead of the phone: a copy stamped past the phone's clock by more than the limit is refused at the
+    /// fetch end and by the peek alike; the token still moves past it at the fetch end.
+    func testFutureHeartbeatCopyIsRefusedByTheFeed() async throws {
+        let f = try makeFixtures(now: phoneClock(at: base))
+        try hydrateHeartbeat(f.store, updatedAt: base)
+        let name = try await copyName(f.transport)
+        try await f.inner.save([try sealedHeartbeatCopy(wireName: name, updatedAt: base.addingTimeInterval(10 * 60))])
+
+        await f.feed.peekHeartbeat()
+        XCTAssertEqual(try mergedUpdatedAt(f.store), base, "the peek refused it")
+
+        _ = try await f.feed.pollOnce()
+        XCTAssertEqual(try mergedUpdatedAt(f.store), base, "the fetch end refused it")
+        XCTAssertNotNil(try f.store.relayToken(), "the feed moves on")
     }
 }

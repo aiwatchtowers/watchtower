@@ -292,7 +292,7 @@ public actor RelayFeed {
         do {
             guard let record = try await transport.heartbeatCopy(since: try store.relayToken()),
                   let stamp = decode(ReplicaStore.HeartbeatStamp.self, from: record) else { return }
-            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt)
+            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt, now: now())
         } catch {
             logger.debug("heartbeat peek skipped: \(String(describing: error), privacy: .public)")
         }
@@ -399,7 +399,7 @@ public actor RelayFeed {
             // (SecureTransport drops a plaintext one), so no share participant can write it. Only the stamp is taken;
             // the record stays in the mailbox (the hub upserts it).
             guard let stamp = decode(ReplicaStore.HeartbeatStamp.self, from: record) else { break }
-            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt)
+            try store.noteMailboxHeartbeat(updatedAt: stamp.updatedAt, now: now())
         case .device, .hello:
             // The phone's own link record (or its sealed hello) reflecting back; the Mac is its
             // consumer and answers through the `device_grant` slice / the keybox.

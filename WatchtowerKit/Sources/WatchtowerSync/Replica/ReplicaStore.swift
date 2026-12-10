@@ -1023,14 +1023,26 @@ public final class ReplicaStore: Sendable {
     /// Stores the stamp of the hub's heartbeat copy read from this phone's mailbox (#2771), only when newer than the
     /// stored one, and in the same transaction bumps the `heartbeat` kind version so every screen observing that kind
     /// re-reads. Writers: `RelayFeed.route` (the fetch end) and `RelayFeed.peekHeartbeat` (mid-pull), both on the
-    /// feed's actor; an older stamp, from either, is a no-op.
-    func noteMailboxHeartbeat(updatedAt: Date) throws {
+    /// feed's actor; an older stamp, from either, is a no-op (newer wins, so neither interleave regresses the stamp).
+    /// Failure mode, a Mac clock ahead of the phone: a stamp more than `mailboxStampFutureLimit` past `now` (the
+    /// phone's clock) is refused, no write and no kind bump. Stored, it would outshine every stamp the Mac sends once
+    /// its clock is corrected, and the phone would read a stopped Mac online for as long as the skew; refused, a skew
+    /// within the limit keeps a stopped Mac online at most that much past `RelayFeed.heartbeatStaleAfter`.
+    func noteMailboxHeartbeat(updatedAt: Date, now: Date) throws {
+        guard updatedAt.timeIntervalSince(now) <= Self.mailboxStampFutureLimit else {
+            logger.warning("mailbox heartbeat stamp ahead of this phone's clock refused")
+            return
+        }
         try writer.write { db in
             if let stored = try Self.mailboxHeartbeatAt(db), updatedAt <= stored { return }
             try Self.upsertMeta(db, key: Self.mailboxHeartbeatKey, value: String(updatedAt.timeIntervalSince1970))
             try Self.bumpKindVersions([SliceKind.heartbeat.rawValue], in: db)
         }
     }
+
+    /// How far past the phone's clock a mailbox heartbeat stamp may be and still be stored (#2771): a Mac clock ahead
+    /// by more is refused (`noteMailboxHeartbeat`).
+    static let mailboxStampFutureLimit: TimeInterval = 2 * 60
 
     /// `replica_meta` key: the newest stamp of the hub's heartbeat copy in this phone's mailbox (#2771), Unix seconds.
     /// Never cleared: unlinking deletes the whole replica, and a stamp left behind only ages.
