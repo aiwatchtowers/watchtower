@@ -146,6 +146,9 @@ Table `orchestrator_now (workbench_id INTEGER PRIMARY KEY, body TEXT NOT NULL, t
 
 - Tower commands (registered in `internal/tower/commands`, `make gen-interface`): `orchestrator.feed`, `orchestrator.now_refresh`, `orchestrator.undo`, `orchestrator.clear`, `orchestrator.setup` (read: instructions, procedure, columns, the project goal, and the Watchman block #2730 asked for — `auto_merge` with its source (`project|default`) and last-saved value, hard limits read-only, and #2730's learning line, plus `Armed`, `PreFill` and `PreFillHint` (`db.WatchmanEffectiveSettings` → `{Values, LastSaved, Armed, PreFill, PreFillHint}`, plan `2026-12-09-watchman-settings.md` Task 1; hint strings are #2730's) so the phone pre-fills the setup card as the Mac does — all read through `db.WatchmanEffectiveSettings`; #2730 dropped its own `watchman.settings` read for this).
 - Hub: slice `orchestrator_feed` (per workbench, pushed on the same events that dirty Now plus chat writes); chat turns over the shared compose kinds keyed by `context_type` (§6.1); `chat_turn` stays in `NonIdempotentKinds`, so a resent turn after a lost ack is not run twice.
+- **Phone reads**: the phone has no general route to tower commands, so the setup reaches it as a second slice `orchestrator_setup` (per workbench), built from the same Go function as the tower command `orchestrator.setup`; the feed is `orchestrator_feed`.
+- **Phone writes**: one hub action kind `watchman_act` (`internal/hub/actions/handlers/watchman.go`, modelled on `inbox_act`; introduced by #2730's Task 5), params `{command, params}`, with a closed table command → grant and idempotency. An unlisted command is refused. #2730 lists `watchman.settings_set` and `watchman.merged` (`permissions`); this spec adds `orchestrator.undo` (`permissions`), `orchestrator.clear` and `orchestrator.now_refresh` (the device's chat grant). The handler reads the grants from the device record at the call, refuses without them, and passes them in `tower.Origin.Grants`.
+- **Grants of a phone turn**: sending needs the device's chat grant. The write tools never give a phone more than its own grants: `start_session` needs the start-sessions grant, `send_to_session` needs `typing`, every other write tool needs `permissions`. The hub reads the grants from the device record when the turn starts and passes them to the turn's MCP server beside `WATCHTOWER_ORCHESTRATOR_TURN`; a missing or unreadable grant set means no write tools. A refused tool answers "This phone is not allowed to do that" and changes nothing. A turn from the Mac has all of them.
 
 ## 7. Failures
 
@@ -245,5 +248,8 @@ Changelog lines go into `docs/inventory/watchman.md` and `agent-actions.md`.
 | hard limits refused | `TestOrchestratorTools_HardLimitRefused` |
 | undo CAS | `TestOrchestratorUndo_*` |
 | Now rebuild on event, consent, Refresh | `TestOrchestratorNow_*` |
+| a phone turn never exceeds the device's grants | `TestOrchestratorTools_PhoneGrantPerTool`, `TestOrchestratorTools_UnreadableGrantsMeanReadOnly` |
+| `watchman_act` refuses an unlisted command and a missing grant | `TestWatchmanAct_ClosedTable`, `TestWatchmanAct_OrchestratorCommandGrants` |
+| the phone's setup slice equals `orchestrator.setup` | `TestOrchestratorSetupSlice_MatchesCommand` |
 | phone segment and read-only setup | `make mobile-test` `WorkbenchWatchmanSegmentTests` |
 | §7 failures, §8 contracts | the tests named there |
