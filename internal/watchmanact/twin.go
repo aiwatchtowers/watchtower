@@ -158,9 +158,9 @@ type Twin struct {
 	settingsUnread map[int64]bool
 	unknownSince   map[int64]time.Time
 	stopOwed       map[int64]int64
-	// mergeDropped holds the merge items whose held merge request was dropped
-	// untyped (mergeStillOurs): the next pass takes the request back.
-	mergeDropped sync.Map
+	// fixDropped maps a merge item to the time of its fix request whose line was
+	// dropped untyped (fixStillOurs): the next pass takes that request back.
+	fixDropped sync.Map
 	// rel is the relevance pass's queue and backoff (relevance.go).
 	rel relevanceState
 }
@@ -455,7 +455,7 @@ func (j *job) finishTx(tx *sql.Tx, o db.WatchmanOutcome) error {
 		delete(j.t.settingsUnread, j.it.ID)
 		delete(j.t.unknownSince, j.it.ID)
 		delete(j.t.stopOwed, j.it.ID)
-		j.t.mergeDropped.Delete(j.it.ID)
+		j.t.fixDropped.Delete(j.it.ID)
 	}
 	return err
 }

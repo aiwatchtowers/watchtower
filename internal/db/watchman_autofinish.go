@@ -98,10 +98,11 @@ func (db *DB) NoteFixRequestWatchmanItem(id int64, lease time.Time, reason, head
 }
 
 // UnnoteFixRequestWatchmanItem takes back NoteFixRequestWatchmanItem's note
-// when nothing was typed (no live session took the line): fix_head emptied,
-// the request uncounted and fix_requested_at put back to prev (nil = NULL),
-// so the item is decided again as a fresh request. False when the lease is
-// stale.
+// when nothing was typed (no live session took the line, or it was dropped):
+// fix_head emptied, the request uncounted and fix_requested_at put back to
+// prev (nil = NULL), so the item is decided again as a fresh request. A fix
+// session started before prev does not count for that request, so a dropped
+// one is taken back with prev = now. False when the lease is stale.
 func (db *DB) UnnoteFixRequestWatchmanItem(id int64, lease time.Time, prev *time.Time) (bool, error) {
 	res, err := db.Exec(`UPDATE watchman_items SET fix_head = '', fix_requests = MAX(fix_requests - 1, 0), fix_requested_at = ?
 		WHERE id = ? AND state = 'deciding' AND lease_until = ?`, wmNullTime(prev), id, wmTime(lease))

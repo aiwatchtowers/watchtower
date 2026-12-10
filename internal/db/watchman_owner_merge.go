@@ -26,7 +26,8 @@ import (
 //     the card, and only while the marker is set. A pass clears the gesture
 //     only when it still is the token the pass read (ask and its stamp), so a
 //     gesture made during a pass — the same verb again included — stays for
-//     the next pass, and that pass's defer does not push it back.
+//     the next pass, and that pass's defer does not push it back. Only a settle
+//     does not outlive its card's place (NoteWatchmanOwnerMerge).
 //   - a write that leaves the item elsewhere (a defer, a fix wait, the call
 //     mark, any end of the item) drops the marker, the card and any gesture in
 //     the same UPDATE (dropOwnerMerge); a gesture made during that pass still
@@ -157,7 +158,8 @@ func (db *DB) NoteWatchmanMergeCall(item int64, lease time.Time, mark string, al
 // over a long wait) — until notBefore, or until now when a gesture other than served
 // (the one the pass read) is pending, so a gesture made during the pass is
 // served at once. The served gesture itself is cleared: the pass answered it.
-// ok is false when the pass no longer holds the lease.
+// So is any pending settle when the card's PR, base or branch changed: the
+// owner pressed it on the old card. ok is false when the pass no longer holds the lease.
 func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMergeCard, served OwnerMergeAsk, notBefore, now time.Time) (first, ok bool, err error) {
 	err = db.WithTx(func(tx *sql.Tx) error {
 		var since, stored sql.NullString
@@ -168,6 +170,7 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 		case err != nil:
 			return err
 		}
+		samePlace := false
 		if stored.Valid && stored.String != "" {
 			// A card that does not decode whole is rewritten whole
 			// (scanWatchmanItem reads it as none) and loses its
@@ -175,10 +178,18 @@ func (db *DB) NoteWatchmanOwnerMerge(item int64, lease time.Time, card OwnerMerg
 			var old OwnerMergeCard
 			if err := json.Unmarshal([]byte(stored.String), &old); err != nil {
 				slog.Warn("watchman: rewriting an unreadable owner-merge card", "item", item, "err", err)
-			} else if card.NotLandedAt == "" &&
-				(old.PR == -1 || (old.PR == card.PR && old.Base == card.Base && old.Branch == card.Branch)) {
+			} else {
+				samePlace = old.PR == card.PR && old.Base == card.Base && old.Branch == card.Branch
 				// -1: NotLanded just replaced a garbled card in this pass.
-				card.NotLandedAt = old.NotLandedAt
+				if card.NotLandedAt == "" && (old.PR == -1 || samePlace) {
+					card.NotLandedAt = old.NotLandedAt
+				}
+			}
+		}
+		if !samePlace {
+			if _, err := tx.Exec(`UPDATE watchman_items SET owner_merge_ask = NULL, owner_merge_ask_at = NULL
+				WHERE owner_merge_ask = 'settle' AND `+watchmanLeaseHeld, item, wmTime(lease)); err != nil {
+				return err
 			}
 		}
 		raw, err := json.Marshal(card)
