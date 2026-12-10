@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -96,6 +97,31 @@ func TestChatMode_ListsWriteToolsPerSurface(t *testing.T) {
 	}
 	if !target["create_jira_issue"] {
 		t.Fatalf("create_jira_issue missing on the target surface")
+	}
+}
+
+// On a narrow surface the server mounts the row's tools alone. get_action is
+// mounted past the registry, and the dependent reads are the server's own:
+// both follow the row too.
+func TestChatMode_NarrowSurfaceMountsOnlyItsRow(t *testing.T) {
+	for _, row := range [][]string{{"list_targets", "create_target"}, {"create_target", "get_action"}} {
+		t.Run(strings.Join(row, ","), func(t *testing.T) {
+			t.Cleanup(tools.SetNarrowSurfaceForTest("narrow_test", row...))
+			database := seedDB(t)
+			got := toolNames(t, newChatSession(t, database, chatRegistry(t, database), tools.Binding{Surface: "narrow_test", ConversationID: 1}))
+			want := map[string]bool{}
+			for _, name := range row {
+				want[name] = true
+			}
+			if !maps.Equal(got, want) {
+				t.Fatalf("mounted %v, want %v", got, want)
+			}
+		})
+	}
+	database := seedDB(t)
+	got := toolNames(t, newChatSession(t, database, chatRegistry(t, database), tools.Binding{Surface: tools.SurfaceWatchman, ConversationID: 1}))
+	if len(got) != 0 {
+		t.Fatalf("the Watchman surface mounts %v of the shared tools", got)
 	}
 }
 

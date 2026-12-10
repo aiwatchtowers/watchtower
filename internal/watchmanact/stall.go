@@ -239,6 +239,12 @@ func (t *Twin) checkStall(ctx context.Context, s db.ArmedSession) {
 	if memo.childrenAt.After(stoppedAt) {
 		stoppedAt = memo.childrenAt // stopped since its sub-sessions were first seen ended
 	}
+	if s.TargetID != 0 {
+		// Idle with no open task: the judge looks at the goal once per stop.
+		if err := t.d.DB.MarkWatchmanGoalsDueAtIdle(ctx, s.TargetID, stoppedAt, now); err != nil {
+			log.Printf("watchman stall: %v", err)
+		}
+	}
 	if now.Sub(stoppedAt) < StallAfter || parked {
 		return
 	}

@@ -157,7 +157,7 @@ var ChangeTables = withInboxTables(map[string][]slices.Kind{
 	"spec_reviews":              {"workbench", "workbench_target", "terminal_session", "session_timeline", "owner_ask", slices.KindAskAlert},
 	"permission_requests":       {"permission_request", slices.KindAskAlert},
 	"watchman_arming":           {slices.KindWatchmanSession},
-	"watchman_goals":            {slices.KindWatchmanSession},
+	"watchman_goals":            {slices.KindWatchmanSession, slices.KindAskAlert},
 	"watchman_criteria":         {slices.KindWatchmanSession},
 	"watchman_criterion_events": {slices.KindWatchmanSession},
 	"watchman_items":            {slices.KindWatchmanSession},

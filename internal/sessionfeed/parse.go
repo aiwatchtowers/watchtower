@@ -107,6 +107,7 @@ type record struct {
 	Type        string          `json:"type"`
 	UUID        string          `json:"uuid"`
 	Timestamp   string          `json:"timestamp"`
+	Cwd         string          `json:"cwd"`
 	IsMeta      bool            `json:"isMeta"`
 	IsSidechain bool            `json:"isSidechain"`
 	IsCompact   bool            `json:"isCompactSummary"`

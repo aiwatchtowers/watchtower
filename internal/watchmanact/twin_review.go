@@ -24,6 +24,7 @@ import (
 	"watchtower/internal/specreview"
 	"watchtower/internal/tools"
 	"watchtower/internal/watchman"
+	"watchtower/internal/watchmangoal"
 )
 
 // Twin reviews (spec 2026-11-16-watchman-design §3, §5, D46): a spec or
@@ -203,7 +204,8 @@ func (j *job) decideReviewDoc(ctx context.Context, p asks.Payload) {
 		return
 	}
 	fact := docFact(dir, !unresolved, j.ask.DocSnapshot)
-	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryReviewDoc, Options: withOwner(ReviewOptions, fact), Findings: findings}, fact) {
+	if !j.decide(ctx, p, watchman.Item{Category: watchman.CategoryReviewDoc, Options: withOwner(ReviewOptions, fact), Findings: findings,
+		Situation: watchman.Redact(j.t.goalNotMet(ctx, j.it.TargetID))}, fact) {
 		return
 	}
 	verdict, outcome := asks.VerdictChanges, OutcomeChanges
@@ -385,7 +387,7 @@ func (t *Twin) handleReviewCode(parent context.Context, it db.WatchmanItem) {
 	dec, err := t.d.Decide(ctx, watchman.Item{
 		WorkbenchID: it.WorkbenchID, ItemID: it.ID, SessionID: it.SessionID, Category: watchman.CategoryReviewCode,
 		Options: withOwner(ReviewOptions, fact), Contract: fact != "", Fact: fact,
-		Situation: watchman.Redact(reviewSituation(it.Question, place)), DecidedBefore: j.now(),
+		Situation: watchman.Redact(reviewSituation(it.Question, t.goalNotMet(ctx, it.TargetID), place)), DecidedBefore: j.now(),
 	})
 	if err != nil {
 		j.decideFailed(ctx, err)
@@ -514,11 +516,51 @@ func (j *job) roundFor(place ReviewPlace) (*db.ReviewRound, error) {
 	return &r, nil
 }
 
+// goalNotMet lists the criteria of the goal over targetID the judge marked
+// not met, each with its reason, for a review of that work; "" without a
+// goal or such a criterion. A read that fails is logged: the review goes on
+// without it.
+func (t *Twin) goalNotMet(ctx context.Context, targetID int64) string {
+	if targetID == 0 {
+		return ""
+	}
+	goalTarget, err := db.WatchmanGoalFor(ctx, t.d.DB, targetID)
+	if err != nil || goalTarget == 0 {
+		if err != nil {
+			log.Printf("watchman twin: reading the goal over target %d: %v", targetID, err)
+		}
+		return ""
+	}
+	goal, err := watchmangoal.Get(ctx, t.d.DB, goalTarget)
+	if err != nil {
+		log.Printf("watchman twin: reading the goal over target %d: %v", targetID, err)
+		return ""
+	}
+	var b strings.Builder
+	for _, c := range goal.Criteria {
+		if c.Verdict != "not_met" {
+			continue
+		}
+		b.WriteString("\n- " + oneLine(c.Text, judgeTextMax))
+		if c.Why != "" {
+			b.WriteString(": " + oneLine(c.Why, judgeTextMax))
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "The goal's criteria that were not met when last judged:" + b.String()
+}
+
 // reviewSituation is what the model reviews: the session's summary, the
 // reviewer's AI overview and the diff stat. The contract fact line is the
 // item's Fact, which the model reads first and the clip never reaches.
-func reviewSituation(summary string, place ReviewPlace) string {
+// notMet (goalNotMet) stands before the long parts, so the clip leaves it.
+func reviewSituation(summary, notMet string, place ReviewPlace) string {
 	parts := []string{"A coding session finished and asks for a review of its changes."}
+	if notMet != "" {
+		parts = append(parts, notMet)
+	}
 	if s := strings.TrimSpace(summary); s != "" {
 		parts = append(parts, "The session's summary:\n"+s)
 	}

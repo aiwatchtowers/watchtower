@@ -28,6 +28,7 @@ func TestActionsContract_MatchesSharedFixtures(t *testing.T) {
 		assert.Equal(t, want, ActionsContract(surface), surface)
 	}
 	assert.Empty(t, ActionsContract("meeting"), "a draft-only surface gets no actions contract (AGENT-04)")
+	assert.Empty(t, ActionsContract("watchman"), "internal/watchmangoal composes that chat's rules")
 }
 
 func TestActionsContract_ListsEveryWriteToolOfTheSurface(t *testing.T) {

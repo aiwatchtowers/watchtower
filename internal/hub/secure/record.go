@@ -345,7 +345,8 @@ type Push struct {
 // Envelope is a copy of the sealed envelope bytes.
 func (p Push) Envelope() []byte { return bytes.Clone(p.envelope) }
 
-// Key is the alert's key (ask-<id>, perm-<id>, stop-<session>-<ms>): ids only.
+// Key is the alert's key (ask-<id>, perm-<id>, stop-<session>-<ms>,
+// goal-<target>-<ms>): ids only.
 func (p Push) Key() string { return p.key }
 
 // Sealed is true only for a Push the Sealer produced.

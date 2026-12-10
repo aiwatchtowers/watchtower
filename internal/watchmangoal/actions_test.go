@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,6 +28,10 @@ type chatEnv struct {
 	delivery        string
 	unsure          bool
 	lines           []string
+	// beforeTry, when set, runs before the delivery asks whether the line is
+	// still wanted (while the line is held).
+	beforeTry func()
+	away      bool // the twin does not run
 }
 
 func newChatEnv(t *testing.T) *chatEnv {
@@ -37,9 +43,18 @@ func newChatEnv(t *testing.T) *chatEnv {
 	e.session = newSession(t, e.d, e.wb, "claude", e.target)
 	arm(t, e.d, e.session, "cli")
 	e.reg = tools.New(e.d)
-	for _, tool := range ChatTools(func(_ context.Context, session int64, line string) (string, bool) {
-		e.lines = append(e.lines, fmt.Sprintf("%d:%s", session, line))
-		return e.delivery, e.unsure
+	for _, tool := range ChatTools(&LineDelivery{
+		Ready: func() bool { return !e.away },
+		Deliver: func(_ context.Context, session int64, line string, still func() bool) (string, bool) {
+			if e.beforeTry != nil {
+				e.beforeTry()
+			}
+			if !still() {
+				return askanswer.DeliveryDropped, false
+			}
+			e.lines = append(e.lines, fmt.Sprintf("%d:%s", session, line))
+			return e.delivery, e.unsure
+		},
 	}) {
 		require.NoError(t, e.reg.Register(tool))
 	}
@@ -183,8 +198,206 @@ func TestWatchmanChatActions_AgentLineToAClosedSession(t *testing.T) {
 	assert.Empty(t, e.lines)
 }
 
-// TestWatchmanChatActions_AgentLineDelivery: only a line that reached the
-// session, or waits for it, makes an applied card.
+// TestWatchmanChatActions_ApproveAfterChatDeleted: the card of a deleted chat
+// changes nothing, also when the target has a new chat by then.
+func TestWatchmanChatActions_ApproveAfterChatDeleted(t *testing.T) {
+	e := newChatEnv(t)
+	ids := []int64{e.propose(t, goalSetName, e.goalArgs(1)), e.propose(t, instructionSetName, e.instructionArgs("target", e.target)),
+		e.propose(t, agentLineName, e.lineArgs())}
+	exec(t, e.d, `DELETE FROM chat_conversations WHERE id = ?`, e.b.ConversationID)
+	exec(t, e.d, `INSERT INTO chat_conversations (title, context_type, context_id, created_at, updated_at) VALUES ('new', ?, ?, 1, 1)`,
+		db.WatchmanGoalContextType, fmt.Sprint(e.target))
+	for _, id := range ids {
+		row := e.decide(t, id)
+		assert.Equal(t, "failed", row.Status)
+		assert.Contains(t, row.Error, "chat of target")
+	}
+	_, err := e.try(t, goalSetName, e.goalArgs(1))
+	require.ErrorContains(t, err, "was deleted", "nor can its still running turn propose")
+	assert.Equal(t, 1, get(t, e.d, e.target).Revision)
+	assert.Empty(t, e.instruction(t, "target", e.target))
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_ApproveAfterSessionReboundOrDeleted: a session that
+// left the goal between the proposal and Approve gets no line and no
+// instruction.
+func TestWatchmanChatActions_ApproveAfterSessionReboundOrDeleted(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *chatEnv){
+		"re-bound": func(t *testing.T, e *chatEnv) {
+			exec(t, e.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, newTarget(t, e.d, e.wb, 0), e.session)
+		},
+		"deleted": func(t *testing.T, e *chatEnv) {
+			exec(t, e.d, `DELETE FROM terminal_sessions WHERE id = ?`, e.session)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newChatEnv(t)
+			ids := []int64{e.propose(t, agentLineName, e.lineArgs()), e.propose(t, instructionSetName, e.instructionArgs("session", e.session))}
+			change(t, e)
+			for _, id := range ids {
+				row := e.decide(t, id)
+				assert.Equal(t, "failed", row.Status)
+				assert.Contains(t, row.Error, "is closed, or Watchman does not act for it")
+			}
+			assert.Empty(t, e.lines)
+			assert.Empty(t, e.instruction(t, "session", e.session))
+		})
+	}
+}
+
+// TestWatchmanChatActions_TwoDevicesAtOnce: Approve and Apply from two
+// devices at the same moment type the line once (AGENT-05).
+func TestWatchmanChatActions_TwoDevicesAtOnce(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	var wg sync.WaitGroup
+	var won, ran atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			if ok, err := e.reg.Approve(context.Background(), id, nil); err == nil && ok {
+				won.Add(1)
+			}
+			if _, err := e.reg.Apply(context.Background(), id); err == nil {
+				ran.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	assert.EqualValues(t, 1, won.Load())
+	assert.EqualValues(t, 1, ran.Load())
+	assert.Len(t, e.lines, 1)
+}
+
+// TestWatchmanChatActions_ProcessDiesAfterTheClaim: the process that claimed
+// the card died before its effect. The card stays executing, the next turn
+// says so, and no later Apply types the line, also after a reclaim.
+func TestWatchmanChatActions_ProcessDiesAfterTheClaim(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	e.approve(t, id)
+	ok, err := e.d.TransitionAgentAction(id, []string{"approved"}, "executing", "", "")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = e.reg.Apply(context.Background(), id)
+	require.ErrorIs(t, err, tools.ErrBadTransition)
+	_, _, data := composed(t, e.d, e.b.ConversationID, "t2", "Hi", true)
+	require.Len(t, data.Proposals, 1)
+	assert.Equal(t, "executing", data.Proposals[0].Status)
+	ok, err = e.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
+	require.NoError(t, err)
+	require.True(t, ok)
+	_, err = e.reg.Apply(context.Background(), id)
+	require.ErrorIs(t, err, tools.ErrBadTransition)
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_ProcessThatCannotType: a registry without a
+// delivery, or whose twin is off, refuses to approve a line and leaves the
+// card pending; the goal and instruction cards run there, and a reject does.
+func TestWatchmanChatActions_ProcessThatCannotType(t *testing.T) {
+	e := newChatEnv(t)
+	bare := tools.New(e.d)
+	for _, tool := range ChatTools(nil) {
+		require.NoError(t, bare.Register(tool))
+	}
+	e.away = true
+	for name, reg := range map[string]*tools.Registry{"no delivery": bare, "twin off": e.reg} {
+		e.reg = reg
+		id := e.propose(t, agentLineName, e.lineArgs())
+		ok, err := reg.Approve(context.Background(), id, nil)
+		require.ErrorIs(t, err, tools.ErrNoDelivery, name)
+		assert.False(t, ok)
+		row, err := e.d.GetAgentAction(id)
+		require.NoError(t, err)
+		assert.Equal(t, "pending", row.Status, name)
+		ok, err = reg.Reject(id)
+		require.NoError(t, err)
+		assert.True(t, ok, name)
+		row = e.decide(t, e.propose(t, instructionSetName, e.instructionArgs("target", e.target)))
+		assert.Equal(t, "applied", row.Status, name)
+	}
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_LineNoLongerWanted: what commits while the line
+// waits for the session (after Apply's own check) drops it: nothing is typed
+// and the card says why.
+func TestWatchmanChatActions_LineNoLongerWanted(t *testing.T) {
+	for name, c := range map[string]struct{ change, says string }{
+		"session deleted":       {`DELETE FROM terminal_sessions WHERE id = ?1`, "is closed"},
+		"session being deleted": {`UPDATE terminal_sessions SET delete_requested_at = '2026-12-10T10:00:00Z' WHERE id = ?1`, "is closed"},
+		"not an agent":          {`UPDATE terminal_sessions SET kind = 'shell' WHERE id = ?1`, "is closed"},
+		"off the target":        {`UPDATE terminal_sessions SET target_id = NULL WHERE id = ?1`, "is closed"},
+		"taken back":            {`DELETE FROM watchman_arming WHERE ref_id = ?1`, "is closed"},
+		"chat deleted":          {`DELETE FROM chat_conversations WHERE ?1 > 0`, "chat of target"},
+		"unreadable":            {`ALTER TABLE terminal_sessions RENAME TO gone`, "no such table"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newChatEnv(t)
+			e.beforeTry = func() {
+				if name == "unreadable" {
+					exec(t, e.d, c.change)
+					return
+				}
+				exec(t, e.d, c.change, e.session)
+			}
+			row := e.decide(t, e.propose(t, agentLineName, e.lineArgs()))
+			assert.Equal(t, "failed", row.Status)
+			assert.Contains(t, row.Error, c.says)
+			assert.Contains(t, row.Error, "nothing was typed")
+			assert.Empty(t, e.lines)
+		})
+	}
+}
+
+// TestWatchmanChatActions_ForceWhileTheLineWaits: `actions apply --force`
+// fails the card while the daemon still holds its line. The force wins: the
+// line is dropped and the late outcome does not change the row.
+func TestWatchmanChatActions_ForceWhileTheLineWaits(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	e.beforeTry = func() {
+		ok, err := e.d.TransitionAgentAction(id, []string{"executing"}, "failed", "", "reclaimed after an interrupted apply")
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	e.approve(t, id)
+	_, _ = e.reg.Apply(context.Background(), id)
+	row, err := e.d.GetAgentAction(id)
+	require.NoError(t, err)
+	assert.Equal(t, "failed", row.Status)
+	assert.Equal(t, "reclaimed after an interrupted apply", row.Error)
+	assert.Empty(t, e.lines)
+}
+
+// TestWatchmanChatActions_ApproveAgainstReject: the two decisions at once on
+// one card: the first write of the pending row wins, the other is told no.
+func TestWatchmanChatActions_ApproveAgainstReject(t *testing.T) {
+	e := newChatEnv(t)
+	id := e.propose(t, agentLineName, e.lineArgs())
+	var approved, rejected bool
+	var approveErr, rejectErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { approved, approveErr = e.reg.Approve(context.Background(), id, nil) })
+	wg.Go(func() { rejected, rejectErr = e.reg.Reject(id) })
+	wg.Wait()
+	require.NoError(t, approveErr)
+	require.NoError(t, rejectErr)
+	require.NotEqual(t, approved, rejected, "one decision")
+	row, err := e.reg.Apply(context.Background(), id)
+	if rejected {
+		require.ErrorIs(t, err, tools.ErrBadTransition)
+		assert.Empty(t, e.lines)
+		return
+	}
+	require.NoError(t, err)
+	assert.Equal(t, "applied", row.Status)
+	assert.Len(t, e.lines, 1)
+}
+
+// TestWatchmanChatActions_AgentLineDelivery: only a line that was typed into
+// the session makes an applied card.
 func TestWatchmanChatActions_AgentLineDelivery(t *testing.T) {
 	for _, c := range []struct {
 		delivery string
@@ -194,9 +407,10 @@ func TestWatchmanChatActions_AgentLineDelivery(t *testing.T) {
 	}{
 		{askanswer.DeliverySubmitted, false, "applied", `"delivery":"submitted"`},
 		{askanswer.DeliveryTyped, false, "applied", `"delivery":"typed"`},
-		{askanswer.DeliveryHeld, false, "applied", `"delivery":"held"`},
+		{askanswer.DeliveryHeld, false, "failed", "when Watchtower stopped: nothing was typed"},
 		{askanswer.DeliveryNoSession, false, "failed", "nothing was typed"},
 		{askanswer.DeliveryNoSession, true, "failed", "may have been typed"},
+		{askanswer.DeliveryStopped, true, "failed", "Watchtower stopped while the line was typed"},
 		{askanswer.DeliveryCannotType, false, "failed", "nothing was typed"},
 	} {
 		t.Run(fmt.Sprint(c.delivery, c.unsure), func(t *testing.T) {
@@ -420,4 +634,30 @@ func TestWatchmanChat_NoArmDisarmTool(t *testing.T) {
 		assert.Equal(t, []string{ChatSurface}, tool.Surfaces)
 	}
 	assert.Equal(t, []string{"watchman_goal_set", "watchman_instruction_set", "watchman_agent_line"}, names)
+}
+
+// A goal within its limits can be longer than an approval card off the Mac
+// shows: its args are then marked cut, which takes Approve off the card
+// (ChatUI's AgentActionCard.watchmanCut). A full line or instruction fits.
+func TestWatchmanChatActions_FullArgsOnTheCard(t *testing.T) {
+	criteria := make([]string, maxCriteria)
+	for i := range criteria {
+		criteria[i] = strings.Repeat("c", maxCriterionRunes)
+	}
+	for name, c := range map[string]struct {
+		args  any
+		whole bool
+	}{
+		"goal":        {goalSetInput{TargetID: 1, Goal: strings.Repeat("g", maxGoalRunes), Criteria: criteria, Reason: "asked"}, false},
+		"instruction": {instructionSetInput{Scope: "target", RefID: 1, Text: strings.Repeat("i", 2000), Reason: "asked"}, true},
+		"line":        {agentLineInput{SessionID: 1, Text: strings.Repeat("l", 2000), Reason: "asked"}, true},
+	} {
+		raw, err := json.Marshal(c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, whole := tools.ArgsDisplay(string(raw)); whole != c.whole {
+			t.Errorf("%s: whole = %v, want %v", name, whole, c.whole)
+		}
+	}
 }

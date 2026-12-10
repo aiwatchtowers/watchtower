@@ -307,6 +307,7 @@ func (t *Twin) RunOnce(ctx context.Context) int {
 		go func(it db.WatchmanItem) {
 			defer t.wg.Done()
 			defer t.wake() // a slot is free: an item left queued may lease now
+			defer t.decided(ctx, it.ID)
 			if it.Kind == "review_code" {
 				t.handleReviewCode(ctx, it)
 				return

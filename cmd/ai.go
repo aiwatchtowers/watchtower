@@ -342,6 +342,16 @@ func childDBPath(dbPath string) string {
 	return anchored
 }
 
+// checkQueryNarrowContext is checkNarrowContext for the run's flags.
+func checkQueryNarrowContext(dbPath string) error {
+	database, err := db.Open(dbPath)
+	if err != nil {
+		return fmt.Errorf("opening the database: %w", err)
+	}
+	defer func() { _ = database.Close() }()
+	return checkNarrowContext(database, aiFlagSurface, aiFlagConversation, aiFlagContextID)
+}
+
 func runAIQuery(cmd *cobra.Command, args []string) error {
 	enc := json.NewEncoder(os.Stdout)
 	if aiFlagEvents != "v1" && aiFlagEvents != "v2" {
@@ -365,7 +375,7 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if aiFlagTools == "chat" {
-		if err := checkTuningBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType); err != nil {
+		if err := checkComposedBinding(aiFlagSurface, aiFlagConversation, aiFlagContextType); err != nil {
 			emitError(enc, err.Error())
 			return nil
 		}
@@ -425,6 +435,15 @@ func runAIQuery(cmd *cobra.Command, args []string) error {
 	dbPath := aiFlagDBPath
 	if dbPath == "" {
 		dbPath = cfg.DBPath()
+	}
+
+	if aiFlagTools == "chat" && aiFlagCompose == "" && aiFlagConversation > 0 {
+		// beginCompose checks a composed turn, under its own error codes; a
+		// narrow surface without a conversation was refused above.
+		if err := checkQueryNarrowContext(dbPath); err != nil {
+			emitError(enc, err.Error())
+			return nil
+		}
 	}
 
 	readFolder, err := resolveReadFolder(cmd, dbPath, cfg.AI.Provider)

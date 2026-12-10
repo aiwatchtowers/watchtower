@@ -327,7 +327,7 @@ func TestMCP_SurfaceFlagRejectsUnknown(t *testing.T) {
 	for _, surface := range []string{"x", "automation_edit", "nope", "tuning", "tuning_chat"} {
 		mcpFlagSurface = surface
 		_, err := mcpModeOptions(&config.Config{ActiveWorkspace: "test-ws"}, database, "t1", nil)
-		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning (or automation for an automation run's agent)", surface)
+		require.ErrorContains(t, err, "--surface must be one of main, target, automation_editor, inbox_tuning, watchman (or automation for an automation run's agent)", surface)
 	}
 }
 
@@ -341,6 +341,9 @@ func TestMCPChatOptions_NoChatSurfaceBindsDirectApply(t *testing.T) {
 		if surface == tools.SurfaceInboxTuning {
 			// The inbox Tune chat must name its conversation and context type.
 			mcpFlagConversation, mcpFlagContextType = 7, inboxtune.ContextType
+		}
+		if surface == tools.SurfaceWatchman {
+			mcpFlagConversation, mcpFlagContextType = 7, db.WatchmanGoalContextType
 		}
 		b, err := mcpChatBinding("t1", nil)
 		require.NoError(t, err, surface)

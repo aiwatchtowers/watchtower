@@ -19,8 +19,9 @@ import (
 	"watchtower/internal/tools"
 )
 
-// ChatSurface is the tool surface of a Watchman chat (spec §4).
-const ChatSurface = "watchman"
+// ChatSurface is the tool surface of a Watchman chat (spec §4): narrow, with
+// ChatTools and nothing else (AGENT-04).
+const ChatSurface = tools.SurfaceWatchman
 
 const (
 	goalSetName        = "watchman_goal_set"
@@ -31,11 +32,18 @@ const (
 // maxLineRunes caps a line to a session's agent.
 const maxLineRunes = 2000
 
-// DeliverLine types line into session's agent as the owner's words and
-// returns the delivery: askanswer.Answerer.DeliverLineUnsure. A held line
-// lives in the Answerer's memory, so it must be one of a process that stays
-// (the daemon), not of a CLI call.
-type DeliverLine func(ctx context.Context, session int64, line string) (delivery string, unsure bool)
+// LineDelivery types an approved line into a session's agent. A held line
+// lives in memory, so only the process that stays and retries it has one: the
+// daemon, over its twin's Answerer.
+type LineDelivery struct {
+	// Ready reports whether lines can be delivered now (the twin runs).
+	Ready func() bool
+	// Deliver returns how the line ended, however long the session holds it:
+	// askanswer.Answerer.DeliverLineSettled. DeliveryHeld means the process
+	// stopped first and the line is gone, DeliveryStopped that it stopped
+	// during a try and never heard how the try ended.
+	Deliver func(ctx context.Context, session int64, line string, still func() bool) (delivery string, unsure bool)
+}
 
 // The inputs are also the stored args the card shows: Normalize only trims.
 type goalSetInput struct {
@@ -67,9 +75,10 @@ type agentLineInput struct {
 //
 // Other writers, and who wins: the goal is a compare-and-set on the revision
 // the model saw, so the first commit wins; an instruction is the last write,
-// as with every writer of watchman_instructions.
-func ChatTools(deliver DeliverLine) []*tools.Tool {
-	return []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(deliver)}
+// as with every writer of watchman_instructions. lines nil is a process that
+// cannot type: it may propose and reject a line, not approve or run one.
+func ChatTools(lines *LineDelivery) []*tools.Tool {
+	return []*tools.Tool{goalSetTool(), instructionSetTool(), agentLineTool(lines)}
 }
 
 func goalSetTool() *tools.Tool {
@@ -88,7 +97,7 @@ func goalSetTool() *tools.Tool {
 			}
 			return nil
 		},
-		func(ctx context.Context, d *db.DB, in goalSetInput, _ tools.Binding) (any, error) {
+		func(ctx context.Context, d *db.DB, in goalSetInput, _ tools.Call) (any, error) {
 			g, err := Set(ctx, d, SetRequest{TargetID: in.TargetID, Goal: in.Goal, Criteria: in.Criteria, By: "owner_chat", Revision: in.Revision})
 			if errors.Is(err, ErrStale) {
 				return nil, errGoalChanged
@@ -121,11 +130,11 @@ func instructionSetTool() *tools.Tool {
 			return nil
 		},
 		instructionWithin,
-		func(ctx context.Context, d *db.DB, in instructionSetInput, b tools.Binding) (any, error) {
+		func(ctx context.Context, d *db.DB, in instructionSetInput, call tools.Call) (any, error) {
 			err := d.WithTx(func(tx *sql.Tx) error {
 				// Checked again under the write lock: a take-back, a re-bind or
 				// a delete since Apply's check fails the card.
-				s, err := readScopeTx(ctx, tx, b)
+				s, err := readScopeTx(ctx, tx, call.Binding)
 				if err != nil {
 					return err
 				}
@@ -151,21 +160,58 @@ func instructionWithin(in instructionSetInput, s chatScope) error {
 	return nil
 }
 
-func agentLineTool(deliver DeliverLine) *tools.Tool {
-	return chatTool(agentLineName, "Propose one line to type to the agent of one of this chat's sessions, as the owner's words. "+
+func agentLineTool(lines *LineDelivery) *tools.Tool {
+	t := chatTool(agentLineName, "Propose one line to type to the agent of one of this chat's sessions, as the owner's words. "+
 		"Nothing is typed until the owner approves the card.",
 		checkLine,
 		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
-		func(ctx context.Context, _ *db.DB, in agentLineInput, _ tools.Binding) (any, error) {
-			delivery, unsure := deliver(ctx, in.SessionID, in.Text)
+		func(ctx context.Context, d *db.DB, in agentLineInput, call tools.Call) (any, error) {
+			// Asked right before each try to type, so also hours later.
+			var refused error
+			still := func() bool {
+				refused = lineStillWanted(ctx, d, in, call)
+				return refused == nil
+			}
+			delivery, unsure := lines.Deliver(ctx, in.SessionID, in.Text, still)
 			switch {
-			case delivery == askanswer.DeliverySubmitted, delivery == askanswer.DeliveryTyped, delivery == askanswer.DeliveryHeld:
+			case delivery == askanswer.DeliverySubmitted, delivery == askanswer.DeliveryTyped:
 				return map[string]any{"session_id": in.SessionID, "delivery": delivery}, nil
+			case delivery == askanswer.DeliveryStopped:
+				return nil, fmt.Errorf("Watchtower stopped while the line was typed to session %d: it may have been typed, look before you ask again", in.SessionID) //nolint:staticcheck // the card shows it, and it starts with the product's name
 			case unsure:
 				return nil, fmt.Errorf("session %d stopped while the line was typed: it may have been typed, look before you ask again", in.SessionID)
+			case delivery == askanswer.DeliveryDropped && refused != nil:
+				return nil, fmt.Errorf("%w: nothing was typed", refused)
+			case delivery == askanswer.DeliveryHeld:
+				return nil, fmt.Errorf("the line still waited for session %d when Watchtower stopped: nothing was typed", in.SessionID)
 			}
 			return nil, fmt.Errorf("session %d cannot take a line now (%s): nothing was typed", in.SessionID, delivery)
 		})
+	t.DeliversHere = func() bool { return lines != nil && lines.Ready() }
+	return t
+}
+
+// lineStillWanted is the check before the line is typed: the session is
+// still one of the chat's (there, an agent, not finished or being deleted,
+// handed over, on the chat's target or under it), and the card is still this
+// run's (`actions apply --force` may have failed it meanwhile). A failed read
+// refuses.
+func lineStillWanted(ctx context.Context, d *db.DB, in agentLineInput, call tools.Call) error {
+	s, err := readScope(ctx, d, call.Binding)
+	if err != nil {
+		return err
+	}
+	if err := s.hasSession(in.SessionID); err != nil {
+		return err
+	}
+	row, err := d.GetAgentAction(call.ActionID)
+	if err != nil {
+		return err
+	}
+	if row == nil || row.Status != "executing" {
+		return errors.New("the card was closed while the line waited")
+	}
+	return nil
 }
 
 // checkLine lets through only a line that is typed exactly as the card
@@ -217,6 +263,14 @@ func readScopeTx(ctx context.Context, tx *sql.Tx, b tools.Binding) (chatScope, e
 	if b.ContextType != db.WatchmanGoalContextType || err != nil {
 		return chatScope{}, &tools.ValidationError{Msg: ErrNotAGoalChat.Error()}
 	}
+	// The card acts for its chat: a deleted chat's card changes nothing.
+	ref, err := ContextID(ctx, tx, b.ConversationID)
+	if errors.Is(err, ErrNotAGoalChat) || (err == nil && ref != b.ContextID) {
+		return chatScope{}, &tools.ValidationError{Msg: fmt.Sprintf("the Watchman chat of target %d was deleted", target)}
+	}
+	if err != nil {
+		return chatScope{}, err
+	}
 	s := chatScope{target: target}
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
 		target).Scan(&s.revision)
@@ -237,7 +291,7 @@ func readScopeTx(ctx context.Context, tx *sql.Tx, b tools.Binding) (chatScope, e
 // arguments alone, within checks them against the chat's scope (when
 // proposed and again before run), run is the approved write.
 func chatTool[T any](name, description string, clean func(*T) error, within func(T, chatScope) error,
-	run func(context.Context, *db.DB, T, tools.Binding) (any, error)) *tools.Tool {
+	run func(context.Context, *db.DB, T, tools.Call) (any, error)) *tools.Tool {
 	schema, err := jsonschema.For[T](nil)
 	if err != nil {
 		panic(name + " schema: " + err.Error())
@@ -284,7 +338,7 @@ func chatTool[T any](name, description string, clean func(*T) error, within func
 			if err != nil {
 				return nil, err
 			}
-			return run(ctx, d, in, call.Binding)
+			return run(ctx, d, in, call)
 		},
 	}
 }

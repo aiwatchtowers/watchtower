@@ -1,4 +1,7 @@
 [
   "builtin_tool_call",
-  "propose_inbox_route"
+  "propose_inbox_route",
+  "watchman_agent_line",
+  "watchman_goal_set",
+  "watchman_instruction_set"
 ]
