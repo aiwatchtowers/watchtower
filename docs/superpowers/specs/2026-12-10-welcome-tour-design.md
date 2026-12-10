@@ -33,16 +33,15 @@ It is short, skippable, and carries "a bit of technical stuff": enough to earn a
 
 ## When it shows
 
-- **Auto-show:** once onboarding finishes, the tour opens over Home on landing. It keeps opening at each launch until the customer chooses **Don't show again** (or finishes the last step, see below). **Close** (✕ / Esc) only hides it for this launch.
-- **Existing installs** (onboarding finished before the version that ships this) — *builder's call, flagged for the owner:* they see it once at the first launch of that version, with the same close rules. The owner's words were "for every customer until they explicitly close it" and later "a screen after a new customer's onboarding"; showing it to existing installs once satisfies both.
-- **Manual:** **Help → Welcome to Watchtower** opens it any time, regardless of the dismissed flag; opening it manually never changes the flag.
-- **Dismissed state** lives in the database (the workspace's settings/profile row family the app already uses for onboarding state), not only in `UserDefaults`, so it follows the workspace like `onboarding_done` does. *Builder's call* which table.
-- **What sets the flag** (*builder's call*): on an auto-shown tour, **Don't show again**, **Start using Watchtower** and a tile action all set it: someone who walked through all three steps, or acted on a tile, should not get it again. On a tour opened from Help, only an explicit **Don't show again** sets it; Start and tile actions leave the flag as it was.
-- **Queue with other launch sheets** (*builder's call*): the tour never stacks on another modal. It waits until What's New has settled and the Background AI consent prompt is answered or not due (the same gate `BackgroundAIConsentPresenter` uses, `isWhatsNewSettled`), then shows. A launch that ends with neither settled shows no tour; the next launch tries again.
+- **Auto-show:** once onboarding finishes, the tour opens on landing, before Home is used. It then opens at every launch until the customer chooses **Don't show again**. Nothing else stops it: **Close** (✕ / Esc), **Skip**, **Start using Watchtower** and a tile action all close it for this launch only (owner: "until they explicitly close it", ask #1153).
+- **Existing installs** (onboarding finished before the version that ships this) follow exactly the same rule from their first launch of that version: every launch until **Don't show again**. (*Builder's call*, see Decisions.)
+- **Manual:** **Help → Welcome to Watchtower** opens it any time, whatever the flag. **Don't show again** there sets the flag too; nothing else changes it.
+- **Dismissed flag:** one app-wide `UserDefaults` key, `welcomeTour.dismissed` (Bool). App-wide, not per workspace: a person who said no once is not asked again in another workspace. No migration, no Go side, no dual path. (*Builder's call.*)
+- **Other launch windows:** the tour never opens on top of another blocking window. A new customer has nothing ahead of it: Background AI consent is onboarding's last step and What's New is not due on a fresh install, so the tour opens right after onboarding. On an existing install it waits until What's New has settled and the consent prompt, if due, is answered (the gate `BackgroundAIConsentPresenter` uses, `isWhatsNewSettled`) and opens in the same launch once they are. (*Builder's call.*)
 
 ## The screen
 
-A sheet over Home (not a separate window), roughly 720×520, three steps with a pager. Header: step dots and **Skip**. Footer: **Don't show again** on the left, **Back** / **Next →** on the right; the last step's right button is **Start using Watchtower**.
+Its own window (`openWindow(id:)`, like Keyboard Shortcuts), not a sheet: the style guide keeps sheets for short blocking flows, and this one must stay open beside the app when it is reopened from Help. The window is centred over the main window, sized by its content with the design kit's spacing tokens (no fixed point sizes), not resizable. Three steps with a pager. Mockups: drawn from this spec as the next step and committed to `docs/design/mockups/welcome-tour/`; the spec links them once they exist, and the window goes to the owner as a review ask with its shots before merge (style guide). Header: step dots and **Skip**. Footer: **Don't show again** on the left, **Back** / **Next →** on the right; the last step's right button is **Start using Watchtower**.
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -95,26 +94,27 @@ Each tile carries a state chip and one action, reused from Learn and feature rea
 - **Connect**: it needs a source that is not connected (`openAccountConnection`);
 - **Open**: otherwise (`openNavLink` to its screen).
 
-An action closes the tour (counting as seen) and performs it. A new customer sees mostly Turn on / Open; that is the "onboarding" half of the screen.
+An action closes the tour for this launch (it does not set the flag) and performs it.
+
+**Before the signals load:** the window can open while `LearnCenter` and feature readiness are still loading. Tiles render at once with no chip and no action button; chips and actions appear together when both sources have loaded, never one guess replaced by another (no **Turn on** flicking to **In use**). If the Learn catalog fails to load, tiles keep **Open** only. A new customer sees mostly Turn on / Open; that is the "onboarding" half of the screen.
 
 ## Approaches
 
-- **A. Three-step sheet with interactive steps 2 and 3** (chosen). Matches the three-beat structure; easy to draw, skip and reopen; interaction lives where it pays: the map and the module grid.
-- **B. One "tower map" screen** whose layers unfold on click. More striking, harder to draw, and no clear "finished" moment for the dismissed flag.
+- **A. Three-step window with interactive steps 2 and 3** (chosen). Matches the three-beat structure; easy to draw, skip and reopen; interaction lives where it pays: the map and the module grid.
+- **B. One "tower map" screen** whose layers unfold on click. More striking, harder to draw, and its layers make a poor fit for a pager.
 - **C. Intro folded into the Goals step.** Cheapest, but leaves no place for the IAE pitch or the surfaces, and existing customers would never see it.
 
 ## Contracts
 
 - Text is English only (house rule for UI strings).
 - Module tiles reuse Learn's signals (`LearnSignal`) and feature readiness; the tour adds no new signal and no Go↔Swift dual path.
-- The privacy panel's claims live in one Swift table with a test that fails when a claim key is added/removed without updating the copy; the copy is checked against the privacy guide page by review.
+- The privacy panel's claims live in one Swift table; each claim carries the phrase of `docs/guide/concepts/privacy.md` it rests on. A test reads that page from the repo and fails when a claim's phrase is no longer in it, so a privacy page edit that drops a promise breaks the build until the tour's copy follows.
 - The tour writes nothing but its dismissed flag; actions go through existing `AppState` entry points.
 - A user-facing change: `docs/guide/features/home.md` (or a new `welcome-tour.md`) and `docs/guide/features/menu.md` get the Help item, per `docs/guide/WRITING.md`; a Learn card points at **Help → Welcome to Watchtower**.
 
 ## Left to the builder
 
 - Final copy per surface and tile (from the guide pages), icon set, animation details within the limits above.
-- Which table holds the dismissed flag.
 - Tiles with no Learn signal (Inbox, Targets, Catch Up / Digests) never show **In use**; they show **Open**. Intended for v1: no new signal.
 - Exact list of the eight tiles if a module is hidden by MDM policy or a disabled feature: a hidden screen's tile is omitted, not shown disabled.
 
@@ -126,7 +126,16 @@ An action closes the tour (counting as seen) and performs it. A new customer see
 
 - The screen has three beats: what an IAE is and why; the surfaces and what Watchtower does in each, with the local story; a quick look at the big modules. Short, interactive, a little technical. — conversation
 - It lives in the app, not on a website or behind a link. — ask #1153
-- It shows after a new customer's onboarding and keeps showing until the customer explicitly closes it. — ask #1153, conversation
+- It shows after a new customer's onboarding and keeps showing until the customer explicitly closes it; only **Don't show again** sets the flag. — ask #1153, conversation
 - It can be opened again at any time from the Help menu. — conversation
-- Format A (three-step sheet) — proposed in conversation, no objection from the owner.
-- IAE = Integrated Agent Environment — builder's reading, the owner did not spell it out; confirm in review.
+
+### Builder's calls (the owner confirms or overturns them in review)
+
+- Format A, a three-step window, over B (one tower map) and C (inside Goals): proposed in conversation; the owner said "continue" without picking.
+- IAE is spelled out as *Integrated Agent Environment*; the term is not in the README or the guide yet, so shipping it means adding it to both. **Open for the owner.**
+- Existing installs get the tour with the same rule as new ones.
+- The dismissed flag is app-wide `UserDefaults`, not per workspace.
+- The tour waits for What's New and the consent prompt on existing installs; a new customer sees it right after onboarding.
+- Its own window, not a sheet.
+- "No Watchtower cloud" is replaced by "no Watchtower server that can read your data", because the hosted Relay exists.
+- No MDM key in v1.
