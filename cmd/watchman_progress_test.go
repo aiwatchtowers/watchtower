@@ -114,18 +114,21 @@ func TestWatchmanProgress_NowFromTranscript(t *testing.T) {
 		assert.Equal(t, "code", r.Progress.Items[0].Stage)
 		return r.Progress.Items[0].Now
 	}
-	run := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test"})
+	run := feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test", "description": "Run the tests"})
 	path := filepath.Join(fx.dir, "conv-2.jsonl")
 
 	fx.transcript(t, "conv-1", feedUser("u1", "go"), run)
 	assert.Empty(t, now(), "the current conversation has no transcript yet: the older one's call is not now")
 	fx.transcript(t, "conv-2", feedUser("u1", "go"), run)
-	assert.Equal(t, "make test", now())
+	assert.Equal(t, "Run the tests", now())
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), feedToolUse("a2", "toolu_b", "Bash", map[string]any{"command": "make test"}))
+	assert.Equal(t, "Bash", now(), "never the raw command")
+	fx.transcript(t, "conv-2", feedUser("u1", "go"), run)
 
 	// Back to the first conversation: the ledger's last is still conv-2.
-	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_a", "Bash", map[string]any{"command": "make lint"}))
+	fx.transcript(t, "conv-1", feedUser("u1", "go"), feedToolUse("a2", "toolu_a", "Bash", map[string]any{"command": "make lint", "description": "Lint"}))
 	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-1' WHERE id = ?`, fx.session)
-	assert.Equal(t, "make lint", now(), "the current conversation's call, not the last one's")
+	assert.Equal(t, "Lint", now(), "the current conversation's call, not the last one's")
 	set(`DELETE FROM terminal_session_agent_sessions WHERE agent_session_id = 'conv-1'`)
 	assert.Empty(t, now(), "the current id is not in the ledger")
 	set(`UPDATE terminal_sessions SET claude_session_id = 'conv-2' WHERE id = ?`, fx.session)

@@ -146,7 +146,8 @@ func loadWatchmanProgress(cmd *cobra.Command) (*watchmangoal.Progress, error) {
 	defer database.Close()
 	var activity watchmangoal.ActivityFunc // the text output does not show it
 	if watchmanProgressFlagJSON {
-		activity = sessionActivity(database, cmd.ErrOrStderr())
+		// Never a raw shell command: the Desktop prints it as it is.
+		activity = sessionActivity(database, cmd.ErrOrStderr()).Redacted()
 	}
 	p, err := watchmangoal.LoadProgress(cmd.Context(), database, watchmanProgressFlagWorkbench, watchmanProgressFlagSession,
 		watchmanProgressClock(), activity)
