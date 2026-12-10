@@ -265,7 +265,7 @@ type askOwnerArgs struct {
 	Questions     []asks.Question      `json:"questions,omitempty" jsonschema:"up to 4 questions (1-4 for kind question), each with 2-4 options; multi allows several labels"`
 	Checklist     []asks.ChecklistItem `json:"checklist,omitempty" jsonschema:"check only: 1-30 steps for the owner to run"`
 	DocPath       string               `json:"doc_path,omitempty" jsonschema:"review only, required: the .md/.markdown/.txt file of this folder to review (relative or absolute); its text at this moment is what the owner sees"`
-	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: spec | plan | other; a spec or plan gets an independent reviewer agent before the owner opens it (default: from the path)"`
+	DocType       string               `json:"doc_type,omitempty" jsonschema:"review only: design | spec | plan | other; design = a mockup or a layout to approve before the spec (a Markdown file that links it), named on every round; file them in the order design, spec, plan, the next one only after an approval; a spec or plan gets an independent reviewer agent before the owner opens it (default: from the path, never design)"`
 	PreviousAskID int64                `json:"previous_ask_id,omitempty" jsonschema:"an earlier ask of this workbench of the same kind this one follows up; if still open it is withdrawn as superseded"`
 	TargetID      int64                `json:"target_id,omitempty" jsonschema:"the workbench target the ask is about"`
 	Level         string               `json:"level,omitempty" jsonschema:"quick (one question, 2-3 short options, answered with one tap) or full (the owner opens the ask); default: from its shape. quick on a shape that is not one is stored full with level_note saying why"`
