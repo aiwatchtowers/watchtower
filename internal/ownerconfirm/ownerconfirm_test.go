@@ -561,7 +561,6 @@ func TestAskWriteRunningOutOfTimeIsATimeout(t *testing.T) {
 	go func() {
 		if c, err := l.Accept(); err == nil {
 			accepted <- c // held open, never read
-			cancel()      // the time runs out with the 256 KB write blocked or about to be
 		}
 	}()
 	t.Cleanup(func() {
@@ -572,6 +571,13 @@ func TestAskWriteRunningOutOfTimeIsATimeout(t *testing.T) {
 		}
 	})
 	trustPeer(t, nil)
+	trusted := VerifyPeer
+	VerifyPeer = func(ctx context.Context, pid int) error {
+		// Connected (an earlier cancel can fail the dial instead): the time
+		// runs out with the 256 KB write blocked or about to be.
+		defer cancel()
+		return trusted(ctx, pid)
+	}
 
 	_, err = Ask(ctx, path, Request{Verb: "x", Detail: strings.Repeat("a", 256<<10)})
 	require.Error(t, err)
