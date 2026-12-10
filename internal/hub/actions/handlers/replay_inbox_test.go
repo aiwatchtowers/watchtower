@@ -54,14 +54,6 @@ func newInboxWorld(t *testing.T, seed ...string) *inboxWorld {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	ident, err := identity.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := identity.NewKeyring(ident, st, clock)
-	if err != nil {
-		t.Fatal(err)
-	}
 	reg := tools.New(w.db)
 	if err := reg.Register(approvalTool(t)); err != nil {
 		t.Fatal(err)
@@ -82,26 +74,42 @@ func newInboxWorld(t *testing.T, seed ...string) *inboxWorld {
 		return out
 	}, inboxActOptions())
 
+	w.cfg, w.phone = linkedPhone(t, st, disp, clock)
+	return w
+}
+
+// linkedPhone is a processor's config over st and disp, and a phone linked to
+// it with the typing and permissions grants.
+func linkedPhone(t *testing.T, st *state.Store, disp *actions.Dispatcher, clock func() time.Time) (actions.Config, *hubtest.Phone) {
+	t.Helper()
+	ident, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := identity.NewKeyring(ident, st, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	fake := memfake.New(transport.KindRelay, clock)
-	w.cfg = actions.Config{
+	cfg := actions.Config{
 		Store: st, Transport: fake, Sealer: secure.NewSealer(keys), Opener: secure.NewOpener(keys, keys), Keys: keys,
 		Dispatcher: disp, HubRelayID: "hubrelaytest", Clock: clock,
 	}
 	meta, _ := keys.MetaKey()
 	epoch, _ := keys.CurrentEpoch()
-	w.phone, err = hubtest.New(hubtest.Config{
+	phone, err := hubtest.New(hubtest.Config{
 		Hub: keys.HubID(), HubKX: ident.Agreement.PublicKey(), MetaKey: meta, Epoch: epoch,
 		HubRelayID: "hubrelaytest", Transport: fake, Clock: clock,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev := w.phone.Device()
+	dev := phone.Device()
 	dev.PermissionsAllowed, dev.TypingAllowed = true, true
-	if err := st.WithTx(w.ctx, func(tx *sql.Tx) error { return state.LinkDevice(tx, dev) }); err != nil {
+	if err := st.WithTx(context.Background(), func(tx *sql.Tx) error { return state.LinkDevice(tx, dev) }); err != nil {
 		t.Fatal(err)
 	}
-	return w
+	return cfg, phone
 }
 
 // send writes an inbox_act from the phone carrying req.
