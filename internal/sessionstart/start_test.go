@@ -190,8 +190,9 @@ func (w *world) launched(row int64) sessionhost.SessionInfo {
 	eventually(w.t, "session "+strconv.FormatInt(row, 10)+" launched", func() bool {
 		info, ok := findRun(w.list(), sessionhost.Scope(w.dbPath), row)
 		got = info
-		// The stub renames cwd.N in whole: once it exists, it is written.
-		_, err := os.Stat(filepath.Join(w.stub, "cwd."+strconv.FormatInt(row, 10)))
+		// The stub opens pty.N last: once it exists, no child of the stub is
+		// still writing files into w.stub, which the test's cleanup removes.
+		_, err := os.Stat(filepath.Join(w.stub, "pty."+strconv.FormatInt(row, 10)))
 		return ok && !info.Exited && err == nil
 	})
 	return got
