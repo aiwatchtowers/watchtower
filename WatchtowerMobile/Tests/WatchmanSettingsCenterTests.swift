@@ -160,6 +160,21 @@ final class WatchmanMergePickerTests: XCTestCase {
         XCTAssertEqual(picked, [.off, .all, .umbrella])
     }
 
+    /// A save can fail before the next render: the value never changes for SwiftUI, and the segment still goes back.
+    func testAPickThatDoesNotStandGoesBack() throws {
+        let (window, control) = try host(WatchmanMergePicker(selection: .off, isEnabled: true) { _ in })
+        defer { window.isHidden = true }
+        for _ in 0..<2 {
+            control.selectedSegmentIndex = 2
+            control.sendActions(for: .valueChanged)
+            for _ in 0..<HostedStack.maxTurns where control.selectedSegmentIndex != 0 {
+                CATransaction.flush()
+                RunLoop.main.run(mode: .default, before: .distantPast)
+            }
+            XCTAssertEqual(control.selectedSegmentIndex, 0)
+        }
+    }
+
     func testALockedPickerIsDisabledAndNoValuePicksNoSegment() throws {
         let (window, control) = try host(WatchmanMergePicker(selection: nil, isEnabled: false) { _ in })
         defer { window.isHidden = true }

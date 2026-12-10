@@ -67,11 +67,15 @@ struct WatchmanMergePicker: View {
     let selection: WatchmanAutoMerge?
     let isEnabled: Bool
     let select: (WatchmanAutoMerge) -> Void
+    @State private var taps = 0
 
     var body: some View {
         WatchmanSectionLabel(text: WatchmanSettingsText.whoMerges)
-        WatchmanMergeSegments(selection: selection, select: select)
-            .disabled(!isEnabled)
+        WatchmanMergeSegments(selection: selection, taps: taps) { value in
+            taps += 1
+            select(value)
+        }
+        .disabled(!isEnabled)
     }
 }
 
@@ -79,6 +83,9 @@ struct WatchmanMergePicker: View {
 /// on every iPhone. Here each is as wide as its text needs.
 struct WatchmanMergeSegments: UIViewRepresentable {
     let selection: WatchmanAutoMerge?
+    /// Changes with every tap, so each one ends in `updateUIView`. UIKit moves the segment itself, and a save that
+    /// fails before the next render leaves `selection` as it was: without this the control would keep the failed pick.
+    let taps: Int
     let select: (WatchmanAutoMerge) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
