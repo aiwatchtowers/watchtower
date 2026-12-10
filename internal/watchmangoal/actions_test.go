@@ -277,9 +277,80 @@ func TestWatchmanChatActions_SessionBeingDeleted(t *testing.T) {
 	require.NoError(t, err)
 	tool, _ := e.reg.Get(instructionSetName)
 	_, err = tool.Execute(context.Background(), e.d, tools.Call{Args: raw, Binding: e.b})
-	require.ErrorContains(t, err, "deleted")
+	require.ErrorContains(t, err, "is closed")
 	assert.Equal(t, "failed", e.decide(t, id).Status)
 	assert.Empty(t, e.instruction(t, "session", e.session))
+}
+
+// TestWatchmanChatActions_InstructionScopeLostAfterTheCheck: what commits
+// between Apply's scope check and the write (a take-back, a re-bind, a
+// finish) fails the card, and the instruction is not written.
+func TestWatchmanChatActions_InstructionScopeLostAfterTheCheck(t *testing.T) {
+	for name, change := range map[string]func(*testing.T, *chatEnv){
+		"take back": func(t *testing.T, e *chatEnv) { exec(t, e.d, `DELETE FROM watchman_arming`) },
+		"re-bind": func(t *testing.T, e *chatEnv) {
+			exec(t, e.d, `UPDATE terminal_sessions SET target_id = ? WHERE id = ?`, newTarget(t, e.d, e.wb, 0), e.session)
+		},
+		"finish": func(t *testing.T, e *chatEnv) {
+			exec(t, e.d, `UPDATE terminal_sessions SET finished_at = '2026-12-10T10:00:00Z' WHERE id = ?`, e.session)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newChatEnv(t)
+			id := e.propose(t, instructionSetName, e.instructionArgs("session", e.session))
+			tool, ok := e.reg.Get(instructionSetName)
+			require.True(t, ok)
+			scope, checked := tool.Scope, 0
+			tool.Scope = func(ctx context.Context, d *db.DB, raw json.RawMessage, b tools.Binding) error {
+				err := scope(ctx, d, raw, b)
+				require.NoError(t, err, "the check passes")
+				checked++
+				change(t, e)
+				return nil
+			}
+			e.approve(t, id)
+			require.Zero(t, checked)
+			row, err := e.reg.Apply(context.Background(), id)
+			require.NoError(t, err)
+			require.Equal(t, 1, checked)
+			assert.Equal(t, "failed", row.Status)
+			assert.Contains(t, row.Error, "Watchman does not act for it")
+			assert.Empty(t, e.instruction(t, "session", e.session))
+		})
+	}
+}
+
+// TestWatchmanChatActions_ScopeReadFails: a scope that was not read files no
+// card and runs none: it is never taken for "no goal" or "no sessions".
+func TestWatchmanChatActions_ScopeReadFails(t *testing.T) {
+	for _, table := range []string{"watchman_goals", "watchman_arming"} {
+		t.Run(table, func(t *testing.T) {
+			e := newChatEnv(t)
+			id := e.propose(t, agentLineName, e.lineArgs())
+			e.approve(t, id)
+			exec(t, e.d, `DROP TABLE `+table)
+			for tool, args := range map[string]map[string]any{
+				goalSetName:        e.goalArgs(0),
+				instructionSetName: e.instructionArgs("target", e.target),
+				agentLineName:      e.lineArgs(),
+			} {
+				_, err := e.try(t, tool, args)
+				require.ErrorContains(t, err, "no such table", tool)
+			}
+			raw, err := json.Marshal(e.instructionArgs("target", e.target))
+			require.NoError(t, err)
+			tool, _ := e.reg.Get(instructionSetName)
+			_, err = tool.Execute(context.Background(), e.d, tools.Call{Args: raw, Binding: e.b})
+			require.ErrorContains(t, err, "no such table", "the write's own check")
+
+			row, err := e.reg.Apply(context.Background(), id)
+			require.NoError(t, err)
+			assert.Equal(t, "failed", row.Status)
+			assert.Empty(t, e.lines)
+			assert.Empty(t, e.instruction(t, "target", e.target))
+			assert.Equal(t, 1, count(t, e.d, `SELECT COUNT(*) FROM agent_actions`), "no new card")
+		})
+	}
 }
 
 // TestWatchmanChatActions_WriteFails: a failed write leaves the goal whole

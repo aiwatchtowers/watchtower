@@ -202,7 +202,7 @@ var displayOnlyReadersAt = map[string]string{
 	// A composed Tune turn (`ai query --compose inbox_tuning`, Inbox
 	// redesign "Phone Tune over the hub"): the same process, its own turn.
 	"chatstore/embedded.go:NewestEmbeddedReply": "a composed chat's context type and the ids of its newest reply, for a composed Retry's --expect-reply check; ids only, no text",
-	"chatstore/embedded.go:setTitleIfEmptyTx":   "a composed Tune turn's end reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
+	"chatstore/embedded.go:setTitleIfEmptyTx":   "the end of a composed turn (Inbox Tune, Watchman) reads its chat's first owner message (role 'user', the owner's own words, never a reply) and stores its first line as the untitled chat's title (TuningChatSurface.setTitleIfEmpty's rule)",
 	"chatstore/embedded.go:EmbeddedTurnExists":  "an existence probe of a turn id in the conversation (turn_exists); no text",
 	"inboxtune/compose.go:tuneHistory":          "a Tune turn's own conversation rows replayed into its next turn (the embedded replay), like ActiveChatPath; a Tune chat mounts no Slack connector",
 	"inboxtune/compose.go:Folder":               "reads a Tune chat's context_type and context_id (its folder); no text",

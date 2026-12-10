@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,9 +36,12 @@ func TestMigration00224_UpDown(t *testing.T) {
 
 	const tables = `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'
 		AND name IN ('watchman_goals','watchman_criteria','watchman_criterion_events','watchman_takebacks')`
+	const chatIndex = `SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_chat_conversations_watchman_goal'`
 	assert.Equal(t, 4, countRows(t, d, tables))
+	assert.Equal(t, 1, countRows(t, d, chatIndex))
 	require.NoError(t, gooseDownTo(d.DB, "migrations", 222))
 	assert.Zero(t, countRows(t, d, tables))
+	assert.Zero(t, countRows(t, d, chatIndex))
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM targets WHERE id = ?`, target), "the target stays")
 	require.NoError(t, gooseUpTo(d.DB, "migrations", 224))
 	assert.Equal(t, 4, countRows(t, d, tables))
@@ -58,6 +62,27 @@ func TestGoalCascadeOnTargetDelete(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, n)
 	assert.Equal(t, 1, countRows(t, d, `SELECT COUNT(*) FROM watchman_criterion_events WHERE target_id = ?`, kept))
+}
+
+// TestWatchmanChatTriggerUsesItsIndex: every deleted target runs the
+// trigger, so its DELETE (read from the schema; OLD.id bound) looks the chat
+// up by the partial index and never scans chat_conversations.
+func TestWatchmanChatTriggerUsesItsIndex(t *testing.T) {
+	d := openTestDB(t)
+	var trigger string
+	require.NoError(t, d.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'targets_watchman_chat_ad'`).Scan(&trigger))
+	_, body, ok := strings.Cut(trigger, "BEGIN")
+	require.True(t, ok)
+	stmt, _, ok := strings.Cut(body, ";")
+	require.True(t, ok)
+	require.Contains(t, stmt, "DELETE FROM chat_conversations")
+	require.Equal(t, 1, strings.Count(stmt, "OLD.id"))
+
+	var id, parent, unused int
+	var detail string
+	require.NoError(t, d.QueryRow(`EXPLAIN QUERY PLAN `+strings.Replace(stmt, "OLD.id", "?", 1), 7).Scan(&id, &parent, &unused, &detail))
+	assert.Contains(t, detail, "SEARCH chat_conversations USING")
+	assert.Contains(t, detail, "INDEX idx_chat_conversations_watchman_goal (context_id=?)")
 }
 
 func TestPruneWatchmanTakebacks(t *testing.T) {

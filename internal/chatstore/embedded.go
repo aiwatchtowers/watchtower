@@ -261,11 +261,11 @@ func EmbeddedTurnExists(ctx context.Context, d *db.DB, conv int64, turnID string
 	return true, nil
 }
 
-// TurnLocksDirName is the folder of the Tune chats' turn locks, beside the
-// database.
+// TurnLocksDirName is the folder of the composed chats' turn locks (Inbox
+// Tune, Watchman), beside the database.
 const TurnLocksDirName = "chat_turns"
 
-// TurnLockPath is an Inbox Tune conversation's turn lock file,
+// TurnLockPath is the turn lock file of an Inbox Tune or Watchman chat,
 // <dbDir>/chat_turns/<conv>.lock: a composed turn's `ai query` child holds
 // its flock until it exits, and fsutil.ProbeLockFile (Swift's
 // ChatTurnLockProbe) reads it as running. The file is kept; chat.delete of

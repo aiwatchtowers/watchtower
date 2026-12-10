@@ -50,6 +50,9 @@ CREATE TABLE watchman_takebacks (
     taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
 );
 
+-- The trigger below runs for every deleted target.
+CREATE INDEX idx_chat_conversations_watchman_goal ON chat_conversations(context_id) WHERE context_type = 'watchman_goal';
+
 -- A target's Watchman chat (context_id = the target id) and its queued
 -- drafts go with the target, a workbench's cascade included.
 -- +goose StatementBegin
@@ -63,6 +66,7 @@ END;
 
 -- +goose Down
 DROP TRIGGER targets_watchman_chat_ad;
+DROP INDEX idx_chat_conversations_watchman_goal;
 DROP TABLE watchman_takebacks;
 DROP TABLE watchman_criterion_events;
 DROP TABLE watchman_criteria;

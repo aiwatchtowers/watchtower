@@ -105,6 +105,9 @@ CREATE INDEX idx_chat_attachments_project ON chat_attachments(project_id)
 index	idx_chat_conversations_project
 CREATE INDEX idx_chat_conversations_project ON chat_conversations(project_id)
 
+index	idx_chat_conversations_watchman_goal
+CREATE INDEX idx_chat_conversations_watchman_goal ON chat_conversations(context_id) WHERE context_type = 'watchman_goal'
+
 index	idx_chat_messages_client_key
 CREATE UNIQUE INDEX idx_chat_messages_client_key ON chat_messages(conversation_id, client_key) WHERE client_key IS NOT NULL
 

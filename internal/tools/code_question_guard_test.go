@@ -127,6 +127,9 @@ func checkChatTableReader(t *testing.T, file string, src []byte, reader chatTabl
 	if !strings.Contains(string(src), "'session_decision_discuss'") {
 		t.Errorf("%s reads the chat tables but does not filter 'session_decision_discuss' conversations", file)
 	}
+	if !strings.Contains(string(src), "'watchman_goal'") {
+		t.Errorf("%s reads the chat tables but does not filter 'watchman_goal' conversations", file)
+	}
 	if !strings.Contains(string(src), "'review_reviewer'") {
 		t.Errorf("%s reads the chat tables but does not filter 'review_reviewer' conversations", file)
 	}

@@ -157,6 +157,27 @@ func TestWatchmanCompose_ReplayWithoutTheTurnsOwnRows(t *testing.T) {
 	assert.Zero(t, data.Revision)
 }
 
+// TestWatchmanCompose_FailedReadFailsTheTurn: a goal, criteria, sessions or
+// items that were not read fail the turn; it never goes on as if there were
+// none.
+func TestWatchmanCompose_FailedReadFailsTheTurn(t *testing.T) {
+	for _, table := range []string{"watchman_goals", "watchman_criteria", "watchman_arming", "watchman_items"} {
+		t.Run(table, func(t *testing.T) {
+			d, wb := board(t)
+			target := newTarget(t, d, wb, 0)
+			mustSet(t, d, target, 0, "tests pass")
+			arm(t, d, newSession(t, d, wb, "claude", target), "cli")
+			conv := goalChat(t, d, target)
+			composed(t, d, conv, "t1", "Hi", true)
+			exec(t, d, `DROP TABLE `+table)
+			system, prompt, err := Compose(context.Background(), d, conv, "t1", "Hi", true, true, t.Logf)
+			require.ErrorContains(t, err, "no such table")
+			require.NotErrorIs(t, err, ErrNotAGoalChat, "a failed read is not a missing chat")
+			assert.Empty(t, system+prompt)
+		})
+	}
+}
+
 func TestWatchmanCompose_ToolsOnlyWhenMounted(t *testing.T) {
 	d, wb := board(t)
 	conv := goalChat(t, d, newTarget(t, d, wb, 0))

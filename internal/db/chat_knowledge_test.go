@@ -234,6 +234,32 @@ func TestListChatTurnsForIdeas_SkipsAskExplainChats(t *testing.T) {
 	assert.Equal(t, []int64{before, after}, ids)
 }
 
+// TestListChatTurnsForIdeas_SkipsWatchmanChats: a target's Watchman chat
+// repeats its sessions' text, so its turns are never mined, and its pending
+// image holds no other chat back.
+func TestListChatTurnsForIdeas_SkipsWatchmanChats(t *testing.T) {
+	d := openTestDB(t)
+	cutoff := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
+	old := float64(cutoff.Add(-time.Hour).Unix())
+	require.NoError(t, d.SetMediaStartAt(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)))
+
+	plain := insertChatConversation(t, d, "", "")
+	watchman := insertChatConversation(t, d, WatchmanGoalContextType, "7")
+	before := insertChatMessage(t, d, plain, "user", "we ship on Monday", old)
+	owner := insertChatMessage(t, d, watchman, "user", "we decided to drop the cache", old)
+	insertChatMessage(t, d, watchman, "assistant", "the session says it dropped the cache", old)
+	attachChatImage(t, d, watchman, owner, "shot.png")
+	after := insertChatMessage(t, d, plain, "user", "after", old)
+
+	got, err := d.ListChatTurnsForIdeas(0, cutoff.Format(time.RFC3339), 10)
+	require.NoError(t, err)
+	var ids []int64
+	for _, g := range got {
+		ids = append(ids, g.ID)
+	}
+	assert.Equal(t, []int64{before, after}, ids)
+}
+
 // TestListChatTurnsForIdeas_SkipsTuningChats: a tuning chat is never mined.
 func TestListChatTurnsForIdeas_SkipsTuningChats(t *testing.T) {
 	d := openTestDB(t)

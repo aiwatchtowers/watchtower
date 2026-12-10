@@ -88,7 +88,7 @@ func goalSetTool() *tools.Tool {
 			}
 			return nil
 		},
-		func(ctx context.Context, d *db.DB, in goalSetInput) (any, error) {
+		func(ctx context.Context, d *db.DB, in goalSetInput, _ tools.Binding) (any, error) {
 			g, err := Set(ctx, d, SetRequest{TargetID: in.TargetID, Goal: in.Goal, Criteria: in.Criteria, By: "owner_chat", Revision: in.Revision})
 			if errors.Is(err, ErrStale) {
 				return nil, errGoalChanged
@@ -120,28 +120,17 @@ func instructionSetTool() *tools.Tool {
 			}
 			return nil
 		},
-		func(in instructionSetInput, s chatScope) error {
-			if in.Scope == "session" {
-				return s.hasSession(in.RefID)
-			}
-			if in.RefID != s.target {
-				return fmt.Errorf("this chat is about target %d only", s.target)
-			}
-			return nil
-		},
-		func(_ context.Context, d *db.DB, in instructionSetInput) (any, error) {
+		instructionWithin,
+		func(ctx context.Context, d *db.DB, in instructionSetInput, b tools.Binding) (any, error) {
 			err := d.WithTx(func(tx *sql.Tx) error {
-				// A delete since the scope check must not leave a row behind.
-				q := `SELECT EXISTS (SELECT 1 FROM targets WHERE id = ?)`
-				if in.Scope == "session" {
-					q = `SELECT EXISTS (SELECT 1 FROM terminal_sessions WHERE id = ? AND ` + db.NotDeletingSQL + `)`
+				// Checked again under the write lock: a take-back, a re-bind or
+				// a delete since Apply's check fails the card.
+				s, err := readScopeTx(ctx, tx, b)
+				if err != nil {
+					return err
 				}
-				var exists bool
-				if err := tx.QueryRow(q, in.RefID).Scan(&exists); err != nil {
-					return fmt.Errorf("reading %s %d: %w", in.Scope, in.RefID, err)
-				}
-				if !exists {
-					return fmt.Errorf("%s %d was deleted", in.Scope, in.RefID)
+				if err := instructionWithin(in, s); err != nil {
+					return err
 				}
 				return db.SetWatchmanInstructionTx(tx, in.Scope, in.RefID, in.Text)
 			})
@@ -152,12 +141,22 @@ func instructionSetTool() *tools.Tool {
 		})
 }
 
+func instructionWithin(in instructionSetInput, s chatScope) error {
+	if in.Scope == "session" {
+		return s.hasSession(in.RefID)
+	}
+	if in.RefID != s.target {
+		return fmt.Errorf("this chat is about target %d only", s.target)
+	}
+	return nil
+}
+
 func agentLineTool(deliver DeliverLine) *tools.Tool {
 	return chatTool(agentLineName, "Propose one line to type to the agent of one of this chat's sessions, as the owner's words. "+
 		"Nothing is typed until the owner approves the card.",
 		checkLine,
 		func(in agentLineInput, s chatScope) error { return s.hasSession(in.SessionID) },
-		func(ctx context.Context, _ *db.DB, in agentLineInput) (any, error) {
+		func(ctx context.Context, _ *db.DB, in agentLineInput, _ tools.Binding) (any, error) {
 			delivery, unsure := deliver(ctx, in.SessionID, in.Text)
 			switch {
 			case delivery == askanswer.DeliverySubmitted, delivery == askanswer.DeliveryTyped, delivery == askanswer.DeliveryHeld:
@@ -205,15 +204,19 @@ func (s chatScope) hasSession(id int64) error {
 }
 
 func readScope(ctx context.Context, d *db.DB, b tools.Binding) (chatScope, error) {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return chatScope{}, fmt.Errorf("reading the Watchman chat's scope: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	return readScopeTx(ctx, tx, b)
+}
+
+func readScopeTx(ctx context.Context, tx *sql.Tx, b tools.Binding) (chatScope, error) {
 	target, err := strconv.ParseInt(b.ContextID, 10, 64)
 	if b.ContextType != db.WatchmanGoalContextType || err != nil {
 		return chatScope{}, &tools.ValidationError{Msg: ErrNotAGoalChat.Error()}
 	}
-	tx, err := d.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return chatScope{}, fmt.Errorf("reading target %d: %w", target, err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	s := chatScope{target: target}
 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(g.revision, 0) FROM targets t LEFT JOIN watchman_goals g ON g.target_id = t.id WHERE t.id = ?`,
 		target).Scan(&s.revision)
@@ -234,7 +237,7 @@ func readScope(ctx context.Context, d *db.DB, b tools.Binding) (chatScope, error
 // arguments alone, within checks them against the chat's scope (when
 // proposed and again before run), run is the approved write.
 func chatTool[T any](name, description string, clean func(*T) error, within func(T, chatScope) error,
-	run func(context.Context, *db.DB, T) (any, error)) *tools.Tool {
+	run func(context.Context, *db.DB, T, tools.Binding) (any, error)) *tools.Tool {
 	schema, err := jsonschema.For[T](nil)
 	if err != nil {
 		panic(name + " schema: " + err.Error())
@@ -281,7 +284,7 @@ func chatTool[T any](name, description string, clean func(*T) error, within func
 			if err != nil {
 				return nil, err
 			}
-			return run(ctx, d, in)
+			return run(ctx, d, in, call.Binding)
 		},
 	}
 }

@@ -4321,6 +4321,9 @@ CREATE TABLE IF NOT EXISTS watchman_takebacks (
     taken_at   TEXT NOT NULL                   -- UTC, fixed-width nanoseconds (sorts as text)
 );
 
+-- The trigger below runs for every deleted target.
+CREATE INDEX IF NOT EXISTS idx_chat_conversations_watchman_goal ON chat_conversations(context_id) WHERE context_type = 'watchman_goal';
+
 -- A target's Watchman chat (context_id = the target id) and its queued
 -- drafts go with the target, a workbench's cascade included.
 CREATE TRIGGER IF NOT EXISTS targets_watchman_chat_ad AFTER DELETE ON targets
